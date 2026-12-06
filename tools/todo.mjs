@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { dispatch, new_model, view } from "../dist/todo.mjs";
+import { dispatch, new_model, restore, snapshot, view } from "../dist/todo.mjs";
 
-const model = new_model();
+let model = new_model();
 const actions = [
   [0, 0, "\u00a0café 🦀\u0085"],
   [0, 0, "  "],
@@ -13,6 +13,7 @@ const actions = [
   [3, 1, ""],
   [3, 2, ""],
   [3, 99, ""],
+  [4, 0, ""],
   [2, 1, ""],
   [1, 1, ""],
   [3, 0, ""],
@@ -26,7 +27,12 @@ const native = execFileSync(process.argv[2], {
   encoding: "utf8",
 });
 const emitted = actions.map(([action, id, title], i) => {
-  const changed = dispatch(model, action, id, title);
+  let changed = false;
+  if (action === 4) {
+    model = restore(JSON.parse(JSON.stringify(snapshot(model))));
+  } else {
+    changed = dispatch(model, action, id, title);
+  }
   const page = view(model);
   if (i === 0) assert.deepEqual(page.rows, [{ id: 1, done: false, title: "café 🦀" }]);
   const header = `${changed} ${page.active} ${page.total} ${page.filter}\n`;
@@ -43,3 +49,31 @@ assert.equal(oldView.rows.at(-1).done, false);
 assert.throws(() => dispatch(model, 0, 0, "\ud800"), /Invalid Rust value/);
 assert.throws(() => view({ tasks: Array(1), next_id: 1, filter: 0 }), /Invalid Rust value/);
 console.log("Todo native/JS parity passed for Unicode, filters, stable IDs, capacity, and owned rows.");
+
+const saved = snapshot(model);
+assert.equal(saved.version, 1);
+assert.equal(saved.next_id, 103);
+assert.equal(saved.tasks.at(-1).done, true);
+dispatch(model, 1, 102, "");
+assert.equal(saved.tasks.at(-1).done, true);
+
+const task = { id: 1, done: true, title: "  café 🦀  " };
+const sample = { version: 1, next_id: 2, tasks: [task] };
+const restored = restore(sample);
+assert.deepEqual(view(restored).rows, [{ ...task, title: "café 🦀" }]);
+dispatch(restored, 1, 1, "");
+assert.equal(task.done, true);
+for (const invalid of [
+  { ...sample, version: 2 },
+  { ...sample, next_id: 0 },
+  { ...sample, next_id: 1 },
+  { ...sample, tasks: [{ ...task, id: 0 }] },
+  { ...sample, tasks: [task, task] },
+  { ...sample, tasks: [{ ...task, id: 2 }, task], next_id: 3 },
+  { ...sample, tasks: [{ ...task, title: " " }] },
+  { ...sample, tasks: [{ ...task, title: "界".repeat(201) }] },
+  { ...sample, tasks: Array.from({ length: 101 }, (_, i) => ({ ...task, id: i + 1 })), next_id: 102 },
+]) assert.deepEqual(restore(invalid), new_model());
+assert.throws(() => restore({ ...sample, tasks: [{ ...task, done: 1 }] }), /Invalid Rust value/);
+assert.equal(dispatch(restore({ ...sample, next_id: 0xffffffff }), 0, 0, "No wrap"), false);
+console.log("Todo snapshots passed native/JS replay, copy isolation, and invalid-data recovery.");

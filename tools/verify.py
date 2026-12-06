@@ -29,7 +29,7 @@ def verify_browser(chrome, no_sandbox, profile):
                 ("browser/test.html", "BROWSER PASS",
                  "Chromium passed counter bounds, npm interop, and recovery from both Rust panics."),
                 ("browser/todo/test.html", "TODO BROWSER PASS",
-                 "Chromium passed Rust-driven todo rendering, filters, and DOM text insertion."),
+                 "Chromium passed Rust-driven todo rendering, filters, text insertion, and storage recovery."),
             ]
             for path, expected, message in checks:
                 result = subprocess.run(

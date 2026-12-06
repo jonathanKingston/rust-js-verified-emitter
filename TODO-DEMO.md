@@ -32,10 +32,28 @@ DOM adapter template. The adapter forwards submit, toggle, remove, and filter
 events to Rust. It renders the rows, counts, and selected filter returned by
 Rust's `view`. It inserts task titles as DOM text. The HTML and CSS are static.
 
+## Persistence
+
+Rust's version-1 snapshot stores the task records and the next ID. The selected
+filter resets to All on reload. Restore validates the version, title limits,
+task capacity, and strictly increasing nonzero IDs below the next ID. Valid
+titles are trimmed again on restore. A failed validation returns a fresh model
+without keeping partial data. The generated adapter handles local storage and
+JSON transport. Its Rust-generated input guard rejects malformed snapshot
+shapes before calling restore. Malformed JSON and unavailable storage also
+start from Rust's empty model. A failed write leaves the current session usable.
+
+The app uses a separate storage key from the earlier scalar-only prototype.
+
 ## Verification
 
 The existing Lean suite still checks the scalar emitter, checked-add dispatch,
 counter translation certificate, and Aeneas counter and scanner properties.
 Todo state is exercised by replaying the same action sequence against native Rust
-and the emitted module. Its text and collection lowering, plus whole-program
-todo behavior, are covered by tests. No new Lean theorem is introduced.
+and the emitted module, including a snapshot round trip. Chromium checks the
+actual page across reloads with valid, malformed, and unsupported snapshots,
+plus continued use after a storage write fails. The text and collection lowering
+and the complete todo app have test coverage. Lean coverage is unchanged.
+
+The pinned build currently emits 9.6 KB for the model and 2.7 KB for the adapter,
+about 3.4 KB gzipped as two ES modules. The browser page loads both directly.

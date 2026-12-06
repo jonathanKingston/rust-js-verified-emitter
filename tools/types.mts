@@ -1,6 +1,6 @@
 import { update, update_mut } from "../dist/counter.mjs";
 import { render } from "../dist/host.mjs";
-import { dispatch, new_model, view } from "../dist/todo.mjs";
+import { dispatch, new_model, restore, snapshot, view } from "../dist/todo.mjs";
 import { scan } from "../dist/scanner.mjs";
 
 const next: number = update(4, true);
@@ -20,3 +20,8 @@ dispatch(todo, 0, 0, "Write the demo");
 const taskTitle: string = view(todo).rows[0].title;
 // @ts-expect-error Task titles are strings.
 dispatch(todo, 0, 0, 42);
+
+const savedTodo = snapshot(todo);
+const restoredTodo: ReturnType<typeof new_model> = restore(savedTodo);
+// @ts-expect-error A snapshot requires a version and next ID.
+restore({ tasks: [] });
