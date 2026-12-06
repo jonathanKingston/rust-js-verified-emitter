@@ -4,6 +4,7 @@ from pathlib import Path
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -57,6 +58,19 @@ def verify_rejection(bundle, rust_env, temp):
     print("Emitter rejected unsupported Rust remainder during compilation.")
 
 
+def verify_checked_add(bundle, rust_env, temp):
+    llbc = temp / "checked_add.llbc"
+    output = temp / "checked_add.mjs"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run([bundle / "charon", "rustc", "--preset=aeneas", "--sysroot=default",
+         "--no-dedup-serialized-ast", f"--dest-file={llbc}", "--",
+         "--crate-type=lib", "--edition=2024", "-C", "overflow-checks=on",
+         ROOT / "tools/checked_add.rs"], env=rust_env)
+    run([ROOT / "target/emitter/debug/llbc-emit-js", llbc, output, ROOT / "bindings.json"])
+    shutil.copyfile(ROOT / "dist/scalar.mjs", temp / "scalar.mjs")
+    run(["node", "tools/checked_add.mjs", output])
+
+
 def main():
     parser = argparse.ArgumentParser(description="Check Rust, generated JavaScript, Lean and the DOM.")
     parser.add_argument("--aeneas-dir", type=Path, required=True, help="unpacked pinned Aeneas release")
@@ -65,7 +79,8 @@ def main():
     args = parser.parse_args()
     run = partial(subprocess.run, cwd=ROOT, check=True)
     run(["bash", "tools/build.sh", args.aeneas_dir.resolve()])
-    print("Lean checked scalar emission, Rust model proofs, and the counter JavaScript translation certificate.", flush=True)
+    print("Lean checked scalar emission, LLBC checked addition, Rust model proofs, "
+          "and the counter JavaScript translation certificate.", flush=True)
     run(["node", "tools/scalars.mjs"])
     toolchain = re.search(r'^channel = "([^"]+)"$', (ROOT / "rust-toolchain.toml").read_text(), re.M)[1]
     native_env = dict(os.environ, RUSTUP_TOOLCHAIN=toolchain)
@@ -76,6 +91,7 @@ def main():
         native = Path(temp) / "counter-native"
         run(["rustc", "--edition=2021", "tools/native.rs", "-o", native], env=native_env)
         run(["node", "tools/compare.mjs", native])
+        verify_checked_add(args.aeneas_dir.resolve(), native_env, Path(temp))
         verify_rejection(args.aeneas_dir.resolve(), native_env, Path(temp))
         verify_browser(args.chrome, args.chrome_no_sandbox, Path(temp) / "profile")
 

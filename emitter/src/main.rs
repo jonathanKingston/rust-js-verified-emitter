@@ -1,5 +1,6 @@
 mod emitter;
 mod llbc;
+mod scalar_bindings;
 
 use std::{env, fs, path::Path, process::ExitCode};
 

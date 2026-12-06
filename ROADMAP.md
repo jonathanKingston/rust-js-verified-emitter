@@ -15,16 +15,16 @@ prove the generic LLBC operation-to-JavaScript mapping.
 
 | Milestone | Status and scope | Acceptance check |
 | --- | --- | --- |
-| **1. Reproducible CI** | This PR adds the clean Linux verification workflow and pinned setup in `CI.md`; confirm its check on the PR. Accepted Rust subset and semantic theorems are unchanged. | Clean checkout installs pinned toolchains, runs every existing proof/test including translation-validation mutations, and reproduces tracked proof artifacts. |
-| **2. Verify the real compiler mapping** | Pending. Start with checked `u32` addition: prove the supported LLBC addition operation selects the verified JS addition operation, and constrain the actual emitter with the checked mapping. | Routing addition to subtraction fails a build check. Document Charon output and JS runtime assumptions. Keep the existing counter certificate and full suite. |
+| **1. Reproducible CI** | Landed. The pinned Linux workflow runs the full suite from a clean checkout. See [CI.md](CI.md). | Clean checkout installs pinned toolchains, runs every existing proof/test including translation-validation mutations, and reproduces tracked proof artifacts. |
+| **2. Verify the real compiler mapping** | The checked `u32` addition case uses Lean-generated bindings verified during the build. See [EMISSION-PROOF.md](EMISSION-PROOF.md). | Routing addition to subtraction fails the Lean proof. The standalone fixture exercises the mapping through Charon, the Rust emitter, and JavaScript. |
 | **3. Scalars and branching** | Pending. Start with equality, short-circuit Booleans, and integer `match`. Define evaluation order, integer width, overflow, and panic behavior before further arithmetic. | Native/JS fixtures for each case; extend emission proofs as the verified subset grows. |
 | **4. Streaming Markdown scanner** | Pending. Drive loops, `break`, `continue`, borrowed byte slices, and checked indexing from the scanner workload. Add enum state, `Option`, and `Result` only when needed. | Compare native and JS output over varied chunk boundaries, then prove a parser state invariant through Aeneas. |
 | **5. Text, collections, and browser bindings** | Pending until the workload needs them. Specify UTF-8 byte offsets and ownership for used `String`/`Vec` operations. Prototype a small Rust DOM binding crate with nullable results and listener cleanup. | Unicode and ownership-sensitive fixtures; Chromium exercises DOM bindings alongside an npm import. |
 
 ## Syntax progression within the later milestones
 
-Rust already parses and type-checks the source. The table below preserves the
-planned constructs and tests; none of these later features is added by the CI PR.
+Rust already parses and type-checks the source. The table below records the
+current subset and the planned constructs and tests.
 
 | Milestone | Rust examples | Behaviour to implement | Acceptance check |
 | --- | --- | --- | --- |

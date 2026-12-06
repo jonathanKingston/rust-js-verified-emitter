@@ -23,8 +23,15 @@ trap 'rm -rf -- "$staged"' EXIT
 (
     cd "$app"
     lean -DwarningAsError=true --root=proof -o "$staged/ScalarEmitter.olean" proof/ScalarEmitter.lean
-    LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
-        lean -DwarningAsError=true --run proof/ScalarEmitMain.lean > "$staged/scalar.mjs"
+    export LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}"
+    lean -DwarningAsError=true --root=proof -o "$staged/LlbcCheckedAdd.olean" proof/LlbcCheckedAdd.lean
+    lean -DwarningAsError=true --run proof/ScalarEmitMain.lean > "$staged/scalar.mjs"
+    lean -DwarningAsError=true --run proof/ScalarEmitMain.lean --rust > "$staged/scalar_bindings.rs"
+    if ! diff -u emitter/src/scalar_bindings.rs "$staged/scalar_bindings.rs"; then
+        echo "Emitter bindings differ from the Lean-checked mapping." >&2
+        exit 1
+    fi
+    python3 tools/test_checked_add_mapping.py proof/LlbcCheckedAdd.lean
 )
 (
     cd "$app"
