@@ -25,6 +25,13 @@ string/slice operations are outside this slice. The module checks types at the
 JavaScript input boundary. It relies on Charon's extraction, JavaScript's built-in
 array and string operations, and the browser's UTF-8 encoder.
 
+## Browser rendering
+
+The build also produces `dist/todo-browser.mjs` from the browser bindings and
+DOM adapter template. The adapter forwards submit, toggle, remove, and filter
+events to Rust. It renders the rows, counts, and selected filter returned by
+Rust's `view`. It inserts task titles as DOM text. The HTML and CSS are static.
+
 ## Verification
 
 The existing Lean suite still checks the scalar emitter, checked-add dispatch,

@@ -1,0 +1,62 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Todo browser verification</title>
+<p id="result">WAITING</p>
+<script type="module">
+const result = document.querySelector("#result");
+
+function equal(actual, expected) {
+  if (actual !== expected) throw new Error(`Expected ${expected}, got ${actual}`);
+}
+
+async function loadApp() {
+  const frame = document.createElement("iframe");
+  frame.src = "./";
+  const loaded = new Promise(resolve => frame.addEventListener("load", resolve, { once: true }));
+  document.body.append(frame);
+  await loaded;
+  return frame;
+}
+
+try {
+  const frame = await loadApp();
+  const $ = selector => frame.contentDocument.querySelector(selector);
+  const rows = () => [...frame.contentDocument.querySelectorAll("#tasks label")]
+    .map(label => label.textContent).join("|");
+  const add = text => {
+    $("#title").value = text;
+    $("form").requestSubmit();
+  };
+
+  equal($("#status").textContent, "No tasks yet.");
+  add("   ");
+  equal(rows(), "");
+  equal($("#title").value, "   ");
+  const title = "<em> café 🦀 </em>";
+  add(` ${title} `);
+  add("Second");
+  equal(rows(), `${title}|Second`);
+  equal($("#tasks em"), null);
+  equal($("#title").value, "");
+  equal($("#status").textContent, "2 active · 2 total");
+  $("#task-1").click();
+  equal($("#task-1").checked, true);
+  equal(frame.contentDocument.activeElement.id, "task-1");
+  equal($("#status").textContent, "1 active · 2 total");
+  $('[data-filter="1"]').click();
+  equal(rows(), "Second");
+  $("#task-2").click();
+  equal(rows(), "");
+  equal(frame.contentDocument.activeElement.id, "title");
+  equal($('[data-filter="1"]').getAttribute("aria-pressed"), "true");
+  $('[data-filter="2"]').click();
+  equal(rows(), `${title}|Second`);
+  $('button[data-id="1"]').click();
+  equal(rows(), "Second");
+  equal($("#status").textContent, "0 active · 1 total");
+
+  result.textContent = "TODO BROWSER PASS";
+} catch (error) {
+  result.textContent = error.stack;
+}
+</script>
