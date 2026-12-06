@@ -1,0 +1,7 @@
+{
+  "exports": { "update_count": "update" },
+  "imports": {
+    "format_count": ["../browser/host.mjs", "formatCount"],
+    "set_element_text": ["../browser/host.mjs", "setElementText"]
+  }
+}

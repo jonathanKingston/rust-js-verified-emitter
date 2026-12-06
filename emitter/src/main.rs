@@ -1,0 +1,35 @@
+mod emitter;
+mod llbc;
+
+use std::{env, fs, path::Path, process::ExitCode};
+
+fn run() -> Result<(), String> {
+    let [input, output, bindings]: [_; 3] =
+        env::args_os()
+            .skip(1)
+            .collect::<Vec<_>>()
+            .try_into()
+            .map_err(|_| "usage: llbc-emit-js INPUT.llbc OUTPUT.mjs BINDINGS.json".to_owned())?;
+    let input = Path::new(&input);
+    let output = Path::new(&output);
+    let bindings = Path::new(&bindings);
+    let read = |path: &Path| fs::read(path).map_err(|err| format!("{}: {err}", path.display()));
+    let source =
+        serde_json::from_slice(&read(input)?).map_err(|err| format!("LLBC JSON: {err}"))?;
+    let bindings =
+        serde_json::from_slice(&read(bindings)?).map_err(|err| format!("bindings JSON: {err}"))?;
+    let (js, declarations) = emitter::emit(source, bindings)?;
+    fs::write(output, js).map_err(|err| format!("{}: {err}", output.display()))?;
+    let typings = output.with_extension("d.mts");
+    fs::write(&typings, declarations).map_err(|err| format!("{}: {err}", typings.display()))
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("LLBC emission failed: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}

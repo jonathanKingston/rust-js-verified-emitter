@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Counter integration test</title>
+<p id="result">Waiting for demo</p>
+<script type="importmap">
+{"imports":{"d3-format":"../node_modules/d3-format/src/index.js"}}
+</script>
+<script type="module">
+import { indexed_value, panic_if_requested } from "../dist/host.mjs";
+
+function expectRustPanic(invoke) {
+  const start = performance.now();
+  try {
+    invoke();
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== "Rust panic") {
+      throw new Error(`Unexpected exception: ${error}`);
+    }
+    if (performance.now() - start > 1000) {
+      throw new Error("The Rust panic took over one second to reach JavaScript");
+    }
+    return;
+  }
+  throw new Error("Expected a synchronous Rust panic");
+}
+
+const frame = document.createElement("iframe");
+frame.addEventListener("load", async () => {
+  const demo = frame.contentDocument;
+  const status = document.querySelector("#result");
+  const count = demo.querySelector("#count");
+  const increment = demo.querySelector("#increment");
+  const decrement = demo.querySelector("#decrement");
+
+  function expect(n) {
+    if (count.textContent !== String(n)) {
+      throw new Error(`Expected ${n}; got ${count.textContent}`);
+    }
+  }
+
+  try {
+    expect(0);
+    decrement.click();
+    expect(0);
+    for (let n = 1; n <= 10; n++) {
+      increment.click();
+      expect(n);
+    }
+    increment.click();
+    expect(10);
+    for (let n = 9; n >= 0; n--) {
+      decrement.click();
+      expect(n);
+    }
+    decrement.click();
+    expect(0);
+    if (panic_if_requested(false) !== 7 || indexed_value(1) !== 11) {
+      throw new Error("The fixture's non-panicking calls returned unexpected values");
+    }
+    expectRustPanic(() => panic_if_requested(true));
+    expectRustPanic(() => indexed_value(2));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    increment.click();
+    expect(1);
+    decrement.click();
+    expect(0);
+    status.textContent = "BROWSER PASS";
+  } catch (error) {
+    status.textContent = `BROWSER FAIL: ${error.message}`;
+  }
+});
+frame.src = "./index.html";
+document.body.appendChild(frame);
+</script>

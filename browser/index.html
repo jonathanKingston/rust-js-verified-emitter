@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rust counter</title>
+<script type="importmap">
+{"imports":{"d3-format":"../node_modules/d3-format/src/index.js"}}
+</script>
+<main>
+  <h1>Rust counter</h1>
+  <span>Count: </span><output id="count" aria-live="polite"></output>
+  <button id="decrement" type="button">Decrease</button>
+  <button id="increment" type="button">Increase</button>
+</main>
+<script type="module" src="./main.mjs"></script>
+</html>
