@@ -41,20 +41,26 @@ trap 'rm -rf -- "$staged"' EXIT
     "$aeneas/charon" cargo "${extraction[@]}" --dest-file="$staged/counter.llbc"
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/host.llbc" \
         -- --crate-name=counter_host --crate-type=lib --edition=2024 src/host.rs
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/scanner.llbc" \
+        -- --crate-name=scanner --crate-type=lib --edition=2024 -C overflow-checks=on src/scanner.rs
     cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter"
     emitter="$app/target/emitter/debug/llbc-emit-js"
     "$emitter" "$staged/counter.llbc" "$staged/counter.mjs" bindings.json
     "$emitter" "$staged/host.llbc" "$staged/host.mjs" bindings.json
+    "$emitter" "$staged/scanner.llbc" "$staged/scanner.mjs" scanner-bindings.json
 )
 "$aeneas/aeneas" -backend lean "$staged/counter.llbc" -dest "$staged" -namespace CounterModel
+"$aeneas/aeneas" -backend lean "$staged/scanner.llbc" -dest "$staged" -namespace MarkdownModel
 mkdir -p "$staged/proof/generated" "$staged/dist"
-mv "$staged/"{counter.mjs,counter.d.mts,host.mjs,host.d.mts,scalar.mjs} "$staged/dist/"
+mv "$staged/"{counter.mjs,counter.d.mts,host.mjs,host.d.mts,scalar.mjs,scanner.mjs,scanner.d.mts} "$staged/dist/"
 (
     cd "$aeneas/backends/lean"
     lake env bash -c '
         set -euo pipefail
         export LEAN_PATH="$1${LEAN_PATH:+:$LEAN_PATH}"
         lean -DwarningAsError=true --root="$1" -o "$1/Counter.olean" "$1/Counter.lean"
+        lean -DwarningAsError=true --root="$1" -o "$1/Scanner.olean" "$1/Scanner.lean"
+        lean -DwarningAsError=true --root="$2/proof" "$2/proof/ScannerBounds.lean"
         lean -DwarningAsError=true --root="$2/proof" -o "$1/Bounded.olean" "$2/proof/Bounded.lean"
         lean -DwarningAsError=true --root="$2/proof" -o "$1/CounterValidation.olean" "$2/proof/CounterValidation.lean"
         lean -DwarningAsError=true --run "$2/proof/ValidateCounterMain.lean" \
@@ -66,4 +72,4 @@ mv "$staged/"{counter.mjs,counter.d.mts,host.mjs,host.d.mts,scalar.mjs} "$staged
 mkdir -p "$app/dist" "$app/proof/generated"
 cp "$staged/Counter.lean" "$app/proof/generated/Counter.lean"
 cp "$staged/proof/generated/CounterArtifact.lean" "$app/proof/generated/CounterArtifact.lean"
-cp "$staged/dist/"{counter.mjs,counter.d.mts,host.mjs,host.d.mts,scalar.mjs} "$app/dist/"
+cp "$staged/dist/"{counter.mjs,counter.d.mts,host.mjs,host.d.mts,scalar.mjs,scanner.mjs,scanner.d.mts} "$app/dist/"

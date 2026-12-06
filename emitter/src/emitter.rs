@@ -55,6 +55,14 @@ impl Type {
         matches!(self, Self::Scalar(Scalar::Bool))
     }
 
+    fn byte_slice(&self) -> bool {
+        matches!(self, Self::Slice(element, None) if element.get().unsigned("U8"))
+    }
+
+    fn borrowed_bytes(&self) -> bool {
+        matches!(self, Self::Ref(_, target, Mutability::Shared) if target.get().byte_slice())
+    }
+
     fn builtin(&self, name: &str) -> bool {
         matches!(self, Self::Adt(adt) if adt.builtin.as_deref() == Some(name))
     }
@@ -87,12 +95,15 @@ impl Type {
 fn constant(value: &Constant) -> Result<String> {
     match &value.kind {
         ConstantKind::Integer(IntegerConstant::Unsigned(width, value))
-            if width == "U32" || width == "Usize" =>
+            if width == "U32" || width == "Usize" || width == "U8" =>
         {
-            value
+            let number = value
                 .parse::<u32>()
-                .map(|value| value.to_string())
-                .map_err(|_| format!("integer outside supported range: {value}"))
+                .map_err(|_| format!("integer outside supported range: {value}"))?;
+            if width == "U8" && number > u8::MAX.into() {
+                return Err(format!("integer outside u8 range: {value}"));
+            }
+            Ok(number.to_string())
         }
         ConstantKind::Bool(value) => Ok(value.to_string()),
         ConstantKind::Str(value) => Ok(js_string(value)),
@@ -104,6 +115,7 @@ fn constant(value: &Constant) -> Result<String> {
 enum Helper {
     Scalar,
     Bool,
+    Bytes,
     Index,
     U32,
 }
@@ -115,6 +127,13 @@ impl Helper {
             Self::Bool => {
                 r#"function $bool(value) {
   if (typeof value !== "boolean") throw new TypeError("Expected a Rust bool");
+}"#
+            }
+            Self::Bytes => {
+                r#"function $bytes(value) {
+  if (!(value instanceof Uint8Array) || value.length > 0xffffffff) {
+    throw new TypeError("Expected a Rust byte slice");
+  }
 }"#
             }
             Self::Index => {
@@ -251,12 +270,166 @@ impl Module {
             format!("{BANNER}{}\n", declarations.join("\n")),
         ))
     }
+}
+
+impl Operand {
+    fn ty(&self) -> &Type {
+        match self {
+            Self::Const(value) => value.get().ty.get(),
+            Self::Copy(place, _) | Self::Move(place) => place.ty.get(),
+        }
+    }
+}
+
+struct FunctionEmitter<'a> {
+    module: &'a Module,
+    emission: &'a mut Emission,
+    decl: &'a Declaration,
+    loop_depth: usize,
+    names: BTreeMap<Id, String>,
+    copies: BTreeMap<Id, Id>,
+    uses: BTreeMap<Id, usize>,
+    discarded: BTreeSet<Id>,
+}
+
+fn count_places(node: &Value, counts: &mut BTreeMap<Id, usize>) {
+    match node {
+        Value::Object(fields) => {
+            if let Some(id) = fields.get("Local").and_then(Value::as_u64)
+                && let Ok(id) = Id::try_from(id)
+            {
+                *counts.entry(id).or_default() += 1;
+            }
+            for value in fields.values() {
+                count_places(value, counts);
+            }
+        }
+        Value::Array(items) => {
+            for value in items {
+                count_places(value, counts);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn ignored(statement: &StatementKind) -> bool {
+    matches!(
+        statement,
+        StatementKind::StorageLive(_)
+            | StatementKind::StorageDead(_)
+            | StatementKind::Borrowck(Borrowck::FakeRead(_))
+    )
+}
+
+fn operand_reads(operand: &Operand, id: Id) -> bool {
+    matches!(operand, Operand::Copy(place, _) | Operand::Move(place)
+        if matches!(place.kind, PlaceKind::Local(local) if local == id))
+}
+
+fn direct_read(value: &Rvalue, id: Id) -> bool {
+    match value {
+        Rvalue::Use(operand, _) | Rvalue::UnaryOp(_, operand) => operand_reads(operand, id),
+        Rvalue::BinaryOp(_, left, right) => operand_reads(left, id) || operand_reads(right, id),
+        Rvalue::Aggregate(_, args) => args.iter().any(|arg| operand_reads(arg, id)),
+        _ => false,
+    }
+}
+
+impl<'a> FunctionEmitter<'a> {
+    fn new(module: &'a Module, emission: &'a mut Emission, decl: &'a Declaration) -> Result<Self> {
+        if ["types", "const_generics", "trait_clauses"]
+            .iter()
+            .any(|key| decl.generics.get(*key).is_some_and(|args| !args.is_empty()))
+        {
+            return Err("generic functions are outside the subset".into());
+        }
+        Ok(Self {
+            module,
+            emission,
+            decl,
+            loop_depth: 0,
+            names: BTreeMap::new(),
+            copies: BTreeMap::new(),
+            uses: BTreeMap::new(),
+            discarded: BTreeSet::new(),
+        })
+    }
+
+    fn local(&self, id: Id) -> String {
+        let id = self.copies.get(&id).copied().unwrap_or(id);
+        self.names
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| format!("v{id}"))
+    }
+
+    // Only substitute single-use unnamed local copies within the same block.
+    // A jump, a call before the read, or a write to the source ends the search.
+    fn coalesce(&mut self, dest: &Place, value: &Rvalue, rest: &[Statement]) -> bool {
+        let PlaceKind::Local(temp) = dest.kind else {
+            return false;
+        };
+        if temp == 0 || self.names.contains_key(&temp) || self.uses.get(&temp) != Some(&2) {
+            return false;
+        }
+        let place = match value {
+            Rvalue::Use(Operand::Copy(place, _) | Operand::Move(place), _)
+            | Rvalue::UnaryOp(UnaryOp::Cast(_), Operand::Copy(place, _) | Operand::Move(place)) => {
+                place
+            }
+            Rvalue::Ref(borrow) if dest.ty.get().borrowed_bytes() => {
+                let PlaceKind::Projection(base, Projection::Deref) = &borrow.place.kind else {
+                    return false;
+                };
+                base
+            }
+            _ => return false,
+        };
+        let PlaceKind::Local(source) = place.kind else {
+            return false;
+        };
+        let source = self.copies.get(&source).copied().unwrap_or(source);
+        if source == temp {
+            return false;
+        }
+        for statement in rest {
+            if ignored(&statement.kind) {
+                continue;
+            }
+            let reads = match &statement.kind {
+                StatementKind::Assign(dest, value) => {
+                    if direct_read(value, temp) {
+                        true
+                    } else if matches!(dest.kind, PlaceKind::Local(id) if id != source && id != temp)
+                    {
+                        continue;
+                    } else {
+                        false
+                    }
+                }
+                StatementKind::Call(call) => {
+                    call.call.args.iter().any(|arg| operand_reads(arg, temp))
+                }
+                StatementKind::Switch(switch) => {
+                    let Scrutinee::Value(condition) = &switch.data.scrutinee;
+                    operand_reads(condition, temp)
+                }
+                _ => false,
+            };
+            if reads {
+                self.copies.insert(temp, source);
+            }
+            return reads;
+        }
+        false
+    }
 
     fn place(&self, place: &Place, writing: bool) -> Result<String> {
         match &place.kind {
-            PlaceKind::Local(id) => Ok(format!("v{id}")),
+            PlaceKind::Local(id) => Ok(self.local(*id)),
             PlaceKind::Global(global) if !writing => {
-                let global = lookup(&self.globals, global.id, "global")?;
+                let global = lookup(&self.module.globals, global.id, "global")?;
                 let ty: Untagged<Type> = decode(&global.ty)?;
                 if global.global_kind == "AnonConst" && ty.get().builtin("Str") {
                     let value: Untagged<Constant> = decode(&global.value)?;
@@ -274,7 +447,7 @@ impl Module {
                 let Type::Adt(adt) = base.ty.get() else {
                     return Err("fields require a named record".into());
                 };
-                let fields = self.fields(adt)?;
+                let fields = self.module.fields(adt)?;
                 let field = fields
                     .get(*index)
                     .ok_or_else(|| format!("unknown field {index}"))?;
@@ -293,7 +466,11 @@ impl Module {
             Operand::Move(place) => self.place(place, false),
             Operand::Copy(place, _) => {
                 let ty = place.ty.get();
-                if !(ty.unsigned("U32") || ty.unsigned("Usize") || ty.boolean()) {
+                if !(ty.unsigned("U32")
+                    || ty.unsigned("Usize")
+                    || ty.unsigned("U8")
+                    || ty.boolean())
+                {
                     return Err("copies of non-scalar places are outside the subset".into());
                 }
                 self.place(place, false)
@@ -307,63 +484,47 @@ impl Module {
             .map(|operand| self.operand(operand))
             .collect()
     }
-}
-
-impl Operand {
-    fn ty(&self) -> &Type {
-        match self {
-            Self::Const(value) => value.get().ty.get(),
-            Self::Copy(place, _) | Self::Move(place) => place.ty.get(),
-        }
-    }
-}
-
-struct FunctionEmitter<'a> {
-    module: &'a Module,
-    emission: &'a mut Emission,
-    decl: &'a Declaration,
-}
-
-impl<'a> FunctionEmitter<'a> {
-    fn new(module: &'a Module, emission: &'a mut Emission, decl: &'a Declaration) -> Result<Self> {
-        if ["types", "const_generics", "trait_clauses"]
-            .iter()
-            .any(|key| decl.generics.get(*key).is_some_and(|args| !args.is_empty()))
-        {
-            return Err("generic functions are outside the subset".into());
-        }
-        Ok(Self {
-            module,
-            emission,
-            decl,
-        })
-    }
 
     fn value(&mut self, value: &Rvalue, target: &Type) -> Result<String> {
         let module = self.module;
         match value {
-            Rvalue::Use(value, _) => module.operand(value),
+            Rvalue::Use(value, _) => self.operand(value),
             Rvalue::BinaryOp(op @ (BinaryOp::Eq | BinaryOp::Ne), left, right) => {
                 let both_u32 = left.ty().unsigned("U32") && right.ty().unsigned("U32");
+                let both_u8 = left.ty().unsigned("U8") && right.ty().unsigned("U8");
                 let both_bool = left.ty().boolean() && right.ty().boolean();
-                if !target.boolean() || !(both_u32 || both_bool) {
-                    return Err("equality requires two u32s or two bools and a bool result".into());
+                if !target.boolean() || !(both_u32 || both_u8 || both_bool) {
+                    return Err(
+                        "equality requires matching u8, u32, or bool operands and a bool result"
+                            .into(),
+                    );
                 }
                 let operator = if matches!(op, BinaryOp::Eq) {
                     STRICT_EQ
                 } else {
                     STRICT_NE
                 };
-                let left = module.operand(left)?;
-                let right = module.operand(right)?;
+                let left = self.operand(left)?;
+                let right = self.operand(right)?;
                 Ok(format!("{left} {operator} {right}"))
+            }
+            Rvalue::BinaryOp(BinaryOp::Lt, left, right)
+                if left.ty().unsigned("Usize")
+                    && right.ty().unsigned("Usize")
+                    && target.boolean() =>
+            {
+                Ok(format!(
+                    "{} < {}",
+                    self.operand(left)?,
+                    self.operand(right)?
+                ))
             }
             Rvalue::BinaryOp(op, left, right) => {
                 if !left.ty().unsigned("U32") || !right.ty().unsigned("U32") {
                     return Err("unsupported rvalue: BinaryOp with non-u32 operands".into());
                 }
-                let left = module.operand(left)?;
-                let right = module.operand(right)?;
+                let left = self.operand(left)?;
+                let right = self.operand(right)?;
                 let lowered = match op {
                     BinaryOp::Lt => "$lt",
                     BinaryOp::Gt => "$gt",
@@ -375,9 +536,10 @@ impl<'a> FunctionEmitter<'a> {
                 Ok(format!("{lowered}({left}, {right})"))
             }
             Rvalue::UnaryOp(UnaryOp::Cast(ty), operand)
-                if ty.unsigned("Usize") && operand.ty().unsigned("U32") =>
+                if (ty.unsigned("Usize") && operand.ty().unsigned("U32"))
+                    || (ty.unsigned("U32") && operand.ty().unsigned("U8")) =>
             {
-                module.operand(operand)
+                self.operand(operand)
             }
             Rvalue::Ref(borrow) => {
                 if let Type::Ref(_, base, mutability) = target {
@@ -386,7 +548,15 @@ impl<'a> FunctionEmitter<'a> {
                         && *mutability == Mutability::Shared
                         && (ty.builtin("Str") || matches!(ty, Type::Array(..)))
                     {
-                        return module.place(&borrow.place, false);
+                        return self.place(&borrow.place, false);
+                    }
+                    if matches!(borrow.kind, BorrowKind::Shared)
+                        && target.borrowed_bytes()
+                        && borrow.place.ty.get().byte_slice()
+                        && let PlaceKind::Projection(base, Projection::Deref) = &borrow.place.kind
+                        && base.ty.get().borrowed_bytes()
+                    {
+                        return self.place(base, false);
                     }
                     if matches!(borrow.kind, BorrowKind::Mut | BorrowKind::TwoPhaseMut)
                         && *mutability == Mutability::Mut
@@ -394,13 +564,13 @@ impl<'a> FunctionEmitter<'a> {
                         && matches!(borrow.place.kind, PlaceKind::Local(_))
                     {
                         module.fields(adt)?;
-                        return module.place(&borrow.place, false);
+                        return self.place(&borrow.place, false);
                     }
                 }
                 Err("unsupported rvalue: Ref".into())
             }
             Rvalue::Aggregate(shape, operands) => {
-                let values = module.operands(operands)?;
+                let values = self.operands(operands)?;
                 match shape {
                     Aggregate::Array(ty, _, _) if ty.get().unsigned("U32") => {
                         Ok(format!("[{}]", values.join(", ")))
@@ -436,7 +606,7 @@ impl<'a> FunctionEmitter<'a> {
         let decl = lookup(&self.module.functions, id, "callee")?;
         let meta = &decl.item_meta;
         let name = short_name(meta)?;
-        let args = self.module.operands(&call.args)?;
+        let args = self.operands(&call.args)?;
         let joined = args.join(", ");
         if meta.is_local && meta.is_extern {
             let signature: Signature = decode(&decl.signature)?;
@@ -484,6 +654,28 @@ impl<'a> FunctionEmitter<'a> {
                 return Err("generic call".into());
             }
             return Ok(format!("$f{}({joined})", decl.def_id));
+        }
+        match (meta.name.as_slice(), name, call.args.as_slice()) {
+            ([root, slice, PathPart::Other(_), _], "len", [receiver])
+                if root.ident() == Some("core")
+                    && slice.ident() == Some("slice")
+                    && receiver.ty().borrowed_bytes()
+                    && destination.unsigned("Usize") =>
+            {
+                return Ok(format!("{}.length", args[0]));
+            }
+            ([root, slice, index, PathPart::Other(_), _], "index", [offset, receiver])
+                if root.ident() == Some("core")
+                    && slice.ident() == Some("slice")
+                    && index.ident() == Some("index")
+                    && offset.ty().unsigned("Usize")
+                    && receiver.ty().borrowed_bytes()
+                    && matches!(destination, Type::Ref(_, value, Mutability::Shared) if value.get().unsigned("U8")) =>
+            {
+                self.emission.helpers.insert(Helper::Index);
+                return Ok(format!("$index({}, {})", args[1], args[0]));
+            }
+            _ => {}
         }
         if let [root, owner, PathPart::Other(_), _] = meta.name.as_slice()
             && root.ident() == Some("core")
@@ -533,76 +725,153 @@ impl<'a> FunctionEmitter<'a> {
             {
                 return Err("expected a Boolean false branch and a true fallback".into());
             }
-            lines.push(format!(
-                "{indent}if ({}) {{",
-                self.module.operand(condition)?
-            ));
+            let condition = self.operand(condition)?;
+            if self.module.bindings.readable_locals {
+                let when_true_empty = when_true.statements.iter().all(|stmt| ignored(&stmt.kind));
+                let when_false_empty = when_false.statements.iter().all(|stmt| ignored(&stmt.kind));
+                if when_true_empty || when_false_empty {
+                    let (test, branch) = if when_true_empty {
+                        (format!("!{condition}"), when_false)
+                    } else {
+                        (condition, when_true)
+                    };
+                    lines.push(format!("{indent}if ({test}) {{"));
+                    self.block(branch, depth + 1, lines)?;
+                    lines.push(format!("{indent}}}"));
+                    return Ok(());
+                }
+            }
+            lines.push(format!("{indent}if ({condition}) {{"));
             self.block(when_true, depth + 1, lines)?;
             lines.push(format!("{indent}}} else {{"));
             self.block(when_false, depth + 1, lines)?;
             lines.push(format!("{indent}}}"));
             return Ok(());
         }
-        if !condition.ty().unsigned("U32") {
-            return Err("only bool and u32 switches are supported".into());
-        }
+        let width = if condition.ty().unsigned("U32") {
+            "U32"
+        } else if condition.ty().unsigned("U8") {
+            "U8"
+        } else {
+            return Err("only bool, u8 and u32 switches are supported".into());
+        };
 
         let mut labels = vec![Vec::new(); switch.branches.len()];
         let mut seen = BTreeSet::new();
         for (label, branch) in &switch.data.branches {
             let label = label.get();
-            if !label.ty.get().unsigned("U32")
-                || !matches!(&label.kind, ConstantKind::Integer(IntegerConstant::Unsigned(width, _)) if width == "U32")
+            if !label.ty.get().unsigned(width)
+                || !matches!(&label.kind, ConstantKind::Integer(IntegerConstant::Unsigned(kind, _)) if kind == width)
             {
-                return Err("u32 switch requires u32 labels".into());
+                return Err("integer switch labels must match the scrutinee width".into());
             }
             let label = constant(label)?;
             if !seen.insert(label.clone()) {
-                return Err("duplicate u32 switch label".into());
+                return Err("duplicate integer switch label".into());
             }
             labels
                 .get_mut(*branch)
-                .ok_or("missing u32 switch branch")?
+                .ok_or("missing integer switch branch")?
                 .push(format!("case {label}:"));
         }
         labels
             .get_mut(switch.data.fallback)
-            .ok_or("missing u32 switch default")?
+            .ok_or("missing integer switch default")?
             .push("default:".into());
         if labels.iter().any(Vec::is_empty) {
-            return Err("unreferenced u32 switch branch".into());
+            return Err("unreferenced integer switch branch".into());
         }
 
-        lines.push(format!(
-            "{indent}switch ({}) {{",
-            self.module.operand(condition)?
-        ));
+        lines.push(format!("{indent}switch ({}) {{", self.operand(condition)?));
         for (labels, arm) in labels.iter().zip(&switch.branches) {
-            for label in labels {
+            let (last, preceding) = labels.split_last().ok_or("missing switch labels")?;
+            for label in preceding {
                 lines.push(format!("{indent}  {label}"));
             }
-            lines.push(format!("{indent}  {{"));
+            lines.push(format!("{indent}  {last} {{"));
             self.block(arm, depth + 2, lines)?;
-            lines.push(format!("{indent}    break;"));
+            let ends_with_jump = arm
+                .statements
+                .iter()
+                .rev()
+                .find(|stmt| !ignored(&stmt.kind))
+                .is_some_and(|stmt| {
+                    matches!(
+                        stmt.kind,
+                        StatementKind::Return
+                            | StatementKind::Panic(_)
+                            | StatementKind::Break(_)
+                            | StatementKind::Continue(_)
+                    )
+                });
+            if !ends_with_jump {
+                lines.push(format!("{indent}    break;"));
+            }
             lines.push(format!("{indent}  }}"));
         }
         lines.push(format!("{indent}}}"));
         Ok(())
     }
 
+    // Forward a result into an immediately following local assignment or
+    // return. The expression still runs at the original statement's position.
+    fn assignment(
+        &mut self,
+        dest: &Place,
+        rhs: &str,
+        rest: &[Statement],
+        indent: &str,
+        lines: &mut Vec<String>,
+    ) -> Result<usize> {
+        if self.module.bindings.readable_locals
+            && let PlaceKind::Local(temp) = dest.kind
+            && !self.names.contains_key(&temp)
+            && let Some((index, next)) = rest
+                .iter()
+                .enumerate()
+                .find(|(_, next)| !ignored(&next.kind))
+        {
+            let code = match &next.kind {
+                StatementKind::Assign(slot, Rvalue::Use(operand, _))
+                    if temp != 0
+                        && self.uses.get(&temp) == Some(&2)
+                        && matches!(slot.kind, PlaceKind::Local(id) if id != temp)
+                        && operand_reads(operand, temp) =>
+                {
+                    self.operand(operand)?;
+                    self.discarded.insert(temp);
+                    Some(format!("{} = {rhs};", self.place(slot, true)?))
+                }
+                StatementKind::Return if temp == 0 => Some(format!("return {rhs};")),
+                _ => None,
+            };
+            if let Some(code) = code {
+                lines.push(format!("{indent}{code}"));
+                return Ok(index + 1);
+            }
+        }
+        lines.push(format!("{indent}{} = {rhs};", self.place(dest, true)?));
+        Ok(0)
+    }
+
     fn block(&mut self, block: &Block, depth: usize, lines: &mut Vec<String>) -> Result<()> {
         let indent = "  ".repeat(depth);
-        for statement in &block.statements {
+        let mut resume = 0;
+        for (position, statement) in block.statements.iter().enumerate() {
+            if position < resume {
+                continue;
+            }
+            let rest = &block.statements[position + 1..];
             match &statement.kind {
                 StatementKind::StorageLive(_)
                 | StatementKind::StorageDead(_)
                 | StatementKind::Borrowck(Borrowck::FakeRead(_)) => {}
                 StatementKind::Assign(dest, value) => {
-                    lines.push(format!(
-                        "{indent}{} = {};",
-                        self.module.place(dest, true)?,
-                        self.value(value, dest.ty.get())?
-                    ));
+                    let rhs = self.value(value, dest.ty.get())?;
+                    if !self.module.bindings.readable_locals || !self.coalesce(dest, value, rest) {
+                        resume =
+                            position + 1 + self.assignment(dest, &rhs, rest, &indent, lines)?;
+                    }
                 }
                 StatementKind::Call(statement) => {
                     if statement.on_unwind.statements.iter().any(|item| {
@@ -617,12 +886,37 @@ impl<'a> FunctionEmitter<'a> {
                     }
                     let dest = &statement.dest;
                     let call = self.call(&statement.call, dest.ty.get())?;
-                    lines.push(format!(
-                        "{indent}{} = {call};",
-                        self.module.place(dest, true)?
-                    ));
+                    resume = position + 1 + self.assignment(dest, &call, rest, &indent, lines)?;
                 }
                 StatementKind::Switch(switch) => self.switch(switch, depth, lines)?,
+                StatementKind::Loop(body) => {
+                    let first_line = lines.len();
+                    lines.push(format!("{indent}$loop{}: while (true) {{", self.loop_depth));
+                    self.loop_depth += 1;
+                    self.block(body, depth + 1, lines)?;
+                    self.loop_depth -= 1;
+                    if self.module.bindings.readable_locals
+                        && lines.len() > first_line + 1
+                        && lines.last()
+                            == Some(&format!("{indent}  continue $loop{};", self.loop_depth))
+                    {
+                        lines.pop();
+                    }
+                    lines.push(format!("{indent}}}"));
+                }
+                StatementKind::Break(level) | StatementKind::Continue(level) => {
+                    let target = self
+                        .loop_depth
+                        .checked_sub(1)
+                        .and_then(|depth| depth.checked_sub(*level))
+                        .ok_or("loop jump has no target")?;
+                    let action = if matches!(&statement.kind, StatementKind::Break(_)) {
+                        "break"
+                    } else {
+                        "continue"
+                    };
+                    lines.push(format!("{indent}{action} $loop{target};"));
+                }
                 StatementKind::Return => lines.push(format!("{indent}return v0;")),
                 StatementKind::Panic(panic) => {
                     let llbc::Function::Regular(reference) = &panic.call.func;
@@ -647,12 +941,25 @@ impl<'a> FunctionEmitter<'a> {
         };
         let Locals { arg_count, locals } = body.locals;
         let by_index: BTreeMap<_, _> = locals.iter().map(|local| (local.index, local)).collect();
-        let args: Vec<_> = (1..=arg_count).map(|index| format!("v{index}")).collect();
-        let local_names: Vec<_> = by_index
-            .keys()
-            .filter(|&&index| index == 0 || index > arg_count)
-            .map(|index| format!("v{index}"))
-            .collect();
+        if self.module.bindings.readable_locals {
+            count_places(&self.decl.body, &mut self.uses);
+            let mut taken = BTreeSet::new();
+            let reserved = "await yield let eval arguments Error undefined enum implements interface package private protected public static class const delete function in instanceof new this throw typeof var void with null true false case catch default do else export extends finally for if import return super switch try while break continue debugger";
+            for local in &locals {
+                if local.index != 0
+                    && let Some(name) = &local.name
+                    && identifier(name).is_ok()
+                    && !reserved.split_ascii_whitespace().any(|word| word == name)
+                    && !name
+                        .strip_prefix('v')
+                        .is_some_and(|suffix| suffix.parse::<Id>().is_ok())
+                    && taken.insert(name)
+                {
+                    self.names.insert(local.index, name.clone());
+                }
+            }
+        }
+        let args: Vec<_> = (1..=arg_count).map(|index| self.local(index)).collect();
         let mut lines = vec![format!(
             "function $f{}({}) {{",
             self.decl.def_id,
@@ -665,6 +972,7 @@ impl<'a> FunctionEmitter<'a> {
                 let (ty, validator, helper) = match local.ty.get().public_type() {
                     Some("number") => ("number", "$u32", Helper::U32),
                     Some("boolean") => ("boolean", "$bool", Helper::Bool),
+                    _ if local.ty.get().borrowed_bytes() => ("Uint8Array", "$bytes", Helper::Bytes),
                     _ => return Err("public inputs must be u32 or bool".into()),
                 };
                 self.emission.helpers.insert(helper);
@@ -674,11 +982,31 @@ impl<'a> FunctionEmitter<'a> {
                     identifier(local.name.as_deref().unwrap_or(arg))?
                 ));
             }
-            let ret = lookup(&by_index, 0, "return place")?
-                .ty
-                .get()
-                .public_type()
-                .ok_or_else(|| "public results must be u32, bool or unit".to_owned())?;
+            let ret = lookup(&by_index, 0, "return place")?.ty.get();
+            let ret = if let Some(ty) = ret.public_type() {
+                ty.to_owned()
+            } else if let Type::Adt(adt) = ret {
+                let fields = self.module.fields(adt)?;
+                let record = lookup(&self.module.records, adt.id, "record")?;
+                let RecordKind::Struct(shape) = decode(&record.kind)?;
+                let entries = fields
+                    .iter()
+                    .zip(&shape)
+                    .map(|(name, field)| {
+                        format!(
+                            "{name}: {}",
+                            if field.ty.get().boolean() {
+                                "boolean"
+                            } else {
+                                "number"
+                            }
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                format!("{{ {} }}", entries.join("; "))
+            } else {
+                return Err("unsupported public result".into());
+            };
             Some(format!(
                 "export function {export}({}): {ret};",
                 params.join(", ")
@@ -686,8 +1014,20 @@ impl<'a> FunctionEmitter<'a> {
         } else {
             None
         };
-        lines.push(format!("  let {};", local_names.join(", ")));
+        let declaration = lines.len();
         self.block(&body.body, 1, &mut lines)?;
+        let local_names: Vec<_> = by_index
+            .keys()
+            .filter(|&&index| {
+                (index == 0 || index > arg_count)
+                    && !self.copies.contains_key(&index)
+                    && !self.discarded.contains(&index)
+            })
+            .map(|&index| self.local(index))
+            .collect();
+        if !local_names.is_empty() {
+            lines.insert(declaration, format!("  let {};", local_names.join(", ")));
+        }
         lines.push("}".into());
         Ok((lines.join("\n"), typing))
     }

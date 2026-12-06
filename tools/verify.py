@@ -39,13 +39,13 @@ def verify_browser(chrome, no_sandbox, profile):
             thread.join()
 
 
-def extract_fixture(name, bundle, rust_env, temp):
+def extract_fixture(name, bundle, rust_env, temp, source=None):
     llbc = temp / f"{name}.llbc"
     subprocess.run(
         [bundle / "charon", "rustc", "--preset=aeneas", "--sysroot=default",
          "--no-dedup-serialized-ast", f"--dest-file={llbc}", "--",
          "--crate-type=lib", "--edition=2024", "-C", "overflow-checks=on",
-         ROOT / "tools" / f"{name}.rs"],
+         source if source is not None else ROOT / "tools" / f"{name}.rs"],
         cwd=ROOT, check=True, env=rust_env,
     )
     return llbc
@@ -81,6 +81,27 @@ def verify_branching(bundle, rust_env, temp):
     run(["node", "tools/branching.mjs", native, output])
 
 
+def verify_scanner(bundle, rust_env, temp):
+    llbc = extract_fixture("scanner", bundle, rust_env, temp, ROOT / "src/scanner.rs")
+    baseline = temp / "scanner-baseline.mjs"
+    native = temp / "scanner-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run([ROOT / "target/emitter/debug/llbc-emit-js", llbc, baseline, ROOT / "bindings.json"])
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/scanner_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/scanner.mjs", native, ROOT / "dist/scanner.mjs", baseline,
+         ROOT / "dist/scalar.mjs"])
+    index_fixture = emit_fixture("byte_index", bundle, rust_env, temp)
+    run(["node", "--input-type=module", "-e", """
+        import assert from 'node:assert/strict';
+        import { pathToFileURL } from 'node:url';
+        const { read_byte } = await import(pathToFileURL(process.argv[1]));
+        assert.equal(read_byte(Uint8Array.of(4, 255), 1), 255);
+        assert.throws(() => read_byte(Uint8Array.of(4), 1), /^Error: Rust panic$/);
+        assert.throws(() => read_byte(Uint8Array.of(), 0xffffffff), /^Error: Rust panic$/);
+    """, index_fixture])
+
+
 def main():
     parser = argparse.ArgumentParser(description="Check Rust, generated JavaScript, Lean and the DOM.")
     parser.add_argument("--aeneas-dir", type=Path, required=True, help="unpacked pinned Aeneas release")
@@ -106,6 +127,7 @@ def main():
         shutil.copyfile(ROOT / "dist/scalar.mjs", temp / "scalar.mjs")
         run(["node", "tools/checked_add.mjs", emit_fixture("checked_add", bundle, native_env, temp)])
         verify_branching(bundle, native_env, temp)
+        verify_scanner(bundle, native_env, temp)
         verify_rejection("unsupported", "remainder: unsupported rvalue: BinaryOp",
                          bundle, native_env, temp)
         verify_rejection("unsupported_match", "signed_match: unsupported LLBC shape: unknown variant `Signed`",
