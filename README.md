@@ -21,6 +21,10 @@ Open [the counter](http://127.0.0.1:8000/browser/) or [the browser test](http://
 
 ## Rebuild and verify
 
+For the clean-checkout Linux CI recipe, pinned archive checksums, and the full
+list of checks, see [reproducible verification](CI.md). Pull requests and pushes
+to `main` run that same suite in GitHub Actions.
+
 Install rustup and elan. Unpack the [pinned Aeneas bundle](https://github.com/AeneasVerif/aeneas/releases/tag/nightly-2026.12.06-7d2dc39) for your platform into `../aeneas-bundle`. The bundle contains both Aeneas and its matching Charon. Use a local Chrome or Chromium executable.
 
 ```sh
