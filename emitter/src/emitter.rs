@@ -1,6 +1,7 @@
 //! JavaScript lowering for the counter subset. Unknown shapes fail at emission.
 
 use crate::llbc::{self, *};
+use crate::scalar_bindings::{CHECKED_U32_ADD, SCALAR_IMPORT};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -110,9 +111,7 @@ enum Helper {
 impl Helper {
     fn source(self) -> &'static str {
         match self {
-            Self::Scalar => {
-                r#"import { addU32 as $add, subU32 as $sub, ltU32 as $lt, gtU32 as $gt } from "./scalar.mjs";"#
-            }
+            Self::Scalar => SCALAR_IMPORT,
             Self::Bool => {
                 r#"function $bool(value) {
   if (typeof value !== "boolean") throw new TypeError("Expected a Rust bool");
@@ -353,7 +352,7 @@ impl<'a> FunctionEmitter<'a> {
                 let lowered = match op {
                     BinaryOp::Lt => "$lt",
                     BinaryOp::Gt => "$gt",
-                    BinaryOp::Add(Overflow::Panic) if target.unsigned("U32") => "$add",
+                    BinaryOp::Add(Overflow::Panic) if target.unsigned("U32") => CHECKED_U32_ADD,
                     BinaryOp::Sub(Overflow::Panic) if target.unsigned("U32") => "$sub",
                     _ => return Err("unsupported rvalue: BinaryOp".into()),
                 };
