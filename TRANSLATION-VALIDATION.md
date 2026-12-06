@@ -1,0 +1,105 @@
+# Counter JavaScript translation validation
+
+The build now checks a certificate connecting the exact generated `counter.mjs`
+text to the Aeneas model from the same build. The Rust emitter is not trusted by
+this check. This is a first, deliberately narrow translation-validation milestone,
+not a proof of the general LLBC emitter or of an ECMAScript engine.
+
+## What Lean checks
+
+`proof/CounterValidation.lean` defines a parser, an executable interpreter, and
+the semantic proofs. The parser consumes the entire module, including its import,
+input guards, function bodies, and export mapping. It accepts a line-oriented
+subset with explicit semicolons. It preserves line boundaries to reject automatic
+semicolon insertion changes such as `return` followed by a newline. Decimal
+literals and generated identifiers must have canonical spellings.
+
+Acceptance currently requires equality with one explicit reference AST, including
+the current function IDs and temporary names. This intentionally rejects many
+equivalent programs. The reference AST is **not assumed correct**: Lean proves by
+symbolically executing it that both public exports implement the freshly generated
+Aeneas functions, for every `U32` input and Boolean direction. Changing this AST
+requires rechecking that semantic proof. This is more restrictive than a general
+semantic equivalence checker, but unlike a golden-text comparison it has a proved
+connection to the source model.
+
+The interpreter represents locals separately from a heap. Record allocation
+creates a fresh heap entry; assignment of a reference preserves its address;
+field writes update that heap entry. Thus the wrapper/method proof checks the
+actual aliasing path through the allocated counter rather than replacing mutable
+records with value copies. Calls receive fresh locals and share the heap. Returns
+propagate out of branches. Execution has a fixed fuel bound of 64; the equivalence
+proof checks that this is sufficient for the accepted counter program.
+
+`proof/ValidateCounterMain.lean` reads the generated file and writes a certificate
+containing its exact text as a Lean string. A separate Lean invocation checks:
+
+- `CounterArtifact.bytes_match`: the embedded text equals the independently read
+  browser artifact (`include_str "../../dist/counter.mjs"`). Staging mirrors the
+  repository layout so the same certificate can be rechecked against `dist/`.
+- `CounterArtifact.characters_match`: an explicit character list reconstructs
+  that exact text. Kernel evaluation checks this bridge so that parsing need not
+  repeatedly expand UTF-8 conversions.
+- `CounterArtifact.parses`: the embedded text parses to the proved reference AST,
+  established by rewriting through the character-list bridge and kernel reduction
+  of the parser. The explicit list is checked input data, not a trusted tokenizer.
+- `CounterArtifact.update_implements_model`: execution of the exported `update`
+  agrees with `CounterModel.update_count`, with the result represented as a JS
+  numeric value.
+- `CounterArtifact.update_mut_implements_model`: the corresponding result for
+  `update_mut`, including allocation, shared object references, and mutation.
+- `CounterArtifact.update_mut_bounded`: composing the equivalence theorem with
+  the existing Aeneas bounds proof establishes normal termination and a numeric
+  result at most 10 when the initial count is at most 10. Non-negativity follows
+  from the `U32` representation.
+
+The IO driver's Boolean preflight check is not a trusted proof. A forged output
+certificate must still pass the kernel's independent parse-equality check. There
+is no `sorry`, new axiom, or `native_decide` in this validation path. The build
+prints theorem axioms and keeps the checked certificate at
+`proof/generated/CounterArtifact.lean`. It publishes generated browser files only
+after validation succeeds.
+
+## Remaining assumptions
+
+The target interpreter is an abstract semantics for the accepted JavaScript
+subset. Its numeric values are mathematical `U32` values, and its scalar calls
+use Aeneas's checked arithmetic contracts. It does not formalize IEEE-754 or prove
+that a browser implements ECMAScript. Interpreting this result as a claim about
+browser execution assumes:
+
+- JavaScript numbers faithfully represent the relevant `u32` integers, and the
+  imported `scalar.mjs` functions implement the modeled comparisons and checked
+  arithmetic. The existing scalar expression proof and BigInt tests support
+  this boundary; the new certificate embeds the counter module, not `scalar.mjs`.
+- Standard JavaScript behavior for function calls, lexical locals, branches,
+  returns, fresh objects, ordinary data properties, and unmodified built-ins used
+  by the input guards. The public inputs are valid `u32` numbers and Booleans.
+- Rust, Charon, and Aeneas faithfully produce the checked source model. The
+  validator compares against the model generated in the current build, not a
+  handwritten replacement for it.
+- Lean's kernel and the standard axioms reported by `#print axioms` are sound.
+
+The certificate does not cover `host.mjs`, TypeScript declarations, the event
+handler, DOM rendering, npm formatting, arbitrary external object inputs, resource
+exhaustion in a real browser, or hostile modification of the page environment.
+In particular, the page-level induction over click events remains future work.
+
+## Running and testing
+
+Use the pinned toolchain setup in `README.md`, then run:
+
+```sh
+bash tools/build.sh /path/to/aeneas-bundle
+```
+
+The build compiles the model and validator, generates and kernel-checks the
+artifact certificate, and runs `tools/test_validation.py`. The mutation checks
+reject altered arithmetic, comparisons, bounds, branches, object writes and
+aliases, callees, exports, guards, imports, newline-sensitive returns, ambiguous
+numeric spellings, missing semicolons, extra statements, trailing effects,
+duplicate modules, and truncation. A separate test bypasses the IO preflight and
+asks the kernel to accept a forged parse certificate; it must fail.
+
+`python3 tools/verify.py --aeneas-dir ... --chrome ...` runs this build plus the
+existing scalar, native differential, TypeScript, rejection, and browser checks.

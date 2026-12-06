@@ -17,3 +17,9 @@ These theorems quantify over arbitrary expressions in the defined grammar. The e
 The JavaScript evaluator models the supported expression forms and the arithmetic contracts of the module's handwritten JavaScript helpers. The result for executed JavaScript assumes valid `u32` inputs and that JavaScript evaluation, the helpers, and the module wrappers implement those models. The build tests helper and wrapper behaviour directly with Node using a BigInt reference, including both arithmetic trap cases.
 
 Charon extraction, the Rust emitter's LLBC decoding and selection of helper calls, and its remaining control flow, record, and host lowering are outside the theorem. The native differential and Chromium tests exercise that integration. The three emission theorems use only Lean's standard axioms `propext`, `Classical.choice`, and `Quot.sound`.
+
+The separate [counter translation validator](TRANSLATION-VALIDATION.md) checks the
+current counter module's control flow, helper selection, calls, and record
+mutation against its Aeneas model under an abstract JavaScript semantics. It does
+not extend these general scalar theorems to arbitrary LLBC programs or verify the
+host module.

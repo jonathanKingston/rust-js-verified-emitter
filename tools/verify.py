@@ -65,7 +65,7 @@ def main():
     args = parser.parse_args()
     run = partial(subprocess.run, cwd=ROOT, check=True)
     run(["bash", "tools/build.sh", args.aeneas_dir.resolve()])
-    print("Lean checked general scalar emission and the existing Rust model proofs.", flush=True)
+    print("Lean checked scalar emission, Rust model proofs, and the counter JavaScript translation certificate.", flush=True)
     run(["node", "tools/scalars.mjs"])
     toolchain = re.search(r'^channel = "([^"]+)"$', (ROOT / "rust-toolchain.toml").read_text(), re.M)[1]
     native_env = dict(os.environ, RUSTUP_TOOLCHAIN=toolchain)

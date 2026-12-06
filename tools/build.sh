@@ -39,15 +39,23 @@ trap 'rm -rf -- "$staged"' EXIT
     "$emitter" "$staged/host.llbc" "$staged/host.mjs" bindings.json
 )
 "$aeneas/aeneas" -backend lean "$staged/counter.llbc" -dest "$staged" -namespace CounterModel
+mkdir -p "$staged/proof/generated" "$staged/dist"
+mv "$staged/"{counter.mjs,counter.d.mts,host.mjs,host.d.mts,scalar.mjs} "$staged/dist/"
 (
     cd "$aeneas/backends/lean"
     lake env bash -c '
         set -euo pipefail
         export LEAN_PATH="$1${LEAN_PATH:+:$LEAN_PATH}"
         lean -DwarningAsError=true --root="$1" -o "$1/Counter.olean" "$1/Counter.lean"
-        lean -DwarningAsError=true "$2"
-    ' _ "$staged" "$app/proof/Bounded.lean"
+        lean -DwarningAsError=true --root="$2/proof" -o "$1/Bounded.olean" "$2/proof/Bounded.lean"
+        lean -DwarningAsError=true --root="$2/proof" -o "$1/CounterValidation.olean" "$2/proof/CounterValidation.lean"
+        lean -DwarningAsError=true --run "$2/proof/ValidateCounterMain.lean" \
+            "$1/dist/counter.mjs" "$1/proof/generated/CounterArtifact.lean"
+        lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/CounterArtifact.lean"
+        python3 "$2/tools/test_validation.py" "$1/dist/counter.mjs" "$2/proof/ValidateCounterMain.lean"
+    ' _ "$staged" "$app"
 )
 mkdir -p "$app/dist" "$app/proof/generated"
 cp "$staged/Counter.lean" "$app/proof/generated/Counter.lean"
-cp "$staged/"{counter.mjs,counter.d.mts,host.mjs,host.d.mts,scalar.mjs} "$app/dist/"
+cp "$staged/proof/generated/CounterArtifact.lean" "$app/proof/generated/CounterArtifact.lean"
+cp "$staged/dist/"{counter.mjs,counter.d.mts,host.mjs,host.d.mts,scalar.mjs} "$app/dist/"

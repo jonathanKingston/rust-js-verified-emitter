@@ -47,6 +47,7 @@ On Linux, substitute the Linux executable path. To rebuild JavaScript, declarati
 
 - Lean proves that scalar expression lowering preserves evaluation and that parsing the printed JavaScript expression reconstructs its AST. Node checks the generated scalar exports against exact BigInt arithmetic over 49 operand pairs, including overflow and underflow.
 - Lean proves that the free function, mutable method, and public Rust wrapper succeed and preserve the `0..=10` bound under the valid-start assumption.
+- Lean parses the exact generated counter JavaScript and checks a translation-validation certificate: both public exports agree with the freshly generated Aeneas model under an abstract JavaScript semantics. The certificate carries the existing bounds theorem to that semantics. The validator intentionally accepts only the current counter AST; see [its guarantees and assumptions](TRANSLATION-VALIDATION.md).
 - Native Rust and generated JS agree on 30 transitions for each of the two entry points, including all in-range states and some boundary unsigned integers. The JS boundary rejects invalid scalar inputs. A valid Rust remainder fixture is rejected at emission.
 - TypeScript accepts the generated declarations. Chromium drives the real DOM counter, loads the npm formatter, catches explicit and bounds-check Rust panics, and still handles clicks on a later event-loop turn.
 
@@ -54,10 +55,11 @@ On Linux, substitute the Linux executable path. To rebuild JavaScript, declarati
 
 The Rust emitter in `emitter/` uses Serde to decode the supported LLBC shapes into typed Rust nodes and emits the same ES modules and TypeScript declarations as the prototype. Python remains in the verification and cache setup scripts. The emitter intentionally supports a small subset of this Charon version's untagged JSON. It handles the demo's Boolean branches, checked `u32` arithmetic, simple records with scalar fields, direct function calls, simple mutable record borrows, string literals and typed host imports. The panic fixture also exercises checked indexing on a fixed array and literal panic lowering. There is no general Rust memory model, standard library implementation, Rust unwinder, or Web IDL generator. The generated exception is the generic JavaScript `Error("Rust panic")`. It does not run Rust cleanup or preserve the original payload.
 
-Lean checks the Aeneas model, trusting the Charon and Aeneas translations and the imported scalar model. The theorem axioms are `propext`, `Classical.choice` and `Quot.sound`. Differential and end-to-end tests cover broader compiler and browser behaviour. Host declarations assume the handwritten JS functions honour their Rust signatures.
+Lean checks the Aeneas model, trusting the Charon and Aeneas translations and the imported scalar model. The counter translation validator additionally connects the emitted module to that model in an abstract semantics with heap mutation and checked-u32 helper contracts. This does not prove ECMAScript engine behavior, the helper implementations, or browser glue. The theorem axioms are `propext`, `Classical.choice` and `Quot.sound`. Differential and end-to-end tests cover broader compiler and browser behaviour. Host declarations assume the handwritten JS functions honour their Rust signatures.
 
 ## Project notes
 
 - [Scalar emission proof and its assumptions](EMISSION-PROOF.md)
+- [Counter translation validation and its assumptions](TRANSLATION-VALIDATION.md)
 - [Syntax and lowering roadmap](ROADMAP.md)
 - [Topcoat reuse and fixture coverage](TOPCOAT-COVERAGE.md)
