@@ -8,7 +8,9 @@ The generated Rust render function calls two manifest-declared ES-module imports
 
 ## Run the included browser build
 
-From the unpacked project directory, using Node 20 or later and Python 3.10 or later:
+The project ZIP includes a generated browser build. If you cloned the Git repository, follow [Rebuild and verify](#rebuild-and-verify) first to generate `dist/`.
+
+From the project directory, using Node 20 or later and Python 3.10 or later:
 
 ```sh
 npm ci
