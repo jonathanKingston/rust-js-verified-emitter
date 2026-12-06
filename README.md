@@ -57,6 +57,11 @@ On Linux, substitute the Linux executable path. To rebuild JavaScript, declarati
 
 ## Scope and proof assumptions
 
+The compiler also supports equality and inequality on `bool` and `u32`,
+short-circuit Boolean expressions, and `u32` matches with constant patterns.
+The [scalar branching proofs](EMISSION-PROOF.md#scalar-equality-and-branching)
+describe the operations and their assumptions.
+
 The Rust emitter in `emitter/` uses Serde to decode the supported LLBC shapes into typed Rust nodes and emits the same ES modules and TypeScript declarations as the prototype. Python remains in the verification and cache setup scripts. The emitter intentionally supports a small subset of this Charon version's untagged JSON. It handles the demo's Boolean branches, checked `u32` arithmetic, simple records with scalar fields, direct function calls, simple mutable record borrows, string literals and typed host imports. The panic fixture also exercises checked indexing on a fixed array and literal panic lowering. There is no general Rust memory model, standard library implementation, Rust unwinder, or Web IDL generator. The generated exception is the generic JavaScript `Error("Rust panic")`. It does not run Rust cleanup or preserve the original payload.
 
 Lean checks the Aeneas model, trusting the Charon and Aeneas translations and the imported scalar model. The counter translation validator additionally connects the emitted module to that model in an abstract semantics with heap mutation and checked-u32 helper contracts. This does not prove ECMAScript engine behavior, the helper implementations, or browser glue. The theorem axioms are `propext`, `Classical.choice` and `Quot.sound`. Differential and end-to-end tests cover broader compiler and browser behaviour. Host declarations assume the handwritten JS functions honour their Rust signatures.

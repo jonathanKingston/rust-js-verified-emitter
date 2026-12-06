@@ -25,6 +25,7 @@ trap 'rm -rf -- "$staged"' EXIT
     lean -DwarningAsError=true --root=proof -o "$staged/ScalarEmitter.olean" proof/ScalarEmitter.lean
     export LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}"
     lean -DwarningAsError=true --root=proof -o "$staged/LlbcCheckedAdd.olean" proof/LlbcCheckedAdd.lean
+    lean -DwarningAsError=true --root=proof -o "$staged/ScalarBranching.olean" proof/ScalarBranching.lean
     lean -DwarningAsError=true --run proof/ScalarEmitMain.lean > "$staged/scalar.mjs"
     lean -DwarningAsError=true --run proof/ScalarEmitMain.lean --rust > "$staged/scalar_bindings.rs"
     if ! diff -u emitter/src/scalar_bindings.rs "$staged/scalar_bindings.rs"; then

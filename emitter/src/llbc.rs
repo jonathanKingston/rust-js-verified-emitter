@@ -268,6 +268,8 @@ pub enum Rvalue {
 
 #[derive(Deserialize)]
 pub enum BinaryOp {
+    Eq,
+    Ne,
     Lt,
     Gt,
     Add(Overflow),
