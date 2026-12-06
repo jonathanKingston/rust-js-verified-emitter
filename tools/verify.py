@@ -39,36 +39,46 @@ def verify_browser(chrome, no_sandbox, profile):
             thread.join()
 
 
-def verify_rejection(bundle, rust_env, temp):
-    llbc = temp / "unsupported.llbc"
-    output = temp / "unsupported.mjs"
+def extract_fixture(name, bundle, rust_env, temp):
+    llbc = temp / f"{name}.llbc"
     subprocess.run(
         [bundle / "charon", "rustc", "--preset=aeneas", "--sysroot=default",
          "--no-dedup-serialized-ast", f"--dest-file={llbc}", "--",
-         "--crate-type=lib", "--edition=2024", ROOT / "tools/unsupported.rs"],
+         "--crate-type=lib", "--edition=2024", "-C", "overflow-checks=on",
+         ROOT / "tools" / f"{name}.rs"],
         cwd=ROOT, check=True, env=rust_env,
     )
+    return llbc
+
+
+def verify_rejection(name, diagnostic, bundle, rust_env, temp):
+    llbc = extract_fixture(name, bundle, rust_env, temp)
+    output = temp / f"{name}.mjs"
     result = subprocess.run(
         [ROOT / "target/emitter/debug/llbc-emit-js", llbc, output, ROOT / "bindings.json"],
         text=True, capture_output=True,
     )
     if (result.returncode == 0 or output.exists()
-            or "remainder: unsupported rvalue: BinaryOp" not in result.stderr):
-        raise SystemExit(f"Unsupported arithmetic was not rejected as expected:\n{result.stderr}")
-    print("Emitter rejected unsupported Rust remainder during compilation.")
+            or diagnostic not in result.stderr):
+        raise SystemExit(f"{name} was not rejected as expected:\n{result.stderr}")
+    print(f"Emitter rejected {diagnostic}.")
 
 
-def verify_checked_add(bundle, rust_env, temp):
-    llbc = temp / "checked_add.llbc"
-    output = temp / "checked_add.mjs"
+def emit_fixture(name, bundle, rust_env, temp):
+    llbc = extract_fixture(name, bundle, rust_env, temp)
+    output = temp / f"{name}.mjs"
     run = partial(subprocess.run, cwd=ROOT, check=True)
-    run([bundle / "charon", "rustc", "--preset=aeneas", "--sysroot=default",
-         "--no-dedup-serialized-ast", f"--dest-file={llbc}", "--",
-         "--crate-type=lib", "--edition=2024", "-C", "overflow-checks=on",
-         ROOT / "tools/checked_add.rs"], env=rust_env)
     run([ROOT / "target/emitter/debug/llbc-emit-js", llbc, output, ROOT / "bindings.json"])
-    shutil.copyfile(ROOT / "dist/scalar.mjs", temp / "scalar.mjs")
-    run(["node", "tools/checked_add.mjs", output])
+    return output
+
+
+def verify_branching(bundle, rust_env, temp):
+    output = emit_fixture("branching", bundle, rust_env, temp)
+    native = temp / "branching-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/branching_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/branching.mjs", native, output])
 
 
 def main():
@@ -79,7 +89,7 @@ def main():
     args = parser.parse_args()
     run = partial(subprocess.run, cwd=ROOT, check=True)
     run(["bash", "tools/build.sh", args.aeneas_dir.resolve()])
-    print("Lean checked scalar emission, LLBC checked addition, Rust model proofs, "
+    print("Lean checked scalar emission, LLBC checked addition, scalar branching, Rust model proofs, "
           "and the counter JavaScript translation certificate.", flush=True)
     run(["node", "tools/scalars.mjs"])
     toolchain = re.search(r'^channel = "([^"]+)"$', (ROOT / "rust-toolchain.toml").read_text(), re.M)[1]
@@ -88,12 +98,19 @@ def main():
          "--module", "NodeNext", "tools/types.mts"])
     print("TypeScript accepted the generated declarations.", flush=True)
     with tempfile.TemporaryDirectory() as temp:
-        native = Path(temp) / "counter-native"
+        temp = Path(temp)
+        native = temp / "counter-native"
         run(["rustc", "--edition=2021", "tools/native.rs", "-o", native], env=native_env)
         run(["node", "tools/compare.mjs", native])
-        verify_checked_add(args.aeneas_dir.resolve(), native_env, Path(temp))
-        verify_rejection(args.aeneas_dir.resolve(), native_env, Path(temp))
-        verify_browser(args.chrome, args.chrome_no_sandbox, Path(temp) / "profile")
+        bundle = args.aeneas_dir.resolve()
+        shutil.copyfile(ROOT / "dist/scalar.mjs", temp / "scalar.mjs")
+        run(["node", "tools/checked_add.mjs", emit_fixture("checked_add", bundle, native_env, temp)])
+        verify_branching(bundle, native_env, temp)
+        verify_rejection("unsupported", "remainder: unsupported rvalue: BinaryOp",
+                         bundle, native_env, temp)
+        verify_rejection("unsupported_match", "signed_match: unsupported LLBC shape: unknown variant `Signed`",
+                         bundle, native_env, temp)
+        verify_browser(args.chrome, args.chrome_no_sandbox, temp / "profile")
 
 
 if __name__ == "__main__":

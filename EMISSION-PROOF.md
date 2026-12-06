@@ -28,6 +28,26 @@ that changing the Lean selection from addition to subtraction fails the proof.
 The full suite also extracts a standalone Rust addition through Charon and runs
 the resulting JavaScript on normal inputs, the maximum result, and overflow.
 
+## Scalar equality and branching
+
+| Rust source | Supported LLBC and JavaScript semantics |
+| --- | --- |
+| `==` and `!=` | `Eq` or `Ne` with two `bool`s or two `u32`s and a Boolean result. JavaScript uses strict equality or inequality, evaluating the left operand before the right. All `u32` values are exactly representable as JavaScript numbers. |
+| `&&` and `\|\|` | Charon places the right operand in the selected block of a Boolean switch. The emitter writes an `if` that evaluates the condition once and executes exactly one block. Any panic in an evaluated operand propagates. |
+| Integer `match` | A `u32` scrutinee and constant `u32` labels with an explicit LLBC fallback. JavaScript evaluates the scrutinee once, uses strict matching on the numeric labels, and executes the selected block without fallthrough. Multiple labels can share one block. A return exits the function and a panic propagates as an exception. |
+
+`proof/ScalarBranching.lean` proves that the emitted equality tokens preserve
+the modeled Boolean and `u32` results, that the `if` model selects the same
+short-circuit computation including operand traps, and that converting `u32`
+switch labels to exact natural values preserves the selected arm or fallback.
+The build verifies the generated Rust equality bindings. The branch proofs
+assume the decoded LLBC labels and blocks preserve the Rust evaluation order and
+that the emitter prints those labels and blocks faithfully. The full suite
+compares 90 native Rust and JavaScript cases, including both skipped and taken
+panics, shared match arms, default, early return, the maximum value, and one
+evaluation of the scrutinee. Signed matches, unsupported widths, non-scalar
+equality and malformed switch tables are outside this subset.
+
 ## Proof boundary
 
 The JavaScript evaluator models the supported expression forms and the arithmetic contracts of the module's handwritten JavaScript helpers. The result for executed JavaScript assumes valid `u32` inputs and that JavaScript evaluation, the helpers, and the module wrappers implement those models. The build tests helper and wrapper behaviour directly with Node using a BigInt reference, including both arithmetic trap cases.

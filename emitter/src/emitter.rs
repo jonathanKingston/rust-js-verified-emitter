@@ -1,7 +1,7 @@
-//! JavaScript lowering for the counter subset. Unknown shapes fail at emission.
+//! JavaScript lowering for a small LLBC subset. Unknown shapes fail at emission.
 
 use crate::llbc::{self, *};
-use crate::scalar_bindings::{CHECKED_U32_ADD, SCALAR_IMPORT};
+use crate::scalar_bindings::{CHECKED_U32_ADD, SCALAR_IMPORT, STRICT_EQ, STRICT_NE};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -343,6 +343,21 @@ impl<'a> FunctionEmitter<'a> {
         let module = self.module;
         match value {
             Rvalue::Use(value, _) => module.operand(value),
+            Rvalue::BinaryOp(op @ (BinaryOp::Eq | BinaryOp::Ne), left, right) => {
+                let both_u32 = left.ty().unsigned("U32") && right.ty().unsigned("U32");
+                let both_bool = left.ty().boolean() && right.ty().boolean();
+                if !target.boolean() || !(both_u32 || both_bool) {
+                    return Err("equality requires two u32s or two bools and a bool result".into());
+                }
+                let operator = if matches!(op, BinaryOp::Eq) {
+                    STRICT_EQ
+                } else {
+                    STRICT_NE
+                };
+                let left = module.operand(left)?;
+                let right = module.operand(right)?;
+                Ok(format!("{left} {operator} {right}"))
+            }
             Rvalue::BinaryOp(op, left, right) => {
                 if !left.ty().unsigned("U32") || !right.ty().unsigned("U32") {
                     return Err("unsupported rvalue: BinaryOp with non-u32 operands".into());
@@ -496,6 +511,85 @@ impl<'a> FunctionEmitter<'a> {
         Err(format!("foreign Rust call {name:?}"))
     }
 
+    fn switch(&mut self, switch: &Switch, depth: usize, lines: &mut Vec<String>) -> Result<()> {
+        let Scrutinee::Value(condition) = &switch.data.scrutinee;
+        let indent = "  ".repeat(depth);
+        if condition.ty().boolean() {
+            let [(label, branch)] = switch.data.branches.as_slice() else {
+                return Err("expected one Boolean false label".into());
+            };
+            let when_false = switch
+                .branches
+                .get(*branch)
+                .ok_or("missing Boolean false branch")?;
+            let when_true = switch
+                .branches
+                .get(switch.data.fallback)
+                .ok_or("missing Boolean true branch")?;
+            if switch.branches.len() != 2
+                || *branch == switch.data.fallback
+                || !label.get().ty.get().boolean()
+                || !matches!(label.get().kind, ConstantKind::Bool(false))
+            {
+                return Err("expected a Boolean false branch and a true fallback".into());
+            }
+            lines.push(format!(
+                "{indent}if ({}) {{",
+                self.module.operand(condition)?
+            ));
+            self.block(when_true, depth + 1, lines)?;
+            lines.push(format!("{indent}}} else {{"));
+            self.block(when_false, depth + 1, lines)?;
+            lines.push(format!("{indent}}}"));
+            return Ok(());
+        }
+        if !condition.ty().unsigned("U32") {
+            return Err("only bool and u32 switches are supported".into());
+        }
+
+        let mut labels = vec![Vec::new(); switch.branches.len()];
+        let mut seen = BTreeSet::new();
+        for (label, branch) in &switch.data.branches {
+            let label = label.get();
+            if !label.ty.get().unsigned("U32")
+                || !matches!(&label.kind, ConstantKind::Integer(IntegerConstant::Unsigned(width, _)) if width == "U32")
+            {
+                return Err("u32 switch requires u32 labels".into());
+            }
+            let label = constant(label)?;
+            if !seen.insert(label.clone()) {
+                return Err("duplicate u32 switch label".into());
+            }
+            labels
+                .get_mut(*branch)
+                .ok_or("missing u32 switch branch")?
+                .push(format!("case {label}:"));
+        }
+        labels
+            .get_mut(switch.data.fallback)
+            .ok_or("missing u32 switch default")?
+            .push("default:".into());
+        if labels.iter().any(Vec::is_empty) {
+            return Err("unreferenced u32 switch branch".into());
+        }
+
+        lines.push(format!(
+            "{indent}switch ({}) {{",
+            self.module.operand(condition)?
+        ));
+        for (labels, arm) in labels.iter().zip(&switch.branches) {
+            for label in labels {
+                lines.push(format!("{indent}  {label}"));
+            }
+            lines.push(format!("{indent}  {{"));
+            self.block(arm, depth + 2, lines)?;
+            lines.push(format!("{indent}    break;"));
+            lines.push(format!("{indent}  }}"));
+        }
+        lines.push(format!("{indent}}}"));
+        Ok(())
+    }
+
     fn block(&mut self, block: &Block, depth: usize, lines: &mut Vec<String>) -> Result<()> {
         let indent = "  ".repeat(depth);
         for statement in &block.statements {
@@ -528,33 +622,7 @@ impl<'a> FunctionEmitter<'a> {
                         self.module.place(dest, true)?
                     ));
                 }
-                StatementKind::Switch(switch) => {
-                    let [(label, branch)] = switch.data.branches.as_slice() else {
-                        return Err("only two-way Boolean switches are supported".into());
-                    };
-                    let Scrutinee::Value(condition) = &switch.data.scrutinee;
-                    let Some(when_false) = switch.branches.get(*branch) else {
-                        return Err("missing Boolean false branch".into());
-                    };
-                    let Some(when_true) = switch.branches.get(switch.data.fallback) else {
-                        return Err("missing Boolean true branch".into());
-                    };
-                    if switch.branches.len() != 2
-                        || *branch == switch.data.fallback
-                        || !matches!(label.get().kind, ConstantKind::Bool(false))
-                        || !condition.ty().boolean()
-                    {
-                        return Err("expected a Boolean false branch and a true fallback".into());
-                    }
-                    lines.push(format!(
-                        "{indent}if ({}) {{",
-                        self.module.operand(condition)?
-                    ));
-                    self.block(when_true, depth + 1, lines)?;
-                    lines.push(format!("{indent}}} else {{"));
-                    self.block(when_false, depth + 1, lines)?;
-                    lines.push(format!("{indent}}}"));
-                }
+                StatementKind::Switch(switch) => self.switch(switch, depth, lines)?,
                 StatementKind::Return => lines.push(format!("{indent}return v0;")),
                 StatementKind::Panic(panic) => {
                     let llbc::Function::Regular(reference) = &panic.call.func;
