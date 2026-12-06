@@ -1,5 +1,6 @@
 import { update, update_mut } from "../dist/counter.mjs";
 import { render } from "../dist/host.mjs";
+import { dispatch, new_model, view } from "../dist/todo.mjs";
 import { scan } from "../dist/scanner.mjs";
 
 const next: number = update(4, true);
@@ -13,3 +14,9 @@ update("4", true);
 update(4, 1);
 // @ts-expect-error The scanner borrows a Uint8Array, not a JavaScript array.
 scan([35, 32], 0, 0);
+
+const todo = new_model();
+dispatch(todo, 0, 0, "Write the demo");
+const taskTitle: string = view(todo).rows[0].title;
+// @ts-expect-error Task titles are strings.
+dispatch(todo, 0, 0, 42);

@@ -51,11 +51,11 @@ def extract_fixture(name, bundle, rust_env, temp, source=None):
     return llbc
 
 
-def verify_rejection(name, diagnostic, bundle, rust_env, temp):
+def verify_rejection(name, diagnostic, bundle, rust_env, temp, bindings="bindings.json"):
     llbc = extract_fixture(name, bundle, rust_env, temp)
     output = temp / f"{name}.mjs"
     result = subprocess.run(
-        [ROOT / "target/emitter/debug/llbc-emit-js", llbc, output, ROOT / "bindings.json"],
+        [ROOT / "target/emitter/debug/llbc-emit-js", llbc, output, ROOT / bindings],
         text=True, capture_output=True,
     )
     if (result.returncode == 0 or output.exists()
@@ -128,10 +128,16 @@ def main():
         run(["node", "tools/checked_add.mjs", emit_fixture("checked_add", bundle, native_env, temp)])
         verify_branching(bundle, native_env, temp)
         verify_scanner(bundle, native_env, temp)
+        todo_native = temp / "todo-native"
+        run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+             "tools/todo_native.rs", "-o", todo_native], env=native_env)
+        run(["node", "tools/todo.mjs", todo_native])
         verify_rejection("unsupported", "remainder: unsupported rvalue: BinaryOp",
                          bundle, native_env, temp)
         verify_rejection("unsupported_match", "signed_match: unsupported LLBC shape: unknown variant `Signed`",
                          bundle, native_env, temp)
+        verify_rejection("owned_drop", "trait implementations are outside the owned collection subset",
+                         bundle, native_env, temp, "todo-bindings.json")
         verify_browser(args.chrome, args.chrome_no_sandbox, temp / "profile")
 
 

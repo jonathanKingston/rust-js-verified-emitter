@@ -6,6 +6,9 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "owned.rs"]
+mod owned;
+
 type Result<T> = std::result::Result<T, String>;
 
 const BANNER: &str = "// Generated from Charon LLBC.\n";
@@ -118,6 +121,7 @@ enum Helper {
     Bytes,
     Index,
     U32,
+    Text,
 }
 
 impl Helper {
@@ -147,6 +151,21 @@ impl Helper {
   if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) {
     throw new RangeError("Expected a Rust u32");
   }
+}"#
+            }
+            Self::Text => {
+                r#"const $utf8 = new TextEncoder();
+function $text(value) {
+  return typeof value === "string" && value.isWellFormed();
+}
+function $list(value, accepts) {
+  if (!Array.isArray(value)) return false;
+  for (let i = 0; i < value.length; i++) if (!accepts(value[i])) return false;
+  return true;
+}
+function $remove(value, index) {
+  if (index >= value.length) throw new Error("Rust panic");
+  return value.splice(index, 1)[0];
 }"#
             }
         }
@@ -209,7 +228,13 @@ impl Module {
             .into_iter()
             .map(|field| {
                 let ty = field.ty.get();
-                if !(ty.unsigned("U32") || ty.boolean()) {
+                if self.bindings.owned_collections && field.name == "__proto__" {
+                    return Err("unsupported record field __proto__".into());
+                }
+                if !(ty.unsigned("U32")
+                    || ty.boolean()
+                    || (self.bindings.owned_collections && self.owned_type(ty).is_ok()))
+                {
                     return Err("record fields must be u32 or bool".into());
                 }
                 Ok(identifier(&field.name)?.to_owned())
@@ -228,6 +253,12 @@ impl Module {
             .values()
             .filter(|d| d.item_meta.is_local && !d.item_meta.is_extern)
         {
+            if self.bindings.owned_collections && decl.src.get("TraitImpl").is_some() {
+                if decl.item_meta.name.last().is_some_and(PathPart::drop_glue) {
+                    continue;
+                }
+                return Err("trait implementations are outside the owned collection subset".into());
+            }
             let name = short_name(&decl.item_meta)?;
             let export = if decl.item_meta.attr_info.public && decl.src == "Normal" {
                 let export =
@@ -317,6 +348,7 @@ fn ignored(statement: &StatementKind) -> bool {
     matches!(
         statement,
         StatementKind::StorageLive(_)
+            | StatementKind::PlaceMention(_)
             | StatementKind::StorageDead(_)
             | StatementKind::Borrowck(Borrowck::FakeRead(_))
     )
@@ -469,7 +501,10 @@ impl<'a> FunctionEmitter<'a> {
                 if !(ty.unsigned("U32")
                     || ty.unsigned("Usize")
                     || ty.unsigned("U8")
-                    || ty.boolean())
+                    || ty.boolean()
+                    || (self.module.bindings.owned_collections
+                        && matches!(ty, Type::Ref(_, base, Mutability::Shared)
+                            if base.get().builtin("Str") || self.module.owned_type(base.get()).is_ok())))
                 {
                     return Err("copies of non-scalar places are outside the subset".into());
                 }
@@ -541,6 +576,13 @@ impl<'a> FunctionEmitter<'a> {
             {
                 self.operand(operand)
             }
+            Rvalue::UnaryOp(UnaryOp::Not, operand)
+                if self.module.bindings.owned_collections
+                    && target.boolean()
+                    && operand.ty().boolean() =>
+            {
+                Ok(format!("!({})", self.operand(operand)?))
+            }
             Rvalue::Ref(borrow) => {
                 if let Type::Ref(_, base, mutability) = target {
                     let ty = base.get();
@@ -557,6 +599,17 @@ impl<'a> FunctionEmitter<'a> {
                         && base.ty.get().borrowed_bytes()
                     {
                         return self.place(base, false);
+                    }
+                    if module.bindings.owned_collections
+                        && module.owned_type(ty).is_ok()
+                        && module.owned_type(borrow.place.ty.get()).is_ok()
+                        && (matches!(borrow.kind, BorrowKind::Shared)
+                            && *mutability == Mutability::Shared
+                            || matches!(borrow.kind, BorrowKind::Mut | BorrowKind::TwoPhaseMut)
+                                && *mutability == Mutability::Mut
+                                && module.owned_reference(ty))
+                    {
+                        return self.place(&borrow.place, false);
                     }
                     if matches!(borrow.kind, BorrowKind::Mut | BorrowKind::TwoPhaseMut)
                         && *mutability == Mutability::Mut
@@ -654,6 +707,11 @@ impl<'a> FunctionEmitter<'a> {
                 return Err("generic call".into());
             }
             return Ok(format!("$f{}({joined})", decl.def_id));
+        }
+        if self.module.bindings.owned_collections
+            && let Some(code) = self.owned_call(meta, &name, &call.args, &args, destination)?
+        {
+            return Ok(code);
         }
         match (meta.name.as_slice(), name, call.args.as_slice()) {
             ([root, slice, PathPart::Other(_), _], "len", [receiver])
@@ -864,8 +922,12 @@ impl<'a> FunctionEmitter<'a> {
             let rest = &block.statements[position + 1..];
             match &statement.kind {
                 StatementKind::StorageLive(_)
+                | StatementKind::PlaceMention(_)
                 | StatementKind::StorageDead(_)
                 | StatementKind::Borrowck(Borrowck::FakeRead(_)) => {}
+                StatementKind::Drop { place }
+                    if self.module.bindings.owned_collections
+                        && self.module.owned_type(place.ty.get()).is_ok() => {}
                 StatementKind::Assign(dest, value) => {
                     let rhs = self.value(value, dest.ty.get())?;
                     if !self.module.bindings.readable_locals || !self.coalesce(dest, value, rest) {
@@ -874,14 +936,24 @@ impl<'a> FunctionEmitter<'a> {
                     }
                 }
                 StatementKind::Call(statement) => {
-                    if statement.on_unwind.statements.iter().any(|item| {
-                        !matches!(
-                            item.kind,
+                    if statement
+                        .on_unwind
+                        .statements
+                        .iter()
+                        .any(|item| match &item.kind {
                             StatementKind::StorageDead(_)
-                                | StatementKind::UnwindResume
-                                | StatementKind::UndefinedBehavior
-                        )
-                    }) {
+                            | StatementKind::UnwindResume
+                            | StatementKind::UndefinedBehavior => false,
+                            StatementKind::Drop { place } => {
+                                !self.module.bindings.owned_collections
+                                    || self.module.owned_type(place.ty.get()).is_err()
+                            }
+                            StatementKind::UnwindTerminate(_) => {
+                                !self.module.bindings.owned_collections
+                            }
+                            _ => true,
+                        })
+                    {
                         return Err("unwind with cleanup is outside the subset".into());
                     }
                     let dest = &statement.dest;
@@ -927,7 +999,10 @@ impl<'a> FunctionEmitter<'a> {
                     }
                     lines.push(format!("{indent}throw new Error(\"Rust panic\");"));
                 }
-                StatementKind::UnwindResume | StatementKind::UndefinedBehavior => {
+                StatementKind::Drop { .. } => return Err("unsupported destructor".into()),
+                StatementKind::UnwindResume
+                | StatementKind::UnwindTerminate(_)
+                | StatementKind::UndefinedBehavior => {
                     return Err("unsupported standalone unwind or undefined behaviour".into());
                 }
             }
@@ -969,6 +1044,21 @@ impl<'a> FunctionEmitter<'a> {
             let mut params = Vec::new();
             for (index, arg) in args.iter().enumerate() {
                 let local = lookup(&by_index, index + 1, "parameter")?;
+                if self.module.bindings.owned_collections
+                    && local.ty.get().public_type().is_none()
+                    && !local.ty.get().borrowed_bytes()
+                {
+                    let ty = self.module.owned_public_arg(local.ty.get())?;
+                    let predicate = ty.predicate(arg, 0);
+                    if ty.uses_validation_helpers() {
+                        self.emission.helpers.insert(Helper::Text);
+                    }
+                    lines.push(format!(
+                        "  if (!({predicate})) throw new TypeError(\"Invalid Rust value\");"
+                    ));
+                    params.push(format!("{arg}: {}", ty.typescript()));
+                    continue;
+                }
                 let (ty, validator, helper) = match local.ty.get().public_type() {
                     Some("number") => ("number", "$u32", Helper::U32),
                     Some("boolean") => ("boolean", "$bool", Helper::Bool),
@@ -985,6 +1075,8 @@ impl<'a> FunctionEmitter<'a> {
             let ret = lookup(&by_index, 0, "return place")?.ty.get();
             let ret = if let Some(ty) = ret.public_type() {
                 ty.to_owned()
+            } else if self.module.bindings.owned_collections {
+                self.module.owned_type(ret)?.typescript()
             } else if let Type::Adt(adt) = ret {
                 let fields = self.module.fields(adt)?;
                 let record = lookup(&self.module.records, adt.id, "record")?;
