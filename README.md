@@ -70,5 +70,6 @@ Lean checks the Aeneas model, trusting the Charon and Aeneas translations and th
 
 - [Scalar emission proof and its assumptions](EMISSION-PROOF.md)
 - [Counter translation validation and its assumptions](TRANSLATION-VALIDATION.md)
+- [Streaming Markdown scanner, proof, and generated JavaScript size](SCANNER.md)
 - [Syntax and lowering roadmap](ROADMAP.md)
 - [Topcoat reuse and fixture coverage](TOPCOAT-COVERAGE.md)

@@ -116,6 +116,7 @@ pub enum Type {
     Adt(Adt),
     Ref(IgnoredAny, Box<Untagged<Type>>, Mutability),
     Array(Box<Untagged<Type>>, IgnoredAny, IgnoredAny),
+    Slice(Box<Untagged<Type>>, Option<IgnoredAny>),
     #[serde(other)]
     Unsupported,
 }
@@ -197,6 +198,9 @@ pub enum StatementKind {
     Assign(Place, Rvalue),
     Call(CallStatement),
     Switch(Switch),
+    Loop(Block),
+    Break(usize),
+    Continue(usize),
     Return,
     Panic(Panic),
     UnwindResume,
@@ -229,6 +233,7 @@ pub struct GlobalRef {
 #[derive(Deserialize)]
 pub enum Projection {
     Deref,
+    PtrMetadata,
     Field(Option<Id>, usize),
 }
 
@@ -364,6 +369,8 @@ pub enum Scrutinee {
 
 #[derive(Deserialize)]
 pub struct Bindings {
+    #[serde(default)]
+    pub readable_locals: bool,
     #[serde(default)]
     pub exports: BTreeMap<String, String>,
     #[serde(default)]

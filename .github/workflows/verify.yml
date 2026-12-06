@@ -57,6 +57,7 @@ jobs:
           python3 tools/prepare_proof.py "$AENEAS_DIR"
 
       - name: Run the complete verification suite
+        shell: bash
         run: |
           source "$RUNNER_TEMP/compiler-toolchains/env.sh"
           python3 tools/verify.py --aeneas-dir "$AENEAS_DIR" \
