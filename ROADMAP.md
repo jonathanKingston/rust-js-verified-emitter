@@ -1,6 +1,30 @@
-# Rust syntax and lowering roadmap
+# Compiler roadmap
 
-Rust already parses and type-checks the source. This roadmap describes which Rust operations the JavaScript emitter should support, how they should behave, and what would demonstrate that support. Every milestone should retain the existing counter, Lean, native parity and Chromium checks.
+Keep Charon LLBC as the compiler input, emit JavaScript ES modules directly, and
+retain Charon → Aeneas → Lean for properties of Rust programs. Work through the
+following milestones in small PRs, starting with the first unfinished one. Every
+PR records the Rust constructs accepted, behavior proved in Lean, behavior tested,
+and rejected cases; `.github/PULL_REQUEST_TEMPLATE.md` supplies those fields.
+
+## Delivery order and landed baseline
+
+The current baseline includes verified scalar expression emission, Aeneas counter
+bounds proofs, and counter-specific JavaScript translation validation. The latter
+checks one complete counter AST under an abstract target semantics; it does not
+prove the generic LLBC operation-to-JavaScript mapping.
+
+| Milestone | Status and scope | Acceptance check |
+| --- | --- | --- |
+| **1. Reproducible CI** | This PR adds the clean Linux verification workflow and pinned setup in `CI.md`; confirm its check on the PR. Accepted Rust subset and semantic theorems are unchanged. | Clean checkout installs pinned toolchains, runs every existing proof/test including translation-validation mutations, and reproduces tracked proof artifacts. |
+| **2. Verify the real compiler mapping** | Pending. Start with checked `u32` addition: prove the supported LLBC addition operation selects the verified JS addition operation, and constrain the actual emitter with the checked mapping. | Routing addition to subtraction fails a build check. Document Charon output and JS runtime assumptions. Keep the existing counter certificate and full suite. |
+| **3. Scalars and branching** | Pending. Start with equality, short-circuit Booleans, and integer `match`. Define evaluation order, integer width, overflow, and panic behavior before further arithmetic. | Native/JS fixtures for each case; extend emission proofs as the verified subset grows. |
+| **4. Streaming Markdown scanner** | Pending. Drive loops, `break`, `continue`, borrowed byte slices, and checked indexing from the scanner workload. Add enum state, `Option`, and `Result` only when needed. | Compare native and JS output over varied chunk boundaries, then prove a parser state invariant through Aeneas. |
+| **5. Text, collections, and browser bindings** | Pending until the workload needs them. Specify UTF-8 byte offsets and ownership for used `String`/`Vec` operations. Prototype a small Rust DOM binding crate with nullable results and listener cleanup. | Unicode and ownership-sensitive fixtures; Chromium exercises DOM bindings alongside an npm import. |
+
+## Syntax progression within the later milestones
+
+Rust already parses and type-checks the source. The table below preserves the
+planned constructs and tests; none of these later features is added by the CI PR.
 
 | Milestone | Rust examples | Behaviour to implement | Acceptance check |
 | --- | --- | --- | --- |
@@ -12,4 +36,8 @@ Rust already parses and type-checks the source. This roadmap describes which Rus
 | **5. Browser and npm interfaces** | `element.set_text_content(text)`, listener registration, an imported library call returning a structured value | Typed host signatures, nullable values, receiver calls, callback lifetime and generated bindings for selected Web IDL interfaces. | Use generated bindings with a real DOM element and npm library. Test missing elements, event removal and thrown JS errors. |
 | **Later, once workloads need them** | `fn f<T: Trait>(...)`, closures, `dyn Trait`, `async fn` | Decide monomorphisation, captures, dispatch and async scheduling based on concrete code. | A representative workload for each feature with native/JS parity, plus compiler errors for unsupported cases. |
 
-Prefer the next feature the Markdown slice actually needs. Stage 2 is useful even before the full text model because a byte scanner can stay small and deterministic. Until their semantics are defined and tested, keep general raw pointers, Rust unwinding, threads, and broad `std` support outside the accepted subset.
+Prefer the next feature the Markdown slice actually needs. Borrowed byte scanning
+can precede the full text model. Until their semantics are defined and tested,
+keep general raw pointers, Rust unwinding, threads, and broad `std` support outside
+the accepted subset. Broader trait, async, and standard-library support must be
+justified by a concrete workload.
