@@ -85,6 +85,33 @@ pub struct TypeDeclaration {
     pub def_id: Id,
     pub item_meta: ItemMeta,
     pub kind: Value,
+    #[serde(default)]
+    pub layout: Value,
+}
+
+#[derive(Deserialize)]
+pub struct EnumVariant {
+    pub id: Id,
+    pub fields: Vec<IgnoredAny>,
+    pub discriminant: IntegerConstant,
+}
+
+#[derive(Deserialize)]
+pub struct TargetLayout {
+    pub value: TypeLayout,
+}
+
+#[derive(Deserialize)]
+pub struct TypeLayout {
+    pub repr: TypeRepr,
+}
+
+#[derive(Deserialize)]
+pub struct TypeRepr {
+    pub repr_algo: String,
+    pub align_modif: Option<IgnoredAny>,
+    pub transparent: bool,
+    pub explicit_discr_type: Option<IntegerType>,
 }
 
 #[derive(Deserialize)]
@@ -281,6 +308,7 @@ pub enum Rvalue {
     BinaryOp(BinaryOp, Operand, Operand),
     UnaryOp(UnaryOp, Operand),
     Ref(Borrow),
+    Discriminant(Place),
     Aggregate(Aggregate, Vec<Operand>),
 }
 

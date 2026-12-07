@@ -59,8 +59,8 @@ def extract_fixture(name, bundle, rust_env, temp, source=None):
     return llbc
 
 
-def verify_rejection(name, diagnostic, bundle, rust_env, temp, bindings="bindings.json"):
-    llbc = extract_fixture(name, bundle, rust_env, temp)
+def verify_rejection(name, diagnostic, bundle, rust_env, temp, bindings="bindings.json", source=None):
+    llbc = extract_fixture(name, bundle, rust_env, temp, source)
     output = temp / f"{name}.mjs"
     result = subprocess.run(
         [ROOT / "target/emitter/debug/llbc-emit-js", llbc, output, ROOT / bindings],
@@ -129,6 +129,33 @@ def verify_scanner(bundle, rust_env, temp):
     """, index_fixture])
 
 
+def verify_numeric_enum(bundle, rust_env, temp):
+    output = emit_fixture("numeric_enum", bundle, rust_env, temp)
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    native = temp / "numeric-enum-native"
+    source = ROOT / "tools/numeric_enum.rs"
+    run(["rustc", "--edition=2024", "--test", source, "-o", native], env=rust_env)
+    run([native])
+    run(["node", "--input-type=module", "-e", """
+        import assert from 'node:assert/strict';
+        import { pathToFileURL } from 'node:url';
+        const { register, respond } = await import(pathToFileURL(process.argv[1]));
+        assert.equal(register(false), 8);
+        assert.equal(register(true), 0xffffffff);
+        assert.equal(respond(8), 100);
+        assert.equal(respond(2), 200);
+        assert.equal(respond(0xffffffff), 200);
+        assert.equal(respond(0), 17);
+    """, output])
+    unsupported = temp / "narrow_enum.rs"
+    unsupported.write_text(source.read_text()
+                           .replace("#[repr(u32)]", "#[repr(u8)]")
+                           .replace("4_294_967_295", "255"))
+    verify_rejection("narrow_enum", "only local fieldless #[repr(u32)] enums are supported",
+                     bundle, rust_env, temp, source=unsupported)
+    print("Native Rust and emitted JavaScript agree on sparse u32 enum tags and grouped match arms.")
+
+
 def verify_dom_rust_types(rust_env, temp):
     output = temp / "dom-wrong-handle.rmeta"
     result = subprocess.run(
@@ -172,6 +199,7 @@ def main():
         verify_scanner(bundle, native_env, temp)
         typed_host = extract_fixture("typed_host", bundle, native_env, temp)
         verify_typed_host(ROOT / "target/emitter/debug/llbc-emit-js", typed_host, temp)
+        verify_numeric_enum(bundle, native_env, temp)
         verify_dom_rust_types(native_env, temp)
         todo_native = temp / "todo-native"
         run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
