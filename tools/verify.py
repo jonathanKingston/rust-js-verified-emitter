@@ -130,30 +130,56 @@ def verify_scanner(bundle, rust_env, temp):
 
 
 def verify_numeric_enum(bundle, rust_env, temp):
-    output = emit_fixture("numeric_enum", bundle, rust_env, temp)
+    llbc = extract_fixture("numeric_enum", bundle, rust_env, temp)
     run = partial(subprocess.run, cwd=ROOT, check=True)
+    emitter = ROOT / "target/emitter/debug/llbc-emit-js"
+    output = temp / "numeric_enum.mjs"
+    compact = temp / "numeric_enum_compact.mjs"
+    bindings = temp / "numeric_enum_bindings.json"
+    bindings.write_text('{"readable_locals": true, "compact_locals": true}')
+    run([emitter, llbc, output, ROOT / "bindings.json"])
+    run([emitter, llbc, compact, bindings])
     native = temp / "numeric-enum-native"
     source = ROOT / "tools/numeric_enum.rs"
-    run(["rustc", "--edition=2024", "--test", source, "-o", native], env=rust_env)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "--test", source, "-o", native], env=rust_env)
     run([native])
     run(["node", "--input-type=module", "-e", """
         import assert from 'node:assert/strict';
         import { pathToFileURL } from 'node:url';
-        const { register, respond } = await import(pathToFileURL(process.argv[1]));
-        assert.equal(register(false), 8);
-        assert.equal(register(true), 0xffffffff);
-        assert.equal(respond(8), 100);
-        assert.equal(respond(2), 200);
-        assert.equal(respond(0xffffffff), 200);
-        assert.equal(respond(0), 17);
-    """, output])
+        for (const path of process.argv.slice(1)) {
+            const { register, respond, respond_remapped, respond_checked } =
+                await import(pathToFileURL(path));
+            assert.equal(register(false), 8);
+            assert.equal(register(true), 0xffffffff);
+            assert.equal(respond(8), 100);
+            assert.equal(respond(2), 200);
+            assert.equal(respond(0xffffffff), 200);
+            assert.equal(respond(0), 17);
+            assert.equal(respond_remapped(8), 200);
+            assert.equal(respond_remapped(2), 100);
+            assert.equal(respond_checked(8, 9), 10);
+            assert.equal(respond_checked(0, 0xffffffff), 17);
+            assert.throws(() => respond_checked(2, 0xffffffff), /Rust panic/);
+        }
+    """, output, compact])
+    for module, name, expected in [
+        (compact, "respond", 1),
+        (compact, "respond_remapped", 2),
+        (compact, "respond_checked", 2),
+        (ROOT / "dist/todo-app.mjs", "on_event", 1),
+    ]:
+        body = re.search(rf"^function \$rust_{name}\([^\n]*\) \{{\n(.*?)^\}}",
+                         module.read_text(), re.M | re.S)
+        if body is None or body[1].count("switch (") != expected:
+            raise SystemExit(f"Expected {expected} switch(es) in {module.name}:{name}")
     unsupported = temp / "narrow_enum.rs"
     unsupported.write_text(source.read_text()
                            .replace("#[repr(u32)]", "#[repr(u8)]")
                            .replace("4_294_967_295", "255"))
     verify_rejection("narrow_enum", "only local fieldless #[repr(u32)] enums are supported",
                      bundle, rust_env, temp, source=unsupported)
-    print("Native Rust and emitted JavaScript agree on sparse u32 enum tags and grouped match arms.")
+    print("Enum dispatch uses one switch for matching tags and preserves remapping and panic order.")
 
 
 def verify_dom_rust_types(rust_env, temp):

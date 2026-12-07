@@ -20,6 +20,8 @@ writes untrusted task titles through `textContent`.
 The controller uses a fieldless Rust `#[repr(u32)]` action enum. Listener
 registration sends its numeric tags, and the callback recognises those same
 tags before dispatching on named variants. Unknown `u32` codes are ignored.
+The compact emitter combines the adjacent matches into one JavaScript switch
+with numeric cases and an explicit default.
 
 The shipped behavior includes add, edit, single and bulk completion, remove,
 clear completed, active counts, and filters at `#/`, `#/active` and
@@ -79,7 +81,7 @@ emitted modules remain available for inspection and diagnostics.
 | Startup JavaScript | Raw | Gzip |
 | --- | ---: | ---: |
 | Previous five-file Rust build | 41.5 KB | 10.3 KB |
-| Readable Rust bundle | 30.8 KB | 7.2 KB |
+| Readable Rust bundle | 30.4 KB | 7.2 KB |
 | [Published vanilla TodoMVC](https://todomvc.com/examples/javascript-es6/dist/) | 12.1 KB | 4.5 KB |
 
 Run `python3 tools/todo_size.py` after the build to measure the bundled and
