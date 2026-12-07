@@ -1,10 +1,1 @@
-{
-  "owned_collections": true,
-  "readable_locals": true,
-  "browser": [
-    { "target": "form", "action": 0 },
-    { "target": "toggle", "action": 1 },
-    { "target": "remove", "action": 2 },
-    { "target": "filters", "action": 3 }
-  ]
-}
+{"owned_collections": true, "readable_locals": true}

@@ -1,6 +1,7 @@
 import { update, update_mut } from "../dist/counter.mjs";
 import { render } from "../dist/host.mjs";
 import { dispatch, new_model, restore, snapshot, view } from "../dist/todo.mjs";
+import { mount, on_event, unmount } from "../dist/todo-dom.mjs";
 import { scan } from "../dist/scanner.mjs";
 
 const next: number = update(4, true);
@@ -25,3 +26,11 @@ const savedTodo = snapshot(todo);
 const restoredTodo: ReturnType<typeof new_model> = restore(savedTodo);
 // @ts-expect-error A snapshot requires a version and next ID.
 restore({ tasks: [] });
+
+const browserApp = mount();
+on_event(browserApp, 0, 1);
+unmount(browserApp);
+// @ts-expect-error The generated controller takes a numeric action code.
+on_event(browserApp, "submit", 1);
+// @ts-expect-error A domain model alone has no browser listener state.
+unmount(todo);

@@ -31,7 +31,7 @@ def verify_browser(chrome, no_sandbox, profile):
                 ("browser/test.html", "BROWSER PASS",
                  "Chromium passed counter bounds, npm interop, and recovery from both Rust panics."),
                 ("browser/todo/test.html", "TODO BROWSER PASS",
-                 "Chromium passed Rust-driven todo rendering, filters, text insertion, and storage recovery."),
+                 "Chromium passed TodoMVC editing, bulk actions, routing, persistence, and DOM listener cleanup."),
             ]
             for path, expected, message in checks:
                 result = subprocess.run(
@@ -126,6 +126,18 @@ def verify_scanner(bundle, rust_env, temp):
     """, index_fixture])
 
 
+def verify_dom_rust_types(rust_env, temp):
+    output = temp / "dom-wrong-handle.rmeta"
+    result = subprocess.run(
+        ["rustc", "--edition=2024", "--crate-type=lib", "--emit=metadata",
+         "tools/dom_wrong_handle.rs", "-o", output],
+        cwd=ROOT, text=True, capture_output=True, env=rust_env,
+    )
+    if result.returncode == 0 or output.exists() or "no method named `set_text`" not in result.stderr:
+        raise SystemExit(f"Rust accepted an event as a DOM element:\n{result.stderr}")
+    print("Rust rejected using an Event where an Element operation is required.")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Check Rust, generated JavaScript, Lean and the DOM.")
     parser.add_argument("--aeneas-dir", type=Path, required=True, help="unpacked pinned Aeneas release")
@@ -135,8 +147,9 @@ def main():
     run = partial(subprocess.run, cwd=ROOT, check=True)
     run(["bash", "tools/build.sh", args.aeneas_dir.resolve()])
     print("Lean checked scalar emission, LLBC checked addition, scalar branching, Rust model proofs, "
-          "and the counter JavaScript translation certificate.", flush=True)
+          "the counter JavaScript translation certificate, and the DOM boundary model.", flush=True)
     run(["node", "tools/scalars.mjs"])
+    run(["node", "tools/dom_boundary.mjs"])
     toolchain = re.search(r'^channel = "([^"]+)"$', (ROOT / "rust-toolchain.toml").read_text(), re.M)[1]
     native_env = dict(os.environ, RUSTUP_TOOLCHAIN=toolchain)
     run(["node", "node_modules/typescript/bin/tsc", "--noEmit", "--strict",
@@ -155,6 +168,7 @@ def main():
         verify_scanner(bundle, native_env, temp)
         typed_host = extract_fixture("typed_host", bundle, native_env, temp)
         verify_typed_host(ROOT / "target/emitter/debug/llbc-emit-js", typed_host, temp)
+        verify_dom_rust_types(native_env, temp)
         todo_native = temp / "todo-native"
         run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
              "tools/todo_native.rs", "-o", todo_native], env=native_env)

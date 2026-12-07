@@ -82,3 +82,28 @@ formal guarantee to emitted scanner control flow. Their syntactic preconditions,
 stable typed-array contract and differential/order regression checks are described
 in SCANNER.md. The same scanner LLBC still feeds both direct JavaScript emission
 and Aeneas; ScannerBounds.lean and all existing proof checks remain unchanged.
+
+## Typed browser host boundary
+
+`proof/BrowserBoundary.lean` defines an abstract host value representation,
+the types admitted by each DOM call, and decoders into Rust-shaped values. Its
+`admitted_call` theorem relates an accepted result to both argument and result
+decoding. `checked_u32_preserves_exact_value` identifies the exact bounded
+integer, and `malformed_snapshot_recovers` checks the optional snapshot
+fallback. The platform contract covers arity, `u32`, Boolean, well-formed
+text, unit, and the todo snapshot and its optional form.
+
+Lean emits the checked import manifest and the JavaScript guard wrappers.
+The emitter compares each used import's manifest entry with the actual Charon
+LLBC signature and retains its symbol. The wrapper checks arguments before
+the platform call and checks the returned value before admitting it to compiled
+Rust. An invalid optional storage result becomes `None`. The build changes a
+generated result signature and checks that the emitter rejects it. Node also
+injects a wrong-type JS return value and tests malformed input and snapshots.
+
+The Lean result assumes Charon's LLBC is faithful, the emitter implements the
+decoded signatures, and the JS predicates implement modeled wire types for
+ordinary data objects. Browser classes, handle lifetime, array and string
+operations, DOM effects, and actual application behavior are exercised through
+JavaScript and Chromium tests. The Lean boundary model does not prove the DOM
+or the complete TodoMVC compiler translation.

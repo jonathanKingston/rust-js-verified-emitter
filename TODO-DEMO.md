@@ -1,59 +1,65 @@
-# Rust todo demo
+# Rust TodoMVC
 
-The todo domain lives in `src/todo.rs`. The pinned build extracts Charon LLBC and
-emits `dist/todo.mjs` and its TypeScript declarations. It uses the same emitter
-as the counter and scanner, with an opt-in collection profile.
+Open [the local demo](http://127.0.0.1:8000/browser/todo/) after running the
+[pinned build](README.md) and serving the repository over HTTP. It follows the
+[TodoMVC behavior specification](https://github.com/tastejs/todomvc/blob/master/app-spec.md)
+and uses the pinned TodoMVC CSS packages.
 
-## Owned values
+## Application
 
-The demo uses named records, `Vec<Task>`, `String`, and shared `&str`. Vectors
-are dense JavaScript arrays and records are plain objects. A Rust move transfers
-the value under Rust's ownership rules. The demo copies rows into a fresh vector
-for each view so later updates cannot change an earlier result. A mutable record
-borrow updates the original object. JavaScript callers must honor the Rust
-borrowing contract and use ordinary data objects without accessors or proxies.
+The model in `src/todo.rs` owns task titles, stable IDs, completion, filters and
+the snapshot format. The controller in `browser-rust/todomvc/src/lib.rs` handles
+browser events, routing and persistence policy. The view in
+`browser-rust/todomvc/src/view.rs` creates the interface, renders filtered rows,
+sets focus for editing and updates the counter and controls. All three are
+extracted with Charon and emitted to one JavaScript ES module. The HTML document
+loads the module and stylesheets. Rust supplies the app markup at mount and
+writes untrusted task titles through `textContent`.
 
-Strings are immutable, well-formed JavaScript strings. The emitter uses
-`TextEncoder` for Rust's UTF-8 byte length and Unicode White_Space for
-`str::trim`. Rust rejects empty and over-600-byte titles after trimming and
-caps the list at 100 items. IDs increase on each successful add and survive
-removals. Vector indexing and removal check the index before acting.
+The shipped behavior includes add, edit, single and bulk completion, remove,
+clear completed, active counts, and filters at `#/`, `#/active` and
+`#/completed`. Enter and blur save edits, Escape cancels them, and an empty edit
+removes the task. The selected route comes from the current URL on reload.
 
-The profile recognizes the concrete standard library operations used by the app.
-User-defined destructors, custom collection APIs, unchecked indexing, and mutable
-string/slice operations are outside this slice. The module checks types at the
-JavaScript input boundary. It relies on Charon's extraction, JavaScript's built-in
-array and string operations, and the browser's UTF-8 encoder.
+The version-1 `todos-rust-llbc` snapshot stores each `id`, `title` and
+`completed` flag and the next ID. Rust rejects unsupported versions, blank
+titles and invalid or non-increasing IDs. It discards the whole invalid
+snapshot. The generic host reads and writes JSON through localStorage, and
+a storage error leaves the current session usable. The TodoMVC app uses its
+own storage key.
 
-## Browser rendering
+## DOM crate
 
-The build also produces `dist/todo-browser.mjs` from the browser bindings and
-DOM adapter template. The adapter forwards submit, toggle, remove, and filter
-events to Rust. It renders the rows, counts, and selected filter returned by
-Rust's `view`. It inserts task titles as DOM text. The HTML and CSS are static.
+`browser-rust/js-dom` exposes a small subset of the DOM with distinct Rust
+`Element`, `Event` and `Listener` types. Query and closest use
+`Option<Element>` for missing nodes. The app uses delegated listeners and
+detaches them on unmount. The host discards event and node handles when their
+current Rust callback returns. Handles are never reused and each use checks
+the browser class, including the input-element requirement for value and
+checked operations. The host also detaches listeners if mount fails.
 
-## Persistence
+The hand-authored `browser/dom-platform.mjs` is reusable platform code for
+DOM methods, scoped handles, callbacks and browser storage. The build generates
+its typed wrappers and the app launcher from `proof/BrowserBoundary.lean`.
 
-Rust's version-1 snapshot stores the task records and the next ID. The selected
-filter resets to All on reload. Restore validates the version, title limits,
-task capacity, and strictly increasing nonzero IDs below the next ID. Valid
-titles are trimmed again on restore. A failed validation returns a fresh model
-without keeping partial data. The generated adapter handles local storage and
-JSON transport. Its Rust-generated input guard rejects malformed snapshot
-shapes before calling restore. Malformed JSON and unavailable storage also
-start from Rust's empty model. A failed write leaves the current session usable.
+## Supported Rust and verification
 
-The app uses a separate storage key from the earlier scalar-only prototype.
+This slice uses concrete owned `String` and `Vec`, named records, shared and
+mutable borrows, unsigned integers, Boolean and integer branches, loops and
+concrete `Option` construction, matching, and field projection. JavaScript
+represents `None` as `null` and `Some(v)` as `{ value: v }`. Rust string
+inputs use well-formed Unicode and `str::trim` uses Unicode White_Space.
+Native fixtures compare edits, bulk actions, snapshots, filtering, Unicode,
+stable task IDs and detached copies against the emitted model.
 
-## Verification
+The build verifies the actual LLBC host signatures against the Lean-generated
+manifest. Lean proves the modeled boundary admits only checked arguments and
+typed results, decodes a successful `u32` without changing its value, and
+recovers missing state for a malformed snapshot. See
+[the proof boundary](EMISSION-PROOF.md#typed-browser-host-boundary) for its scope.
+The suite rejects altered host signatures, invalid JS argument and result types,
+stale or wrong-kind DOM handles, and using an event as an element in Rust.
+Chromium exercises the app's behavior, persistence failures and listener removal.
 
-The existing Lean suite still checks the scalar emitter, checked-add dispatch,
-counter translation certificate, and Aeneas counter and scanner properties.
-Todo state is exercised by replaying the same action sequence against native Rust
-and the emitted module, including a snapshot round trip. Chromium checks the
-actual page across reloads with valid, malformed, and unsupported snapshots,
-plus continued use after a storage write fails. The text and collection lowering
-and the complete todo app have test coverage. Lean coverage is unchanged.
-
-The pinned build currently emits 9.6 KB for the model and 2.7 KB for the adapter,
-about 3.4 KB gzipped as two ES modules. The browser page loads both directly.
+The page's five JavaScript modules total about 38 KB unminified or 9.6 KB
+gzipped individually, including the generated app, checks and shared runtime.
