@@ -67,6 +67,8 @@ const scalar = readFileSync(scalarFile);
 const addition = readFileSync(addFile);
 const sharedBytes = readFileSync(sharedFile);
 assert.match(readable.toString(), /while \(offset < chunk.length\)/);
+assert.match(readable.toString(), /byte = chunk\[offset\];\s+offset \+= 1;/);
+assert.doesNotMatch(readable.toString(), /\$index\(|\$add\(offset/);
 assert.match(readable.toString(), /if \(phase === 1\)/);
 assert.doesNotMatch(readable.toString(), /subU32|ltU32|gtU32/);
 for (const [label, bytes] of [

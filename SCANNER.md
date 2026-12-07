@@ -22,9 +22,8 @@ canonical loop guard, and puts single-use comparisons directly in conditions:
 
 ```js
 $loop0: while (offset < chunk.length) {
-  v22 = $index(chunk, offset);
-  byte = v22;
-  offset = $add(offset, 1);
+  byte = chunk[offset];
+  offset += 1;
   // ... byte switch ...
   // case 32:
   if (phase === 1) {
@@ -41,8 +40,12 @@ or intervening control flow prevents recovery. The expression runs once at every
 loop test, including after a labelled continue and on the final false test.
 Comparison forwarding crosses only ignored storage/fake-read statements before
 an immediately following Boolean switch. Negation encloses the whole comparison.
-The normal typed printer still validates every operation; unmatched shapes retain
-the original lowering. Checked arithmetic, checked indexing and labels remain.
+The compact scanner uses the recovered bound for the first byte read and
+offset increment when both refer to the same slice and offset, with only
+the recognized local copies and casts between them. The slice entry check
+bounds the length to a `u32` and the typed-array contract keeps it stable.
+Other shapes retain the usual checked arithmetic and indexing, including the
+heading increment.
 
 | Unminified JavaScript | Module raw bytes | Runtime raw bytes | Standalone raw bytes |
 | --- | ---: | ---: | ---: |
@@ -50,6 +53,7 @@ the original lowering. Checked arithmetic, checked indexing and labels remain.
 | Guard/condition rewrite, original import (isolated measurement) | 1,270 | 474 | 1,744 |
 | Rewrite with only checked-add imported from full scalar module | 1,226 | 474 | 1,700 |
 | Rewrite with add-only scalar module | 1,230 | 206 | 1,436 |
+| Compact guarded byte scan with add-only runtime | 1,085 | 182 | 1,267 |
 | Handwritten scanner with input and overflow checks | 698 | 0 | 698 |
 
 The default (non-readable) scanner remains 1,621 raw bytes. The standalone
