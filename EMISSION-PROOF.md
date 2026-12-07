@@ -66,3 +66,19 @@ current counter module's control flow, helper selection, calls, and record
 mutation against its Aeneas model under an abstract JavaScript semantics. It does
 not extend these general scalar theorems to arbitrary LLBC programs or verify the
 host module.
+
+## Scanner readability prototype
+
+`ScalarEmitMain.lean --add-only` emits the checked-add primitive and the same
+`exportScalar checkedU32Add.exportName checkedU32Add.expression` wrapper used by
+the full scalar module. Its import constants are generated from that selection
+and checked against the Rust bindings during the build. The full scalar module
+is byte-for-byte unchanged. The add-only module is tested against BigInt for the
+same 49 operand pairs, including overflow, and through native scanner parity.
+
+The scanner's guard recovery and adjacent comparison forwarding are conservative
+Rust-emitter transformations outside the Lean theorems. They do not extend the
+formal guarantee to emitted scanner control flow. Their syntactic preconditions,
+stable typed-array contract and differential/order regression checks are described
+in SCANNER.md. The same scanner LLBC still feeds both direct JavaScript emission
+and Aeneas; ScannerBounds.lean and all existing proof checks remain unchanged.

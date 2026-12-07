@@ -89,8 +89,24 @@ def verify_scanner(bundle, rust_env, temp):
     run([ROOT / "target/emitter/debug/llbc-emit-js", llbc, baseline, ROOT / "bindings.json"])
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
          "tools/scanner_native.rs", "-o", native], env=rust_env)
+    shared = temp / "scanner-shared.mjs"
+    shared_bindings = temp / "shared-bindings.json"
+    shared_bindings.write_text('{"readable_locals": true}')
+    run([ROOT / "target/emitter/debug/llbc-emit-js", llbc, shared, shared_bindings])
     run(["node", "tools/scanner.mjs", native, ROOT / "dist/scanner.mjs", baseline,
-         ROOT / "dist/scalar.mjs"])
+         ROOT / "dist/scalar.mjs", shared, ROOT / "dist/scalar-add.mjs"])
+    run(["python3", "tools/test_readable_order.py", ROOT / "target/emitter/debug/llbc-emit-js",
+         llbc, shared_bindings, temp])
+    order_llbc = extract_fixture("guard_order", bundle, rust_env, temp)
+    order_native = temp / "guard-order-native"
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/guard_order_native.rs", "-o", order_native], env=rust_env)
+    order_outputs = []
+    for mode, bindings in [("default", ROOT / "bindings.json"), ("readable", shared_bindings)]:
+        output = temp / f"guard-order-{mode}.mjs"
+        run([ROOT / "target/emitter/debug/llbc-emit-js", order_llbc, output, bindings])
+        order_outputs.append(output)
+    run(["node", "tools/guard_order.mjs", order_native, *order_outputs])
     index_fixture = emit_fixture("byte_index", bundle, rust_env, temp)
     run(["node", "--input-type=module", "-e", """
         import assert from 'node:assert/strict';
@@ -125,6 +141,7 @@ def main():
         run(["node", "tools/compare.mjs", native])
         bundle = args.aeneas_dir.resolve()
         shutil.copyfile(ROOT / "dist/scalar.mjs", temp / "scalar.mjs")
+        shutil.copyfile(ROOT / "dist/scalar-add.mjs", temp / "scalar-add.mjs")
         run(["node", "tools/checked_add.mjs", emit_fixture("checked_add", bundle, native_env, temp)])
         verify_branching(bundle, native_env, temp)
         verify_scanner(bundle, native_env, temp)

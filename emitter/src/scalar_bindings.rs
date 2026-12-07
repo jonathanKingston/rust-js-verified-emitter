@@ -2,5 +2,9 @@
 pub const CHECKED_U32_ADD: &str = "$add";
 pub const STRICT_EQ: &str = "===";
 pub const STRICT_NE: &str = "!==";
+pub const CHECKED_ADD_IMPORT: &str =
+    r#"import { addU32 as $add } from "./scalar.mjs";"#;
+pub const ADD_ONLY_IMPORT: &str =
+    r#"import { addU32 as $add } from "./scalar-add.mjs";"#;
 pub const SCALAR_IMPORT: &str =
     r#"import { addU32 as $add, subU32 as $sub, ltU32 as $lt, gtU32 as $gt } from "./scalar.mjs";"#;
