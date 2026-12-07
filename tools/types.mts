@@ -18,6 +18,8 @@ scan([35, 32], 0, 0);
 
 const todo = new_model();
 dispatch(todo, 0, 0, "Write the demo");
+// @ts-expect-error filter tags are the members of the Rust enum
+todo.filter = 99;
 const taskTitle: string = view(todo).rows[0].title;
 // @ts-expect-error Task titles are strings.
 dispatch(todo, 0, 0, 42);

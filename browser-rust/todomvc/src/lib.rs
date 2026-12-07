@@ -1,10 +1,13 @@
+// The standalone model also exports a numeric replay API.
+#[allow(dead_code)]
 #[path = "../../../src/todo.rs"]
 mod todo;
 mod view;
 
 use js_dom::{self as dom, Event, Listener};
 use todo::{
-    Model, Snapshot, clear_completed, dispatch, edit, new_model, restore, set_all, snapshot,
+    Filter, Model, Snapshot, clear_completed, edit, new_model, restore, set_all, set_filter,
+    snapshot,
 };
 
 unsafe extern "Rust" {
@@ -14,7 +17,7 @@ unsafe extern "Rust" {
 
 pub struct App {
     model: Model,
-    editing: u32,
+    editing: Option<u32>,
     listeners: Vec<Listener>,
 }
 
@@ -61,13 +64,6 @@ impl TryFrom<u32> for Action {
     }
 }
 
-#[repr(u32)]
-enum Filter {
-    All = 0,
-    Active = 1,
-    Completed = 2,
-}
-
 fn route(model: &mut Model) {
     let hash = dom::hash();
     let value = hash.as_str();
@@ -78,20 +74,23 @@ fn route(model: &mut Model) {
     } else {
         Filter::All
     };
-    dispatch(model, 3, filter as u32, "");
+    set_filter(model, filter);
 }
 
 fn apply(app: &App, save: bool) {
     if save {
         dom_write_json("todos-rust-llbc", &snapshot(&app.model));
     }
-    view::render(&app.model, app.editing);
+    view::render(&app.model, &app.editing);
 }
 
-fn target_id(event: &Event) -> u32 {
+fn target_id(event: &Event) -> Option<u32> {
     match event.closest("li[data-id]") {
-        Some(node) => node.id(),
-        None => 0,
+        Some(node) => {
+            let id = node.id();
+            if id == 0 { None } else { Some(id) }
+        }
+        None => None,
     }
 }
 
@@ -106,7 +105,7 @@ fn add(app: &mut App, event: &Event) {
     event.prevent_default();
     let field = view::required(".new-todo");
     let title = field.value();
-    let changed = dispatch(&mut app.model, 0, 0, title.as_str());
+    let changed = todo::add(&mut app.model, title.as_str());
     if changed {
         field.set_value("");
         apply(app, true);
@@ -123,7 +122,10 @@ fn change(app: &mut App, event: &Event) {
         None => {}
     }
     if matches(event, ".toggle") {
-        let changed = dispatch(&mut app.model, 1, target_id(event), "");
+        let changed = match target_id(event) {
+            Some(id) => todo::toggle(&mut app.model, id),
+            None => false,
+        };
         apply(app, changed);
     }
 }
@@ -133,7 +135,10 @@ fn click(app: &mut App, event: &Event) {
         let changed = clear_completed(&mut app.model);
         apply(app, changed);
     } else if matches(event, ".destroy") {
-        let changed = dispatch(&mut app.model, 2, target_id(event), "");
+        let changed = match target_id(event) {
+            Some(id) => todo::remove(&mut app.model, id),
+            None => false,
+        };
         apply(app, changed);
     }
 }
@@ -146,13 +151,20 @@ fn begin_edit(app: &mut App, event: &Event) {
 }
 
 fn finish_edit(app: &mut App, event: &Event, save: bool) {
-    if app.editing == 0 || target_id(event) != app.editing {
+    let id = match app.editing {
+        Some(id) => id,
+        None => return,
+    };
+    let same_row = match target_id(event) {
+        Some(target) => target == id,
+        None => false,
+    };
+    if !same_row {
         return;
     }
-    let id = app.editing;
     match event.closest(".edit") {
         Some(field) => {
-            app.editing = 0;
+            app.editing = None;
             let mut changed = false;
             if save {
                 let title = field.value();
@@ -165,7 +177,11 @@ fn finish_edit(app: &mut App, event: &Event, save: bool) {
 }
 
 fn keyboard(app: &mut App, event: &Event) {
-    if app.editing != 0 && matches(event, ".edit") {
+    let editing = match app.editing {
+        Some(_) => true,
+        None => false,
+    };
+    if editing && matches(event, ".edit") {
         let key = event.key();
         if dom::text_eq(key.as_str(), "Enter") {
             event.prevent_default();
@@ -178,28 +194,35 @@ fn keyboard(app: &mut App, event: &Event) {
 }
 
 pub fn mount() -> App {
-    let mut model = match dom_read_json("todos-rust-llbc") {
+    let model = match dom_read_json("todos-rust-llbc") {
         Some(saved) => restore(&saved),
         None => new_model(),
     };
-    route(&mut model);
+    let mut app = App {
+        model,
+        editing: None,
+        listeners: Vec::new(),
+    };
+    route(&mut app.model);
     view::install();
-    view::render(&model, 0);
+    apply(&app, false);
     view::required(".new-todo").focus();
     let root = view::required(".todoapp");
-    let mut listeners = Vec::new();
-    listeners.push(root.listen("submit", Action::Submit.code()));
-    listeners.push(root.listen("change", Action::Change.code()));
-    listeners.push(root.listen("click", Action::Click.code()));
-    listeners.push(root.listen("dblclick", Action::DoubleClick.code()));
-    listeners.push(root.listen("focusout", Action::FocusOut.code()));
-    listeners.push(root.listen("keydown", Action::KeyDown.code()));
-    listeners.push(dom::listen_window("hashchange", Action::HashChange.code()));
-    App {
-        model,
-        editing: 0,
-        listeners,
-    }
+    app.listeners
+        .push(root.listen("submit", Action::Submit.code()));
+    app.listeners
+        .push(root.listen("change", Action::Change.code()));
+    app.listeners
+        .push(root.listen("click", Action::Click.code()));
+    app.listeners
+        .push(root.listen("dblclick", Action::DoubleClick.code()));
+    app.listeners
+        .push(root.listen("focusout", Action::FocusOut.code()));
+    app.listeners
+        .push(root.listen("keydown", Action::KeyDown.code()));
+    app.listeners
+        .push(dom::listen_window("hashchange", Action::HashChange.code()));
+    app
 }
 
 pub fn on_event(app: &mut App, code: u32, handle: u32) {
@@ -216,7 +239,7 @@ pub fn on_event(app: &mut App, code: u32, handle: u32) {
         Action::FocusOut => finish_edit(app, &event, true),
         Action::KeyDown => keyboard(app, &event),
         Action::HashChange => {
-            app.editing = 0;
+            app.editing = None;
             route(&mut app.model);
             apply(app, false);
         }

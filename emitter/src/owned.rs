@@ -6,6 +6,7 @@ pub(super) enum OwnedType {
     Number,
     Bool,
     Text,
+    NumericEnum(Vec<u32>),
     List(Box<Self>),
     Option(Box<Self>),
     Record(Id, Vec<(String, Self)>),
@@ -17,6 +18,11 @@ impl OwnedType {
             Self::Number => "number".into(),
             Self::Bool => "boolean".into(),
             Self::Text => "string".into(),
+            Self::NumericEnum(tags) => tags
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(" | "),
             Self::List(item) => format!("Array<{}>", item.typescript()),
             Self::Option(item) => format!("{NONE_VALUE} | {{ {PAYLOAD}: {} }}", item.typescript()),
             Self::Record(_, fields) => {
@@ -30,22 +36,25 @@ impl OwnedType {
         }
     }
 
-    pub(super) fn contract(&self) -> String {
-        match self {
+    pub(super) fn contract(&self) -> Result<String> {
+        Ok(match self {
             Self::Number => "u32".into(),
             Self::Bool => "bool".into(),
             Self::Text => "text".into(),
-            Self::List(item) => format!("[{}]", item.contract()),
-            Self::Option(item) => format!("?{}", item.contract()),
+            Self::NumericEnum(_) => {
+                return Err("numeric enums cannot cross the checked host boundary".into());
+            }
+            Self::List(item) => format!("[{}]", item.contract()?),
+            Self::Option(item) => format!("?{}", item.contract()?),
             Self::Record(_, fields) => {
                 let fields = fields
                     .iter()
-                    .map(|(name, ty)| format!("{name}:{}", ty.contract()))
-                    .collect::<Vec<_>>()
+                    .map(|(name, ty)| Ok(format!("{name}:{}", ty.contract()?)))
+                    .collect::<Result<Vec<_>>>()?
                     .join(",");
                 format!("{{{fields}}}")
             }
-        }
+        })
     }
 
     pub(super) fn uses_validation_helpers(&self) -> bool {
@@ -66,6 +75,14 @@ impl OwnedType {
             }
             Self::Bool => format!("typeof {value} === \"boolean\""),
             Self::Text => format!("$text({value})"),
+            Self::NumericEnum(tags) => {
+                let matches = tags
+                    .iter()
+                    .map(|tag| format!("{value} === {tag}"))
+                    .collect::<Vec<_>>()
+                    .join(" || ");
+                format!("({matches})")
+            }
             Self::List(item) => {
                 let name = format!("$item{depth}");
                 format!(
@@ -155,6 +172,13 @@ impl Module {
         let decl = lookup(&self.records, adt.id, "record")?;
         if !decl.item_meta.is_local {
             return Err("owned records must be local".into());
+        }
+        if decl.kind.get("Enum").is_some() {
+            let tags = self.u32_variants(adt)?;
+            if tags.is_empty() {
+                return Err("expected an inhabited numeric enum".into());
+            }
+            return Ok(OwnedType::NumericEnum(tags.into_values().collect()));
         }
         let RecordKind::Struct(fields) = decode(&decl.kind)?;
         let fields = fields

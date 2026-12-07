@@ -22,7 +22,10 @@ fn main() {
             _ => todo::dispatch(&mut model, action, id, title),
         };
         let view = todo::view(&model);
-        println!("{changed} {} {} {}", view.active, view.total, view.filter);
+        println!(
+            "{changed} {} {} {}",
+            view.active, view.total, view.filter as u32
+        );
         for row in view.rows {
             print!("{} {} ", row.id, row.done);
             for byte in row.title.bytes() {

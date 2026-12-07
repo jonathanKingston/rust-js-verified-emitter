@@ -1,4 +1,4 @@
-use crate::todo::{Model, Task, view};
+use crate::todo::{Filter, Model, Task, view};
 use js_dom::{self as dom, Element};
 
 pub fn required(selector: &str) -> Element {
@@ -140,7 +140,21 @@ fn select_filter(selector: &str, selected: bool) {
     }
 }
 
-pub fn render(model: &Model, editing: u32) {
+fn select_filters(filter: Filter) {
+    let mut all = false;
+    let mut active = false;
+    let mut completed = false;
+    match filter {
+        Filter::All => all = true,
+        Filter::Active => active = true,
+        Filter::Completed => completed = true,
+    }
+    select_filter("a[href='#/']", all);
+    select_filter("a[href='#/active']", active);
+    select_filter("a[href='#/completed']", completed);
+}
+
+pub fn render(model: &Model, editing: &Option<u32>) {
     let page = view(model);
     let empty = page.total == 0;
     required("#main").set_hidden(empty);
@@ -154,16 +168,18 @@ pub fn render(model: &Model, editing: u32) {
         " items left"
     };
     required(".todo-count span").set_text(suffix);
-    select_filter("a[href='#/']", page.filter == 0);
-    select_filter("a[href='#/active']", page.filter == 1);
-    select_filter("a[href='#/completed']", page.filter == 2);
+    select_filters(page.filter);
 
     let list = required(".todo-list");
     let mut candidate = list.first_element_child();
     let mut i = 0u32;
     while (i as usize) < page.rows.len() {
         let task = &page.rows[i as usize];
-        candidate = reconcile_row(&list, task, editing == task.id, candidate);
+        let active_edit = match *editing {
+            Some(id) => id == task.id,
+            None => false,
+        };
+        candidate = reconcile_row(&list, task, active_edit, candidate);
         i += 1;
     }
     remove_remaining(candidate);

@@ -61,6 +61,7 @@ assert.equal(dispatch(model, 1, 115, ""), true);
 assert.equal(oldView.rows.at(-1).done, false);
 assert.throws(() => dispatch(model, 0, 0, "\ud800"), /Invalid Rust value/);
 assert.throws(() => view({ tasks: Array(1), next_id: 1, filter: 0 }), /Invalid Rust value/);
+assert.throws(() => view({ ...model, filter: 99 }), /Invalid Rust value/);
 console.log("Todo native/JS parity passed for Unicode, edit, bulk completion, filters, stable IDs, and owned rows.");
 
 const saved = snapshot(model);
