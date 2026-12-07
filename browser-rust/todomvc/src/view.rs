@@ -41,9 +41,23 @@ pub fn install() {
 "##);
 }
 
-fn row(list: &Element, task: &Task, editing: bool) {
+fn new_row(id: u32) -> Element {
     let item = dom::create("li");
-    item.set_id(task.id);
+    item.set_id(id);
+    item.set_markup(
+        r#"
+<div class="view">
+  <input class="toggle" type="checkbox">
+  <label></label>
+  <button class="destroy" type="button" aria-label="Delete todo"></button>
+</div>
+<input class="edit" aria-label="Edit todo" autocomplete="off">
+"#,
+    );
+    item
+}
+
+fn update_row(item: &Element, task: &Task, editing: bool) {
     let class = if editing {
         if task.done {
             "completed editing"
@@ -56,26 +70,62 @@ fn row(list: &Element, task: &Task, editing: bool) {
         ""
     };
     item.set_attribute("class", class);
-    item.set_markup(
-        r#"
-<div class="view">
-  <input class="toggle" type="checkbox">
-  <label></label>
-  <button class="destroy" type="button" aria-label="Delete todo"></button>
-</div>
-<input class="edit" aria-label="Edit todo" autocomplete="off">
-"#,
-    );
     let title = task.title.as_str();
-    let toggle = child(&item, ".toggle");
+    let toggle = child(item, ".toggle");
     toggle.set_checked(task.done);
     toggle.set_attribute("aria-label", title);
-    child(&item, "label").set_text(title);
-    list.append(&item);
+    child(item, "label").set_text(title);
     if editing {
-        let input = child(&item, ".edit");
+        let input = child(item, ".edit");
         input.set_value(title);
         input.focus();
+    }
+}
+
+// The model orders rows by stable increasing IDs. Keep nodes for rows
+// that remain visible so the browser keeps focus and active input elements.
+fn reconcile_row(
+    list: &Element,
+    task: &Task,
+    editing: bool,
+    mut candidate: Option<Element>,
+) -> Option<Element> {
+    loop {
+        match candidate {
+            None => {
+                let row = new_row(task.id);
+                list.append(&row);
+                update_row(&row, task, editing);
+                return None;
+            }
+            Some(item) => {
+                let id = item.id();
+                if id < task.id {
+                    candidate = item.next_element_sibling();
+                    item.remove_node();
+                } else if task.id < id {
+                    let row = new_row(task.id);
+                    list.insert_before(&row, &item);
+                    update_row(&row, task, editing);
+                    return Some(item);
+                } else {
+                    update_row(&item, task, editing);
+                    return item.next_element_sibling();
+                }
+            }
+        }
+    }
+}
+
+fn remove_remaining(mut candidate: Option<Element>) {
+    loop {
+        match candidate {
+            Some(item) => {
+                candidate = item.next_element_sibling();
+                item.remove_node();
+            }
+            None => return,
+        }
     }
 }
 
@@ -109,11 +159,12 @@ pub fn render(model: &Model, editing: u32) {
     select_filter("a[href='#/completed']", page.filter == 2);
 
     let list = required(".todo-list");
-    list.set_markup("");
+    let mut candidate = list.first_element_child();
     let mut i = 0u32;
     while (i as usize) < page.rows.len() {
         let task = &page.rows[i as usize];
-        row(&list, task, editing == task.id);
+        candidate = reconcile_row(&list, task, editing == task.id, candidate);
         i += 1;
     }
+    remove_remaining(candidate);
 }

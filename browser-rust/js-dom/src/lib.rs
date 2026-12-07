@@ -23,6 +23,10 @@ unsafe extern "Rust" {
     safe fn dom_text(node: u32, text: &str);
     safe fn dom_number_text(node: u32, number: u32);
     safe fn dom_append(parent: u32, child: u32);
+    safe fn dom_insert_before(parent: u32, child: u32, next: u32);
+    safe fn dom_first_child(node: u32) -> u32;
+    safe fn dom_next_sibling(node: u32) -> u32;
+    safe fn dom_remove(node: u32);
     safe fn dom_attribute(node: u32, name: &str, value: &str);
     safe fn dom_id(node: u32, id: u32);
     safe fn dom_get_id(node: u32) -> u32;
@@ -91,6 +95,22 @@ impl Element {
 
     pub fn append(&self, child: &Element) {
         dom_append(self.raw, child.raw);
+    }
+
+    pub fn insert_before(&self, child: &Element, next: &Element) {
+        dom_insert_before(self.raw, child.raw, next.raw);
+    }
+
+    pub fn first_element_child(&self) -> Option<Element> {
+        optional_element(dom_first_child(self.raw))
+    }
+
+    pub fn next_element_sibling(&self) -> Option<Element> {
+        optional_element(dom_next_sibling(self.raw))
+    }
+
+    pub fn remove_node(&self) {
+        dom_remove(self.raw);
     }
 
     pub fn set_attribute(&self, name: &str, value: &str) {

@@ -42,13 +42,13 @@ try {
     equal($(".filters .selected").getAttribute("href"), hash);
   };
   const edit = id => {
-    $(`li[data-id="${id}"] label`).dispatchEvent(new frame.contentWindow.MouseEvent("dblclick", { bubbles: true }));
+    $(`li[data-id="${id}"] label`).dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
     const input = $(".editing .edit");
     equal(frame.contentDocument.activeElement, input);
     return input;
   };
   const key = (field, key) =>
-    field.dispatchEvent(new frame.contentWindow.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    field.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
 
   equal($("#main").hidden, true);
   equal($("#footer").hidden, true);
@@ -59,11 +59,20 @@ try {
   add(`  ${unicode}  `);
   equal($(".new-todo").value, "");
   equal($(".todo-count").textContent, "1 item left");
+  const firstRow = $('li[data-id="1"]');
+  const firstToggle = firstRow.querySelector(".toggle");
   add("Second");
+  equal($('li[data-id="1"]'), firstRow);
+  equal($('li[data-id="1"] .toggle'), firstToggle);
   equal(rows(), `${unicode}|Second`);
   equal($(".todo-list em"), null);
   equal($(".todo-count").textContent, "2 items left");
   equal($(".clear-completed").hidden, true);
+  firstToggle.click();
+  equal($('li[data-id="1"] .toggle'), firstToggle);
+  equal(firstToggle.checked, true);
+  firstToggle.click();
+  equal(firstToggle.checked, false);
 
   let field = edit(1);
   equal(field.value, unicode);
@@ -75,6 +84,7 @@ try {
   field.value = "  Edited 🦀  ";
   key(field, "Enter");
   equal(rows(), "Edited 🦀|Second");
+  equal($('li[data-id="1"]'), firstRow);
   field = edit(2);
   field.value = "  Saved on blur  ";
   $(".new-todo").focus();

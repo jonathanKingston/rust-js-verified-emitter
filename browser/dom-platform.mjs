@@ -28,7 +28,11 @@ function get(id, kind) {
 
 const element = id => get(id, Element);
 const input = id => get(id, HTMLInputElement);
-const event = id => get(id, Event);
+// Web IDL accessors perform native brand checks across browser realms.
+function eventProperty(id, prototype, property) {
+  const { get } = Object.getOwnPropertyDescriptor(prototype, property);
+  return get.call(frame?.values.get(id));
+}
 
 export function start(mount, onEvent, unmount) {
   const pending = [];
@@ -92,7 +96,7 @@ export function dom_create(tag) {
   return put(document.createElement(tag));
 }
 export function dom_closest(id, selector) {
-  const target = event(id).target;
+  const target = eventProperty(id, Event.prototype, "target");
   return put(target instanceof Element ? target.closest(selector) : null);
 }
 export function dom_html(id, html) {
@@ -106,6 +110,18 @@ export function dom_number_text(id, number) {
 }
 export function dom_append(parent, child) {
   element(parent).append(element(child));
+}
+export function dom_insert_before(parent, child, next) {
+  element(parent).insertBefore(element(child), element(next));
+}
+export function dom_first_child(id) {
+  return put(element(id).firstElementChild);
+}
+export function dom_next_sibling(id) {
+  return put(element(id).nextElementSibling);
+}
+export function dom_remove(id) {
+  element(id).remove();
 }
 export function dom_attribute(id, name, value) {
   element(id).setAttribute(name, value);
@@ -135,10 +151,10 @@ export function dom_focus(id) {
   get(id, HTMLElement).focus();
 }
 export function dom_key(id) {
-  return get(id, KeyboardEvent).key;
+  return eventProperty(id, KeyboardEvent.prototype, "key");
 }
 export function dom_prevent_default(id) {
-  event(id).preventDefault();
+  Event.prototype.preventDefault.call(frame?.values.get(id));
 }
 export function dom_hash() {
   return window.location.hash;
