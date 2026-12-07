@@ -105,5 +105,20 @@ The Lean result assumes Charon's LLBC is faithful, the emitter implements the
 decoded signatures, and the JS predicates implement modeled wire types for
 ordinary data objects. Browser classes, handle lifetime, array and string
 operations, DOM effects, and actual application behavior are exercised through
-JavaScript and Chromium tests. The Lean boundary model does not prove the DOM
-or the complete TodoMVC compiler translation.
+JavaScript and Chromium tests. Formal DOM semantics and compiler-wide type preservation are open roadmap items.
+
+## Concrete LLBC Option
+
+`proof/LlbcOption.lean` checks the two target layouts used by the LLBC emitter.
+For every payload type, constructing an Option and interpreting its JavaScript
+layout preserves both the selected arm and the payload, including
+`Some(None)`. The proof writes the Rust emitter's variant tags, constructor
+syntax and payload property. The build rejects stale bindings and a mutation
+that selects JavaScript null for LLBC Some.
+
+The emitter checks that the decoded type names Charon's standard Option, that
+the match contains its two distinct variants, and that the payload field
+belongs to Some. This boundary assumes Charon's LLBC variant interpretation
+and JavaScript's null comparison, property read and record semantics. Node
+checks the emitted nested Option representation. Chromium exercises the
+nullable DOM lookup path in the real app.

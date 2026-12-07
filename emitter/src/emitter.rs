@@ -1,6 +1,7 @@
 //! JavaScript lowering for a small LLBC subset. Unknown shapes fail at emission.
 
 use crate::llbc::{self, *};
+use crate::option_bindings::{NONE_TAG, NONE_VALUE, PAYLOAD, SOME_PREFIX, SOME_SUFFIX, SOME_TAG};
 use crate::scalar_bindings::{
     ADD_ONLY_IMPORT, CHECKED_ADD_IMPORT, CHECKED_U32_ADD, SCALAR_IMPORT, STRICT_EQ, STRICT_NE,
 };
@@ -495,12 +496,12 @@ impl<'a> FunctionEmitter<'a> {
             {
                 self.place(base, false)
             }
-            PlaceKind::Projection(base, Projection::Field(Some(1), 0))
+            PlaceKind::Projection(base, Projection::Field(Some(SOME_TAG), 0))
                 if !writing
                     && self.module.bindings.owned_collections
                     && matches!(base.ty.get(), Type::Adt(adt) if self.module.is_option(adt)) =>
             {
-                Ok(format!("{}.value", self.place(base, false)?))
+                Ok(format!("{}.{PAYLOAD}", self.place(base, false)?))
             }
             PlaceKind::Projection(base, Projection::Field(None, index)) => {
                 let Type::Adt(adt) = base.ty.get() else {
@@ -672,8 +673,8 @@ impl<'a> FunctionEmitter<'a> {
                             ) =>
                     {
                         match (*variant, values.as_slice()) {
-                            (0, []) => Ok("null".into()),
-                            (1, [value]) => Ok(format!("{{ value: {value} }}")),
+                            (NONE_TAG, []) => Ok(NONE_VALUE.into()),
+                            (SOME_TAG, [value]) => Ok(format!("{SOME_PREFIX}{value}{SOME_SUFFIX}")),
                             _ => Err("unsupported Option variant".into()),
                         }
                     }
@@ -980,23 +981,32 @@ impl<'a> FunctionEmitter<'a> {
         {
             return Err("only exhaustive Option matches are supported".into());
         }
-        let mut arms = [None, None];
+        let mut none = None;
+        let mut some = None;
         for (label, index) in &switch.data.branches {
             let ConstantKind::Discriminant(kind, variant) = &label.get().kind else {
                 return Err("expected an Option variant label".into());
             };
-            let arm = switch.branches.get(*index).ok_or("missing Option arm")?;
-            if kind.id != adt.id || *variant >= arms.len() || arms[*variant].replace(arm).is_some()
-            {
+            let slot = match *variant {
+                NONE_TAG => &mut none,
+                SOME_TAG => &mut some,
+                _ => return Err("invalid Option variant label".into()),
+            };
+            if kind.id != adt.id || slot.replace(*index).is_some() {
                 return Err("invalid Option variant label".into());
             }
         }
-        let [Some(none), Some(some)] = arms else {
+        let (Some(none), Some(some)) = (none, some) else {
             return Err("missing Option variant".into());
         };
+        if none == some {
+            return Err("Option variants must select distinct arms".into());
+        }
+        let none = switch.branches.get(none).ok_or("missing None arm")?;
+        let some = switch.branches.get(some).ok_or("missing Some arm")?;
         let selector = self.place(place, false)?;
         let indent = "  ".repeat(depth);
-        lines.push(format!("{indent}if ({selector} === null) {{"));
+        lines.push(format!("{indent}if ({selector} === {NONE_VALUE}) {{"));
         self.block(none, depth + 1, lines)?;
         lines.push(format!("{indent}}} else {{"));
         self.block(some, depth + 1, lines)?;

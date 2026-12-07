@@ -37,6 +37,12 @@ artifacts=(counter.mjs counter.d.mts host.mjs host.d.mts scalar.mjs scalar-add.m
         exit 1
     fi
     python3 tools/test_checked_add_mapping.py proof/LlbcCheckedAdd.lean
+    lean -DwarningAsError=true --run proof/LlbcOption.lean > "$staged/option_bindings.rs"
+    if ! diff -u emitter/src/option_bindings.rs "$staged/option_bindings.rs"; then
+        echo "Emitter Option bindings differ from the Lean-checked mapping." >&2
+        exit 1
+    fi
+    python3 tools/test_option_mapping.py proof/LlbcOption.lean
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean bindings > "$staged/dom-bindings.json"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean js > "$staged/dom-checked.mjs"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean entry > "$staged/todo-entry.mjs"
