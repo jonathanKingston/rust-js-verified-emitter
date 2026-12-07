@@ -22,7 +22,7 @@ staged=$(mktemp -d)
 trap 'rm -rf -- "$staged"' EXIT
 artifacts=(counter.mjs counter.d.mts host.mjs host.d.mts scalar.mjs scalar-add.mjs
     scanner.mjs scanner.d.mts todo.mjs todo.d.mts todo-dom.mjs todo-dom.d.mts
-    dom-checked.mjs dom-platform.mjs todo-entry.mjs)
+    dom-checked.mjs todo-entry.mjs todo-app.mjs)
 (
     cd "$app"
     lean -DwarningAsError=true --root=proof -o "$staged/ScalarEmitter.olean" proof/ScalarEmitter.lean
@@ -46,7 +46,6 @@ artifacts=(counter.mjs counter.d.mts host.mjs host.d.mts scalar.mjs scalar-add.m
     lean -DwarningAsError=true --root=proof -o "$staged/BrowserPlatform.olean" proof/BrowserPlatform.lean
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean bindings > "$staged/dom-bindings.json"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean js > "$staged/dom-checked.mjs"
-    lean -DwarningAsError=true --run proof/BrowserBoundary.lean platform > "$staged/dom-platform.mjs"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean entry > "$staged/todo-entry.mjs"
 )
 (
@@ -75,6 +74,13 @@ artifacts=(counter.mjs counter.d.mts host.mjs host.d.mts scalar.mjs scalar-add.m
     )
     "$emitter" "$staged/todo-dom.llbc" "$staged/todo-dom.mjs" "$staged/dom-bindings.json"
     python3 tools/test_dom_signature.py "$emitter" "$staged/todo-dom.llbc" "$staged/dom-bindings.json"
+    (
+        cd "$staged"
+        "$app/node_modules/.bin/esbuild" todo-entry.mjs \
+            --bundle --format=esm --target=es2024 --log-level=error \
+            --banner:js='// Generated from Rust LLBC and Lean browser bindings.' \
+            --outfile=todo-app.mjs
+    )
 )
 "$aeneas/aeneas" -backend lean "$staged/counter.llbc" -dest "$staged" -namespace CounterModel
 "$aeneas/aeneas" -backend lean "$staged/scanner.llbc" -dest "$staged" -namespace MarkdownModel

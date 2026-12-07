@@ -127,6 +127,7 @@ enum Helper {
     Index,
     U32,
     Text,
+    Push,
 }
 
 impl Helper {
@@ -160,6 +161,7 @@ impl Helper {
   }
 }"#
             }
+            Self::Push => "function $push(array, item) {\n  array.push(item);\n}",
             Self::Text => {
                 r#"const $utf8 = new TextEncoder();
 function $text(value) {
@@ -190,6 +192,7 @@ struct Module {
 struct Emission {
     helpers: BTreeSet<Helper>,
     imports: Vec<(Id, String)>,
+    owned_guards: BTreeMap<Id, String>,
 }
 
 pub fn emit(source: Source, bindings: Bindings) -> Result<(String, String)> {
@@ -222,6 +225,26 @@ pub fn emit(source: Source, bindings: Bindings) -> Result<(String, String)> {
 }
 
 impl Module {
+    fn function_name(&self, decl: &Declaration) -> Result<String> {
+        if !self.bindings.compact_locals {
+            return Ok(format!("$f{}", decl.def_id));
+        }
+        let name = short_name(&decl.item_meta)?;
+        let shared = self.functions.values().any(|other| {
+            other.def_id != decl.def_id
+                && other.item_meta.is_local
+                && !other.item_meta.is_extern
+                && other.item_meta.name.last().and_then(PathPart::ident) == Some(name)
+        });
+        // Rust identifiers cannot contain $, so these names cannot shadow
+        // parameters or collide with names disambiguated with an ID suffix.
+        Ok(if shared {
+            format!("$rust_{name}${}", decl.def_id)
+        } else {
+            format!("$rust_{name}")
+        })
+    }
+
     fn fields(&self, adt: &Adt) -> Result<Vec<String>> {
         if adt.builtin.is_some() || adt.generics.values().any(|args| !args.is_empty()) {
             return Err("only non-generic named records are supported".into());
@@ -280,7 +303,7 @@ impl Module {
                 if !export_names.insert(export) {
                     return Err(format!("duplicate JS export {export:?}"));
                 }
-                exports.push(format!("$f{} as {export}", decl.def_id));
+                exports.push(format!("{} as {export}", self.function_name(decl)?));
                 Some(export)
             } else {
                 None
@@ -309,6 +332,7 @@ impl Module {
                     .into_iter()
                     .map(|helper| helper.source().into()),
             )
+            .chain(emission.owned_guards.into_values())
             .chain(outputs)
             .chain([format!("export {{ {} }};", exports.join(", "))])
             .collect::<Vec<_>>()
@@ -336,12 +360,14 @@ struct FunctionEmitter<'a> {
     loop_depth: usize,
     names: BTreeMap<Id, String>,
     copies: BTreeMap<Id, Id>,
+    literals: BTreeMap<Id, String>,
     uses: BTreeMap<Id, usize>,
     discarded: BTreeSet<Id>,
+    unit_return: bool,
     expressions: BTreeMap<Id, String>,
 }
 
-fn count_places(node: &Value, counts: &mut BTreeMap<Id, usize>) {
+fn count_places(node: &Value, counts: &mut BTreeMap<Id, usize>, compact: bool) {
     match node {
         Value::Object(fields) => {
             if let Some(id) = fields.get("Local").and_then(Value::as_u64)
@@ -349,13 +375,18 @@ fn count_places(node: &Value, counts: &mut BTreeMap<Id, usize>) {
             {
                 *counts.entry(id).or_default() += 1;
             }
-            for value in fields.values() {
-                count_places(value, counts);
+            for (key, value) in fields {
+                // Borrow metadata and borrow-checker markers have no emitted read.
+                if !(compact
+                    && matches!(key.as_str(), "ptr_metadata" | "Borrowck" | "PlaceMention"))
+                {
+                    count_places(value, counts, compact);
+                }
             }
         }
         Value::Array(items) => {
             for value in items {
-                count_places(value, counts);
+                count_places(value, counts, compact);
             }
         }
         _ => {}
@@ -375,6 +406,17 @@ fn ignored(statement: &StatementKind) -> bool {
 fn operand_reads(operand: &Operand, id: Id) -> bool {
     matches!(operand, Operand::Copy(place, _) | Operand::Move(place)
         if matches!(place.kind, PlaceKind::Local(local) if local == id))
+}
+
+fn borrowed_local(place: &Place) -> Option<Id> {
+    match &place.kind {
+        PlaceKind::Local(source) => Some(*source),
+        PlaceKind::Projection(base, Projection::Deref) => match base.kind {
+            PlaceKind::Local(source) => Some(source),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 fn direct_read(value: &Rvalue, id: Id) -> bool {
@@ -401,8 +443,10 @@ impl<'a> FunctionEmitter<'a> {
             loop_depth: 0,
             names: BTreeMap::new(),
             copies: BTreeMap::new(),
+            literals: BTreeMap::new(),
             uses: BTreeMap::new(),
             discarded: BTreeSet::new(),
+            unit_return: false,
             expressions: BTreeMap::new(),
         })
     }
@@ -412,39 +456,60 @@ impl<'a> FunctionEmitter<'a> {
             return expression.clone();
         }
         let id = self.copies.get(&id).copied().unwrap_or(id);
+        if let Some(literal) = self.literals.get(&id) {
+            return literal.clone();
+        }
         self.names
             .get(&id)
             .cloned()
             .unwrap_or_else(|| format!("v{id}"))
     }
 
-    // Only substitute single-use unnamed local copies within the same block.
-    // A jump, a call before the read, or a write to the source ends the search.
-    fn coalesce(&mut self, dest: &Place, value: &Rvalue, rest: &[Statement]) -> bool {
+    // Only substitute a single-use unnamed copy or literal in the same
+    // block. A jump, a call before the read, or a write to the source ends
+    // the search. Holding the JS reference to a borrowed local is a copy,
+    // whereas reading a field must stay at its original position.
+    fn coalesce(&mut self, dest: &Place, value: &Rvalue, rhs: &str, rest: &[Statement]) -> bool {
         let PlaceKind::Local(temp) = dest.kind else {
             return false;
         };
         if temp == 0 || self.names.contains_key(&temp) || self.uses.get(&temp) != Some(&2) {
             return false;
         }
-        let place = match value {
+        let compact = self.module.bindings.compact_locals;
+        let source = match value {
+            Rvalue::Use(Operand::Const(_), _) if compact => None,
             Rvalue::Use(Operand::Copy(place, _) | Operand::Move(place), _)
             | Rvalue::UnaryOp(UnaryOp::Cast(_), Operand::Copy(place, _) | Operand::Move(place)) => {
-                place
-            }
-            Rvalue::Ref(borrow) if dest.ty.get().borrowed_bytes() => {
-                let PlaceKind::Projection(base, Projection::Deref) = &borrow.place.kind else {
+                let PlaceKind::Local(source) = place.kind else {
                     return false;
                 };
-                base
+                Some(source)
+            }
+            Rvalue::Ref(borrow)
+                if compact
+                    && matches!(borrow.place.kind, PlaceKind::Global(_))
+                    && borrow.place.ty.get().builtin("Str") =>
+            {
+                None
+            }
+            Rvalue::Ref(borrow)
+                if compact
+                    || (dest.ty.get().borrowed_bytes()
+                        && matches!(
+                            borrow.place.kind,
+                            PlaceKind::Projection(_, Projection::Deref)
+                        )) =>
+            {
+                let Some(source) = borrowed_local(&borrow.place) else {
+                    return false;
+                };
+                Some(source)
             }
             _ => return false,
         };
-        let PlaceKind::Local(source) = place.kind else {
-            return false;
-        };
-        let source = self.copies.get(&source).copied().unwrap_or(source);
-        if source == temp {
+        let source = source.map(|id| self.copies.get(&id).copied().unwrap_or(id));
+        if source.is_some_and(|id| id == temp || self.expressions.contains_key(&id)) {
             return false;
         }
         for statement in rest {
@@ -453,9 +518,12 @@ impl<'a> FunctionEmitter<'a> {
             }
             let reads = match &statement.kind {
                 StatementKind::Assign(dest, value) => {
-                    if direct_read(value, temp) {
+                    let reborrow = compact
+                        && matches!(value, Rvalue::Ref(borrow)
+                        if borrowed_local(&borrow.place) == Some(temp));
+                    if reborrow || direct_read(value, temp) {
                         true
-                    } else if matches!(dest.kind, PlaceKind::Local(id) if id != source && id != temp)
+                    } else if matches!(dest.kind, PlaceKind::Local(id) if Some(id) != source && id != temp)
                     {
                         continue;
                     } else {
@@ -463,7 +531,16 @@ impl<'a> FunctionEmitter<'a> {
                     }
                 }
                 StatementKind::Call(call) => {
-                    call.call.args.iter().any(|arg| operand_reads(arg, temp))
+                    let reads = call.call.args.iter().any(|arg| operand_reads(arg, temp));
+                    // A call can mutate the object a local refers to, but it
+                    // cannot replace the caller's lexical binding.
+                    if compact
+                        && !reads
+                        && matches!(call.dest.kind, PlaceKind::Local(id) if Some(id) != source && id != temp)
+                    {
+                        continue;
+                    }
+                    reads
                 }
                 StatementKind::Switch(switch) => {
                     matches!(&switch.data.scrutinee, Scrutinee::Value(condition) if operand_reads(condition, temp))
@@ -471,7 +548,11 @@ impl<'a> FunctionEmitter<'a> {
                 _ => false,
             };
             if reads {
-                self.copies.insert(temp, source);
+                if let Some(source) = source {
+                    self.copies.insert(temp, source);
+                } else {
+                    self.literals.insert(temp, rhs.to_owned());
+                }
             }
             return reads;
         }
@@ -794,7 +875,7 @@ impl<'a> FunctionEmitter<'a> {
             }) {
                 return Err("generic call".into());
             }
-            return Ok(format!("$f{}({joined})", decl.def_id));
+            return Ok(format!("{}({joined})", self.module.function_name(decl)?));
         }
         if self.module.bindings.owned_collections
             && let Some(code) = self.owned_call(meta, &name, &call.args, &args, destination)?
@@ -1014,6 +1095,60 @@ impl<'a> FunctionEmitter<'a> {
         Ok(())
     }
 
+    // Forward an expression into the very next statement only. The
+    // intervening reads must be plain lexical values so the first effect
+    // is still the original expression. Standard library lowering can
+    // look up a JS receiver property before evaluating its arguments.
+    fn next_uses_expression(&self, statement: &Statement, temporary: Id) -> bool {
+        let operands = match &statement.kind {
+            StatementKind::Assign(dest, rvalue) if matches!(dest.kind, PlaceKind::Local(_)) => {
+                match rvalue {
+                    Rvalue::Use(operand, _) | Rvalue::UnaryOp(_, operand) => {
+                        std::slice::from_ref(operand)
+                    }
+                    Rvalue::BinaryOp(_, left, right) => {
+                        return self.early_read([left, right], temporary);
+                    }
+                    Rvalue::Aggregate(_, operands) => operands.as_slice(),
+                    Rvalue::Ref(borrow) => return borrowed_local(&borrow.place) == Some(temporary),
+                }
+            }
+            StatementKind::Call(call) if matches!(call.dest.kind, PlaceKind::Local(_)) => {
+                let llbc::Function::Regular(reference) = &call.call.func;
+                let FunctionKind::Fun(id) = reference.kind;
+                if !self.module.functions.get(&id).is_some_and(|decl| {
+                    decl.item_meta.is_local
+                        || (self.module.bindings.owned_collections
+                            && owned::vec_push(&decl.item_meta))
+                }) {
+                    return false;
+                }
+                call.call.args.as_slice()
+            }
+            _ => return false,
+        };
+        self.early_read(operands, temporary)
+    }
+
+    fn early_read<'b>(
+        &self,
+        operands: impl IntoIterator<Item = &'b Operand>,
+        temporary: Id,
+    ) -> bool {
+        for operand in operands {
+            if operand_reads(operand, temporary) {
+                return true;
+            }
+            match operand {
+                Operand::Const(_) => {}
+                Operand::Copy(place, _) | Operand::Move(place) if matches!(place.kind, PlaceKind::Local(id) if !self.expressions.contains_key(&id)) =>
+                    {}
+                _ => return false,
+            }
+        }
+        false
+    }
+
     // Forward a result into an immediately following local assignment or
     // return. The expression still runs at the original statement's position.
     fn assignment(
@@ -1024,6 +1159,17 @@ impl<'a> FunctionEmitter<'a> {
         indent: &str,
         lines: &mut Vec<String>,
     ) -> Result<usize> {
+        if self.module.bindings.compact_locals
+            && dest.ty.get().unit()
+            && let PlaceKind::Local(temp) = dest.kind
+            && self.uses.get(&temp) == Some(&1)
+        {
+            self.discarded.insert(temp);
+            if rhs != "undefined" {
+                lines.push(format!("{indent}{rhs};"));
+            }
+            return Ok(0);
+        }
         if self.module.bindings.readable_locals
             && let PlaceKind::Local(temp) = dest.kind
             && !self.names.contains_key(&temp)
@@ -1032,6 +1178,15 @@ impl<'a> FunctionEmitter<'a> {
                 .enumerate()
                 .find(|(_, next)| !ignored(&next.kind))
         {
+            if self.module.bindings.compact_locals
+                && temp != 0
+                && self.uses.get(&temp) == Some(&2)
+                && self.next_uses_expression(next, temp)
+            {
+                self.expressions.insert(temp, format!("({rhs})"));
+                self.discarded.insert(temp);
+                return Ok(0);
+            }
             let code = match &next.kind {
                 StatementKind::Assign(slot, Rvalue::Use(operand, _))
                     if temp != 0
@@ -1281,7 +1436,7 @@ impl<'a> FunctionEmitter<'a> {
                         self.discarded.insert(temp);
                         resume = position + index + 2;
                     } else if !self.module.bindings.readable_locals
-                        || !self.coalesce(dest, value, rest)
+                        || !self.coalesce(dest, value, &rhs, rest)
                     {
                         resume =
                             position + 1 + self.assignment(dest, &rhs, rest, &indent, lines)?;
@@ -1350,7 +1505,10 @@ impl<'a> FunctionEmitter<'a> {
                     };
                     lines.push(format!("{indent}{action} $loop{target};"));
                 }
-                StatementKind::Return => lines.push(format!("{indent}return v0;")),
+                StatementKind::Return => {
+                    let suffix = if self.unit_return { "" } else { " v0" };
+                    lines.push(format!("{indent}return{suffix};"));
+                }
                 StatementKind::Panic(panic) => {
                     let llbc::Function::Regular(reference) = &panic.call.func;
                     let FunctionKind::Fun(id) = reference.kind;
@@ -1377,8 +1535,14 @@ impl<'a> FunctionEmitter<'a> {
         };
         let Locals { arg_count, locals } = body.locals;
         let by_index: BTreeMap<_, _> = locals.iter().map(|local| (local.index, local)).collect();
+        self.unit_return = self.module.bindings.compact_locals
+            && lookup(&by_index, 0, "return place")?.ty.get().unit();
         if self.module.bindings.readable_locals {
-            count_places(&self.decl.body, &mut self.uses);
+            count_places(
+                &self.decl.body,
+                &mut self.uses,
+                self.module.bindings.compact_locals,
+            );
             let mut taken = BTreeSet::new();
             let reserved = "await yield let eval arguments Error undefined enum implements interface package private protected public static class const delete function in instanceof new this throw typeof var void with null true false case catch default do else export extends finally for if import return super switch try while break continue debugger";
             for local in &locals {
@@ -1397,8 +1561,8 @@ impl<'a> FunctionEmitter<'a> {
         }
         let args: Vec<_> = (1..=arg_count).map(|index| self.local(index)).collect();
         let mut lines = vec![format!(
-            "function $f{}({}) {{",
-            self.decl.def_id,
+            "function {}({}) {{",
+            self.module.function_name(self.decl)?,
             args.join(", ")
         )];
         let typing = if let Some(export) = export {
@@ -1410,10 +1574,23 @@ impl<'a> FunctionEmitter<'a> {
                     && !local.ty.get().borrowed_bytes()
                 {
                     let ty = self.module.owned_public_arg(local.ty.get())?;
-                    let predicate = ty.predicate(arg, 0);
                     if ty.uses_validation_helpers() {
                         self.emission.helpers.insert(Helper::Text);
                     }
+                    let predicate = if self.module.bindings.compact_locals
+                        && let owned::OwnedType::Record(id, _) = &ty
+                    {
+                        let record = lookup(&self.module.records, *id, "guarded record")?;
+                        let name = short_name(&record.item_meta)?;
+                        let guard = format!("$is_{name}${id}");
+                        self.emission.owned_guards.entry(*id).or_insert_with(|| {
+                            let body = ty.predicate("value", 0);
+                            format!("function {guard}(value) {{\n  return {body};\n}}")
+                        });
+                        format!("{guard}({arg})")
+                    } else {
+                        ty.predicate(arg, 0)
+                    };
                     lines.push(format!(
                         "  if (!({predicate})) throw new TypeError(\"Invalid Rust value\");"
                     ));
@@ -1475,6 +1652,7 @@ impl<'a> FunctionEmitter<'a> {
                 (index == 0 || index > arg_count)
                     && !self.copies.contains_key(&index)
                     && !self.discarded.contains(&index)
+                    && !self.literals.contains_key(&index)
             })
             .map(|&index| self.local(index))
             .collect();

@@ -93,7 +93,7 @@ integer, and `malformed_snapshot_recovers` checks the optional snapshot
 fallback. The platform contract covers arity, `u32`, Boolean, well-formed
 text, unit, and the todo snapshot and its optional form.
 
-Lean emits the checked import manifest and the JavaScript guard wrappers.
+Lean emits the checked import manifest, JavaScript host operations and guard wrappers.
 The emitter compares each used import's manifest entry with the actual Charon
 LLBC signature and retains its symbol. The wrapper checks arguments before
 the platform call and checks the returned value before admitting it to compiled
@@ -122,3 +122,18 @@ belongs to Some. This boundary assumes Charon's LLBC variant interpretation
 and JavaScript's null comparison, property read and record semantics. Node
 checks the emitted nested Option representation. Chromium exercises the
 nullable DOM lookup path in the real app.
+
+## Readable TodoMVC bundle
+
+The compact profile forwards literals and local references within a block. It
+moves a single-use expression only to the next consuming statement and
+preserves the order of other observable reads and calls. The Vec push helper
+looks up the JavaScript method after argument evaluation. Node replays host
+calls and checks exception order in both profiles. The browser suite runs the
+linked TodoMVC module.
+
+The Lean checks apply at generation and lowering, including the emitted
+browser contracts and the concrete Option mapping. The compact emitter and
+pinned esbuild linker are trusted transformations. The suite continues to
+validate the separate counter artifact through its existing Lean parser and
+checks the shipped TodoMVC with Chromium.

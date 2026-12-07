@@ -110,7 +110,10 @@ def verify_scanner(bundle, rust_env, temp):
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
          "tools/guard_order_native.rs", "-o", order_native], env=rust_env)
     order_outputs = []
-    for mode, bindings in [("default", ROOT / "bindings.json"), ("readable", shared_bindings)]:
+    compact_bindings = temp / "compact-bindings.json"
+    compact_bindings.write_text('{"readable_locals": true, "compact_locals": true}')
+    for mode, bindings in [("default", ROOT / "bindings.json"), ("readable", shared_bindings),
+                           ("compact", compact_bindings)]:
         output = temp / f"guard-order-{mode}.mjs"
         run([ROOT / "target/emitter/debug/llbc-emit-js", order_llbc, output, bindings])
         order_outputs.append(output)
@@ -150,6 +153,7 @@ def main():
           "the counter JavaScript translation certificate, and the DOM boundary model.", flush=True)
     run(["node", "tools/scalars.mjs"])
     run(["node", "tools/dom_boundary.mjs"])
+    run(["python3", "tools/todo_size.py"])
     toolchain = re.search(r'^channel = "([^"]+)"$', (ROOT / "rust-toolchain.toml").read_text(), re.M)[1]
     native_env = dict(os.environ, RUSTUP_TOOLCHAIN=toolchain)
     run(["node", "node_modules/typescript/bin/tsc", "--noEmit", "--strict",

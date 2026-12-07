@@ -91,7 +91,7 @@ def Call.args (call : Call) : List Shape :=
 
 def Call.native (call : Call) : String :=
   let returnsValue := match call.result with | .unit => false | _ => true
-  BrowserPlatform.render call.name (call.params.map Prod.fst) returnsValue call.operation
+  BrowserPlatform.render (call.params.map Prod.fst) returnsValue call.operation
 
 def checkResult (call : Call) (args : List Wire) (value : Wire) :
     Option call.result.RustValue :=
@@ -139,7 +139,7 @@ def calls : List Call := [
   ⟨"dom_text", [("id", .u32), ("text", .text)], .unit,
     .write .element "textContent" "text"⟩,
   ⟨"dom_number_text", [("id", .u32), ("number", .u32)], .unit,
-    .expression "dom_text(id, String(number))"⟩,
+    .write .element "textContent" "String(number)"⟩,
   ⟨"dom_append", [("id", .u32), ("child", .u32)], .unit,
     .method .element "append" ["element(child)"]⟩,
   ⟨"dom_insert_before", [("id", .u32), ("child", .u32), ("next", .u32)], .unit,
@@ -224,10 +224,10 @@ def Shape.guardName : Shape → String
 
 def Call.wrapper (call : Call) : String :=
   let guards := String.intercalate ", " (call.args.map Shape.guardName)
-  s!"export const {call.name} = boundary(native.{call.name}, [{guards}], {call.result.guardName});\n"
+  s!"export const {call.name} = boundary({call.native}, [{guards}], {call.result.guardName});\n"
 
-def js := "// Generated from BrowserBoundary.lean.\n" ++
-  "import * as native from './dom-platform.mjs';\n\n" ++
+def js := "// Generated from BrowserBoundary.lean and BrowserPlatform.lean.\n" ++
+  BrowserPlatform.runtime ++
 r#"function checked(value, valid, type) {
   if (!valid) throw new TypeError(`Invalid DOM boundary value: expected ${type}`);
   return value;
@@ -283,6 +283,7 @@ function optionalSnapshot(value) {
 def bindings : Lean.Json := Lean.Json.mkObj [
   ("owned_collections", Lean.toJson true),
   ("readable_locals", Lean.toJson true),
+  ("compact_locals", Lean.toJson true),
   ("export_only", Lean.toJson (["mount", "on_event", "unmount"] : List String)),
   ("imports", Lean.Json.mkObj (calls.map fun call =>
     (call.name, Lean.toJson (["./dom-checked.mjs", call.name] : List String)))),
@@ -290,21 +291,16 @@ def bindings : Lean.Json := Lean.Json.mkObj [
     (call.name, Lean.Json.arr #[Lean.toJson (call.args.map Shape.contract), Lean.toJson call.result.contract])))
 ]
 
-def platform :=
-  "// Generated from BrowserBoundary.lean and BrowserPlatform.lean.\n" ++
-    BrowserPlatform.runtime ++ String.intercalate "\n" (calls.map Call.native) ++ "\n"
-
 def entry :=
   "// Generated launcher for the browser Rust workspace.\n" ++
   "import { mount, on_event, unmount } from './todo-dom.mjs';\n" ++
-  "import { start } from './dom-platform.mjs';\n" ++
+  "import { start } from './dom-checked.mjs';\n" ++
   "export const stop = start(mount, on_event, unmount);\n"
 
 end BrowserBoundary
 
 def main : List String → IO UInt32
   | ["js"] => do IO.print BrowserBoundary.js; return 0
-  | ["platform"] => do IO.print BrowserBoundary.platform; return 0
   | ["entry"] => do IO.print BrowserBoundary.entry; return 0
   | ["bindings"] => do IO.println BrowserBoundary.bindings.compress; return 0
   | _ => return 2

@@ -202,6 +202,14 @@ impl Module {
     }
 }
 
+// This lowering invokes push from inside a helper, after the argument
+// values have been evaluated in LLBC order.
+pub(super) fn vec_push(meta: &ItemMeta) -> bool {
+    matches!(meta.name.as_slice(), [root, owner, PathPart::Other(_), method]
+        if root.ident() == Some("alloc") && owner.ident() == Some("vec")
+            && method.ident() == Some("push"))
+}
+
 impl FunctionEmitter<'_> {
     pub(super) fn owned_call(
         &mut self,
@@ -236,7 +244,12 @@ impl FunctionEmitter<'_> {
                     })
                     && dest.unit() =>
             {
-                format!("({}.push({}), undefined)", args[0], args[1])
+                if module.bindings.compact_locals {
+                    self.emission.helpers.insert(Helper::Push);
+                    format!("$push({}, {})", args[0], args[1])
+                } else {
+                    format!("({}.push({}), undefined)", args[0], args[1])
+                }
             }
             (Some("alloc"), Some("vec"), "index" | "index_mut", [receiver, offset])
                 if offset.ty().unsigned("Usize")

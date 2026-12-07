@@ -32,10 +32,9 @@ def Operation.source (operation : Operation) (returnsValue : Bool) : String :=
   | .statements source => source
   | _ => (if returnsValue then "  return " else "  ") ++ expression ++ ";"
 
-def render (name : String) (params : List String) (returnsValue : Bool)
-    (operation : Operation) : String :=
-  s!"export function {name}({String.intercalate ", " params}) " ++ "{\n"
-    ++ operation.source returnsValue ++ "\n}"
+def render (params : List String) (returnsValue : Bool) (operation : Operation) : String :=
+  let args := String.intercalate ", " params
+  s!"({args}) => " ++ "{\n" ++ operation.source returnsValue ++ "\n}"
 
 -- Shared machinery for scoped handles and listener dispatch. Browser behavior
 -- and the underlying JS implementation of this runtime are trusted by Lean.
