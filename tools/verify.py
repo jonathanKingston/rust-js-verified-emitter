@@ -182,6 +182,49 @@ def verify_numeric_enum(bundle, rust_env, temp):
     print("Enum dispatch uses one switch for matching tags and preserves remapping and panic order.")
 
 
+def verify_try_from_enum(bundle, rust_env, temp):
+    llbc = extract_fixture("try_from_enum", bundle, rust_env, temp)
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    emitter = ROOT / "target/emitter/debug/llbc-emit-js"
+    output = temp / "try_from_enum.mjs"
+    compact = temp / "try_from_enum_compact.mjs"
+    bindings = temp / "try_from_enum_bindings.json"
+    bindings.write_text('{"readable_locals": true, "compact_locals": true, "owned_collections": true}')
+    run([emitter, llbc, output, ROOT / "bindings.json"])
+    run([emitter, llbc, compact, bindings])
+    native = temp / "try-from-enum-native"
+    source = ROOT / "tools/try_from_enum.rs"
+    run(["rustc", "--edition=2024", "--test", source, "-o", native], env=rust_env)
+    run([native])
+    run(["node", "--input-type=module", "-e", """
+        import assert from 'node:assert/strict';
+        import { pathToFileURL } from 'node:url';
+        for (const path of process.argv.slice(1)) {
+            const { classify, remapped } = await import(pathToFileURL(path));
+            assert.equal(classify(8), 100);
+            assert.equal(classify(0), 200);
+            assert.equal(classify(0xffffffff), 200);
+            assert.equal(classify(1), 17);
+            assert.equal(remapped(8), 200);
+            assert.equal(remapped(0), 100);
+            assert.equal(remapped(1), 17);
+            assert.throws(() => remapped(99), /Rust panic/);
+        }
+    """, output, compact])
+    emitted = compact.read_text()
+    dispatcher = re.search(r"^function \$rust_classify\([^\n]*\) \{\n(.*?)^\}",
+                           emitted, re.M | re.S)
+    if dispatcher is None or dispatcher[1].count("switch (") != 1 or "try_from" in dispatcher[1]:
+        raise SystemExit("Expected one switch and no converter call in the TryFrom dispatcher")
+    unsupported = temp / "try_from_error.rs"
+    unsupported.write_text(source.read_text().replace("type Error = ();", "type Error = u32;")
+                           .replace("Err(())", "Err(1)")
+                           .replace("Err(check_rejection(code))", "{ check_rejection(code); Err(1) }"))
+    verify_rejection("try_from_error", "only Result<fieldless #[repr(u32)] enum, ()> is supported",
+                     bundle, rust_env, temp, bindings=bindings, source=unsupported)
+    print("TryFrom enum dispatch preserves zero, sparse tags, rejection, and effectful remaps.")
+
+
 def verify_dom_rust_types(rust_env, temp):
     output = temp / "dom-wrong-handle.rmeta"
     result = subprocess.run(
@@ -226,6 +269,7 @@ def main():
         typed_host = extract_fixture("typed_host", bundle, native_env, temp)
         verify_typed_host(ROOT / "target/emitter/debug/llbc-emit-js", typed_host, temp)
         verify_numeric_enum(bundle, native_env, temp)
+        verify_try_from_enum(bundle, native_env, temp)
         verify_dom_rust_types(native_env, temp)
         todo_native = temp / "todo-native"
         run(["rustc", "--edition=2024", "-C", "overflow-checks=on",

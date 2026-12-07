@@ -98,7 +98,7 @@ impl OwnedType {
 }
 
 impl Module {
-    fn std_type(&self, adt: &Adt, krate: &str, owner: &str, name: &str) -> bool {
+    pub(super) fn std_type(&self, adt: &Adt, krate: &str, owner: &str, name: &str) -> bool {
         self.records.get(&adt.id).is_some_and(|decl| {
             !decl.item_meta.is_local
                 && matches!(decl.item_meta.name.as_slice(), [root, module, item]

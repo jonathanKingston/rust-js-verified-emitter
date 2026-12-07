@@ -171,7 +171,7 @@ fn identity_enum_decode(
     })
 }
 
-fn enum_labels(
+pub(super) fn enum_labels(
     switch: &Switch,
     enum_id: Id,
     mut variants: BTreeMap<Id, u32>,

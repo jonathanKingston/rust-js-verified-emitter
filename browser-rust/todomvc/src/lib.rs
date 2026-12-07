@@ -44,6 +44,23 @@ impl Action {
     }
 }
 
+impl TryFrom<u32> for Action {
+    type Error = ();
+
+    fn try_from(code: u32) -> Result<Self, Self::Error> {
+        match code {
+            Self::SUBMIT => Ok(Self::Submit),
+            Self::CHANGE => Ok(Self::Change),
+            Self::CLICK => Ok(Self::Click),
+            Self::DOUBLE_CLICK => Ok(Self::DoubleClick),
+            Self::FOCUS_OUT => Ok(Self::FocusOut),
+            Self::KEY_DOWN => Ok(Self::KeyDown),
+            Self::HASH_CHANGE => Ok(Self::HashChange),
+            _ => Err(()),
+        }
+    }
+}
+
 fn route(model: &mut Model) {
     let hash = dom::hash();
     let value = hash.as_str();
@@ -180,15 +197,8 @@ pub fn mount() -> App {
 
 pub fn on_event(app: &mut App, code: u32, handle: u32) {
     let event = Event::from_host(handle);
-    let action = match code {
-        Action::SUBMIT => Action::Submit,
-        Action::CHANGE => Action::Change,
-        Action::CLICK => Action::Click,
-        Action::DOUBLE_CLICK => Action::DoubleClick,
-        Action::FOCUS_OUT => Action::FocusOut,
-        Action::KEY_DOWN => Action::KeyDown,
-        Action::HASH_CHANGE => Action::HashChange,
-        _ => return,
+    let Ok(action) = Action::try_from(code) else {
+        return;
     };
 
     match action {

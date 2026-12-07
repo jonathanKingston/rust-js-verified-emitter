@@ -59,6 +59,14 @@ sparse tags, grouped cases, remapped tags, and overflow between the matches.
 The existing Lean theorems cover the scalar operations and branch models
 described above. The switch combination is checked by these compiler tests.
 
+TodoMVC uses a statically resolved local `TryFrom<u32>` implementation with
+`Error = ()`. The emitter represents the resulting `Ok` by its enum tag and
+`Err(())` by `null`. Compact emission inspects the resolved LLBC method body
+and combines the call, the early-return result check, and enum dispatch when
+the method maps every tag to itself and returns `Err(())` for other inputs.
+Other supported implementations keep the call and result check. Native and
+JavaScript tests compare sparse tags, zero, and effects on rejected inputs.
+
 ## Proof boundary
 
 The JavaScript evaluator models the supported expression forms and the arithmetic contracts of the module's handwritten JavaScript helpers. The result for executed JavaScript assumes valid `u32` inputs and that JavaScript evaluation, the helpers, and the module wrappers implement those models. The build tests helper and wrapper behaviour directly with Node using a BigInt reference, including both arithmetic trap cases.

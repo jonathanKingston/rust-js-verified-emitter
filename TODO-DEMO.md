@@ -20,7 +20,8 @@ writes untrusted task titles through `textContent`.
 The controller uses a fieldless Rust `#[repr(u32)]` action enum. Listener
 registration sends its numeric tags, and the callback recognises those same
 tags before dispatching on named variants. Unknown `u32` codes are ignored.
-The compact emitter combines the adjacent matches into one JavaScript switch
+The Rust callback validates codes with `Action::try_from(code)`. The compact
+emitter combines that validation and the dispatch into one JavaScript switch
 with numeric cases and an explicit default.
 
 The shipped behavior includes add, edit, single and bulk completion, remove,

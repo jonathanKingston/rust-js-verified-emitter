@@ -15,6 +15,9 @@ mod numeric_enum;
 #[path = "owned.rs"]
 mod owned;
 
+#[path = "try_from.rs"]
+mod try_from;
+
 type Result<T> = std::result::Result<T, String>;
 
 const BANNER: &str = "// Generated from Charon LLBC.\n";
@@ -188,6 +191,7 @@ struct Module {
     functions: BTreeMap<Id, Declaration>,
     records: BTreeMap<Id, TypeDeclaration>,
     globals: BTreeMap<Id, GlobalDeclaration>,
+    traits: BTreeMap<Id, TraitDeclaration>,
     bindings: Bindings,
 }
 
@@ -218,6 +222,12 @@ pub fn emit(source: Source, bindings: Bindings) -> Result<(String, String)> {
             .collect(),
         globals: crate_
             .global_decls
+            .into_iter()
+            .flatten()
+            .map(|d| (d.def_id, d))
+            .collect(),
+        traits: crate_
+            .trait_decls
             .into_iter()
             .flatten()
             .map(|d| (d.def_id, d))
@@ -290,7 +300,11 @@ impl Module {
                 if decl.item_meta.name.last().is_some_and(PathPart::drop_glue) {
                     continue;
                 }
-                return Err("trait implementations are outside the owned collection subset".into());
+                if !self.is_enum_try_from(decl) {
+                    return Err(
+                        "trait implementations are outside the owned collection subset".into(),
+                    );
+                }
             }
             let name = short_name(&decl.item_meta)?;
             let export = if decl.item_meta.attr_info.public
@@ -587,6 +601,17 @@ impl<'a> FunctionEmitter<'a> {
             {
                 Ok(format!("{}.{PAYLOAD}", self.place(base, false)?))
             }
+            PlaceKind::Projection(base, Projection::Field(Some(try_from::OK_TAG), 0))
+                if !writing
+                    && let Type::Adt(result) = base.ty.get()
+                    && self.module.is_result(result) =>
+            {
+                let success = self.module.result_enum(result)?;
+                if !matches!(place.ty.get(), Type::Adt(actual) if *actual == success) {
+                    return Err("invalid Result success projection".into());
+                }
+                self.place(base, false)
+            }
             PlaceKind::Projection(base, Projection::Field(None, index)) => {
                 let Type::Adt(adt) = base.ty.get() else {
                     return Err("fields require a named record".into());
@@ -756,6 +781,9 @@ impl<'a> FunctionEmitter<'a> {
             Rvalue::Aggregate(shape, operands) => {
                 let values = self.operands(operands)?;
                 match shape {
+                    Aggregate::Adt(adt, Some(variant), None) if module.is_result(adt) => {
+                        self.enum_result(adt, *variant, target, operands, &values)
+                    }
                     Aggregate::Adt(adt, Some(variant), None)
                         if module.bindings.owned_collections
                             && module.is_option(adt)
@@ -957,6 +985,9 @@ impl<'a> FunctionEmitter<'a> {
                 };
                 if self.module.is_option(adt) {
                     return self.option_switch(switch, depth, lines);
+                }
+                if self.module.is_result(adt) {
+                    return self.result_switch(switch, place, adt, depth, lines);
                 }
                 return self.enum_switch(switch, place, adt, depth, lines);
             }
@@ -1508,6 +1539,12 @@ impl<'a> FunctionEmitter<'a> {
                         })
                     {
                         return Err("unwind with cleanup is outside the subset".into());
+                    }
+                    if self.module.bindings.compact_locals
+                        && let Some(skipped) = self.fuse_try_from(statement, rest, depth, lines)?
+                    {
+                        resume = position + 1 + skipped;
+                        continue;
                     }
                     let dest = &statement.dest;
                     let call = self.call(&statement.call, dest.ty.get())?;
