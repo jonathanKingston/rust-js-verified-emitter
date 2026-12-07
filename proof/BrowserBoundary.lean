@@ -1,4 +1,5 @@
 import Lean
+import BrowserPlatform
 
 namespace BrowserBoundary
 
@@ -81,8 +82,16 @@ def validArgs : List Shape → List Wire → Bool
 
 structure Call where
   name : String
-  args : List Shape
+  params : List (String × Shape)
   result : Shape
+  operation : BrowserPlatform.Operation
+
+def Call.args (call : Call) : List Shape :=
+  call.params.map Prod.snd
+
+def Call.native (call : Call) : String :=
+  let returnsValue := match call.result with | .unit => false | _ => true
+  BrowserPlatform.render call.name (call.params.map Prod.fst) returnsValue call.operation
 
 def checkResult (call : Call) (args : List Wire) (value : Wire) :
     Option call.result.RustValue :=
@@ -118,34 +127,81 @@ theorem admitted_call (call : Call) (args : List Wire) (value : Wire)
   · contradiction
 
 def calls : List Call := [
-  ⟨"dom_query", [.u32, .text], .u32⟩,
-  ⟨"dom_create", [.text], .u32⟩,
-  ⟨"dom_closest", [.u32, .text], .u32⟩,
-  ⟨"dom_html", [.u32, .text], .unit⟩,
-  ⟨"dom_text", [.u32, .text], .unit⟩,
-  ⟨"dom_number_text", [.u32, .u32], .unit⟩,
-  ⟨"dom_append", [.u32, .u32], .unit⟩,
-  ⟨"dom_insert_before", [.u32, .u32, .u32], .unit⟩,
-  ⟨"dom_first_child", [.u32], .u32⟩,
-  ⟨"dom_next_sibling", [.u32], .u32⟩,
-  ⟨"dom_remove", [.u32], .unit⟩,
-  ⟨"dom_attribute", [.u32, .text, .text], .unit⟩,
-  ⟨"dom_id", [.u32, .u32], .unit⟩,
-  ⟨"dom_get_id", [.u32], .u32⟩,
-  ⟨"dom_hidden", [.u32, .bool], .unit⟩,
-  ⟨"dom_checked", [.u32], .bool⟩,
-  ⟨"dom_set_checked", [.u32, .bool], .unit⟩,
-  ⟨"dom_value", [.u32], .text⟩,
-  ⟨"dom_set_value", [.u32, .text], .unit⟩,
-  ⟨"dom_focus", [.u32], .unit⟩,
-  ⟨"dom_key", [.u32], .text⟩,
-  ⟨"dom_prevent_default", [.u32], .unit⟩,
-  ⟨"dom_hash", [], .text⟩,
-  ⟨"dom_text_eq", [.text, .text], .bool⟩,
-  ⟨"dom_listen", [.u32, .text, .u32], .u32⟩,
-  ⟨"dom_unlisten", [.u32], .unit⟩,
-  ⟨"dom_read_json", [.text], .optionalSnapshot⟩,
-  ⟨"dom_write_json", [.text, .snapshot], .unit⟩
+  ⟨"dom_query", [("root", .u32), ("selector", .text)], .u32,
+    .expression "put((root === 0 ? document : element(root)).querySelector(selector))"⟩,
+  ⟨"dom_create", [("tag", .text)], .u32,
+    .expression "put(document.createElement(tag))"⟩,
+  ⟨"dom_closest", [("id", .u32), ("selector", .text)], .u32,
+    .statements r#"  const target = eventProperty(id, Event.prototype, "target");
+  return put(target instanceof Element ? target.closest(selector) : null);"#⟩,
+  ⟨"dom_html", [("id", .u32), ("html", .text)], .unit,
+    .write .element "innerHTML" "html"⟩,
+  ⟨"dom_text", [("id", .u32), ("text", .text)], .unit,
+    .write .element "textContent" "text"⟩,
+  ⟨"dom_number_text", [("id", .u32), ("number", .u32)], .unit,
+    .expression "dom_text(id, String(number))"⟩,
+  ⟨"dom_append", [("id", .u32), ("child", .u32)], .unit,
+    .method .element "append" ["element(child)"]⟩,
+  ⟨"dom_insert_before", [("id", .u32), ("child", .u32), ("next", .u32)], .unit,
+    .method .element "insertBefore" ["element(child)", "element(next)"]⟩,
+  ⟨"dom_first_child", [("id", .u32)], .u32,
+    .expression "put(element(id).firstElementChild)"⟩,
+  ⟨"dom_next_sibling", [("id", .u32)], .u32,
+    .expression "put(element(id).nextElementSibling)"⟩,
+  ⟨"dom_remove", [("id", .u32)], .unit,
+    .method .element "remove" []⟩,
+  ⟨"dom_attribute", [("id", .u32), ("name", .text), ("value", .text)], .unit,
+    .method .element "setAttribute" ["name", "value"]⟩,
+  ⟨"dom_id", [("id", .u32), ("value", .u32)], .unit,
+    .method .element "setAttribute" [r#""data-id""#, "String(value)"]⟩,
+  ⟨"dom_get_id", [("id", .u32)], .u32,
+    .expression r#"Number(element(id).getAttribute("data-id"))"#⟩,
+  ⟨"dom_hidden", [("id", .u32), ("value", .bool)], .unit,
+    .write .htmlElement "hidden" "value"⟩,
+  ⟨"dom_checked", [("id", .u32)], .bool,
+    .read .input "checked"⟩,
+  ⟨"dom_set_checked", [("id", .u32), ("value", .bool)], .unit,
+    .write .input "checked" "value"⟩,
+  ⟨"dom_value", [("id", .u32)], .text,
+    .read .input "value"⟩,
+  ⟨"dom_set_value", [("id", .u32), ("value", .text)], .unit,
+    .write .input "value" "value"⟩,
+  ⟨"dom_focus", [("id", .u32)], .unit,
+    .method .htmlElement "focus" []⟩,
+  ⟨"dom_key", [("id", .u32)], .text,
+    .expression r#"eventProperty(id, KeyboardEvent.prototype, "key")"#⟩,
+  ⟨"dom_prevent_default", [("id", .u32)], .unit,
+    .expression "Event.prototype.preventDefault.call(frame?.values.get(id))"⟩,
+  ⟨"dom_hash", [], .text,
+    .expression "window.location.hash"⟩,
+  ⟨"dom_text_eq", [("left", .text), ("right", .text)], .bool,
+    .expression "left === right"⟩,
+  ⟨"dom_listen", [("id", .u32), ("kind", .text), ("action", .u32)], .u32,
+    .statements r#"  const { scope } = frame;
+  const target = id === 0 ? window : element(id);
+  const listener = scope.nextListener++;
+  if (listener > 0xffffffff) throw new RangeError("DOM listener handle exhausted");
+  const dispatch = event => scope.dispatch(action, event);
+  target.addEventListener(kind, dispatch);
+  scope.listeners.set(listener, () => target.removeEventListener(kind, dispatch));
+  return listener;"#⟩,
+  ⟨"dom_unlisten", [("id", .u32)], .unit,
+    .statements r#"  const { listeners } = frame.scope;
+  listeners.get(id)?.();
+  listeners.delete(id);"#⟩,
+  ⟨"dom_read_json", [("key", .text)], .optionalSnapshot,
+    .statements r#"  try {
+    const json = localStorage.getItem(key);
+    return json === null ? null : { value: JSON.parse(json) };
+  } catch {
+    return null;
+  }"#⟩,
+  ⟨"dom_write_json", [("key", .text), ("value", .snapshot)], .unit,
+    .statements r#"  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Unavailable browser storage does not stop the application.
+  }"#⟩
 ]
 
 def snapshotContract := "{version:u32,next_id:u32,tasks:[{id:u32,completed:bool,title:text}]}"
@@ -171,7 +227,7 @@ def Call.wrapper (call : Call) : String :=
   s!"export const {call.name} = boundary(native.{call.name}, [{guards}], {call.result.guardName});\n"
 
 def js := "// Generated from BrowserBoundary.lean.\n" ++
-  "import * as native from '../browser/dom-platform.mjs';\n\n" ++
+  "import * as native from './dom-platform.mjs';\n\n" ++
 r#"function checked(value, valid, type) {
   if (!valid) throw new TypeError(`Invalid DOM boundary value: expected ${type}`);
   return value;
@@ -234,16 +290,21 @@ def bindings : Lean.Json := Lean.Json.mkObj [
     (call.name, Lean.Json.arr #[Lean.toJson (call.args.map Shape.contract), Lean.toJson call.result.contract])))
 ]
 
+def platform :=
+  "// Generated from BrowserBoundary.lean and BrowserPlatform.lean.\n" ++
+    BrowserPlatform.runtime ++ String.intercalate "\n" (calls.map Call.native) ++ "\n"
+
 def entry :=
   "// Generated launcher for the browser Rust workspace.\n" ++
   "import { mount, on_event, unmount } from './todo-dom.mjs';\n" ++
-  "import { start } from '../browser/dom-platform.mjs';\n" ++
+  "import { start } from './dom-platform.mjs';\n" ++
   "export const stop = start(mount, on_event, unmount);\n"
 
 end BrowserBoundary
 
 def main : List String → IO UInt32
   | ["js"] => do IO.print BrowserBoundary.js; return 0
+  | ["platform"] => do IO.print BrowserBoundary.platform; return 0
   | ["entry"] => do IO.print BrowserBoundary.entry; return 0
   | ["bindings"] => do IO.println BrowserBoundary.bindings.compress; return 0
   | _ => return 2

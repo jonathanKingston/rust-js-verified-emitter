@@ -39,9 +39,11 @@ current Rust callback returns. Handles are never reused and each use checks
 the browser class, including the input-element requirement for value and
 checked operations. Native event accessors check events across browser windows. The host also detaches listeners if mount fails.
 
-The hand-authored `browser/dom-platform.mjs` is reusable platform code for
-DOM methods, scoped handles, callbacks and browser storage. The build generates
-its typed wrappers and the app launcher from `proof/BrowserBoundary.lean`.
+The build generates the DOM host, typed wrappers and launcher. The entries in
+`proof/BrowserBoundary.lean` select native DOM operations and supply their
+checked foreign signatures. `proof/BrowserPlatform.lean` supplies the
+JavaScript templates for Web IDL access, scoped handles and listener dispatch.
+Native DOM and storage behavior remains part of the trusted browser platform.
 
 ## Supported Rust and verification
 
