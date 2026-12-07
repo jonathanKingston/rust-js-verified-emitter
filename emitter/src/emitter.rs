@@ -266,7 +266,14 @@ impl Module {
                 return Err("trait implementations are outside the owned collection subset".into());
             }
             let name = short_name(&decl.item_meta)?;
-            let export = if decl.item_meta.attr_info.public && decl.src == "Normal" {
+            let export = if decl.item_meta.attr_info.public
+                && decl.src == "Normal"
+                && self
+                    .bindings
+                    .export_only
+                    .as_ref()
+                    .is_none_or(|names| names.iter().any(|item| item == name))
+            {
                 let export =
                     identifier(self.bindings.exports.get(name).map_or(name, String::as_str))?;
                 if !export_names.insert(export) {
@@ -458,8 +465,7 @@ impl<'a> FunctionEmitter<'a> {
                     call.call.args.iter().any(|arg| operand_reads(arg, temp))
                 }
                 StatementKind::Switch(switch) => {
-                    let Scrutinee::Value(condition) = &switch.data.scrutinee;
-                    operand_reads(condition, temp)
+                    matches!(&switch.data.scrutinee, Scrutinee::Value(condition) if operand_reads(condition, temp))
                 }
                 _ => false,
             };
@@ -488,6 +494,13 @@ impl<'a> FunctionEmitter<'a> {
                 if !writing && matches!(base.ty.get(), Type::Ref(..)) =>
             {
                 self.place(base, false)
+            }
+            PlaceKind::Projection(base, Projection::Field(Some(1), 0))
+                if !writing
+                    && self.module.bindings.owned_collections
+                    && matches!(base.ty.get(), Type::Adt(adt) if self.module.is_option(adt)) =>
+            {
+                Ok(format!("{}.value", self.place(base, false)?))
             }
             PlaceKind::Projection(base, Projection::Field(None, index)) => {
                 let Type::Adt(adt) = base.ty.get() else {
@@ -650,6 +663,20 @@ impl<'a> FunctionEmitter<'a> {
             Rvalue::Aggregate(shape, operands) => {
                 let values = self.operands(operands)?;
                 match shape {
+                    Aggregate::Adt(adt, Some(variant), None)
+                        if module.bindings.owned_collections
+                            && module.is_option(adt)
+                            && matches!(
+                                module.owned_type(target),
+                                Ok(owned::OwnedType::Option(_))
+                            ) =>
+                    {
+                        match (*variant, values.as_slice()) {
+                            (0, []) => Ok("null".into()),
+                            (1, [value]) => Ok(format!("{{ value: {value} }}")),
+                            _ => Err("unsupported Option variant".into()),
+                        }
+                    }
                     Aggregate::Array(ty, _, _) if ty.get().unsigned("U32") => {
                         Ok(format!("[{}]", values.join(", ")))
                     }
@@ -678,6 +705,16 @@ impl<'a> FunctionEmitter<'a> {
         }
     }
 
+    fn host_contract(&self, ty: &Type) -> Result<String> {
+        if ty.unit() {
+            return Ok("unit".into());
+        }
+        if matches!(ty, Type::Ref(_, _, Mutability::Mut)) {
+            return Err("mutable references cannot cross the checked host boundary".into());
+        }
+        Ok(self.module.owned_public_arg(ty)?.contract())
+    }
+
     fn call(&mut self, call: &Call, destination: &Type) -> Result<String> {
         let llbc::Function::Regular(reference) = &call.func;
         let FunctionKind::Fun(id) = reference.kind;
@@ -688,15 +725,35 @@ impl<'a> FunctionEmitter<'a> {
         let joined = args.join(", ");
         if meta.is_local && meta.is_extern {
             let signature: Signature = decode(&decl.signature)?;
-            if signature.is_variadic
-                || !signature.output.get().host_type()
-                || !signature.inputs.iter().all(|ty| ty.get().host_type())
-            {
-                return Err(format!("unsupported host signature for {name:?}"));
-            }
             let Body::Extern(external) = decode(&decl.body)? else {
                 return Err("expected an unlinked foreign function".into());
             };
+            let contracts = &self.module.bindings.host_signatures;
+            if signature.is_variadic {
+                return Err(format!("variadic host signature for {name:?}"));
+            }
+            if contracts.is_empty() {
+                if !signature.output.get().host_type()
+                    || !signature.inputs.iter().all(|ty| ty.get().host_type())
+                {
+                    return Err(format!("unsupported host signature for {name:?}"));
+                }
+            } else {
+                let expected = contracts
+                    .get(&external.symbol)
+                    .ok_or_else(|| format!("missing checked host signature for {name:?}"))?;
+                let params = signature
+                    .inputs
+                    .iter()
+                    .map(|ty| self.host_contract(ty.get()))
+                    .collect::<Result<Vec<_>>>()?;
+                let result = self.host_contract(signature.output.get())?;
+                if expected != &(params, result) {
+                    return Err(format!(
+                        "host signature disagrees with checked bindings for {name:?}"
+                    ));
+                }
+            }
             let (module, imported) = self
                 .module
                 .bindings
@@ -704,6 +761,11 @@ impl<'a> FunctionEmitter<'a> {
                 .get(&external.symbol)
                 .filter(|_| external.definition == "Unlinked")
                 .ok_or_else(|| format!("missing host import for {:?}", external.symbol))?;
+            if !contracts.is_empty() && imported != &external.symbol {
+                return Err(format!(
+                    "checked host import must preserve its symbol for {name:?}"
+                ));
+            }
             let alias = format!("$host{}", decl.def_id);
             if !self
                 .emission
@@ -787,7 +849,10 @@ impl<'a> FunctionEmitter<'a> {
     }
 
     fn switch(&mut self, switch: &Switch, depth: usize, lines: &mut Vec<String>) -> Result<()> {
-        let Scrutinee::Value(condition) = &switch.data.scrutinee;
+        let Scrutinee::Value(condition) = &switch.data.scrutinee else {
+            return self.option_switch(switch, depth, lines);
+        };
+        let fallback = switch.data.fallback.ok_or("missing value switch default")?;
         let indent = "  ".repeat(depth);
         if condition.ty().boolean() {
             let [(label, branch)] = switch.data.branches.as_slice() else {
@@ -799,10 +864,10 @@ impl<'a> FunctionEmitter<'a> {
                 .ok_or("missing Boolean false branch")?;
             let when_true = switch
                 .branches
-                .get(switch.data.fallback)
+                .get(fallback)
                 .ok_or("missing Boolean true branch")?;
             if switch.branches.len() != 2
-                || *branch == switch.data.fallback
+                || *branch == fallback
                 || !label.get().ty.get().boolean()
                 || !matches!(label.get().kind, ConstantKind::Bool(false))
             {
@@ -858,7 +923,7 @@ impl<'a> FunctionEmitter<'a> {
                 .push(format!("case {label}:"));
         }
         labels
-            .get_mut(switch.data.fallback)
+            .get_mut(fallback)
             .ok_or("missing integer switch default")?
             .push("default:".into());
         if labels.iter().any(Vec::is_empty) {
@@ -892,6 +957,49 @@ impl<'a> FunctionEmitter<'a> {
             }
             lines.push(format!("{indent}  }}"));
         }
+        lines.push(format!("{indent}}}"));
+        Ok(())
+    }
+
+    fn option_switch(
+        &mut self,
+        switch: &Switch,
+        depth: usize,
+        lines: &mut Vec<String>,
+    ) -> Result<()> {
+        let Scrutinee::Discriminant(place) = &switch.data.scrutinee else {
+            return Err("expected an Option discriminant".into());
+        };
+        let Type::Adt(adt) = place.ty.get() else {
+            return Err("expected an Option place".into());
+        };
+        if !self.module.bindings.owned_collections
+            || !self.module.is_option(adt)
+            || switch.data.fallback.is_some()
+            || switch.branches.len() != 2
+        {
+            return Err("only exhaustive Option matches are supported".into());
+        }
+        let mut arms = [None, None];
+        for (label, index) in &switch.data.branches {
+            let ConstantKind::Discriminant(kind, variant) = &label.get().kind else {
+                return Err("expected an Option variant label".into());
+            };
+            let arm = switch.branches.get(*index).ok_or("missing Option arm")?;
+            if kind.id != adt.id || *variant >= arms.len() || arms[*variant].replace(arm).is_some()
+            {
+                return Err("invalid Option variant label".into());
+            }
+        }
+        let [Some(none), Some(some)] = arms else {
+            return Err("missing Option variant".into());
+        };
+        let selector = self.place(place, false)?;
+        let indent = "  ".repeat(depth);
+        lines.push(format!("{indent}if ({selector} === null) {{"));
+        self.block(none, depth + 1, lines)?;
+        lines.push(format!("{indent}}} else {{"));
+        self.block(some, depth + 1, lines)?;
         lines.push(format!("{indent}}}"));
         Ok(())
     }
@@ -1000,13 +1108,17 @@ impl<'a> FunctionEmitter<'a> {
                 continue;
             }
             if let StatementKind::Switch(switch) = &statement.kind {
-                let Scrutinee::Value(condition) = &switch.data.scrutinee;
+                let (Scrutinee::Value(condition), Some(fallback)) =
+                    (&switch.data.scrutinee, switch.data.fallback)
+                else {
+                    return Ok(None);
+                };
                 let [(label, branch)] = switch.data.branches.as_slice() else {
                     return Ok(None);
                 };
                 if !condition.ty().boolean()
                     || switch.branches.len() != 2
-                    || *branch == switch.data.fallback
+                    || *branch == fallback
                     || !label.get().ty.get().boolean()
                     || !matches!(label.get().kind, ConstantKind::Bool(false))
                 {
@@ -1015,7 +1127,7 @@ impl<'a> FunctionEmitter<'a> {
                 let Some(when_false) = switch.branches.get(*branch) else {
                     return Ok(None);
                 };
-                let Some(when_true) = switch.branches.get(switch.data.fallback) else {
+                let Some(when_true) = switch.branches.get(fallback) else {
                     return Ok(None);
                 };
                 let false_actions: Vec<_> = when_false

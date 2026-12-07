@@ -7,6 +7,7 @@ pub(super) enum OwnedType {
     Bool,
     Text,
     List(Box<Self>),
+    Option(Box<Self>),
     Record(Id, Vec<(String, Self)>),
 }
 
@@ -17,6 +18,7 @@ impl OwnedType {
             Self::Bool => "boolean".into(),
             Self::Text => "string".into(),
             Self::List(item) => format!("Array<{}>", item.typescript()),
+            Self::Option(item) => format!("null | {{ value: {} }}", item.typescript()),
             Self::Record(_, fields) => {
                 let fields = fields
                     .iter()
@@ -28,9 +30,28 @@ impl OwnedType {
         }
     }
 
+    pub(super) fn contract(&self) -> String {
+        match self {
+            Self::Number => "u32".into(),
+            Self::Bool => "bool".into(),
+            Self::Text => "text".into(),
+            Self::List(item) => format!("[{}]", item.contract()),
+            Self::Option(item) => format!("?{}", item.contract()),
+            Self::Record(_, fields) => {
+                let fields = fields
+                    .iter()
+                    .map(|(name, ty)| format!("{name}:{}", ty.contract()))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!("{{{fields}}}")
+            }
+        }
+    }
+
     pub(super) fn uses_validation_helpers(&self) -> bool {
         match self {
             Self::Text | Self::List(_) => true,
+            Self::Option(item) => item.uses_validation_helpers(),
             Self::Record(_, fields) => fields
                 .iter()
                 .any(|(_, field)| field.uses_validation_helpers()),
@@ -52,6 +73,12 @@ impl OwnedType {
                     item.predicate(&name, depth + 1)
                 )
             }
+            Self::Option(item) => {
+                let inner = item.predicate(&format!("{value}.value"), depth);
+                format!(
+                    "({value} === null || (typeof {value} === \"object\" && !Array.isArray({value}) && Object.hasOwn({value}, \"value\") && {inner}))"
+                )
+            }
             Self::Record(_, fields) => {
                 let mut guard = format!(
                     "{value} !== null && typeof {value} === \"object\" && !Array.isArray({value})"
@@ -71,17 +98,21 @@ impl OwnedType {
 }
 
 impl Module {
-    fn std_type(&self, adt: &Adt, owner: &str, name: &str) -> bool {
+    fn std_type(&self, adt: &Adt, krate: &str, owner: &str, name: &str) -> bool {
         self.records.get(&adt.id).is_some_and(|decl| {
             !decl.item_meta.is_local
                 && matches!(decl.item_meta.name.as_slice(), [root, module, item]
-                    if root.ident() == Some("alloc") && module.ident() == Some(owner)
+                    if root.ident() == Some(krate) && module.ident() == Some(owner)
                         && item.ident() == Some(name))
         })
     }
 
+    pub(super) fn is_option(&self, adt: &Adt) -> bool {
+        self.std_type(adt, "core", "option", "Option")
+    }
+
     fn is_string(&self, ty: &Type) -> bool {
-        matches!(ty, Type::Adt(adt) if self.std_type(adt, "string", "String"))
+        matches!(ty, Type::Adt(adt) if self.std_type(adt, "alloc", "string", "String"))
     }
 
     pub(super) fn owned_type(&self, ty: &Type) -> Result<OwnedType> {
@@ -106,14 +137,17 @@ impl Module {
         let Type::Adt(adt) = ty else {
             return Err("unsupported owned value".into());
         };
-        if self.std_type(adt, "vec", "Vec") {
+        if self.is_option(adt) || self.std_type(adt, "alloc", "vec", "Vec") {
             let Some([element]) = adt.generics.get("types").map(Vec::as_slice) else {
-                return Err("expected Vec with the default allocator".into());
+                return Err("expected one element type".into());
             };
             let element: Untagged<Type> = decode(element)?;
-            return Ok(OwnedType::List(Box::new(
-                self.owned_type_at(element.get(), depth - 1)?,
-            )));
+            let item = Box::new(self.owned_type_at(element.get(), depth - 1)?);
+            return Ok(if self.is_option(adt) {
+                OwnedType::Option(item)
+            } else {
+                OwnedType::List(item)
+            });
         }
         if adt.builtin.is_some() || adt.generics.values().any(|args| !args.is_empty()) {
             return Err("unsupported owned record".into());

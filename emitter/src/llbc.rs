@@ -140,6 +140,7 @@ pub enum Scalar {
 #[derive(Deserialize)]
 pub enum IntegerType {
     Unsigned(String),
+    Signed(IgnoredAny),
     #[serde(other)]
     Unsupported,
 }
@@ -266,6 +267,7 @@ pub enum ConstantKind {
     Integer(IntegerConstant),
     Bool(bool),
     Str(String),
+    Discriminant(Adt, Id),
 }
 
 #[derive(Deserialize)]
@@ -371,12 +373,13 @@ pub struct Switch {
 pub struct SwitchData {
     pub scrutinee: Scrutinee,
     pub branches: Vec<(Untagged<Constant>, usize)>,
-    pub fallback: usize,
+    pub fallback: Option<usize>,
 }
 
 #[derive(Deserialize)]
 pub enum Scrutinee {
     Value(Operand),
+    Discriminant(Place),
 }
 
 #[derive(Deserialize)]
@@ -391,4 +394,8 @@ pub struct Bindings {
     pub exports: BTreeMap<String, String>,
     #[serde(default)]
     pub imports: BTreeMap<String, (String, String)>,
+    #[serde(default)]
+    pub host_signatures: BTreeMap<String, (Vec<String>, String)>,
+    #[serde(default)]
+    pub export_only: Option<Vec<String>>,
 }
