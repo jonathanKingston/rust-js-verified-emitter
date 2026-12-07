@@ -1,5 +1,6 @@
 """Measure startup JavaScript with one gzip stream per served file."""
 from pathlib import Path
+import argparse
 import gzip
 
 ROOT = Path(__file__).resolve().parents[1] / "dist"
@@ -11,6 +12,15 @@ def size(files):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--all", action="store_true", help="include the counter and scanner")
+    if parser.parse_args().all:
+        for demo, files in [
+            ("Counter", ("counter.mjs", "scalar.mjs")),
+            ("Scanner", ("scanner.mjs", "scalar-add.mjs")),
+        ]:
+            raw, compressed = size(files)
+            print(f"{demo} compiler output with runtime: {raw} bytes raw, {compressed} bytes gzipped")
     modular = size(("todo-entry.mjs", "todo-dom.mjs", "dom-checked.mjs", "scalar.mjs"))
     bundled = size(("todo-app.mjs",))
     print(f"TodoMVC separate modules: {modular[0]} bytes raw, {modular[1]} bytes gzipped")
