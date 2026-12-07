@@ -22,7 +22,7 @@ staged=$(mktemp -d)
 trap 'rm -rf -- "$staged"' EXIT
 artifacts=(counter.mjs counter.d.mts host.mjs host.d.mts scalar.mjs scalar-add.mjs
     scanner.mjs scanner.d.mts todo.mjs todo.d.mts todo-dom.mjs todo-dom.d.mts
-    dom-checked.mjs todo-entry.mjs)
+    dom-checked.mjs dom-platform.mjs todo-entry.mjs)
 (
     cd "$app"
     lean -DwarningAsError=true --root=proof -o "$staged/ScalarEmitter.olean" proof/ScalarEmitter.lean
@@ -43,8 +43,10 @@ artifacts=(counter.mjs counter.d.mts host.mjs host.d.mts scalar.mjs scalar-add.m
         exit 1
     fi
     python3 tools/test_option_mapping.py proof/LlbcOption.lean
+    lean -DwarningAsError=true --root=proof -o "$staged/BrowserPlatform.olean" proof/BrowserPlatform.lean
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean bindings > "$staged/dom-bindings.json"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean js > "$staged/dom-checked.mjs"
+    lean -DwarningAsError=true --run proof/BrowserBoundary.lean platform > "$staged/dom-platform.mjs"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean entry > "$staged/todo-entry.mjs"
 )
 (
