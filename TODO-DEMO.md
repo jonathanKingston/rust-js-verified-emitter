@@ -11,7 +11,8 @@ The model in `src/todo.rs` owns task titles, stable IDs, completion, filters and
 the snapshot format. The controller in `browser-rust/todomvc/src/lib.rs` handles
 browser events, routing and persistence policy. The view in
 `browser-rust/todomvc/src/view.rs` creates the interface, renders filtered rows,
-sets focus for editing and updates the counter and controls. All three are
+sets focus for editing and updates the counter and controls. Visible tasks keep
+the same DOM row and input elements while their state changes. All three are
 extracted with Charon and emitted to one JavaScript ES module. The HTML document
 loads the module and stylesheets. Rust supplies the app markup at mount and
 writes untrusted task titles through `textContent`.
@@ -36,7 +37,7 @@ own storage key.
 detaches them on unmount. The host discards event and node handles when their
 current Rust callback returns. Handles are never reused and each use checks
 the browser class, including the input-element requirement for value and
-checked operations. The host also detaches listeners if mount fails.
+checked operations. Native event accessors check events across browser windows. The host also detaches listeners if mount fails.
 
 The hand-authored `browser/dom-platform.mjs` is reusable platform code for
 DOM methods, scoped handles, callbacks and browser storage. The build generates
@@ -61,5 +62,10 @@ The suite rejects altered host signatures, invalid JS argument and result types,
 stale or wrong-kind DOM handles, and using an event as an element in Rust.
 Chromium exercises the app's behavior, persistence failures and listener removal.
 
-The page's five JavaScript modules total about 38 KB unminified or 9.6 KB
+The page's five JavaScript modules total about 42 KB unminified or 10.3 KB
 gzipped individually, including the generated app, checks and shared runtime.
+
+The upstream TodoMVC Cypress suite at `ff43b02e59dfa604386bb382034b2cd07c2bcd8a`
+passed all 29 checks in Electron 138. The temporary harness pointed at this
+demo, read tasks from its versioned snapshot, used the current Cypress spy
+reset method, and re-queried the persisted rows after reload.
