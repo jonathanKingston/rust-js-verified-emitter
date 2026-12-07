@@ -370,6 +370,8 @@ pub enum Scrutinee {
 #[derive(Deserialize)]
 pub struct Bindings {
     #[serde(default)]
+    pub checked_add_only: bool,
+    #[serde(default)]
     pub readable_locals: bool,
     #[serde(default)]
     pub exports: BTreeMap<String, String>,

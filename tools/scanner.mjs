@@ -5,9 +5,10 @@ import { pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 import { scan as handwritten } from "./scanner_reference.mjs";
 
-const [native, emittedFile, baselineFile, scalarFile] = process.argv.slice(2);
+const [native, emittedFile, baselineFile, scalarFile, sharedFile, addFile] = process.argv.slice(2);
 const { scan: emitted } = await import(pathToFileURL(emittedFile));
 const { scan: baseline } = await import(pathToFileURL(baselineFile));
+const { scan: shared } = await import(pathToFileURL(sharedFile));
 const inputCases = [];
 
 function add(text, phase = 0, headings = 0) {
@@ -50,25 +51,32 @@ function run(scan, input) {
 }
 
 for (const [index, input] of inputCases.entries()) {
-  for (const scan of [emitted, baseline, handwritten]) {
+  for (const scan of [emitted, shared, baseline, handwritten]) {
     assert.equal(run(scan, input), expected[index], request[index]);
   }
 }
 assert.deepEqual(emitted(Buffer.from("# first\n## skipped\n# last"), 0, 0), {phase: 2, headings: 2});
 assert.throws(() => emitted([35, 32], 0, 0), /^TypeError: Expected a Rust byte slice$/);
 assert.throws(() => emitted(Uint8Array.of(), -1, 0), /^RangeError: Expected a Rust u32$/);
-console.log(`Rust, both emit modes, and handwritten JS agree on ${inputCases.length} chunkings.`);
+console.log(`Rust, both runtime variants, default emission, and handwritten JS agree on ${inputCases.length} chunkings.`);
 
 const readable = readFileSync(emittedFile);
 const raw = readFileSync(baselineFile);
 const reference = readFileSync(new URL("./scanner_reference.mjs", import.meta.url));
 const scalar = readFileSync(scalarFile);
+const addition = readFileSync(addFile);
+const sharedBytes = readFileSync(sharedFile);
+assert.match(readable.toString(), /while \(offset < chunk.length\)/);
+assert.match(readable.toString(), /if \(phase === 1\)/);
+assert.doesNotMatch(readable.toString(), /subU32|ltU32|gtU32/);
 for (const [label, bytes] of [
   ["Default scanner", raw], ["Readable scanner", readable],
-  ["Readable scanner + scalar runtime", Buffer.concat([readable, scalar])],
+  ["Readable scanner + add-only runtime", Buffer.concat([readable, addition])],
+  ["Readable scanner using shared scalar", sharedBytes],
+  ["Readable scanner + full scalar runtime", Buffer.concat([sharedBytes, scalar])],
   ["Handwritten scanner", reference],
 ]) {
   console.log(`${label}: ${bytes.length} bytes raw, ${gzipSync(bytes).length} bytes gzipped`);
 }
 assert.ok(readable.length < raw.length, "readable emission should shrink the default scanner");
-assert.ok(readable.length + scalar.length <= 2048, "standalone scanner exceeded its 2 KiB budget");
+assert.ok(readable.length + addition.length <= 2048, "standalone scanner exceeded its 2 KiB budget");
