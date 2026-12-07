@@ -64,8 +64,23 @@ The suite rejects altered host signatures, invalid JS argument and result types,
 stale or wrong-kind DOM handles, and using an event as an element in Rust.
 Chromium exercises the app's behavior, persistence failures and listener removal.
 
-The page's five JavaScript modules total about 42 KB unminified or 10.3 KB
-gzipped individually, including the generated app, checks and shared runtime.
+## Browser payload
+
+The page loads one generated ES module, `dist/todo-app.mjs`. The compact
+profile keeps source-derived function names, forwards single-use temporaries
+where evaluation order permits, and shares record guards. Pinned esbuild links
+the checked modules with normal formatting and full identifiers. The original
+emitted modules remain available for inspection and diagnostics.
+
+| Startup JavaScript | Raw | Gzip |
+| --- | ---: | ---: |
+| Previous five-file Rust build | 41.5 KB | 10.3 KB |
+| Readable Rust bundle | 30.2 KB | 7.2 KB |
+| [Published vanilla TodoMVC](https://todomvc.com/examples/javascript-es6/dist/) | 12.1 KB | 4.5 KB |
+
+Run `python3 tools/todo_size.py` after the build to measure the bundled and
+separate modules. The comparison compresses each served JS file separately
+with the same gzip settings and excludes CSS and HTML.
 
 The upstream TodoMVC Cypress suite at `ff43b02e59dfa604386bb382034b2cd07c2bcd8a`
 passed all 29 checks in Electron 138. The temporary harness pointed at this

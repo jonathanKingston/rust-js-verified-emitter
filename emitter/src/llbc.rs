@@ -391,6 +391,8 @@ pub struct Bindings {
     #[serde(default)]
     pub readable_locals: bool,
     #[serde(default)]
+    pub compact_locals: bool,
+    #[serde(default)]
     pub exports: BTreeMap<String, String>,
     #[serde(default)]
     pub imports: BTreeMap<String, (String, String)>,
