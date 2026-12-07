@@ -27,6 +27,7 @@ trap 'rm -rf -- "$staged"' EXIT
     lean -DwarningAsError=true --root=proof -o "$staged/LlbcCheckedAdd.olean" proof/LlbcCheckedAdd.lean
     lean -DwarningAsError=true --root=proof -o "$staged/ScalarBranching.olean" proof/ScalarBranching.lean
     lean -DwarningAsError=true --run proof/ScalarEmitMain.lean > "$staged/scalar.mjs"
+    lean -DwarningAsError=true --run proof/ScalarEmitMain.lean --add-only > "$staged/scalar-add.mjs"
     lean -DwarningAsError=true --run proof/ScalarEmitMain.lean --rust > "$staged/scalar_bindings.rs"
     if ! diff -u emitter/src/scalar_bindings.rs "$staged/scalar_bindings.rs"; then
         echo "Emitter bindings differ from the Lean-checked mapping." >&2
@@ -56,7 +57,7 @@ trap 'rm -rf -- "$staged"' EXIT
 "$aeneas/aeneas" -backend lean "$staged/counter.llbc" -dest "$staged" -namespace CounterModel
 "$aeneas/aeneas" -backend lean "$staged/scanner.llbc" -dest "$staged" -namespace MarkdownModel
 mkdir -p "$staged/proof/generated" "$staged/dist"
-mv "$staged/"{counter.mjs,counter.d.mts,host.mjs,host.d.mts,scalar.mjs,scanner.mjs,scanner.d.mts,todo.mjs,todo.d.mts,todo-browser.mjs} "$staged/dist/"
+mv "$staged/"{counter.mjs,counter.d.mts,host.mjs,host.d.mts,scalar.mjs,scalar-add.mjs,scanner.mjs,scanner.d.mts,todo.mjs,todo.d.mts,todo-browser.mjs} "$staged/dist/"
 (
     cd "$aeneas/backends/lean"
     lake env bash -c '
@@ -76,4 +77,4 @@ mv "$staged/"{counter.mjs,counter.d.mts,host.mjs,host.d.mts,scalar.mjs,scanner.m
 mkdir -p "$app/dist" "$app/proof/generated"
 cp "$staged/Counter.lean" "$app/proof/generated/Counter.lean"
 cp "$staged/proof/generated/CounterArtifact.lean" "$app/proof/generated/CounterArtifact.lean"
-cp "$staged/dist/"{counter.mjs,counter.d.mts,host.mjs,host.d.mts,scalar.mjs,scanner.mjs,scanner.d.mts,todo.mjs,todo.d.mts,todo-browser.mjs} "$app/dist/"
+cp "$staged/dist/"{counter.mjs,counter.d.mts,host.mjs,host.d.mts,scalar.mjs,scalar-add.mjs,scanner.mjs,scanner.d.mts,todo.mjs,todo.d.mts,todo-browser.mjs} "$app/dist/"

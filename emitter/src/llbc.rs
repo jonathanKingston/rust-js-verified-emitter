@@ -384,6 +384,8 @@ pub struct Bindings {
     #[serde(default)]
     pub owned_collections: bool,
     #[serde(default)]
+    pub checked_add_only: bool,
+    #[serde(default)]
     pub readable_locals: bool,
     #[serde(default)]
     pub exports: BTreeMap<String, String>,
