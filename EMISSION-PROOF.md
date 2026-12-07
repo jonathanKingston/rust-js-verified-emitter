@@ -48,6 +48,17 @@ panics, shared match arms, default, early return, the maximum value, and one
 evaluation of the scrutinee. Signed matches, unsupported widths, non-scalar
 equality and malformed switch tables are outside this subset.
 
+## Numeric enum dispatch
+
+The compact emitter combines a numeric decode and an adjacent exhaustive
+`#[repr(u32)]` enum match when each accepted input constructs the same numeric
+tag, the local is used only for dispatch, and the decode's default returns.
+The generated switch keeps that default and the original dispatch arms.
+The native and JavaScript fixtures exercise this transformation, including
+sparse tags, grouped cases, remapped tags, and overflow between the matches.
+The existing Lean theorems cover the scalar operations and branch models
+described above. The switch combination is checked by these compiler tests.
+
 ## Proof boundary
 
 The JavaScript evaluator models the supported expression forms and the arithmetic contracts of the module's handwritten JavaScript helpers. The result for executed JavaScript assumes valid `u32` inputs and that JavaScript evaluation, the helpers, and the module wrappers implement those models. The build tests helper and wrapper behaviour directly with Node using a BigInt reference, including both arithmetic trap cases.

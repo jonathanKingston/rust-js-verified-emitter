@@ -1041,24 +1041,22 @@ impl<'a> FunctionEmitter<'a> {
 
         self.switch_arms(
             &self.operand(condition)?,
-            &labels,
-            &switch.branches,
+            labels.into_iter().zip(&switch.branches),
             depth,
             lines,
         )
     }
 
-    fn switch_arms(
+    fn switch_arms<'b>(
         &mut self,
         selector: &str,
-        labels: &[Vec<String>],
-        branches: &[Block],
+        arms: impl IntoIterator<Item = (Vec<String>, &'b Block)>,
         depth: usize,
         lines: &mut Vec<String>,
     ) -> Result<()> {
         let indent = "  ".repeat(depth);
         lines.push(format!("{indent}switch ({selector}) {{"));
-        for (labels, arm) in labels.iter().zip(branches) {
+        for (labels, arm) in arms {
             let (last, preceding) = labels.split_last().ok_or("missing switch labels")?;
             for label in preceding {
                 lines.push(format!("{indent}  {label}"));
@@ -1515,7 +1513,15 @@ impl<'a> FunctionEmitter<'a> {
                     let call = self.call(&statement.call, dest.ty.get())?;
                     resume = position + 1 + self.assignment(dest, &call, rest, &indent, lines)?;
                 }
-                StatementKind::Switch(switch) => self.switch(switch, depth, lines)?,
+                StatementKind::Switch(switch) => {
+                    if self.module.bindings.compact_locals
+                        && let Some(skipped) = self.fuse_enum_switch(switch, rest, depth, lines)?
+                    {
+                        resume = position + 1 + skipped;
+                    } else {
+                        self.switch(switch, depth, lines)?;
+                    }
+                }
                 StatementKind::Loop(body) => {
                     let first_line = lines.len();
                     let guard = if self.module.bindings.readable_locals {

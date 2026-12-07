@@ -179,6 +179,7 @@ pub fn mount() -> App {
 }
 
 pub fn on_event(app: &mut App, code: u32, handle: u32) {
+    let event = Event::from_host(handle);
     let action = match code {
         Action::SUBMIT => Action::Submit,
         Action::CHANGE => Action::Change,
@@ -190,7 +191,6 @@ pub fn on_event(app: &mut App, code: u32, handle: u32) {
         _ => return,
     };
 
-    let event = Event::from_host(handle);
     match action {
         Action::Submit => add(app, &event),
         Action::Change => change(app, &event),
