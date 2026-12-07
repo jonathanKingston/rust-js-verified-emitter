@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { on_event } from "../dist/todo-dom.mjs";
 import { dom_hash, dom_read_json, dom_text_eq, dom_write_json } from "../dist/dom-checked.mjs";
 
 assert.equal(dom_text_eq("🦀", "🦀"), true);
@@ -27,3 +28,12 @@ assert.equal(dom_read_json("test").value.next_id, 2);
 stored = '{"version":1,"next_id":2,"tasks":[{"id":1,"completed":0,"title":"x"}]}';
 assert.equal(dom_read_json("test"), null);
 console.log("Lean-generated DOM guards rejected forged host results, malformed snapshots, and invalid arguments.");
+
+const model = { tasks: [], next_id: 1, filter: 0 };
+const app = { model, editing: 8, listeners: [] };
+for (const unknown of [7, 99, 0xffffffff]) {
+  assert.equal(on_event(app, unknown, 0), undefined);
+  assert.equal(app.editing, 8);
+}
+assert.throws(() => on_event(app, "submit", 0), /Expected a Rust u32/);
+console.log("The callback kept numeric action codes and ignores unknown u32 values.");

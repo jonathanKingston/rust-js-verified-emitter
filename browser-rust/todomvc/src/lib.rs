@@ -18,6 +18,32 @@ pub struct App {
     listeners: Vec<Listener>,
 }
 
+/// Stable numeric codes shared with browser listener registration.
+#[repr(u32)]
+enum Action {
+    Submit = 0,
+    Change = 1,
+    Click = 2,
+    DoubleClick = 3,
+    FocusOut = 4,
+    KeyDown = 5,
+    HashChange = 6,
+}
+
+impl Action {
+    const SUBMIT: u32 = Self::Submit as u32;
+    const CHANGE: u32 = Self::Change as u32;
+    const CLICK: u32 = Self::Click as u32;
+    const DOUBLE_CLICK: u32 = Self::DoubleClick as u32;
+    const FOCUS_OUT: u32 = Self::FocusOut as u32;
+    const KEY_DOWN: u32 = Self::KeyDown as u32;
+    const HASH_CHANGE: u32 = Self::HashChange as u32;
+
+    fn code(self) -> u32 {
+        self as u32
+    }
+}
+
 fn route(model: &mut Model) {
     let hash = dom::hash();
     let value = hash.as_str();
@@ -138,13 +164,13 @@ pub fn mount() -> App {
     view::required(".new-todo").focus();
     let root = view::required(".todoapp");
     let mut listeners = Vec::new();
-    listeners.push(root.listen("submit", 0));
-    listeners.push(root.listen("change", 1));
-    listeners.push(root.listen("click", 2));
-    listeners.push(root.listen("dblclick", 3));
-    listeners.push(root.listen("focusout", 4));
-    listeners.push(root.listen("keydown", 5));
-    listeners.push(dom::listen_window("hashchange", 6));
+    listeners.push(root.listen("submit", Action::Submit.code()));
+    listeners.push(root.listen("change", Action::Change.code()));
+    listeners.push(root.listen("click", Action::Click.code()));
+    listeners.push(root.listen("dblclick", Action::DoubleClick.code()));
+    listeners.push(root.listen("focusout", Action::FocusOut.code()));
+    listeners.push(root.listen("keydown", Action::KeyDown.code()));
+    listeners.push(dom::listen_window("hashchange", Action::HashChange.code()));
     App {
         model,
         editing: 0,
@@ -152,21 +178,31 @@ pub fn mount() -> App {
     }
 }
 
-pub fn on_event(app: &mut App, action: u32, handle: u32) {
+pub fn on_event(app: &mut App, code: u32, handle: u32) {
+    let action = match code {
+        Action::SUBMIT => Action::Submit,
+        Action::CHANGE => Action::Change,
+        Action::CLICK => Action::Click,
+        Action::DOUBLE_CLICK => Action::DoubleClick,
+        Action::FOCUS_OUT => Action::FocusOut,
+        Action::KEY_DOWN => Action::KeyDown,
+        Action::HASH_CHANGE => Action::HashChange,
+        _ => return,
+    };
+
     let event = Event::from_host(handle);
     match action {
-        0 => add(app, &event),
-        1 => change(app, &event),
-        2 => click(app, &event),
-        3 => begin_edit(app, &event),
-        4 => finish_edit(app, &event, true),
-        5 => keyboard(app, &event),
-        6 => {
+        Action::Submit => add(app, &event),
+        Action::Change => change(app, &event),
+        Action::Click => click(app, &event),
+        Action::DoubleClick => begin_edit(app, &event),
+        Action::FocusOut => finish_edit(app, &event, true),
+        Action::KeyDown => keyboard(app, &event),
+        Action::HashChange => {
             app.editing = 0;
             route(&mut app.model);
             apply(app, false);
         }
-        _ => {}
     }
 }
 

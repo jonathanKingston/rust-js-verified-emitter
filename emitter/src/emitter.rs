@@ -9,6 +9,9 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "numeric_enum.rs"]
+mod numeric_enum;
+
 #[path = "owned.rs"]
 mod owned;
 
@@ -692,7 +695,8 @@ impl<'a> FunctionEmitter<'a> {
             }
             Rvalue::UnaryOp(UnaryOp::Cast(ty), operand)
                 if (ty.unsigned("Usize") && operand.ty().unsigned("U32"))
-                    || (ty.unsigned("U32") && operand.ty().unsigned("U8")) =>
+                    || (ty.unsigned("U32")
+                        && (operand.ty().unsigned("U8") || operand.ty().unsigned("U32"))) =>
             {
                 self.operand(operand)
             }
@@ -702,6 +706,13 @@ impl<'a> FunctionEmitter<'a> {
                     && operand.ty().boolean() =>
             {
                 Ok(format!("!({})", self.operand(operand)?))
+            }
+            Rvalue::Discriminant(place) if target.unsigned("U32") => {
+                let Type::Adt(adt) = place.ty.get() else {
+                    return Err("expected an enum discriminant".into());
+                };
+                module.u32_variants(adt)?;
+                self.place(place, false)
             }
             Rvalue::Ref(borrow) => {
                 if let Type::Ref(_, base, mutability) = target {
@@ -758,6 +769,13 @@ impl<'a> FunctionEmitter<'a> {
                             (SOME_TAG, [value]) => Ok(format!("{SOME_PREFIX}{value}{SOME_SUFFIX}")),
                             _ => Err("unsupported Option variant".into()),
                         }
+                    }
+                    Aggregate::Adt(adt, Some(variant), None)
+                        if values.is_empty()
+                            && matches!(target, Type::Adt(target_adt) if target_adt.id == adt.id) =>
+                    {
+                        let variants = module.u32_variants(adt)?;
+                        Ok(lookup(&variants, *variant, "enum variant")?.to_string())
                     }
                     Aggregate::Array(ty, _, _) if ty.get().unsigned("U32") => {
                         Ok(format!("[{}]", values.join(", ")))
@@ -931,8 +949,17 @@ impl<'a> FunctionEmitter<'a> {
     }
 
     fn switch(&mut self, switch: &Switch, depth: usize, lines: &mut Vec<String>) -> Result<()> {
-        let Scrutinee::Value(condition) = &switch.data.scrutinee else {
-            return self.option_switch(switch, depth, lines);
+        let condition = match &switch.data.scrutinee {
+            Scrutinee::Value(condition) => condition,
+            Scrutinee::Discriminant(place) => {
+                let Type::Adt(adt) = place.ty.get() else {
+                    return Err("expected an enum place".into());
+                };
+                if self.module.is_option(adt) {
+                    return self.option_switch(switch, depth, lines);
+                }
+                return self.enum_switch(switch, place, adt, depth, lines);
+            }
         };
         let fallback = switch.data.fallback.ok_or("missing value switch default")?;
         let indent = "  ".repeat(depth);
@@ -1012,8 +1039,26 @@ impl<'a> FunctionEmitter<'a> {
             return Err("unreferenced integer switch branch".into());
         }
 
-        lines.push(format!("{indent}switch ({}) {{", self.operand(condition)?));
-        for (labels, arm) in labels.iter().zip(&switch.branches) {
+        self.switch_arms(
+            &self.operand(condition)?,
+            &labels,
+            &switch.branches,
+            depth,
+            lines,
+        )
+    }
+
+    fn switch_arms(
+        &mut self,
+        selector: &str,
+        labels: &[Vec<String>],
+        branches: &[Block],
+        depth: usize,
+        lines: &mut Vec<String>,
+    ) -> Result<()> {
+        let indent = "  ".repeat(depth);
+        lines.push(format!("{indent}switch ({selector}) {{"));
+        for (labels, arm) in labels.iter().zip(branches) {
             let (last, preceding) = labels.split_last().ok_or("missing switch labels")?;
             for label in preceding {
                 lines.push(format!("{indent}  {label}"));
@@ -1111,6 +1156,9 @@ impl<'a> FunctionEmitter<'a> {
                     }
                     Rvalue::Aggregate(_, operands) => operands.as_slice(),
                     Rvalue::Ref(borrow) => return borrowed_local(&borrow.place) == Some(temporary),
+                    Rvalue::Discriminant(place) => {
+                        return matches!(place.kind, PlaceKind::Local(id) if id == temporary);
+                    }
                 }
             }
             StatementKind::Call(call) if matches!(call.dest.kind, PlaceKind::Local(_)) => {
