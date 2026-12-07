@@ -18,7 +18,7 @@ impl OwnedType {
             Self::Bool => "boolean".into(),
             Self::Text => "string".into(),
             Self::List(item) => format!("Array<{}>", item.typescript()),
-            Self::Option(item) => format!("null | {{ value: {} }}", item.typescript()),
+            Self::Option(item) => format!("{NONE_VALUE} | {{ {PAYLOAD}: {} }}", item.typescript()),
             Self::Record(_, fields) => {
                 let fields = fields
                     .iter()
@@ -74,9 +74,9 @@ impl OwnedType {
                 )
             }
             Self::Option(item) => {
-                let inner = item.predicate(&format!("{value}.value"), depth);
+                let inner = item.predicate(&format!("{value}.{PAYLOAD}"), depth);
                 format!(
-                    "({value} === null || (typeof {value} === \"object\" && !Array.isArray({value}) && Object.hasOwn({value}, \"value\") && {inner}))"
+                    "({value} === {NONE_VALUE} || (typeof {value} === \"object\" && !Array.isArray({value}) && Object.hasOwn({value}, \"{PAYLOAD}\") && {inner}))"
                 )
             }
             Self::Record(_, fields) => {
