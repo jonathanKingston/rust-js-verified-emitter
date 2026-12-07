@@ -20,6 +20,26 @@ pub struct Translated {
     pub fun_decls: Vec<Option<Declaration>>,
     pub type_decls: Vec<Option<TypeDeclaration>>,
     pub global_decls: Vec<Option<GlobalDeclaration>>,
+    #[serde(default)]
+    pub trait_decls: Vec<Option<TraitDeclaration>>,
+}
+
+#[derive(Deserialize)]
+pub struct TraitDeclaration {
+    pub def_id: Id,
+    pub item_meta: ItemMeta,
+}
+
+#[derive(Deserialize)]
+pub struct TraitMethodSource {
+    pub trait_ref: TraitReference,
+    pub reuses_default: bool,
+}
+
+#[derive(Deserialize)]
+pub struct TraitReference {
+    pub id: Id,
+    pub generics: Generics,
 }
 
 #[derive(Deserialize)]
@@ -172,7 +192,7 @@ pub enum IntegerType {
     Unsupported,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 pub struct Adt {
     pub id: Id,
     pub generics: Generics,
