@@ -92,7 +92,7 @@ emitted modules remain available for inspection and diagnostics.
 | Startup JavaScript | Raw | Gzip |
 | --- | ---: | ---: |
 | Previous five-file Rust build | 41.5 KB | 10.3 KB |
-| Readable Rust bundle | 30.4 KB | 7.2 KB |
+| Readable Rust bundle | 31.4 KB | 7.4 KB |
 | [Published vanilla TodoMVC](https://todomvc.com/examples/javascript-es6/dist/) | 12.1 KB | 4.5 KB |
 
 Run `python3 tools/todo_size.py` after the build to measure the bundled and
