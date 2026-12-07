@@ -18,7 +18,10 @@ async function loadApp() {
   return frame;
 }
 
+const storageKey = "rust-js-verified-emitter.todo";
+const previous = localStorage.getItem(storageKey);
 try {
+  localStorage.removeItem(storageKey);
   const frame = await loadApp();
   const $ = selector => frame.contentDocument.querySelector(selector);
   const rows = () => [...frame.contentDocument.querySelectorAll("#tasks label")]
@@ -55,8 +58,43 @@ try {
   equal(rows(), "Second");
   equal($("#status").textContent, "0 active · 1 total");
 
+  const saved = JSON.parse(localStorage.getItem(storageKey));
+  equal(saved.version, 1);
+  equal(saved.next_id, 3);
+  equal(saved.tasks[0].id, 2);
+  equal(saved.tasks[0].done, true);
+  equal(saved.tasks[0].title, "Second");
+  let reloaded = await loadApp();
+  const read = selector => reloaded.contentDocument.querySelector(selector);
+  equal(read("#task-2").checked, true);
+  equal(read('[data-filter="0"]').getAttribute("aria-pressed"), "true");
+  read("#title").value = "After reload";
+  read("form").requestSubmit();
+  equal(read('label[for="task-3"]').textContent, "After reload");
+
+  for (const invalid of [
+    "{ invalid JSON",
+    JSON.stringify({ ...saved, tasks: null }),
+    JSON.stringify({ ...saved, version: 2 }),
+    JSON.stringify({ ...saved, tasks: [saved.tasks[0], saved.tasks[0]] }),
+  ]) {
+    localStorage.setItem(storageKey, invalid);
+    reloaded.remove();
+    reloaded = await loadApp();
+    equal(read("#status").textContent, "No tasks yet.");
+  }
+  reloaded.contentWindow.Storage.prototype.setItem = () => {
+    throw new Error("Storage unavailable");
+  };
+  read("#title").value = "Still works";
+  read("form").requestSubmit();
+  equal(read('label[for="task-1"]').textContent, "Still works");
+
   result.textContent = "TODO BROWSER PASS";
 } catch (error) {
   result.textContent = error.stack;
+} finally {
+  if (previous === null) localStorage.removeItem(storageKey);
+  else localStorage.setItem(storageKey, previous);
 }
 </script>

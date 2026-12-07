@@ -11,7 +11,12 @@ fn main() {
         let action = parts.next().unwrap().parse().unwrap();
         let id = parts.next().unwrap().parse().unwrap();
         let title = parts.next().unwrap();
-        let changed = todo::dispatch(&mut model, action, id, title);
+        let changed = if action == 4 {
+            model = todo::restore(&todo::snapshot(&model));
+            false
+        } else {
+            todo::dispatch(&mut model, action, id, title)
+        };
         let view = todo::view(&model);
         println!("{changed} {} {} {}", view.active, view.total, view.filter);
         for row in view.rows {
@@ -22,4 +27,21 @@ fn main() {
             println!();
         }
     }
+    check_restore();
+}
+
+fn check_restore() {
+    let mut model = todo::new_model();
+    assert!(todo::dispatch(&mut model, 0, 0, "A"));
+    assert!(todo::dispatch(&mut model, 0, 0, "B"));
+    let mut saved = todo::snapshot(&model);
+    saved.tasks[0].title = String::from("  café 🦀  ");
+    assert_eq!(todo::view(&todo::restore(&saved)).rows[0].title, "café 🦀");
+
+    saved.tasks[1].id = saved.tasks[0].id;
+    assert_eq!(todo::view(&todo::restore(&saved)).total, 0);
+
+    let mut saved = todo::snapshot(&model);
+    saved.version += 1;
+    assert_eq!(todo::view(&todo::restore(&saved)).total, 0);
 }

@@ -17,6 +17,12 @@ pub struct View {
     pub filter: u32,
 }
 
+pub struct Snapshot {
+    pub version: u32,
+    pub next_id: u32,
+    pub tasks: Vec<Task>,
+}
+
 pub fn new_model() -> Model {
     Model {
         tasks: Vec::new(),
@@ -109,4 +115,47 @@ pub fn view(model: &Model) -> View {
         total: i,
         filter: model.filter,
     }
+}
+
+fn snapshot_version() -> u32 {
+    1
+}
+
+pub fn snapshot(model: &Model) -> Snapshot {
+    let mut tasks = Vec::new();
+    let mut i = 0u32;
+    while (i as usize) < model.tasks.len() {
+        tasks.push(task_copy(&model.tasks[i as usize]));
+        i += 1;
+    }
+    Snapshot {
+        version: snapshot_version(),
+        next_id: model.next_id,
+        tasks,
+    }
+}
+
+pub fn restore(saved: &Snapshot) -> Model {
+    if saved.version != snapshot_version() || saved.next_id == 0 || !(saved.tasks.len() < 101) {
+        return new_model();
+    }
+    let mut model = new_model();
+    let mut i = 0u32;
+    let mut previous_id = 0u32;
+    while (i as usize) < saved.tasks.len() {
+        let task = &saved.tasks[i as usize];
+        let title = task.title.as_str().trim();
+        if !(previous_id < task.id) || !(task.id < saved.next_id) || !valid_title(title) {
+            return new_model();
+        }
+        model.tasks.push(Task {
+            id: task.id,
+            done: task.done,
+            title: String::from(title),
+        });
+        previous_id = task.id;
+        i += 1;
+    }
+    model.next_id = saved.next_id;
+    model
 }
