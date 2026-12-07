@@ -2,6 +2,34 @@
 use super::*;
 
 impl Module {
+    pub(super) fn is_enum_clone(&self, decl: &Declaration) -> bool {
+        let Some(source) = decl.src.get("TraitImpl") else {
+            return false;
+        };
+        let Ok(source): Result<TraitMethodSource> = decode(source) else {
+            return false;
+        };
+        let Some(trait_decl) = self.traits.get(&source.trait_ref.id) else {
+            return false;
+        };
+        let Ok(signature): Result<Signature> = decode(&decl.signature) else {
+            return false;
+        };
+        let ([input], Type::Adt(output)) = (signature.inputs.as_slice(), signature.output.get())
+        else {
+            return false;
+        };
+        !source.reuses_default
+            && !trait_decl.item_meta.is_local
+            && decl.item_meta.name.last().and_then(PathPart::ident) == Some("clone")
+            && matches!(trait_decl.item_meta.name.as_slice(), [root, module, item]
+                if root.ident() == Some("core") && module.ident() == Some("clone")
+                    && item.ident() == Some("Clone"))
+            && matches!(input.get(), Type::Ref(_, ty, Mutability::Shared)
+                if matches!(ty.get(), Type::Adt(input) if input == output))
+            && self.u32_variants(output).is_ok()
+    }
+
     pub(super) fn u32_variants(&self, adt: &Adt) -> Result<BTreeMap<Id, u32>> {
         let decl = lookup(&self.records, adt.id, "enum")?;
         let unsupported = "only local fieldless #[repr(u32)] enums are supported";

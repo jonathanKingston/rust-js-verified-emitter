@@ -303,7 +303,7 @@ impl Module {
                 if decl.item_meta.name.last().is_some_and(PathPart::drop_glue) {
                     continue;
                 }
-                if !self.is_enum_try_from(decl) {
+                if !self.is_enum_try_from(decl) && !self.is_enum_clone(decl) {
                     return Err(
                         "trait implementations are outside the owned collection subset".into(),
                     );
@@ -642,6 +642,7 @@ impl<'a> FunctionEmitter<'a> {
                     || ty.unsigned("Usize")
                     || ty.unsigned("U8")
                     || ty.boolean()
+                    || matches!(ty, Type::Adt(adt) if self.module.u32_variants(adt).is_ok())
                     || (self.module.bindings.owned_collections
                         && matches!(ty, Type::Ref(_, base, Mutability::Shared)
                             if base.get().builtin("Str") || self.module.owned_type(base.get()).is_ok())))
@@ -843,7 +844,7 @@ impl<'a> FunctionEmitter<'a> {
         if matches!(ty, Type::Ref(_, _, Mutability::Mut)) {
             return Err("mutable references cannot cross the checked host boundary".into());
         }
-        Ok(self.module.owned_public_arg(ty)?.contract())
+        self.module.owned_public_arg(ty)?.contract()
     }
 
     fn call(&mut self, call: &Call, destination: &Type) -> Result<String> {

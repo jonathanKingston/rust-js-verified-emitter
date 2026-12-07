@@ -23,9 +23,16 @@ tags before dispatching on named variants. Unknown `u32` codes are ignored.
 The Rust callback validates codes with `Action::try_from(code)`. The compact
 emitter combines that validation and the dispatch into one JavaScript switch
 with numeric cases and an explicit default.
-Route parsing uses a fieldless `Filter` enum with `All`, `Active`, and
-`Completed` variants. The model receives their existing numeric tags, and
-an unknown hash selects `All`.
+The controller, model and view use a fieldless `Filter` enum with `All`,
+`Active`, and `Completed` variants. JavaScript carries the existing numeric
+tags, and generated guards accept only those three values. An unknown hash
+selects `All`. The controller calls typed model operations directly. The
+standalone replay API validates its numeric action and filter tags before
+passing them to the model.
+
+The active edit is an `Option<u32>` containing a task ID. On the JavaScript
+app object this is `null` or `{ value: id }`. The stored task snapshot keeps
+its existing format.
 
 The shipped behavior includes add, edit, single and bulk completion, remove,
 clear completed, active counts, and filters at `#/`, `#/active` and
@@ -85,7 +92,7 @@ emitted modules remain available for inspection and diagnostics.
 | Startup JavaScript | Raw | Gzip |
 | --- | ---: | ---: |
 | Previous five-file Rust build | 41.5 KB | 10.3 KB |
-| Readable Rust bundle | 30.4 KB | 7.2 KB |
+| Readable Rust bundle | 31.4 KB | 7.4 KB |
 | [Published vanilla TodoMVC](https://todomvc.com/examples/javascript-es6/dist/) | 12.1 KB | 4.5 KB |
 
 Run `python3 tools/todo_size.py` after the build to measure the bundled and

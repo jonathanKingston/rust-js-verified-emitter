@@ -4,17 +4,73 @@ pub struct Task {
     pub title: String,
 }
 
+#[derive(Clone, Copy)]
+#[repr(u32)]
+pub enum Filter {
+    All = 0,
+    Active = 1,
+    Completed = 2,
+}
+
+impl Filter {
+    const ALL_TAG: u32 = Self::All as u32;
+    const ACTIVE_TAG: u32 = Self::Active as u32;
+    const COMPLETED_TAG: u32 = Self::Completed as u32;
+}
+
+impl TryFrom<u32> for Filter {
+    type Error = ();
+
+    fn try_from(tag: u32) -> Result<Self, Self::Error> {
+        match tag {
+            Self::ALL_TAG => Ok(Self::All),
+            Self::ACTIVE_TAG => Ok(Self::Active),
+            Self::COMPLETED_TAG => Ok(Self::Completed),
+            _ => Err(()),
+        }
+    }
+}
+
+#[repr(u32)]
+enum ModelAction {
+    Add = 0,
+    Toggle = 1,
+    Remove = 2,
+    SetFilter = 3,
+}
+
+impl ModelAction {
+    const ADD_TAG: u32 = Self::Add as u32;
+    const TOGGLE_TAG: u32 = Self::Toggle as u32;
+    const REMOVE_TAG: u32 = Self::Remove as u32;
+    const SET_FILTER_TAG: u32 = Self::SetFilter as u32;
+}
+
+impl TryFrom<u32> for ModelAction {
+    type Error = ();
+
+    fn try_from(tag: u32) -> Result<Self, Self::Error> {
+        match tag {
+            Self::ADD_TAG => Ok(Self::Add),
+            Self::TOGGLE_TAG => Ok(Self::Toggle),
+            Self::REMOVE_TAG => Ok(Self::Remove),
+            Self::SET_FILTER_TAG => Ok(Self::SetFilter),
+            _ => Err(()),
+        }
+    }
+}
+
 pub struct Model {
     pub tasks: Vec<Task>,
     pub next_id: u32,
-    pub filter: u32,
+    pub filter: Filter,
 }
 
 pub struct View {
     pub rows: Vec<Task>,
     pub active: u32,
     pub total: u32,
-    pub filter: u32,
+    pub filter: Filter,
 }
 
 pub struct SavedTask {
@@ -33,11 +89,11 @@ pub fn new_model() -> Model {
     Model {
         tasks: Vec::new(),
         next_id: 1,
-        filter: 0,
+        filter: Filter::All,
     }
 }
 
-fn add(model: &mut Model, input: &str) -> bool {
+pub(crate) fn add(model: &mut Model, input: &str) -> bool {
     let title = input.trim();
     if title.is_empty() || model.next_id == 4_294_967_295 {
         return false;
@@ -68,26 +124,41 @@ fn change(model: &mut Model, id: u32, remove: bool) -> bool {
     false
 }
 
-/// Actions: add, toggle, remove, and set the filter. Returns whether to save.
-pub fn dispatch(model: &mut Model, action: u32, id: u32, input: &str) -> bool {
+pub(crate) fn toggle(model: &mut Model, id: u32) -> bool {
+    change(model, id, false)
+}
+
+pub(crate) fn remove(model: &mut Model, id: u32) -> bool {
+    change(model, id, true)
+}
+
+pub(crate) fn set_filter(model: &mut Model, filter: Filter) {
+    model.filter = filter;
+}
+
+/// Compatibility entry point for hosts that send numeric action and filter tags.
+pub fn dispatch(model: &mut Model, code: u32, id: u32, input: &str) -> bool {
+    let Ok(action) = ModelAction::try_from(code) else {
+        return false;
+    };
     match action {
-        0 => add(model, input),
-        1 => change(model, id, false),
-        2 => change(model, id, true),
-        3 => {
-            if id < 3 {
-                model.filter = id;
+        ModelAction::Add => add(model, input),
+        ModelAction::Toggle => toggle(model, id),
+        ModelAction::Remove => remove(model, id),
+        ModelAction::SetFilter => {
+            match Filter::try_from(id) {
+                Ok(filter) => set_filter(model, filter),
+                Err(_) => {}
             }
             false
         }
-        _ => false,
     }
 }
 
 pub fn edit(model: &mut Model, id: u32, input: &str) -> bool {
     let title = input.trim();
     if title.is_empty() {
-        return change(model, id, true);
+        return remove(model, id);
     }
     let mut i = 0u32;
     while (i as usize) < model.tasks.len() {
@@ -147,9 +218,9 @@ pub fn view(model: &Model) -> View {
             active += 1;
         }
         let show = match model.filter {
-            1 => !task.done,
-            2 => task.done,
-            _ => true,
+            Filter::All => true,
+            Filter::Active => !task.done,
+            Filter::Completed => task.done,
         };
         if show {
             rows.push(task_copy(task));

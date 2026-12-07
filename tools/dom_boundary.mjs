@@ -30,10 +30,12 @@ assert.equal(dom_read_json("test"), null);
 console.log("Lean-generated DOM guards rejected forged host results, malformed snapshots, and invalid arguments.");
 
 const model = { tasks: [], next_id: 1, filter: 0 };
-const app = { model, editing: 8, listeners: [] };
+const app = { model, editing: { value: 8 }, listeners: [] };
 for (const unknown of [7, 99, 0xffffffff]) {
   assert.equal(on_event(app, unknown, 0), undefined);
-  assert.equal(app.editing, 8);
+  assert.deepEqual(app.editing, { value: 8 });
 }
+assert.throws(() => on_event({ ...app, editing: 8 }, 7, 0), /Invalid Rust value/);
+assert.throws(() => on_event({ ...app, model: { ...model, filter: 9 } }, 7, 0), /Invalid Rust value/);
 assert.throws(() => on_event(app, "submit", 0), /Expected a Rust u32/);
 console.log("The callback kept numeric action codes and ignores unknown u32 values.");
