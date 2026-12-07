@@ -48,6 +48,10 @@ pub enum PathPart {
         #[serde(rename = "Ident")]
         ident: (String, IgnoredAny),
     },
+    Builtin {
+        #[serde(rename = "Builtin")]
+        builtin: (String, IgnoredAny),
+    },
     Other(IgnoredAny),
 }
 
@@ -55,8 +59,12 @@ impl PathPart {
     pub fn ident(&self) -> Option<&str> {
         match self {
             Self::Ident { ident: (name, _) } => Some(name),
-            Self::Other(_) => None,
+            Self::Builtin { .. } | Self::Other(_) => None,
         }
+    }
+
+    pub fn drop_glue(&self) -> bool {
+        matches!(self, Self::Builtin { builtin: (name, _) } if name == "DropGlue")
     }
 }
 
@@ -194,8 +202,10 @@ pub struct Statement {
 pub enum StatementKind {
     StorageLive(IgnoredAny),
     StorageDead(IgnoredAny),
+    PlaceMention(IgnoredAny),
     Borrowck(Borrowck),
     Assign(Place, Rvalue),
+    Drop { place: Place },
     Call(CallStatement),
     Switch(Switch),
     Loop(Block),
@@ -204,6 +214,7 @@ pub enum StatementKind {
     Return,
     Panic(Panic),
     UnwindResume,
+    UnwindTerminate(IgnoredAny),
     UndefinedBehavior,
 }
 
@@ -292,6 +303,7 @@ pub enum Overflow {
 #[derive(Deserialize)]
 pub enum UnaryOp {
     Cast(Type),
+    Not,
 }
 
 #[derive(Deserialize)]
@@ -369,6 +381,8 @@ pub enum Scrutinee {
 
 #[derive(Deserialize)]
 pub struct Bindings {
+    #[serde(default)]
+    pub owned_collections: bool,
     #[serde(default)]
     pub checked_add_only: bool,
     #[serde(default)]
