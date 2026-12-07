@@ -52,11 +52,12 @@ trap 'rm -rf -- "$staged"' EXIT
     "$emitter" "$staged/host.llbc" "$staged/host.mjs" bindings.json
     "$emitter" "$staged/scanner.llbc" "$staged/scanner.mjs" scanner-bindings.json
     "$emitter" "$staged/todo.llbc" "$staged/todo.mjs" todo-bindings.json
+    python3 tools/generate_todo_browser.py "$staged/todo-browser.mjs"
 )
 "$aeneas/aeneas" -backend lean "$staged/counter.llbc" -dest "$staged" -namespace CounterModel
 "$aeneas/aeneas" -backend lean "$staged/scanner.llbc" -dest "$staged" -namespace MarkdownModel
 mkdir -p "$staged/proof/generated" "$staged/dist"
-mv "$staged/"{counter.mjs,counter.d.mts,host.mjs,host.d.mts,scalar.mjs,scalar-add.mjs,scanner.mjs,scanner.d.mts,todo.mjs,todo.d.mts} "$staged/dist/"
+mv "$staged/"{counter.mjs,counter.d.mts,host.mjs,host.d.mts,scalar.mjs,scalar-add.mjs,scanner.mjs,scanner.d.mts,todo.mjs,todo.d.mts,todo-browser.mjs} "$staged/dist/"
 (
     cd "$aeneas/backends/lean"
     lake env bash -c '
@@ -76,4 +77,4 @@ mv "$staged/"{counter.mjs,counter.d.mts,host.mjs,host.d.mts,scalar.mjs,scalar-ad
 mkdir -p "$app/dist" "$app/proof/generated"
 cp "$staged/Counter.lean" "$app/proof/generated/Counter.lean"
 cp "$staged/proof/generated/CounterArtifact.lean" "$app/proof/generated/CounterArtifact.lean"
-cp "$staged/dist/"{counter.mjs,counter.d.mts,host.mjs,host.d.mts,scalar.mjs,scalar-add.mjs,scanner.mjs,scanner.d.mts,todo.mjs,todo.d.mts} "$app/dist/"
+cp "$staged/dist/"{counter.mjs,counter.d.mts,host.mjs,host.d.mts,scalar.mjs,scalar-add.mjs,scanner.mjs,scanner.d.mts,todo.mjs,todo.d.mts,todo-browser.mjs} "$app/dist/"

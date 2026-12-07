@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Todo</title>
+<style>
+  :root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }
+  body { margin: 0; }
+  main { max-width: 34rem; margin: 4rem auto; padding: 0 1.25rem; }
+  h1 { margin: 0 0 1rem; font-size: 2.25rem; }
+  form, .filters, li { display: flex; gap: .6rem; align-items: center; }
+  input, button { font: inherit; padding: .4rem .6rem; }
+  #title { flex: 1; min-width: 0; }
+  .filters { margin-top: 1rem; flex-wrap: wrap; }
+  button[aria-pressed="true"] { font-weight: 700; }
+  ul { list-style: none; padding: 0; }
+  li { border-bottom: 1px solid color-mix(in srgb, currentColor 20%, transparent); padding: .55rem 0; }
+  li label { flex: 1; overflow-wrap: anywhere; }
+  li input:checked + label { text-decoration: line-through; }
+  #status { min-height: 1.5em; }
+</style>
+<main>
+  <h1>Todo</h1>
+  <form>
+    <input id="title" aria-label="New task" placeholder="New task" required autocomplete="off">
+    <button>Add</button>
+  </form>
+  <div class="filters" role="group" aria-label="Filter tasks">
+    <button type="button" data-filter="0" aria-pressed="true">All</button>
+    <button type="button" data-filter="1" aria-pressed="false">Active</button>
+    <button type="button" data-filter="2" aria-pressed="false">Done</button>
+  </div>
+  <p id="status" role="status"></p>
+  <ul id="tasks"></ul>
+</main>
+<script type="module" src="../../dist/todo-browser.mjs"></script>
+</html>

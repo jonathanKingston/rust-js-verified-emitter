@@ -24,16 +24,22 @@ def verify_browser(chrome, no_sandbox, profile):
         thread.start()
         try:
             flags = ["--no-sandbox"] if no_sandbox else []
-            url = f"http://127.0.0.1:{server.server_port}/browser/test.html"
-            result = subprocess.run(
-                [chrome, "--headless", "--disable-gpu", f"--user-data-dir={profile}",
-                 "--dump-dom", "--virtual-time-budget=5000", *flags, url],
-                text=True, capture_output=True, check=True, timeout=30,
-            )
-            if '<p id="result">BROWSER PASS</p>' not in result.stdout:
-                raise SystemExit(f"Browser did not pass:\n{result.stdout}\n{result.stderr}")
-            print("Chromium passed both Rust panic paths and resumed counter clicks in the next task.")
-            print("Chromium passed formatting and both counter bounds.")
+            root = f"http://127.0.0.1:{server.server_port}"
+            checks = [
+                ("browser/test.html", "BROWSER PASS",
+                 "Chromium passed counter bounds, npm interop, and recovery from both Rust panics."),
+                ("browser/todo/test.html", "TODO BROWSER PASS",
+                 "Chromium passed Rust-driven todo rendering, filters, and DOM text insertion."),
+            ]
+            for path, expected, message in checks:
+                result = subprocess.run(
+                    [chrome, "--headless", "--disable-gpu", f"--user-data-dir={profile}",
+                     "--dump-dom", "--virtual-time-budget=5000", *flags, f"{root}/{path}"],
+                    text=True, capture_output=True, check=True, timeout=30,
+                )
+                if f'<p id="result">{expected}</p>' not in result.stdout:
+                    raise SystemExit(f"{path} did not pass:\n{result.stdout}\n{result.stderr}")
+                print(message)
         finally:
             server.shutdown()
             thread.join()
