@@ -21,7 +21,7 @@ set_option maxRecDepth 2048
 namespace CounterModel
 
 /-- [counter_model::update_count]:
-    Source: 'src/update.rs', lines 1:0-9:1
+    Source: 'src/update.rs', lines 1:0-13:1
     Visibility: public -/
 def update_count (count : Std.U32) (increment : Bool) : Result Std.U32 := do
   if increment
@@ -33,20 +33,20 @@ def update_count (count : Std.U32) (increment : Bool) : Result Std.U32 := do
        else ok count
 
 /-- [counter_model::Counter]
-    Source: 'src/update.rs', lines 11:0-13:1
+    Source: 'src/update.rs', lines 15:0-17:1
     Visibility: public -/
 structure Counter where
   count : Std.U32
 
 /-- [counter_model::{counter_model::Counter}::update]:
-    Source: 'src/update.rs', lines 16:4-18:5
+    Source: 'src/update.rs', lines 20:4-22:5
     Visibility: public -/
 def Counter.update (self : Counter) (increment : Bool) : Result Counter := do
   let i ← update_count self.count increment
   ok { count := i }
 
 /-- [counter_model::update_mut]:
-    Source: 'src/update.rs', lines 21:0-25:1
+    Source: 'src/update.rs', lines 25:0-29:1
     Visibility: public -/
 def update_mut (count : Std.U32) (increment : Bool) : Result Std.U32 := do
   let counter ← Counter.update { count } increment

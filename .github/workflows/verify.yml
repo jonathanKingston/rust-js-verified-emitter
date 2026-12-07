@@ -50,6 +50,9 @@ jobs:
       - name: Install pinned compiler and browser toolchains
         run: bash tools/setup_ci.sh "$RUNNER_TEMP/compiler-toolchains"
 
+      - name: Check Rust formatting and lints
+        run: bash tools/lint_rust.sh
+
       - name: Install locked npm dependencies and prepare Lean dependencies
         run: |
           source "$RUNNER_TEMP/compiler-toolchains/env.sh"

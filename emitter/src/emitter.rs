@@ -928,7 +928,7 @@ impl<'a> FunctionEmitter<'a> {
             return Ok(format!("{}({joined})", self.module.function_name(decl)?));
         }
         if self.module.bindings.owned_collections
-            && let Some(code) = self.owned_call(meta, &name, &call.args, &args, destination)?
+            && let Some(code) = self.owned_call(meta, name, &call.args, &args, destination)?
         {
             return Ok(code);
         }
