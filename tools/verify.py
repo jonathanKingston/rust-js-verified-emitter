@@ -9,6 +9,8 @@ import subprocess
 import tempfile
 import threading
 
+from test_typed_host import verify_typed_host
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -151,6 +153,8 @@ def main():
         run(["node", "tools/checked_add.mjs", emit_fixture("checked_add", bundle, native_env, temp)])
         verify_branching(bundle, native_env, temp)
         verify_scanner(bundle, native_env, temp)
+        typed_host = extract_fixture("typed_host", bundle, native_env, temp)
+        verify_typed_host(ROOT / "target/emitter/debug/llbc-emit-js", typed_host, temp)
         todo_native = temp / "todo-native"
         run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
              "tools/todo_native.rs", "-o", todo_native], env=native_env)
