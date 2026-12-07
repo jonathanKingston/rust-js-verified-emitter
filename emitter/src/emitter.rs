@@ -9,6 +9,9 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "byte_loop.rs"]
+mod byte_loop;
+
 #[path = "numeric_enum.rs"]
 mod numeric_enum;
 
@@ -1344,7 +1347,7 @@ impl<'a> FunctionEmitter<'a> {
     // comparisons. No checked arithmetic, indexing, user call, write to a source,
     // or branch can move across the test. Stable typed-array length is part of
     // the public slice contract. Continue still targets the test, once per turn.
-    fn loop_guard(&mut self, body: &Block) -> Result<Option<(String, usize)>> {
+    fn loop_guard(&mut self, body: &Block) -> Result<Option<byte_loop::LoopGuard>> {
         let mut prefix: Vec<(Id, &Statement)> = Vec::new();
         for (index, statement) in body.statements.iter().enumerate() {
             if ignored(&statement.kind) {
@@ -1403,11 +1406,20 @@ impl<'a> FunctionEmitter<'a> {
                     self.expressions.insert(*temp, rhs);
                 }
                 let test = self.operand(condition)?;
-                for (temp, _) in prefix {
-                    self.expressions.remove(&temp);
-                    self.discarded.insert(temp);
+                for (temp, _) in &prefix {
+                    self.expressions.remove(temp);
+                    self.discarded.insert(*temp);
                 }
-                return Ok(Some((test, index + 1)));
+                return Ok(Some(byte_loop::LoopGuard {
+                    test,
+                    start: index + 1,
+                    byte_bound: self
+                        .module
+                        .bindings
+                        .compact_locals
+                        .then(|| byte_loop::byte_bound(&prefix))
+                        .flatten(),
+                }));
             }
             if prefix.last().is_some_and(|(_, s)| {
                 matches!(&s.kind,
@@ -1567,13 +1579,27 @@ impl<'a> FunctionEmitter<'a> {
                     } else {
                         None
                     };
-                    let (test, start) = guard.unwrap_or_else(|| ("true".into(), 0));
+                    let byte_loop::LoopGuard {
+                        test,
+                        start,
+                        byte_bound,
+                    } = guard.unwrap_or_else(|| byte_loop::LoopGuard {
+                        test: "true".into(),
+                        start: 0,
+                        byte_bound: None,
+                    });
                     lines.push(format!(
                         "{indent}$loop{}: while ({test}) {{",
                         self.loop_depth
                     ));
                     self.loop_depth += 1;
-                    self.statements(&body.statements[start..], depth + 1, lines)?;
+                    let body = &body.statements[start..];
+                    let skip = if let Some(bound) = byte_bound {
+                        self.guarded_byte_prefix(body, bound, depth + 1, lines)?
+                    } else {
+                        0
+                    };
+                    self.statements(&body[skip..], depth + 1, lines)?;
                     self.loop_depth -= 1;
                     if self.module.bindings.readable_locals
                         && lines.len() > first_line + 1

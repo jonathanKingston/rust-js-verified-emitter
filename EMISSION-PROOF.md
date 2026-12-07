@@ -10,7 +10,7 @@
 
 These theorems quantify over arbitrary expressions in the defined grammar. The expression parser reads the actual emitted strings using the rules for the JavaScript forms this emitter prints.
 
-`tools/build.sh` checks the theorems and uses `proof/ScalarEmitMain.lean` to generate `dist/scalar.mjs`. The Rust compiler imports the module for checked addition, checked subtraction, and unsigned less-than and greater-than. The comparison bodies use the verified conditional to produce 0 or 1. The module wrapper converts that result to a JavaScript boolean. To check the core theorems on their own, run `lean -DwarningAsError=true --root=proof proof/ScalarEmitter.lean` from the project directory. Use the verification command in [README.md](README.md) to rebuild and exercise the actual outputs.
+`tools/build.sh` checks the theorems and uses `proof/ScalarEmitMain.lean` to generate `dist/scalar.mjs`. The Rust compiler imports the module for checked addition, checked subtraction, and unsigned less-than and greater-than. The generator aliases the checked primitives directly when lowering selects a call on the two original inputs. `boolean_comparison_agrees` equates the conditional's Boolean result with the direct comparison emitted by the module. To check the core theorems on their own, run `lean -DwarningAsError=true --root=proof proof/ScalarEmitter.lean` from the project directory. Use the verification command in [README.md](README.md) to rebuild and exercise the actual outputs.
 
 ## Checked LLBC addition
 
@@ -88,12 +88,10 @@ host module.
 
 ## Scanner readability prototype
 
-`ScalarEmitMain.lean --add-only` emits the checked-add primitive and the same
-`exportScalar checkedU32Add.exportName checkedU32Add.expression` wrapper used by
-the full scalar module. Its import constants are generated from that selection
-and checked against the Rust bindings during the build. The full scalar module
-is byte-for-byte unchanged. The add-only module is tested against BigInt for the
-same 49 operand pairs, including overflow, and through native scanner parity.
+`ScalarEmitMain.lean --add-only` emits the same checked-add primitive and alias
+as the full module. Its import constants are generated from that selection and
+checked against the Rust bindings during the build. Both modules are tested
+against BigInt for the same 49 operand pairs, including overflow.
 
 The scanner's guard recovery and adjacent comparison forwarding are conservative
 Rust-emitter transformations outside the Lean theorems. They do not extend the
@@ -101,6 +99,25 @@ formal guarantee to emitted scanner control flow. Their syntactic preconditions,
 stable typed-array contract and differential/order regression checks are described
 in SCANNER.md. The same scanner LLBC still feeds both direct JavaScript emission
 and Aeneas; ScannerBounds.lean and all existing proof checks remain unchanged.
+
+The compact emitter uses a leading `offset < chunk.length` guard for the
+adjacent read of that same byte slice and increment of that same `u32` offset.
+`byte_loop_increment` proves that a strict bound and a `u32`-sized length make
+the increment agree with checked addition. LLBC shape recognition and the
+stable JavaScript typed-array contract are part of the compiler boundary.
+Native/JS fixtures test overflow, guard order, and an index into a different slice.
+
+## Compiler output size
+
+Run `python3 tools/todo_size.py --all` after verification. Counter and scanner
+include their scalar runtime files. TodoMVC uses the browser bundle. Gzip counts
+one stream per served file.
+
+| Output | Before raw | After raw | Before gzip | After gzip |
+| --- | ---: | ---: | ---: | ---: |
+| Counter | 1,657 | 1,589 | 748 | 743 |
+| Scanner | 1,436 | 1,267 | 705 | 655 |
+| TodoMVC | 30,422 | 30,312 | 7,189 | 7,164 |
 
 ## Typed browser host boundary
 

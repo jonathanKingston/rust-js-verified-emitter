@@ -53,6 +53,12 @@ theorem add_agrees (left right : Nat) : hostAdd left right = sourceAdd left righ
   unfold hostAdd sourceAdd limit
   split <;> split <;> first | rfl | (exfalso; omega)
 
+theorem byte_loop_increment (offset length : Nat)
+    (inBounds : offset < length) (boundedLength : length < limit) :
+    sourceAdd offset 1 = some (offset + 1) := by
+  have fits : offset + 1 < limit := by omega
+  simp [sourceAdd, fits]
+
 theorem sub_agrees (left right : Nat) : hostSub left right = sourceSub left right := by
   unfold hostSub sourceSub
   split <;> split <;> first | rfl | (exfalso; omega)
@@ -90,6 +96,11 @@ def evalJs (env : Environment) : Js → Option Nat
       let x ← evalJs env left
       let y ← evalJs env right
       if x < y then evalJs env whenTrue else evalJs env whenFalse
+
+theorem boolean_comparison_agrees (env : Environment) (left right : Input) :
+    (evalJs env (.conditionalLt (.input left) (.input right) .one .zero)).map (· == 1) =
+      some (decide (env left < env right)) := by
+  by_cases h : env left < env right <;> simp [evalJs, h]
 
 theorem lower_correct (env : Environment) (expr : Source) :
     evalJs env (lower expr) = evalSource env expr := by

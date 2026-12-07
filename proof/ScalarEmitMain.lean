@@ -21,8 +21,15 @@ def runtime : String := addRuntime ++
   "}\n"
 
 def exportScalar (name : String) (expr : Source) (booleanResult : Bool := false) : String :=
-  s!"export function {name}(x, y) " ++ "{ return " ++ emit expr ++
-    (if booleanResult then " === 1" else "") ++ "; }\n"
+  match booleanResult, lower expr with
+  | false, .callAdd (.input .x) (.input .y) => "export { a as " ++ name ++ " };\n"
+  | false, .callSub (.input .x) (.input .y) => "export { s as " ++ name ++ " };\n"
+  | true, .conditionalLt (.input left) (.input right) .one .zero =>
+      let l := String.ofList (chars (.input left))
+      let r := String.ofList (chars (.input right))
+      s!"export function {name}(x, y) " ++ "{ return " ++ l ++ " < " ++ r ++ "; }\n"
+  | _, _ => s!"export function {name}(x, y) " ++ "{ return " ++ emit expr ++
+      (if booleanResult then " === 1" else "") ++ "; }\n"
 
 def scalarModule : String :=
   let x := Source.input .x

@@ -22,4 +22,10 @@ fn main() {
             Err(_) => println!("panic"),
         }
     }
+    for other in [vec![], vec![0], vec![10]] {
+        match std::panic::catch_unwind(|| fixture::other_slice(&[0, 0], &other)) {
+            Ok(value) => println!("{value}"),
+            Err(_) => println!("panic"),
+        }
+    }
 }

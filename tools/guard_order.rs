@@ -16,6 +16,18 @@ pub fn guard_order(chunk: &[u8], mut ticks: u32) -> u32 {
     ticks
 }
 
+pub fn other_slice(chunk: &[u8], other: &[u8]) -> u32 {
+    let mut offset = 0u32;
+    while (offset as usize) < chunk.len() {
+        let byte = other[offset as usize];
+        offset += 1;
+        if byte == 10 {
+            return offset;
+        }
+    }
+    offset
+}
+
 // Keep a saved comparison before an intervening write and checked operation.
 pub fn comparison_order(mut value: u32) -> u32 {
     let saved = value == 0;
