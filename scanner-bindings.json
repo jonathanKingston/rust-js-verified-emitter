@@ -1,3 +1,4 @@
 {
-  "readable_locals": true
+  "readable_locals": true,
+  "checked_add_only": true
 }

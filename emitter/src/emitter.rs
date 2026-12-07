@@ -1,7 +1,9 @@
 //! JavaScript lowering for a small LLBC subset. Unknown shapes fail at emission.
 
 use crate::llbc::{self, *};
-use crate::scalar_bindings::{CHECKED_U32_ADD, SCALAR_IMPORT, STRICT_EQ, STRICT_NE};
+use crate::scalar_bindings::{
+    ADD_ONLY_IMPORT, CHECKED_ADD_IMPORT, CHECKED_U32_ADD, SCALAR_IMPORT, STRICT_EQ, STRICT_NE,
+};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -117,6 +119,8 @@ fn constant(value: &Constant) -> Result<String> {
 #[derive(Clone, Copy, Ord, PartialOrd, Eq, PartialEq)]
 enum Helper {
     Scalar,
+    ScalarAdd,
+    ScalarAddShared,
     Bool,
     Bytes,
     Index,
@@ -128,6 +132,8 @@ impl Helper {
     fn source(self) -> &'static str {
         match self {
             Self::Scalar => SCALAR_IMPORT,
+            Self::ScalarAdd => ADD_ONLY_IMPORT,
+            Self::ScalarAddShared => CHECKED_ADD_IMPORT,
             Self::Bool => {
                 r#"function $bool(value) {
   if (typeof value !== "boolean") throw new TypeError("Expected a Rust bool");
@@ -282,6 +288,9 @@ impl Module {
         if exports.is_empty() {
             return Err("module has no supported public functions".into());
         }
+        if emission.helpers.contains(&Helper::Scalar) {
+            emission.helpers.remove(&Helper::ScalarAddShared);
+        }
         let code = emission
             .imports
             .into_iter()
@@ -321,6 +330,7 @@ struct FunctionEmitter<'a> {
     copies: BTreeMap<Id, Id>,
     uses: BTreeMap<Id, usize>,
     discarded: BTreeSet<Id>,
+    expressions: BTreeMap<Id, String>,
 }
 
 fn count_places(node: &Value, counts: &mut BTreeMap<Id, usize>) {
@@ -385,10 +395,14 @@ impl<'a> FunctionEmitter<'a> {
             copies: BTreeMap::new(),
             uses: BTreeMap::new(),
             discarded: BTreeSet::new(),
+            expressions: BTreeMap::new(),
         })
     }
 
     fn local(&self, id: Id) -> String {
+        if let Some(expression) = self.expressions.get(&id) {
+            return expression.clone();
+        }
         let id = self.copies.get(&id).copied().unwrap_or(id);
         self.names
             .get(&id)
@@ -567,7 +581,18 @@ impl<'a> FunctionEmitter<'a> {
                     BinaryOp::Sub(Overflow::Panic) if target.unsigned("U32") => "$sub",
                     _ => return Err("unsupported rvalue: BinaryOp".into()),
                 };
-                self.emission.helpers.insert(Helper::Scalar);
+                if self.module.bindings.checked_add_only {
+                    if lowered != CHECKED_U32_ADD {
+                        return Err(
+                            "add-only runtime requested for a non-add scalar operation".into()
+                        );
+                    }
+                    self.emission.helpers.insert(Helper::ScalarAdd);
+                } else if self.module.bindings.readable_locals && lowered == CHECKED_U32_ADD {
+                    self.emission.helpers.insert(Helper::ScalarAddShared);
+                } else {
+                    self.emission.helpers.insert(Helper::Scalar);
+                }
                 Ok(format!("{lowered}({left}, {right})"))
             }
             Rvalue::UnaryOp(UnaryOp::Cast(ty), operand)
@@ -789,7 +814,7 @@ impl<'a> FunctionEmitter<'a> {
                 let when_false_empty = when_false.statements.iter().all(|stmt| ignored(&stmt.kind));
                 if when_true_empty || when_false_empty {
                     let (test, branch) = if when_true_empty {
-                        (format!("!{condition}"), when_false)
+                        (format!("!({condition})"), when_false)
                     } else {
                         (condition, when_true)
                     };
@@ -912,14 +937,199 @@ impl<'a> FunctionEmitter<'a> {
         Ok(0)
     }
 
+    // Only local/constant operands: no property reads, indexing or host effects.
+    fn plain_operand(operand: &Operand) -> bool {
+        matches!(operand, Operand::Const(_))
+            || matches!(operand, Operand::Copy(place, _) | Operand::Move(place)
+                if matches!(place.kind, PlaceKind::Local(_)))
+    }
+
+    fn comparison(value: &Rvalue) -> bool {
+        matches!(value, Rvalue::BinaryOp(BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Gt, a, b)
+            if Self::plain_operand(a) && Self::plain_operand(b))
+    }
+
+    // Every removed definition must feed the recovered condition. A temporary
+    // may have just one use overall and still be read later in the loop body.
+    fn guard_dependencies(condition: Id, prefix: &[(Id, &Statement)]) -> bool {
+        let mut needed = BTreeSet::from([condition]);
+        for (temp, statement) in prefix.iter().rev() {
+            if !needed.remove(temp) {
+                return false;
+            }
+            let mut add_operand = |operand: &Operand| {
+                if let Operand::Copy(place, _) | Operand::Move(place) = operand
+                    && let PlaceKind::Local(id) = place.kind
+                {
+                    needed.insert(id);
+                }
+            };
+            match &statement.kind {
+                StatementKind::Assign(_, Rvalue::Use(operand, _) | Rvalue::UnaryOp(_, operand)) => {
+                    add_operand(operand);
+                }
+                StatementKind::Assign(_, Rvalue::BinaryOp(_, left, right)) => {
+                    add_operand(left);
+                    add_operand(right);
+                }
+                StatementKind::Assign(_, Rvalue::Ref(borrow)) => {
+                    let PlaceKind::Projection(base, Projection::Deref) = &borrow.place.kind else {
+                        return false;
+                    };
+                    let PlaceKind::Local(id) = base.kind else {
+                        return false;
+                    };
+                    needed.insert(id);
+                }
+                StatementKind::Call(call) => call.call.args.iter().for_each(add_operand),
+                _ => return false,
+            }
+        }
+        prefix.iter().all(|(id, _)| !needed.contains(id))
+    }
+
+    // The entire prefix must be single-use unnamed temporaries, built only from
+    // local reads, widening casts, shared-byte reborrows, slice length and scalar
+    // comparisons. No checked arithmetic, indexing, user call, write to a source,
+    // or branch can move across the test. Stable typed-array length is part of
+    // the public slice contract. Continue still targets the test, once per turn.
+    fn loop_guard(&mut self, body: &Block) -> Result<Option<(String, usize)>> {
+        let mut prefix: Vec<(Id, &Statement)> = Vec::new();
+        for (index, statement) in body.statements.iter().enumerate() {
+            if ignored(&statement.kind) {
+                continue;
+            }
+            if let StatementKind::Switch(switch) = &statement.kind {
+                let Scrutinee::Value(condition) = &switch.data.scrutinee;
+                let [(label, branch)] = switch.data.branches.as_slice() else {
+                    return Ok(None);
+                };
+                if !condition.ty().boolean()
+                    || switch.branches.len() != 2
+                    || *branch == switch.data.fallback
+                    || !label.get().ty.get().boolean()
+                    || !matches!(label.get().kind, ConstantKind::Bool(false))
+                {
+                    return Ok(None);
+                }
+                let Some(when_false) = switch.branches.get(*branch) else {
+                    return Ok(None);
+                };
+                let Some(when_true) = switch.branches.get(switch.data.fallback) else {
+                    return Ok(None);
+                };
+                let false_actions: Vec<_> = when_false
+                    .statements
+                    .iter()
+                    .filter(|s| !ignored(&s.kind))
+                    .collect();
+                if !matches!(false_actions.as_slice(), [s] if matches!(s.kind, StatementKind::Break(0)))
+                    || !when_true.statements.iter().all(|s| ignored(&s.kind))
+                    || !matches!(condition, Operand::Copy(p, _) | Operand::Move(p)
+                        if matches!(p.kind, PlaceKind::Local(id) if prefix.last().is_some_and(|(temp, s)| *temp == id
+                            && matches!(&s.kind, StatementKind::Assign(_, value) if Self::comparison(value)))))
+                {
+                    return Ok(None);
+                }
+                let Some(&(condition_id, _)) = prefix.last() else {
+                    return Ok(None);
+                };
+                if !Self::guard_dependencies(condition_id, &prefix) {
+                    return Ok(None);
+                }
+                // Commit only after the complete structural match. Render each
+                // validated expression through the normal type-checking printer.
+                for (temp, statement) in &prefix {
+                    let rhs = match &statement.kind {
+                        StatementKind::Assign(dest, value) => self.value(value, dest.ty.get())?,
+                        StatementKind::Call(call) => self.call(&call.call, call.dest.ty.get())?,
+                        _ => unreachable!(),
+                    };
+                    self.expressions.insert(*temp, rhs);
+                }
+                let test = self.operand(condition)?;
+                for (temp, _) in prefix {
+                    self.expressions.remove(&temp);
+                    self.discarded.insert(temp);
+                }
+                return Ok(Some((test, index + 1)));
+            }
+            if prefix.last().is_some_and(|(_, s)| {
+                matches!(&s.kind,
+                StatementKind::Assign(_, value) if Self::comparison(value))
+            }) {
+                return Ok(None);
+            }
+            let dest = match &statement.kind {
+                StatementKind::Assign(dest, value) => {
+                    let safe = match value {
+                        Rvalue::Use(op, _) | Rvalue::UnaryOp(UnaryOp::Cast(_), op) => {
+                            Self::plain_operand(op)
+                        }
+                        Rvalue::Ref(borrow) if dest.ty.get().borrowed_bytes() => {
+                            matches!(&borrow.place.kind, PlaceKind::Projection(base, Projection::Deref)
+                                if matches!(base.kind, PlaceKind::Local(_)) && base.ty.get().borrowed_bytes())
+                        }
+                        _ => Self::comparison(value),
+                    };
+                    if !safe {
+                        return Ok(None);
+                    }
+                    dest
+                }
+                StatementKind::Call(call) => {
+                    let llbc::Function::Regular(reference) = &call.call.func;
+                    let FunctionKind::Fun(id) = reference.kind;
+                    let callee = lookup(&self.module.functions, id, "callee")?;
+                    if callee.item_meta.is_local
+                        || !matches!((callee.item_meta.name.as_slice(), call.call.args.as_slice()),
+                            ([root, slice, PathPart::Other(_), name], [receiver])
+                            if root.ident() == Some("core") && slice.ident() == Some("slice")
+                                && name.ident() == Some("len") && receiver.ty().borrowed_bytes()
+                                && Self::plain_operand(receiver) && call.dest.ty.get().unsigned("Usize"))
+                        || call.on_unwind.statements.iter().any(|s| {
+                            !matches!(
+                                s.kind,
+                                StatementKind::StorageDead(_)
+                                    | StatementKind::UnwindResume
+                                    | StatementKind::UndefinedBehavior
+                            )
+                        })
+                    {
+                        return Ok(None);
+                    }
+                    &call.dest
+                }
+                _ => return Ok(None),
+            };
+            let PlaceKind::Local(temp) = dest.kind else {
+                return Ok(None);
+            };
+            if temp == 0 || self.names.contains_key(&temp) || self.uses.get(&temp) != Some(&2) {
+                return Ok(None);
+            }
+            prefix.push((temp, statement));
+        }
+        Ok(None)
+    }
+
     fn block(&mut self, block: &Block, depth: usize, lines: &mut Vec<String>) -> Result<()> {
+        self.statements(&block.statements, depth, lines)
+    }
+
+    fn statements(
+        &mut self,
+        statements: &[Statement],
+        depth: usize,
+        lines: &mut Vec<String>,
+    ) -> Result<()> {
         let indent = "  ".repeat(depth);
         let mut resume = 0;
-        for (position, statement) in block.statements.iter().enumerate() {
+        for (position, statement) in statements.iter().enumerate() {
             if position < resume {
                 continue;
             }
-            let rest = &block.statements[position + 1..];
+            let rest = &statements[position + 1..];
             match &statement.kind {
                 StatementKind::StorageLive(_)
                 | StatementKind::PlaceMention(_)
@@ -930,7 +1140,27 @@ impl<'a> FunctionEmitter<'a> {
                         && self.module.owned_type(place.ty.get()).is_ok() => {}
                 StatementKind::Assign(dest, value) => {
                     let rhs = self.value(value, dest.ty.get())?;
-                    if !self.module.bindings.readable_locals || !self.coalesce(dest, value, rest) {
+                    if self.module.bindings.readable_locals
+                        && Self::comparison(value)
+                        && let PlaceKind::Local(temp) = dest.kind
+                        && temp != 0
+                        && !self.names.contains_key(&temp)
+                        && self.uses.get(&temp) == Some(&2)
+                        && let Some((index, next)) =
+                            rest.iter().enumerate().find(|(_, s)| !ignored(&s.kind))
+                        && let StatementKind::Switch(switch) = &next.kind
+                        && let Scrutinee::Value(condition) = &switch.data.scrutinee
+                        && condition.ty().boolean()
+                        && operand_reads(condition, temp)
+                    {
+                        self.expressions.insert(temp, rhs);
+                        self.switch(switch, depth, lines)?;
+                        self.expressions.remove(&temp);
+                        self.discarded.insert(temp);
+                        resume = position + index + 2;
+                    } else if !self.module.bindings.readable_locals
+                        || !self.coalesce(dest, value, rest)
+                    {
                         resume =
                             position + 1 + self.assignment(dest, &rhs, rest, &indent, lines)?;
                     }
@@ -963,9 +1193,18 @@ impl<'a> FunctionEmitter<'a> {
                 StatementKind::Switch(switch) => self.switch(switch, depth, lines)?,
                 StatementKind::Loop(body) => {
                     let first_line = lines.len();
-                    lines.push(format!("{indent}$loop{}: while (true) {{", self.loop_depth));
+                    let guard = if self.module.bindings.readable_locals {
+                        self.loop_guard(body)?
+                    } else {
+                        None
+                    };
+                    let (test, start) = guard.unwrap_or_else(|| ("true".into(), 0));
+                    lines.push(format!(
+                        "{indent}$loop{}: while ({test}) {{",
+                        self.loop_depth
+                    ));
                     self.loop_depth += 1;
-                    self.block(body, depth + 1, lines)?;
+                    self.statements(&body.statements[start..], depth + 1, lines)?;
                     self.loop_depth -= 1;
                     if self.module.bindings.readable_locals
                         && lines.len() > first_line + 1
