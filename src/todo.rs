@@ -17,10 +17,16 @@ pub struct View {
     pub filter: u32,
 }
 
+pub struct SavedTask {
+    pub id: u32,
+    pub completed: bool,
+    pub title: String,
+}
+
 pub struct Snapshot {
     pub version: u32,
     pub next_id: u32,
-    pub tasks: Vec<Task>,
+    pub tasks: Vec<SavedTask>,
 }
 
 pub fn new_model() -> Model {
@@ -31,13 +37,9 @@ pub fn new_model() -> Model {
     }
 }
 
-fn valid_title(title: &str) -> bool {
-    !title.is_empty() && title.len() < 601
-}
-
 fn add(model: &mut Model, input: &str) -> bool {
     let title = input.trim();
-    if !valid_title(title) || !(model.tasks.len() < 100) || model.next_id == 4_294_967_295 {
+    if title.is_empty() || model.next_id == 4_294_967_295 {
         return false;
     }
     let id = model.next_id;
@@ -80,6 +82,51 @@ pub fn dispatch(model: &mut Model, action: u32, id: u32, input: &str) -> bool {
         }
         _ => false,
     }
+}
+
+pub fn edit(model: &mut Model, id: u32, input: &str) -> bool {
+    let title = input.trim();
+    if title.is_empty() {
+        return change(model, id, true);
+    }
+    let mut i = 0u32;
+    while (i as usize) < model.tasks.len() {
+        let task = &mut model.tasks[i as usize];
+        if task.id == id {
+            task.title = String::from(title);
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+pub fn set_all(model: &mut Model, completed: bool) -> bool {
+    let mut changed = false;
+    let mut i = 0u32;
+    while (i as usize) < model.tasks.len() {
+        let task = &mut model.tasks[i as usize];
+        if task.done != completed {
+            task.done = completed;
+            changed = true;
+        }
+        i += 1;
+    }
+    changed
+}
+
+pub fn clear_completed(model: &mut Model) -> bool {
+    let mut changed = false;
+    let mut i = 0u32;
+    while (i as usize) < model.tasks.len() {
+        if model.tasks[i as usize].done {
+            model.tasks.remove(i as usize);
+            changed = true;
+        } else {
+            i += 1;
+        }
+    }
+    changed
 }
 
 fn task_copy(task: &Task) -> Task {
@@ -125,7 +172,12 @@ pub fn snapshot(model: &Model) -> Snapshot {
     let mut tasks = Vec::new();
     let mut i = 0u32;
     while (i as usize) < model.tasks.len() {
-        tasks.push(task_copy(&model.tasks[i as usize]));
+        let task = &model.tasks[i as usize];
+        tasks.push(SavedTask {
+            id: task.id,
+            completed: task.done,
+            title: String::from(task.title.as_str()),
+        });
         i += 1;
     }
     Snapshot {
@@ -136,7 +188,7 @@ pub fn snapshot(model: &Model) -> Snapshot {
 }
 
 pub fn restore(saved: &Snapshot) -> Model {
-    if saved.version != snapshot_version() || saved.next_id == 0 || !(saved.tasks.len() < 101) {
+    if saved.version != snapshot_version() || saved.next_id == 0 {
         return new_model();
     }
     let mut model = new_model();
@@ -145,12 +197,12 @@ pub fn restore(saved: &Snapshot) -> Model {
     while (i as usize) < saved.tasks.len() {
         let task = &saved.tasks[i as usize];
         let title = task.title.as_str().trim();
-        if !(previous_id < task.id) || !(task.id < saved.next_id) || !valid_title(title) {
+        if !(previous_id < task.id) || !(task.id < saved.next_id) || title.is_empty() {
             return new_model();
         }
         model.tasks.push(Task {
             id: task.id,
-            done: task.done,
+            done: task.completed,
             title: String::from(title),
         });
         previous_id = task.id;

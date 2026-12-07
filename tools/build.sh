@@ -20,6 +20,9 @@ fi
 
 staged=$(mktemp -d)
 trap 'rm -rf -- "$staged"' EXIT
+artifacts=(counter.mjs counter.d.mts host.mjs host.d.mts scalar.mjs scalar-add.mjs
+    scanner.mjs scanner.d.mts todo.mjs todo.d.mts todo-dom.mjs todo-dom.d.mts
+    dom-checked.mjs todo-entry.mjs)
 (
     cd "$app"
     lean -DwarningAsError=true --root=proof -o "$staged/ScalarEmitter.olean" proof/ScalarEmitter.lean
@@ -34,6 +37,9 @@ trap 'rm -rf -- "$staged"' EXIT
         exit 1
     fi
     python3 tools/test_checked_add_mapping.py proof/LlbcCheckedAdd.lean
+    lean -DwarningAsError=true --run proof/BrowserBoundary.lean bindings > "$staged/dom-bindings.json"
+    lean -DwarningAsError=true --run proof/BrowserBoundary.lean js > "$staged/dom-checked.mjs"
+    lean -DwarningAsError=true --run proof/BrowserBoundary.lean entry > "$staged/todo-entry.mjs"
 )
 (
     cd "$app"
@@ -52,12 +58,22 @@ trap 'rm -rf -- "$staged"' EXIT
     "$emitter" "$staged/host.llbc" "$staged/host.mjs" bindings.json
     "$emitter" "$staged/scanner.llbc" "$staged/scanner.mjs" scanner-bindings.json
     "$emitter" "$staged/todo.llbc" "$staged/todo.mjs" todo-bindings.json
-    python3 tools/generate_todo_browser.py "$staged/todo-browser.mjs"
+    (
+        cd browser-rust
+        export CARGO_TARGET_DIR="$app/target/browser-rust"
+        export CARGO_PROFILE_DEV_OVERFLOW_CHECKS=true
+        "$aeneas/charon" cargo --merge-crates --merged-crate-name todomvc "${extraction[@]}" \
+            --dest-file="$staged/todo-dom.llbc" -- --locked --workspace
+    )
+    "$emitter" "$staged/todo-dom.llbc" "$staged/todo-dom.mjs" "$staged/dom-bindings.json"
+    python3 tools/test_dom_signature.py "$emitter" "$staged/todo-dom.llbc" "$staged/dom-bindings.json"
 )
 "$aeneas/aeneas" -backend lean "$staged/counter.llbc" -dest "$staged" -namespace CounterModel
 "$aeneas/aeneas" -backend lean "$staged/scanner.llbc" -dest "$staged" -namespace MarkdownModel
 mkdir -p "$staged/proof/generated" "$staged/dist"
-mv "$staged/"{counter.mjs,counter.d.mts,host.mjs,host.d.mts,scalar.mjs,scalar-add.mjs,scanner.mjs,scanner.d.mts,todo.mjs,todo.d.mts,todo-browser.mjs} "$staged/dist/"
+for artifact in "${artifacts[@]}"; do
+    mv "$staged/$artifact" "$staged/dist/"
+done
 (
     cd "$aeneas/backends/lean"
     lake env bash -c '
@@ -77,4 +93,6 @@ mv "$staged/"{counter.mjs,counter.d.mts,host.mjs,host.d.mts,scalar.mjs,scalar-ad
 mkdir -p "$app/dist" "$app/proof/generated"
 cp "$staged/Counter.lean" "$app/proof/generated/Counter.lean"
 cp "$staged/proof/generated/CounterArtifact.lean" "$app/proof/generated/CounterArtifact.lean"
-cp "$staged/dist/"{counter.mjs,counter.d.mts,host.mjs,host.d.mts,scalar.mjs,scalar-add.mjs,scanner.mjs,scanner.d.mts,todo.mjs,todo.d.mts,todo-browser.mjs} "$app/dist/"
+for artifact in "${artifacts[@]}"; do
+    cp "$staged/dist/$artifact" "$app/dist/"
+done

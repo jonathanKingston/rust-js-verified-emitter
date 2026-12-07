@@ -1,0 +1,29 @@
+import assert from "node:assert/strict";
+import { dom_hash, dom_read_json, dom_text_eq, dom_write_json } from "../dist/dom-checked.mjs";
+
+assert.equal(dom_text_eq("🦀", "🦀"), true);
+assert.throws(() => dom_text_eq("x", true), /expected text/);
+assert.throws(() => dom_text_eq("\ud800", "x"), /expected text/);
+assert.throws(() => dom_text_eq("x", "x", "extra"), /expected arity/);
+
+// A lying platform must not be able to return a Boolean to Rust as a String.
+globalThis.window = { location: { hash: true } };
+assert.throws(dom_hash, /expected text/);
+window.location.hash = "#/active";
+assert.equal(dom_hash(), "#/active");
+
+let stored = '{ "version": 1, "next_id": 2, "tasks": [{"id":1,"completed":true,"title":"🦀"}] }';
+globalThis.localStorage = {
+  getItem: () => stored,
+  setItem: (_key, json) => { stored = json; },
+};
+const good = dom_read_json("test").value;
+assert.equal(good.tasks[0].title, "🦀");
+for (const bad of [NaN, -1, 0.5, 0x100000000, "1"]) {
+  assert.throws(() => dom_write_json("test", { ...good, next_id: bad }), /expected u32/);
+}
+assert.throws(() => dom_write_json("test", { ...good, tasks: Array(1) }), /expected record/);
+assert.equal(dom_read_json("test").value.next_id, 2);
+stored = '{"version":1,"next_id":2,"tasks":[{"id":1,"completed":0,"title":"x"}]}';
+assert.equal(dom_read_json("test"), null);
+console.log("Lean-generated DOM guards rejected forged host results, malformed snapshots, and invalid arguments.");

@@ -75,10 +75,10 @@ Lean checks the Aeneas model, trusting the Charon and Aeneas translations and th
 - [Topcoat reuse and fixture coverage](TOPCOAT-COVERAGE.md)
 
 
-## Todo demo
+## Rust TodoMVC
 
 After running the pinned build, serve the repository with
-`python3 -m http.server 8000 --bind 127.0.0.1` and visit
-[the todo demo](http://127.0.0.1:8000/browser/todo/).
-The Rust code owns the task list and decides what the browser renders.
-See [TODO-DEMO.md](TODO-DEMO.md) for the supported subset and verification scope.
+`python3 -m http.server 8000 --bind 127.0.0.1` and open
+[the local TodoMVC app](http://127.0.0.1:8000/browser/todo/).
+The Rust model, controller, view, and DOM crate compile from Charon LLBC to
+JavaScript. See [TODO-DEMO.md](TODO-DEMO.md) for the feature set and proof scope.

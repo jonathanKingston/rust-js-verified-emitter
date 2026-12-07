@@ -1,76 +1,120 @@
 <!doctype html>
 <meta charset="utf-8">
-<title>Todo browser verification</title>
+<title>TodoMVC browser verification</title>
 <p id="result">WAITING</p>
 <script type="module">
+import { mount, on_event, unmount } from "../../dist/todo-dom.mjs";
+import { start } from "../dom-platform.mjs";
+import { dom_listen, dom_query, dom_value } from "../../dist/dom-checked.mjs";
+
 const result = document.querySelector("#result");
+const storageKey = "todos-rust-llbc";
+const previous = localStorage.getItem(storageKey);
 
 function equal(actual, expected) {
   if (actual !== expected) throw new Error(`Expected ${expected}, got ${actual}`);
 }
 
-async function loadApp() {
+async function loadApp(route = "#/") {
   const frame = document.createElement("iframe");
-  frame.src = "./";
+  frame.src = `./${route}`;
   const loaded = new Promise(resolve => frame.addEventListener("load", resolve, { once: true }));
   document.body.append(frame);
   await loaded;
   return frame;
 }
 
-const storageKey = "rust-js-verified-emitter.todo";
-const previous = localStorage.getItem(storageKey);
 try {
   localStorage.removeItem(storageKey);
-  const frame = await loadApp();
+  let frame = await loadApp();
   const $ = selector => frame.contentDocument.querySelector(selector);
-  const rows = () => [...frame.contentDocument.querySelectorAll("#tasks label")]
+  const rows = () => [...frame.contentDocument.querySelectorAll(".todo-list label")]
     .map(label => label.textContent).join("|");
   const add = text => {
-    $("#title").value = text;
+    $(".new-todo").value = text;
     $("form").requestSubmit();
   };
+  const route = async hash => {
+    const changed = new Promise(resolve =>
+      frame.contentWindow.addEventListener("hashchange", resolve, { once: true }));
+    $(`a[href="${hash}"]`).click();
+    await changed;
+    equal($(".filters .selected").getAttribute("href"), hash);
+  };
+  const edit = id => {
+    $(`li[data-id="${id}"] label`).dispatchEvent(new frame.contentWindow.MouseEvent("dblclick", { bubbles: true }));
+    const input = $(".editing .edit");
+    equal(frame.contentDocument.activeElement, input);
+    return input;
+  };
+  const key = (field, key) =>
+    field.dispatchEvent(new frame.contentWindow.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
 
-  equal($("#status").textContent, "No tasks yet.");
-  add("   ");
+  equal($("#main").hidden, true);
+  equal($("#footer").hidden, true);
+  equal(frame.contentDocument.activeElement, $(".new-todo"));
+  add(" ");
   equal(rows(), "");
-  equal($("#title").value, "   ");
-  const title = "<em> café 🦀 </em>";
-  add(` ${title} `);
+  const unicode = "<em> café 🦀 </em>";
+  add(`  ${unicode}  `);
+  equal($(".new-todo").value, "");
+  equal($(".todo-count").textContent, "1 item left");
   add("Second");
-  equal(rows(), `${title}|Second`);
-  equal($("#tasks em"), null);
-  equal($("#title").value, "");
-  equal($("#status").textContent, "2 active · 2 total");
-  $("#task-1").click();
-  equal($("#task-1").checked, true);
-  equal(frame.contentDocument.activeElement.id, "task-1");
-  equal($("#status").textContent, "1 active · 2 total");
-  $('[data-filter="1"]').click();
-  equal(rows(), "Second");
-  $("#task-2").click();
-  equal(rows(), "");
-  equal(frame.contentDocument.activeElement.id, "title");
-  equal($('[data-filter="1"]').getAttribute("aria-pressed"), "true");
-  $('[data-filter="2"]').click();
-  equal(rows(), `${title}|Second`);
-  $('button[data-id="1"]').click();
-  equal(rows(), "Second");
-  equal($("#status").textContent, "0 active · 1 total");
+  equal(rows(), `${unicode}|Second`);
+  equal($(".todo-list em"), null);
+  equal($(".todo-count").textContent, "2 items left");
+  equal($(".clear-completed").hidden, true);
 
+  let field = edit(1);
+  equal(field.value, unicode);
+  equal(frame.contentWindow.getComputedStyle($(".editing .view")).display, "none");
+  field.value = "Discard me";
+  key(field, "Escape");
+  equal(rows(), `${unicode}|Second`);
+  field = edit(1);
+  field.value = "  Edited 🦀  ";
+  key(field, "Enter");
+  equal(rows(), "Edited 🦀|Second");
+  field = edit(2);
+  field.value = "  Saved on blur  ";
+  $(".new-todo").focus();
+  equal(rows(), "Edited 🦀|Saved on blur");
+
+  await route("#/active");
+  $('li[data-id="1"] .toggle').click();
+  equal(rows(), "Saved on blur");
+  equal($(".clear-completed").hidden, false);
+  await route("#/completed");
+  equal(rows(), "Edited 🦀");
+  equal($(".todo-list li").classList.contains("completed"), true);
+  equal($(".toggle-all").checked, false);
+
+  frame.remove();
+  frame = await loadApp("#/completed");
+  equal(rows(), "Edited 🦀");
+  equal($(".filters .selected").getAttribute("href"), "#/completed");
   const saved = JSON.parse(localStorage.getItem(storageKey));
   equal(saved.version, 1);
   equal(saved.next_id, 3);
-  equal(saved.tasks[0].id, 2);
-  equal(saved.tasks[0].done, true);
-  equal(saved.tasks[0].title, "Second");
-  let reloaded = await loadApp();
-  const read = selector => reloaded.contentDocument.querySelector(selector);
-  equal(read("#task-2").checked, true);
-  equal(read('[data-filter="0"]').getAttribute("aria-pressed"), "true");
-  read("#title").value = "After reload";
-  read("form").requestSubmit();
-  equal(read('label[for="task-3"]').textContent, "After reload");
+  equal(saved.tasks[0].completed, true);
+  equal(saved.tasks[1].title, "Saved on blur");
+
+  $(".toggle-all").click();
+  equal(rows(), "Edited 🦀|Saved on blur");
+  equal($(".toggle-all").checked, true);
+  $(".clear-completed").click();
+  equal($("#main").hidden, true);
+  equal($("#footer").hidden, true);
+  equal($(".toggle-all").checked, false);
+  await route("#/");
+  add("Empty edit");
+  field = edit(3);
+  field.value = "  ";
+  key(field, "Enter");
+  equal(rows(), "");
+  add("Remove me");
+  $(".destroy").click();
+  equal(rows(), "");
 
   for (const invalid of [
     "{ invalid JSON",
@@ -79,17 +123,65 @@ try {
     JSON.stringify({ ...saved, tasks: [saved.tasks[0], saved.tasks[0]] }),
   ]) {
     localStorage.setItem(storageKey, invalid);
-    reloaded.remove();
-    reloaded = await loadApp();
-    equal(read("#status").textContent, "No tasks yet.");
+    frame.remove();
+    frame = await loadApp();
+    equal($("#main").hidden, true);
   }
-  reloaded.contentWindow.Storage.prototype.setItem = () => {
+  frame.contentWindow.Storage.prototype.setItem = () => {
     throw new Error("Storage unavailable");
   };
-  read("#title").value = "Still works";
-  read("form").requestSubmit();
-  equal(read('label[for="task-1"]').textContent, "Still works");
+  add("Still works");
+  equal(rows(), "Still works");
 
+  localStorage.removeItem(storageKey);
+  const app = document.createElement("div");
+  app.id = "app";
+  document.body.append(app);
+  const stop = start(mount, on_event, unmount);
+  const title = app.querySelector(".new-todo");
+  const form = app.querySelector("form");
+  title.value = "Remove listeners";
+  equal(form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })), false);
+  stop();
+  stop();
+  title.value = "No listener";
+  equal(form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })), true);
+  equal(app.querySelectorAll(".todo-list li").length, 1);
+
+  let oldInput;
+  start(() => {
+    oldInput = dom_query(0, ".new-todo");
+    equal(dom_query(0, ".absent"), 0);
+    try {
+      dom_value(dom_query(0, "#app"));
+      throw new Error("Expected an input handle rejection");
+    } catch (error) {
+      equal(error instanceof TypeError, true);
+    }
+  }, () => {}, () => {})();
+
+  let staleRejected = false;
+  start(() => {
+    dom_query(0, ".new-todo");
+    try {
+      dom_value(oldInput);
+    } catch (error) {
+      staleRejected = error instanceof TypeError;
+    }
+  }, () => {}, () => {})();
+  equal(staleRejected, true);
+
+  let delivered = false;
+  try {
+    start(() => {
+      dom_listen(dom_query(0, "#app"), "test-mount", 0);
+      throw new Error("mount failed");
+    }, () => { delivered = true; }, () => {});
+  } catch (error) {
+    equal(error.message, "mount failed");
+  }
+  app.dispatchEvent(new Event("test-mount"));
+  equal(delivered, false);
   result.textContent = "TODO BROWSER PASS";
 } catch (error) {
   result.textContent = error.stack;
