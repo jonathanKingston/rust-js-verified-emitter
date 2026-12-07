@@ -61,17 +61,24 @@ impl TryFrom<u32> for Action {
     }
 }
 
+#[repr(u32)]
+enum Filter {
+    All = 0,
+    Active = 1,
+    Completed = 2,
+}
+
 fn route(model: &mut Model) {
     let hash = dom::hash();
     let value = hash.as_str();
     let filter = if dom::text_eq(value, "#/active") {
-        1
+        Filter::Active
     } else if dom::text_eq(value, "#/completed") {
-        2
+        Filter::Completed
     } else {
-        0
+        Filter::All
     };
-    dispatch(model, 3, filter, "");
+    dispatch(model, 3, filter as u32, "");
 }
 
 fn apply(app: &App, save: bool) {

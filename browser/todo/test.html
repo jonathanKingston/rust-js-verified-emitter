@@ -98,6 +98,13 @@ try {
   equal($(".todo-list li").classList.contains("completed"), true);
   equal($(".toggle-all").checked, false);
 
+  const unknownRoute = new Promise(resolve =>
+    frame.contentWindow.addEventListener("hashchange", resolve, { once: true }));
+  frame.contentWindow.location.hash = "/unknown";
+  await unknownRoute;
+  equal($(".filters .selected").getAttribute("href"), "#/");
+  equal(rows(), "Edited 🦀|Saved on blur");
+
   frame.remove();
   frame = await loadApp("#/completed");
   equal(rows(), "Edited 🦀");

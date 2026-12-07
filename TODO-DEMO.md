@@ -23,6 +23,9 @@ tags before dispatching on named variants. Unknown `u32` codes are ignored.
 The Rust callback validates codes with `Action::try_from(code)`. The compact
 emitter combines that validation and the dispatch into one JavaScript switch
 with numeric cases and an explicit default.
+Route parsing uses a fieldless `Filter` enum with `All`, `Active`, and
+`Completed` variants. The model receives their existing numeric tags, and
+an unknown hash selects `All`.
 
 The shipped behavior includes add, edit, single and bulk completion, remove,
 clear completed, active counts, and filters at `#/`, `#/active` and
