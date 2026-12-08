@@ -31,7 +31,7 @@ repeatable verification recipe, not a hermetic or bit-reproducible OS image.
 ## Checks retained
 
 - The pinned `rustfmt` and Clippy check the counter crate, emitter, both browser
-  crates, the isolated Oxc wrapper/scalar Core IR, and the standalone host and
+  crates, the isolated Oxc/Core IR/JS backend crates, and the standalone host and
   scanner. Clippy treats warnings as errors
   and rejects debug macros, unfinished implementations, and undocumented
   unsafe blocks.
@@ -42,6 +42,10 @@ repeatable verification recipe, not a hermetic or bit-reproducible OS image.
   integer/cast boundaries and ordered branch/block execution. Initial Lean scalar
   range/error/cast models are checked with warnings as errors; they do not verify
   the Rust validator or interpreter.
+- The isolated checked-u32-add JS backend is compared with the Core interpreter,
+  native Rust and a BigInt oracle in Node. Its AST-built helper and abstract
+  straight-line lowering models are checked separately in Lean; the concrete
+  Rust/Oxc/native-JS correspondence remains unproved.
 - Lean scalar lowering/printing proofs and Aeneas counter bounds proofs.
 - Exact counter JavaScript translation certificate, including its bounds corollary,
   18 mutation rejections, and a forged-certificate rejection.

@@ -346,6 +346,15 @@ impl fmt::Display for ExecutionError {
 }
 impl std::error::Error for ExecutionError {}
 impl ValidatedFunction {
+    /// Read-only validated IR for backend admission/lowering. Mutating a clone
+    /// produces raw IR that must be validated again.
+    /// ```compile_fail
+    /// use core_ir::ValidatedFunction;
+    /// fn mutate(f: &ValidatedFunction) { f.ir().blocks.clear(); }
+    /// ```
+    pub fn ir(&self) -> &Function {
+        &self.function
+    }
     pub fn profile(&self) -> PointerWidth {
         self.profile
     }

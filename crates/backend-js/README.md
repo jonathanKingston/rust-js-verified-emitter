@@ -1,0 +1,94 @@
+# Checked u32 addition → Oxc (shared backend PR 4)
+
+This isolated backend consumes `core_ir::ValidatedFunction`, constructs code with
+PR 2's restricted builders, and uses Oxc AST/codegen/parser/scope checks through
+`js-tooling`. The production emitter does not depend on it. No frontend, browser
+boundary, scalar helper or existing output is replaced.
+
+## Admission and API
+
+`lower_checked_u32_add(function, export_name)` accepts:
+
+- A u32-only signature and one block ending in return.
+- Ordered u32 literals, copies, and checked u32 additions.
+- Any validated value IDs, parameter count, literals and operand arrangement
+  within that subset, with no application/function/source fingerprint selection.
+
+Unsupported signatures, blocks/terminators, widths, casts, comparisons and other
+arithmetic—including wrapping add—return `LoweringError` before construction.
+Every instruction is inspected and emitted, even an unused addition whose trap
+must be preserved. The Core validator still establishes types, bounds and
+preceding definitions. The new `ValidatedFunction::ir()` view is immutable;
+mutating a raw clone requires validation again.
+
+A module contains one private checked-add helper if any addition needs it, plus
+one exported entry function. Literal/copy/parameter-return functions omit the
+helper. Symbols are allocated hygienically, exports use separately validated
+aliases, and output remains deterministic. There is no raw Oxc or JavaScript
+fragment path in this crate.
+
+The helper is assembled entirely from AST builders:
+
+1. Bind the sum of its two parameters once.
+2. If the sum exceeds `u32::MAX`, throw the private `CoreIR.Overflow` token.
+3. Return the sum after that check.
+
+The entry body emits each instruction as a fresh const in original order and
+returns the selected value. No narrowing/bitwise/wrapping operation occurs.
+
+## Private typed ABI
+
+Generated exports require exactly the declared arity of **primitive canonical u32
+Numbers**: integers in 0..=4294967295, with positive zero. This backend does not
+validate arbitrary raw JS callers, coerce inputs, accept callbacks, or implement
+the interpreter's argument-admission errors. Every successful addition has an
+exact Number result; even an overflowing sum of two u32 operands is below 2^53.
+
+`CoreIR.Overflow` is a private trap representation, not the production public
+panic/Error ABI. A future checked boundary must admit inputs and translate traps
+before exposing generated code publicly. Negative zero and malformed/foreign
+inputs are outside this initial representation contract. No existing scalar
+signed-zero or public failure policy is changed.
+
+## Tests and verification
+
+```sh
+cargo test --locked --manifest-path crates/backend-js/Cargo.toml --target-dir target/lint
+cargo clippy --locked --manifest-path crates/backend-js/Cargo.toml --all-targets --target-dir target/lint -- -D warnings
+```
+
+Node loads generated modules directly. Differential tests compare zero, maximum,
+overflow-frontier and seeded full-domain operands with the Core interpreter,
+native Rust `checked_add` and an independent BigInt oracle. They cover chained
+adds, sparse/reordered IDs, literal/copy paths, unused overflow, helper privacy,
+helper omission/reuse, deterministic output and export-name injection refusals.
+V8 independently checks generated syntax. Other operations/control/signatures
+remain explicit refusal cases. Raw JS appears only in the test runner, not
+maintained generated helper/runtime templates.
+
+The backend has only local Core IR and js-tooling dependencies; Oxc remains
+pinned to 0.162.0. Its own lockfile pins the dependency closure. Existing package
+manifests and lockfiles remain unchanged. The standard lint, verification and
+Lean build entry points include the new crate/models.
+
+## Initial Lean proofs
+
+`proof/CoreAddJs.lean` imports the existing CoreScalar model and proves:
+
+- Helper overflow-guard semantics agree with checked Core addition.
+- The mathematical sum of valid u32 operands lies within Number's exact-integer
+  range (the actual IEEE/JavaScript correspondence is not proved).
+- Successful helper results remain within u32 range.
+- Literal/copy/add instruction lowering preserves results/errors in an abstract
+  list-environment model.
+- Ordered instruction-list lowering and final return preserve results/errors,
+  including an error in a discarded-result instruction.
+
+These six general lemmas are kernel-checked with warnings as errors and axiom
+ledgers. No custom axioms or sorry are introduced. The list model uses positions;
+actual arbitrary Core ValueIds and hygienic JS Symbols need a mapping theorem.
+
+Still open: Rust admission/lowering correspondence, concrete helper AST structure,
+Oxc binding/printer preservation, native Number arithmetic and the thrown-token
+representation, frontend typing/effects and public boundary composition. These
+are model proofs and execution evidence, not a verified Rust-to-JavaScript path.
