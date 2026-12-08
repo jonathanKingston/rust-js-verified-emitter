@@ -1,0 +1,570 @@
+//! Restricted, owned construction language. Oxc types never cross this API.
+use crate::{ScopeReport, analyse_module, generate_module};
+use oxc::{
+    allocator::{Allocator, ArenaVec},
+    ast::{ast::*, builder::AstBuilder},
+    span::{SPAN, SourceType},
+    str::Ident,
+    syntax::operator::BinaryOperator,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    sync::Arc,
+};
+
+/// An unforgeable module-owned binding handle. Hints do not determine identity.
+/// ```compile_fail
+/// use js_tooling::Symbol;
+/// let forged = Symbol { id: 0 };
+/// ```
+#[derive(Debug, Clone)]
+pub struct Symbol {
+    owner: Arc<()>,
+    id: usize,
+    name: String,
+}
+impl Symbol {
+    /// Hygienic spelling, for diagnostics and checking generated scope reports.
+    pub fn generated_name(&self) -> &str {
+        &self.name
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum Binary {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Equal,
+    NotEqual,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+}
+
+/// Opaque expression: literals, symbol references, binary operations and calls.
+/// There is no source-snippet constructor.
+/// ```compile_fail
+/// use js_tooling::Expr;
+/// let expression = Expr::raw("arbitraryJavaScript()");
+/// ```
+#[derive(Debug, Clone)]
+pub struct Expr(ExprKind);
+#[derive(Debug, Clone)]
+enum ExprKind {
+    Number(u64),
+    Bool(bool),
+    String(String),
+    Local(Symbol),
+    Binary(Binary, Box<Expr>, Box<Expr>),
+    Call(Box<Expr>, Vec<Expr>),
+}
+impl Expr {
+    /// Only exact nonnegative Number integers. BigInt/negative literals are later work.
+    pub fn number(value: u64) -> Result<Self, BuildError> {
+        if value > 9_007_199_254_740_991 {
+            return Err(BuildError::InexactNumber);
+        }
+        Ok(Self(ExprKind::Number(value)))
+    }
+    pub fn boolean(value: bool) -> Self {
+        Self(ExprKind::Bool(value))
+    }
+    /// Data only: quoting/escaping is delegated to Oxc.
+    pub fn string(value: impl Into<String>) -> Self {
+        Self(ExprKind::String(value.into()))
+    }
+    pub fn local(symbol: &Symbol) -> Self {
+        Self(ExprKind::Local(symbol.clone()))
+    }
+    pub fn binary(op: Binary, left: Self, right: Self) -> Self {
+        Self(ExprKind::Binary(op, Box::new(left), Box::new(right)))
+    }
+    pub fn call(callee: Self, arguments: Vec<Self>) -> Self {
+        Self(ExprKind::Call(Box::new(callee), arguments))
+    }
+}
+
+/// Opaque statement; nested bodies introduce lexical scopes.
+#[derive(Debug, Clone)]
+pub struct Stmt(StmtKind);
+#[derive(Debug, Clone)]
+enum StmtKind {
+    Const(Symbol, Expr),
+    Function(Symbol, Vec<Symbol>, Vec<Stmt>),
+    Block(Vec<Stmt>),
+    If(Expr, Vec<Stmt>, Vec<Stmt>),
+    Return(Expr),
+    Throw(Expr),
+    Expression(Expr),
+}
+impl Stmt {
+    pub fn constant(symbol: &Symbol, value: Expr) -> Self {
+        Self(StmtKind::Const(symbol.clone(), value))
+    }
+    pub fn function(symbol: &Symbol, parameters: Vec<Symbol>, body: Vec<Self>) -> Self {
+        Self(StmtKind::Function(symbol.clone(), parameters, body))
+    }
+    pub fn block(body: Vec<Self>) -> Self {
+        Self(StmtKind::Block(body))
+    }
+    pub fn if_else(condition: Expr, yes: Vec<Self>, no: Vec<Self>) -> Self {
+        Self(StmtKind::If(condition, yes, no))
+    }
+    pub fn return_(value: Expr) -> Self {
+        Self(StmtKind::Return(value))
+    }
+    pub fn throw(value: Expr) -> Self {
+        Self(StmtKind::Throw(value))
+    }
+    pub fn expression(value: Expr) -> Self {
+        Self(StmtKind::Expression(value))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BuildError {
+    InvalidName(String),
+    InexactNumber,
+    ForeignSymbol,
+    DuplicateBinding(String),
+    OutOfScope(String),
+    ReturnOutsideFunction,
+    DuplicateExport(String),
+    Tooling(String),
+    BindingMismatch,
+}
+impl fmt::Display for BuildError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for BuildError {}
+
+/// A checked generated module. Its source is output only, never an AST input.
+#[derive(Debug)]
+pub struct GeneratedModule {
+    source: String,
+    scopes: ScopeReport,
+}
+impl GeneratedModule {
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+    pub fn scopes(&self) -> &ScopeReport {
+        &self.scopes
+    }
+}
+
+/// Allocates unique symbols and finishes a closed JavaScript module.
+/// No arbitrary globals, imports, properties, assignments, eval, or raw AST/source
+/// injection are exposed. This is a syntax subset, not a Rust type/effect checker.
+///
+/// ```
+/// use js_tooling::{Expr, ModuleBuilder, Stmt};
+/// let mut module = ModuleBuilder::new();
+/// let answer = module.symbol("answer")?;
+/// let output = module.finish(
+///     vec![Stmt::constant(&answer, Expr::number(42)?)],
+///     vec![("answer".into(), answer)],
+/// )?;
+/// assert!(output.scopes().unresolved.is_empty());
+/// # Ok::<(), js_tooling::BuildError>(())
+/// ```
+///
+/// ```compile_fail
+/// use js_tooling::generate_module; // Raw Oxc generation is private too.
+/// ```
+/// ```compile_fail
+/// use js_tooling::ast; // Low-level Oxc AST access is deliberately private.
+/// ```
+#[derive(Debug, Default)]
+pub struct ModuleBuilder {
+    owner: Arc<()>,
+    next: usize,
+}
+impl ModuleBuilder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn symbol(&mut self, hint: &str) -> Result<Symbol, BuildError> {
+        valid_name(hint)?;
+        let id = self.next;
+        self.next += 1;
+        Ok(Symbol {
+            owner: self.owner.clone(),
+            id,
+            name: format!("$s{id}_{hint}"),
+        })
+    }
+    /// Validates lexical use before printing. Declarations are admitted in order;
+    /// function self-recursion is allowed, forward references are conservatively
+    /// refused. Each symbol can bind once, even across disjoint scopes.
+    pub fn finish(
+        self,
+        body: Vec<Stmt>,
+        exports: Vec<(String, Symbol)>,
+    ) -> Result<GeneratedModule, BuildError> {
+        let mut validator = Validator {
+            owner: &self.owner,
+            bound: BTreeSet::new(),
+            expected: BTreeMap::new(),
+        };
+        let mut visible = BTreeSet::new();
+        validator.statements(&body, &mut visible, false)?;
+        let mut names = BTreeSet::new();
+        for (name, symbol) in &exports {
+            valid_name(name)?;
+            if !names.insert(name) {
+                return Err(BuildError::DuplicateExport(name.clone()));
+            }
+            validator.reference(symbol, &visible)?;
+        }
+        let allocator = Allocator::default();
+        let ast = AstBuilder::new(&allocator);
+        let mut statements = lower_statements(&body, &ast);
+        for (name, symbol) in &exports {
+            let specifier = ExportSpecifier::new(
+                SPAN,
+                ModuleExportName::new_identifier_reference(
+                    SPAN,
+                    Ident::from_str_in(&symbol.name, &ast),
+                    &ast,
+                ),
+                ModuleExportName::new_identifier_name(SPAN, Ident::from_str_in(name, &ast), &ast),
+                ImportOrExportKind::Value,
+                &ast,
+            );
+            statements.push(Statement::new_export_named_declaration(
+                SPAN,
+                ArenaVec::from_array_in([specifier], &ast),
+                ImportOrExportKind::Value,
+                &ast,
+            ));
+        }
+        let program = Program::new(
+            SPAN,
+            SourceType::mjs(),
+            "",
+            ArenaVec::new_in(&ast),
+            None,
+            ArenaVec::new_in(&ast),
+            statements,
+            &ast,
+        );
+        let source =
+            generate_module(&program).map_err(|error| BuildError::Tooling(error.to_string()))?;
+        let scopes =
+            analyse_module(&source).map_err(|error| BuildError::Tooling(error.to_string()))?;
+        let actual: BTreeMap<_, _> = scopes
+            .bindings
+            .iter()
+            .map(|b| (b.name.clone(), b.references.len()))
+            .collect();
+        if !scopes.unresolved.is_empty()
+            || actual.len() != scopes.bindings.len()
+            || actual != validator.expected
+        {
+            return Err(BuildError::BindingMismatch);
+        }
+        Ok(GeneratedModule { source, scopes })
+    }
+}
+
+fn valid_name(name: &str) -> Result<(), BuildError> {
+    let mut chars = name.chars();
+    let start = |c: char| c.is_ascii_alphabetic() || c == '_' || c == '$';
+    let valid = chars.next().is_some_and(start) && chars.all(|c| start(c) || c.is_ascii_digit());
+    let reserved = matches!(
+        name,
+        "await"
+            | "break"
+            | "case"
+            | "catch"
+            | "class"
+            | "const"
+            | "continue"
+            | "debugger"
+            | "default"
+            | "delete"
+            | "do"
+            | "else"
+            | "enum"
+            | "export"
+            | "extends"
+            | "false"
+            | "finally"
+            | "for"
+            | "function"
+            | "if"
+            | "import"
+            | "in"
+            | "instanceof"
+            | "new"
+            | "null"
+            | "return"
+            | "super"
+            | "switch"
+            | "this"
+            | "throw"
+            | "true"
+            | "try"
+            | "typeof"
+            | "var"
+            | "void"
+            | "while"
+            | "with"
+            | "yield"
+            | "let"
+            | "static"
+            | "implements"
+            | "interface"
+            | "package"
+            | "private"
+            | "protected"
+            | "public"
+            | "eval"
+            | "arguments"
+    );
+    if !valid || reserved {
+        Err(BuildError::InvalidName(name.into()))
+    } else {
+        Ok(())
+    }
+}
+
+struct Validator<'a> {
+    owner: &'a Arc<()>,
+    bound: BTreeSet<usize>,
+    expected: BTreeMap<String, usize>,
+}
+impl Validator<'_> {
+    fn owned(&self, symbol: &Symbol) -> Result<(), BuildError> {
+        if Arc::ptr_eq(self.owner, &symbol.owner) {
+            Ok(())
+        } else {
+            Err(BuildError::ForeignSymbol)
+        }
+    }
+    fn bind(&mut self, symbol: &Symbol, visible: &mut BTreeSet<usize>) -> Result<(), BuildError> {
+        self.owned(symbol)?;
+        if !self.bound.insert(symbol.id) {
+            return Err(BuildError::DuplicateBinding(symbol.name.clone()));
+        }
+        visible.insert(symbol.id);
+        self.expected.insert(symbol.name.clone(), 0);
+        Ok(())
+    }
+    fn reference(&mut self, symbol: &Symbol, visible: &BTreeSet<usize>) -> Result<(), BuildError> {
+        self.owned(symbol)?;
+        if !visible.contains(&symbol.id) {
+            return Err(BuildError::OutOfScope(symbol.name.clone()));
+        }
+        *self
+            .expected
+            .get_mut(&symbol.name)
+            .expect("visible symbols were bound") += 1;
+        Ok(())
+    }
+    fn expr(&mut self, expr: &Expr, visible: &BTreeSet<usize>) -> Result<(), BuildError> {
+        match &expr.0 {
+            ExprKind::Local(symbol) => self.reference(symbol, visible),
+            ExprKind::Binary(_, left, right) => {
+                self.expr(left, visible)?;
+                self.expr(right, visible)
+            }
+            ExprKind::Call(callee, args) => {
+                self.expr(callee, visible)?;
+                for arg in args {
+                    self.expr(arg, visible)?;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+    fn statements(
+        &mut self,
+        body: &[Stmt],
+        visible: &mut BTreeSet<usize>,
+        in_function: bool,
+    ) -> Result<(), BuildError> {
+        for statement in body {
+            match &statement.0 {
+                StmtKind::Const(symbol, expr) => {
+                    self.expr(expr, visible)?;
+                    self.bind(symbol, visible)?;
+                }
+                StmtKind::Function(symbol, params, body) => {
+                    self.bind(symbol, visible)?;
+                    let mut inner = visible.clone();
+                    for param in params {
+                        self.bind(param, &mut inner)?;
+                    }
+                    self.statements(body, &mut inner, true)?;
+                }
+                StmtKind::Block(body) => {
+                    self.statements(body, &mut visible.clone(), in_function)?
+                }
+                StmtKind::If(test, yes, no) => {
+                    self.expr(test, visible)?;
+                    self.statements(yes, &mut visible.clone(), in_function)?;
+                    self.statements(no, &mut visible.clone(), in_function)?;
+                }
+                StmtKind::Return(expr) => {
+                    if !in_function {
+                        return Err(BuildError::ReturnOutsideFunction);
+                    }
+                    self.expr(expr, visible)?;
+                }
+                StmtKind::Throw(expr) | StmtKind::Expression(expr) => self.expr(expr, visible)?,
+            }
+        }
+        Ok(())
+    }
+}
+
+fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
+    match &expr.0 {
+        ExprKind::Number(n) => Expression::new_numeric_literal(SPAN, *n as f64, None, ast),
+        ExprKind::Bool(b) => Expression::new_boolean_literal(SPAN, *b, ast),
+        ExprKind::String(s) => {
+            Expression::new_string_literal(SPAN, oxc::str::JSStr::from_str_in(s, ast), None, ast)
+        }
+        ExprKind::Local(s) => {
+            Expression::new_identifier(SPAN, Ident::from_str_in(&s.name, ast), ast)
+        }
+        ExprKind::Binary(op, left, right) => Expression::new_binary_expression(
+            SPAN,
+            lower_expr(left, ast),
+            match op {
+                Binary::Add => BinaryOperator::Addition,
+                Binary::Sub => BinaryOperator::Subtraction,
+                Binary::Mul => BinaryOperator::Multiplication,
+                Binary::Div => BinaryOperator::Division,
+                Binary::Rem => BinaryOperator::Remainder,
+                Binary::Equal => BinaryOperator::StrictEquality,
+                Binary::NotEqual => BinaryOperator::StrictInequality,
+                Binary::Less => BinaryOperator::LessThan,
+                Binary::LessEqual => BinaryOperator::LessEqualThan,
+                Binary::Greater => BinaryOperator::GreaterThan,
+                Binary::GreaterEqual => BinaryOperator::GreaterEqualThan,
+            },
+            lower_expr(right, ast),
+            ast,
+        ),
+        ExprKind::Call(callee, args) => Expression::new_call_expression(
+            SPAN,
+            lower_expr(callee, ast),
+            None,
+            ArenaVec::from_iter_in(
+                args.iter().map(|arg| Argument::from(lower_expr(arg, ast))),
+                ast,
+            ),
+            false,
+            ast,
+        ),
+    }
+}
+fn lower_statements<'a>(body: &[Stmt], ast: &AstBuilder<'a>) -> ArenaVec<'a, Statement<'a>> {
+    ArenaVec::from_iter_in(body.iter().map(|stmt| lower_statement(stmt, ast)), ast)
+}
+fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
+    match &stmt.0 {
+        StmtKind::Const(symbol, expr) => Statement::new_variable_declaration(
+            SPAN,
+            VariableDeclarationKind::Const,
+            ArenaVec::from_array_in(
+                [VariableDeclarator::new(
+                    SPAN,
+                    BindingPattern::new_binding_identifier(
+                        SPAN,
+                        Ident::from_str_in(&symbol.name, ast),
+                        ast,
+                    ),
+                    None,
+                    Some(lower_expr(expr, ast)),
+                    false,
+                    ast,
+                )],
+                ast,
+            ),
+            false,
+            ast,
+        ),
+        StmtKind::Function(symbol, params, body) => Statement::new_function_declaration(
+            SPAN,
+            FunctionType::FunctionDeclaration,
+            Some(BindingIdentifier::new(
+                SPAN,
+                Ident::from_str_in(&symbol.name, ast),
+                ast,
+            )),
+            false,
+            false,
+            false,
+            None,
+            None,
+            FormalParameters::boxed(
+                SPAN,
+                FormalParameterKind::FormalParameter,
+                ArenaVec::from_iter_in(
+                    params.iter().map(|s| {
+                        FormalParameter::new(
+                            SPAN,
+                            ArenaVec::new_in(ast),
+                            BindingPattern::new_binding_identifier(
+                                SPAN,
+                                Ident::from_str_in(&s.name, ast),
+                                ast,
+                            ),
+                            None,
+                            None,
+                            false,
+                            None,
+                            false,
+                            false,
+                            ast,
+                        )
+                    }),
+                    ast,
+                ),
+                None,
+                ast,
+            ),
+            None,
+            Some(FunctionBody::boxed(
+                SPAN,
+                ArenaVec::new_in(ast),
+                lower_statements(body, ast),
+                ast,
+            )),
+            ast,
+        ),
+        StmtKind::Block(body) => {
+            Statement::new_block_statement(SPAN, lower_statements(body, ast), ast)
+        }
+        StmtKind::If(test, yes, no) => Statement::new_if_statement(
+            SPAN,
+            lower_expr(test, ast),
+            Statement::new_block_statement(SPAN, lower_statements(yes, ast), ast),
+            Some(Statement::new_block_statement(
+                SPAN,
+                lower_statements(no, ast),
+                ast,
+            )),
+            ast,
+        ),
+        StmtKind::Return(expr) => {
+            Statement::new_return_statement(SPAN, Some(lower_expr(expr, ast)), ast)
+        }
+        StmtKind::Throw(expr) => Statement::new_throw_statement(SPAN, lower_expr(expr, ast), ast),
+        StmtKind::Expression(expr) => {
+            Statement::new_expression_statement(SPAN, lower_expr(expr, ast), ast)
+        }
+    }
+}

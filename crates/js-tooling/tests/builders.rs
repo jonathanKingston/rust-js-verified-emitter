@@ -1,0 +1,424 @@
+use js_tooling::{Binary, BuildError, Expr, ModuleBuilder, Stmt};
+use std::{
+    io::Write,
+    process::{Command, Stdio},
+};
+
+fn num(n: u64) -> Expr {
+    Expr::number(n).unwrap()
+}
+fn reference(symbol: &js_tooling::Symbol) -> Expr {
+    Expr::local(symbol)
+}
+fn run_module(source: &str, checks: &str) -> String {
+    let script = format!(
+        "let source=''; for await (const chunk of process.stdin) source+=chunk; const m=await import('data:text/javascript,'+encodeURIComponent(source)); {checks}"
+    );
+    let mut child = Command::new("node")
+        .args(["--input-type=module", "--eval", &script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(source.as_bytes())
+        .unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    String::from_utf8(result.stdout).unwrap()
+}
+
+#[test]
+fn equal_hints_do_not_capture_outer_values_or_other_parameters() {
+    let mut module = ModuleBuilder::new();
+    let outer = module.symbol("value").unwrap();
+    let run = module.symbol("run").unwrap();
+    let parameter = module.symbol("value").unwrap();
+    let inner = module.symbol("run").unwrap();
+    let inner_parameter = module.symbol("value").unwrap();
+    assert_ne!(outer.generated_name(), parameter.generated_name());
+    assert_ne!(parameter.generated_name(), inner_parameter.generated_name());
+    let body = vec![
+        Stmt::constant(&outer, num(10)),
+        Stmt::function(
+            &run,
+            vec![parameter.clone()],
+            vec![
+                Stmt::function(
+                    &inner,
+                    vec![inner_parameter.clone()],
+                    vec![Stmt::return_(Expr::binary(
+                        Binary::Add,
+                        reference(&outer),
+                        reference(&inner_parameter),
+                    ))],
+                ),
+                Stmt::return_(Expr::call(reference(&inner), vec![reference(&parameter)])),
+            ],
+        ),
+    ];
+    let result = module.finish(body, vec![("run".into(), run)]).unwrap();
+    assert!(result.scopes().unresolved.is_empty());
+    assert_eq!(
+        run_module(result.source(), "console.log(m.run(32));"),
+        "42\n"
+    );
+    let binding = result
+        .scopes()
+        .bindings
+        .iter()
+        .find(|b| b.name == outer.generated_name())
+        .unwrap();
+    assert_eq!(binding.references.len(), 1);
+}
+
+#[test]
+fn literals_are_data_and_generation_is_deterministic() {
+    fn build() -> String {
+        let mut module = ModuleBuilder::new();
+        let text = module.symbol("text").unwrap();
+        module
+            .finish(
+                vec![Stmt::function(
+                    &text,
+                    vec![],
+                    vec![Stmt::return_(Expr::string("\";throw 'injected';//\n\0🌍"))],
+                )],
+                vec![("text".into(), text)],
+            )
+            .unwrap()
+            .source()
+            .to_owned()
+    }
+    let source = build();
+    assert_eq!(source, build());
+    assert_eq!(
+        run_module(
+            &source,
+            "console.log(m.text() === '\";throw \\'injected\\';//\\n\\0🌍');"
+        ),
+        "true\n"
+    );
+}
+
+#[test]
+fn branches_blocks_calls_returns_and_throws_execute_in_order() {
+    let mut module = ModuleBuilder::new();
+    let run = module.symbol("run").unwrap();
+    let value = module.symbol("value").unwrap();
+    let helper = module.symbol("helper").unwrap();
+    let x = module.symbol("x").unwrap();
+    let temp = module.symbol("temp").unwrap();
+    let result = module
+        .finish(
+            vec![
+                Stmt::function(
+                    &helper,
+                    vec![x.clone()],
+                    vec![Stmt::return_(Expr::binary(
+                        Binary::Mul,
+                        Expr::binary(Binary::Add, reference(&x), num(1)),
+                        num(2),
+                    ))],
+                ),
+                Stmt::function(
+                    &run,
+                    vec![value.clone()],
+                    vec![Stmt::if_else(
+                        Expr::binary(Binary::Less, reference(&value), num(10)),
+                        vec![Stmt::block(vec![
+                            Stmt::constant(
+                                &temp,
+                                Expr::call(reference(&helper), vec![reference(&value)]),
+                            ),
+                            Stmt::return_(reference(&temp)),
+                        ])],
+                        vec![Stmt::throw(Expr::string("too large"))],
+                    )],
+                ),
+            ],
+            vec![("run".into(), run)],
+        )
+        .unwrap();
+    assert_eq!(
+        run_module(
+            result.source(),
+            "console.log(m.run(3)); try {m.run(10);} catch(e) {console.log(e);}"
+        ),
+        "8\ntoo large\n"
+    );
+}
+
+#[test]
+fn all_binary_operators_lower_without_changing_operand_order() {
+    let mut module = ModuleBuilder::new();
+    let mut body = vec![];
+    let mut exports = vec![];
+    for (name, op) in [
+        ("add", Binary::Add),
+        ("sub", Binary::Sub),
+        ("mul", Binary::Mul),
+        ("div", Binary::Div),
+        ("rem", Binary::Rem),
+        ("eq", Binary::Equal),
+        ("ne", Binary::NotEqual),
+        ("lt", Binary::Less),
+        ("le", Binary::LessEqual),
+        ("gt", Binary::Greater),
+        ("ge", Binary::GreaterEqual),
+    ] {
+        let symbol = module.symbol(name).unwrap();
+        body.push(Stmt::function(
+            &symbol,
+            vec![],
+            vec![Stmt::return_(Expr::binary(op, num(8), num(2)))],
+        ));
+        exports.push((name.into(), symbol));
+    }
+    let generated = module.finish(body, exports).unwrap();
+    assert_eq!(
+        run_module(
+            generated.source(),
+            "console.log(JSON.stringify(['add','sub','mul','div','rem','eq','ne','lt','le','gt','ge'].map(k=>m[k]())));"
+        ),
+        "[10,6,16,4,0,false,true,false,false,true,true]\n"
+    );
+}
+
+#[test]
+fn foreign_symbols_are_rejected_even_when_their_printed_names_match() {
+    let mut first = ModuleBuilder::new();
+    let local = first.symbol("x").unwrap();
+    let mut second = ModuleBuilder::new();
+    let foreign = second.symbol("x").unwrap();
+    assert_eq!(local.generated_name(), foreign.generated_name());
+    assert_eq!(
+        first
+            .finish(vec![Stmt::constant(&foreign, num(1))], vec![])
+            .unwrap_err(),
+        BuildError::ForeignSymbol
+    );
+    assert_eq!(
+        second
+            .finish(
+                vec![
+                    Stmt::constant(&foreign, num(1)),
+                    Stmt::expression(reference(&local))
+                ],
+                vec![]
+            )
+            .unwrap_err(),
+        BuildError::ForeignSymbol
+    );
+}
+
+#[test]
+fn duplicate_bindings_and_parameters_are_rejected() {
+    let mut module = ModuleBuilder::new();
+    let x = module.symbol("x").unwrap();
+    assert!(matches!(
+        module.finish(
+            vec![
+                Stmt::constant(&x, num(1)),
+                Stmt::block(vec![Stmt::constant(&x, num(2))])
+            ],
+            vec![]
+        ),
+        Err(BuildError::DuplicateBinding(_))
+    ));
+    let mut module = ModuleBuilder::new();
+    let f = module.symbol("f").unwrap();
+    let p = module.symbol("p").unwrap();
+    assert!(matches!(
+        module.finish(vec![Stmt::function(&f, vec![p.clone(), p], vec![])], vec![]),
+        Err(BuildError::DuplicateBinding(_))
+    ));
+}
+
+#[test]
+fn lexical_escape_forward_reference_and_self_initialization_are_rejected() {
+    for mode in 0..4 {
+        let mut module = ModuleBuilder::new();
+        let x = module.symbol("x").unwrap();
+        let body = match mode {
+            0 => vec![
+                Stmt::block(vec![Stmt::constant(&x, num(1))]),
+                Stmt::expression(reference(&x)),
+            ],
+            1 => vec![Stmt::expression(reference(&x)), Stmt::constant(&x, num(1))],
+            2 => vec![Stmt::constant(&x, reference(&x))],
+            _ => vec![
+                Stmt::if_else(
+                    Expr::boolean(true),
+                    vec![Stmt::constant(&x, num(1))],
+                    vec![],
+                ),
+                Stmt::expression(reference(&x)),
+            ],
+        };
+        assert!(matches!(
+            module.finish(body, vec![]),
+            Err(BuildError::OutOfScope(_))
+        ));
+    }
+}
+
+#[test]
+fn exports_require_top_level_bindings_and_unique_valid_names() {
+    let mut module = ModuleBuilder::new();
+    let f = module.symbol("f").unwrap();
+    let x = module.symbol("x").unwrap();
+    assert!(matches!(
+        module.finish(
+            vec![Stmt::function(&f, vec![x.clone()], vec![])],
+            vec![("x".into(), x)]
+        ),
+        Err(BuildError::OutOfScope(_))
+    ));
+    let mut module = ModuleBuilder::new();
+    let x = module.symbol("x").unwrap();
+    assert!(matches!(
+        module.finish(
+            vec![Stmt::constant(&x, num(1))],
+            vec![("x".into(), x.clone()), ("x".into(), x)]
+        ),
+        Err(BuildError::DuplicateExport(_))
+    ));
+    let mut module = ModuleBuilder::new();
+    let x = module.symbol("x").unwrap();
+    assert!(matches!(
+        module.finish(
+            vec![Stmt::constant(&x, num(1))],
+            vec![("x;evil()".into(), x)]
+        ),
+        Err(BuildError::InvalidName(_))
+    ));
+}
+
+#[test]
+fn invalid_names_inexact_numbers_and_top_level_returns_are_rejected() {
+    let mut module = ModuleBuilder::new();
+    for name in [
+        "",
+        "return",
+        "class",
+        "await",
+        "eval",
+        "arguments",
+        "a-b",
+        "1x",
+        "x);evil(",
+        "x\n",
+    ] {
+        assert!(matches!(
+            module.symbol(name),
+            Err(BuildError::InvalidName(_))
+        ));
+    }
+    assert!(Expr::number(9_007_199_254_740_991).is_ok());
+    assert_eq!(
+        Expr::number(9_007_199_254_740_992).unwrap_err(),
+        BuildError::InexactNumber
+    );
+    assert_eq!(
+        module
+            .finish(vec![Stmt::return_(num(1))], vec![])
+            .unwrap_err(),
+        BuildError::ReturnOutsideFunction
+    );
+}
+
+#[test]
+fn recursion_and_multiple_export_aliases_keep_the_same_binding() {
+    let mut module = ModuleBuilder::new();
+    let f = module.symbol("f").unwrap();
+    let n = module.symbol("n").unwrap();
+    let generated = module
+        .finish(
+            vec![Stmt::function(
+                &f,
+                vec![n.clone()],
+                vec![Stmt::if_else(
+                    Expr::binary(Binary::Equal, reference(&n), num(0)),
+                    vec![Stmt::return_(num(42))],
+                    vec![Stmt::return_(Expr::call(
+                        reference(&f),
+                        vec![Expr::binary(Binary::Sub, reference(&n), num(1))],
+                    ))],
+                )],
+            )],
+            vec![("run".into(), f.clone()), ("alias".into(), f)],
+        )
+        .unwrap();
+    assert_eq!(
+        run_module(
+            generated.source(),
+            "console.log(m.run(3)); console.log(m.run === m.alias);"
+        ),
+        "42\ntrue\n"
+    );
+}
+
+#[test]
+fn call_operands_run_once_left_to_right_and_first_error_stops_evaluation() {
+    let mut module = ModuleBuilder::new();
+    let run = module.symbol("run").unwrap();
+    let left = module.symbol("callback").unwrap();
+    let right = module.symbol("callback").unwrap();
+    let generated = module
+        .finish(
+            vec![Stmt::function(
+                &run,
+                vec![left.clone(), right.clone()],
+                vec![Stmt::return_(Expr::binary(
+                    Binary::Sub,
+                    Expr::call(reference(&left), vec![]),
+                    Expr::call(reference(&right), vec![]),
+                ))],
+            )],
+            vec![("run".into(), run)],
+        )
+        .unwrap();
+    assert_eq!(
+        run_module(
+            generated.source(),
+            "let events=[]; console.log(m.run(()=>{events.push('left');return 8},()=>{events.push('right');return 2})); console.log(events.join(',')); events=[]; try {m.run(()=>{events.push('failed');throw 7},()=>{events.push('wrong');return 2})} catch(e) {console.log(e)} console.log(events.join(','));"
+        ),
+        "6\nleft,right\n7\nfailed\n"
+    );
+}
+
+#[test]
+fn statement_calls_and_boolean_literals_are_supported() {
+    let mut module = ModuleBuilder::new();
+    let run = module.symbol("run").unwrap();
+    let callback = module.symbol("callback").unwrap();
+    let generated = module
+        .finish(
+            vec![Stmt::function(
+                &run,
+                vec![callback.clone()],
+                vec![
+                    Stmt::expression(Expr::call(reference(&callback), vec![])),
+                    Stmt::return_(Expr::boolean(true)),
+                ],
+            )],
+            vec![("run".into(), run)],
+        )
+        .unwrap();
+    assert_eq!(
+        run_module(
+            generated.source(),
+            "let calls=0; console.log(m.run(()=>calls++)); console.log(calls);"
+        ),
+        "true\n1\n"
+    );
+}

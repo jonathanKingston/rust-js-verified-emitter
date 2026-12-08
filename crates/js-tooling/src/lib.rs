@@ -6,7 +6,13 @@
 
 use std::{fmt, ops::Range};
 
-pub use oxc::{allocator, ast, span, syntax};
+#[cfg(test)]
+use oxc::allocator;
+#[cfg(test)]
+use oxc::{ast, span, syntax};
+
+mod builders;
+pub use builders::{Binary, BuildError, Expr, GeneratedModule, ModuleBuilder, Stmt, Symbol};
 use oxc::{
     allocator::Allocator,
     ast::ast::Program,
@@ -52,7 +58,7 @@ pub struct Binding {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScopeReport {
     pub bindings: Vec<Binding>,
-    /// Unbound names are reported, not rejected: host-global policy is PR 2+.
+    /// Diagnostic parsing reports unbound names. Restricted generation rejects them.
     pub unresolved: Vec<String>,
 }
 
@@ -70,7 +76,7 @@ fn check_module(program: &Program<'_>) -> Result<(), Error> {
 /// Analyse a constructed or parsed module, including Oxc's semantic syntax checks.
 /// This mutates Oxc's interior analysis IDs. Call after completing AST construction.
 /// Oxc does not validate arbitrary AST construction or establish runtime semantics.
-pub fn analyse_program<'a>(program: &'a Program<'a>) -> Result<ScopeReport, Error> {
+pub(crate) fn analyse_program<'a>(program: &'a Program<'a>) -> Result<ScopeReport, Error> {
     check_module(program)?;
     let result = SemanticBuilder::new()
         .with_build_nodes(true)
@@ -133,9 +139,13 @@ pub fn analyse_module(source: &str) -> Result<ScopeReport, Error> {
 /// The emitted bytes are parsed and analysed too, so codegen cannot silently
 /// publish output rejected by this wrapper's own module checks.
 /// This is an integration check, not a proof or an independent parser check.
-pub fn generate_module<'a>(program: &'a Program<'a>) -> Result<String, Error> {
+pub(crate) fn generate_module<'a>(program: &'a Program<'a>) -> Result<String, Error> {
     analyse_program(program)?;
     let source = Codegen::new().build(program).code;
     analyse_module(&source)?;
     Ok(source)
 }
+
+#[cfg(test)]
+#[path = "oxc_tests.rs"]
+mod integration;
