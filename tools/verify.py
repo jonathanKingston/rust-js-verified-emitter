@@ -248,6 +248,8 @@ def main():
          "--target-dir", ROOT / "target/lint"])
     run(["cargo", "test", "--locked", "--manifest-path", "crates/core-ir/Cargo.toml",
          "--target-dir", ROOT / "target/lint"])
+    run(["cargo", "test", "--locked", "--manifest-path", "crates/backend-js/Cargo.toml",
+         "--target-dir", ROOT / "target/lint"])
     run(["bash", "tools/build.sh", args.aeneas_dir.resolve()])
     print("Lean checked scalar emission, LLBC checked addition, scalar branching, Rust model proofs, "
           "the counter JavaScript translation certificate, and the DOM boundary model.", flush=True)
