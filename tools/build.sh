@@ -25,6 +25,7 @@ artifacts=(counter.mjs counter.d.mts host.mjs host.d.mts scalar.mjs scalar-add.m
     dom-checked.mjs todo-entry.mjs todo-app.mjs)
 (
     cd "$app"
+    lean -DwarningAsError=true --root=proof proof/CoreScalar.lean
     lean -DwarningAsError=true --root=proof -o "$staged/ScalarEmitter.olean" proof/ScalarEmitter.lean
     export LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}"
     lean -DwarningAsError=true --root=proof -o "$staged/LlbcCheckedAdd.olean" proof/LlbcCheckedAdd.lean
