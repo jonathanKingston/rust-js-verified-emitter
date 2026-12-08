@@ -1,40 +1,86 @@
-# Isolated Oxc wrapper (shared backend PR 1)
+# Restricted Oxc builders (shared backend PRs 1–2)
 
-This standalone crate pins `oxc = "=0.162.0"` with only the codegen and
-semantic features requested and default features disabled. Its committed
-Cargo.lock pins the dependency closure; Oxc's transitive features/dependencies
-are still present. The repository's pinned Rust nightly satisfies Oxc's Rust
-1.98 minimum. Keep Oxc updates explicit and regenerate this lockfile deliberately.
+This standalone crate pins `oxc = "=0.162.0"` with codegen/semantic features,
+default features disabled, and a separate Cargo.lock. Transitive feature
+requirements still apply. Rust nightly-2026-11-25 satisfies Oxc's Rust 1.98
+minimum. No dependencies or lockfiles changed in PR 2.
 
-The production emitter has **no dependency** on this crate. No emission rule,
-binding, helper, template, generated artifact or existing Cargo lockfile changes.
-The wrapper is included in the normal Rust lint and verification entry points.
+The production emitter has **no dependency** on this crate. Its emission rules,
+bindings, templates and proofs remain unchanged. The existing lint/verification
+entry points already discover this crate's tests.
 
-## API
+## Public construction API
 
-- `ast`, `allocator`, `span`, `syntax`: Oxc types exposed through this crate for
-  initial integration; a restricted construction API is PR 2, not implemented here.
-- `analyse_module`: parse JavaScript as an ES module, reject fatal and recovered
-  parser diagnostics, then perform scope analysis with semantic syntax checks.
-- `analyse_program`: inspect a constructed AST's bindings and resolved-reference
-  ranges, including same-named shadowed bindings. Rejects non-JS/module profiles.
-- `generate_module`: scope-check a completed AST, print without transforms or
-  minification, and parse/scope-check the emitted bytes before returning them.
+`ModuleBuilder` allocates module-owned `Symbol` handles. `Expr` and `Stmt` have
+private representations; callers cannot inject Oxc nodes or raw source. PR 1's
+Oxc reexports and raw AST analysis/generation functions are now private. Its five
+low-level integration tests are retained as internal tests.
 
-Scope reports own their strings and UTF-8 byte ranges; they do not retain arena
-references. Ranges describe the input supplied to analysis, not durable symbol IDs.
-Synthetic ASTs with zero spans consequently have zero ranges; reparse output for
-real output locations. Unresolved names are reported, not forbidden. A future
-host-global/import policy must check them. Analysis writes Oxc's interior IDs;
-complete AST construction before calling it. Do not reuse stale analysis metadata.
+```rust
+use js_tooling::{Binary, Expr, ModuleBuilder, Stmt};
 
-The parser entry point validates source; generated functions are built directly
-as ASTs. There is no wrapper API for raw JavaScript fragments. Raw JS in integration
-tests is input/negative fixtures and the Node assertion harness, not runtime code.
+let mut module = ModuleBuilder::new();
+let function = module.symbol("calculate")?;
+let parameter = module.symbol("value")?;
+let result = module.finish(
+    vec![Stmt::function(&function, vec![parameter.clone()], vec![
+        Stmt::return_(Expr::binary(
+            Binary::Add, Expr::local(&parameter), Expr::number(1)?,
+        )),
+    ])],
+    vec![("calculate".into(), function)],
+)?;
+// result.source() contains the generated ES module.
+# Ok::<(), js_tooling::BuildError>(())
+```
+
+Supported syntax:
+
+- Exact nonnegative Number integer literals through `2^53−1`, Booleans, strings.
+- Symbol references, calls, arithmetic and strict equality/order comparisons.
+- Const declarations, named ordinary functions, blocks, if/else, return, throw,
+  expression statements, and named exports of top-level bindings.
+
+Names use a deliberately conservative ASCII identifier policy. Empty, malformed,
+reserved/strict-binding names reject. Generated local names include an allocated
+ID, so equal hints never shadow or capture each other. Export names are separately
+validated aliases; they do not create lexical bindings. String input is always
+literal data and Oxc handles escaping.
+
+No raw AST/source constructor, snippets, arbitrary global references, imports,
+member access, assignments, loops, async/generators or eval construct is exposed.
+Future host imports/intrinsics need their own explicit policy. Generated functions
+may receive callbacks as parameters; this API is not a hostile-code sandbox.
+`Binary` operations are JavaScript operations, **not checked Rust arithmetic**.
+Typed Core IR and overflow semantics belong to later PRs.
+
+## Validation and hygiene contract
+
+`finish` consumes the module builder and validates the complete construction tree:
+
+1. Every symbol belongs to this builder (private owner identity plus local ID).
+2. Every symbol binds at most once, including parameters and disjoint scopes.
+3. Every reference names a visible binding. Const initializers run before their
+   new binding becomes visible. Blocks/branches/functions cannot leak bindings.
+4. Declarations are admitted in order. Function self-recursion is supported;
+   forward references and later-declaration captures conservatively reject even
+   where JavaScript hoisting might allow them. Earlier outer bindings can be
+   captured by nested functions.
+5. Return occurs inside a function; exports name visible top-level bindings and
+   have unique valid external names.
+6. After lowering to Oxc AST, scope analysis/codegen/reparse must succeed with no
+   unresolved names. Parsed binding names and per-binding reference counts must
+   match the validator's expected map, with no duplicate generated binding names.
+
+The name supply is deterministic for the same allocation order; private owner
+identity never enters output. Source ranges in `GeneratedModule::scopes()` refer
+to emitted UTF-8 bytes. No Oxc arenas or mutable syntax escape.
+
+`analyse_module(source)` remains public for **diagnostics only**: it reports
+bindings/unresolved names and refuses all parser/semantic syntax diagnostics. It
+cannot turn source into `Expr`, `Stmt`, or `GeneratedModule`.
 
 ## Tests
-
-From the repository root:
 
 ```sh
 cargo fmt --manifest-path crates/js-tooling/Cargo.toml --all --check
@@ -42,23 +88,25 @@ cargo test --locked --manifest-path crates/js-tooling/Cargo.toml --target-dir ta
 cargo clippy --locked --manifest-path crates/js-tooling/Cargo.toml --all-targets --target-dir target/lint -- -D warnings
 ```
 
-Node is required (the production CI already pins it). Tests construct an exported
-function and string literal without parsing snippets; check arithmetic precedence,
-escaping and literal values with V8; exercise import and nested-shadow resolution;
-and reject fatal parser errors, recovered errors, semantic syntax errors and wrong
-source profiles. Node `--check` is independent of Oxc; Node execution checks the
-emitted module too. No browser timing or large benchmark is involved.
+Tests cover repeated hints and nested captures, foreign symbols with identical
+printed names, duplicate bindings/parameters/exports, lexical escape, forward and
+self-initializer refusal, invalid/reserved names, exact numeric limits, literal
+injection, deterministic generation, every binary operator, calls, branches,
+blocks, recursion, throws and effect/error order. Public-API tests load the actual
+ES modules in Node through data URLs; PR 1's V8 syntax check is retained. Compile-
+fail doctests check that raw expressions, low-level Oxc generation/types and
+forged symbols are unavailable. Test fixture/harness JS is not emitted runtime code.
 
-## Trust and proof boundary
+## Proof boundary and next obligations
 
-This is tooling integration, not a new compiler-correctness theorem. Oxc's AST,
-semantic analysis, codegen and parser are trusted dependencies. Printing and
-reparsing with Oxc is not an independent equivalence proof or full AST round-trip
-certificate. Semantic analysis does not establish Rust typing, range, ownership,
-effect or arbitrary constructed-AST validity. The wrapper does not promise to
-catch every malformed hand-built AST or unresolved/temporal-dead-zone use.
+This PR states invariants and checks them in Rust; it adds **no Lean theorem**.
+The remaining general obligations are name-supply injectivity, validator soundness
+for lexical scope/initialization, and binder/reference-preserving lowering to the
+actual Oxc AST. The parsed name/count comparison is a useful integration check,
+not a per-expression equivalence certificate or proof of evaluation order.
 
-No existing Lean theorem is extended or replaced. Core IR semantics, checked
-arithmetic lowering, intended-binding validation and the concrete AST/source
-bridge belong to subsequent PRs. Minification, transformers, bundling and scope
-mangling are deliberately absent from this path.
+Oxc AST, semantic analysis, printer/parser and native JS execution remain trusted.
+Same-tool printing/reparsing is not an independent proof. Tests exercise Node's
+independent parser/engine but cannot establish universal semantic preservation.
+No existing Lean guarantee is broadened. Host capabilities, Rust type/range/effect
+preservation, checked arithmetic and source/minifier bridges remain separate work.

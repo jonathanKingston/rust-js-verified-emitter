@@ -3,7 +3,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-use js_tooling::{
+use crate::{
     Phase,
     allocator::{Allocator, ArenaVec},
     analyse_module, analyse_program,
