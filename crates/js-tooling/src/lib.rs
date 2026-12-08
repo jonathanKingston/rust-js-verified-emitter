@@ -1,0 +1,141 @@
+//! Pinned Oxc integration for the future shared JavaScript backend.
+//!
+//! This crate is not linked into the production emitter. It supplies syntax and
+//! scope tooling, not Rust typing, ownership validation, or a correctness proof.
+//! Parsing is for validation; generated programs should be constructed as ASTs.
+
+use std::{fmt, ops::Range};
+
+pub use oxc::{allocator, ast, span, syntax};
+use oxc::{
+    allocator::Allocator,
+    ast::ast::Program,
+    codegen::Codegen,
+    parser::Parser,
+    semantic::SemanticBuilder,
+    span::{GetSpan, SourceType},
+};
+
+/// The exact direct dependency release; transitive versions live in Cargo.lock.
+pub const OXC_VERSION: &str = "0.162.0";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Parse,
+    Scope,
+    SourceType,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Error {
+    pub phase: Phase,
+    pub diagnostics: Vec<String>,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}: {}", self.phase, self.diagnostics.join("; "))
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// One binding and the source ranges of references resolving to it.
+/// Ranges are UTF-8 byte offsets, not persistent IDs or source certificates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Binding {
+    pub name: String,
+    pub declaration: Range<u32>,
+    pub references: Vec<Range<u32>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopeReport {
+    pub bindings: Vec<Binding>,
+    /// Unbound names are reported, not rejected: host-global policy is PR 2+.
+    pub unresolved: Vec<String>,
+}
+
+fn check_module(program: &Program<'_>) -> Result<(), Error> {
+    let ty = program.source_type;
+    if !ty.is_module() || !ty.is_javascript() || ty.is_jsx() {
+        return Err(Error {
+            phase: Phase::SourceType,
+            diagnostics: vec!["expected a JavaScript module without JSX".into()],
+        });
+    }
+    Ok(())
+}
+
+/// Analyse a constructed or parsed module, including Oxc's semantic syntax checks.
+/// This mutates Oxc's interior analysis IDs. Call after completing AST construction.
+/// Oxc does not validate arbitrary AST construction or establish runtime semantics.
+pub fn analyse_program<'a>(program: &'a Program<'a>) -> Result<ScopeReport, Error> {
+    check_module(program)?;
+    let result = SemanticBuilder::new()
+        .with_build_nodes(true)
+        .with_check_syntax_error(true)
+        .build(program);
+    if !result.diagnostics.is_empty() {
+        return Err(Error {
+            phase: Phase::Scope,
+            diagnostics: result.diagnostics.iter().map(ToString::to_string).collect(),
+        });
+    }
+    let semantic = result.semantic;
+    let scoping = semantic.scoping();
+    let bindings = scoping
+        .symbol_ids()
+        .map(|id| {
+            let span = scoping.symbol_span(id);
+            let mut references: Vec<_> = semantic
+                .symbol_references(id)
+                .map(|reference| {
+                    let span = semantic.nodes().get_node(reference.node_id()).span();
+                    span.start..span.end
+                })
+                .collect();
+            references.sort_by_key(|span| (span.start, span.end));
+            Binding {
+                name: scoping.symbol_name(id).into(),
+                declaration: span.start..span.end,
+                references,
+            }
+        })
+        .collect();
+    let mut unresolved: Vec<_> = scoping
+        .root_unresolved_references()
+        .keys()
+        .map(|name| name.to_string())
+        .collect();
+    unresolved.sort();
+    Ok(ScopeReport {
+        bindings,
+        unresolved,
+    })
+}
+
+/// Parse an ES module and reject *all* parser diagnostics, including recovered
+/// errors, before running scope analysis with semantic syntax checks enabled.
+pub fn analyse_module(source: &str) -> Result<ScopeReport, Error> {
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, source, SourceType::mjs()).parse();
+    if parsed.fatal_error || !parsed.diagnostics.is_empty() {
+        return Err(Error {
+            phase: Phase::Parse,
+            diagnostics: parsed.diagnostics.iter().map(ToString::to_string).collect(),
+        });
+    }
+    analyse_program(&parsed.program)
+}
+
+/// Print a module after scope/syntax analysis. No minifier or transformer runs.
+/// The emitted bytes are parsed and analysed too, so codegen cannot silently
+/// publish output rejected by this wrapper's own module checks.
+/// This is an integration check, not a proof or an independent parser check.
+pub fn generate_module<'a>(program: &'a Program<'a>) -> Result<String, Error> {
+    analyse_program(program)?;
+    let source = Codegen::new().build(program).code;
+    analyse_module(&source)?;
+    Ok(source)
+}

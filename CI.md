@@ -17,6 +17,7 @@ ES-module emitter and to Aeneas for Lean model generation.
 | Lean | `lean-toolchain`: `leanprover/lean4:v4.36.0` |
 | Lean dependencies | The release bundle's `lake-manifest.json` revisions and matching Mathlib cache |
 | Elan installer | `v4.5.0` |
+| Oxc wrapper | `=0.162.0`; separate `crates/js-tooling/Cargo.lock` |
 | Node / Python | `24.22.1` / `3.12.12` |
 | TypeScript and npm formatter | `package-lock.json`, installed with `npm ci --include=dev` |
 | Chromium | Chrome for Testing headless shell `131.0.6778.85`, Linux x86-64 |
@@ -30,9 +31,13 @@ repeatable verification recipe, not a hermetic or bit-reproducible OS image.
 ## Checks retained
 
 - The pinned `rustfmt` and Clippy check the counter crate, emitter, both browser
-  crates, and the standalone host and scanner. Clippy treats warnings as errors
+  crates, the isolated Oxc wrapper, and the standalone host and scanner. Clippy
+  treats warnings as errors
   and rejects debug macros, unfinished implementations, and undocumented
   unsafe blocks.
+- The isolated Oxc wrapper tests construct ASTs, generate and reparse modules,
+  inspect scope resolution, reject syntax errors, and independently check/execute
+  generated JavaScript in Node. The production emitter does not depend on Oxc.
 - Lean scalar lowering/printing proofs and Aeneas counter bounds proofs.
 - Exact counter JavaScript translation certificate, including its bounds corollary,
   18 mutation rejections, and a forged-certificate rejection.
