@@ -101,8 +101,13 @@ enum StmtKind {
     Return(Expr),
     Throw(Expr),
     Expression(Expr),
+    RustPanic,
 }
 impl Stmt {
+    /// Fixed Rust panic intrinsic; no arbitrary global/constructor access.
+    pub fn rust_panic() -> Self {
+        Self(StmtKind::RustPanic)
+    }
     pub fn constant(symbol: &Symbol, value: Expr) -> Self {
         Self(StmtKind::Const(symbol.clone(), value))
     }
@@ -213,6 +218,7 @@ impl ModuleBuilder {
             owner: &self.owner,
             bound: BTreeSet::new(),
             expected: BTreeMap::new(),
+            panic_used: false,
         };
         let mut visible = BTreeSet::new();
         validator.statements(&body, &mut visible, false)?;
@@ -265,7 +271,12 @@ impl ModuleBuilder {
             .iter()
             .map(|b| (b.name.clone(), b.references.len()))
             .collect();
-        if !scopes.unresolved.is_empty()
+        if scopes.unresolved
+            != if validator.panic_used {
+                vec!["Error".to_string()]
+            } else {
+                vec![]
+            }
             || actual.len() != scopes.bindings.len()
             || actual != validator.expected
         {
@@ -341,6 +352,7 @@ struct Validator<'a> {
     owner: &'a Arc<()>,
     bound: BTreeSet<usize>,
     expected: BTreeMap<String, usize>,
+    panic_used: bool,
 }
 impl Validator<'_> {
     fn owned(&self, symbol: &Symbol) -> Result<(), BuildError> {
@@ -395,6 +407,7 @@ impl Validator<'_> {
     ) -> Result<(), BuildError> {
         for statement in body {
             match &statement.0 {
+                StmtKind::RustPanic => self.panic_used = true,
                 StmtKind::Const(symbol, expr) => {
                     self.expr(expr, visible)?;
                     self.bind(symbol, visible)?;
@@ -475,6 +488,25 @@ fn lower_statements<'a>(body: &[Stmt], ast: &AstBuilder<'a>) -> ArenaVec<'a, Sta
 }
 fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
     match &stmt.0 {
+        StmtKind::RustPanic => Statement::new_throw_statement(
+            SPAN,
+            Expression::new_new_expression(
+                SPAN,
+                Expression::new_identifier(SPAN, "Error", ast),
+                None,
+                ArenaVec::from_array_in(
+                    [Argument::from(Expression::new_string_literal(
+                        SPAN,
+                        "Rust panic",
+                        None,
+                        ast,
+                    ))],
+                    ast,
+                ),
+                ast,
+            ),
+            ast,
+        ),
         StmtKind::Const(symbol, expr) => Statement::new_variable_declaration(
             SPAN,
             VariableDeclarationKind::Const,

@@ -103,3 +103,15 @@ asks the kernel to accept a forged parse certificate; it must fail.
 
 `python3 tools/verify.py --aeneas-dir ... --chrome ...` runs this build plus the
 existing scalar, native differential, TypeScript, rejection, and browser checks.
+
+## Opt-in Core/Oxc counter artifact
+
+PR 5 adds a separate `CoreCounterValidation.lean` parser/reference AST and
+`CoreCounterArtifact.lean` exact-byte certificate for `dist/counter-core.mjs`.
+It reuses the interpreter and the Aeneas model above, proving both exports and
+the mutable wrapper's bounds corollary. The complete arithmetic-helper preamble
+is byte-checked and interpreted through existing mathematical primitive contracts;
+this does not establish native ECMAScript arithmetic/Error semantics. Seventeen
+mutations and a forged certificate exercise the new validator. The original
+validator and artifact remain unchanged. See [scalar admission and remaining
+proof obligations](emitter/SCALAR-CORE.md) for the precise scope.

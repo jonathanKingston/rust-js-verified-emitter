@@ -124,3 +124,162 @@ fn add_helper(module: &mut ModuleBuilder, name: &Symbol) -> Result<Stmt, BuildEr
         ],
     ))
 }
+
+/// Private scalar kernel for integration into a guarded LLBC module.
+#[derive(Debug)]
+pub struct PrivateScalarModule {
+    pub module: GeneratedModule,
+    pub entry_name: String,
+}
+/// u32/Boolean acyclic scalar control. Public admission remains in the LLBC shim.
+pub fn lower_scalar_private(
+    function: &ValidatedFunction,
+) -> Result<PrivateScalarModule, LoweringError> {
+    use core_ir::{Comparison, Type};
+    let ir = function.ir();
+    let accepted = |t: Type| matches!(t, Type::Bool | Type::UInt(UInt::U32));
+    if !accepted(ir.result) || ir.parameters.iter().any(|t| !accepted(*t)) {
+        return Err(LoweringError::UnsupportedSignature);
+    }
+    let mut add = false;
+    let mut sub = false;
+    for b in &ir.blocks {
+        for i in &b.instructions {
+            match i.operation {
+                Operation::Literal(Value::Bool(_))
+                | Operation::Literal(Value::UInt { ty: UInt::U32, .. })
+                | Operation::Copy(_)
+                | Operation::Not(_) => {}
+                Operation::Compare { ty, .. } if accepted(ty) => {}
+                Operation::Binary {
+                    ty: UInt::U32,
+                    op: Arithmetic::Add,
+                    overflow: Overflow::Checked,
+                    ..
+                } => add = true,
+                Operation::Binary {
+                    ty: UInt::U32,
+                    op: Arithmetic::Sub,
+                    overflow: Overflow::Checked,
+                    ..
+                } => sub = true,
+                _ => return Err(LoweringError::UnsupportedOperation(i.result)),
+            }
+        }
+        if matches!(b.terminator, Terminator::Trap(_)) {
+            return Err(LoweringError::UnsupportedControlFlow);
+        }
+    }
+    let mut m = ModuleBuilder::new();
+    let mut decls = vec![];
+    let mut helpers = BTreeMap::new();
+    for (needed, subtract) in [(add, false), (sub, true)] {
+        if needed {
+            let f = m.symbol(if subtract {
+                "checkedSubU32"
+            } else {
+                "checkedAddU32"
+            })?;
+            let a = m.symbol("left")?;
+            let b = m.symbol("right")?;
+            let result = m.symbol("sum")?;
+            decls.push(Stmt::function(
+                &f,
+                vec![a.clone(), b.clone()],
+                vec![
+                    Stmt::constant(
+                        &result,
+                        Expr::binary(
+                            if subtract { Binary::Sub } else { Binary::Add },
+                            Expr::local(&a),
+                            Expr::local(&b),
+                        ),
+                    ),
+                    Stmt::if_else(
+                        Expr::binary(
+                            if subtract {
+                                Binary::Less
+                            } else {
+                                Binary::Greater
+                            },
+                            Expr::local(&result),
+                            Expr::number(if subtract { 0 } else { u64::from(u32::MAX) })?,
+                        ),
+                        vec![Stmt::rust_panic()],
+                        vec![],
+                    ),
+                    Stmt::return_(Expr::local(&result)),
+                ],
+            ));
+            helpers.insert(subtract, f);
+        }
+    }
+    let mut blocks = BTreeMap::new();
+    for index in (0..ir.blocks.len()).rev() {
+        let block = &ir.blocks[index];
+        let name = m.symbol("block")?;
+        let mut vars = BTreeMap::new();
+        let mut params = vec![];
+        let mut body = vec![];
+        for &(v, _) in &block.parameters {
+            let p = m.symbol("argument")?;
+            vars.insert(v, p.clone());
+            params.push(p);
+        }
+        for i in &block.instructions {
+            let expr = match i.operation {
+                Operation::Literal(Value::UInt { value, .. }) => Expr::number(value)?,
+                Operation::Literal(Value::Bool(b)) => Expr::boolean(b),
+                Operation::Copy(v) => Expr::local(&vars[&v]),
+                Operation::Not(v) => {
+                    Expr::binary(Binary::Equal, Expr::local(&vars[&v]), Expr::boolean(false))
+                }
+                Operation::Compare {
+                    op, left, right, ..
+                } => Expr::binary(
+                    match op {
+                        Comparison::Equal => Binary::Equal,
+                        Comparison::NotEqual => Binary::NotEqual,
+                        Comparison::Less => Binary::Less,
+                        Comparison::LessEqual => Binary::LessEqual,
+                        Comparison::Greater => Binary::Greater,
+                        Comparison::GreaterEqual => Binary::GreaterEqual,
+                    },
+                    Expr::local(&vars[&left]),
+                    Expr::local(&vars[&right]),
+                ),
+                Operation::Binary {
+                    op, left, right, ..
+                } => Expr::call(
+                    Expr::local(&helpers[&matches!(op, Arithmetic::Sub)]),
+                    vec![Expr::local(&vars[&left]), Expr::local(&vars[&right])],
+                ),
+                _ => unreachable!("admitted scalar operation"),
+            };
+            let v = m.symbol("value")?;
+            body.push(Stmt::constant(&v, expr));
+            vars.insert(i.result, v);
+        }
+        let edge = |e: &core_ir::Edge| {
+            Expr::call(
+                Expr::local(&blocks[&e.target.0]),
+                e.arguments.iter().map(|v| Expr::local(&vars[v])).collect(),
+            )
+        };
+        body.push(match &block.terminator {
+            Terminator::Return(v) => Stmt::return_(Expr::local(&vars[v])),
+            Terminator::Jump(e) => Stmt::return_(edge(e)),
+            Terminator::Branch { condition, yes, no } => Stmt::if_else(
+                Expr::local(&vars[condition]),
+                vec![Stmt::return_(edge(yes))],
+                vec![Stmt::return_(edge(no))],
+            ),
+            _ => unreachable!("trap refused"),
+        });
+        decls.push(Stmt::function(&name, params, body));
+        blocks.insert(index, name);
+    }
+    let entry_name = blocks[&0].generated_name().to_owned();
+    let module = m.finish(decls, vec![])?;
+    Ok(PrivateScalarModule { module, entry_name })
+}

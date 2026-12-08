@@ -248,8 +248,8 @@ pub struct Statement {
 
 #[derive(Deserialize)]
 pub enum StatementKind {
-    StorageLive(IgnoredAny),
-    StorageDead(IgnoredAny),
+    StorageLive(Id),
+    StorageDead(Id),
     PlaceMention(IgnoredAny),
     Borrowck(Borrowck),
     Assign(Place, Rvalue),
@@ -268,7 +268,7 @@ pub enum StatementKind {
 
 #[derive(Deserialize)]
 pub enum Borrowck {
-    FakeRead(IgnoredAny),
+    FakeRead(Place),
 }
 
 #[derive(Deserialize)]
@@ -432,6 +432,8 @@ pub enum Scrutinee {
 
 #[derive(Deserialize)]
 pub struct Bindings {
+    #[serde(default)]
+    pub scalar_core_root: Option<String>,
     #[serde(default)]
     pub owned_collections: bool,
     #[serde(default)]

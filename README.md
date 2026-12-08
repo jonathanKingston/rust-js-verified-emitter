@@ -6,6 +6,10 @@ This prototype compiles ordinary Rust to JavaScript ES modules through Charon's 
 
 The generated Rust render function calls two manifest-declared ES-module imports. The handwritten host module implements them with `d3-format` and a real DOM text update. Page setup, event registration, and the count held by the page are ordinary JavaScript. This example exercises module imports and typed Rust FFI signatures while keeping browser bindings small.
 
+The shared-backend experiment also emits `dist/counter-core.mjs`: an explicitly
+selected scalar kernel passes through typed Core IR and restricted Oxc AST/codegen.
+Default output stays unchanged. See [the opt-in path, tests and proof limits](emitter/SCALAR-CORE.md).
+
 ## Run the included browser build
 
 The project ZIP includes a generated browser build. If you cloned the Git repository, follow [Rebuild and verify](#rebuild-and-verify) first to generate `dist/`.

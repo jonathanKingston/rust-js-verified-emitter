@@ -2,8 +2,8 @@
 
 This isolated backend consumes `core_ir::ValidatedFunction`, constructs code with
 PR 2's restricted builders, and uses Oxc AST/codegen/parser/scope checks through
-`js-tooling`. The production emitter does not depend on it. No frontend, browser
-boundary, scalar helper or existing output is replaced.
+`js-tooling`. PR 5 adds an explicit opt-in dependency from the LLBC emitter; default compiler
+output remains unchanged. See [the scalar path](../../emitter/SCALAR-CORE.md).
 
 ## Admission and API
 
@@ -67,8 +67,8 @@ remain explicit refusal cases. Raw JS appears only in the test runner, not
 maintained generated helper/runtime templates.
 
 The backend has only local Core IR and js-tooling dependencies; Oxc remains
-pinned to 0.162.0. Its own lockfile pins the dependency closure. Existing package
-manifests and lockfiles remain unchanged. The standard lint, verification and
+pinned to 0.162.0. Its own lockfile pins the dependency closure. PR 5 adds the emitter path dependencies and their pinned lockfile closure;
+the backend and js-tooling Oxc pins remain unchanged. The standard lint, verification and
 Lean build entry points include the new crate/models.
 
 ## Initial Lean proofs
@@ -92,3 +92,14 @@ Still open: Rust admission/lowering correspondence, concrete helper AST structur
 Oxc binding/printer preservation, native Number arithmetic and the thrown-token
 representation, frontend typing/effects and public boundary composition. These
 are model proofs and execution evidence, not a verified Rust-to-JavaScript path.
+
+## PR 5 private scalar DAG API
+
+`lower_scalar_private` accepts validated acyclic u32/Boolean Core functions with
+literals/copies/not, comparisons, checked add/sub, branches/jumps and returns.
+It returns an unexported module and its generated entry name for composition
+inside an existing checked wrapper. Unsupported operations and trap terminators
+refuse. Reverse declaration order satisfies conservative lexical admission;
+explicit function arguments carry block values simultaneously. Native Rust-panic
+Error helpers are AST-built and differ deliberately from PR 4's private token ABI.
+See the emitter scalar-path document for integration tests and proof boundaries.

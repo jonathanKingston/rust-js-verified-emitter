@@ -1,0 +1,14 @@
+<!doctype html><meta charset="utf-8"><p id="result">RUNNING</p><script type="module">
+import { update, update_mut } from '../dist/counter-core.mjs';
+try {
+  for (const count of [0,1,9,10,11,2147483648,4294967295]) for (const up of [false,true]) {
+    const expected=up?(count<10?count+1:count):(count>0?count-1:count);
+    if(update(count,up)!==expected||update_mut(count,up)!==expected)throw Error('value');
+  }
+  for (const fn of [update,update_mut]) {
+    let refused=false;try{fn(-1,true)}catch(e){refused=e instanceof RangeError}if(!refused)throw Error('u32 guard');
+    refused=false;try{fn(1,1)}catch(e){refused=e instanceof TypeError}if(!refused)throw Error('bool guard');
+  }
+  document.getElementById('result').textContent='CORE COUNTER PASS';
+} catch(e) {document.getElementById('result').textContent=String(e);throw e;}
+</script>

@@ -1,0 +1,4 @@
+{
+  "scalar_core_root": "update_count",
+  "exports": { "update_count": "update" }
+}
