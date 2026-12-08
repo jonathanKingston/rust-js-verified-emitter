@@ -12,7 +12,7 @@ clippy_flags=(
     -D unsafe_op_in_unsafe_fn
 )
 
-for manifest in Cargo.toml emitter/Cargo.toml browser-rust/Cargo.toml crates/js-tooling/Cargo.toml; do
+for manifest in Cargo.toml emitter/Cargo.toml browser-rust/Cargo.toml crates/js-tooling/Cargo.toml crates/core-ir/Cargo.toml; do
     cargo fmt --manifest-path "$manifest" --all --check
     cargo clippy --manifest-path "$manifest" --locked --workspace --all-targets \
         --target-dir "$PWD/target/lint" -- "${clippy_flags[@]}"

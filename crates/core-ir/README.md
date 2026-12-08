@@ -1,0 +1,115 @@
+# Typed scalar Core IR (shared backend PR 3)
+
+A standalone, dependency-free Rust crate for shared scalar semantics. Neither
+frontend nor the production emitter consumes it yet. It does not depend on Oxc;
+JavaScript lowering is a subsequent PR. The isolated Oxc crate is unchanged.
+
+## Types and operations
+
+`Type` is Boolean or unsigned u8/u32/usize. Every validated function has an explicit
+`PointerWidth::Bits32` or `Bits64` profile; usize is never inferred from the machine
+running the interpreter. Signatures, block parameters and values carry types.
+
+Instructions are ordered SSA definitions: literals, copies, Boolean not,
+width-directed binary arithmetic, comparisons, and unsigned casts. Comparison
+results are Boolean. Booleans admit only equality/inequality, not ordering.
+Arithmetic explicitly selects checked or wrapping overflow behaviour:
+
+| Operation | Checked | Wrapping |
+| --- | --- | --- |
+| add/multiply | Overflow traps | Reduce modulo `2^width` |
+| subtract | Underflow traps | Reduce modulo `2^width` |
+| divide/remainder | Zero-divisor traps | Same unsigned result and zero trap |
+| cast | Always unsigned modular conversion to target width | Same |
+
+No JS Number/BigInt representation appears here. The reference interpreter uses
+u64 payloads and u128 intermediates. Every admitted operand is below `2^64`, so
+addition and multiplication fit u128; subtraction uses explicit underflow handling.
+Results are bounded before conversion to u64. This is an exact Rust reference,
+not a JavaScript arithmetic implementation. Floating point, signed arithmetic,
+calls, heap/reference operations, loops and source adapters are not admitted.
+
+## Control flow and validation
+
+A function consists of a signature and indexed blocks. Block zero is entry.
+Each block has typed parameters, ordered instructions and one explicit return,
+jump, Boolean branch or trap terminator. Jumps carry argument ValueIds, not AST
+expressions. They transfer all saved values into a fresh block environment.
+
+`Function::validate(profile)` consumes raw IR and returns an immutable
+`ValidatedFunction` with private fields. Only that type exposes `execute`.
+Validation checks **all blocks**, including unreachable blocks:
+
+- Entry block parameters agree with the function signature.
+- IDs bind once globally; within each block only parameters and preceding
+  instructions are visible. Cross-block uses require explicit edge arguments.
+- Arithmetic widths, Boolean operations, comparison domains, cast sources,
+  branch conditions and return types agree.
+- Literals satisfy their width/profile bounds.
+- Edge targets exist and argument counts/types match target block parameters.
+- Every edge moves to a strictly later block. Loops are deliberately refused,
+  giving this initial interpreter a finite execution bound without a fuel policy.
+
+The interpreter authenticates argument count, types and ranges before entering
+any block, runs instructions in order, preserves the first trap, and executes
+only the selected branch. A `Value::UInt` may be constructed with an invalid raw
+payload, but validation and runtime argument admission reject it before arithmetic.
+Expected traps and invalid foreign arguments are distinct error variants.
+
+```rust
+use core_ir::*;
+let u32_type = Type::UInt(UInt::U32);
+let function = Function {
+    parameters: vec![u32_type, u32_type],
+    result: u32_type,
+    blocks: vec![Block {
+        parameters: vec![(ValueId(0), u32_type), (ValueId(1), u32_type)],
+        instructions: vec![Instruction {
+            result: ValueId(2),
+            operation: Operation::Binary {
+                ty: UInt::U32, op: Arithmetic::Add, overflow: Overflow::Checked,
+                left: ValueId(0), right: ValueId(1),
+            },
+        }],
+        terminator: Terminator::Return(ValueId(2)),
+    }],
+}.validate(PointerWidth::Bits32)?;
+assert_eq!(function.execute(&[
+    Value::UInt { ty: UInt::U32, value: 20 },
+    Value::UInt { ty: UInt::U32, value: 22 },
+])?, Value::UInt { ty: UInt::U32, value: 42 });
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+## Tests and commands
+
+```sh
+cargo test --locked --manifest-path crates/core-ir/Cargo.toml --target-dir target/lint
+cargo clippy --locked --manifest-path crates/core-ir/Cargo.toml --all-targets --target-dir target/lint -- -D warnings
+lean -DwarningAsError=true --root=proof proof/CoreScalar.lean
+```
+
+Tests include all 65,536 byte operand pairs for five operations in both modes
+(655,360 arithmetic comparisons), edge/seeded full-width native u32/u64 oracles
+(including both usize profiles and values beyond Number exactness), casts,
+Booleans, branch selection, saved block-argument permutation, first-trap ordering,
+argument admission and invalid IR. A compile-fail doctest prevents construction
+of a validated handle. These checks are integrated into the existing Rust lint,
+`tools/verify.py`, and `tools/build.sh` entry points.
+
+## Initial Lean proofs and their limits
+
+`proof/CoreScalar.lean` models unsigned arithmetic over natural numbers with
+explicit `Except` errors. General lemmas establish successful checked result
+bounds; add/multiply overflow and subtract underflow; zero-divisor errors;
+division/remainder result bounds; modular range preservation; widening identity;
+checked/wrapping agreement on successful checked values; and first-error/lazy
+branch identities. It uses Std only, with warnings as errors and printed axiom
+ledgers. No custom axioms, admissions or sorry statements are introduced.
+
+These are model proofs, **not** proofs that this Rust crate implements them.
+Still open: validator type preservation, block-local/dominance reasoning, saved
+argument transfer, interpreter progress/preservation, u128/native arithmetic
+refinement, and the connection from actual Rust definitions to the Lean model.
+There is no frontend correctness, JS lowering or end-to-end Rust-to-JS/Wasm claim.
+Physical resource failure behaviour is outside the scalar model.
