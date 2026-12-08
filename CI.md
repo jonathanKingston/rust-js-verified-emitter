@@ -58,6 +58,15 @@ repeatable verification recipe, not a hermetic or bit-reproducible OS image.
 - Native Rust versus emitted JavaScript over 30 transitions per entry point and
   JavaScript scalar-input rejection.
 - TypeScript checking of generated declarations.
+- Todo model regressions against native Rust for the shipped module and all four
+  combinations of readable and compact locals (with owned collections enabled).
+  All four add-only runtime combinations must explicitly refuse Todo's non-add
+  scalar operations. Each admitted profile also runs four fixed seeds
+  of 600 actions against an independent JavaScript behavior model, checking every
+  return value, filtered view, saved snapshot and detached copy after each action.
+- Chromium TodoMVC editing, routing, reload/persistence recovery, single and bulk
+  actions (including empty filtered views), later event-loop callbacks and DOM
+  listener cleanup.
 - Unsupported Rust remainder rejected by the emitter.
 - A real Chromium DOM, npm formatter import, both counter bounds, explicit and
   bounds-check panic paths, and counter clicks after the next event-loop turn.

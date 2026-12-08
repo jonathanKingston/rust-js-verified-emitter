@@ -1,7 +1,9 @@
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from itertools import product
 from pathlib import Path
 import argparse
+import json
 import os
 import re
 import shutil
@@ -239,6 +241,42 @@ def verify_dom_rust_types(rust_env, temp):
     print("Rust rejected using an Event where an Element operation is required.")
 
 
+def verify_todo(bundle, rust_env, temp):
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    for runtime in ["scalar.mjs", "scalar-add.mjs"]:
+        shutil.copyfile(ROOT / "dist" / runtime, temp / runtime)
+    native = temp / "todo-native"
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/todo_native.rs", "-o", native], env=rust_env)
+    llbc = extract_fixture("todo", bundle, rust_env, temp, ROOT / "src/todo.rs")
+    # All currently supported local-output modes, plus the actual shipped module.
+    # New output modes should extend this matrix when they land.
+    modules = [("shipped", ROOT / "dist/todo.mjs")]
+    flags = ["readable_locals", "compact_locals", "checked_add_only"]
+    for values in product([False, True], repeat=len(flags)):
+        options = dict(zip(flags, values))
+        name = "-".join(flag for flag, enabled in options.items() if enabled) or "default"
+        bindings = temp / f"todo-{name}.json"
+        bindings.write_text(json.dumps({"owned_collections": True, **options}))
+        module = temp / f"todo-{name}.mjs"
+        command = [ROOT / "target/emitter/debug/llbc-emit-js", llbc, module, bindings]
+        if options["checked_add_only"]:
+            # Todo also uses non-add scalar operations. This restricted runtime
+            # must refuse them rather than silently emit incorrect helpers.
+            result = subprocess.run(command, text=True, capture_output=True)
+            if (result.returncode == 0 or module.exists()
+                    or "add-only runtime requested for a non-add scalar operation" not in result.stderr):
+                raise SystemExit(f"Todo add-only profile was not rejected: {name}\n{result.stderr}")
+            print(f"Emitter rejected unsupported todo output profile: {name}", flush=True)
+            continue
+        run(command)
+        modules.append((name, module))
+    for name, module in modules:
+        print(f"Checking todo output profile: {name}", flush=True)
+        run(["node", "tools/todo.mjs", native, module])
+        run(["node", "tools/todo_sequences.mjs", native, module])
+
+
 def main():
     parser = argparse.ArgumentParser(description="Check Rust, generated JavaScript, Lean and the DOM.")
     parser.add_argument("--aeneas-dir", type=Path, required=True, help="unpacked pinned Aeneas release")
@@ -281,10 +319,7 @@ def main():
         verify_numeric_enum(bundle, native_env, temp)
         verify_try_from_enum(bundle, native_env, temp)
         verify_dom_rust_types(native_env, temp)
-        todo_native = temp / "todo-native"
-        run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
-             "tools/todo_native.rs", "-o", todo_native], env=native_env)
-        run(["node", "tools/todo.mjs", todo_native])
+        verify_todo(bundle, native_env, temp)
         verify_rejection("unsupported", "remainder: unsupported rvalue: BinaryOp",
                          bundle, native_env, temp)
         verify_rejection("unsupported_match", "signed_match: unsupported LLBC shape: unknown variant `Signed`",

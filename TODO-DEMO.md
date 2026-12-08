@@ -81,6 +81,19 @@ The suite rejects altered host signatures, invalid JS argument and result types,
 stale or wrong-kind DOM handles, and using an event as an element in Rust.
 Chromium exercises the app's behavior, persistence failures and listener removal.
 
+These checks are checked in as `tools/todo.mjs`, `tools/todo_sequences.mjs` and
+`browser/todo/test.html`, and run through `tools/verify.py` in the main CI gate.
+The model tests cover the shipped build and all four combinations of readable
+and compact locals, with owned collections enabled. The four corresponding
+add-only runtime profiles must explicitly refuse Todo's non-add operations.
+Four deterministic seeds replay 2,400 steps per profile against both native Rust
+and an independent JavaScript behavior
+model. Every step checks the change flag, rows, counts, filter, snapshot, stable
+IDs and copy isolation. Failure messages include the seed and step for replay.
+New emitter output modes should join this matrix when they land. Prototype-only
+representations need their own ABI tests before integration. Finite execution
+tests complement the proofs; they cannot guarantee that TodoMVC never breaks.
+
 ## Browser payload
 
 The page loads one generated ES module, `dist/todo-app.mjs`. The compact
