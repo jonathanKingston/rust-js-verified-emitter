@@ -48,11 +48,11 @@ def rustBindings : String :=
   s!"pub const CHECKED_U32_ADD: &str = {reprStr checkedU32Add.alias};\n" ++
   s!"pub const STRICT_EQ: &str = {reprStr ScalarBranching.Equality.eq.token};\n" ++
   s!"pub const STRICT_NE: &str = {reprStr ScalarBranching.Equality.ne.token};\n" ++
-  "pub const CHECKED_ADD_IMPORT: &str =\n" ++
-  "    r#\"import { " ++ checkedU32Add.exportName ++ " as " ++ checkedU32Add.alias ++
+  "pub const CHECKED_ADD_IMPORT: &str = r#\"import { " ++
+  checkedU32Add.exportName ++ " as " ++ checkedU32Add.alias ++
   " } from \"./scalar.mjs\";\"#;\n" ++
-  "pub const ADD_ONLY_IMPORT: &str =\n" ++
-  "    r#\"import { " ++ checkedU32Add.exportName ++ " as " ++ checkedU32Add.alias ++
+  "pub const ADD_ONLY_IMPORT: &str = r#\"import { " ++
+  checkedU32Add.exportName ++ " as " ++ checkedU32Add.alias ++
   " } from \"./scalar-add.mjs\";\"#;\n" ++
   "pub const SCALAR_IMPORT: &str =\n" ++
   "    r#\"import { " ++ checkedU32Add.exportName ++ " as " ++ checkedU32Add.alias ++

@@ -94,6 +94,10 @@ fn target_id(event: &Event) -> Option<u32> {
     }
 }
 
+#[expect(
+    clippy::redundant_pattern_matching,
+    reason = "Option::is_some is outside the emitter subset"
+)]
 fn matches(event: &Event, selector: &str) -> bool {
     match event.closest(selector) {
         Some(_) => true,
@@ -112,6 +116,10 @@ fn add(app: &mut App, event: &Event) {
     }
 }
 
+#[expect(
+    clippy::single_match,
+    reason = "Charon lowers if let to an Option switch with a fallback, outside the emitter subset"
+)]
 fn change(app: &mut App, event: &Event) {
     match event.closest(".toggle-all") {
         Some(toggle) => {
@@ -150,6 +158,10 @@ fn begin_edit(app: &mut App, event: &Event) {
     }
 }
 
+#[expect(
+    clippy::single_match,
+    reason = "Charon lowers if let to an Option switch with a fallback, outside the emitter subset"
+)]
 fn finish_edit(app: &mut App, event: &Event, save: bool) {
     let id = match app.editing {
         Some(id) => id,
@@ -176,6 +188,10 @@ fn finish_edit(app: &mut App, event: &Event, save: bool) {
     }
 }
 
+#[expect(
+    clippy::redundant_pattern_matching,
+    reason = "Option::is_some is outside the emitter subset"
+)]
 fn keyboard(app: &mut App, event: &Event) {
     let editing = match app.editing {
         Some(_) => true,
@@ -246,6 +262,10 @@ pub fn on_event(app: &mut App, code: u32, handle: u32) {
     }
 }
 
+#[expect(
+    clippy::len_zero,
+    reason = "Vec::is_empty is outside the emitter subset"
+)]
 pub fn unmount(app: &mut App) {
     while 0 < app.listeners.len() {
         app.listeners.remove(0).remove();

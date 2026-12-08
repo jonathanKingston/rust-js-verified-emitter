@@ -29,6 +29,10 @@ repeatable verification recipe, not a hermetic or bit-reproducible OS image.
 
 ## Checks retained
 
+- The pinned `rustfmt` and Clippy check the counter crate, emitter, both browser
+  crates, and the standalone host and scanner. Clippy treats warnings as errors
+  and rejects debug macros, unfinished implementations, and undocumented
+  unsafe blocks.
 - Lean scalar lowering/printing proofs and Aeneas counter bounds proofs.
 - Exact counter JavaScript translation certificate, including its bounds corollary,
   18 mutation rejections, and a forged-certificate rejection.
@@ -45,6 +49,12 @@ CI fails on any stage failure. The suite's output is retained as an Actions
 artifact, including on verification failure. Dependency-install failures remain
 visible in the corresponding Actions step logs.
 
+Run `bash tools/lint_rust.sh` by itself for the Rust checks. The browser and
+scanner use item-level lint expectations when the suggested Rust lowers to a
+shape outside the supported LLBC subset. The gate reports stale expectations
+as errors. The verification suite separately exercises the intentionally
+unsupported Rust fixtures and checks the generated bindings and proof artifacts.
+
 ## Reproduce on Linux x86-64
 
 From a clean checkout, install Node and Python at the versions above, rustup, and
@@ -53,6 +63,7 @@ the Ubuntu system libraries listed in the workflow. Then:
 ```sh
 bash tools/setup_ci.sh /path/to/empty-toolchain-folder
 source /path/to/empty-toolchain-folder/env.sh
+bash tools/lint_rust.sh
 npm ci --include=dev
 python3 tools/prepare_proof.py "$AENEAS_DIR"
 python3 tools/verify.py --aeneas-dir "$AENEAS_DIR" --chrome "$CHROME" --chrome-no-sandbox

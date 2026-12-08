@@ -146,9 +146,8 @@ pub fn dispatch(model: &mut Model, code: u32, id: u32, input: &str) -> bool {
         ModelAction::Toggle => toggle(model, id),
         ModelAction::Remove => remove(model, id),
         ModelAction::SetFilter => {
-            match Filter::try_from(id) {
-                Ok(filter) => set_filter(model, filter),
-                Err(_) => {}
+            if let Ok(filter) = Filter::try_from(id) {
+                set_filter(model, filter);
             }
             false
         }
