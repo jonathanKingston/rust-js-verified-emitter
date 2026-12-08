@@ -5,8 +5,9 @@
 x86-64 checkout without dependency/build caches or pre-generated `dist/` files.
 The workflow uses read-only repository permissions and immutable action SHAs.
 
-The compiler architecture is unchanged: Charon LLBC is passed directly to the Rust
-ES-module emitter and to Aeneas for Lean model generation.
+Charon LLBC feeds the Rust ES-module emitter and Aeneas Lean model generation.
+An explicit opt-in counter scalar kernel additionally passes through validated
+Core IR and restricted Oxc builders; default output remains unchanged.
 
 ## Pinned inputs
 
@@ -37,7 +38,7 @@ repeatable verification recipe, not a hermetic or bit-reproducible OS image.
   unsafe blocks.
 - The isolated Oxc wrapper tests construct ASTs, generate and reparse modules,
   inspect scope resolution, reject syntax errors, and independently check/execute
-  generated JavaScript in Node. The production emitter does not depend on Oxc.
+  generated JavaScript in Node. The opt-in scalar path uses Oxc through the same restricted builders.
 - The scalar Core IR tests cover validation, exhaustive byte arithmetic, full-width
   integer/cast boundaries and ordered branch/block execution. Initial Lean scalar
   range/error/cast models are checked with warnings as errors; they do not verify
@@ -49,6 +50,10 @@ repeatable verification recipe, not a hermetic or bit-reproducible OS image.
 - Lean scalar lowering/printing proofs and Aeneas counter bounds proofs.
 - Exact counter JavaScript translation certificate, including its bounds corollary,
   18 mutation rejections, and a forged-certificate rejection.
+- The opt-in Core counter artifact receives a separate exact-byte Lean certificate
+  for both exports and bounds, with 17 parser/kernel mutation checks; fresh renamed
+  LLBC/native/Core/Node parity, full-width counter comparisons, refusal regressions
+  and a functional Chromium document exercise the path.
 - Checked scalar exports compared with BigInt over 49 operand pairs.
 - Native Rust versus emitted JavaScript over 30 transitions per entry point and
   JavaScript scalar-input rejection.
@@ -86,6 +91,8 @@ git diff --exit-code -- proof/generated
 The headless browser uses `--no-sandbox` in the isolated CI job; the suite's
 ordinary local browser invocation can retain the browser sandbox.
 
-This milestone adds no Rust constructs and no new semantic theorems. The current
-accepted/rejected compiler subset and formal assumptions remain those documented
-in `README.md`, `EMISSION-PROOF.md`, and `TRANSLATION-VALIDATION.md`.
+The default compiler subset retains the assumptions documented in `README.md`,
+`EMISSION-PROOF.md`, and `TRANSLATION-VALIDATION.md`. The opt-in scalar subset,
+artifact-specific certificates and outstanding general/native-JavaScript proof
+obligations are documented in `emitter/SCALAR-CORE.md`. The fixed helper bytes are
+interpreted using mathematical primitive contracts, not proved ECMAScript semantics.

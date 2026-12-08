@@ -2,6 +2,7 @@ mod emitter;
 mod llbc;
 mod option_bindings;
 mod scalar_bindings;
+mod scalar_core;
 
 use std::{env, fs, path::Path, process::ExitCode};
 

@@ -10,6 +10,7 @@ import tempfile
 import threading
 
 from test_typed_host import verify_typed_host
+from verify_scalar_core import verify as verify_scalar_core
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -28,6 +29,7 @@ def verify_browser(chrome, no_sandbox, profile):
             flags = ["--no-sandbox"] if no_sandbox else []
             root = f"http://127.0.0.1:{server.server_port}"
             checks = [
+                ("browser/core-counter-test.html", "CORE COUNTER PASS", "Chromium passed the Core/Oxc counter and admission checks."),
                 ("browser/test.html", "BROWSER PASS",
                  "Chromium passed counter bounds, npm interop, and recovery from both Rust panics."),
                 ("browser/todo/test.html", "TODO BROWSER PASS",
@@ -250,6 +252,7 @@ def main():
          "--target-dir", ROOT / "target/lint"])
     run(["cargo", "test", "--locked", "--manifest-path", "crates/backend-js/Cargo.toml",
          "--target-dir", ROOT / "target/lint"])
+    run(["cargo", "test", "--locked", "--manifest-path", "emitter/Cargo.toml", "--target-dir", ROOT / "target/lint"])
     run(["bash", "tools/build.sh", args.aeneas_dir.resolve()])
     print("Lean checked scalar emission, LLBC checked addition, scalar branching, Rust model proofs, "
           "the counter JavaScript translation certificate, and the DOM boundary model.", flush=True)
@@ -270,6 +273,7 @@ def main():
         shutil.copyfile(ROOT / "dist/scalar.mjs", temp / "scalar.mjs")
         shutil.copyfile(ROOT / "dist/scalar-add.mjs", temp / "scalar-add.mjs")
         run(["node", "tools/checked_add.mjs", emit_fixture("checked_add", bundle, native_env, temp)])
+        verify_scalar_core(ROOT, bundle, native_env, temp)
         verify_branching(bundle, native_env, temp)
         verify_scanner(bundle, native_env, temp)
         typed_host = extract_fixture("typed_host", bundle, native_env, temp)

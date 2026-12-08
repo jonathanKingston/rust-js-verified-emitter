@@ -5,8 +5,8 @@ default features disabled, and a separate Cargo.lock. Transitive feature
 requirements still apply. Rust nightly-2026-11-25 satisfies Oxc's Rust 1.98
 minimum. No dependencies or lockfiles changed in PR 2.
 
-The production emitter has **no dependency** on this crate. Its emission rules,
-bindings, templates and proofs remain unchanged. The existing lint/verification
+The PR 5 opt-in LLBC scalar path uses this crate through backend-js. Default
+compiler output remains unchanged. The existing lint/verification
 entry points already discover this crate's tests.
 
 ## Public construction API
@@ -69,7 +69,9 @@ Typed Core IR and overflow semantics belong to later PRs.
 5. Return occurs inside a function; exports name visible top-level bindings and
    have unique valid external names.
 6. After lowering to Oxc AST, scope analysis/codegen/reparse must succeed with no
-   unresolved names. Parsed binding names and per-binding reference counts must
+   unresolved names, except the fixed builtin `Error` when `Stmt::rust_panic()` is
+   used. That closed intrinsic emits `throw new Error("Rust panic")`; it accepts
+   no source, expression or global name. Parsed binding names and per-binding reference counts must
    match the validator's expected map, with no duplicate generated binding names.
 
 The name supply is deterministic for the same allocation order; private owner

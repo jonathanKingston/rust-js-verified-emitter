@@ -20,7 +20,7 @@ fi
 
 staged=$(mktemp -d)
 trap 'rm -rf -- "$staged"' EXIT
-artifacts=(counter.mjs counter.d.mts host.mjs host.d.mts scalar.mjs scalar-add.mjs
+artifacts=(counter-core.mjs counter-core.d.mts counter.mjs counter.d.mts host.mjs host.d.mts scalar.mjs scalar-add.mjs
     scanner.mjs scanner.d.mts todo.mjs todo.d.mts todo-dom.mjs todo-dom.d.mts
     dom-checked.mjs todo-entry.mjs todo-app.mjs)
 (
@@ -65,6 +65,7 @@ artifacts=(counter.mjs counter.d.mts host.mjs host.d.mts scalar.mjs scalar-add.m
     cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter"
     emitter="$app/target/emitter/debug/llbc-emit-js"
     "$emitter" "$staged/counter.llbc" "$staged/counter.mjs" bindings.json
+    "$emitter" "$staged/counter.llbc" "$staged/counter-core.mjs" core-counter-bindings.json
     "$emitter" "$staged/host.llbc" "$staged/host.mjs" bindings.json
     "$emitter" "$staged/scanner.llbc" "$staged/scanner.mjs" scanner-bindings.json
     "$emitter" "$staged/todo.llbc" "$staged/todo.mjs" todo-bindings.json
@@ -105,11 +106,17 @@ done
             "$1/dist/counter.mjs" "$1/proof/generated/CounterArtifact.lean"
         lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/CounterArtifact.lean"
         python3 "$2/tools/test_validation.py" "$1/dist/counter.mjs" "$2/proof/ValidateCounterMain.lean"
+        lean -DwarningAsError=true --root="$2/proof" -o "$1/CoreCounterValidation.olean" "$2/proof/CoreCounterValidation.lean"
+        lean -DwarningAsError=true --run "$2/proof/ValidateCoreCounterMain.lean" \
+            "$1/dist/counter-core.mjs" "$1/proof/generated/CoreCounterArtifact.lean"
+        lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/CoreCounterArtifact.lean"
+        python3 "$2/tools/test_core_counter_validation.py" "$1/dist/counter-core.mjs" "$2/proof/ValidateCoreCounterMain.lean"
     ' _ "$staged" "$app"
 )
 mkdir -p "$app/dist" "$app/proof/generated"
 cp "$staged/Counter.lean" "$app/proof/generated/Counter.lean"
 cp "$staged/proof/generated/CounterArtifact.lean" "$app/proof/generated/CounterArtifact.lean"
+cp "$staged/proof/generated/CoreCounterArtifact.lean" "$app/proof/generated/CoreCounterArtifact.lean"
 for artifact in "${artifacts[@]}"; do
     cp "$staged/dist/$artifact" "$app/dist/"
 done

@@ -337,3 +337,56 @@ fn export_injection_is_refused_without_any_raw_source_path() {
         ));
     }
 }
+
+#[test]
+fn scalar_dag_preserves_branch_transfer_and_native_error_contract() {
+    use backend_js::lower_scalar_private;
+    let f = Function {
+        parameters: vec![ty(), ty(), Type::Bool],
+        result: ty(),
+        blocks: vec![
+            Block {
+                parameters: vec![(id(0), ty()), (id(1), ty()), (id(2), Type::Bool)],
+                instructions: vec![],
+                terminator: Terminator::Branch {
+                    condition: id(2),
+                    yes: Edge {
+                        target: BlockId(1),
+                        arguments: vec![id(1), id(0)],
+                    },
+                    no: Edge {
+                        target: BlockId(2),
+                        arguments: vec![id(0), id(1)],
+                    },
+                },
+            },
+            Block {
+                parameters: vec![(id(3), ty()), (id(4), ty())],
+                instructions: vec![instruction(
+                    5,
+                    Operation::Binary {
+                        ty: UInt::U32,
+                        op: Arithmetic::Sub,
+                        overflow: Overflow::Checked,
+                        left: id(3),
+                        right: id(4),
+                    },
+                )],
+                terminator: Terminator::Return(id(5)),
+            },
+            Block {
+                parameters: vec![(id(6), ty()), (id(7), ty())],
+                instructions: vec![instruction(8, add(6, 7))],
+                terminator: Terminator::Return(id(8)),
+            },
+        ],
+    };
+    let generated = lower_scalar_private(&validated(f)).unwrap();
+    let source = format!(
+        "{}\nexport {{ {} as run }};",
+        generated.module.source(),
+        generated.entry_name
+    );
+    let file = ModuleFile::new(&source);
+    assert_eq!(file.run(&format!("{LOAD}console.log(m.run(2,9,true));console.log(m.run(2,9,false));for(const args of [[9,2,true],[4294967295,1,false]]){{try{{m.run(...args);throw 7}}catch(e){{console.log(e instanceof Error);console.log(e.message)}}}}"),""),"7\n11\ntrue\nRust panic\ntrue\nRust panic\n");
+}

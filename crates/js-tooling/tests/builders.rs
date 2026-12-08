@@ -422,3 +422,27 @@ fn statement_calls_and_boolean_literals_are_supported() {
         "true\n1\n"
     );
 }
+
+#[test]
+fn rust_panic_is_a_fixed_intrinsic_and_cannot_be_shadowed_by_a_hint() {
+    let mut m = ModuleBuilder::new();
+    let error = m.symbol("Error").unwrap();
+    let run = m.symbol("run").unwrap();
+    let module = m
+        .finish(
+            vec![
+                Stmt::constant(&error, num(1)),
+                Stmt::function(&run, vec![], vec![Stmt::rust_panic()]),
+            ],
+            vec![("run".into(), run)],
+        )
+        .unwrap();
+    assert_eq!(module.scopes().unresolved, ["Error"]);
+    assert_eq!(
+        run_module(
+            module.source(),
+            "try{m.run()}catch(e){console.log(e instanceof Error);console.log(e.message)}"
+        ),
+        "true\nRust panic\n"
+    );
+}

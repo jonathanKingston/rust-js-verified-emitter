@@ -289,6 +289,21 @@ impl Module {
     }
 
     fn emit(&self) -> Result<(String, String)> {
+        if let Some(root) = &self.bindings.scalar_core_root
+            && self
+                .functions
+                .values()
+                .filter(|d| {
+                    d.item_meta.is_local
+                        && !d.item_meta.is_extern
+                        && d.src == "Normal"
+                        && short_name(&d.item_meta).ok() == Some(root.as_str())
+                })
+                .count()
+                != 1
+        {
+            return Err("scalar Core root must resolve uniquely".into());
+        }
         let mut emission = Emission::default();
         let mut outputs = Vec::new();
         let mut declarations = Vec::new();
@@ -1762,6 +1777,26 @@ impl<'a> FunctionEmitter<'a> {
         } else {
             None
         };
+        if self.module.bindings.scalar_core_root.as_deref()
+            == Some(short_name(&self.decl.item_meta)?)
+        {
+            let core = crate::scalar_core::lower(self.decl)?;
+            let generated = backend_js::lower_scalar_private(&core).map_err(|e| e.to_string())?;
+            lines.push(format!(
+                "  return {}({});",
+                generated.entry_name,
+                args.join(", ")
+            ));
+            lines.push("}".into());
+            return Ok((
+                format!(
+                    "{}\n\n{}",
+                    generated.module.source().trim_end(),
+                    lines.join("\n")
+                ),
+                typing,
+            ));
+        }
         let declaration = lines.len();
         self.block(&body.body, 1, &mut lines)?;
         let local_names: Vec<_> = by_index
