@@ -167,6 +167,11 @@ impl CompilationUnit {
     pub fn profile(&self) -> PointerWidth {
         self.functions[0].profile()
     }
+    /// Create a fresh typed storage context. Handles are internal interpreter
+    /// identities, not a new public JavaScript boundary requirement.
+    pub fn record_storage(&self) -> crate::RecordStorage {
+        crate::RecordStorage::new(Arc::clone(&self.records), self.profile())
+    }
     pub fn records(&self) -> &[RecordLayout] {
         &self.records
     }
