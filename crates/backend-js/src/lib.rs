@@ -131,7 +131,7 @@ pub struct PrivateScalarModule {
     pub module: GeneratedModule,
     pub entry_name: String,
 }
-/// u32/Boolean acyclic scalar control. Public admission remains in the LLBC shim.
+/// u32/Boolean/Unit acyclic control; callers supply the public boundary.
 pub fn lower_scalar_private(
     function: &ValidatedFunction,
 ) -> Result<PrivateScalarModule, LoweringError> {
@@ -149,7 +149,7 @@ fn scalar_into(
 ) -> Result<js_tooling::Symbol, LoweringError> {
     use core_ir::{Comparison, Type};
     let ir = function.ir();
-    let accepted = |t: Type| matches!(t, Type::Bool | Type::UInt(UInt::U32));
+    let accepted = |t: Type| matches!(t, Type::Unit | Type::Bool | Type::UInt(UInt::U32));
     if !accepted(ir.result) || ir.parameters.iter().any(|t| !accepted(*t)) {
         return Err(LoweringError::UnsupportedSignature);
     }
@@ -161,7 +161,8 @@ fn scalar_into(
         }
         for i in &b.instructions {
             match i.operation {
-                Operation::Literal(Value::Bool(_))
+                Operation::Literal(Value::Unit)
+                | Operation::Literal(Value::Bool(_))
                 | Operation::Literal(Value::UInt { ty: UInt::U32, .. })
                 | Operation::Copy(_)
                 | Operation::Not(_) => {}
@@ -242,6 +243,7 @@ fn scalar_into(
         }
         for i in &block.instructions {
             let expr = match i.operation {
+                Operation::Literal(Value::Unit) => Expr::unit(),
                 Operation::Literal(Value::UInt { value, .. }) => Expr::number(value)?,
                 Operation::Literal(Value::Bool(b)) => Expr::boolean(b),
                 Operation::Copy(v) => Expr::local(&vars[&v]),

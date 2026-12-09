@@ -7,6 +7,7 @@ set_option Aeneas.customDoElab false
 open Lean Lean.Meta AeneasScalar
 private def head (e : Expr) (declName : Name) (arity : Nat) : Bool := e.isAppOfArity declName arity
 private def scalar (e : Expr) : MetaM Scalar := do
+  if ← isDefEq e (mkConst ``Unit) then return .unit
   if ← isDefEq e (mkConst ``Aeneas.Std.U32) then return .u32
   if ← isDefEq e (mkConst ``Bool) then return .bool
   throwError "unsupported scalar signature: {e}"
@@ -29,6 +30,7 @@ private partial def expression (ctx : List (Option ScalarExpr)) (fuel : Nat) (e 
   if let .bvar i := e then
     let some (some value) := ctx[i]? | throwError "out-of-scope or unsupported scalar value"
     return value
+  if e == mkConst ``Unit.unit then return .unit
   if e == mkConst ``Bool.true then return .boolean true
   if e == mkConst ``Bool.false then return .boolean false
   if head e ``Aeneas.Std.U32.ofNat 2 then
@@ -115,8 +117,9 @@ private partial def reify (ctx : List (Option ScalarExpr)) (locals fuel : Nat) (
     let .lam _ binderType body .default := continuation | throwError "expected explicit scalar bind continuation"
     if head value ``Aeneas.Std.massert 2 then
       unless ← isDefEq binderType (mkConst ``Unit) do throwError "expected assertion unit continuation"
-      return .branch (.atom (← proposition ctx fuel value.getAppArgs[0]!))
-        (← reify (none :: ctx) locals (fuel-1) body) .assertFail
+      return .bind .unit
+        (.branch (.atom (← proposition ctx fuel value.getAppArgs[0]!)) (.ret .unit) .assertFail)
+        (← reify (some (.local locals) :: ctx) (locals+1) (fuel-1) body)
     let ty ← scalar binderType
     return .bind ty (← reify ctx locals (fuel-1) value) (← reify (some (.local locals) :: ctx) (locals+1) (fuel-1) body)
   if head e ``HAdd.hAdd 6 then return .add (← expression ctx fuel a[4]!) (← expression ctx fuel a[5]!)
@@ -124,6 +127,7 @@ private partial def reify (ctx : List (Option ScalarExpr)) (locals fuel : Nat) (
   if head e ``Aeneas.Std.Result.fail 2 && a[1]! == mkConst ``Aeneas.Std.Error.panic then return .panic
   throwError "unsupported functional operation/effect: {e}"
 private def termExpr : ScalarExpr → String
+  | .unit => ".unit"
   | .param i => s!"(.param {i})"
   | .local i => s!"(.local {i})"
   | .literal v => s!"(.literal ⟨{v.val}, by decide⟩)"
@@ -137,7 +141,7 @@ private def termCondition : Condition → String
   | .atom a => s!"(.atom {termExpr a})"
   | .less a b => s!"(.less {termExpr a} {termExpr b})"
   | .greater a b => s!"(.greater {termExpr a} {termExpr b})"
-private def typeTerm : Scalar → String | .u32 => ".u32" | .bool => ".bool"
+private def typeTerm : Scalar → String | .unit => ".unit" | .u32 => ".u32" | .bool => ".bool"
 private def term : Tree → String
   | .ret a => s!"(.ret {termExpr a})"
   | .add a b => s!"(.add {termExpr a} {termExpr b})"
@@ -146,8 +150,8 @@ private def term : Tree → String
   | .bind ty value body => s!"(.bind {typeTerm ty} {term value} {term body})"
   | .panic => ".panic"
   | .assertFail => ".assertFail"
-private def typeName : Scalar → String | .u32 => "U32" | .bool => "Bool"
-private def valueCtor : Scalar → String | .u32 => "Value.uint" | .bool => "Value.boolean"
+private def typeName : Scalar → String | .unit => "Unit" | .u32 => "U32" | .bool => "Bool"
+private def valueCtor : Scalar → String | .unit => "Value.unit" | .u32 => "Value.uint" | .bool => "Value.boolean"
 private partial def declaration (e t : Expr) (params : List Scalar := []) : MetaM (List Scalar × Scalar × Tree) := do
   match e.consumeMData, t.consumeMData with
   | .lam _ ty body .default, .forallE _ _ rest .default =>

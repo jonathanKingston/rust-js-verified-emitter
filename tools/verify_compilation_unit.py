@@ -126,7 +126,7 @@ with tempfile.TemporaryDirectory() as folder:
     run([bundle / "aeneas", "-backend", "lean", llbc, "-dest", sequence, "-namespace", "ScalarConformance"])
     env = dict(os.environ, LEAN_PATH=str(sequence) + os.pathsep + os.environ["LEAN_PATH"])
     run(["lean", "-DwarningAsError=true", f"--root={sequence}", "-o", sequence / "Counter.olean", sequence / "Counter.lean"], env=env)
-    names = ["chain", "shared_join", "unused_check", "lazy_and", "lazy_or", "equal_u32", "different_u32", "equal_bool", "different_bool", "negate", "copied", "explicit_trap", "classify", "checked_subject", "match_result", "match_bool", "nested_matches", "fallback_binding", "selected_subject"]
+    names = ["chain", "shared_join", "unused_check", "lazy_and", "lazy_or", "equal_u32", "different_u32", "equal_bool", "different_bool", "negate", "copied", "explicit_trap", "classify", "checked_subject", "match_result", "match_bool", "nested_matches", "fallback_binding", "selected_subject", "noop", "checked_discard", "branch_unit", "unit_match", "unit_copy", "assert_unit", "unit_ignore"]
     declarations = []
     for name in names:
         out = sequence / f"dist/{name}.json"
@@ -147,10 +147,22 @@ with tempfile.TemporaryDirectory() as folder:
         refuses(["lean", "-DwarningAsError=true", dropped], env=env)
     finally:
         unused.write_text(original_unused)
+    argument_json = sequence / "dist/unit_argument.json"
+    argument_proof = sequence / "proof/generated/unit_argument.lean"
+    run(["lean", "-DwarningAsError=true", "--run", exporter, "Counter", "ScalarConformance.unit_argument", argument_json, argument_proof, "../../dist/unit_argument.json"], env=env)
+    run(["lean", "-DwarningAsError=true", argument_proof], env=env)
+    for frontend, source_input, root_name in [("llbc", llbc, "unit_argument"), ("aeneas", argument_json, "ScalarConformance.unit_argument")]:
+        config = sequence / f"{frontend}-unit-argument.json"
+        config.write_text(json.dumps(manifest([root_name], ["unit_argument"])))
+        out = sequence / f"{frontend}-unit-argument.mjs"
+        refuses([emitter, frontend, source_input, config, out], out)
+    config = sequence / "legacy-unit-argument.json"
+    config.write_text(json.dumps({"owned_collections": True, "export_only": ["unit_argument"]}))
+    refuses([root / "target/emitter/debug/llbc-emit-js", llbc, sequence / "legacy-unit-argument.mjs", config], sequence / "legacy-unit-argument.mjs")
     combined = sequence / "unit.json"
     combined.write_text(json.dumps({"version":1,"functions":declarations}))
     outputs = []
-    for frontend, selected in [("llbc", [n for n in names if n != "explicit_trap"]), ("aeneas", names)]:
+    for frontend, selected in [("llbc", [n for n in names if n not in {"explicit_trap", "assert_unit"}]), ("aeneas", names)]:
         roots = selected if frontend == "llbc" else [f"ScalarConformance.{n}" for n in selected]
         config = sequence / f"{frontend}.json"
         config.write_text(json.dumps(manifest(roots, selected)))
@@ -159,7 +171,7 @@ with tempfile.TemporaryDirectory() as folder:
         outputs.append(out)
     # Existing emitter control uses its established owned-scalar admission mode.
     legacy_config = sequence / "legacy.json"
-    legacy_config.write_text(json.dumps({"owned_collections": True}))
+    legacy_config.write_text(json.dumps({"owned_collections": True, "export_only": names}))
     legacy = sequence / "legacy.mjs"
     run([root / "target/emitter/debug/llbc-emit-js", llbc, legacy, legacy_config])
     shutil.copyfile(stage / "dist/scalar.mjs", sequence / "scalar.mjs")
@@ -169,18 +181,20 @@ with tempfile.TemporaryDirectory() as folder:
     config.write_text(json.dumps(manifest(["explicit_trap"], ["explicit_trap"])))
     refuses([emitter, "llbc", llbc, config, sequence / "refused.mjs"], sequence / "refused.mjs")
     driver = sequence / "native.rs"
-    signatures = [["x","y"],["x","y","b"],["x"],["b","x"],["b","x"],["x","y"],["x","y"],["b","c"],["b","c"],["b"],["x","b"],["x","b"],["x"],["x"],["x","y"],["x"],["x","y"],["x"],["x","y","b"]]
+    signatures = [["x","y"],["x","y","b"],["x"],["b","x"],["b","x"],["x","y"],["x","y"],["b","c"],["b","c"],["b"],["x","b"],["x","b"],["x"],["x"],["x","y"],["x"],["x","y"],["x"],["x","y","b"],[],["x"],["x","y","b"],["x"],[],["x","b"],["x"]]
     assert len(names) == len(signatures)
     calls = []
     for name, args in zip(names, signatures):
         arglist = ",".join(args)
         placeholders = ",".join(["{}"] * len(args))
-        calls.append('let result=std::panic::catch_unwind(||fixture::' + name + '(' + arglist + '));let result=result.map(|v|v.to_string()).unwrap_or_else(|_|"panic".into());println!("' + name + '|' + placeholders + '|{}",' + arglist + ',result);')
+        mapper = '|()|"unit".to_owned()' if name in {"noop", "checked_discard", "branch_unit", "unit_match", "unit_copy", "assert_unit", "unit_ignore"} else '|v|v.to_string()'
+        arguments = (arglist + ',' if args else '') + 'result'
+        calls.append('let result=std::panic::catch_unwind(||fixture::' + name + '(' + arglist + '));let result=result.map(' + mapper + ').unwrap_or_else(|_|"panic".into());println!("' + name + '|' + placeholders + '|{}",' + arguments + ');')
     driver.write_text('#[path=' + json.dumps(str(source)) + '] mod fixture;\nfn main(){std::panic::set_hook(Box::new(|_|{}));for x in [0u32,1,2,6,7,8,9,2147483648,u32::MAX-1,u32::MAX]{for y in [0u32,1,2,7,u32::MAX]{for b in [false,true]{for c in [false,true]{' + ''.join(calls) + '}}}}}')
     native = sequence / "native"
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on", driver, "-o", native])
     run(["node", root / "tools/scalar_conformance.mjs", native, *outputs])
     types = sequence / "types.mts"
-    types.write_text("import * as a from './aeneas.mjs'; import * as b from './llbc.mjs'; import * as c from './legacy.mjs';\nfor (const m of [a,b,c]) {const n:number=m.classify(7);const flag:boolean=m.match_bool(n);const selected:number=m.match_result(n,2);void flag;void selected;\n// @ts-expect-error Literal dispatch requires a u32 Number.\nm.classify(true);\n// @ts-expect-error Boolean match results are not Numbers.\nconst wrong:number=m.match_bool(7);void wrong;\n}\n")
+    types.write_text("import * as a from './aeneas.mjs'; import * as b from './llbc.mjs'; import * as c from './legacy.mjs';\nfor (const m of [a,b,c]) {const n:number=m.classify(7);const flag:boolean=m.match_bool(n);const selected:number=m.match_result(n,2);void flag;void selected;const unit:void=m.noop();const discarded:void=m.checked_discard(n);void unit;void discarded;\n// @ts-expect-error Unit results are not Numbers.\nconst wrongUnit:number=m.noop();void wrongUnit;\n// @ts-expect-error Literal dispatch requires a u32 Number.\nm.classify(true);\n// @ts-expect-error Boolean match results are not Numbers.\nconst wrong:number=m.match_bool(7);void wrong;\n}\n")
     run(["node", root / "node_modules/typescript/bin/tsc", "--noEmit", "--strict", "--module", "NodeNext", types])
-    print("Fresh sequencing, shared joins, comparisons, short-circuit and unused-overflow native parity passed; all 19 Aeneas source certificates checked, with the existing emitter as an additional control.", flush=True)
+    print("Fresh sequencing, shared joins, comparisons, short-circuit and unused-overflow native parity passed; all 26 Aeneas source certificates and the rejected public-unit-argument source certificate checked, with the existing emitter as an additional control.", flush=True)

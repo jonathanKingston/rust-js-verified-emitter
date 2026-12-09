@@ -106,6 +106,32 @@ theorem branch_true {α : Type} (yes no : Unit → Except Trap α) :
 theorem branch_false {α : Type} (yes no : Unit → Except Trap α) :
     branch false yes no = no () := rfl
 
+/- Returning Unit discards a successful payload, never the computation's error. -/
+def discard {α : Type} : Except Trap α → Except Trap Unit
+  | .ok _ => .ok ()
+  | .error error => .error error
+
+theorem discard_error {α : Type} (error : Trap) :
+    discard (α := α) (.error error) = .error error := rfl
+
+theorem discard_success_iff {α : Type} (value : Except Trap α) :
+    discard value = .ok () ↔ ∃ x, value = .ok x := by
+  cases value <;> simp [discard]
+
+theorem discard_checked_add (bound a b : Nat) :
+    discard (add bound a b) = if a + b < bound then .ok () else .error .overflow := by
+  simp only [add, bounded]
+  split <;> rfl
+
+theorem discard_branch {α : Type} (condition : Bool) (yes no : Unit → Except Trap α) :
+    discard (branch condition yes no) =
+      branch condition (fun u => discard (yes u)) (fun u => discard (no u)) := by
+  cases condition <;> rfl
+
+#print axioms discard_error
+#print axioms discard_success_iff
+#print axioms discard_checked_add
+#print axioms discard_branch
 #print axioms bounded_success
 #print axioms add_overflow
 #print axioms mul_overflow

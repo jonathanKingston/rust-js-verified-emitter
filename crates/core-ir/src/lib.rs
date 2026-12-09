@@ -35,11 +35,13 @@ impl UInt {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Type {
+    Unit,
     UInt(UInt),
     Bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Value {
+    Unit,
     UInt { ty: UInt, value: u64 },
     Bool(bool),
 }
@@ -48,12 +50,13 @@ impl Value {
         match self {
             Self::UInt { ty, .. } => Type::UInt(ty),
             Self::Bool(_) => Type::Bool,
+            Self::Unit => Type::Unit,
         }
     }
     fn in_range(self, profile: PointerWidth) -> bool {
         match self {
             Self::UInt { ty, value } => u128::from(value) < ty.modulus(profile),
-            Self::Bool(_) => true,
+            Self::Bool(_) | Self::Unit => true,
         }
     }
 }
@@ -310,7 +313,9 @@ fn operation_type(
             left,
             right,
         } => {
-            if ty == Type::Bool && !matches!(op, Comparison::Equal | Comparison::NotEqual) {
+            if matches!(ty, Type::Bool | Type::Unit)
+                && !matches!(op, Comparison::Equal | Comparison::NotEqual)
+            {
                 return Err(ValidationError::InvalidComparison);
             }
             expect(local, left, ty)?;
@@ -412,13 +417,13 @@ impl ValidatedFunction {
 fn integer(value: Value) -> u128 {
     match value {
         Value::UInt { value, .. } => u128::from(value),
-        Value::Bool(_) => unreachable!("validated unsigned operand"),
+        Value::Bool(_) | Value::Unit => unreachable!("validated unsigned operand"),
     }
 }
 fn boolean(value: Value) -> bool {
     match value {
         Value::Bool(value) => value,
-        Value::UInt { .. } => unreachable!("validated Boolean operand"),
+        Value::UInt { .. } | Value::Unit => unreachable!("validated Boolean operand"),
     }
 }
 fn evaluate(
@@ -484,6 +489,7 @@ fn evaluate(
             right,
         } => {
             let (a, b) = match ty {
+                Type::Unit => (0, 0),
                 Type::UInt(_) => (integer(values[&left]), integer(values[&right])),
                 Type::Bool => (
                     u128::from(boolean(values[&left])),

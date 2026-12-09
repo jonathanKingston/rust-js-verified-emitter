@@ -7,12 +7,14 @@ type Result<T> = std::result::Result<T, String>;
 #[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 enum Scalar {
+    Unit,
     U32,
     Bool,
 }
 impl Scalar {
     fn core(self) -> c::Type {
         match self {
+            Self::Unit => c::Type::Unit,
             Self::U32 => c::Type::UInt(c::UInt::U32),
             Self::Bool => c::Type::Bool,
         }
@@ -72,6 +74,10 @@ impl Lower {
             .checked_sub(1)
             .ok_or("scalar expression budget exceeded")?;
         match parts(v)? {
+            ("unit", []) => Ok((
+                self.push(out, c::Operation::Literal(c::Value::Unit)),
+                c::Type::Unit,
+            )),
             (tag @ ("param" | "local"), [index]) => {
                 let index = usize::try_from(index.as_u64().ok_or("expected value index")?)
                     .map_err(|_| "value index overflow")?;

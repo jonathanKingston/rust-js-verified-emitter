@@ -57,7 +57,8 @@ compiler preservation.
 | Checked u32 add/sub and comparisons | Implemented | Implemented, including shared bind continuations | General environment/Core preservation proofs remain open |
 | Boolean equality/not and short-circuit control | Implemented for call-free scalar expressions | Implemented with source certificates | Retain effectful short-circuit and unused-overflow regression tests |
 | Literal u32 matches with evaluated-once subjects | Implemented for call-free scalar subjects | Implemented for literal matchers with an exhaustive fallback | Calls/borrows inside subjects require their respective frontend features; resource limits remain |
-| Direct calls and unit-returning helpers | Missing | Missing | Typed unit/call signatures, call effects, stack/error order and target construction |
+| Unit values and unit-returning functions | Implemented | Implemented with source certificates | Public Unit arguments stay rejected, matching legacy; general environment/representation proofs remain open |
+| Direct calls and unit-returning helpers | Missing | Missing | Typed call signatures, dependency closure, call effects, stack/error order and target construction |
 | Scalar records, projections and local mutable borrows | Missing | Missing | Shared record/reference representation and alias-preserving mutation |
 | Fixed arrays, borrowed bytes/slices, u8 and bounded usize uses | Missing | Missing | Types, indexing/bounds, casts, lengths and alias/slice lifetime semantics |
 | Structured loops, break and continue | Missing | Missing | Cyclic/control IR, structured target lowering, loop-carried values |

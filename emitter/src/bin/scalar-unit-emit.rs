@@ -11,6 +11,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let module = backend_js::lower_unit(&unit)?;
     let ty = |t| match t {
         core_ir::Type::Bool => "boolean",
+        core_ir::Type::Unit => "void",
         _ => "number",
     };
     let declarations = unit
