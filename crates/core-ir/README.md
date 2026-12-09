@@ -202,3 +202,15 @@ transitions. This model counts blocks; the Rust interpreter counts instructions
 and terminators. The actual Rust validator/type-fact preservation, interpreter
 simulation, Oxc lowering and native JavaScript bridge remain open. No general
 loop termination or complete source-to-JavaScript verification is claimed.
+
+
+### Unit pointer profile
+
+Both raw closed-unit validation and assembly from independently validated,
+call-free functions require one pointer profile for the entire unit.
+`CompilationUnit::profile()` exposes that checked target contract. Mixed
+32/64-bit units refuse before reaching a backend, even when a particular member
+currently uses only u32. This prevents usize signatures, literals, guards and
+casts from acquiring different widths across members. Existing export-error
+precedence remains unchanged. Tests enforce the constructor invariant; actual
+Rust validator/type-fact preservation is still an open general proof obligation.

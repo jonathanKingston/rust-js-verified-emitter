@@ -33,6 +33,11 @@ pub enum UnitError {
         function: FunctionId,
         error: ValidationError,
     },
+    MixedPointerProfile {
+        function: FunctionId,
+        expected: PointerWidth,
+        actual: PointerWidth,
+    },
     NoFunctions,
     NoExports,
     UnknownFunction(FunctionId),
@@ -140,6 +145,16 @@ impl CompilationUnit {
                 return Err(UnitError::DuplicateExport(e.name.clone()));
             }
         }
+        let profile = functions[0].profile();
+        for (index, function) in functions.iter().enumerate().skip(1) {
+            if function.profile() != profile {
+                return Err(UnitError::MixedPointerProfile {
+                    function: FunctionId(index),
+                    expected: profile,
+                    actual: function.profile(),
+                });
+            }
+        }
         let records = Arc::clone(&functions[0].records);
         Ok(Self {
             functions,
@@ -147,6 +162,10 @@ impl CompilationUnit {
             boundary,
             records,
         })
+    }
+    /// All admitted members use this one explicit target pointer width.
+    pub fn profile(&self) -> PointerWidth {
+        self.functions[0].profile()
     }
     pub fn records(&self) -> &[RecordLayout] {
         &self.records
