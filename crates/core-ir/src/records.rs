@@ -37,6 +37,7 @@ impl RecordValue {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecordError {
+    ReferenceField { record: RecordId, field: usize },
     UnknownRecord(RecordId),
     DuplicateField { record: RecordId, name: String },
     RecursiveLayouts,
@@ -54,7 +55,13 @@ pub(crate) fn validate_layouts(layouts: &[RecordLayout]) -> Result<(), RecordErr
     let mut parents = vec![Vec::new(); layouts.len()];
     for (i, layout) in layouts.iter().enumerate() {
         let mut names = BTreeSet::new();
-        for field in &layout.fields {
+        for (index, field) in layout.fields.iter().enumerate() {
+            if matches!(field.ty, Type::RecordRef { .. }) {
+                return Err(RecordError::ReferenceField {
+                    record: RecordId(i),
+                    field: index,
+                });
+            }
             if !names.insert(&field.name) {
                 return Err(RecordError::DuplicateField {
                     record: RecordId(i),
@@ -124,6 +131,7 @@ pub(crate) fn check_value(
                     return Err(ValueError::Range);
                 }
             }
+            Value::RecordRef(_) => return Err(ValueError::Shape),
             Value::Bool(_) | Value::Unit => {}
         }
     }

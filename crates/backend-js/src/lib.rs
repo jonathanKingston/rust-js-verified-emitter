@@ -1,6 +1,7 @@
 //! Typed Core → restricted builders → Oxc backend, still opt-in.
 //! Complete units include checked primitive public boundaries; standalone
 //! private kernels require their caller to supply admission.
+mod record_storage;
 mod unsigned;
 
 use core_ir::{
@@ -152,7 +153,7 @@ pub fn lower_scalar_private(
 ) -> Result<PrivateScalarModule, LoweringError> {
     let mut m = ModuleBuilder::new();
     let mut decls = vec![];
-    let entry = scalar_into(&mut m, function, &mut decls, None, &[])?;
+    let entry = scalar_into(&mut m, function, &mut decls, None, &[], None)?;
     let entry_name = entry.generated_name().to_owned();
     let module = m.finish(decls, vec![])?;
     Ok(PrivateScalarModule { module, entry_name })
@@ -168,12 +169,14 @@ fn scalar_into(
     decls: &mut Vec<Stmt>,
     links: Option<FunctionLinks<'_>>,
     records: &[RecordLayout],
+    copies: Option<&[Symbol]>,
 ) -> Result<js_tooling::Symbol, LoweringError> {
     use core_ir::{Comparison, Type};
     let ir = function.ir();
     let accepted = |t: Type| {
         matches!(t, Type::Unit | Type::Bool | Type::UInt(_))
             || matches!(t, Type::Record(id) if id.0 < records.len())
+            || matches!(t, Type::RecordRef { record, .. } if copies.is_some() && record.0 < records.len())
     };
     if !accepted(ir.result) || ir.parameters.iter().any(|t| !accepted(*t)) {
         return Err(LoweringError::UnsupportedSignature);
@@ -191,6 +194,7 @@ fn scalar_into(
                 Operation::RecordField { .. } | Operation::RecordUpdate { .. }
                     if !records.is_empty() => {}
                 Operation::Call { .. } if links.is_some() => {}
+                ref op if copies.is_some() && record_storage::is_operation(op) => {}
                 Operation::Literal(Value::Unit)
                 | Operation::Literal(Value::Bool(_))
                 | Operation::Literal(Value::UInt { .. })
@@ -330,6 +334,15 @@ fn scalar_into(
                 &records[id.0]
             };
             let expr = match i.operation {
+                ref op if record_storage::is_operation(op) => record_storage::lower(
+                    op,
+                    function,
+                    BlockId(index),
+                    &vars,
+                    records,
+                    copies.expect("storage admitted only in closed units"),
+                    &mut body,
+                )?,
                 Operation::Record { ref fields, .. } => {
                     Expr::record(fields.iter().map(|v| Expr::local(&vars[v])).collect())
                 }
@@ -492,6 +505,32 @@ fn scalar_into(
 /// Frontends supply only validated Core functions, exports and boundary policy.
 pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, LoweringError> {
     let core_ir::Boundary::CheckedRustScalars = unit.boundary();
+    if unit.exports().iter().any(|export| {
+        let ir = unit.functions()[export.function.0].ir();
+        record_storage::is_reference(ir.result)
+            || ir
+                .parameters
+                .iter()
+                .any(|ty| record_storage::is_reference(*ty))
+    }) {
+        return Err(LoweringError::UnsupportedSignature);
+    }
+    let storage = unit.functions().iter().any(|f| {
+        let ir = f.ir();
+        record_storage::is_reference(ir.result)
+            || ir
+                .parameters
+                .iter()
+                .any(|t| record_storage::is_reference(*t))
+            || ir.blocks.iter().any(|b| {
+                b.parameters
+                    .iter()
+                    .any(|(_, t)| record_storage::is_reference(*t))
+                    || b.instructions
+                        .iter()
+                        .any(|i| record_storage::is_operation(&i.operation))
+            })
+    });
     let mut m = ModuleBuilder::new();
     let mut decls = vec![];
     let check_u32 = m.symbol("checkU32")?;
@@ -568,6 +607,15 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
             vec![Stmt::return_(Expr::object(fields)?)],
         ));
     }
+    let copies = if storage {
+        Some(record_storage::copy_helpers(
+            &mut m,
+            unit.records(),
+            &mut decls,
+        )?)
+    } else {
+        None
+    };
     let entries = if has_calls {
         let entries = unit
             .functions()
@@ -584,6 +632,7 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
                     entry: &entries[index],
                 }),
                 unit.records(),
+                copies.as_deref(),
             )?;
         }
         entries
@@ -596,6 +645,7 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
                 &mut decls,
                 None,
                 unit.records(),
+                copies.as_deref(),
             )?);
         }
         entries

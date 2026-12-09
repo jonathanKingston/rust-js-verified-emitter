@@ -924,3 +924,140 @@ fn closed_unsigned_guards_and_bigint_conversion_keep_symbol_ownership() {
         BuildError::ForeignSymbol
     );
 }
+
+#[test]
+fn ordinal_record_write_keeps_alias_identity_and_const_binding() {
+    let mut m = ModuleBuilder::new();
+    let run = m.symbol("run").unwrap();
+    let record = m.symbol("record").unwrap();
+    let alias = m.symbol("record").unwrap();
+    let module = m
+        .finish(
+            vec![Stmt::function(
+                &run,
+                vec![],
+                vec![
+                    Stmt::constant(&record, Expr::record(vec![num(1), num(2)])),
+                    Stmt::constant(&alias, reference(&record)),
+                    Stmt::record_write(&record, 0, num(7)).unwrap(),
+                    Stmt::return_(Expr::record(vec![reference(&record), reference(&alias)])),
+                ],
+            )],
+            vec![("run".into(), run)],
+        )
+        .unwrap();
+    assert!(module.scopes().unresolved.is_empty());
+    assert_eq!(
+        run_module(
+            module.source(),
+            "const [a,b]=m.run(); console.log(a===b,a[0],b[0],a[1]);"
+        ),
+        "true 7 7 2\n"
+    );
+    let mut m = ModuleBuilder::new();
+    let record = m.symbol("record").unwrap();
+    let rebound = m.finish(
+        vec![
+            Stmt::constant(&record, num(1)),
+            Stmt::assign(&record, num(2)),
+        ],
+        vec![],
+    );
+    assert!(matches!(rebound, Err(BuildError::ImmutableAssignment(_))));
+}
+
+#[test]
+fn ordinal_write_checks_target_and_value_hygiene_and_exact_index() {
+    for case in 0..3 {
+        let mut m = ModuleBuilder::new();
+        let record = m.symbol("record").unwrap();
+        let mut foreign = ModuleBuilder::new();
+        let other = foreign.symbol("record").unwrap();
+        let body = match case {
+            0 => vec![Stmt::record_write(&other, 0, num(1)).unwrap()],
+            1 => vec![Stmt::record_write(&record, 0, num(1)).unwrap()],
+            _ => vec![
+                Stmt::constant(&record, Expr::record(vec![num(0)])),
+                Stmt::record_write(&record, 0, reference(&other)).unwrap(),
+            ],
+        };
+        let result = m.finish(body, vec![]);
+        if case == 1 {
+            assert!(matches!(result, Err(BuildError::OutOfScope(_))));
+        } else {
+            assert!(matches!(result, Err(BuildError::ForeignSymbol)));
+        }
+    }
+    let mut m = ModuleBuilder::new();
+    let record = m.symbol("record").unwrap();
+    if let Ok(index) = usize::try_from(js_tooling::MAX_SAFE_INTEGER + 1) {
+        assert!(matches!(
+            Stmt::record_write(&record, index, num(0)),
+            Err(BuildError::InexactNumber)
+        ));
+    }
+}
+
+#[test]
+fn ordinal_write_evaluates_rhs_once_and_retains_prior_write_on_throw() {
+    let mut m = ModuleBuilder::new();
+    let run = m.symbol("run").unwrap();
+    let record = m.symbol("record").unwrap();
+    let rhs = m.symbol("rhs").unwrap();
+    let module = m
+        .finish(
+            vec![Stmt::function(
+                &run,
+                vec![record.clone(), rhs.clone()],
+                vec![
+                    Stmt::record_write(&record, 0, num(7)).unwrap(),
+                    Stmt::record_write(&record, 1, Expr::call(reference(&rhs), vec![])).unwrap(),
+                    Stmt::return_(reference(&record)),
+                ],
+            )],
+            vec![("run".into(), run)],
+        )
+        .unwrap();
+    assert_eq!(
+        run_module(
+            module.source(),
+            "let count=0; const a=[1,2]; m.run(a,()=>{count++;return 9}); console.log(count,a[0],a[1]); const b=[1,2]; try{m.run(b,()=>{throw Error('stop')})}catch(e){console.log(e.message,b[0],b[1])}"
+        ),
+        "1 7 9\nstop 7 2\n"
+    );
+    let mut m = ModuleBuilder::new();
+    let run = m.symbol("run").unwrap();
+    let record = m.symbol("record").unwrap();
+    let captured = m.symbol("captured").unwrap();
+    let rhs = m.symbol("rhs").unwrap();
+    let module = m
+        .finish(
+            vec![Stmt::function(
+                &run,
+                vec![],
+                vec![
+                    Stmt::mutable(&record, Expr::record(vec![num(1)])),
+                    Stmt::constant(&captured, reference(&record)),
+                    Stmt::function(
+                        &rhs,
+                        vec![],
+                        vec![
+                            Stmt::assign(&record, Expr::record(vec![num(2)])),
+                            Stmt::return_(num(9)),
+                        ],
+                    ),
+                    Stmt::record_write(&record, 0, Expr::call(reference(&rhs), vec![])).unwrap(),
+                    Stmt::return_(Expr::record(vec![reference(&captured), reference(&record)])),
+                ],
+            )],
+            vec![("run".into(), run)],
+        )
+        .unwrap();
+    assert_eq!(
+        run_module(
+            module.source(),
+            "const [old,current]=m.run(); console.log(old[0],current[0],old!==current);"
+        ),
+        "9 2 true\n"
+    );
+}

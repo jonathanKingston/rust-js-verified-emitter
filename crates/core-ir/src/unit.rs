@@ -98,10 +98,24 @@ impl CompilationUnit {
         arguments: &[Value],
         fuel: usize,
     ) -> Result<Value, ExecutionError> {
+        let mut storage = self.record_storage();
+        self.execute_in_storage(function, arguments, fuel, &mut storage)
+    }
+    /// Ordered writes remain in this caller-owned context after any execution error.
+    pub fn execute_in_storage(
+        &self,
+        function: FunctionId,
+        arguments: &[Value],
+        fuel: usize,
+        storage: &mut crate::RecordStorage,
+    ) -> Result<Value, ExecutionError> {
+        if !storage.is_for(&self.records, self.profile()) {
+            return Err(ExecutionError::StorageContextMismatch);
+        }
         self.functions
             .get(function.0)
             .ok_or(ExecutionError::UnknownFunction(function))?
-            .execute_in(arguments, Some(&self.functions), Some(fuel))
+            .execute_in(arguments, Some(&self.functions), Some(fuel), Some(storage))
     }
     pub fn new(
         functions: Vec<ValidatedFunction>,
@@ -166,6 +180,11 @@ impl CompilationUnit {
     /// All admitted members use this one explicit target pointer width.
     pub fn profile(&self) -> PointerWidth {
         self.functions[0].profile()
+    }
+    /// Create a fresh typed storage context. Handles are internal interpreter
+    /// identities, not a new public JavaScript boundary requirement.
+    pub fn record_storage(&self) -> crate::RecordStorage {
+        crate::RecordStorage::new(Arc::clone(&self.records), self.profile())
     }
     pub fn records(&self) -> &[RecordLayout] {
         &self.records
