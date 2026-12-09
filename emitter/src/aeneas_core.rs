@@ -10,6 +10,7 @@ type Result<T> = std::result::Result<T, String>;
 enum Primitive {
     Unit,
     U32,
+    U8,
     Bool,
 }
 impl Primitive {
@@ -17,6 +18,7 @@ impl Primitive {
         match self {
             Self::Unit => c::Type::Unit,
             Self::U32 => c::Type::UInt(c::UInt::U32),
+            Self::U8 => c::Type::UInt(c::UInt::U8),
             Self::Bool => c::Type::Bool,
         }
     }
@@ -163,6 +165,35 @@ impl Lower<'_> {
                     c::Type::UInt(c::UInt::U32),
                 ))
             }
+            ("byte_literal", [n]) => {
+                let value = u8::try_from(n.as_u64().ok_or("expected u8 literal")?)
+                    .map_err(|_| "u8 literal out of range")?;
+                Ok((
+                    self.push(
+                        out,
+                        c::Operation::Literal(c::Value::UInt {
+                            ty: c::UInt::U8,
+                            value: value.into(),
+                        }),
+                    ),
+                    c::Type::UInt(c::UInt::U8),
+                ))
+            }
+            ("cast", [target, value]) => {
+                let target = match target.as_str() {
+                    Some("u8") => c::UInt::U8,
+                    Some("u32") => c::UInt::U32,
+                    _ => return Err("unsupported fixed unsigned cast target".into()),
+                };
+                let (value, source) = self.expression(value, frame, out)?;
+                if !matches!(source, c::Type::UInt(c::UInt::U8 | c::UInt::U32)) {
+                    return Err("unsupported fixed unsigned cast source".into());
+                }
+                Ok((
+                    self.push(out, c::Operation::Cast { value, target }),
+                    c::Type::UInt(target),
+                ))
+            }
             ("boolean", [b]) => Ok((
                 self.push(
                     out,
@@ -212,20 +243,21 @@ impl Lower<'_> {
                 let (value, _) = self.expression(a, frame, out)?;
                 Ok((self.push(out, c::Operation::Not(value)), c::Type::Bool))
             }
-            (tag @ ("equal" | "different" | "less" | "greater"), [a, b]) => {
+            (
+                tag @ ("equal" | "different" | "less" | "greater" | "less_equal" | "greater_equal"),
+                [a, b],
+            ) => {
                 let (left, left_type) = self.expression(a, frame, out)?;
                 let (right, _) = self.expression(b, frame, out)?;
                 let op = match tag {
                     "equal" => c::Comparison::Equal,
                     "different" => c::Comparison::NotEqual,
                     "less" => c::Comparison::Less,
-                    _ => c::Comparison::Greater,
+                    "greater" => c::Comparison::Greater,
+                    "less_equal" => c::Comparison::LessEqual,
+                    _ => c::Comparison::GreaterEqual,
                 };
-                let ty = if matches!(op, c::Comparison::Less | c::Comparison::Greater) {
-                    c::Type::UInt(c::UInt::U32)
-                } else {
-                    left_type
-                };
+                let ty = left_type;
                 Ok((
                     self.push(
                         out,
