@@ -22,9 +22,13 @@ staged=$(mktemp -d)
 trap 'rm -rf -- "$staged"' EXIT
 artifacts=(counter-core.mjs counter-core.d.mts counter.mjs counter.d.mts host.mjs host.d.mts scalar.mjs scalar-add.mjs
     scanner.mjs scanner.d.mts todo.mjs todo.d.mts todo-dom.mjs todo-dom.d.mts
-    dom-checked.mjs todo-entry.mjs todo-app.mjs)
+    dom-checked.mjs dom-idl.mjs todo-entry.mjs todo-app.mjs)
+emitter="$app/target/emitter/debug/llbc-emit-js"
 (
     cd "$app"
+    cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter"
+    target/emitter/debug/webidl-dom-bindgen node_modules/@webref/idl/dom.idl "$staged"
+    diff -u browser-rust/js-dom/src/webidl.rs "$staged/webidl.rs"
     lean -DwarningAsError=true --root=proof -o "$staged/CoreScalar.olean" proof/CoreScalar.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof proof/CoreAddJs.lean
@@ -62,8 +66,6 @@ artifacts=(counter-core.mjs counter-core.d.mts counter.mjs counter.d.mts host.mj
         -- --crate-name=scanner --crate-type=lib --edition=2024 -C overflow-checks=on src/scanner.rs
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/todo.llbc" \
         -- --crate-name=todo --crate-type=lib --edition=2024 -C overflow-checks=on src/todo.rs
-    cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter"
-    emitter="$app/target/emitter/debug/llbc-emit-js"
     "$emitter" "$staged/counter.llbc" "$staged/counter.mjs" bindings.json
     "$emitter" "$staged/counter.llbc" "$staged/counter-core.mjs" core-counter-bindings.json
     "$emitter" "$staged/host.llbc" "$staged/host.mjs" bindings.json
@@ -77,7 +79,8 @@ artifacts=(counter-core.mjs counter-core.d.mts counter.mjs counter.d.mts host.mj
             --dest-file="$staged/todo-dom.llbc" -- --locked --workspace
     )
     "$emitter" "$staged/todo-dom.llbc" "$staged/todo-dom.mjs" "$staged/dom-bindings.json"
-    python3 tools/test_dom_signature.py "$emitter" "$staged/todo-dom.llbc" "$staged/dom-bindings.json"
+    python3 tools/test_dom_signature.py "$emitter" "$staged/todo-dom.llbc" \
+        "$staged/dom-bindings.json" "$staged/dom-idl-signatures.json"
     (
         cd "$staged"
         "$app/node_modules/.bin/esbuild" todo-entry.mjs \

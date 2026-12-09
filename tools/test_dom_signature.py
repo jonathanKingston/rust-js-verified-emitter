@@ -1,11 +1,17 @@
-"""Reject a generated host result type that disagrees with the imported Rust ABI."""
+"""Check the Web IDL projection and reject a deliberately mismatched Rust ABI."""
 from pathlib import Path
 import json
 import subprocess
 import sys
 
-emitter, llbc, bindings_path = map(Path, sys.argv[1:])
+emitter, llbc, bindings_path, idl_path = map(Path, sys.argv[1:])
 bindings = json.loads(bindings_path.read_text())
+idl = json.loads(idl_path.read_text())
+for name in ("dom_query", "dom_text"):
+    if idl[name] != bindings["host_signatures"][name]:
+        raise SystemExit(f"Web IDL signature for {name} disagrees with the checked host contract")
+print("Generated Web IDL signatures match the checked DOM host contract.")
+
 bindings["host_signatures"]["dom_hash"][1] = "bool"
 bad_bindings = bindings_path.with_name("bad-dom-bindings.json")
 bad_bindings.write_text(json.dumps(bindings))

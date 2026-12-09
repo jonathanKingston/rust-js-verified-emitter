@@ -21,7 +21,9 @@ if __name__ == "__main__":
         ]:
             raw, compressed = size(files)
             print(f"{demo} compiler output with runtime: {raw} bytes raw, {compressed} bytes gzipped")
-    modular = size(("todo-entry.mjs", "todo-dom.mjs", "dom-checked.mjs", "scalar.mjs"))
+    modular = size((
+        "todo-entry.mjs", "todo-dom.mjs", "dom-checked.mjs", "dom-idl.mjs", "scalar.mjs",
+    ))
     bundled = size(("todo-app.mjs",))
     print(f"TodoMVC separate modules: {modular[0]} bytes raw, {modular[1]} bytes gzipped")
     print(f"TodoMVC browser bundle: {bundled[0]} bytes raw, {bundled[1]} bytes gzipped")

@@ -56,10 +56,19 @@ current Rust callback returns. Handles are never reused and each use checks
 the browser class, including the input-element requirement for value and
 checked operations. Native event accessors check events across browser windows. The host also detaches listeners if mount fails.
 
-The build generates the DOM host, typed wrappers and launcher. The entries in
-`proof/BrowserBoundary.lean` select native DOM operations and supply their
-checked foreign signatures. `proof/BrowserPlatform.lean` supplies the
-JavaScript templates for Web IDL access, scoped handles and listener dispatch.
+The build regenerates `query`, `query_in` and `set_text` from the curated
+`@webref/idl@3.86.0` snapshot. Weedle2 resolves the signatures from
+`ParentNode.querySelector` and `Node.textContent` after the generator skips
+the standalone `[Exposed=*]` annotations that Weedle2 5.0.0 cannot parse.
+It follows the `ParentNode` mixin on both query receivers and `Element`'s
+inheritance from `Node`. The build checks the checked-in Rust wrappers against
+fresh output and compares the projected ABI to the Lean host contract.
+
+The generator explicitly selects those two members and defines the Rust API
+names, handle-zero convention and non-null setter input. Oxc builds the
+native dispatch in `dist/dom-idl.mjs` using the resolved member names. The
+Lean-generated host supplies the browser call and assignment capabilities,
+scoped handles, listener dispatch and existing argument and result guards.
 Native DOM and storage behavior remains part of the trusted browser platform.
 
 ## Supported Rust and verification
@@ -92,7 +101,8 @@ emitted modules remain available for inspection and diagnostics.
 | Startup JavaScript | Raw | Gzip |
 | --- | ---: | ---: |
 | Previous five-file Rust build | 41.5 KB | 10.3 KB |
-| Readable Rust bundle | 31.4 KB | 7.4 KB |
+| Readable Rust bundle before Web IDL dispatch | 31.4 KB | 7.4 KB |
+| Rust bundle with Web IDL dispatch | 32.2 KB | 7.7 KB |
 | [Published vanilla TodoMVC](https://todomvc.com/examples/javascript-es6/dist/) | 12.1 KB | 4.5 KB |
 
 Run `python3 tools/todo_size.py` after the build to measure the bundled and

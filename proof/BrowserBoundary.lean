@@ -128,7 +128,7 @@ theorem admitted_call (call : Call) (args : List Wire) (value : Wire)
 
 def calls : List Call := [
   ⟨"dom_query", [("root", .u32), ("selector", .text)], .u32,
-    .expression "put((root === 0 ? document : element(root)).querySelector(selector))"⟩,
+    .webIdl .query⟩,
   ⟨"dom_create", [("tag", .text)], .u32,
     .expression "put(document.createElement(tag))"⟩,
   ⟨"dom_closest", [("id", .u32), ("selector", .text)], .u32,
@@ -137,7 +137,7 @@ def calls : List Call := [
   ⟨"dom_html", [("id", .u32), ("html", .text)], .unit,
     .write .element "innerHTML" "html"⟩,
   ⟨"dom_text", [("id", .u32), ("text", .text)], .unit,
-    .write .element "textContent" "text"⟩,
+    .webIdl .text⟩,
   ⟨"dom_number_text", [("id", .u32), ("number", .u32)], .unit,
     .write .element "textContent" "String(number)"⟩,
   ⟨"dom_append", [("id", .u32), ("child", .u32)], .unit,
@@ -227,6 +227,7 @@ def Call.wrapper (call : Call) : String :=
   s!"export const {call.name} = boundary({call.native}, [{guards}], {call.result.guardName});\n"
 
 def js := "// Generated from BrowserBoundary.lean and BrowserPlatform.lean.\n" ++
+  "import { bindQuery, bindText } from './dom-idl.mjs';\n\n" ++
   BrowserPlatform.runtime ++
 r#"function checked(value, valid, type) {
   if (!valid) throw new TypeError(`Invalid DOM boundary value: expected ${type}`);

@@ -16,11 +16,9 @@ pub struct Listener {
 }
 
 unsafe extern "Rust" {
-    safe fn dom_query(root: u32, selector: &str) -> u32;
     safe fn dom_create(tag: &str) -> u32;
     safe fn dom_closest(event: u32, selector: &str) -> u32;
     safe fn dom_html(node: u32, html: &str);
-    safe fn dom_text(node: u32, text: &str);
     safe fn dom_number_text(node: u32, number: u32);
     safe fn dom_append(parent: u32, child: u32);
     safe fn dom_insert_before(parent: u32, child: u32, next: u32);
@@ -52,9 +50,7 @@ fn optional_element(raw: u32) -> Option<Element> {
     }
 }
 
-pub fn query(selector: &str) -> Option<Element> {
-    optional_element(dom_query(0, selector))
-}
+include!("webidl.rs");
 
 pub fn create(tag: &str) -> Element {
     Element {
@@ -77,16 +73,8 @@ pub fn listen_window(kind: &str, action: u32) -> Listener {
 }
 
 impl Element {
-    pub fn query_in(&self, selector: &str) -> Option<Element> {
-        optional_element(dom_query(self.raw, selector))
-    }
-
     pub fn set_markup(&self, html: &'static str) {
         dom_html(self.raw, html);
-    }
-
-    pub fn set_text(&self, text: &str) {
-        dom_text(self.raw, text);
     }
 
     pub fn set_number_text(&self, number: u32) {

@@ -4,7 +4,7 @@
 <p id="result">WAITING</p>
 <script type="module">
 import { mount, on_event, unmount } from "../../dist/todo-dom.mjs";
-import { dom_listen, dom_query, dom_value, start } from "../../dist/dom-checked.mjs";
+import { dom_listen, dom_query, dom_text, dom_value, start } from "../../dist/dom-checked.mjs";
 
 const result = document.querySelector("#result");
 const storageKey = "todos-rust-llbc";
@@ -163,6 +163,36 @@ try {
   title.value = "No listener";
   equal(form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })), true);
   equal(app.querySelectorAll(".todo-list li").length, 1);
+
+  const fixture = document.createElement("div");
+  fixture.id = "idl-fixture";
+  const target = document.createElement("span");
+  target.id = "résumé-🦀";
+  fixture.append(target);
+  document.body.append(fixture);
+
+  start(() => {
+    const root = dom_query(0, "#idl-fixture");
+    const handle = dom_query(root, "#résumé-🦀");
+    equal(handle !== 0, true);
+    equal(dom_query(root, ".new-todo"), 0);
+
+    dom_text(handle, "Updated");
+    equal(target.textContent, "Updated");
+    const text = "<b>雪 & 🦀</b>";
+    dom_text(handle, text);
+    equal(target.textContent, text);
+    equal(target.childElementCount, 0);
+
+    let syntaxError = false;
+    try {
+      dom_query(root, "[");
+    } catch (error) {
+      syntaxError = error instanceof DOMException && error.name === "SyntaxError";
+    }
+    equal(syntaxError, true);
+  }, () => {}, () => {})();
+  fixture.remove();
 
   let oldInput;
   start(() => {

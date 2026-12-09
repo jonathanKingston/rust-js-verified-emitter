@@ -10,6 +10,14 @@ def Receiver.source : Receiver → String
   | .input => "input(id)"
   | .htmlElement => "get(id, HTMLElement)"
 
+inductive WebIdlBinding where
+  | query
+  | text
+
+def WebIdlBinding.source : WebIdlBinding → String
+  | .query => "bindQuery(invokeDomMethod, () => document, element, put)"
+  | .text => "bindText(writeDomProperty, element)"
+
 /-- Native operations are selected by the same entries that declare the foreign
     signatures. The escape hatch covers storage, listener and cross-realm
     behavior that needs more than a Web IDL member access. -/
@@ -19,22 +27,24 @@ inductive Operation where
   | method (receiver : Receiver) (member : String) (args : List String)
   | expression (source : String)
   | statements (source : String)
-
-def Operation.source (operation : Operation) (returnsValue : Bool) : String :=
-  let expression := match operation with
-    | .read receiver member => s!"{receiver.source}.{member}"
-    | .write receiver member value => s!"{receiver.source}.{member} = {value}"
-    | .method receiver member args =>
-        s!"{receiver.source}.{member}({String.intercalate ", " args})"
-    | .expression source => source
-    | .statements _ => ""
-  match operation with
-  | .statements source => source
-  | _ => (if returnsValue then "  return " else "  ") ++ expression ++ ";"
+  | webIdl (binding : WebIdlBinding)
 
 def render (params : List String) (returnsValue : Bool) (operation : Operation) : String :=
-  let args := String.intercalate ", " params
-  s!"({args}) => " ++ "{\n" ++ operation.source returnsValue ++ "\n}"
+  match operation with
+  | .webIdl binding => binding.source
+  | _ =>
+    let body := match operation with
+      | .statements body => body
+      | _ =>
+        let expr := match operation with
+          | .read receiver member => s!"{receiver.source}.{member}"
+          | .write receiver member value => s!"{receiver.source}.{member} = {value}"
+          | .method receiver member args =>
+            s!"{receiver.source}.{member}({String.intercalate ", " args})"
+          | .expression source => source
+          | _ => ""
+        (if returnsValue then "  return " else "  ") ++ expr ++ ";"
+    s!"({String.intercalate ", " params}) => " ++ "{\n" ++ body ++ "\n}"
 
 -- Shared machinery for scoped handles and listener dispatch. Browser behavior
 -- and the underlying JS implementation of this runtime are trusted by Lean.
@@ -67,6 +77,15 @@ function get(id, kind) {
 
 const element = id => get(id, Element);
 const input = id => get(id, HTMLInputElement);
+
+function invokeDomMethod(receiver, member, argument) {
+  return receiver[member](argument);
+}
+
+function writeDomProperty(receiver, member, value) {
+  receiver[member] = value;
+}
+
 // Web IDL accessors perform native brand checks across browser realms.
 function eventProperty(id, prototype, property) {
   const { get } = Object.getOwnPropertyDescriptor(prototype, property);
