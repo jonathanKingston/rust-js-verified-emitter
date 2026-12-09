@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from test_validation import require_rejection
 
 
 def main():
@@ -18,9 +19,8 @@ def main():
             ["lean", "-DwarningAsError=true", mutated],
             capture_output=True, text=True, timeout=60,
         )
-    diagnostic = result.stdout + result.stderr
-    if (result.returncode == 0 or "error: Type mismatch" not in diagnostic
-            or "some (sourceAdd" not in diagnostic):
+    diagnostic = require_rejection(result, "checked-add mapping")
+    if "error: Type mismatch" not in diagnostic or "some (sourceAdd" not in diagnostic:
         raise SystemExit(f"Lean did not reject the addition-to-subtraction mapping as expected:\n"
                          f"{result.stdout}\n{result.stderr}")
     print("Lean rejected routing LLBC checked u32 addition to subtraction.", flush=True)

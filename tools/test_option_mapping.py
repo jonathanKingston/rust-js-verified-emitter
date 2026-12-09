@@ -3,6 +3,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from test_validation import require_rejection
 
 proof = Path(sys.argv[1]).read_text()
 mapping = '  | .some => .object "value"'
@@ -16,6 +17,7 @@ with tempfile.TemporaryDirectory() as directory:
         ["lean", "-DwarningAsError=true", mutant],
         text=True, capture_output=True,
     )
-    if result.returncode == 0 or "rfl" not in result.stdout + result.stderr:
+    diagnostic = require_rejection(result, "Some-to-None mapping")
+    if "rfl" not in diagnostic:
         raise SystemExit(f"Lean failed to reject Some mapped to None:\n{result.stdout}\n{result.stderr}")
     print("Lean rejected routing the LLBC Some variant to JavaScript null.")

@@ -2,6 +2,8 @@
 set -euo pipefail
 
 app=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+node --test "$app/tools/lean_rejection.test.mjs"
+python3 "$app/tools/test_verify_refusals.py"
 if [[ $# != 1 ]]; then
     echo "usage: $0 /path/to/Aeneas-release-bundle" >&2
     exit 2

@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import threading
 
+from test_validation import require_rejection
 from test_typed_host import verify_typed_host
 from verify_generated_scalars import verify as verify_generated_scalars
 from verify_scalar_core import verify as verify_scalar_core
@@ -64,16 +65,21 @@ def extract_fixture(name, bundle, rust_env, temp, source=None):
     return llbc
 
 
+def require_no_emitter_outputs(output, label):
+    if output.exists() or output.with_suffix(".d.mts").exists():
+        raise SystemExit(f"{label}: refused compilation left a module or declaration output")
+
+
 def verify_rejection(name, diagnostic, bundle, rust_env, temp, bindings="bindings.json", source=None):
     llbc = extract_fixture(name, bundle, rust_env, temp, source)
     output = temp / f"{name}.mjs"
+    require_no_emitter_outputs(output, name)
     result = subprocess.run(
         [ROOT / "target/emitter/debug/llbc-emit-js", llbc, output, ROOT / bindings],
         text=True, capture_output=True,
     )
-    if (result.returncode == 0 or output.exists()
-            or diagnostic not in result.stderr):
-        raise SystemExit(f"{name} was not rejected as expected:\n{result.stderr}")
+    require_rejection(result, f"Emitter refusal {name}", diagnostic=diagnostic)
+    require_no_emitter_outputs(output, name)
     print(f"Emitter rejected {diagnostic}.")
 
 
@@ -232,13 +238,17 @@ def verify_try_from_enum(bundle, rust_env, temp):
 
 def verify_dom_rust_types(rust_env, temp):
     output = temp / "dom-wrong-handle.rmeta"
+    if output.exists():
+        raise SystemExit("Rust wrong-DOM-type control output already exists")
     result = subprocess.run(
         ["rustc", "--edition=2024", "--crate-type=lib", "--emit=metadata",
          "tools/dom_wrong_handle.rs", "-o", output],
         cwd=ROOT, text=True, capture_output=True, env=rust_env,
     )
-    if result.returncode == 0 or output.exists() or "no method named `set_text`" not in result.stderr:
-        raise SystemExit(f"Rust accepted an event as a DOM element:\n{result.stderr}")
+    require_rejection(result, "Rust wrong-DOM-type control",
+                      diagnostic="no method named `set_text`")
+    if output.exists():
+        raise SystemExit("Rust wrong-DOM-type control unexpectedly produced metadata")
     print("Rust rejected using an Event where an Element operation is required.")
 
 
@@ -264,10 +274,11 @@ def verify_todo(bundle, rust_env, temp):
         if options["checked_add_only"]:
             # Todo also uses non-add scalar operations. This restricted runtime
             # must refuse them rather than silently emit incorrect helpers.
+            require_no_emitter_outputs(module, name)
             result = subprocess.run(command, text=True, capture_output=True)
-            if (result.returncode == 0 or module.exists()
-                    or "add-only runtime requested for a non-add scalar operation" not in result.stderr):
-                raise SystemExit(f"Todo add-only profile was not rejected: {name}\n{result.stderr}")
+            require_rejection(result, f"Todo add-only refusal {name}",
+                              diagnostic="add-only runtime requested for a non-add scalar operation")
+            require_no_emitter_outputs(module, name)
             print(f"Emitter rejected unsupported todo output profile: {name}", flush=True)
             continue
         run(command)

@@ -1,0 +1,62 @@
+// Extends PR44's process/resource regression cases; no proof/compiler job runs.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {requireLeanRejection} from './lean_rejection.mjs';
+const failure = {status: 1, signal: null, stdout: 'Artifact.lean:1:0: error: Tactic `rfl` failed', stderr: ''};
+const resourceMessages = [
+  'maximum number of heartbeats (4000000) has been reached',
+  'maximum recursion depth has been reached', 'maximum memory has been reached',
+  'out of memory', 'out-of-memory', 'out of\nmemory', 'memory allocation failed',
+  'failed to allocate memory', 'allocation failure', 'std::bad_alloc',
+  'stack overflow', 'interrupted', 'deterministic timeout', '(deterministic) timeout at isDefEq',
+  'memory limit exceeded', 'excessive memory consumption', 'resource temporarily unavailable',
+  'time limit exceeded', 'timed out', 'killed', 'segmentation fault', 'bus error',
+  'illegal instruction', 'aborted', "thread 'main' panicked at src/main.rs", 'internal compiler error',
+  'failed to load shared library', 'no such file or directory', 'permission denied',
+  'unknown module prefix', 'object file Foo.olean does not exist',
+  'overflowed its stack', 'excessively deep recursion', 'recursion limit reached',
+  'failed to initialize runtime', 'cannot open input', 'unknown package',
+  'incompatible olean version', 'invalid object file', 'fatal error', 'uncaught exception',
+];
+test('accepts normal Lean checking failure from either stream', () => {
+  assert.equal(requireLeanRejection(failure), failure.stdout);
+  assert.equal(requireLeanRejection({...failure, stdout: '', stderr: failure.stdout}), failure.stdout);
+});
+test('only normal exit1 counts, even with an otherwise valid error', () => {
+  for (const status of [0, 2, 124, 125, 137, -9, null, undefined, true, '1'])
+    assert.throws(() => requireLeanRejection({...failure, status}));
+  for (const signal of ['SIGTERM', 'SIGKILL', 'SIGSEGV', undefined])
+    assert.throws(() => requireLeanRejection({...failure, signal}));
+  assert.throws(() => requireLeanRejection({...failure, error: new Error('ENOENT')}));
+  assert.throws(() => requireLeanRejection({...failure, stdout: ''}));
+});
+test('resource/startup/internal diagnostics in either stream never count', () => {
+  for (const message of resourceMessages) {
+    assert.throws(() => requireLeanRejection({...failure, stdout: failure.stdout + '\nerror: ' + message}), message);
+    assert.throws(() => requireLeanRejection({...failure, stderr: 'error: ' + message}), message);
+  }
+});
+test('explicit refusal requires the original diagnostic in stderr', () => {
+  const marker = 'translation validation rejected';
+  const refusal = {...failure, stdout: '', stderr: marker};
+  assert.equal(requireLeanRejection(refusal, 'driver', marker), marker);
+  assert.throws(() => requireLeanRejection({...refusal, stdout: marker, stderr: ''}, 'driver', marker));
+  for (const status of [0, 2, 124, 125, 137])
+    assert.throws(() => requireLeanRejection({...refusal, status}, 'driver', marker));
+  for (const message of resourceMessages)
+    assert.throws(() => requireLeanRejection({...refusal, stdout: message}, 'driver', marker));
+  assert.throws(() => requireLeanRejection(refusal, 'driver', ''));
+  assert.equal(requireLeanRejection({...refusal, stderr: 'host signature disagrees'}, 'compiler', 'host signature disagrees'), 'host signature disagrees');
+});
+test('JSON-stdin bridge preserves the same fail-closed classification', () => {
+  const cli = fileURLToPath(new URL('./lean_rejection_cli.mjs', import.meta.url));
+  const invoke = request => spawnSync(process.execPath, [cli], {input: JSON.stringify(request), encoding: 'utf8'});
+  const accepted = invoke({result: failure, label: 'bridge'});
+  assert.equal(accepted.status, 0); assert.equal(JSON.parse(accepted.stdout), failure.stdout);
+  for (const result of [{...failure, status: 137}, {...failure, signal: 'SIGKILL'}, {...failure, stderr: 'out of memory'}])
+    assert.equal(invoke({result}).status, 1);
+  const explicit = invoke({result: {...failure, stderr: 'unsupported rvalue'}, diagnostic: 'unsupported rvalue'});
+  assert.equal(explicit.status, 0);
+});
