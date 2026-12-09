@@ -4,6 +4,7 @@ import {mkdirSync,rmSync,writeFileSync,readFileSync,copyFileSync,existsSync} fro
 import {join,basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
+import {requireLeanRejection} from './lean_rejection.mjs';
 import {roots,requests,outcome,checkEmpty} from './empty_record_checks.mjs';
 const [stage,root,bundle]=process.argv.slice(2),out=join(root,'target/browser-fixtures/empty-records');
 rmSync(out,{recursive:true,force:true});mkdirSync(out,{recursive:true});
@@ -31,7 +32,7 @@ try{
  assert(originalDoc.includes(jsonFrom)&&originalCert.includes(termFrom));
  writeFileSync(doc,originalDoc.replace(jsonFrom,jsonTo));writeFileSync(cert,originalCert.replace(termFrom,termTo));
  const r=spawnSync('lean',['-DwarningAsError=true',cert],{env,cwd:root,encoding:'utf8'});
- assert.notEqual(r.status,0);assert.match(r.stdout+r.stderr,/error:/);
+ requireLeanRejection(r,'Forged nominal-empty-record certificate');
 }finally{writeFileSync(doc,originalDoc);writeFileSync(cert,originalCert)}
 const originalMeta=JSON.parse(readFileSync(meta,'utf8')),originalSource=JSON.parse(readFileSync(llbc,'utf8'));
 const emptyEntry=originalMeta.types.find(t=>t.lean_name==='EmptySource.Empty');assert(emptyEntry);

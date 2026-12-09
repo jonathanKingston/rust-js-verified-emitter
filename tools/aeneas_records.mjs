@@ -4,6 +4,7 @@ import {mkdirSync,writeFileSync,readFileSync,existsSync,copyFileSync,rmSync} fro
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
+import {requireLeanRejection} from './lean_rejection.mjs';
 import {requests,outcome,checkRecords} from './aeneas_record_checks.mjs';
 const [stage,root,bundle]=process.argv.slice(2);
 const out=join(root,'target/browser-fixtures/aeneas-records');
@@ -25,8 +26,7 @@ run('lean',['-DwarningAsError=true',cert],leanEnv);
 const originalJSON=readFileSync(doc,'utf8'),originalCert=readFileSync(cert,'utf8');
 function rejectedLean(file){
  const result=spawnSync('lean',['-DwarningAsError=true',file],{cwd:root,env:leanEnv,encoding:'utf8'});
- assert.notEqual(result.status,0,'Forged source/byte certificate accepted');
- assert.match(result.stdout+result.stderr,/error:/);
+ requireLeanRejection(result,'Forged record source/byte certificate');
 }
 try{
  // Correct tree, changed layout labels: exact document bytes must still agree.
