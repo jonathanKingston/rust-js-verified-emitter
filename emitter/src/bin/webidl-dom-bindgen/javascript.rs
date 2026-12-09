@@ -217,28 +217,17 @@ fn lower(
             let location = call(caps, "read", vec![window, Expr::string(location)]);
             call(caps, "read", vec![location, Expr::string(hash)])
         }
-        Plan::Listen => {
-            let args = [Value::Text, Value::Object("EventListener")];
-            let add = method(idl, "EventTarget", "addEventListener", &args, &Value::Unit)?;
-            let remove = method(
-                idl,
-                "EventTarget",
-                "removeEventListener",
-                &args,
-                &Value::Unit,
-            )?;
-            call(
-                caps,
-                "listen",
-                vec![
-                    local(0),
-                    local(1),
-                    local(2),
-                    Expr::string(add),
-                    Expr::string(remove),
-                ],
-            )
-        }
+        Plan::Listen { add, remove } => call(
+            caps,
+            "listen",
+            vec![
+                local(0),
+                local(1),
+                local(2),
+                Expr::string(add),
+                Expr::string(remove),
+            ],
+        ),
         Plan::Unlisten => call(caps, "unlisten", vec![local(0)]),
         Plan::TextEq => Expr::binary(Binary::Equal, local(0), local(1)),
     };

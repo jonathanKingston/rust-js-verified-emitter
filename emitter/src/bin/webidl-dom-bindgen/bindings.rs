@@ -140,7 +140,10 @@ pub enum Plan {
     Key(&'static str),
     PreventDefault(&'static str),
     Hash(&'static str),
-    Listen,
+    Listen {
+        add: &'static str,
+        remove: &'static str,
+    },
     Unlisten,
     TextEq,
 }

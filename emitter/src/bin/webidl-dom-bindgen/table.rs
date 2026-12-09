@@ -119,6 +119,66 @@ pub fn resolve(
         .map_err(|error| format!("{interface}.{member}: {error}"))
 }
 
+/// Project a native EventTarget pair onto js-dom's action codes and owned handles.
+pub fn resolve_listener_pair(
+    idl: &Idl<'_>,
+    add: &'static str,
+    remove: &'static str,
+) -> Result<[Binding; 2], String> {
+    let (kind, _) = listener_method(idl, "EventTarget", add)?;
+    let (_, removal_result) = listener_method(idl, "EventTarget", remove)?;
+    for receiver in ["Element", "Window"] {
+        listener_method(idl, receiver, add)?;
+        listener_method(idl, receiver, remove)?;
+    }
+
+    let mut listen = Binding::new(
+        "listen",
+        None,
+        Scope::Element,
+        vec![
+            ("node".into(), Rust::U32),
+            ("kind".into(), kind),
+            ("action".into(), Rust::U32),
+        ],
+        Rust::Listener,
+        Plan::Listen { add, remove },
+    );
+    listen.add_wrapper("listen_window", Scope::DefaultRoot);
+
+    // Registration saves the target, event kind and callback in a detach closure.
+    // The Rust handle consumes that closure through the existing host capability.
+    let unlisten = Binding::new(
+        "remove",
+        Some("dom_unlisten"),
+        Scope::Listener,
+        vec![("listener".into(), Rust::U32)],
+        removal_result,
+        Plan::Unlisten,
+    );
+    Ok([listen, unlisten])
+}
+
+fn listener_method(idl: &Idl<'_>, receiver: &str, member: &str) -> Result<(Rust, Rust), String> {
+    let definition = idl.member(receiver, member)?;
+    if let Signature::Method { inputs, output } = &definition.signature
+        && let [kind, callback, options @ ..] = inputs.as_slice()
+        && kind.value == Value::Text
+        && callback.value.admits(&Value::Object("EventListener"))
+        && !kind.variadic
+        && !callback.variadic
+        && options
+            .iter()
+            .all(|option| option.optional || option.variadic)
+        && *output == Value::Unit
+    {
+        return Ok((argument_type(&kind.value)?, output_type(output)?));
+    }
+    Err(format!(
+        "{receiver}.{member} must accept an event kind and an EventListener callback, with any further arguments omittable, and return undefined"
+    ))
+}
+
 fn resolve_member(
     target: Target,
     member: &'static str,
@@ -272,6 +332,69 @@ mod tests {
     use crate::{bindings, javascript};
 
     const ELEMENT: Target = Target::Direct(Receiver::Element);
+
+    const LISTENER_IDL: &str = "
+        interface EventTarget {
+            undefined attach(DOMString type, EventListener? callback, optional boolean capture);
+            undefined detach(DOMString type, EventListener? callback, optional boolean capture);
+        };
+        callback interface EventListener { undefined handleEvent(Event event); };
+        interface Node : EventTarget {};
+        interface Element : Node {};
+        interface Window : EventTarget {};
+    ";
+
+    #[test]
+    fn listener_pair_resolves_inherited_operations_and_keeps_rust_ownership()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let idl = Idl::parse(&[("listener.idl", LISTENER_IDL)])?;
+        let bindings = resolve_listener_pair(&idl, "attach", "detach")?;
+        let rust = bindings::rust(&bindings);
+        assert!(rust.contains("pub fn listen(&self, kind: &str, action: u32) -> Listener"));
+        assert!(rust.contains("pub fn listen_window(kind: &str, action: u32) -> Listener"));
+        assert!(rust.contains("pub fn remove(self)"));
+        assert_eq!(bindings[0].symbol, "dom_listen");
+        assert_eq!(bindings[1].symbol, "dom_unlisten");
+
+        let javascript = javascript::generate(&idl, &bindings)?;
+        assert!(javascript.contains(r#""attach", "detach""#));
+        Ok(())
+    }
+
+    #[test]
+    fn listener_pair_rejects_incompatible_removal_and_missing_window_member() -> Result<(), String>
+    {
+        let remove =
+            "undefined detach(DOMString type, EventListener? callback, optional boolean capture)";
+        for (before, after, expected) in [
+            (
+                remove,
+                "undefined detach(DOMString type, DOMString callback)",
+                "EventTarget.detach",
+            ),
+            (
+                remove,
+                "undefined detach(DOMString type, EventListener? callback, boolean capture)",
+                "EventTarget.detach",
+            ),
+            (
+                remove,
+                "boolean detach(DOMString type, EventListener? callback)",
+                "EventTarget.detach",
+            ),
+            ("Window : EventTarget", "Window", "Window.attach"),
+        ] {
+            let source = LISTENER_IDL.replace(before, after);
+            let idl = Idl::parse(&[("listener.idl", &source)])?;
+            assert!(
+                resolve_listener_pair(&idl, "attach", "detach")
+                    .err()
+                    .is_some_and(|error| error.contains(expected)),
+                "the pair accepted {after}"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn operation_signature_tracks_the_parsed_idl() -> Result<(), String> {

@@ -205,42 +205,18 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
     select(Event, "preventDefault", Method, DEFAULT)?;
     select(WindowLocation, "hash", Read, DEFAULT)?;
 
-    bindings.extend(helpers());
-    Ok(bindings)
-}
-
-fn helpers() -> [Binding; 3] {
-    // Action codes and listener ownership are part of the Rust bridge.
-    let mut listen = Binding::new(
-        "listen",
+    bindings.push(Binding::new(
+        "text_eq",
         None,
-        Scope::Element,
-        vec![
-            ("node".into(), Rust::U32),
-            ("kind".into(), Rust::Str),
-            ("action".into(), Rust::U32),
-        ],
-        Rust::Listener,
-        Plan::Listen,
-    );
-    listen.add_wrapper("listen_window", Scope::DefaultRoot);
-    [
-        Binding::new(
-            "text_eq",
-            None,
-            Scope::Free,
-            vec![("left".into(), Rust::Str), ("right".into(), Rust::Str)],
-            Rust::Bool,
-            Plan::TextEq,
-        ),
-        listen,
-        Binding::new(
-            "remove",
-            Some("dom_unlisten"),
-            Scope::Listener,
-            vec![("listener".into(), Rust::U32)],
-            Rust::Unit,
-            Plan::Unlisten,
-        ),
-    ]
+        Scope::Free,
+        vec![("left".into(), Rust::Str), ("right".into(), Rust::Str)],
+        Rust::Bool,
+        Plan::TextEq,
+    ));
+    bindings.extend(table::resolve_listener_pair(
+        idl,
+        "addEventListener",
+        "removeEventListener",
+    )?);
+    Ok(bindings)
 }
