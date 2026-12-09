@@ -10,7 +10,7 @@ import tempfile
 
 stage, root, bundle = map(Path, sys.argv[1:])
 emitter = root / "target/emitter/debug/scalar-unit-emit"
-exporter = root / "proof/ExportAeneasScalar.lean"
+exporter = root / "proof/RunAeneasScalar.lean"
 
 rust_env = dict(os.environ, RUSTUP_TOOLCHAIN=re.search(r'^channel = "([^"]+)"$', (root / "rust-toolchain.toml").read_text(), re.M)[1])
 # lake env on macOS exposes Lean's LLVM; Rust/Charon need their own LLVM.
@@ -20,6 +20,19 @@ def run(args, **kwargs):
     if Path(args[0]).name in {"rustc", "charon", "aeneas"}:
         kwargs.setdefault("env", rust_env)
     return subprocess.run(args, check=True, **kwargs)
+
+def export_many(requests, env):
+    # One immutable module environment, separate outputs and separate kernel checks.
+    with tempfile.TemporaryDirectory() as folder:
+        folder = Path(folder)
+        manifest, report = folder / "requests.json", folder / "report.json"
+        manifest.write_text(json.dumps([[str(arg) for arg in request] for request in requests]))
+        run(["lean", "-DwarningAsError=true", "--run", exporter, "--batch", requests[0][0], manifest, report], env=env)
+        results = json.loads(report.read_text())
+        assert len(results) == len(requests), results
+        assert all(result["exit_code"] == 0 for result in results), results
+        print(f"Exporter batch generated {len(results)} separate certificates; each is checked below.", flush=True)
+
 
 def refuses(args, output=None, env=None):
     result = subprocess.run(args, capture_output=True, text=True, env=env)
@@ -64,10 +77,12 @@ with tempfile.TemporaryDirectory() as folder:
     env = dict(os.environ, LEAN_PATH=str(fixture) + os.pathsep + os.environ["LEAN_PATH"])
     run(["lean", "-DwarningAsError=true", f"--root={fixture}", "-o", fixture / "Counter.olean", model], env=env)
     declarations=[]
+    export_many([["Counter", f"Fixture.{name}", fixture / f"dist/{name}.json",
+                  fixture / f"proof/generated/{name}.lean", f"../../dist/{name}.json"]
+                 for name in ["choose", "flag", "answer"]], env)
     for name in ["choose", "flag", "answer"]:
         out=fixture / f"dist/{name}.json"
         proof=fixture / f"proof/generated/{name}.lean"
-        run(["lean", "-DwarningAsError=true", "--run", exporter, "Counter", f"Fixture.{name}", out, proof, f"../../dist/{name}.json"], env=env)
         run(["lean", "-DwarningAsError=true", proof], env=env)
         declarations += json.loads(out.read_text())["functions"]
     # Root names cannot be captured by generated proof parameter binders.
@@ -110,12 +125,15 @@ with tempfile.TemporaryDirectory() as folder:
     run(["lean", "-DwarningAsError=true", f"--root={sequence}", "-o", sequence / "Counter.olean", sequence / "Counter.lean"], env=env)
     names = ["chain", "shared_join", "unused_check", "lazy_and", "lazy_or", "equal_u32", "different_u32", "equal_bool", "different_bool", "negate", "copied", "explicit_trap", "classify", "checked_subject", "match_result", "match_bool", "nested_matches", "fallback_binding", "selected_subject", "noop", "checked_discard", "branch_unit", "unit_match", "unit_copy", "assert_unit", "unit_ignore"]
     declarations = []
+    export_many([["Counter", f"ScalarConformance.{name}", sequence / f"dist/{name}.json",
+                  sequence / f"proof/generated/{name}.lean", f"../../dist/{name}.json"]
+                 for name in names], env)
     for name in names:
         out = sequence / f"dist/{name}.json"
         proof = sequence / f"proof/generated/{name}.lean"
-        run(["lean", "-DwarningAsError=true", "--run", exporter, "Counter", f"ScalarConformance.{name}", out, proof, f"../../dist/{name}.json"], env=env)
         run(["lean", "-DwarningAsError=true", proof], env=env)
         declarations += json.loads(out.read_text())["functions"]
+    run(["node", root / "tools/exporter_reuse.mjs", root, sequence, "Counter", "ScalarConformance", "chain", "noop"], env=env)
     # Matching changed JSON is insufficient if an unused checked effect is dropped.
     unused = sequence / "dist/unused_check.json"
     original_unused = unused.read_text()

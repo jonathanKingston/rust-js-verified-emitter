@@ -18,10 +18,11 @@ const nativeEnv={...process.env,RUSTUP_TOOLCHAIN:readFileSync(join(root,'rust-to
 for(const key of ['DYLD_LIBRARY_PATH','DYLD_FALLBACK_LIBRARY_PATH','LD_LIBRARY_PATH'])delete nativeEnv[key];
 const run=(command,args,input,e=env)=>execFileSync(command,args,{cwd:root,env:e,input,encoding:'utf8'});
 const doc=join(out,'unit.json'),certificate=join(out,'Artifact.lean');
-run('lean',['-DwarningAsError=true','--run',join(root,'proof/ExportAeneasScalar.lean'),'LoopProofSource',loopNames.map(name=>'LoopProof.'+name).join(','),doc,certificate,'unit.json','--closed-calls']);
+run('lean',['-DwarningAsError=true','--run',join(root,'proof/RunAeneasScalar.lean'),'LoopProofSource',loopNames.map(name=>'LoopProof.'+name).join(','),doc,certificate,'unit.json','--closed-calls']);
 const proofArgs=['-j1','-M4096','-DElab.async=false','-DwarningAsError=true'];
 const check=()=>run('lean',[...proofArgs,certificate]);
 process.stdout.write(check());
+process.stdout.write(run('node',[join(root,'tools/exporter_reuse.mjs'),root,out,'LoopProofSource','LoopProof','record','complex','--closed-calls','--refusal=record_loop']));
 const originalJSON=readFileSync(doc,'utf8'),originalCert=readFileSync(certificate,'utf8');
 assert.equal(JSON.parse(originalJSON).functions.length,24);
 function rejected(){requireLeanRejection(spawnSync('lean',[...proofArgs,certificate],{cwd:root,env,encoding:'utf8'}),'Forged automatic loop source/byte certificate');}
@@ -68,7 +69,7 @@ try{
 }finally{writeFileSync(certificate,originalCert)}
 // Products are internal aggregates; keep the existing public Rust ABI policy.
 const refusedJSON=join(out,'public-product.json'),refusedCert=join(out,'PublicProduct.lean');
-const refused=spawnSync('lean',['-DwarningAsError=true','--run',join(root,'proof/ExportAeneasScalar.lean'),'LoopProofSource','LoopProof.record_loop',refusedJSON,refusedCert,'public-product.json','--closed-calls'],{cwd:root,env,encoding:'utf8'});
+const refused=spawnSync('lean',['-DwarningAsError=true','--run',join(root,'proof/RunAeneasScalar.lean'),'LoopProofSource','LoopProof.record_loop',refusedJSON,refusedCert,'public-product.json','--closed-calls'],{cwd:root,env,encoding:'utf8'});
 assert.equal(refused.error,undefined);assert.equal(refused.signal,null);assert.notEqual(refused.status,0);
 assert.match(refused.stdout+refused.stderr,/public product signatures are outside current admission/);
 assert.equal(existsSync(refusedJSON),false);assert.equal(existsSync(refusedCert),false);
@@ -128,7 +129,7 @@ writeFileSync(join(out,'cases.json'),JSON.stringify({requests,expected}));
 const predicateSource=join(root,'proof/AeneasPredicateSourceTests.lean');
 run('lean',[...proofArgs,`--root=${join(root,'proof')}`,'-o',join(out,'AeneasPredicateSourceTests.olean'),predicateSource]);
 const predicateJSON=join(out,'predicates.json'),predicateCert=join(out,'PredicateArtifact.lean');
-run('lean',['-DwarningAsError=true','--run',join(root,'proof/ExportAeneasScalar.lean'),'AeneasPredicateSourceTests','PredicateSource.predicate,PredicateSource.proposition',predicateJSON,predicateCert,'predicates.json','--closed-calls']);
+run('lean',['-DwarningAsError=true','--run',join(root,'proof/RunAeneasScalar.lean'),'AeneasPredicateSourceTests','PredicateSource.predicate,PredicateSource.proposition',predicateJSON,predicateCert,'predicates.json','--closed-calls']);
 run('lean',[...proofArgs,predicateCert]);
 const predicateText=readFileSync(predicateJSON,'utf8'),predicateProof=readFileSync(predicateCert,'utf8');
 const andTerm='(.branch (.atom (.param 0)) (.branch (.atom (.param 1)) (.ret .unit) .assertFail) .assertFail)';

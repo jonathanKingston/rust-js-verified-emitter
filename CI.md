@@ -103,3 +103,30 @@ Aeneas fixtures with varied signatures, exact functional-source/JSON certificate
 and the whole Oxc counter artifact certificate and mutation checks. A separate
 Chromium document loads both units and TypeScript checks both declarations.
 See `emitter/SHARED-UNITS.md` for the precise admission and open proof obligations.
+
+## Fresh compiled Aeneas exporter and bounded batches
+
+The shared-backend stack reuses the exporter setup from PR #52. Each fresh
+`build.sh` stage compiles `ExportAeneasScalar.lean` after its model dependencies;
+`RunAeneasScalar.lean` imports that staged module. Single-declaration, closed-call,
+loop/product, nominal-record and refusal callers use the compiled entry point.
+The direct source entry remains available for equivalence checks. No compiled
+exporter, mutable reification state or proof success is cached across builds.
+
+The three basic signature requests and 26 sequencing requests run as two bounded
+same-module batches. Each request keeps its original output files and separate
+kernel check. A batch admits 1..256 argument lists for one imported immutable
+source environment, starts fresh per-request reification state, and reports an
+explicit exit code/error for each request. Refusal does not skip later requests.
+Malformed, empty, oversized and cross-module manifests fail before processing.
+
+The reuse regression compares source, compiled-single and batch JSON/certificate
+bytes, then independently checks each positive certificate. It also covers
+actual extracted record/product loops: a valid request, a public-product refusal
+that registers aggregate types, then a different valid request. Comparing the
+last result against fresh single exports detects leaked layout or matcher state.
+Invalid batch tests use fresh sentinel output paths to detect early writes.
+All existing mutation, native/Core/Oxc/legacy, declaration and browser checks
+remain. This changes setup and request scheduling, not source/byte proof
+statements or compiler admission. The current integration carries no new timing
+claim and leaves the separate profiling/download-cache changes in their own PRs.

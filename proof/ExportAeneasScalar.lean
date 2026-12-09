@@ -830,12 +830,14 @@ private def loopProofText (records : Array RecordInfo) (index : Nat) (parameters
     s!"#print axioms source_eq{index}\n"
   return definitions ++ stepProof ++ proof
 
-private def exportClosed (moduleText rootsText output certificate reference : String) (nominals : Array Name := #[]) : IO UInt32 := do
+private def exportClosed (moduleText rootsText output certificate reference : String) (nominals : Array Name := #[]) (sourceEnv : Option Environment := none) : IO UInt32 := do
   let roots := rootsText.splitOn ","
   unless validName moduleText && !roots.isEmpty && roots.all validName && roots.eraseDups.length == roots.length do
     throw (IO.userError "invalid/duplicate closed scalar roots")
   unsafe enableInitializersExecution
-  let env ← importModules #[{module := moduleText.toName}] {} 0 (loadExts := true)
+  let env ← match sourceEnv with
+    | some environment => pure environment
+    | none => importModules #[{module := moduleText.toName}] {} 0 (loadExts := true)
   let ((entries,records),_,_) ← ((do
     let mut pending := roots
     let mut entries : List ClosedDeclaration := []
@@ -928,18 +930,20 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   IO.FS.writeFile certificate cert
   return 0
 
-def main (args : List String) : IO UInt32 := do
+private def exportOne (args : List String) (sourceEnv : Option Environment := none) : IO UInt32 := do
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--nominal-types", translation, source] := args then
-    return ← exportClosed moduleText roots output certificate reference (← AeneasNominal.load moduleText translation source)
+    return ← exportClosed moduleText roots output certificate reference (← AeneasNominal.load moduleText translation source) sourceEnv
   if let [moduleText, roots, output, certificate, reference, "--closed-calls"] := args then
-    return ← exportClosed moduleText roots output certificate reference
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv
   let [moduleText, rootText, output, certificate, reference] := args
     | throw (IO.userError "usage: ExportAeneasScalar.lean MODULE ROOT OUTPUT.json CERTIFICATE.lean BYTE_REFERENCE")
   unless validName moduleText && validName rootText do throw (IO.userError "invalid module/declaration callee")
   -- Driver-only initialization: matcher metadata is read from the pinned Lean module.
   -- This IO action supplies no theorem or kernel axiom.
   unsafe enableInitializersExecution
-  let env ← importModules #[{module := moduleText.toName}] {} 0 (loadExts := true)
+  let env ← match sourceEnv with
+    | some environment => pure environment
+    | none => importModules #[{module := moduleText.toName}] {} 0 (loadExts := true)
   let (((params,result,tree,matchers),records),_,_) ← ((do
     let info ← getConstInfo rootText.toName
     let some value := info.value? | throwError "expected definition"
@@ -969,3 +973,27 @@ def main (args : List String) : IO UInt32 := do
   IO.FS.writeFile output (document rootText params result tree)
   IO.FS.writeFile certificate cert
   return 0
+
+/- Batching reuses only the imported immutable source environment. It produces the
+same individual certificates; no source theorem or byte check is cached here. -/
+def main (args : List String) : IO UInt32 := do
+  if let ["--batch", moduleText, requestsPath, reportPath] := args then
+    unless validName moduleText do throw (IO.userError "invalid batch source module")
+    let requests ← match Json.parse (← IO.FS.readFile requestsPath) >>= fromJson? (α := List (List String)) with
+      | .ok requests => pure requests
+      | .error message => throw (IO.userError message)
+    unless !requests.isEmpty && requests.length ≤ 256 && requests.all (fun request => request.head? == some moduleText) do
+      throw (IO.userError "batch requires 1..256 requests for one source module")
+    unsafe enableInitializersExecution
+    let environment ← importModules #[{module := moduleText.toName}] {} 0 (loadExts := true)
+    let mut results := #[]
+    for request in requests do
+      let result ← try
+        let code ← exportOne request (some environment)
+        pure (Json.mkObj [("exit_code", toJson code.toNat), ("error", toJson "")])
+      catch error =>
+        pure (Json.mkObj [("exit_code", toJson (1 : Nat)), ("error", toJson (toString error))])
+      results := results.push result
+    IO.FS.writeFile reportPath (Json.compress (.arr results))
+    return 0
+  exportOne args
