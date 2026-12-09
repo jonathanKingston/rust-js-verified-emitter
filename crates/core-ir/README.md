@@ -214,3 +214,20 @@ currently uses only u32. This prevents usize signatures, literals, guards and
 casts from acquiring different widths across members. Existing export-error
 precedence remains unchanged. Tests enforce the constructor invariant; actual
 Rust validator/type-fact preservation is still an open general proof obligation.
+
+
+### Prepared record-storage foundation
+
+`CompilationUnit::record_storage()` creates a context-bound record heap with
+opaque read-only/read-write handles. Handles retain identity across reborrows;
+permissions assert no source uniqueness. Nested projections capture the current
+child node. Explicit snapshots create immutable values; linking an existing
+node and storing a by-value payload are distinct operations. Validation precedes
+mutation, and foreign handles/profile-invalid payloads refuse.
+
+This API is prepared for the next mutable-storage stage. There are no storage
+Core opcodes, interpreter call-frame integration, Oxc effects or frontend borrow
+admission yet. The staged contract and remaining bridges are documented in
+[`STORAGE-CONTRACT.md`](../../emitter/STORAGE-CONTRACT.md). Tests and the small
+`CoreRecordStorage.lean` alias/error-state model require their own verification;
+they do not establish Rust borrow validity or native JavaScript heap semantics.

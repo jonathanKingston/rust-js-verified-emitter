@@ -775,3 +775,6 @@ pub use unit::{Boundary, CompilationUnit, Export, FunctionId, UnitError};
 
 mod records;
 pub use records::{RecordError, RecordField, RecordId, RecordLayout, RecordValue};
+
+mod storage;
+pub use storage::{RecordAccess, RecordHandle, RecordStorage, StorageError};
