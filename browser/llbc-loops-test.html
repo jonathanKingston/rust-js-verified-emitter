@@ -1,0 +1,14 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>LLBC loop conformance</title>
+<p id="result">RUNNING</p>
+<script type="module">
+import * as shared from '../target/browser-fixtures/llbc-loops/shared.mjs';
+import * as legacy from '../target/browser-fixtures/llbc-loops/legacy.mjs';
+import {checkLoops} from '../tools/loop_checks.mjs';
+try {
+ const rows=await(await fetch('../target/browser-fixtures/llbc-loops/cases.json')).json();
+ checkLoops(shared,rows);checkLoops(legacy,rows);
+ document.querySelector('#result').textContent='LLBC LOOPS PASS';
+} catch(e){document.querySelector('#result').textContent=String(e.stack||e);}
+</script>

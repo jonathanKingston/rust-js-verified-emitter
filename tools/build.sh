@@ -26,6 +26,7 @@ artifacts=(counter-aeneas.mjs counter-aeneas.d.mts counter-aeneas.json counter-u
 (
     cd "$app"
     lean -DwarningAsError=true --root=proof -o "$staged/CoreScalar.olean" proof/CoreScalar.lean
+    lean -DwarningAsError=true --root=proof -o "$staged/CoreInitialization.olean" proof/CoreInitialization.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreRecords.olean" proof/CoreRecords.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof -o "$staged/CoreRecordPaths.olean" proof/CoreRecordPaths.lean
@@ -142,6 +143,7 @@ done
         node "$2/tools/export_names.mjs" "$1" "$2"
         node "$2/tools/aeneas_records.mjs" "$1" "$2" "$3"
         node "$2/tools/empty_records.mjs" "$1" "$2" "$3"
+        node "$2/tools/llbc_loops.mjs" "$1" "$2" "$3"
 
     ' _ "$staged" "$app" "$aeneas"
 )
