@@ -1,7 +1,9 @@
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from itertools import product
 from pathlib import Path
 import argparse
+import json
 import os
 import re
 import shutil
@@ -9,7 +11,9 @@ import subprocess
 import tempfile
 import threading
 
+from test_validation import require_rejection
 from test_typed_host import verify_typed_host
+from verify_generated_scalars import verify as verify_generated_scalars
 from verify_scalar_core import verify as verify_scalar_core
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,16 +65,21 @@ def extract_fixture(name, bundle, rust_env, temp, source=None):
     return llbc
 
 
+def require_no_emitter_outputs(output, label):
+    if output.exists() or output.with_suffix(".d.mts").exists():
+        raise SystemExit(f"{label}: refused compilation left a module or declaration output")
+
+
 def verify_rejection(name, diagnostic, bundle, rust_env, temp, bindings="bindings.json", source=None):
     llbc = extract_fixture(name, bundle, rust_env, temp, source)
     output = temp / f"{name}.mjs"
+    require_no_emitter_outputs(output, name)
     result = subprocess.run(
         [ROOT / "target/emitter/debug/llbc-emit-js", llbc, output, ROOT / bindings],
         text=True, capture_output=True,
     )
-    if (result.returncode == 0 or output.exists()
-            or diagnostic not in result.stderr):
-        raise SystemExit(f"{name} was not rejected as expected:\n{result.stderr}")
+    require_rejection(result, f"Emitter refusal {name}", diagnostic=diagnostic)
+    require_no_emitter_outputs(output, name)
     print(f"Emitter rejected {diagnostic}.")
 
 
@@ -229,14 +238,55 @@ def verify_try_from_enum(bundle, rust_env, temp):
 
 def verify_dom_rust_types(rust_env, temp):
     output = temp / "dom-wrong-handle.rmeta"
+    if output.exists():
+        raise SystemExit("Rust wrong-DOM-type control output already exists")
     result = subprocess.run(
         ["rustc", "--edition=2024", "--crate-type=lib", "--emit=metadata",
          "tools/dom_wrong_handle.rs", "-o", output],
         cwd=ROOT, text=True, capture_output=True, env=rust_env,
     )
-    if result.returncode == 0 or output.exists() or "no method named `set_text`" not in result.stderr:
-        raise SystemExit(f"Rust accepted an event as a DOM element:\n{result.stderr}")
+    require_rejection(result, "Rust wrong-DOM-type control",
+                      diagnostic="no method named `set_text`")
+    if output.exists():
+        raise SystemExit("Rust wrong-DOM-type control unexpectedly produced metadata")
     print("Rust rejected using an Event where an Element operation is required.")
+
+
+def verify_todo(bundle, rust_env, temp):
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    for runtime in ["scalar.mjs", "scalar-add.mjs"]:
+        shutil.copyfile(ROOT / "dist" / runtime, temp / runtime)
+    native = temp / "todo-native"
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/todo_native.rs", "-o", native], env=rust_env)
+    llbc = extract_fixture("todo", bundle, rust_env, temp, ROOT / "src/todo.rs")
+    # All currently supported local-output modes, plus the actual shipped module.
+    # New output modes should extend this matrix when they land.
+    modules = [("shipped", ROOT / "dist/todo.mjs")]
+    flags = ["readable_locals", "compact_locals", "checked_add_only"]
+    for values in product([False, True], repeat=len(flags)):
+        options = dict(zip(flags, values))
+        name = "-".join(flag for flag, enabled in options.items() if enabled) or "default"
+        bindings = temp / f"todo-{name}.json"
+        bindings.write_text(json.dumps({"owned_collections": True, **options}))
+        module = temp / f"todo-{name}.mjs"
+        command = [ROOT / "target/emitter/debug/llbc-emit-js", llbc, module, bindings]
+        if options["checked_add_only"]:
+            # Todo also uses non-add scalar operations. This restricted runtime
+            # must refuse them rather than silently emit incorrect helpers.
+            require_no_emitter_outputs(module, name)
+            result = subprocess.run(command, text=True, capture_output=True)
+            require_rejection(result, f"Todo add-only refusal {name}",
+                              diagnostic="add-only runtime requested for a non-add scalar operation")
+            require_no_emitter_outputs(module, name)
+            print(f"Emitter rejected unsupported todo output profile: {name}", flush=True)
+            continue
+        run(command)
+        modules.append((name, module))
+    for name, module in modules:
+        print(f"Checking todo output profile: {name}", flush=True)
+        run(["node", "tools/todo.mjs", native, module])
+        run(["node", "tools/todo_sequences.mjs", native, module])
 
 
 def main():
@@ -272,6 +322,7 @@ def main():
         bundle = args.aeneas_dir.resolve()
         shutil.copyfile(ROOT / "dist/scalar.mjs", temp / "scalar.mjs")
         shutil.copyfile(ROOT / "dist/scalar-add.mjs", temp / "scalar-add.mjs")
+        verify_generated_scalars(ROOT, bundle, native_env, temp)
         run(["node", "tools/checked_add.mjs", emit_fixture("checked_add", bundle, native_env, temp)])
         verify_scalar_core(ROOT, bundle, native_env, temp)
         verify_branching(bundle, native_env, temp)
@@ -281,10 +332,7 @@ def main():
         verify_numeric_enum(bundle, native_env, temp)
         verify_try_from_enum(bundle, native_env, temp)
         verify_dom_rust_types(native_env, temp)
-        todo_native = temp / "todo-native"
-        run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
-             "tools/todo_native.rs", "-o", todo_native], env=native_env)
-        run(["node", "tools/todo.mjs", todo_native])
+        verify_todo(bundle, native_env, temp)
         verify_rejection("unsupported", "remainder: unsupported rvalue: BinaryOp",
                          bundle, native_env, temp)
         verify_rejection("unsupported_match", "signed_match: unsupported LLBC shape: unknown variant `Signed`",

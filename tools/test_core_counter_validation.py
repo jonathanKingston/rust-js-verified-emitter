@@ -3,6 +3,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from test_validation import require_rejection
 
 source, driver = map(Path, sys.argv[1:])
 text = source.read_text()
@@ -35,7 +36,8 @@ with tempfile.TemporaryDirectory() as folder:
         inp, out = folder / f"{name}.mjs", folder / f"{name}.lean"
         inp.write_text(changed)
         result = subprocess.run(["lean", "-DwarningAsError=true", "--run", driver, inp, out], capture_output=True, text=True, timeout=90)
-        if result.returncode == 0 or out.exists() or "translation validation rejected" not in result.stderr:
+        require_rejection(result, f"Core validator mutation {name}", "translation validation rejected")
+        if out.exists():
             raise AssertionError(f"{name}: {result.stdout}\n{result.stderr}")
     forged = folder / "Forged.lean"
     # Check the bypass attempt in the kernel too, without trusting driver rejection.
@@ -44,5 +46,5 @@ with tempfile.TemporaryDirectory() as folder:
                       f'def chars : List Char := [{chars}]\n'
                       'example : CoreCounterValidation.parseChars chars = some CoreCounterValidation.expected := by rfl\n')
     result = subprocess.run(["lean", forged], capture_output=True, text=True, timeout=240)
-    assert result.returncode != 0 and "error:" in result.stdout and "maximum" not in result.stdout, result.stdout
+    require_rejection(result, "forged Core counter certificate")
 print(f"Core counter validator rejected {len(mutations)} mutations; kernel rejected forged certificate.", flush=True)

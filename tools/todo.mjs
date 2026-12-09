@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { clear_completed, dispatch, edit, new_model, restore, set_all, snapshot, view } from "../dist/todo.mjs";
+import { pathToFileURL } from "node:url";
+
+const { clear_completed, dispatch, edit, new_model, restore, set_all, snapshot, view } =
+  await import(process.argv[3] ? pathToFileURL(process.argv[3]) : new URL("../dist/todo.mjs", import.meta.url));
 
 let model = new_model();
 const actions = [

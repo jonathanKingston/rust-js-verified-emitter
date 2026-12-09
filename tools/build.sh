@@ -2,6 +2,8 @@
 set -euo pipefail
 
 app=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+node --test "$app/tools/lean_rejection.test.mjs"
+python3 "$app/tools/test_verify_refusals.py"
 if [[ $# != 1 ]]; then
     echo "usage: $0 /path/to/Aeneas-release-bundle" >&2
     exit 2
@@ -27,7 +29,9 @@ artifacts=(counter-core.mjs counter-core.d.mts counter.mjs counter.d.mts host.mj
     cd "$app"
     lean -DwarningAsError=true --root=proof -o "$staged/CoreScalar.olean" proof/CoreScalar.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
-        lean -DwarningAsError=true --root=proof proof/CoreAddJs.lean
+        lean -DwarningAsError=true --root=proof -o "$staged/CoreAddJs.olean" proof/CoreAddJs.lean
+    LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
+        lean -DwarningAsError=true --root=proof proof/CoreScalarJs.lean
     lean -DwarningAsError=true --root=proof -o "$staged/ScalarEmitter.olean" proof/ScalarEmitter.lean
     export LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}"
     lean -DwarningAsError=true --root=proof -o "$staged/LlbcCheckedAdd.olean" proof/LlbcCheckedAdd.lean

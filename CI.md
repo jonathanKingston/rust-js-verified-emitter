@@ -36,7 +36,8 @@ repeatable verification recipe, not a hermetic or bit-reproducible OS image.
   scanner. Clippy treats warnings as errors
   and rejects debug macros, unfinished implementations, and undocumented
   unsafe blocks.
-- The isolated Oxc wrapper tests construct ASTs, generate and reparse modules,
+- The isolated Oxc wrapper requires printed modules to reparse to the same AST,
+  ignoring source locations and redundant parentheses. Tests construct ASTs,
   inspect scope resolution, reject syntax errors, and independently check/execute
   generated JavaScript in Node. The opt-in scalar path uses Oxc through the same restricted builders.
 - The scalar Core IR tests cover validation, exhaustive byte arithmetic, full-width
@@ -54,10 +55,22 @@ repeatable verification recipe, not a hermetic or bit-reproducible OS image.
   for both exports and bounds, with 17 parser/kernel mutation checks; fresh renamed
   LLBC/native/Core/Node parity, full-width counter comparisons, refusal regressions
   and a functional Chromium document exercise the path.
+- A generated scalar corpus compares native Rust, the Core interpreter and five
+  JavaScript output modes. Lean checks generic scalar block/function lowering in
+  the abstract semantics, including instruction order and branch transfers.
 - Checked scalar exports compared with BigInt over 49 operand pairs.
 - Native Rust versus emitted JavaScript over 30 transitions per entry point and
   JavaScript scalar-input rejection.
 - TypeScript checking of generated declarations.
+- Todo model regressions against native Rust for the shipped module and all four
+  combinations of readable and compact locals (with owned collections enabled).
+  All four add-only runtime combinations must explicitly refuse Todo's non-add
+  scalar operations. Each admitted profile also runs four fixed seeds
+  of 600 actions against an independent JavaScript behavior model, checking every
+  return value, filtered view, saved snapshot and detached copy after each action.
+- Chromium TodoMVC editing, routing, reload/persistence recovery, single and bulk
+  actions (including empty filtered views), later event-loop callbacks and DOM
+  listener cleanup.
 - Unsupported Rust remainder rejected by the emitter.
 - A real Chromium DOM, npm formatter import, both counter bounds, explicit and
   bounds-check panic paths, and counter clicks after the next event-loop turn.
