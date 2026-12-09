@@ -104,7 +104,16 @@ const andJSON='["branch",["param",0],["branch",["param",1],["ret",["unit"]],["as
 const orJSON='["branch",["param",0],["ret",["unit"]],["branch",["param",1],["ret",["unit"]],["assert_fail"]]]';
 assert(predicateText.includes(andJSON));assert(predicateProof.includes(andTerm));
 try{
- const forged=predicateProof.replaceAll(andTerm,orTerm);
+ const forgedTree=mutateCertificate(predicateProof,andTerm,orTerm,andJSON,orJSON);
+ // A changed branch shape needs a new local encoder proof as well as coherent
+ // bytes. This small leaf can be checked by definitional equality; its parents
+ // continue to use opaque compositional witnesses.
+ const lines=forgedTree.split('\n');let repaired=0;
+ for(let i=0;i<lines.length;i++)if(lines[i].startsWith('theorem bytes_chunk')&&lines[i].includes(' : encode '+orTerm+' = ')){
+  assert.match(lines[i+1],/^  byte_node encode_branch_bytes /);
+  lines[i]=lines[i].replace(/:= by$/,':= by rfl');lines[i+1]='';repaired++;
+ }
+ assert.equal(repaired,2);const forged=lines.join('\n');
  writeFileSync(predicateJSON,predicateText.replaceAll(andJSON,orJSON));
  writeFileSync(predicateCert,withoutSourceProofs(forged));run('lean',[...proofArgs,predicateCert]);
  writeFileSync(predicateCert,forged);

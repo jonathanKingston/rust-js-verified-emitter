@@ -678,8 +678,13 @@ proofs and commuting-step proofs against the actual helper's unfolding theorem.
 A separate kernel invocation checks these obligations, whole-source equalities
 and compositional exact-byte witnesses. Proof semantics are noncomputable
 because they include Aeneas's partial fixed point; executable code generation
-and the reference interpreter remain in Rust. Loop-free certificate output is
-intended to remain byte-for-byte unchanged.
+and the reference interpreter remain in Rust. All closed units now use
+compositional byte witnesses, including scalar-only units, following PR #51.
+This changes certificate construction rather than the source or byte theorem
+statements; raw whole-String reduction exceeded the 4 GB kernel budget on Linux.
+The single-declaration certificate path and default distribution bytes remain
+unchanged. A coherent closed-call argument-order forgery additionally checks
+that matching byte witnesses cannot hide a source mismatch.
 
 The fresh positive Rust fixtures cover simultaneous swaps, captured unused
 checked addition, Boolean state/results, literal matches, private calls,
