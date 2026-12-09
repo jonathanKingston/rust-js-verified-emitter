@@ -115,3 +115,15 @@ this does not establish native ECMAScript arithmetic/Error semantics. Seventeen
 mutations and a forged certificate exercise the new validator. The original
 validator and artifact remain unchanged. See [scalar admission and remaining
 proof obligations](emitter/SCALAR-CORE.md) for the precise scope.
+
+## Complete scalar units from Aeneas
+
+PR 6 adds a frontend-independent compilation unit and complete Oxc module
+construction. The Aeneas extractor emits a typed, indexed functional tree with a
+kernel-checked source-equivalence and exact-JSON certificate. The counter unit
+then receives its own exact-JavaScript certificate for both configured exports
+and bounds, using the shared fail-closed syntax parser. Profiles and reference
+ASTs remain artifact-specific; the compiler interfaces do not assume counter
+names or parameter positions. The existing Core certificate explicitly unfolds
+the shared parser in its character-list bridge. See [shared units and remaining
+proof obligations](emitter/SHARED-UNITS.md) for the precise scope.

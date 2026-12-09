@@ -113,3 +113,10 @@ argument transfer, interpreter progress/preservation, u128/native arithmetic
 refinement, and the connection from actual Rust definitions to the Lean model.
 There is no frontend correctness, JS lowering or end-to-end Rust-to-JS/Wasm claim.
 Physical resource failure behaviour is outside the scalar model.
+
+## Compilation units
+
+PR 6 adds a frontend-independent `CompilationUnit` of validated functions, checked
+export references and an explicit scalar boundary policy. It exposes immutable
+views and keeps target admission in the backend. Named roots and frontend decoding
+are outside Core; intra-unit calls, heap values and loops remain unsupported.

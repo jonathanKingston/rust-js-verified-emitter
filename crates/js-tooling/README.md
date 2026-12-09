@@ -69,9 +69,9 @@ Typed Core IR and overflow semantics belong to later PRs.
 5. Return occurs inside a function; exports name visible top-level bindings and
    have unique valid external names.
 6. After lowering to Oxc AST, scope analysis/codegen/reparse must succeed with no
-   unresolved names, except the fixed builtin `Error` when `Stmt::rust_panic()` is
-   used. That closed intrinsic emits `throw new Error("Rust panic")`; it accepts
-   no source, expression or global name. Parsed binding names and per-binding reference counts must
+   unresolved names, except the fixed builtin globals required by the selected
+   closed panic/admission intrinsics. Those intrinsics accept no source or
+   caller-selected global name. Parsed binding names and per-binding reference counts must
    match the validator's expected map, with no duplicate generated binding names.
 
 The name supply is deterministic for the same allocation order; private owner
@@ -112,3 +112,10 @@ Same-tool printing/reparsing is not an independent proof. Tests exercise Node's
 independent parser/engine but cannot establish universal semantic preservation.
 No existing Lean guarantee is broadened. Host capabilities, Rust type/range/effect
 preservation, checked arithmetic and source/minifier bridges remain separate work.
+
+PR 6 adds closed `Stmt::check_u32` / `Stmt::check_bool` intrinsics. They require a
+visible owned symbol and construct fixed admission ASTs. Scope checking admits
+only the exact builtin globals used by the selected intrinsics (`Number`,
+`RangeError`, `TypeError`, and the existing panic `Error`). They expose no general
+global/member/constructor API. Complete-module tests exercise hostile inputs,
+missing/extra arguments, native exceptions and signed zero.

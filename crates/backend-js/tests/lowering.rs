@@ -390,3 +390,112 @@ fn scalar_dag_preserves_branch_transfer_and_native_error_contract() {
     let file = ModuleFile::new(&source);
     assert_eq!(file.run(&format!("{LOAD}console.log(m.run(2,9,true));console.log(m.run(2,9,false));for(const args of [[9,2,true],[4294967295,1,false]]){{try{{m.run(...args);throw 7}}catch(e){{console.log(e instanceof Error);console.log(e.message)}}}}"),""),"7\n11\ntrue\nRust panic\ntrue\nRust panic\n");
 }
+
+#[test]
+fn complete_unit_guards_aliases_multiple_signatures_and_ownership() {
+    let boolean = validated(Function {
+        parameters: vec![Type::Bool, ty()],
+        result: Type::Bool,
+        blocks: vec![Block {
+            parameters: vec![(id(0), Type::Bool), (id(1), ty())],
+            instructions: vec![],
+            terminator: Terminator::Return(id(0)),
+        }],
+    });
+    let constant = validated(Function {
+        parameters: vec![],
+        result: ty(),
+        blocks: vec![Block {
+            parameters: vec![],
+            instructions: vec![instruction(0, Operation::Literal(int(42)))],
+            terminator: Terminator::Return(id(0)),
+        }],
+    });
+    let unit = CompilationUnit::new(
+        vec![validated(raw()), boolean, constant],
+        vec![
+            Export {
+                name: "sum".into(),
+                function: FunctionId(0),
+            },
+            Export {
+                name: "alias".into(),
+                function: FunctionId(0),
+            },
+            Export {
+                name: "flag".into(),
+                function: FunctionId(1),
+            },
+            Export {
+                name: "answer".into(),
+                function: FunctionId(2),
+            },
+        ],
+        Boundary::CheckedRustScalars,
+    )
+    .unwrap();
+    let generated = backend_js::lower_unit(&unit).unwrap();
+    assert_eq!(
+        generated.source(),
+        backend_js::lower_unit(&unit).unwrap().source()
+    );
+    assert_eq!(
+        generated.scopes().unresolved,
+        vec!["Error", "Number", "RangeError", "TypeError"]
+    );
+    let file = ModuleFile::new(generated.source());
+    assert_eq!(file.run(&format!(r#"{LOAD}
+      import assert from 'node:assert/strict';
+      assert.equal(m.sum(2,3),5);assert.equal(m.alias(2,3),5);
+      assert.equal(m.answer(),42);assert.equal(m.answer('ignored'),42);assert.equal(m.sum(2,3,'ignored'),5);assert.throws(()=>m.sum(1),RangeError);assert.throws(()=>m.flag(),TypeError);assert.equal(m.flag(true,4294967295),true);
+      for(const n of [-1,2**32,NaN,Infinity,1.5,1n,'1',null,undefined,{{}}])assert.throws(()=>m.sum(n,1),RangeError);
+      for(const b of [0,1,'true',null,undefined,{{}}])assert.throws(()=>m.flag(b,1),TypeError);
+      let hooks=0;const hostile={{[Symbol.toPrimitive](){{hooks++;return 1}}}};
+      assert.throws(()=>m.sum(hostile,1),RangeError);assert.equal(hooks,0);
+      assert.throws(()=>m.sum(4294967295,1),e=>e instanceof Error&&e.message==='Rust panic');
+      assert.ok(Object.is(m.sum(-0,-0),-0));
+      console.log('unit pass');
+    "#),""),"unit pass\n");
+}
+#[test]
+fn unit_exports_and_target_admission_refuse_invalid_inputs() {
+    assert!(CompilationUnit::new(vec![], vec![], Boundary::CheckedRustScalars).is_err());
+    assert!(
+        CompilationUnit::new(
+            vec![validated(raw())],
+            vec![Export {
+                name: "x".into(),
+                function: FunctionId(9)
+            }],
+            Boundary::CheckedRustScalars
+        )
+        .is_err()
+    );
+    assert!(
+        CompilationUnit::new(
+            vec![validated(raw())],
+            vec![
+                Export {
+                    name: "x".into(),
+                    function: FunctionId(0)
+                },
+                Export {
+                    name: "x".into(),
+                    function: FunctionId(0)
+                }
+            ],
+            Boundary::CheckedRustScalars
+        )
+        .is_err()
+    );
+    let unit = CompilationUnit::new(
+        vec![validated(raw())],
+        vec![Export {
+            name: "x;bad()".into(),
+            function: FunctionId(0),
+        }],
+        Boundary::CheckedRustScalars,
+    )
+    .unwrap();
+    assert!(backend_js::lower_unit(&unit).is_err());
+}

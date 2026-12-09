@@ -96,3 +96,10 @@ The default compiler subset retains the assumptions documented in `README.md`,
 artifact-specific certificates and outstanding general/native-JavaScript proof
 obligations are documented in `emitter/SCALAR-CORE.md`. The fixed helper bytes are
 interpreted using mathematical primitive contracts, not proved ECMAScript semantics.
+
+
+PR 6 also runs complete scalar units from both frontends, fresh renamed Rust →
+Aeneas fixtures with varied signatures, exact functional-source/JSON certificates,
+and the whole Oxc counter artifact certificate and mutation checks. A separate
+Chromium document loads both units and TypeScript checks both declarations.
+See `emitter/SHARED-UNITS.md` for the precise admission and open proof obligations.

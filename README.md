@@ -10,6 +10,10 @@ The shared-backend experiment also emits `dist/counter-core.mjs`: an explicitly
 selected scalar kernel passes through typed Core IR and restricted Oxc AST/codegen.
 Default output stays unchanged. See [the opt-in path, tests and proof limits](emitter/SCALAR-CORE.md).
 
+PR 6 adds [frontend-independent scalar units](emitter/SHARED-UNITS.md): both
+LLBC and Aeneas can feed a complete module built through Oxc, including its public
+guards and exports. These remain separately selected artifacts.
+
 ## Run the included browser build
 
 The project ZIP includes a generated browser build. If you cloned the Git repository, follow [Rebuild and verify](#rebuild-and-verify) first to generate `dist/`.
