@@ -612,3 +612,48 @@ capture/state slots, type/effect validation, exact-byte witnesses and Core edge
 construction, followed by source/native/Core/Oxc/browser comparisons and forged
 interchange checks. The theorem does not establish actual TypeFact preservation,
 Core/Oxc simulation or native JavaScript arithmetic and heap semantics.
+
+## Functional loop interchange (exporter integration pending)
+
+The functional adapter accepts an explicitly typed value node
+`["loop", resultType, stateTypes, initialOperands, step]`. The step language
+shares branch/bind/panic nodes with value computations, and has explicit
+`["continue", operands]` and `["done", operand]` terminals. A bind's value is
+an ordinary value computation; its continuation retains the current step/value
+mode. This permits nested loops and private calls without making control-flow
+results part of the public scalar ABI.
+
+Loop entry evaluates initial scalar expressions once and transfers the current
+lexical frame followed by the state slots into a fresh Core header. Inside a
+step, the original parameters and enclosing locals remain captured; state slots
+follow the enclosing locals, and subsequent binds append new locals. Continue
+transfers the captured prefix plus all new state operands simultaneously. Done
+checks the declared result type and transfers its result to the enclosing value
+continuation, dropping loop-private slots. Nested loop completion restores the
+correct outer frame and step context.
+
+Initial/continuation arity and type mismatches, unknown result layouts, invalid
+step terminals and control outside its loop refuse. Both branch alternatives
+are checked. The existing block/expression budgets and complete Core validation
+still apply. The Oxc backend is shared with the LLBC path and unchanged here.
+
+The tests in `aeneas_loops.rs` use explicitly synthetic interchange to exercise
+this adapter/backend contract. They are not extracted Aeneas output. Automatic
+loop-step reification, source certificates and exact loop-node byte witnesses
+remain separate integration work before this is an end-to-end Rust source path.
+
+`AeneasLoopResult.lean` adds the result-representation bridge. A partial decoder
+must round-trip encoded source values, and every successful decoding must encode
+back to the original target value. These premises establish an order adjunction
+on Aeneas `Result`; fixed-point induction then preserves both continuation-state
+and returned-value encodings. Invalid target values need not decode, and no
+iteration/termination assumption is added. The adjunction's use of bottom is
+proof machinery, not a runtime fallback or a new error policy.
+
+Fresh source tests instantiate this bridge with the existing `Value.uint`
+representation, prove decoder soundness/roundtrip and whole-loop equality, and
+reject a wrong returned slot and an unsound decoder. These remain explicitly
+handwritten proof adapters. Automatic production of the step/codec witnesses and
+the connection to the printed loop interchange are still required. Printed
+axioms contain only the standard Lean ledger; actual Core/Oxc/ECMAScript
+preservation is not established by this theorem.
