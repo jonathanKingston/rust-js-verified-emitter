@@ -133,6 +133,12 @@ pub struct Attributes {
 
 #[derive(Deserialize)]
 pub struct Signature {
+    #[serde(default)]
+    #[allow(dead_code)] // Retained for the optional shared storage planner.
+    pub is_unsafe: Value,
+    #[serde(default)]
+    #[allow(dead_code)] // Retained for the optional shared storage planner.
+    pub abi: Value,
     pub is_variadic: bool,
     pub inputs: Vec<Untagged<Type>>,
     pub output: Untagged<Type>,
@@ -209,7 +215,7 @@ impl<T> Untagged<T> {
 pub enum Type {
     Scalar(Scalar),
     Adt(Adt),
-    Ref(IgnoredAny, Box<Untagged<Type>>, Mutability),
+    Ref(#[allow(dead_code)] Value, Box<Untagged<Type>>, Mutability),
     Array(Box<Untagged<Type>>, IgnoredAny, IgnoredAny),
     Slice(Box<Untagged<Type>>, Option<IgnoredAny>),
     #[serde(other)]
@@ -400,6 +406,9 @@ pub enum UnaryOp {
 
 #[derive(Deserialize)]
 pub struct Borrow {
+    #[serde(default)]
+    #[allow(dead_code)] // Retained for the optional shared storage planner.
+    pub ptr_metadata: Value,
     pub place: Place,
     pub kind: BorrowKind,
 }
@@ -433,6 +442,9 @@ pub struct Panic {
 
 #[derive(Deserialize)]
 pub struct Call {
+    #[serde(default)]
+    #[allow(dead_code)] // Retained for the optional shared storage planner.
+    pub safety: Value,
     pub func: Function,
     pub args: Vec<Operand>,
 }

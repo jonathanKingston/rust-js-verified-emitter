@@ -7,3 +7,6 @@ pub mod scalar_core;
 mod llbc_unit;
 
 pub mod declarations;
+
+/// Read-only structural planning; never invokes compiler admission or emission.
+pub mod llbc_storage_plan;
