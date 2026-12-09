@@ -31,6 +31,22 @@ impl Symbol {
     }
 }
 
+/// An opaque module-owned index binding, usable only after `checked_index`.
+/// There is no unchecked constructor or public access to its internal Symbol.
+/// ```compile_fail
+/// use js_tooling::{ModuleBuilder, NumericIndex};
+/// let mut module = ModuleBuilder::new();
+/// let forged = NumericIndex(module.symbol("unchecked").unwrap());
+/// ```
+/// ```compile_fail
+/// use js_tooling::ModuleBuilder;
+/// let mut module = ModuleBuilder::new();
+/// let index = module.numeric_index("index").unwrap();
+/// let escaped_symbol = index.symbol();
+/// ```
+#[derive(Debug, Clone)]
+pub struct NumericIndex(Symbol);
+
 pub const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 #[derive(Debug, Clone, Copy)]
@@ -60,6 +76,9 @@ pub struct Expr(ExprKind);
 enum ExprKind {
     Record(Vec<Expr>),
     RecordField(Box<Expr>, u64),
+    IndexedRead(Symbol, NumericIndex),
+    IndexValue(NumericIndex),
+    IsInteger(Symbol),
     Object(Vec<(String, Expr)>),
     Unit,
     Number(u64),
@@ -82,6 +101,22 @@ impl Expr {
         let index = u64::try_from(field).map_err(|_| BuildError::InexactNumber)?;
         Self::number(index)?;
         Ok(Self(ExprKind::RecordField(Box::new(record), index)))
+    }
+    /// Dynamic numeric access requires an owned, already checked index token.
+    /// Target shape and the relationship to its actual length are caller facts.
+    /// ```compile_fail
+    /// use js_tooling::{Expr, ModuleBuilder};
+    /// let mut module = ModuleBuilder::new();
+    /// let array = module.symbol("array").unwrap();
+    /// let unchecked = module.symbol("key").unwrap();
+    /// let read = Expr::indexed_read(&array, &unchecked);
+    /// ```
+    pub fn indexed_read(array: &Symbol, index: &NumericIndex) -> Self {
+        Self(ExprKind::IndexedRead(array.clone(), index.clone()))
+    }
+    /// The successfully checked Number value, without exposing its binding.
+    pub fn index_value(index: &NumericIndex) -> Self {
+        Self(ExprKind::IndexValue(index.clone()))
     }
     /// Public record data. Computed string keys prevent __proto__ setter syntax.
     pub fn object(fields: Vec<(String, Self)>) -> Result<Self, BuildError> {
@@ -151,6 +186,8 @@ enum StmtKind {
     Mutable(Symbol, Expr),
     Assign(Symbol, Expr),
     RecordWrite(Symbol, u64, Expr),
+    CheckedIndex(NumericIndex, Expr, u32),
+    IndexedWrite(Symbol, NumericIndex, Expr),
     While(Expr, Vec<Stmt>),
     Continue,
     Function(Symbol, Vec<Symbol>, Vec<Stmt>),
@@ -223,6 +260,18 @@ impl Stmt {
     /// Fixed Rust panic intrinsic; no arbitrary global/constructor access.
     pub fn rust_panic() -> Self {
         Self(StmtKind::RustPanic)
+    }
+    /// Evaluate source once, admit a primitive integer Number/BigInt in
+    /// 0..upper_bound using full-width bounds, then normalize BigInt to Number.
+    /// Invalid indices throw the fixed Rust panic without coercion. This binds
+    /// the token in the current lexical scope; it proves no array-shape fact.
+    pub fn checked_index(index: &NumericIndex, source: Expr, upper_bound: u32) -> Self {
+        Self(StmtKind::CheckedIndex(index.clone(), source, upper_bound))
+    }
+    /// Write through a checked numeric token. The array binding need not be
+    /// mutable: this changes a property, not the binding or token value.
+    pub fn indexed_write(array: &Symbol, index: &NumericIndex, value: Expr) -> Self {
+        Self(StmtKind::IndexedWrite(array.clone(), index.clone(), value))
     }
     /// Lexically scoped mutable binding. Assignment still requires its owned symbol.
     pub fn mutable(symbol: &Symbol, value: Expr) -> Self {
@@ -346,6 +395,10 @@ impl ModuleBuilder {
             id,
             name: format!("$s{id}_{hint}"),
         })
+    }
+    /// Mint an opaque unbound index token; only checked_index may bind it.
+    pub fn numeric_index(&mut self, hint: &str) -> Result<NumericIndex, BuildError> {
+        Ok(NumericIndex(self.symbol(hint)?))
     }
     /// Validates lexical use before printing. Declarations are admitted in order;
     /// function self-recursion and pure declaration groups are allowed. Other
@@ -495,6 +548,47 @@ fn valid_name(name: &str) -> Result<(), BuildError> {
     }
 }
 
+fn checked_index_statements(index: &NumericIndex, source: Expr, upper_bound: u32) -> Vec<Stmt> {
+    let value = &index.0;
+    let reject = |test| Stmt::if_else(test, vec![Stmt::rust_panic()], vec![]);
+    let bounds = |bigint: bool| {
+        vec![
+            reject(Expr::binary(
+                Binary::Less,
+                Expr::local(value),
+                if bigint {
+                    Expr::bigint(0)
+                } else {
+                    Expr::number(0).expect("exact zero")
+                },
+            )),
+            reject(Expr::binary(
+                Binary::GreaterEqual,
+                Expr::local(value),
+                if bigint {
+                    Expr::bigint(u128::from(upper_bound))
+                } else {
+                    Expr::number(u64::from(upper_bound)).expect("exact u32 bound")
+                },
+            )),
+        ]
+    };
+    let mut wide = bounds(true);
+    wide.push(Stmt::assign(value, Expr::number_from_bigint(value)));
+    vec![
+        Stmt::mutable(value, source),
+        Stmt::if_else(
+            Expr::is_bigint(value),
+            wide,
+            vec![Stmt::if_else(
+                Expr(ExprKind::IsInteger(value.clone())),
+                bounds(false),
+                vec![Stmt::rust_panic()],
+            )],
+        ),
+    ]
+}
+
 struct Validator<'a> {
     owner: &'a Arc<()>,
     bound: BTreeSet<usize>,
@@ -546,6 +640,15 @@ impl Validator<'_> {
                 Ok(())
             }
             ExprKind::RecordField(record, _) => self.expr(record, visible),
+            ExprKind::IndexedRead(array, index) => {
+                self.reference(array, visible)?;
+                self.reference(&index.0, visible)
+            }
+            ExprKind::IndexValue(index) => self.reference(&index.0, visible),
+            ExprKind::IsInteger(value) => {
+                self.globals.insert("Number".into());
+                self.reference(value, visible)
+            }
             ExprKind::Local(symbol) | ExprKind::IsBigInt(symbol) => self.reference(symbol, visible),
             ExprKind::NumberFromBigInt(symbol) => {
                 self.globals.insert("Number".into());
@@ -597,6 +700,18 @@ impl Validator<'_> {
                         self.statements(body, &mut inner, true)?;
                         self.loop_depth = outer_depth;
                     }
+                }
+                StmtKind::CheckedIndex(index, source, upper_bound) => {
+                    self.statements(
+                        &checked_index_statements(index, source.clone(), *upper_bound),
+                        visible,
+                        in_function,
+                    )?;
+                }
+                StmtKind::IndexedWrite(array, index, value) => {
+                    self.reference(array, visible)?;
+                    self.reference(&index.0, visible)?;
+                    self.expr(value, visible)?;
                 }
                 StmtKind::RustPanic => {
                     self.globals.insert("Error".into());
@@ -700,6 +815,28 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
             false,
             ast,
         ),
+        ExprKind::IndexedRead(array, index) => Expression::new_computed_member_expression(
+            SPAN,
+            lower_expr(&Expr::local(array), ast),
+            lower_expr(&Expr::local(&index.0), ast),
+            false,
+            ast,
+        ),
+        ExprKind::IndexValue(index) => lower_expr(&Expr::local(&index.0), ast),
+        ExprKind::IsInteger(value) => Expression::new_call_expression(
+            SPAN,
+            Expression::new_static_member_expression(
+                SPAN,
+                Expression::new_identifier(SPAN, "Number", ast),
+                IdentifierName::new(SPAN, "isInteger", ast),
+                false,
+                ast,
+            ),
+            None,
+            ArenaVec::from_array_in([Argument::from(lower_expr(&Expr::local(value), ast))], ast),
+            false,
+            ast,
+        ),
         ExprKind::Object(fields) => Expression::new_object_expression(
             SPAN,
             ArenaVec::from_iter_in(
@@ -797,19 +934,28 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
 fn lower_statements<'a>(body: &[Stmt], ast: &AstBuilder<'a>) -> ArenaVec<'a, Statement<'a>> {
     let mut statements = ArenaVec::new_in(ast);
     for stmt in body {
-        if let StmtKind::FunctionGroup(functions) = &stmt.0 {
-            for function in functions {
-                statements.push(lower_statement(function, ast));
+        match &stmt.0 {
+            StmtKind::FunctionGroup(functions) => {
+                for function in functions {
+                    statements.push(lower_statement(function, ast));
+                }
             }
-        } else {
-            statements.push(lower_statement(stmt, ast));
+            StmtKind::CheckedIndex(index, source, upper_bound) => {
+                statements.extend(lower_statements(
+                    &checked_index_statements(index, source.clone(), *upper_bound),
+                    ast,
+                ));
+            }
+            _ => statements.push(lower_statement(stmt, ast)),
         }
     }
     statements
 }
 fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
     match &stmt.0 {
-        StmtKind::FunctionGroup(_) => unreachable!("function groups are flattened before lowering"),
+        StmtKind::FunctionGroup(_) | StmtKind::CheckedIndex(..) => {
+            unreachable!("statement expansions are flattened before lowering")
+        }
         StmtKind::CheckUnsigned(value, admission) => lower_check_unsigned(value, *admission, ast),
         StmtKind::CheckUsizeBigInt(value) => lower_check_usize_bigint(value, ast),
         StmtKind::CheckBool(value) => lower_check_bool(value, ast),
@@ -843,6 +989,23 @@ fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
                     ast,
                 ),
                 lower_expr(expr, ast),
+                ast,
+            ),
+            ast,
+        ),
+        StmtKind::IndexedWrite(array, index, value) => Statement::new_expression_statement(
+            SPAN,
+            Expression::new_assignment_expression(
+                SPAN,
+                oxc::syntax::operator::AssignmentOperator::Assign,
+                AssignmentTarget::new_computed_member_expression(
+                    SPAN,
+                    lower_expr(&Expr::local(array), ast),
+                    lower_expr(&Expr::local(&index.0), ast),
+                    false,
+                    ast,
+                ),
+                lower_expr(value, ast),
                 ast,
             ),
             ast,
