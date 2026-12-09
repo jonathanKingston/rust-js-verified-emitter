@@ -8,7 +8,11 @@ use std::collections::BTreeMap;
 type Result<T> = std::result::Result<T, String>;
 /// Selected roots retain their manifest indices. Reachable dependencies are
 /// appended once by declaration ID, including back-edges for recursive groups.
-pub fn lower_unit(source: &l::Source, roots: &[String]) -> Result<crate::compilation::Program> {
+pub fn lower_unit(
+    source: &l::Source,
+    roots: &[String],
+    profile: c::PointerWidth,
+) -> Result<crate::compilation::Program> {
     let mut declarations = BTreeMap::new();
     for declaration in source.translated.fun_decls.iter().flatten() {
         if declarations
@@ -87,7 +91,10 @@ pub fn lower_unit(source: &l::Source, roots: &[String]) -> Result<crate::compila
         discover(&body.body, &mut order, &mut ids)?;
         index += 1;
     }
-    let mut records = RecordContext::default();
+    let mut records = RecordContext {
+        shared_profile: Some(profile),
+        ..RecordContext::default()
+    };
     let mut types = BTreeMap::new();
     for declaration in source.translated.type_decls.iter().flatten() {
         if types.insert(declaration.def_id, declaration).is_some() {
@@ -171,7 +178,7 @@ pub fn lower_unit(source: &l::Source, roots: &[String]) -> Result<crate::compila
             collect_type(field.ty.get(), &types, &mut records, &mut pending)?;
             let ty = records.ty(field.ty.get())?;
             if ty == c::Type::Unit {
-                return Err("record fields must be u32/bool or admitted records".into());
+                return Err("record fields must be unsigned/bool or admitted records".into());
             }
             layout.push(c::RecordField {
                 name: field.name,

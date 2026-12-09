@@ -19,7 +19,7 @@ fn call(id: usize) -> Json {
     )
 }
 fn fixture() -> Json {
-    json!({"charon_version":"0.1.336","translated":{"preset":"Aeneas","fun_decls":[
+    json!({"charon_version":"0.1.336","translated":{"preset":"Aeneas","target_information":[{"key":"synthetic64","value":{"target_pointer_size":8}}],"fun_decls":[
         function(41,"root",vec![call(3),statement(json!("Return"))]),
         function(3,"helper",vec![statement(json!({"Assign":[place(0),{"Use":[{"Copy":[place(1),null]},null]}]})),statement(json!("Return"))])
     ],"type_decls":[],"global_decls":[]}})

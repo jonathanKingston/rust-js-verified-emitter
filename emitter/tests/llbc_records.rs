@@ -24,7 +24,7 @@ fn meta(name: &str) -> Json {
 }
 fn fixture() -> Json {
     let count = field(field(local(4, a(5)), 0, a(41)), 0, u());
-    json!({"charon_version":"0.1.336","translated":{"preset":"Aeneas","global_decls":[],"type_decls":[
+    json!({"charon_version":"0.1.336","translated":{"preset":"Aeneas","target_information":[{"key":"synthetic64","value":{"target_pointer_size":8}}],"global_decls":[],"type_decls":[
      {"def_id":5,"item_meta":meta("Outer"),"generics":{},"kind":{"Struct":[{"name":"inner","ty":a(41)}]}},
      {"def_id":41,"item_meta":meta("Inner"),"generics":{},"kind":{"Struct":[{"name":"count","ty":u()},{"name":"enabled","ty":b()}]}}
     ],"fun_decls":[{"def_id":17,"item_meta":meta("root"),"src":"Normal","generics":{},"signature":{"is_variadic":false,"inputs":[u(),b()],"output":a(5)},"body":{"Structured":{"locals":{"arg_count":2,"locals":[

@@ -1,5 +1,5 @@
 //! Diagnostic reference execution of a complete scalar compilation unit.
-use core_ir::{ExecutionError, FunctionId, Type, UInt, Value};
+use core_ir::{ExecutionError, FunctionId, Type, Value};
 use std::{
     env, fs,
     io::{self, BufRead},
@@ -58,9 +58,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .zip(fields)
             .map(|(ty, text)| -> Result<_, Box<dyn std::error::Error>> {
                 Ok(match ty {
-                    Type::UInt(UInt::U32) => Value::UInt {
-                        ty: UInt::U32,
-                        value: text.parse::<u32>()?.into(),
+                    Type::UInt(ty) => Value::UInt {
+                        ty: *ty,
+                        value: text.parse::<u64>()?,
                     },
                     Type::Bool => Value::Bool(text.parse()?),
                     Type::Unit if text == "unit" => Value::Unit,
