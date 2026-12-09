@@ -32,6 +32,7 @@ artifacts=(counter-aeneas.mjs counter-aeneas.d.mts counter-aeneas.json counter-u
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof -o "$staged/LlbcUnsigned.olean" proof/LlbcUnsigned.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreInitialization.olean" proof/CoreInitialization.lean
+    lean -DwarningAsError=true --root=proof -o "$staged/CoreArrays.olean" proof/CoreArrays.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreRecords.olean" proof/CoreRecords.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreRecordStorage.olean" proof/CoreRecordStorage.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
@@ -93,6 +94,11 @@ artifacts=(counter-aeneas.mjs counter-aeneas.d.mts counter-aeneas.json counter-u
         cargo run --quiet --locked --manifest-path crates/backend-js/Cargo.toml \
             --target-dir "$app/target/lint" --example record-storage -- "$storage_lane" \
             > "$app/target/browser-fixtures/core-storage-${storage_lane}.mjs"
+    done
+    for array_lane in u8 u32 usize32 usize64; do
+        cargo run --quiet --locked --manifest-path crates/backend-js/Cargo.toml \
+            --target-dir "$app/target/lint" --example immutable-arrays -- "$array_lane" \
+            > "$app/target/browser-fixtures/core-arrays-${array_lane}.mjs"
     done
     emitter="$app/target/emitter/debug/llbc-emit-js"
     "$emitter" "$staged/counter.llbc" "$staged/counter.mjs" bindings.json

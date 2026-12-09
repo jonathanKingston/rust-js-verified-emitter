@@ -9,6 +9,7 @@ fn record_json(
     value: &Value,
 ) -> Result<serde_json::Value, String> {
     Ok(match value {
+        Value::Array(_) => return Err("arrays require a separate diagnostic ABI".into()),
         Value::RecordRef(_) => {
             return Err("storage references require a separate diagnostic ABI".into());
         }
@@ -61,6 +62,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .zip(fields)
             .map(|(ty, text)| -> Result<_, Box<dyn std::error::Error>> {
                 Ok(match ty {
+                    Type::Array { .. } => {
+                        return Err("arrays require a separate diagnostic ABI".into());
+                    }
                     Type::UInt(ty) => Value::UInt {
                         ty: *ty,
                         value: text.parse::<u64>()?,
@@ -72,6 +76,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             })
             .collect::<Result<Vec<_>, _>>()?;
         match unit.execute(FunctionId(id), &arguments, 100_000) {
+            Ok(Value::Array(_)) => return Err("arrays require a separate diagnostic ABI".into()),
             Ok(Value::UInt { value, .. }) => println!("{value}"),
             Ok(Value::Bool(value)) => println!("{value}"),
             Ok(Value::Unit) => println!("unit"),

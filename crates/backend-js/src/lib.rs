@@ -1,6 +1,7 @@
 //! Typed Core → restricted builders → Oxc backend, still opt-in.
 //! Complete units include checked primitive public boundaries; standalone
 //! private kernels require their caller to supply admission.
+mod arrays;
 mod record_storage;
 mod unsigned;
 
@@ -147,7 +148,8 @@ pub struct PrivateScalarModule {
     pub module: GeneratedModule,
     pub entry_name: String,
 }
-/// Unsigned/Boolean/Unit control; callers supply the canonical private boundary.
+/// Unsigned/Boolean/Unit and flat immutable-array control; callers supply the
+/// canonical private boundary, including exact dense private array shapes.
 pub fn lower_scalar_private(
     function: &ValidatedFunction,
 ) -> Result<PrivateScalarModule, LoweringError> {
@@ -177,6 +179,7 @@ fn scalar_into(
         matches!(t, Type::Unit | Type::Bool | Type::UInt(_))
             || matches!(t, Type::Record(id) if id.0 < records.len())
             || matches!(t, Type::RecordRef { record, .. } if copies.is_some() && record.0 < records.len())
+            || arrays::accepted(t)
     };
     if !accepted(ir.result) || ir.parameters.iter().any(|t| !accepted(*t)) {
         return Err(LoweringError::UnsupportedSignature);
@@ -184,12 +187,35 @@ fn scalar_into(
     let mut add = false;
     let mut sub = false;
     let mut casts = std::collections::BTreeSet::new();
+    let mut array_copies = std::collections::BTreeSet::new();
     for (index, b) in ir.blocks.iter().enumerate() {
         if b.parameters.iter().any(|(_, ty)| !accepted(*ty)) {
             return Err(LoweringError::UnsupportedSignature);
         }
         for i in &b.instructions {
+            // Inspect every result, including unused instructions and dead blocks.
+            if !accepted(
+                function
+                    .value_type(BlockId(index), i.result)
+                    .expect("validated result fact"),
+            ) {
+                return Err(LoweringError::UnsupportedOperation(i.result));
+            }
             match i.operation {
+                Operation::Array { .. } => {}
+                Operation::ArrayLength(array)
+                | Operation::ArrayGet { array, .. }
+                | Operation::ArraySetCopy { array, .. } => {
+                    let ty = function
+                        .value_type(BlockId(index), array)
+                        .expect("validated array fact");
+                    if !arrays::accepted(ty) {
+                        return Err(LoweringError::UnsupportedOperation(i.result));
+                    }
+                    if matches!(i.operation, Operation::ArraySetCopy { .. }) {
+                        array_copies.insert(arrays::length(ty));
+                    }
+                }
                 Operation::Record { record, .. } if record.0 < records.len() => {}
                 Operation::RecordField { .. } | Operation::RecordUpdate { .. }
                     if !records.is_empty() => {}
@@ -278,6 +304,12 @@ fn scalar_into(
         decls.push(unsigned::cast_helper(m, &symbol, kind)?);
         cast_helpers.insert(kind, symbol);
     }
+    let mut array_helpers = BTreeMap::new();
+    for length in array_copies {
+        let symbol = m.symbol("copyArray")?;
+        decls.push(arrays::copy_helper(m, &symbol, length)?);
+        array_helpers.insert(length, symbol);
+    }
     // Keep the established forward-only output byte stable. Functions with a
     // backward edge use a local dispatch loop, never recursive block calls.
     let cyclic = ir.blocks.iter().enumerate().any(|(index, block)| {
@@ -333,6 +365,13 @@ fn scalar_into(
                 };
                 &records[id.0]
             };
+            let array_length = |value| {
+                arrays::length(
+                    function
+                        .value_type(BlockId(index), value)
+                        .expect("validated array fact"),
+                )
+            };
             let expr = match i.operation {
                 ref op if record_storage::is_operation(op) => record_storage::lower(
                     op,
@@ -343,6 +382,47 @@ fn scalar_into(
                     copies.expect("storage admitted only in closed units"),
                     &mut body,
                 )?,
+                Operation::Array { ref values, .. } => {
+                    Expr::record(values.iter().map(|v| Expr::local(&vars[v])).collect())
+                }
+                Operation::ArrayLength(array) => Expr::number(u64::from(array_length(array)))?,
+                Operation::ArrayGet { array, index } => {
+                    let token = m.numeric_index("index")?;
+                    body.push(Stmt::checked_index(
+                        &token,
+                        Expr::local(&vars[&index]),
+                        array_length(array),
+                    ));
+                    Expr::indexed_read(&vars[&array], &token)
+                }
+                Operation::ArraySetCopy {
+                    array,
+                    index,
+                    value,
+                } => {
+                    let length = array_length(array);
+                    let token = m.numeric_index("index")?;
+                    // The bounds trap must precede copying/allocation, even for an unused result.
+                    body.push(Stmt::checked_index(
+                        &token,
+                        Expr::local(&vars[&index]),
+                        length,
+                    ));
+                    let fresh = m.symbol("arrayCopy")?;
+                    body.push(Stmt::constant(
+                        &fresh,
+                        Expr::call(
+                            Expr::local(&array_helpers[&length]),
+                            vec![Expr::local(&vars[&array])],
+                        ),
+                    ));
+                    body.push(Stmt::indexed_write(
+                        &fresh,
+                        &token,
+                        Expr::local(&vars[&value]),
+                    ));
+                    Expr::local(&fresh)
+                }
                 Operation::Record { ref fields, .. } => {
                     Expr::record(fields.iter().map(|v| Expr::local(&vars[v])).collect())
                 }
@@ -531,6 +611,18 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
                         .any(|i| record_storage::is_operation(&i.operation))
             })
     });
+    // Private arrays have no public boundary or declaration policy in this stage.
+    for export in unit.exports() {
+        let ir = unit.functions()[export.function.0].ir();
+        if matches!(ir.result, Type::Array { .. })
+            || ir
+                .parameters
+                .iter()
+                .any(|ty| matches!(ty, Type::Array { .. }))
+        {
+            return Err(LoweringError::UnsupportedSignature);
+        }
+    }
     let mut m = ModuleBuilder::new();
     let mut decls = vec![];
     let check_u32 = m.symbol("checkU32")?;
