@@ -2,12 +2,12 @@
 // No synthetic JSON or handwritten target adapter is used for the positive path.
 import assert from 'node:assert/strict';
 import {execFileSync,spawnSync} from 'node:child_process';
-import {mkdirSync,readFileSync,writeFileSync,rmSync,copyFileSync} from 'node:fs';
+import {mkdirSync,readFileSync,writeFileSync,rmSync,copyFileSync,existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {requireLeanRejection} from './lean_rejection.mjs';
 import {mutateCertificate,withoutSourceProofs} from './aeneas_certificate.mjs';
-import {checkAeneasLoops,loopNames,loopArguments,checkSyntheticPredicates} from './aeneas_loop_checks.mjs';
+import {checkAeneasLoops,loopNames,loopArguments,checkSyntheticPredicates,normalizeLoopRow} from './aeneas_loop_checks.mjs';
 const [stage,root]=process.argv.slice(2);
 // aeneas_loop_state.mjs freshly extracted and checked this source in this gate.
 const source=join(root,'target/aeneas-loop-proof');
@@ -23,7 +23,7 @@ const proofArgs=['-j1','-M4096','-DElab.async=false','-DwarningAsError=true'];
 const check=()=>run('lean',[...proofArgs,certificate]);
 process.stdout.write(check());
 const originalJSON=readFileSync(doc,'utf8'),originalCert=readFileSync(certificate,'utf8');
-assert.equal(JSON.parse(originalJSON).functions.length,16);
+assert.equal(JSON.parse(originalJSON).functions.length,24);
 function rejected(){requireLeanRejection(spawnSync('lean',[...proofArgs,certificate],{cwd:root,env,encoding:'utf8'}),'Forged automatic loop source/byte certificate');}
 try{
  writeFileSync(doc,originalJSON+' ');rejected();writeFileSync(doc,originalJSON);
@@ -48,6 +48,30 @@ try{
   writeFileSync(certificate,forged);rejected();
  }
 }finally{writeFileSync(doc,originalJSON);writeFileSync(certificate,originalCert)}
+// A result codec must reject malformed tags, not merely round-trip valid data.
+const recordLoop=JSON.parse(originalJSON).functions.findIndex(f=>f.name==='LoopProof.record_loop');
+assert(recordLoop>=0);
+const productID=JSON.parse(originalJSON).functions[recordLoop].result.record;
+const decoder=`loopDecode${recordLoop}`;
+const decoderStart=originalCert.indexOf(`def ${decoder} :`),decoderEnd=originalCert.indexOf(`theorem ${decoder}_roundtrip`);
+assert(decoderStart>=0&&decoderEnd>decoderStart);
+const decoderBody=originalCert.slice(decoderStart,decoderEnd);
+const badDecoder=decoderBody.replace(`Value.record ${productID} [`,`Value.record ${productID===0?1:0} [`);
+assert.notEqual(decoderBody,badDecoder);
+const badCodec=originalCert.slice(0,decoderStart)+badDecoder+originalCert.slice(decoderEnd);
+try{
+ const lawPattern=new RegExp(`^theorem ${decoder}_roundtrip\\b[\\s\\S]*?(?=^theorem loopStep_eq${recordLoop}\\b)`,'m');
+ const byteOnly=withoutSourceProofs(badCodec).replace(lawPattern,'');
+ assert(!byteOnly.includes(`theorem ${decoder}_roundtrip`));
+ writeFileSync(certificate,byteOnly);check();
+ writeFileSync(certificate,badCodec);rejected();
+}finally{writeFileSync(certificate,originalCert)}
+// Products are internal aggregates; keep the existing public Rust ABI policy.
+const refusedJSON=join(out,'public-product.json'),refusedCert=join(out,'PublicProduct.lean');
+const refused=spawnSync('lean',['-DwarningAsError=true','--run',join(root,'proof/ExportAeneasScalar.lean'),'LoopProofSource','LoopProof.record_loop',refusedJSON,refusedCert,'public-product.json','--closed-calls'],{cwd:root,env,encoding:'utf8'});
+assert.equal(refused.error,undefined);assert.equal(refused.signal,null);assert.notEqual(refused.status,0);
+assert.match(refused.stdout+refused.stderr,/public product signatures are outside current admission/);
+assert.equal(existsSync(refusedJSON),false);assert.equal(existsSync(refusedCert),false);
 const manifest=join(out,'manifest.json'),module=join(out,'module.mjs');
 writeFileSync(manifest,JSON.stringify({roots:loopNames.map(name=>'LoopProof.'+name),exports:loopNames.map((name,functionId)=>({name,function:functionId})),boundary:'checked_rust_scalars'}));
 run(join(root,'target/emitter/debug/scalar-unit-emit'),['aeneas',doc,manifest,module]);
@@ -62,9 +86,13 @@ for(const n of [0,1,2,3,16]){
  for(const a of [0,1,2,7,4294967294,4294967295])for(const id of [3,4,5])requests.push([id,n,a,0]);
  for(const repeats of [0,1,3])for(const value of [0,1,4294967294,4294967295])requests.push([6,n,repeats,value]);
 }
-const expected=run(native,[],requests.map(row=>row.join(' ')).join('\n')+'\n',nativeEnv).trim().split('\n');
+for(const n of [0,1,2,3,16])for(const a of [0,1,4294967294,4294967295]){
+ for(const id of [7,8])requests.push([id,n,a,0]);
+ for(const b of [0,9,4294967295])for(const id of [9,10])requests.push([id,n,a,b]);
+}
+const expected=run(native,[],requests.map(row=>row.join(' ')).join('\n')+'\n',nativeEnv).trim().split('\n').map(normalizeLoopRow);
 const coreInput=requests.map(row=>[row[0],...loopArguments(row)].join(' ')).join('\n')+'\n';
-const core=run(join(root,'target/emitter/debug/scalar-unit-check'),['aeneas',doc,manifest],coreInput).trim().split('\n');
+const core=run(join(root,'target/emitter/debug/scalar-unit-check'),['aeneas',doc,manifest],coreInput).trim().split('\n').map(normalizeLoopRow);
 assert.deepEqual(core,expected);
 const m=await import(pathToFileURL(module));
 const legacy=join(out,'legacy.mjs'),legacyManifest=join(out,'legacy.json');
@@ -79,6 +107,11 @@ const n:number=m.rotate(1,2,3);const unit:void=m.captured(n,7);const flag:boolea
 const classified:number=m.classify(n,7);const called:number=m.calls(n,7);const guarded:void=m.guarded(n,7);const nested:void=m.nested(n,3,7);
 // @ts-expect-error The loop flag requires Boolean.
 m.flip(n,1);
+const state:{value:number,enabled:boolean}=m.record(n,7);const snap=m.snapshot(n,state.value);
+const pair:typeof snap=m.multi(n,7,9);const updated:typeof snap=m.complex(n,7,9);
+// @ts-expect-error A nested Boolean field is not numeric.
+const wrong:number=snap.after.enabled;
+void pair;void updated;void wrong;
 void flag;void classified;void called;void guarded;void nested;
 // @ts-expect-error u32 inputs use Number.
 m.rotate(1n,2,3);

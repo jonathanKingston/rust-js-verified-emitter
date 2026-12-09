@@ -688,14 +688,14 @@ that matching byte witnesses cannot hide a source mismatch.
 
 The fresh positive Rust fixtures cover simultaneous swaps, captured unused
 checked addition, Boolean state/results, literal matches, private calls,
-conditional panics and nested loops. Their 240 native/Core/Oxc/legacy comparisons
+conditional panics and nested loops. The original 240 native/Core/Oxc/legacy comparisons
 are supplemented by Node/Chromium stack-safety, noncoercion, signed-zero, panic
 and TypeScript checks. Tests first kernel-check
 coherent forged IR/byte pairs with source proofs removed, then require actual
 source proof rejection for a broken swap and deleted checked addition. Resource
-failures do not count. Product/record-valued loop results and
-mutable-reference-backed source cases still need admission work; the synthetic
-IR tests in the preceding section do not establish that coverage.
+failures do not count. Product/record-valued loop results are extended below;
+mutable-reference-backed source cases still need admission work. The synthetic
+IR tests in the preceding section do not establish source coverage.
 
 This closes the automatic-source-certificate gap for these admitted loop
 shapes. It does not prove actual TypeFacts, Rust extraction, Core/Oxc lowering,
@@ -726,3 +726,43 @@ Rust's explicit `assert!` and the pinned Charon representation of no-argument
 subset. The native/legacy loop cohort therefore uses supported literal-message
 conditional `panic!("loop guard")` expressions; the frontend's internal Aeneas `massert`
 guards must not be confused with a new Rust syntax-admission claim.
+
+## Internal Aeneas products and record-valued loops
+
+Closed-unit export additionally admits monomorphic `Prod` intermediates whose
+components are already supported non-Unit scalars, products or nominal records.
+Each structural product type is interned as an immutable two-field layout using
+the existing aggregate interchange and Core operations. Its identity remains
+separate from nominal records, even when their field shapes agree. Synthetic
+diagnostic names are fresh against imported and registered declarations; no
+fixture name is used to recognize products.
+
+Product constructors/projections and Aeneas's pure `Std.uncurry` continuation
+shape are normalized explicitly. Non-lambda bind continuations are eta-expanded
+with lifted free variables, retaining checked effect order and captured values.
+This admits actual record-valued loop results and products containing records in
+loop state. No new backend opcode, frontend flag or raw-source API is required.
+Public signatures recursively containing products still refuse before output;
+public nominal record results retain the existing checked conversion and ABI.
+Unit product components, unsupported formulas/effects, foreign dependencies,
+recursive layouts and existing depth/layout/function budgets still refuse.
+
+The fresh Rust cohort adds `record`, `snapshot`, `multi` and `complex` to the
+prior seven loop roots: 400 native/Core/Oxc/legacy comparisons, including overflow,
+nested snapshots and private record-producing calls. Node and Chromium share
+checks for independent public snapshots, mutation isolation, signed zero,
+noncoercing inputs and stack safety; generated declarations receive TypeScript
+checks. These adapters observe outputs and are not compiler lowering rules.
+
+Generated certificates use the actual Lean product types and constructors, plus
+the existing tagged-record encoders. Every admitted loop checks a commuting
+step, decoder roundtrip and decoder soundness for arbitrary target `Value`s.
+The new `scalar_decoder_sound` tactic constructs kernel-checked case proofs; it
+adds no axioms or trusted decoding premise. A wrong-tag decoder mutation must
+pass a byte-only control, then fail when codec/source laws are restored. This is
+in addition to the coherent swap, unused-overflow and Boolean-guard mutations.
+
+Source-to-canonical-IR certificates are not a proof of extraction, actual Rust
+TypeFacts, heap/alias or Core/Oxc/printer/native JavaScript preservation. Those
+bridges remain open. No benchmark or complete Rust-to-JavaScript verification is
+claimed; production defaults remain unchanged.
