@@ -3,6 +3,7 @@
 use core_ir as c;
 use serde::Deserialize;
 use serde_json::Value;
+use std::collections::BTreeMap;
 type Result<T> = std::result::Result<T, String>;
 #[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
@@ -44,7 +45,8 @@ enum Exit {
     Return,
     Join { slot: usize, captured: usize },
 }
-struct Lower {
+struct Lower<'a> {
+    calls: &'a BTreeMap<String, (c::FunctionId, c::Type)>,
     next: usize,
     blocks: Vec<Option<c::Block>>,
     joins: Vec<Vec<usize>>,
@@ -52,7 +54,7 @@ struct Lower {
     budget: usize,
     expression_budget: usize,
 }
-impl Lower {
+impl Lower<'_> {
     fn fresh(&mut self) -> c::ValueId {
         let v = c::ValueId(self.next);
         self.next += 1;
@@ -215,6 +217,24 @@ impl Lower {
                 );
                 self.finish_value(index, result, &frame, exit)
             }
+            ("call", [name, arguments]) => {
+                let name = name.as_str().ok_or("expected functional callee name")?;
+                let &(function, _) = self.calls.get(name).ok_or("unknown functional callee")?;
+                let arguments = arguments
+                    .as_array()
+                    .ok_or("expected call operands")?
+                    .iter()
+                    .map(|argument| self.expression(argument, &frame, &mut out).map(|v| v.0))
+                    .collect::<Result<Vec<_>>>()?;
+                let result = self.push(
+                    &mut out,
+                    c::Operation::Call {
+                        function,
+                        arguments,
+                    },
+                );
+                self.finish_value(index, result, &frame, exit)
+            }
             ("panic" | "assert_fail", []) => c::Terminator::Trap(c::Trap::Explicit),
             ("branch", [condition, y, n]) => {
                 let (condition, _) = self.expression(condition, &frame, &mut out)?;
@@ -263,30 +283,99 @@ impl Lower {
     }
 }
 
+// Closed-table validation is required for calls; this compatibility API keeps
+// returning independently valid handles only for call-free programs.
 pub fn lower(bytes: &[u8], roots: &[String]) -> Result<Vec<c::ValidatedFunction>> {
+    lower_unit(bytes, roots)?
+        .into_iter()
+        .map(|function| {
+            function
+                .validate(c::PointerWidth::Bits64)
+                .map_err(|e| format!("Core validation: {e}"))
+        })
+        .collect()
+}
+
+pub fn lower_unit(bytes: &[u8], roots: &[String]) -> Result<Vec<c::Function>> {
     let doc: Document =
         serde_json::from_slice(bytes).map_err(|e| format!("Aeneas scalar JSON: {e}"))?;
     if doc.version != 1 {
         return Err("unsupported Aeneas scalar version".into());
     }
-    let mut names = std::collections::BTreeSet::new();
-    if doc
-        .functions
-        .iter()
-        .any(|d| d.name.is_empty() || !names.insert(&d.name))
-    {
-        return Err("duplicate/empty functional declaration".into());
+    let mut declarations = BTreeMap::new();
+    for declaration in &doc.functions {
+        if declaration.name.is_empty()
+            || declarations
+                .insert(declaration.name.clone(), declaration)
+                .is_some()
+        {
+            return Err("duplicate/empty functional declaration".into());
+        }
     }
-    roots
+    let mut order = roots.to_vec();
+    let mut ids: BTreeMap<_, _> = roots
         .iter()
-        .map(|root| {
-            let d = doc
-                .functions
-                .iter()
-                .find(|d| &d.name == root)
-                .ok_or("missing functional root")?;
+        .enumerate()
+        .map(|(i, name)| (name.clone(), c::FunctionId(i)))
+        .collect();
+    if ids.len() != roots.len() {
+        return Err("duplicate functional root".into());
+    }
+    fn dependencies(tree: &Value, remaining: usize, found: &mut Vec<String>) -> Result<()> {
+        if remaining == 0 {
+            return Err("functional call discovery depth exceeded".into());
+        }
+        match parts(tree)? {
+            ("call", [name, arguments]) if arguments.is_array() => found.push(
+                name.as_str()
+                    .ok_or("expected functional callee name")?
+                    .into(),
+            ),
+            ("branch", [_, yes, no]) => {
+                dependencies(yes, remaining - 1, found)?;
+                dependencies(no, remaining - 1, found)?;
+            }
+            ("bind", [_, value, body]) => {
+                dependencies(value, remaining - 1, found)?;
+                dependencies(body, remaining - 1, found)?;
+            }
+            ("ret", [_]) | ("add" | "sub", [_, _]) | ("panic" | "assert_fail", []) => {}
+            _ => return Err("unsupported Aeneas result/effect node".into()),
+        }
+        Ok(())
+    }
+    let mut index = 0;
+    while index < order.len() {
+        if order.len() > 256 {
+            return Err("functional function budget exceeded".into());
+        }
+        let declaration = declarations
+            .get(&order[index])
+            .ok_or("missing functional root/callee")?;
+        let mut found = vec![];
+        dependencies(&declaration.body, 128, &mut found)?;
+        for name in found {
+            if let std::collections::btree_map::Entry::Vacant(entry) = ids.entry(name.clone()) {
+                entry.insert(c::FunctionId(order.len()));
+                order.push(name);
+            }
+        }
+        index += 1;
+    }
+    let calls = order
+        .iter()
+        .map(|name| {
+            let declaration = declarations.get(name).ok_or("missing functional callee")?;
+            Ok((name.clone(), (ids[name], declaration.result.core())))
+        })
+        .collect::<Result<BTreeMap<_, _>>>()?;
+    order
+        .iter()
+        .map(|name| {
+            let d = declarations[name];
             let signature = d.parameters.iter().map(|t| t.core()).collect();
             let mut lower = Lower {
+                calls: &calls,
                 next: 0,
                 blocks: vec![],
                 signature,
@@ -295,13 +384,11 @@ pub fn lower(bytes: &[u8], roots: &[String]) -> Result<Vec<c::ValidatedFunction>
                 joins: vec![],
             };
             lower.block(&d.body, &lower.signature.clone(), Exit::Return)?;
-            c::Function {
+            Ok(c::Function {
                 parameters: lower.signature,
                 result: d.result.core(),
                 blocks: lower.blocks.into_iter().map(Option::unwrap).collect(),
-            }
-            .validate(c::PointerWidth::Bits64)
-            .map_err(|e| format!("Core validation: {e}"))
+            })
         })
         .collect()
 }

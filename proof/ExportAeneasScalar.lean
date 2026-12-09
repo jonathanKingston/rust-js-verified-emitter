@@ -1,4 +1,5 @@
 import AeneasScalarTactics
+import AeneasCalls
 import Lean
 import Lean.Meta.Match.MatcherApp.Basic
 /- Untrusted elaborated-expression reification. A separate kernel invocation
@@ -73,14 +74,14 @@ private def condition (ctx : List (Option ScalarExpr)) (fuel : Nat) (e : Expr) :
   if head e ``LT.lt 4 then return .less (← expression ctx fuel a[2]!) (← expression ctx fuel a[3]!)
   if head e ``GT.gt 4 then return .greater (← expression ctx fuel a[2]!) (← expression ctx fuel a[3]!)
   return .atom (← proposition ctx fuel e)
-private partial def reify (ctx : List (Option ScalarExpr)) (locals fuel : Nat) (e : Expr) (returning := false) : MetaM Tree := do
+private partial def reify (ctx : List (Option ScalarExpr)) (locals fuel : Nat) (e : Expr) (returning := false) (calls := false) : MetaM Tree := do
   if fuel == 0 then throwError "functional tree depth exceeded"
   let e := e.consumeMData
   let a := e.getAppArgs
   if let .letE _ ty value body _ := e then
     let ty ← scalar ty
-    return .bind ty (.ret (← expression ctx fuel value)) (← reify (some (.local locals) :: ctx) (locals+1) (fuel-1) body returning)
-  if head e ``ite 5 then return .branch (← condition ctx fuel a[1]!) (← reify ctx locals (fuel-1) a[3]! returning) (← reify ctx locals (fuel-1) a[4]! returning)
+    return .bind ty (.ret (← expression ctx fuel value)) (← reify (some (.local locals) :: ctx) (locals+1) (fuel-1) body returning calls)
+  if head e ``ite 5 then return .branch (← condition ctx fuel a[1]!) (← reify ctx locals (fuel-1) a[3]! returning calls) (← reify ctx locals (fuel-1) a[4]! returning calls)
   if let some matcher ← matchMatcherApp? e then
     unless matcher.numParams == 0 && matcher.numDiscrs == 1 && matcher.remaining.isEmpty && !matcher.alts.isEmpty do
       throwError "unsupported scalar matcher shape"
@@ -102,15 +103,15 @@ private partial def reify (ctx : List (Option ScalarExpr)) (locals fuel : Nat) (
       if i+1 == matcher.alts.size then
         unless (← isDefEq binderType (mkConst ``Aeneas.Std.U32)) do throwError "expected scalar fallback binder"
         unless pattern == .bvar 0 do throwError "expected exhaustive scalar fallback"
-        fallback := some (← reify (some subject :: ctx) locals (fuel-1) body returning)
+        fallback := some (← reify (some subject :: ctx) locals (fuel-1) body returning calls)
       else
         unless ← isDefEq binderType (mkConst ``Unit) do throwError "expected unit-thunk literal alternative"
-        cases := cases ++ [(← patternLiteral pattern, ← reify (none :: ctx) locals (fuel-1) body returning)]
+        cases := cases ++ [(← patternLiteral pattern, ← reify (none :: ctx) locals (fuel-1) body returning calls)]
       rest := next
     let some result := fallback | throwError "missing scalar fallback"
     return cases.foldr (fun (tag, arm) next => .branch (.atom (.equal subject tag)) arm next) result
   if returning then return .ret (← expression ctx fuel e)
-  if head e ``Aeneas.Std.Result.ok 2 then return ← reify ctx locals (fuel-1) a[1]! true
+  if head e ``Aeneas.Std.Result.ok 2 then return ← reify ctx locals (fuel-1) a[1]! true calls
   if head e ``Bind.bind 6 || head e ``Aeneas.Std.bind 4 then
     let value := if head e ``Bind.bind 6 then a[4]! else a[2]!
     let continuation := if head e ``Bind.bind 6 then a[5]! else a[3]!
@@ -119,12 +120,15 @@ private partial def reify (ctx : List (Option ScalarExpr)) (locals fuel : Nat) (
       unless ← isDefEq binderType (mkConst ``Unit) do throwError "expected assertion unit continuation"
       return .bind .unit
         (.branch (.atom (← proposition ctx fuel value.getAppArgs[0]!)) (.ret .unit) .assertFail)
-        (← reify (some (.local locals) :: ctx) (locals+1) (fuel-1) body)
+        (← reify (some (.local locals) :: ctx) (locals+1) (fuel-1) body false calls)
     let ty ← scalar binderType
-    return .bind ty (← reify ctx locals (fuel-1) value) (← reify (some (.local locals) :: ctx) (locals+1) (fuel-1) body)
+    return .bind ty (← reify ctx locals (fuel-1) value false calls) (← reify (some (.local locals) :: ctx) (locals+1) (fuel-1) body false calls)
   if head e ``HAdd.hAdd 6 then return .add (← expression ctx fuel a[4]!) (← expression ctx fuel a[5]!)
   if head e ``HSub.hSub 6 then return .sub (← expression ctx fuel a[4]!) (← expression ctx fuel a[5]!)
   if head e ``Aeneas.Std.Result.fail 2 && a[1]! == mkConst ``Aeneas.Std.Error.panic then return .panic
+  if calls then
+    let .const callee [] := e.getAppFn | throwError "expected monomorphic direct functional call"
+    return .call callee.toString (← a.toList.mapM (expression ctx fuel))
   throwError "unsupported functional operation/effect: {e}"
 private def termExpr : ScalarExpr → String
   | .unit => ".unit"
@@ -150,21 +154,119 @@ private def term : Tree → String
   | .bind ty value body => s!"(.bind {typeTerm ty} {term value} {term body})"
   | .panic => ".panic"
   | .assertFail => ".assertFail"
+  | .call callee arguments => s!"(.call {reprStr callee} [" ++ String.intercalate "," (arguments.map termExpr) ++ "])"
 private def typeName : Scalar → String | .unit => "Unit" | .u32 => "U32" | .bool => "Bool"
 private def valueCtor : Scalar → String | .unit => "Value.unit" | .u32 => "Value.uint" | .bool => "Value.boolean"
-private partial def declaration (e t : Expr) (params : List Scalar := []) : MetaM (List Scalar × Scalar × Tree) := do
+private partial def declaration (e t : Expr) (params : List Scalar := []) (calls := false) : MetaM (List Scalar × Scalar × Tree) := do
   match e.consumeMData, t.consumeMData with
   | .lam _ ty body .default, .forallE _ _ rest .default =>
-      declaration body rest (params ++ [← scalar ty])
+      declaration body rest (params ++ [← scalar ty]) calls
   | body, result =>
       unless head result ``Aeneas.Std.Result 1 do throwError "expected Result scalar"
-      return (params, ← scalar result.getAppArgs[0]!, ← reify ((params.zipIdx).map (fun (_,i) => some (ScalarExpr.param i))).reverse 0 64 body)
+      return (params, ← scalar result.getAppArgs[0]!, ← reify ((params.zipIdx).map (fun (_,i) => some (ScalarExpr.param i))).reverse 0 64 body false calls)
 private def validName (s : String) : Bool :=
   s.splitOn "." |>.all (fun p => !p.isEmpty && p.toList.all (fun c => c.isAscii && (c.isAlphanum || c == '_')) && !p.toList.head!.isDigit)
+private def callees : Tree → List String
+  | .call callee _ => [callee]
+  | .branch _ yes no => callees yes ++ callees no
+  | .bind _ value body => callees value ++ callees body
+  | _ => []
+
+-- Read an actual kernel theorem's right-hand side; validate that its left-hand
+-- side is this declaration applied to all binders in signature order.
+private partial def equationBody (callee : Name) (type : Expr) (depth := 0) : MetaM Expr := do
+  match type.consumeMData with
+  | .forallE binder ty rest info => return .lam binder ty (← equationBody callee rest (depth+1)) info
+  | eq =>
+      unless head eq ``Eq 3 do throwError "expected source unfolding equality"
+      let lhs := eq.getAppArgs[1]!
+      unless lhs.getAppFn == mkConst callee && lhs.getAppArgs.toList == (List.range depth).reverse.map Expr.bvar do
+        throwError "unfolding equation does not preserve source signature positions"
+      return eq.getAppArgs[2]!
+
+private structure ClosedDeclaration where
+  callee : String
+  parameters : List Scalar
+  result : Scalar
+  tree : Tree
+  equation : Name
+  matchers : List Name
+
+private def exportClosed (moduleText rootsText output certificate reference : String) : IO UInt32 := do
+  let roots := rootsText.splitOn ","
+  unless validName moduleText && !roots.isEmpty && roots.all validName && roots.eraseDups.length == roots.length do
+    throw (IO.userError "invalid/duplicate closed scalar roots")
+  unsafe enableInitializersExecution
+  let env ← importModules #[{module := moduleText.toName}] {} 0 (loadExts := true)
+  let (entries,_,_) ← (do
+    let mut pending := roots
+    let mut entries : List ClosedDeclaration := []
+    let mut index := 0
+    while index < pending.length do
+      if pending.length > 256 then throwError "functional function budget exceeded"
+      let callee := pending[index]!.toName
+      let environment ← getEnv
+      let some owner := environment.getModuleIdxFor? callee | throwError "source declaration has no imported owner"
+      unless environment.header.moduleNames[owner.toNat]? == some moduleText.toName do
+        throwError "callee is outside selected source module: {callee}"
+      let info ← getConstInfo callee
+      unless info.levelParams.isEmpty do throwError "polymorphic source declaration"
+      let some eqn ← getUnfoldEqnFor? callee (nonRec := true) | throwError "source has no unfolding theorem"
+      let body ← equationBody callee (← getConstInfo eqn).type
+      unless ← isDefEq (← inferType body) info.type do throwError "source unfolding signature mismatch"
+      let (params,result,tree) ← declaration body info.type [] true
+      let mut matchers := []
+      for used in body.getUsedConstants do
+        if (← getMatcherInfo? used).isSome then matchers := matchers ++ [used]
+      entries := entries ++ [⟨callee.toString, params, result, tree, eqn, matchers⟩]
+      for dependency in callees tree do
+        unless validName dependency do throwError "invalid functional callee callee"
+        unless pending.contains dependency do pending := pending ++ [dependency]
+      index := index+1
+    return entries : MetaM (List ClosedDeclaration)).toIO
+      {fileName := "closed functional scalar export",fileMap := default} {env := env}
+  let mut programs := ""
+  let mut resolver := "def calls : CallResolver\n"
+  let mut proofs := ""
+  let mut documents := []
+  for (entry,i) in entries.zipIdx do
+    let program := s!"program{i}"
+    programs := programs ++ s!"def {program} : Tree := {term entry.tree}\n"
+    let names := entry.parameters.zipIdx |>.map (fun (_,j) => s!"p{j}")
+    let binders := entry.parameters.zip names |>.map (fun (ty,p) => s!"({p} : {typeName ty})")
+    let values := entry.parameters.zip names |>.map (fun (ty,p) => s!"{valueCtor ty} {p}")
+    let source := "_root_." ++ entry.callee ++ " " ++ String.intercalate " " names
+    resolver := resolver ++ "  | " ++ reprStr entry.callee ++ ", [" ++ String.intercalate "," values ++
+      "] => do return " ++ valueCtor entry.result ++ " (← " ++ source ++ ")\n"
+    let simps := [program,"calls","evalCalls","evalArguments","evalExpr","equalValues","evalCondition",
+      "massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases"] ++
+      entry.matchers.map (fun n => "_root_." ++ n.toString)
+    proofs := proofs ++ "theorem callee_eq" ++ toString i ++ " " ++ String.intercalate " " binders ++
+      " : calls " ++ reprStr entry.callee ++ " [" ++ String.intercalate "," values ++
+      "] = (do return " ++ valueCtor entry.result ++ " (← " ++ source ++ ")) := by rfl\n"
+    proofs := proofs ++ "theorem source_eq" ++ toString i ++ " " ++ String.intercalate " " binders ++
+      " :\n  evalCalls calls [" ++ String.intercalate "," values ++ "] [] " ++ program ++
+      " = (do return " ++ valueCtor entry.result ++ " (← " ++ source ++ ")) := by\n" ++
+      "  conv_rhs => rw [_root_." ++ entry.equation.toString ++ "]\n  scalar_finish [" ++ String.intercalate "," simps ++ "]\n" ++
+      "#print axioms source_eq" ++ toString i ++ "\n"
+    documents := documents ++ ["(" ++ reprStr entry.callee ++ ",[" ++ String.intercalate "," (entry.parameters.map typeTerm) ++
+      "]," ++ typeTerm entry.result ++ "," ++ program ++ ")"]
+  resolver := resolver ++ "  | _, _ => .fail .undef\n"
+  let cert := "import " ++ moduleText ++ "\nimport AeneasScalarTactics\nimport AeneasCalls\n" ++
+    "set_option Aeneas.customDoElab false\nset_option maxRecDepth 32768\nset_option maxHeartbeats 4000000\n" ++
+    "open Aeneas Aeneas.Std AeneasScalar\nnamespace AeneasCallsArtifact\n" ++ programs ++ resolver ++ proofs ++
+    "theorem json_matches : documentMany [" ++ String.intercalate "," documents ++ "] = include_str " ++ reprStr reference ++
+    " := by rfl\nend AeneasCallsArtifact\n"
+  IO.FS.writeFile output (documentMany (entries.map (fun e => (e.callee,e.parameters,e.result,e.tree))))
+  IO.FS.writeFile certificate cert
+  return 0
+
 def main (args : List String) : IO UInt32 := do
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls"] := args then
+    return ← exportClosed moduleText roots output certificate reference
   let [moduleText, rootText, output, certificate, reference] := args
     | throw (IO.userError "usage: ExportAeneasScalar.lean MODULE ROOT OUTPUT.json CERTIFICATE.lean BYTE_REFERENCE")
-  unless validName moduleText && validName rootText do throw (IO.userError "invalid module/declaration name")
+  unless validName moduleText && validName rootText do throw (IO.userError "invalid module/declaration callee")
   -- Driver-only initialization: matcher metadata is read from the pinned Lean module.
   -- This IO action supplies no theorem or kernel axiom.
   unsafe enableInitializersExecution

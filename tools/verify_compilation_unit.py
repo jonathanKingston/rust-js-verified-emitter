@@ -180,3 +180,34 @@ with tempfile.TemporaryDirectory() as folder:
     types.write_text("import * as a from './aeneas.mjs'; import * as b from './llbc.mjs'; import * as c from './legacy.mjs';\nfor (const m of [a,b,c]) {const n:number=m.classify(7);const flag:boolean=m.match_bool(n);const selected:number=m.match_result(n,2);void flag;void selected;const unit:void=m.noop();const discarded:void=m.checked_discard(n);void unit;void discarded;\n// @ts-expect-error Unit results are not Numbers.\nconst wrongUnit:number=m.noop();void wrongUnit;\n// @ts-expect-error Literal dispatch requires a u32 Number.\nm.classify(true);\n// @ts-expect-error Boolean match results are not Numbers.\nconst wrong:number=m.match_bool(7);void wrong;\n}\n")
     run(["node", root / "node_modules/typescript/bin/tsc", "--noEmit", "--strict", "--module", "NodeNext", types])
     print("Fresh sequencing, shared joins, comparisons, short-circuit and unused-overflow native parity passed; all 26 Aeneas source certificates and the rejected public-unit-argument source certificate checked, with the existing emitter as an additional control.", flush=True)
+
+    # Closed-call body certificates use source-function resolvers and real
+    # partial_fixpoint unfolding equations; they do not prove Core recursion.
+    from verify_scalar_core import verify_calls
+    calls = temp / "closed-calls"
+    calls.mkdir()
+    llbc = calls / "counter.llbc"
+    run([bundle / "charon", "rustc", "--preset=aeneas", "--sysroot=default", "--no-dedup-serialized-ast", f"--dest-file={llbc}", "--", "--crate-name=counter", "--crate-type=lib", "--edition=2024", "-C", "overflow-checks=on", root / "tools/call_frontend_fixture.rs"])
+    run([bundle / "aeneas", "-backend", "lean", llbc, "-dest", calls, "-namespace", "SharedCalls"])
+    env = dict(os.environ, LEAN_PATH=str(calls) + os.pathsep + os.environ["LEAN_PATH"])
+    run(["lean", "-DwarningAsError=true", f"--root={calls}", "-o", calls / "Counter.olean", calls / "Counter.lean"], env=env)
+    doc, certificate = calls / "calls.json", calls / "Artifact.lean"
+    selected = "SharedCalls.calculate,SharedCalls.triangular,SharedCalls.even,SharedCalls.odd"
+    run(["lean", "-DwarningAsError=true", "--run", exporter, "Counter", selected, doc, certificate, "calls.json", "--closed-calls"], env=env)
+    run(["lean", "-DwarningAsError=true", certificate], env=env)
+    foreign = calls / "Foreign.lean"
+    foreign.write_text('import Counter\nopen Aeneas Aeneas.Std\ndef externalCaller (n : U32) : Result U32 := SharedCalls.subtract n n\n')
+    run(["lean", "-DwarningAsError=true", f"--root={calls}", "-o", calls / "Foreign.olean", foreign], env=env)
+    refused_doc = calls / "refused.json"
+    refuses(["lean", "-DwarningAsError=true", "--run", exporter, "Foreign", "externalCaller", refused_doc, calls / "Refused.lean", "refused.json", "--closed-calls"], refused_doc, env=env)
+    original_json, original_certificate = doc.read_text(), certificate.read_text()
+    # Independently reject changed bytes, and a matching forged tree/byte witness.
+    assert '["param",1],["param",0]' in original_json
+    doc.write_text(original_json.replace('["param",1],["param",0]', '["param",0],["param",1]', 1))
+    refuses(["lean", "-DwarningAsError=true", certificate], env=env)
+    certificate.write_text(original_certificate.replace('[(.param 1),(.param 0)]', '[(.param 0),(.param 1)]', 1))
+    refuses(["lean", "-DwarningAsError=true", certificate], env=env)
+    doc.write_text(original_json)
+    certificate.write_text(original_certificate)
+    verify_calls(root, bundle, rust_env, calls, aeneas=(doc,"SharedCalls"), runtime=stage / "dist/scalar.mjs")
+    print("Seven Aeneas closed-call source bodies and callee links kernel checked, with exact bytes and argument-order mutation rejection.", flush=True)
