@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import threading
 
+from validation_timing import TIMINGS, timed
 from test_typed_host import verify_typed_host
 from verify_scalar_core import verify as verify_scalar_core, verify_calls
 
@@ -21,6 +22,7 @@ class QuietHandler(SimpleHTTPRequestHandler):
         pass
 
 
+@timed("browser")
 def verify_browser(chrome, no_sandbox, profile):
     handler = partial(QuietHandler, directory=ROOT)
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
@@ -94,6 +96,7 @@ def emit_fixture(name, bundle, rust_env, temp):
     return output
 
 
+@timed("branching")
 def verify_branching(bundle, rust_env, temp):
     output = emit_fixture("branching", bundle, rust_env, temp)
     native = temp / "branching-native"
@@ -103,6 +106,7 @@ def verify_branching(bundle, rust_env, temp):
     run(["node", "tools/branching.mjs", native, output])
 
 
+@timed("scanner")
 def verify_scanner(bundle, rust_env, temp):
     llbc = extract_fixture("scanner", bundle, rust_env, temp, ROOT / "src/scanner.rs")
     baseline = temp / "scanner-baseline.mjs"
@@ -143,6 +147,7 @@ def verify_scanner(bundle, rust_env, temp):
     """, index_fixture])
 
 
+@timed("numeric_enum")
 def verify_numeric_enum(bundle, rust_env, temp):
     llbc = extract_fixture("numeric_enum", bundle, rust_env, temp)
     run = partial(subprocess.run, cwd=ROOT, check=True)
@@ -196,6 +201,7 @@ def verify_numeric_enum(bundle, rust_env, temp):
     print("Enum dispatch uses one switch for matching tags and preserves remapping and panic order.")
 
 
+@timed("try_from_enum")
 def verify_try_from_enum(bundle, rust_env, temp):
     llbc = extract_fixture("try_from_enum", bundle, rust_env, temp)
     run = partial(subprocess.run, cwd=ROOT, check=True)
@@ -239,6 +245,7 @@ def verify_try_from_enum(bundle, rust_env, temp):
     print("TryFrom enum dispatch preserves zero, sparse tags, rejection, and effectful remaps.")
 
 
+@timed("dom_rust_types")
 def verify_dom_rust_types(rust_env, temp):
     output = temp / "dom-wrong-handle.rmeta"
     result = subprocess.run(
@@ -251,6 +258,7 @@ def verify_dom_rust_types(rust_env, temp):
     print("Rust rejected using an Event where an Element operation is required.")
 
 
+@timed("records")
 def verify_records(bundle, native_env, temp):
     run = partial(subprocess.run, cwd=ROOT, check=True)
     call_fixtures = ROOT / "target/browser-fixtures"
@@ -326,8 +334,17 @@ def main():
     parser.add_argument("--aeneas-dir", type=Path, required=True, help="unpacked pinned Aeneas release")
     parser.add_argument("--chrome", required=True)
     parser.add_argument("--chrome-no-sandbox", action="store_true")
+    parser.add_argument("--timings-json", type=Path, help="write wall-clock diagnostics, including on failure")
     args = parser.parse_args()
-    run = partial(subprocess.run, cwd=ROOT, check=True)
+    try:
+        with TIMINGS.stage("full verification"):
+            verify_all(args)
+    finally:
+        TIMINGS.write(args.timings_json)
+
+
+def verify_all(args):
+    run = partial(TIMINGS.run, cwd=ROOT, check=True)
     run(["cargo", "test", "--locked", "--manifest-path", "crates/js-tooling/Cargo.toml",
          "--target-dir", ROOT / "target/lint"])
     run(["cargo", "test", "--locked", "--manifest-path", "crates/core-ir/Cargo.toml",
@@ -355,12 +372,15 @@ def main():
         shutil.copyfile(ROOT / "dist/scalar.mjs", temp / "scalar.mjs")
         shutil.copyfile(ROOT / "dist/scalar-add.mjs", temp / "scalar-add.mjs")
         run(["node", "tools/checked_add.mjs", emit_fixture("checked_add", bundle, native_env, temp)])
-        verify_scalar_core(ROOT, bundle, native_env, temp)
-        verify_calls(ROOT, bundle, native_env, temp)
+        with TIMINGS.stage("scalar Core integration"):
+            verify_scalar_core(ROOT, bundle, native_env, temp)
+        with TIMINGS.stage("call integration"):
+            verify_calls(ROOT, bundle, native_env, temp)
         verify_branching(bundle, native_env, temp)
         verify_scanner(bundle, native_env, temp)
         typed_host = extract_fixture("typed_host", bundle, native_env, temp)
-        verify_typed_host(ROOT / "target/emitter/debug/llbc-emit-js", typed_host, temp)
+        with TIMINGS.stage("typed host integration"):
+            verify_typed_host(ROOT / "target/emitter/debug/llbc-emit-js", typed_host, temp)
         verify_numeric_enum(bundle, native_env, temp)
         verify_try_from_enum(bundle, native_env, temp)
         verify_dom_rust_types(native_env, temp)
