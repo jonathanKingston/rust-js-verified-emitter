@@ -4,10 +4,12 @@
 <p id="result">RUNNING</p>
 <script type="module">
 import * as source from '../target/aeneas-loop-export/module.mjs';
-import {checkAeneasLoops} from '../tools/aeneas_loop_checks.mjs';
+import * as legacy from '../target/aeneas-loop-export/legacy.mjs';
+import * as predicates from '../target/aeneas-loop-export/predicates.mjs';
+import {checkAeneasLoops,checkSyntheticPredicates} from '../tools/aeneas_loop_checks.mjs';
 try {
  const {requests,expected}=await(await fetch('../target/aeneas-loop-export/cases.json')).json();
- checkAeneasLoops(source,requests,expected);
+ checkAeneasLoops(source,requests,expected);checkAeneasLoops(legacy,requests,expected);checkSyntheticPredicates(predicates);
  document.querySelector('#result').textContent='AENEAS LOOPS PASS';
 } catch(e){document.querySelector('#result').textContent=String(e.stack||e);}
 </script>

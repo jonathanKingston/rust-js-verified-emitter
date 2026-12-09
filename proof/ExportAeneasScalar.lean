@@ -159,6 +159,43 @@ private def condition (ctx : List (Option (ScalarExpr × Scalar))) (fuel : Nat) 
   if head e ``LT.lt 4 then return .less (← expression ctx fuel a[2]!) (← expression ctx fuel a[3]!)
   if head e ``GT.gt 4 then return .greater (← expression ctx fuel a[2]!) (← expression ctx fuel a[3]!)
   return .atom (← proposition ctx fuel e)
+-- Aeneas may combine conditional assertions into pure Boolean formulas. Keep
+-- those formulas as control flow: no new scalar operation or eager effectful
+-- evaluation is introduced. Atomic predicates keep their existing encoding.
+private partial def compoundPredicate (e : Expr) (fuel := 64) : Bool :=
+  if fuel == 0 then false else
+  let e := e.consumeMData
+  if head e ``Or 2 || head e ``And 2 || head e ``Bool.or 2 || head e ``Bool.and 2 then true
+  else if head e ``Not 1 || head e ``Bool.not 1 || head e ``Decidable.decide 2 then
+    compoundPredicate e.getAppArgs[0]! (fuel-1)
+  else if head e ``Eq 3 && e.getAppArgs[0]! == mkConst ``Bool &&
+      e.getAppArgs[2]! == mkConst ``Bool.true then compoundPredicate e.getAppArgs[1]! (fuel-1)
+  else false
+private partial def branchPredicate {α : Type} (branch : Condition → α → α → α)
+    (ctx : List (Option (ScalarExpr × Scalar))) (fuel : Nat) (e : Expr) (yes no : α)
+    (assertion := false) (boolean := false) : ExportM α := do
+  if fuel == 0 then throwError "functional predicate depth exceeded"
+  let e := e.consumeMData
+  let a := e.getAppArgs
+  if !compoundPredicate e fuel then
+    let leaf ← if boolean then pure (.atom (← expression ctx fuel e))
+      else if assertion then pure (.atom (← proposition ctx fuel e))
+      else condition ctx fuel e
+    return branch leaf yes no
+  if (boolean && head e ``Bool.or 2) || (!boolean && head e ``Or 2) then
+    let rest ← branchPredicate branch ctx (fuel-1) a[1]! yes no assertion boolean
+    return ← branchPredicate branch ctx (fuel-1) a[0]! yes rest assertion boolean
+  if (boolean && head e ``Bool.and 2) || (!boolean && head e ``And 2) then
+    let rest ← branchPredicate branch ctx (fuel-1) a[1]! yes no assertion boolean
+    return ← branchPredicate branch ctx (fuel-1) a[0]! rest no assertion boolean
+  if (boolean && head e ``Bool.not 1) || (!boolean && head e ``Not 1) then
+    return ← branchPredicate branch ctx (fuel-1) a[0]! no yes assertion boolean
+  if boolean && head e ``Decidable.decide 2 then
+    return ← branchPredicate branch ctx (fuel-1) a[0]! yes no assertion false
+  if !boolean && head e ``Eq 3 && a[0]! == mkConst ``Bool && a[2]! == mkConst ``Bool.true then
+    return ← branchPredicate branch ctx (fuel-1) a[1]! yes no assertion true
+  throwError "unsupported compound functional predicate: {e}"
+
 private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals fuel : Nat) (e : Expr) (returning := false) (calls := false) (expected : Option Scalar := none) : ExportM Tree := do
   if fuel == 0 then throwError "functional tree depth exceeded"
   let e := e.consumeMData
@@ -166,7 +203,10 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
   if let .letE _ ty value body _ := e then
     let ty ← scalar ty
     return .bind ty (.ret (← expression ctx fuel value (some ty))) (← reify (some (.local locals,ty) :: ctx) (locals+1) (fuel-1) body returning calls expected)
-  if head e ``ite 5 then return .branch (← condition ctx fuel a[1]!) (← reify ctx locals (fuel-1) a[3]! returning calls expected) (← reify ctx locals (fuel-1) a[4]! returning calls expected)
+  if head e ``ite 5 then
+    return ← branchPredicate Tree.branch ctx fuel a[1]!
+      (← reify ctx locals (fuel-1) a[3]! returning calls expected)
+      (← reify ctx locals (fuel-1) a[4]! returning calls expected)
   if let some matcher ← matchMatcherApp? e then
     unless matcher.numParams == 0 && matcher.numDiscrs == 1 && matcher.remaining.isEmpty && !matcher.alts.isEmpty do
       throwError "unsupported scalar matcher shape"
@@ -204,7 +244,7 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     if head value ``Aeneas.Std.massert 2 then
       unless ← isDefEq binderType (mkConst ``Unit) do throwError "expected assertion unit continuation"
       return .bind .unit
-        (.branch (.atom (← proposition ctx fuel value.getAppArgs[0]!)) (.ret .unit) .assertFail)
+        (← branchPredicate Tree.branch ctx fuel value.getAppArgs[0]! (.ret .unit) .assertFail true)
         (← reify (some (.local locals,.unit) :: ctx) (locals+1) (fuel-1) body false calls expected)
     let alpha := if head e ``Bind.bind 6 then a[2]! else a[0]!
     unless ← isDefEq alpha binderType do throwError "functional bind signature mismatch"
@@ -365,7 +405,7 @@ private partial def reifyLoopStep (shape : SourceLoopShape) (result : Scalar)
     return .bind ty (.ret (← expression ctx fuel value (some ty)))
       (← reifyLoopStep shape result (some (.local locals,ty) :: ctx) (locals+1) (fuel-1) body)
   if head e ``ite 5 then
-    return .branch (← condition ctx fuel a[1]!)
+    return ← branchPredicate LoopStep.branch ctx fuel a[1]!
       (← reifyLoopStep shape result ctx locals (fuel-1) a[3]!)
       (← reifyLoopStep shape result ctx locals (fuel-1) a[4]!)
   if let some matcher ← matchMatcherApp? e then
@@ -411,7 +451,7 @@ private partial def reifyLoopStep (shape : SourceLoopShape) (result : Scalar)
     if head value ``Aeneas.Std.massert 2 then
       unless ← isDefEq binderType (mkConst ``Unit) do throwError "expected assertion unit continuation in loop"
       return .bind .unit
-        (.branch (.atom (← proposition ctx fuel value.getAppArgs[0]!)) (.ret .unit) .assertFail)
+        (← branchPredicate Tree.branch ctx fuel value.getAppArgs[0]! (.ret .unit) .assertFail true)
         (← reifyLoopStep shape result (some (.local locals,.unit) :: ctx) (locals+1) (fuel-1) body)
     let alpha := if head e ``Bind.bind 6 then a[2]! else a[0]!
     unless ← isDefEq alpha binderType do throwError "loop bind signature mismatch"

@@ -681,14 +681,15 @@ because they include Aeneas's partial fixed point; executable code generation
 and the reference interpreter remain in Rust. Loop-free certificate output is
 intended to remain byte-for-byte unchanged.
 
-The current fresh positive fixtures cover a three-slot simultaneous swap and a
-Unit-returning loop with a captured value and unused checked addition. Their
-80 native/Core/Oxc comparisons are supplemented by Node/Chromium stack-safety,
-noncoercion, signed-zero, panic and TypeScript checks. Tests first kernel-check
+The fresh positive Rust fixtures cover simultaneous swaps, captured unused
+checked addition, Boolean state/results, literal matches, private calls,
+conditional panics and nested loops. Their 240 native/Core/Oxc/legacy comparisons
+are supplemented by Node/Chromium stack-safety, noncoercion, signed-zero, panic
+and TypeScript checks. Tests first kernel-check
 coherent forged IR/byte pairs with source proofs removed, then require actual
 source proof rejection for a broken swap and deleted checked addition. Resource
-failures do not count. Broader result/state layouts, nested source loops and
-additional effects still need actual-source admission coverage; the synthetic
+failures do not count. Product/record-valued loop results and
+mutable-reference-backed source cases still need admission work; the synthetic
 IR tests in the preceding section do not establish that coverage.
 
 This closes the automatic-source-certificate gap for these admitted loop
@@ -696,3 +697,27 @@ shapes. It does not prove actual TypeFacts, Rust extraction, Core/Oxc lowering,
 JavaScript printing, native arithmetic, heap behavior or minifier preservation.
 The production emitter remains the default. No compiler Python is introduced;
 the existing Python build/verification tooling remains separate.
+
+
+Aeneas may fold conditional panics into pure compound guards. The exporter
+lowers supported Boolean/propositional And/Or/Not formulas through existing
+branch nodes, preserving short-circuit selection without adding runtime scalar
+operations. Atomic predicates retain their previous tree encoding. Guard leaves
+remain restricted to the existing pure scalar expressions; this does not admit
+arbitrary effectful calls inside an expression. Unknown formulas and existing
+resource/type/effect limits still refuse.
+
+Three generic conditional identities in `AeneasScalarTactics.lean` normalize these
+formulas when checking source certificates; they use only standard Lean axioms.
+They are proof construction aids, not an assumption of compiler preservation.
+`AeneasPredicateSourceTests.lean` is explicitly handwritten functional source,
+separate from Rust extraction. Its eight Boolean truth-table cases exercise
+logical And/Or and Boolean And/Not in non-loop guards. Both source certificates
+and their exact bytes are checked, and a coherent conjunction-as-disjunction
+forgery must fail source equivalence after its bytes independently check.
+
+Rust's explicit `assert!` and the pinned Charon representation of no-argument
+`panic!()` use an `Assert` node outside the legacy parser's tested accepted
+subset. The native/legacy loop cohort therefore uses supported literal-message
+conditional `panic!("loop guard")` expressions; the frontend's internal Aeneas `massert`
+guards must not be confused with a new Rust syntax-admission claim.
