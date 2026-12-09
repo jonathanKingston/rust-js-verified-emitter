@@ -124,3 +124,24 @@ parameters are available for later call lowering. Declarations use `void` result
 Unit results do not remove preceding checked effects. Native tests and functional
 source certificates cover this contract; the native JavaScript/printing bridge
 and general Core-to-AST preservation proof remain open.
+
+## Closed call graphs
+
+Complete modules admit validated `Operation::Call` instructions through one
+hygienic symbol per function entry. Private Unit parameters/results are preserved.
+Call operands reference already evaluated SSA values; no argument expression is
+recomputed. Source identity is absent from this backend. All member signatures
+and operations must be supported, including unexported members.
+
+A pure function-declaration group permits forward/mutual references and preserves
+ordinary constant initialization restrictions. The existing call-free allocation
+and emission path stays unchanged. Calls use native JS invocation and exception
+propagation; interpreter fuel is never emitted. Physical stack/resource behavior
+and general Core-to-AST correctness remain open. The two standalone private APIs
+continue refusing calls because they have no closed module context.
+
+The example `call-fixtures` and `browser/core-calls-test.html` are diagnostic
+harnesses, not compiler frontend adapters or application packaging. The full
+verifier emits their modules under ignored `target/browser-fixtures`, then checks
+95 call/recursion cases in Chromium in addition to Node/native Rust controls.
+Neither source frontend admits Rust helper calls through this API yet.

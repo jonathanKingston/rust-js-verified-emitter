@@ -534,3 +534,135 @@ fn unit_result_keeps_public_checks_for_unused_arguments() {
     let script = "import{pathToFileURL}from'node:url';import assert from'node:assert/strict';const m=await import(pathToFileURL(process.argv[1]));for(const n of [0,-0,1,4294967295])assert.equal(m.ignore(n),undefined);let touched=0;const hostile={valueOf(){touched++;return 1}};for(const v of [undefined,null,true,'1',1n,NaN,Infinity,-1,4294967296,hostile])assert.throws(()=>m.ignore(v),RangeError);assert.equal(touched,0);assert.equal(m.ignore(1,hostile),undefined);for(const b of [false,true])assert.equal(m.flag(b),undefined);for(const v of [0,'true',undefined,null,hostile])assert.throws(()=>m.flag(v),TypeError);assert.equal(touched,0);console.log('unit guards pass');";
     assert_eq!(file.run(script, ""), "unit guards pass\n");
 }
+
+#[path = "../../core-ir/tests/support/calls.rs"]
+mod call_fixtures;
+fn call_unit(functions: Vec<Function>, exports: &[(&str, usize)]) -> CompilationUnit {
+    CompilationUnit::validate(
+        functions,
+        exports
+            .iter()
+            .map(|(name, id)| Export {
+                name: (*name).into(),
+                function: FunctionId(*id),
+            })
+            .collect(),
+        Boundary::CheckedRustScalars,
+        PointerWidth::Bits64,
+    )
+    .unwrap()
+}
+#[test]
+fn closed_calls_match_native_rust_and_preserve_error_order_and_frames() {
+    let fixtures = [
+        (call_fixtures::chain(), vec![("run", 0)]),
+        (call_fixtures::triangular(), vec![("tri", 0)]),
+        (call_fixtures::parity(), vec![("even", 0), ("odd", 1)]),
+    ];
+    let mut cases = vec![];
+    for a in [0u32, 1, 7, 0x80000000, u32::MAX] {
+        for b in [0u32, 1, 9, 0x80000000, u32::MAX] {
+            cases.push(format!("run {a} {b}"));
+        }
+    }
+    for n in [0u32, 1, 2, 7, 31, 100] {
+        cases.push(format!("tri {n}"));
+    }
+    for n in 0..32 {
+        cases.push(format!("even {n}"));
+        cases.push(format!("odd {n}"));
+    }
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tools/call_frontend_fixture.rs")
+        .canonicalize()
+        .unwrap();
+    let source = format!("#[path={fixture:?}] mod fixture;\n")
+        + r#"use std::io::{self,BufRead};fn main(){std::panic::set_hook(Box::new(|_|{}));for line in io::stdin().lock().lines(){let line=line.unwrap();let p:Vec<_>=line.split_whitespace().collect();let n=p[1].parse().unwrap();let value=std::panic::catch_unwind(||match p[0]{"run"=>fixture::calculate(n,p[2].parse().unwrap()).to_string(),"tri"=>fixture::triangular(n).to_string(),"even"=>fixture::even(n).to_string(),_=>fixture::odd(n).to_string()}).unwrap_or_else(|_|"panic".into());println!("{value}");}}"#;
+
+    let temporary = ModuleFile::new("");
+    let folder = temporary.0.parent().unwrap();
+    let rust = folder.join("native.rs");
+    let binary = folder.join("native");
+    fs::write(&rust, source).unwrap();
+    let result = Command::new("rustc")
+        .args(["--edition=2024", "-C", "overflow-checks=on"])
+        .arg(&rust)
+        .arg("-o")
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let mut native = Command::new(binary)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    native
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(cases.join("\n").as_bytes())
+        .unwrap();
+    let output = native.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let expected = String::from_utf8(output.stdout).unwrap();
+    let rows: Vec<_> = expected.lines().collect();
+    assert_eq!(rows.len(), cases.len());
+    for (functions, exports) in fixtures {
+        let unit = call_unit(functions, &exports);
+        let generated = backend_js::lower_unit(&unit).unwrap();
+        let file = ModuleFile::new(generated.source());
+        let mut input = String::new();
+        for (case, expected) in cases.iter().zip(&rows) {
+            let parts: Vec<_> = case.split_whitespace().collect();
+            let Some((_, index)) = exports.iter().find(|(name, _)| *name == parts[0]) else {
+                continue;
+            };
+            let args: Vec<_> = parts[1..]
+                .iter()
+                .map(|s| Value::UInt {
+                    ty: UInt::U32,
+                    value: s.parse().unwrap(),
+                })
+                .collect();
+            let interpreted = unit.execute(FunctionId(*index), &args, 10000);
+            let observed = match interpreted {
+                Ok(Value::UInt { value, .. }) => value.to_string(),
+                Ok(Value::Bool(b)) => b.to_string(),
+                Err(ExecutionError::Trap(_)) => "panic".into(),
+                other => panic!("unexpected result {other:?}"),
+            };
+            assert_eq!(&observed, expected, "{case}");
+            input.push_str(&format!("{case}|{expected}\n"));
+        }
+        let script = "import{pathToFileURL}from'node:url';import assert from'node:assert/strict';const m=await import(pathToFileURL(process.argv[1]));let input='';for await(const chunk of process.stdin)input+=chunk;for(const row of input.trim().split('\\n')){const[call,expected]=row.split('|');const[name,...args]=call.split(' ');if(expected==='panic'){assert.throws(()=>m[name](...args.map(Number)),e=>e.constructor===Error&&e.message==='Rust panic',row)}else{const v=m[name](...args.map(Number));assert.equal(typeof v,expected==='true'||expected==='false'?'boolean':'number',row);assert.equal(String(v),expected,row)}}console.log('calls pass');";
+        assert_eq!(file.run(script, &input), "calls pass\n");
+        assert!(backend_js::lower_scalar_private(&unit.functions()[0]).is_err());
+        assert!(lower_checked_u32_add(&unit.functions()[0], "run").is_err());
+    }
+}
+#[test]
+fn call_admission_and_copy_boundaries_stay_conservative() {
+    let wide = call_unit(call_fixtures::usize_call(), &[("run", 0)]);
+    assert!(matches!(
+        backend_js::lower_unit(&wide),
+        Err(LoweringError::UnsupportedSignature)
+    ));
+    let infinite = call_unit(call_fixtures::endless(), &[("run", 0)]);
+    let source = backend_js::lower_unit(&infinite).unwrap();
+    assert!(!source.source().contains("StepLimit"));
+    let mut identity = call_fixtures::usize_call();
+    for f in &mut identity {
+        f.parameters[0] = ty();
+        f.result = ty();
+        f.blocks[0].parameters[0].1 = ty();
+    }
+    let unit = call_unit(identity, &[("run", 0)]);
+    let file = ModuleFile::new(backend_js::lower_unit(&unit).unwrap().source());
+    let script = "import{pathToFileURL}from'node:url';import assert from'node:assert/strict';const m=await import(pathToFileURL(process.argv[1]));assert.ok(Object.is(m.run(-0),-0));assert.equal(m.run(4294967295),4294967295);let touched=0;const object={valueOf(){touched++;return 1}};assert.throws(()=>m.run(object),RangeError);assert.equal(touched,0);assert.throws(()=>m.run(1n),RangeError);assert.equal(m.run(2,object),2);assert.equal(touched,0);console.log('boundaries pass');";
+    assert_eq!(file.run(script, ""), "boundaries pass\n");
+}

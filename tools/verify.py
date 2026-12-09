@@ -33,6 +33,7 @@ def verify_browser(chrome, no_sandbox, profile):
             flags = ["--no-sandbox"] if no_sandbox else []
             root = f"http://127.0.0.1:{server.server_port}"
             checks = [
+                ("browser/core-calls-test.html", "CORE CALLS PASS", "Chromium passed 95 typed-call, recursive-frame and private Unit-argument cases."),
                 ("browser/unit-counter-test.html", "UNIT COUNTER PASS", "Chromium passed both frontend-independent scalar units."),
                 ("browser/core-counter-test.html", "CORE COUNTER PASS", "Chromium passed the Core/Oxc counter and admission checks."),
                 ("browser/test.html", "BROWSER PASS",
@@ -340,6 +341,12 @@ def main():
                          bundle, native_env, temp)
         verify_rejection("owned_drop", "trait implementations are outside the owned collection subset",
                          bundle, native_env, temp, "todo-bindings.json")
+        # Generate diagnostic call modules outside dist and production packaging.
+        call_fixtures = ROOT / "target/browser-fixtures"
+        call_fixtures.mkdir(parents=True, exist_ok=True)
+        for case in ["chain", "triangular", "parity"]:
+            with (call_fixtures / f"calls-{case}.mjs").open("w") as output:
+                run(["cargo", "run", "--quiet", "--locked", "--manifest-path", "crates/backend-js/Cargo.toml", "--target-dir", ROOT / "target/lint", "--example", "call-fixtures", "--", case], stdout=output)
         verify_browser(args.chrome, args.chrome_no_sandbox, temp / "profile")
 
 

@@ -157,3 +157,31 @@ through mathematical primitive contracts. Tests, evaluator lemmas and the two
 artifact checks do not complete Rust-to-JavaScript verification. Next proof work
 is a general typed environment simulation into Core and a concrete Core/AST
 preservation theorem, with a printing/ECMAScript bridge afterward.
+
+## Shared call API and frontend handoff
+
+The shared Core/Oxc layer now supports closed typed calls, including recursive
+calls, private Unit parameters and trap propagation. The current LLBC/Aeneas
+adapters still produce call-free units and refuse Rust helper-call syntax.
+
+Frontends should build `Vec<core_ir::Function>` with stable `FunctionId`s, append
+reachable private dependencies, and preserve selected-root/export identity. Call
+instructions hold the callee ID and ordered SSA argument IDs. Finish with
+`CompilationUnit::validate(functions, exports, Boundary::CheckedRustScalars,
+PointerWidth::Bits64)` for the current pinned source profile, then pass that unit
+to `backend_js::lower_unit`. Do not validate contextual functions individually or
+supply a trusted caller-side result type. The unit derives callee signatures.
+
+The next independent frontend tasks are LLBC direct-call/dependency lowering and
+Aeneas call interchange plus source certificates. Their shared integration file
+and conformance fixture should be coordinated by one integration owner. Existing
+source admission, unsupported-effect refusal and public guard/error behavior
+must be retained. General source-name/ID correspondence, signature preservation,
+explicit-stack simulation and native call/printing proofs remain open.
+
+`tools/call_frontend_fixture.rs` is the common frontend handoff fixture. The
+backend's independent native Rust controls already compile this exact source.
+Fresh pinned Charon/Aeneas extraction confirms regular private calls, erased Unit
+sequence results, and `partial_fixpoint` declarations for self/mutual recursion.
+Frontend work must retain these distinctions and report any staged admission
+restriction explicitly; Core support alone does not establish source conformance.

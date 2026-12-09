@@ -29,7 +29,8 @@ u64 payloads and u128 intermediates. Every admitted operand is below `2^64`, so
 addition and multiplication fit u128; subtraction uses explicit underflow handling.
 Results are bounded before conversion to u64. This is an exact Rust reference,
 not a JavaScript arithmetic implementation. Floating point, signed arithmetic,
-calls, heap/reference operations and loops are not admitted. Source adapters
+heap/reference operations and intra-function loops are not admitted. Calls
+require closed-unit validation; standalone function validation refuses them. Source adapters
 live outside this crate.
 
 ## Control flow and validation
@@ -40,7 +41,7 @@ jump, Boolean branch or trap terminator. Jumps carry argument ValueIds, not AST
 expressions. They transfer all saved values into a fresh block environment.
 
 `Function::validate(profile)` consumes raw IR and returns an immutable
-`ValidatedFunction` with private fields. Only that type exposes `execute`.
+`ValidatedFunction` with private fields. Only validated handles expose execution.
 Validation checks **all blocks**, including unreachable blocks:
 
 - Entry block parameters agree with the function signature.
@@ -51,7 +52,8 @@ Validation checks **all blocks**, including unreachable blocks:
 - Literals satisfy their width/profile bounds.
 - Edge targets exist and argument counts/types match target block parameters.
 - Every edge moves to a strictly later block. Loops are deliberately refused,
-  giving this initial interpreter a finite execution bound without a fuel policy.
+  giving each call-free function a finite execution bound. Closed-unit calls may
+  recurse and use an explicit interpreter budget.
 
 The interpreter authenticates argument count, types and ranges before entering
 any block, runs instructions in order, preserves the first trap, and executes
@@ -123,4 +125,34 @@ Physical resource failure behaviour is outside the scalar model.
 PR 6 adds a frontend-independent `CompilationUnit` of validated functions, checked
 export references and an explicit scalar boundary policy. It exposes immutable
 views and keeps target admission in the backend. Named roots and frontend decoding
-are outside Core; intra-unit calls, heap values and loops remain unsupported.
+are outside Core; heap values and intra-function loops remain unsupported.
+
+## Closed typed calls
+
+`Operation::Call { function: FunctionId, arguments: Vec<ValueId> }` names a member
+of the same immutable unit. Its result type comes from that actual callee's
+signature; a caller cannot supply a separate result assertion. Arguments must
+already be visible, typed SSA values and match the callee's arity and parameter
+order. Every member and every block is validated, even if unexported/unreachable.
+
+Use `CompilationUnit::validate(raw_functions, exports, boundary, profile)` for a
+call graph. It derives signatures from these exact functions and validates all
+members under one pointer-width profile. The older `CompilationUnit::new` accepts
+only call-free handles; contextual handles cannot be repackaged under another
+function table. `ValidatedFunction::ir()` still returns immutable data, and a raw
+clone must be validated again.
+
+`unit.execute(function_id, arguments, fuel)` uses an explicit stack of caller
+frames. Calls snapshot arguments into a new environment, retain the caller's
+instruction cursor and values, and install only the result on return. A trap
+unwinds the entire pending computation. The reference budget counts each
+instruction and terminator and returns `ExecutionError::StepLimit`; it is not a
+JavaScript limit or a Rust panic. Self/mutual recursion are admitted. Calling a
+contextual member through standalone `function.execute` requires a unit context
+when its call instruction executes; call-free execution keeps its previous API.
+
+`proof/CoreCalls.lean` adds typed-signature lookup, bounded abstract u32 results,
+saved-operand transfer, result-slot restoration and error-unwinding model facts.
+They do not prove the Rust signature/validator implementation, explicit-stack
+step simulation, recursive termination, source resolution or any native JS/Oxc
+bridge. Tests include independent native Rust controls and invalid contexts.
