@@ -148,11 +148,11 @@ fn public_reference_roots_and_non_immediate_reservations_refuse() {
     assert!(analyze(&v, 21).is_err());
 }
 #[test]
-fn planning_does_not_enable_existing_compiler_admission() {
+fn planning_remains_separate_from_integrated_compiler_admission() {
     let v = fixture("counter");
     assert!(analyze(&v, 21).is_ok());
     let manifest=br#"{"roots":["update_mut"],"exports":[{"name":"update_mut","function":0}],"boundary":"checked_rust_scalars"}"#;
-    assert!(compilation::compile("llbc", &serde_json::to_vec(&v).unwrap(), manifest).is_err());
+    assert!(compilation::compile("llbc", &serde_json::to_vec(&v).unwrap(), manifest).is_ok());
 }
 #[test]
 fn dead_moved_uninitialized_and_nonlocal_call_destinations_refuse() {

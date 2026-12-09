@@ -20,6 +20,9 @@ pub struct Source {
 
 #[derive(Deserialize)]
 pub struct Translated {
+    #[serde(default)]
+    #[allow(dead_code)] // Strict presence is required only for new storage admission.
+    pub trait_impls: Option<Vec<Value>>,
     pub preset: String,
     #[serde(default)]
     #[allow(dead_code)]
@@ -213,6 +216,9 @@ impl<T> Untagged<T> {
 
 #[derive(Deserialize)]
 pub enum Type {
+    /// Retained for trait applicability checks, never admitted as a source value.
+    #[allow(clippy::enum_variant_names)] // Exact pinned Charon wire tag.
+    TypeVar(Value),
     Scalar(Scalar),
     Adt(Adt),
     Ref(#[allow(dead_code)] Value, Box<Untagged<Type>>, Mutability),

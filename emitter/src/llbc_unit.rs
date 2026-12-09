@@ -1,7 +1,7 @@
 //! Closed LLBC dependency discovery; the legacy single-function CLI stays separate.
 use crate::{
     llbc as l,
-    scalar_core::{RecordContext, direct_call, lower_raw, scan, ty},
+    scalar_core::{RecordContext, lower_raw, ty},
 };
 use core_ir as c;
 use std::collections::BTreeMap;
@@ -43,6 +43,9 @@ pub fn lower_unit(
         .enumerate()
         .map(|(index, id)| (*id, c::FunctionId(index)))
         .collect();
+    let selected = order.clone();
+    let mut edges: BTreeMap<l::Id, Vec<l::Id>> = BTreeMap::new();
+    let mut reference_functions = std::collections::BTreeSet::new();
     let mut index = 0;
     while index < order.len() {
         if order.len() > 256 {
@@ -51,10 +54,7 @@ pub fn lower_unit(
         let declaration = declarations
             .get(&order[index])
             .ok_or("unknown LLBC callee")?;
-        if !declaration.item_meta.is_local
-            || declaration.item_meta.is_extern
-            || declaration.src != "Normal"
-        {
+        if !declaration.item_meta.is_local || declaration.item_meta.is_extern {
             return Err("scalar Core requires local normal callees".into());
         }
         let l::Body::Structured(body) = serde_json::from_value(declaration.body.clone())
@@ -62,25 +62,34 @@ pub fn lower_unit(
         else {
             return Err("scalar Core requires structured body".into());
         };
-        scan(&body.body)?;
+        if body
+            .locals
+            .locals
+            .iter()
+            .any(|local| matches!(local.ty.get(), l::Type::Ref(..)))
+        {
+            reference_functions.insert(declaration.def_id);
+        }
         fn discover(
             block: &l::Block,
             order: &mut Vec<l::Id>,
             ids: &mut BTreeMap<l::Id, c::FunctionId>,
+            dependencies: &mut Vec<l::Id>,
         ) -> Result<()> {
             for statement in &block.statements {
                 match &statement.kind {
                     l::StatementKind::Call(call) => {
-                        let id = direct_call(call)?;
+                        let id = crate::scalar_core::storage::discover_call(call)?;
+                        dependencies.push(id);
                         if let std::collections::btree_map::Entry::Vacant(entry) = ids.entry(id) {
                             entry.insert(c::FunctionId(order.len()));
                             order.push(id);
                         }
                     }
-                    l::StatementKind::Loop(body) => discover(body, order, ids)?,
+                    l::StatementKind::Loop(body) => discover(body, order, ids, dependencies)?,
                     l::StatementKind::Switch(switch) => {
                         for branch in &switch.branches {
-                            discover(branch, order, ids)?;
+                            discover(branch, order, ids, dependencies)?;
                         }
                     }
                     _ => {}
@@ -88,10 +97,35 @@ pub fn lower_unit(
             }
             Ok(())
         }
-        discover(&body.body, &mut order, &mut ids)?;
+        let mut dependencies = vec![];
+        discover(&body.body, &mut order, &mut ids, &mut dependencies)?;
+        edges.insert(declaration.def_id, dependencies);
         index += 1;
     }
+    let mut storage_plans = BTreeMap::new();
+    for root in selected {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut todo = vec![root];
+        let mut storage = false;
+        while let Some(id) = todo.pop() {
+            if seen.insert(id) {
+                storage |= reference_functions.contains(&id);
+                todo.extend(edges.get(&id).into_iter().flatten());
+            }
+        }
+        if storage {
+            for plan in crate::llbc_storage_plan::analyze(source, &[root])?.functions {
+                storage_plans.insert(plan.declaration, plan);
+            }
+        }
+    }
+    for id in &order {
+        if !storage_plans.contains_key(id) && declarations[id].src != "Normal" {
+            return Err("scalar Core requires local normal callees".into());
+        }
+    }
     let mut records = RecordContext {
+        storage_plans,
         shared_profile: Some(profile),
         ..RecordContext::default()
     };
@@ -109,6 +143,12 @@ pub fn lower_unit(
     ) -> Result<()> {
         if ty(t).is_ok() {
             return Ok(());
+        }
+        if let l::Type::Ref(_, inner, _) = t {
+            if records.storage_plans.is_empty() {
+                return Err("record frontend refuses references".into());
+            }
+            return collect_type(inner.get(), types, records, pending);
         }
         let l::Type::Adt(adt) = t else {
             return Err("record/scalar frontend refuses reference or unsupported type".into());
@@ -222,6 +262,16 @@ pub fn lower_unit(
             {
                 continue;
             }
+            if !records.storage_plans.is_empty()
+                && declaration.src != "Normal"
+                && !declaration.src.as_object().is_some_and(|o| {
+                    o.len() == 1 && (o.contains_key("InherentImpl") || o.contains_key("TraitImpl"))
+                })
+            {
+                return Err(
+                    "storage source refuses unknown local trait/destructor metadata".into(),
+                );
+            }
             if let Some(method) = declaration.src.get("TraitImpl") {
                 let method: l::TraitMethodSource =
                     serde_json::from_value(method.clone()).map_err(|e| e.to_string())?;
@@ -241,6 +291,9 @@ pub fn lower_unit(
                 }
             }
         }
+    }
+    if !records.storage_plans.is_empty() {
+        crate::scalar_core::storage::validate_trait_table(source, &records)?;
     }
     let calls = order
         .iter()

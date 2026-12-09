@@ -1,9 +1,10 @@
 # LLBC storage metadata preparation
 
-This optional library analysis is not called by either compiler path. It emits
-no Core or JavaScript and enables no Rust feature. The legacy decoder retains
-its permissive handling of omitted safety/ABI/pointer metadata; strict presence
-checks belong only to `llbc_storage_plan::analyze`.
+This library analysis first landed as a planning-only stage. It is now consumed
+by the opt-in LLBC private-storage lowering documented in `LLBC-STORAGE.md`.
+The analyzer itself emits no Core or JavaScript. The legacy decoder retains its
+permissive handling of omitted safety/ABI/pointer metadata; strict presence
+checks apply only to selected storage components.
 
 The shared decoder now retains reference region JSON, signature ABI/safety,
 call safety and borrow pointer metadata. The planner returns typed nominal
@@ -30,12 +31,13 @@ locals/layouts. Private call arity, argument access/pointee, result and trivial
 unwind-resume cleanup are checked. Every reachable required definition is visited
 by declaration identity; no Rust spelling determines storage eligibility.
 
-The plan is input to a future lowering, not a validated executable program.
-Allocation timing, complete source move/initialization checking, borrow validity,
-call-boundary region substitution, destructor exclusion and actual CFG/lowering
-preservation must still be established before source admission. No Core semantic
-contract is introduced here. Existing Core storage capabilities do not prove
-Rust uniqueness or lifetime validity.
+The plan supplies checked structure and initialization facts to the existing
+scalar lowerer; its output is not itself a validated executable program. The
+integrated path allocates planned owned locals at their initial aggregates and
+checks a present full trait implementation table before source admission.
+General move/lifetime validity, call-boundary region substitution and actual
+source/TypeFact/CFG preservation remain open. No new Core semantic contract is
+introduced here. Storage capabilities do not prove Rust uniqueness or lifetimes.
 
 ## Evidence and tests
 
@@ -50,9 +52,9 @@ control: retained metadata and omitted metadata must both reproduce those bytes.
 
 Targeted tests check actual local Mut/reborrow chains and the actual inherent
 method, metadata absence/corruption, ABI/safety, region and signature mismatches,
-public reference refusal and unchanged compiler admission. Existing emitter and
-shared frontend regression suites remain required for compatibility. No new
-Lean theorem is claimed: meaningful future proof work connects accepted source
-places and ordered heap-with-error execution to emitted Core, followed by the
-separate interpreter/JavaScript/Oxc bridges. Pure Aeneas successful results must
-never be used to infer pre-panic writes.
+public reference refusal and the separate integrated compiler path. Existing emitter and
+shared frontend regression suites remain required for compatibility. Planning
+tests alone claim no Lean result; the integrated stage adds a separately scoped
+conditional place/effect model, detailed in LLBC-STORAGE.md. Actual source,
+interpreter, JavaScript and Oxc bridges remain open. Pure Aeneas successful
+results must never be used to infer pre-panic writes.

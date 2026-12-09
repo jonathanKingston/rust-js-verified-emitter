@@ -14,11 +14,13 @@
       26
     ],
     "type_ids": [
+      1,
       6,
       7
     ],
     "note": "Unmodified selected entries; omitted unrelated declarations and globals. This is not a new extraction or source preservation certificate.",
-    "expected_javascript": "local_call.expected.mjs copied exactly from archived #57 legacy output; retained additional definitions match that control"
+    "expected_javascript": "local_call.expected.mjs copied exactly from archived #57 legacy output; retained additional definitions match that control",
+    "trait_impls": "Exact full trait implementation table retained from full source for new storage admission; foreign nominal type1 retained as table prerequisite."
   },
   {
     "file": "counter.json",
@@ -31,8 +33,10 @@
       27
     ],
     "type_ids": [
+      1,
       6
     ],
-    "note": "Unmodified selected entries; omitted unrelated declarations and globals. This is not a new extraction or source preservation certificate."
+    "note": "Unmodified selected entries; omitted unrelated declarations and globals. This is not a new extraction or source preservation certificate.",
+    "trait_impls": "Exact full trait implementation table retained from full source for new storage admission; foreign nominal type1 retained as table prerequisite."
   }
 ]

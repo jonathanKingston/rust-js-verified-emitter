@@ -1,8 +1,10 @@
 # Shared record-storage contract
 
-This is the root-owned contract for the next storage foundation. Core validates and interprets explicit mutable-record operations; neither
-source frontend nor Oxc has mutable-record lowering yet. Internal Rust storage handles must not
-be confused with a new public JS class/brand requirement.
+This is the root-owned experimental storage contract. Core validates/interprets
+explicit mutable-record operations, the private Oxc backend lowers them, and a
+narrow opt-in LLBC path admits flat local records with private calls. Aeneas
+mutable-source lowering and public reference signatures remain unadmitted.
+Internal Rust storage handles are not a new public JS class/brand requirement.
 
 ## Values, identity and access
 
@@ -59,9 +61,11 @@ unsupported or unjustified reconstruction must remain an explicit admission gap.
    validation, nested identity, explicit snapshots, typed writes and permissions.
 2. Implemented Core handle types/opcodes, whole-unit validator/type facts and interpreter
    storage shared across call frames; keep all existing pure paths unchanged.
-3. Oxc object-field read/write and conversion helpers built entirely as ASTs,
+3. Implemented private Oxc object-field read/write and conversion helpers built entirely as ASTs,
    with guards matching the chosen public boundary and immediate panic effects.
-4. LLBC place/borrow/storage lowering against native and legacy controls.
+4. Implemented narrow opt-in LLBC place/borrow/storage lowering for flat owned
+   locals/private calls, with fresh native/Core/Oxc/legacy public controls and
+   separate private native/Core failure-state evidence; see LLBC-STORAGE.md.
 5. Aeneas effect reconstruction with original provenance and source checks.
 
 Each stage must distinguish implemented APIs, prepared integration and admitted

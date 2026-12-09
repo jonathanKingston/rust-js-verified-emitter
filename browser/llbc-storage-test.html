@@ -1,0 +1,8 @@
+<!doctype html><meta charset="utf-8"><title>LLBC private storage correctness</title>
+<p id="result">RUNNING</p>
+<script type="module">
+import * as module from '../target/browser-fixtures/llbc-storage/storage.mjs';
+import {checkPublic} from '../tools/llbc_storage_checks.mjs';
+try {const rows=await fetch('../target/browser-fixtures/llbc-storage/public-results.json').then(r=>{if(!r.ok)throw Error('missing actual-source results');return r.json();});checkPublic(module,rows);document.querySelector('#result').textContent='LLBC STORAGE PASS';}
+catch(error){document.querySelector('#result').textContent='FAIL '+error.stack;}
+</script>

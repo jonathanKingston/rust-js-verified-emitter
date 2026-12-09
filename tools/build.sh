@@ -38,6 +38,8 @@ artifacts=(counter-aeneas.mjs counter-aeneas.d.mts counter-aeneas.json counter-u
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof -o "$staged/CoreStorageEffects.olean" proof/CoreStorageEffects.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
+        lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root=proof -o "$staged/LlbcRecordStorage.olean" proof/LlbcRecordStorage.lean
+    LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof -o "$staged/CoreRecordPaths.olean" proof/CoreRecordPaths.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof -o "$staged/CoreCalls.olean" proof/CoreCalls.lean
@@ -178,6 +180,7 @@ done
         node "$2/tools/aeneas_unsigned.mjs" "$1" "$2" "$3"
         node "$2/tools/empty_records.mjs" "$1" "$2" "$3"
         node "$2/tools/llbc_loops.mjs" "$1" "$2" "$3"
+        node "$2/tools/llbc_storage.mjs" "$1" "$2" "$3"
 
     ' _ "$staged" "$app" "$aeneas"
 )
