@@ -330,7 +330,7 @@ fn unsupported_control_and_signatures_are_refused() {
 #[test]
 fn export_injection_is_refused_without_any_raw_source_path() {
     let function = validated(raw());
-    for name in ["run;globalThis.pwned=1", "return", "", "x\n"] {
+    for name in ["run;globalThis.pwned=1", "a-b", "", "x\n"] {
         assert!(matches!(
             lower_checked_u32_add(&function, name),
             Err(LoweringError::Construction(_))
@@ -744,4 +744,17 @@ fn record_only_units_convert_without_calls_and_retain_unsupported_width_refusal(
         backend_js::lower_unit(&unit),
         Err(LoweringError::UnsupportedSignature)
     ));
+}
+
+#[test]
+fn private_kernel_export_aliases_accept_keywords() {
+    let function = validated(raw());
+    for name in ["return", "default", "class", "await", "eval", "arguments"] {
+        let module = lower_checked_u32_add(&function, name).unwrap();
+        let file = ModuleFile::new(module.source());
+        let script = format!(
+            "{LOAD} if (m[{name:?}](1, 2) !== 3) throw Error('alias result'); if (Object.keys(m).length !== 1) throw Error('private helper leaked');"
+        );
+        file.run(&script, "");
+    }
 }

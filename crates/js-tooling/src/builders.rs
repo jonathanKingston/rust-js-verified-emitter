@@ -269,7 +269,7 @@ impl ModuleBuilder {
         validator.statements(&body, &mut visible, false)?;
         let mut names = BTreeSet::new();
         for (name, symbol) in &exports {
-            valid_name(name)?;
+            validate_export_name(name)?;
             if !names.insert(name) {
                 return Err(BuildError::DuplicateExport(name.clone()));
             }
@@ -326,10 +326,21 @@ impl ModuleBuilder {
     }
 }
 
-fn valid_name(name: &str) -> Result<(), BuildError> {
+/// Validate the restricted ASCII IdentifierName accepted for module export names.
+/// Keywords are legal aliases here; local binding hints retain their stricter policy.
+/// This accepts no quoted names, source fragments, escapes or arbitrary properties.
+pub fn validate_export_name(name: &str) -> Result<(), BuildError> {
     let mut chars = name.chars();
     let start = |c: char| c.is_ascii_alphabetic() || c == '_' || c == '$';
-    let valid = chars.next().is_some_and(start) && chars.all(|c| start(c) || c.is_ascii_digit());
+    if chars.next().is_some_and(start) && chars.all(|c| start(c) || c.is_ascii_digit()) {
+        Ok(())
+    } else {
+        Err(BuildError::InvalidName(name.into()))
+    }
+}
+
+fn valid_name(name: &str) -> Result<(), BuildError> {
+    validate_export_name(name)?;
     let reserved = matches!(
         name,
         "await"
@@ -381,7 +392,7 @@ fn valid_name(name: &str) -> Result<(), BuildError> {
             | "eval"
             | "arguments"
     );
-    if !valid || reserved {
+    if reserved {
         Err(BuildError::InvalidName(name.into()))
     } else {
         Ok(())

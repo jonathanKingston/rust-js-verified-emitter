@@ -614,3 +614,53 @@ fn dense_records_computed_data_keys_and_scope_validation() {
         Err(BuildError::InexactNumber)
     ));
 }
+
+#[test]
+fn module_export_keywords_do_not_relax_local_bindings() {
+    let mut module = ModuleBuilder::new();
+    let value = module.symbol("value").unwrap();
+    let keywords = [
+        "default",
+        "class",
+        "await",
+        "yield",
+        "eval",
+        "arguments",
+        "null",
+        "true",
+        "false",
+        "let",
+        "static",
+        "implements",
+        "interface",
+        "private",
+    ];
+    for keyword in keywords {
+        assert!(module.symbol(keyword).is_err());
+    }
+    let output = module
+        .finish(
+            vec![Stmt::constant(&value, num(7))],
+            keywords
+                .into_iter()
+                .map(|name| (name.into(), value.clone()))
+                .collect(),
+        )
+        .unwrap();
+    assert!(output.scopes().unresolved.is_empty());
+    assert_eq!(output.scopes().bindings.len(), 1);
+    assert_eq!(output.scopes().bindings[0].references.len(), keywords.len());
+    assert!(output.source().contains("as default"));
+    for name in [
+        "",
+        "a-b",
+        "1x",
+        "x;evil()",
+        "x\\u0061",
+        "x\n",
+        "\"default\"",
+        "λ",
+    ] {
+        assert!(js_tooling::validate_export_name(name).is_err(), "{name:?}");
+    }
+}

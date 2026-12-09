@@ -30,6 +30,7 @@ def verify_browser(chrome, no_sandbox, profile):
             flags = ["--no-sandbox"] if no_sandbox else []
             root = f"http://127.0.0.1:{server.server_port}"
             checks = [
+                ("browser/export-names-test.html", "EXPORT NAMES PASS", "Chromium passed reserved module exports for both shared frontends."),
                 ("browser/llbc-records-test.html", "LLBC RECORDS PASS", "Chromium passed 48 freshly extracted LLBC record/nested-update cases."),
                 ("browser/record-values-test.html", "RECORD VALUES PASS", "Chromium passed immutable record snapshots, private calls, copy isolation and panic boundaries."),
                 ("browser/aeneas-calls-test.html", "CORE CALLS PASS", "Chromium passed 95 freshly extracted Aeneas call cases and boundary checks."),

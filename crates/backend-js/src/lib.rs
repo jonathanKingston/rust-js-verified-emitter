@@ -8,10 +8,16 @@ use core_ir::{
 use js_tooling::{Binary, BuildError, Expr, GeneratedModule, ModuleBuilder, Stmt, Symbol};
 use std::{collections::BTreeMap, fmt};
 
-/// The same closed identifier policy used for Oxc exports, also for declarations.
+/// The same closed ASCII module-export policy used by Oxc builders and declarations.
 pub fn validate_export_name(name: &str) -> Result<(), LoweringError> {
-    ModuleBuilder::new().symbol(name)?;
+    js_tooling::validate_export_name(name)?;
     Ok(())
+}
+
+/// Whether a public name can also be emitted as a strict-mode local declaration.
+/// Declaration generation uses this only after `validate_export_name` succeeds.
+pub fn is_binding_name(name: &str) -> bool {
+    ModuleBuilder::new().symbol(name).is_ok()
 }
 
 /// Private generated-core overflow token; not the production public panic ABI.

@@ -336,3 +336,35 @@ Field labels use the legacy ASCII Rust-property spelling rule, rather than the
 export binding rule. Reserved properties such as `type` and `default` are data;
 eight additional native/Core/Oxc/legacy cases and declaration/browser checks
 cover Rust raw field identifiers. The owned-record `__proto__` refusal is retained.
+
+## Module export names
+
+Module export aliases now accept restricted ASCII JavaScript IdentifierNames,
+including keywords such as `default`, `class` and `await`. Export names remain
+data: the restricted builder constructs Oxc export specifiers referencing owned,
+validated top-level symbols. Local symbol hints keep their strict binding-name
+policy. Quoted names, source fragments, escapes, Unicode and invalid ASCII names
+remain refused; this adds the legacy ASCII keyword exports without a raw-source
+escape hatch.
+
+Declarations retain their previous bytes for binding-safe names. A keyword export
+uses a fresh private declaration and an export alias instead:
+
+```typescript
+// Simplified declaration example; generated private suffixes depend on the unit.
+declare function $Export0(p0: number, p1: boolean): number;
+export { $Export0 as default };
+```
+
+Private declaration names avoid all exported names, layout aliases and earlier
+private declarations. Both default imports and namespace property access are
+checked by TypeScript. `tools/export_names.mjs` generates both frontend modules
+from the freshly extracted counter, and Node/browser tests check 52 aliases,
+signed zero, results, boundary exception classes/messages, and guard order against
+the existing counter control. Invalid-name admission is checked separately.
+Existing default artifact bytes and all source/model Lean checks must still pass.
+
+No Core operation or arithmetic proof changes here. Parser/scope checks and runtime
+comparisons are evidence for syntax, hygiene and behavior, not a formal proof of
+Oxc printing, JavaScript module linking or TypeScript declaration correctness.
+Those bridges remain open alongside the existing source-to-Core proof gaps.
