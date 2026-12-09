@@ -1,4 +1,5 @@
 //! Fail-closed scalar and by-value record LLBC → typed Core IR.
+mod cfg;
 use crate::llbc as l;
 use core_ir as c;
 use std::collections::BTreeMap;
@@ -125,7 +126,11 @@ pub(crate) fn lower_raw(
         env.insert(i + 1, (v, *t));
     }
     lower.blocks.push(None);
-    lower.path(body.body.statements.iter().collect(), env, params, 0)?;
+    if cfg::contains_loop(&body.body) {
+        cfg::lower(&mut lower, &body.body, env, params)?;
+    } else {
+        lower.path(body.body.statements.iter().collect(), env, params, 0)?;
+    }
     let f = c::Function {
         parameters: inputs,
         result: output,
@@ -520,6 +525,61 @@ impl Lower<'_> {
         }
         Ok(())
     }
+    fn effect(
+        &mut self,
+        s: &l::Statement,
+        env: &mut Env,
+        out: &mut Vec<c::Instruction>,
+    ) -> Result<()> {
+        match &s.kind {
+            l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id) => {
+                if !self.locals.contains_key(id) {
+                    return Err("unknown storage local".into());
+                }
+                env.remove(id);
+            }
+            l::StatementKind::Borrowck(l::Borrowck::FakeRead(place)) => {
+                self.read_place(place, env, out)?;
+            }
+            l::StatementKind::Assign(place, value) => {
+                let (v, t) = self.rvalue(value, env, out)?;
+                self.write_place(place, v, t, env, out)?;
+            }
+            l::StatementKind::Call(call) => {
+                let source = direct_call(call)?;
+                for statement in &call.on_unwind.statements {
+                    if let l::StatementKind::StorageDead(id) = statement.kind
+                        && !self.locals.contains_key(&id)
+                    {
+                        return Err("unknown unwind storage local".into());
+                    }
+                }
+                let &(function, result) = self
+                    .calls
+                    .get(&source)
+                    .ok_or("scalar call requires a closed compilation unit")?;
+                if self.locate(&call.dest)?.2 != result {
+                    return Err("LLBC call destination/result mismatch".into());
+                }
+                let arguments = call
+                    .call
+                    .args
+                    .iter()
+                    .map(|argument| self.operand(argument, env, out).map(|v| v.0))
+                    .collect::<Result<Vec<_>>>()?;
+                let value = self.push(
+                    c::Operation::Call {
+                        function,
+                        arguments,
+                    },
+                    out,
+                );
+                self.write_place(&call.dest, value, result, env, out)?;
+            }
+            _ => return Err("not a scalar effect".into()),
+        }
+        Ok(())
+    }
     fn path(
         &mut self,
         sequence: Vec<&l::Statement>,
@@ -530,50 +590,11 @@ impl Lower<'_> {
         let mut out = vec![];
         for (position, s) in sequence.iter().enumerate() {
             match &s.kind {
-                l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id) => {
-                    if !self.locals.contains_key(id) {
-                        return Err("unknown storage local".into());
-                    }
-                    env.remove(id);
-                }
-                l::StatementKind::Borrowck(l::Borrowck::FakeRead(place)) => {
-                    self.read_place(place, &env, &mut out)?;
-                }
-                l::StatementKind::Assign(place, value) => {
-                    let (v, t) = self.rvalue(value, &env, &mut out)?;
-                    self.write_place(place, v, t, &mut env, &mut out)?;
-                }
-                l::StatementKind::Call(call) => {
-                    let source = direct_call(call)?;
-                    for statement in &call.on_unwind.statements {
-                        if let l::StatementKind::StorageDead(id) = statement.kind
-                            && !self.locals.contains_key(&id)
-                        {
-                            return Err("unknown unwind storage local".into());
-                        }
-                    }
-                    let &(function, result) = self
-                        .calls
-                        .get(&source)
-                        .ok_or("scalar call requires a closed compilation unit")?;
-                    if self.locate(&call.dest)?.2 != result {
-                        return Err("LLBC call destination/result mismatch".into());
-                    }
-                    let arguments = call
-                        .call
-                        .args
-                        .iter()
-                        .map(|argument| self.operand(argument, &env, &mut out).map(|v| v.0))
-                        .collect::<Result<Vec<_>>>()?;
-                    let value = self.push(
-                        c::Operation::Call {
-                            function,
-                            arguments,
-                        },
-                        &mut out,
-                    );
-                    self.write_place(&call.dest, value, result, &mut env, &mut out)?;
-                }
+                l::StatementKind::StorageLive(_)
+                | l::StatementKind::StorageDead(_)
+                | l::StatementKind::Borrowck(_)
+                | l::StatementKind::Assign(..)
+                | l::StatementKind::Call(_) => self.effect(s, &mut env, &mut out)?,
                 l::StatementKind::Switch(switch) => {
                     let l::Scrutinee::Value(scrutinee) = &switch.data.scrutinee else {
                         return Err("scalar Core refuses discriminant switch".into());
@@ -655,6 +676,9 @@ impl Lower<'_> {
 // Validate the original structure too: CPS suffixes may be unreachable on one
 // path, but unsupported effects must never disappear behind an early return.
 pub(crate) fn scan(block: &l::Block) -> Result<()> {
+    scan_at(block, 0)
+}
+fn scan_at(block: &l::Block, depth: usize) -> Result<()> {
     let mut returned = false;
     for statement in &block.statements {
         if returned
@@ -694,11 +718,18 @@ pub(crate) fn scan(block: &l::Block) -> Result<()> {
             ) => {}
             l::StatementKind::Switch(switch) => {
                 for branch in &switch.branches {
-                    scan(branch)?;
+                    scan_at(branch, depth)?;
                 }
             }
             l::StatementKind::Call(call) => {
                 direct_call(call)?;
+            }
+            l::StatementKind::Loop(body) => scan_at(body, depth + 1)?,
+            l::StatementKind::Break(level) | l::StatementKind::Continue(level) => {
+                if *level >= depth {
+                    return Err("loop jump has no target".into());
+                }
+                returned = true;
             }
             l::StatementKind::Return => returned = true,
             _ => return Err("scalar Core refuses statement/effect".into()),

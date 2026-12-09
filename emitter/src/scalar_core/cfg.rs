@@ -1,0 +1,495 @@
+//! Structured LLBC loops → local-state CFG → block-argument SSA.
+//! Source locals remain names until a definite-initialization fixed point has
+//! selected each block's parameters. No uninitialized Core value is invented.
+use super::*;
+use std::collections::{BTreeSet, VecDeque};
+
+enum End<'a> {
+    Missing,
+    Return,
+    Jump(usize),
+    Switch(&'a l::Switch, Vec<usize>),
+}
+struct Node<'a> {
+    actions: Vec<&'a l::Statement>,
+    end: End<'a>,
+}
+#[derive(Default)]
+struct Graph<'a> {
+    nodes: Vec<Node<'a>>,
+}
+impl<'a> Graph<'a> {
+    fn add(&mut self, actions: Vec<&'a l::Statement>, end: End<'a>) -> Result<usize> {
+        if self.nodes.len() >= 128 {
+            return Err("scalar Core block budget exceeded".into());
+        }
+        let id = self.nodes.len();
+        self.nodes.push(Node { actions, end });
+        Ok(id)
+    }
+    fn sequence(
+        &mut self,
+        statements: &'a [l::Statement],
+        after: usize,
+        loops: &[(usize, usize)],
+    ) -> Result<usize> {
+        let control = statements.iter().position(|s| {
+            matches!(
+                s.kind,
+                l::StatementKind::Switch(_)
+                    | l::StatementKind::Loop(_)
+                    | l::StatementKind::Break(_)
+                    | l::StatementKind::Continue(_)
+                    | l::StatementKind::Return
+            )
+        });
+        let Some(position) = control else {
+            return self.add(statements.iter().collect(), End::Jump(after));
+        };
+        let actions = statements[..position].iter().collect();
+        let end = match &statements[position].kind {
+            l::StatementKind::Return => End::Return,
+            l::StatementKind::Break(level) | l::StatementKind::Continue(level) => {
+                let &(header, exit) = loops
+                    .iter()
+                    .rev()
+                    .nth(*level)
+                    .ok_or("loop jump has no target")?;
+                End::Jump(
+                    if matches!(statements[position].kind, l::StatementKind::Break(_)) {
+                        exit
+                    } else {
+                        header
+                    },
+                )
+            }
+            l::StatementKind::Switch(switch) => {
+                let next = self.sequence(&statements[position + 1..], after, loops)?;
+                let targets = switch
+                    .branches
+                    .iter()
+                    .map(|b| self.sequence(&b.statements, next, loops))
+                    .collect::<Result<Vec<_>>>()?;
+                End::Switch(switch, targets)
+            }
+            l::StatementKind::Loop(body) => {
+                let exit = self.sequence(&statements[position + 1..], after, loops)?;
+                let header = self.add(vec![], End::Missing)?;
+                let mut inner = loops.to_vec();
+                inner.push((header, exit));
+                let body = self.sequence(&body.statements, header, &inner)?;
+                self.nodes[header].end = End::Jump(body);
+                End::Jump(header)
+            }
+            _ => unreachable!("control split"),
+        };
+        self.add(actions, end)
+    }
+}
+fn targets(end: &End<'_>) -> Vec<usize> {
+    match end {
+        End::Jump(target) => vec![*target],
+        End::Switch(_, targets) => targets.clone(),
+        _ => vec![],
+    }
+}
+pub(super) fn contains_loop(block: &l::Block) -> bool {
+    block.statements.iter().any(|s| match &s.kind {
+        l::StatementKind::Loop(_) => true,
+        l::StatementKind::Switch(s) => s.branches.iter().any(contains_loop),
+        _ => false,
+    })
+}
+fn initialized_after(node: &Node<'_>, input: &BTreeSet<l::Id>) -> BTreeSet<l::Id> {
+    let mut output = input.clone();
+    for statement in &node.actions {
+        match &statement.kind {
+            l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id) => {
+                output.remove(id);
+            }
+            l::StatementKind::Assign(place, _) => {
+                if let l::PlaceKind::Local(id) = place.kind {
+                    output.insert(id);
+                }
+            }
+            l::StatementKind::Call(call) => {
+                if let l::PlaceKind::Local(id) = call.dest.kind {
+                    output.insert(id);
+                }
+            }
+            _ => {}
+        }
+    }
+    output
+}
+
+pub(super) fn lower(
+    lower: &mut Lower<'_>,
+    body: &l::Block,
+    entry_env: Env,
+    entry_parameters: Vec<(c::ValueId, c::Type)>,
+) -> Result<()> {
+    let mut graph = Graph::default();
+    let missing = graph.add(vec![], End::Missing)?;
+    let root = graph.sequence(&body.statements, missing, &[])?;
+    // A separate entry preserves the function ABI even when the first source
+    // statement is itself a loop with fewer live/initialized header locals.
+    let entry = graph.add(vec![], End::Jump(root))?;
+    let mut order = vec![];
+    let mut ids = BTreeMap::new();
+    let mut queue = VecDeque::from([entry]);
+    while let Some(id) = queue.pop_front() {
+        if ids.contains_key(&id) {
+            continue;
+        }
+        ids.insert(id, order.len());
+        order.push(id);
+        queue.extend(targets(&graph.nodes[id].end));
+    }
+    let mut predecessors = vec![vec![]; order.len()];
+    for (id, &node) in order.iter().enumerate() {
+        for target in targets(&graph.nodes[node].end) {
+            predecessors[ids[&target]].push(id);
+        }
+    }
+    let top: BTreeSet<_> = lower.locals.keys().copied().collect();
+    let mut incoming = vec![top; order.len()];
+    incoming[0] = entry_env.keys().copied().collect();
+    // Kill/gen transfer is monotone; intersections descend from all locals.
+    // Every retained node is reachable from the synthetic fixed entry.
+    loop {
+        let outgoing: Vec<_> = order
+            .iter()
+            .enumerate()
+            .map(|(i, &id)| initialized_after(&graph.nodes[id], &incoming[i]))
+            .collect();
+        let mut changed = false;
+        for i in 1..order.len() {
+            let mut next = incoming[i].clone();
+            for &pred in &predecessors[i] {
+                next.retain(|local| outgoing[pred].contains(local));
+            }
+            if next != incoming[i] {
+                incoming[i] = next;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    lower.blocks = (0..order.len()).map(|_| None).collect();
+    let mut environments = vec![entry_env];
+    let mut parameters = vec![entry_parameters];
+    for initialized in incoming.iter().skip(1) {
+        let mut env = Env::new();
+        let mut params = vec![];
+        for &local in initialized {
+            let ty = lower.locals[&local];
+            let value = lower.fresh();
+            env.insert(local, (value, ty));
+            params.push((value, ty));
+        }
+        environments.push(env);
+        parameters.push(params);
+    }
+    for (index, &id) in order.iter().enumerate() {
+        let node = &graph.nodes[id];
+        let mut env = environments[index].clone();
+        let mut instructions = vec![];
+        for statement in &node.actions {
+            lower.effect(statement, &mut env, &mut instructions)?;
+        }
+        let edge = |target: usize| -> Result<c::Edge> {
+            let target = ids[&target];
+            let arguments = incoming[target]
+                .iter()
+                .map(|local| {
+                    env.get(local)
+                        .map(|v| v.0)
+                        .ok_or_else(|| "uninitialized loop edge local".into())
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Ok(c::Edge {
+                target: c::BlockId(target),
+                arguments,
+            })
+        };
+        let terminator = match &node.end {
+            End::Missing => return Err("scalar Core path has no return".into()),
+            End::Return => {
+                c::Terminator::Return(env.get(&0).ok_or("uninitialized return local")?.0)
+            }
+            End::Jump(target) => c::Terminator::Jump(edge(*target)?),
+            End::Switch(switch, targets) => {
+                let l::Scrutinee::Value(operand) = &switch.data.scrutinee else {
+                    return Err("scalar Core refuses discriminant switch".into());
+                };
+                let (subject, ty) = lower.operand(operand, &env, &mut instructions)?;
+                let edges = targets
+                    .iter()
+                    .map(|&target| edge(target))
+                    .collect::<Result<Vec<_>>>()?;
+                switch_end(lower, switch, subject, ty, &env, &mut instructions, &edges)?
+            }
+        };
+        lower.blocks[index] = Some(c::Block {
+            parameters: parameters[index].clone(),
+            instructions,
+            terminator,
+        });
+    }
+    Ok(())
+}
+
+fn switch_end(
+    lower: &mut Lower<'_>,
+    switch: &l::Switch,
+    subject: c::ValueId,
+    ty: c::Type,
+    env: &Env,
+    instructions: &mut Vec<c::Instruction>,
+    edges: &[c::Edge],
+) -> Result<c::Terminator> {
+    let mut used = BTreeSet::new();
+    let mut tags = BTreeSet::new();
+    if ty == c::Type::Bool {
+        let mut arms = [None, None];
+        for (tag, arm) in &switch.data.branches {
+            let l::ConstantKind::Bool(value) = tag.get().kind else {
+                return Err("scalar Core requires bool tags".into());
+            };
+            if super::ty(tag.get().ty.get())? != ty
+                || arms[usize::from(value)].replace(*arm).is_some()
+            {
+                return Err("duplicate/mistyped bool tag".into());
+            }
+        }
+        for arm in &mut arms {
+            if arm.is_none() {
+                *arm = switch.data.fallback;
+            }
+        }
+        let mut chosen = vec![];
+        for arm in arms {
+            let arm = arm.ok_or("missing bool arm")?;
+            used.insert(arm);
+            chosen.push(edges.get(arm).ok_or("unknown bool branch")?.clone());
+        }
+        if used.len() != edges.len() {
+            return Err("unselected LLBC branch".into());
+        }
+        return Ok(c::Terminator::Branch {
+            condition: subject,
+            yes: chosen[1].clone(),
+            no: chosen[0].clone(),
+        });
+    }
+    if ty != c::Type::UInt(c::UInt::U32) {
+        return Err("scalar Core requires Boolean/u32 switch".into());
+    }
+    let fallback = switch.data.fallback.ok_or("u32 switch requires fallback")?;
+    used.insert(fallback);
+    let mut cases = vec![];
+    for (tag, arm) in &switch.data.branches {
+        let l::ConstantKind::Integer(l::IntegerConstant::Unsigned(width, text)) = &tag.get().kind
+        else {
+            return Err("u32 switch requires unsigned tags".into());
+        };
+        let value = text.parse::<u32>().map_err(|_| "invalid u32 switch tag")?;
+        if width != "U32" || super::ty(tag.get().ty.get())? != ty || !tags.insert(value) {
+            return Err("duplicate/mistyped u32 switch tag".into());
+        }
+        used.insert(*arm);
+        cases.push((value, *arm));
+    }
+    if used.iter().any(|&arm| arm >= edges.len()) || used.len() != edges.len() {
+        return Err("unknown or unselected u32 switch branch".into());
+    }
+    if cases.is_empty() {
+        return Ok(c::Terminator::Jump(edges[fallback].clone()));
+    }
+    // Additional tests carry the already evaluated subject and saved local
+    // environment, while all tags for an arm share that arm's single CFG node.
+    let mut tests = vec![];
+    for _ in 1..cases.len() {
+        if lower.blocks.len() >= 128 {
+            return Err("scalar Core block budget exceeded".into());
+        }
+        let id = lower.blocks.len();
+        lower.blocks.push(None);
+        let mut test_env = Env::new();
+        let mut params = vec![];
+        for (&local, &(_, ty)) in env {
+            let value = lower.fresh();
+            test_env.insert(local, (value, ty));
+            params.push((value, ty));
+        }
+        let value = lower.fresh();
+        params.push((value, ty));
+        tests.push((id, test_env, params, value));
+    }
+    let mut first = None;
+    let mut active_env = env.clone();
+    let mut active_subject = subject;
+    let mut active_instructions = std::mem::take(instructions);
+    let mut active_index = None;
+    let mut active_parameters = vec![];
+    for (i, &(value, arm)) in cases.iter().enumerate() {
+        let tag = lower.push(
+            c::Operation::Literal(c::Value::UInt {
+                ty: c::UInt::U32,
+                value: value.into(),
+            }),
+            &mut active_instructions,
+        );
+        let condition = lower.push(
+            c::Operation::Compare {
+                ty,
+                op: c::Comparison::Equal,
+                left: active_subject,
+                right: tag,
+            },
+            &mut active_instructions,
+        );
+        let remap = |edge: &c::Edge| c::Edge {
+            target: edge.target,
+            arguments: edge
+                .arguments
+                .iter()
+                .map(|argument| {
+                    let local = env
+                        .iter()
+                        .find(|(_, value)| value.0 == *argument)
+                        .expect("edge operand comes from saved environment")
+                        .0;
+                    active_env[local].0
+                })
+                .collect(),
+        };
+        let no = if let Some((id, _, _, _)) = tests.get(i) {
+            let mut arguments: Vec<_> = active_env.values().map(|v| v.0).collect();
+            arguments.push(active_subject);
+            c::Edge {
+                target: c::BlockId(*id),
+                arguments,
+            }
+        } else {
+            remap(&edges[fallback])
+        };
+        let end = c::Terminator::Branch {
+            condition,
+            yes: remap(&edges[arm]),
+            no,
+        };
+        if let Some(index) = active_index {
+            lower.blocks[index] = Some(c::Block {
+                parameters: active_parameters,
+                instructions: std::mem::take(&mut active_instructions),
+                terminator: end,
+            });
+        } else {
+            first = Some(end);
+            *instructions = std::mem::take(&mut active_instructions);
+        }
+        if let Some((id, next_env, params, next_subject)) = tests.get(i) {
+            active_index = Some(*id);
+            active_env = next_env.clone();
+            active_parameters = params.clone();
+            active_subject = *next_subject;
+        } else {
+            break;
+        }
+    }
+    Ok(first.unwrap_or_else(|| c::Terminator::Jump(edges[fallback].clone())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fallback_only_keeps_an_earlier_unused_overflow() {
+        let unsigned = c::Type::UInt(c::UInt::U32);
+        let literal = |id, value| c::Instruction {
+            result: c::ValueId(id),
+            operation: c::Operation::Literal(c::Value::UInt {
+                ty: c::UInt::U32,
+                value,
+            }),
+        };
+        let mut instructions = vec![
+            literal(0, u32::MAX.into()),
+            literal(1, 1),
+            c::Instruction {
+                result: c::ValueId(2),
+                operation: c::Operation::Binary {
+                    ty: c::UInt::U32,
+                    op: c::Arithmetic::Add,
+                    overflow: c::Overflow::Checked,
+                    left: c::ValueId(0),
+                    right: c::ValueId(1),
+                },
+            },
+        ];
+        let source_type =
+            l::Type::Scalar(l::Scalar::Integer(l::IntegerType::Unsigned("U32".into())));
+        let switch = l::Switch {
+            data: l::SwitchData {
+                scrutinee: l::Scrutinee::Value(l::Operand::Const(l::Untagged::Untagged(
+                    l::Constant {
+                        ty: l::Untagged::Untagged(source_type),
+                        kind: l::ConstantKind::Integer(l::IntegerConstant::Unsigned(
+                            "U32".into(),
+                            "0".into(),
+                        )),
+                    },
+                ))),
+                branches: vec![],
+                fallback: Some(0),
+            },
+            branches: vec![l::Block { statements: vec![] }],
+        };
+        let mut lower = Lower {
+            records: &RecordContext::default(),
+            calls: &BTreeMap::new(),
+            locals: BTreeMap::new(),
+            next: 3,
+            blocks: vec![None],
+        };
+        let terminator = switch_end(
+            &mut lower,
+            &switch,
+            c::ValueId(0),
+            unsigned,
+            &Env::new(),
+            &mut instructions,
+            &[c::Edge {
+                target: c::BlockId(1),
+                arguments: vec![],
+            }],
+        )
+        .unwrap();
+        let function = c::Function {
+            parameters: vec![],
+            result: unsigned,
+            blocks: vec![
+                c::Block {
+                    parameters: vec![],
+                    instructions,
+                    terminator,
+                },
+                c::Block {
+                    parameters: vec![],
+                    instructions: vec![literal(3, 7)],
+                    terminator: c::Terminator::Return(c::ValueId(3)),
+                },
+            ],
+        }
+        .validate(c::PointerWidth::Bits64)
+        .unwrap();
+        assert_eq!(
+            function.execute(&[]),
+            Err(c::ExecutionError::Trap(c::Trap::Overflow))
+        );
+    }
+}
