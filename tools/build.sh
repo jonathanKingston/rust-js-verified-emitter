@@ -88,6 +88,11 @@ artifacts=(counter-aeneas.mjs counter-aeneas.d.mts counter-aeneas.json counter-u
             --target-dir "$app/target/lint" --example unsigned-values -- "$unsigned_profile" \
             > "$app/target/browser-fixtures/core-unsigned${unsigned_profile}.mjs"
     done
+    for array_lane in u8 u32 usize32 usize64; do
+        cargo run --quiet --locked --manifest-path crates/backend-js/Cargo.toml \
+            --target-dir "$app/target/lint" --example immutable-arrays -- "$array_lane" \
+            > "$app/target/browser-fixtures/core-arrays-${array_lane}.mjs"
+    done
     emitter="$app/target/emitter/debug/llbc-emit-js"
     "$emitter" "$staged/counter.llbc" "$staged/counter.mjs" bindings.json
     "$emitter" "$staged/counter.llbc" "$staged/counter-core.mjs" core-counter-bindings.json
