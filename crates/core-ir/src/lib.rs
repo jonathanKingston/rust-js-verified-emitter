@@ -36,6 +36,10 @@ impl UInt {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Type {
+    Array {
+        element: UInt,
+        length: u64,
+    },
     RecordRef {
         record: RecordId,
         access: RecordAccess,
@@ -47,6 +51,7 @@ pub enum Type {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
+    Array(ArrayValue),
     RecordRef(RecordHandle),
     Record(RecordValue),
     Unit,
@@ -54,11 +59,20 @@ pub enum Value {
     Bool(bool),
 }
 impl Value {
+    /// Raw aggregate constructor; function argument admission validates every
+    /// element and its profile-specific range before reference execution.
+    pub fn array(element: UInt, elements: Vec<Value>) -> Self {
+        Self::Array(ArrayValue::new(element, elements))
+    }
     pub fn record(record: RecordId, fields: Vec<Value>) -> Self {
         Self::Record(RecordValue::new(record, fields))
     }
     pub fn ty(&self) -> Type {
         match self {
+            Self::Array(value) => Type::Array {
+                element: value.element_type(),
+                length: value.length(),
+            },
             Self::UInt { ty, .. } => Type::UInt(*ty),
             Self::Bool(_) => Type::Bool,
             Self::Unit => Type::Unit,
@@ -73,7 +87,7 @@ impl Value {
         match self {
             Self::UInt { ty, value } => u128::from(*value) < ty.modulus(profile),
             Self::Bool(_) | Self::Unit => true,
-            Self::RecordRef(_) | Self::Record(_) => false, // aggregate literals must use typed record operations
+            Self::Array(_) | Self::RecordRef(_) | Self::Record(_) => false, // aggregate literals must use typed aggregate operations
         }
     }
 }
@@ -105,6 +119,7 @@ pub enum Comparison {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Trap {
+    IndexOutOfBounds,
     Overflow,
     Underflow,
     DivisionByZero,
@@ -113,6 +128,20 @@ pub enum Trap {
 
 #[derive(Debug, Clone)]
 pub enum Operation {
+    Array {
+        element: UInt,
+        values: Vec<ValueId>,
+    },
+    ArrayLength(ValueId),
+    ArrayGet {
+        array: ValueId,
+        index: ValueId,
+    },
+    ArraySetCopy {
+        array: ValueId,
+        index: ValueId,
+        value: ValueId,
+    },
     /// Explicit mutable identity; this is not an immutable record copy.
     RecordAllocate {
         value: ValueId,
@@ -212,6 +241,8 @@ pub struct Function {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ValidationError {
+    ExpectedArray(ValueId),
+    ArrayLengthOutOfRange(u64),
     ExpectedRecordReference(ValueId),
     ReadOnlyReference(ValueId),
     ExpectedScalarField {
@@ -284,6 +315,11 @@ impl Function {
         records: &Arc<[RecordLayout]>,
     ) -> Result<ValidatedFunction, ValidationError> {
         let check_type = |ty: Type| -> Result<(), ValidationError> {
+            if let Type::Array { length, .. } = ty
+                && u128::from(length) >= UInt::Usize.modulus(profile)
+            {
+                return Err(ValidationError::ArrayLengthOutOfRange(length));
+            }
             if let Type::Record(id) | Type::RecordRef { record: id, .. } = ty {
                 records
                     .get(id.0)
@@ -385,6 +421,15 @@ fn expect(
     }
     Ok(())
 }
+fn array_type(
+    local: &BTreeMap<ValueId, Type>,
+    value: ValueId,
+) -> Result<(UInt, u64), ValidationError> {
+    match lookup(local, value)? {
+        Type::Array { element, length } => Ok((element, length)),
+        _ => Err(ValidationError::ExpectedArray(value)),
+    }
+}
 fn reference_type(
     local: &BTreeMap<ValueId, Type>,
     value: ValueId,
@@ -415,6 +460,37 @@ fn operation_type(
     records: &[RecordLayout],
 ) -> Result<Type, ValidationError> {
     Ok(match *op {
+        Operation::Array {
+            element,
+            ref values,
+        } => {
+            for value in values {
+                expect(local, *value, Type::UInt(element))?;
+            }
+            Type::Array {
+                element,
+                length: u64::try_from(values.len()).expect("32/64-bit host length fits Core u64"),
+            }
+        }
+        Operation::ArrayLength(array) => {
+            array_type(local, array)?;
+            Type::UInt(UInt::Usize)
+        }
+        Operation::ArrayGet { array, index } => {
+            let (element, _) = array_type(local, array)?;
+            expect(local, index, Type::UInt(UInt::Usize))?;
+            Type::UInt(element)
+        }
+        Operation::ArraySetCopy {
+            array,
+            index,
+            value,
+        } => {
+            let (element, length) = array_type(local, array)?;
+            expect(local, index, Type::UInt(UInt::Usize))?;
+            expect(local, value, Type::UInt(element))?;
+            Type::Array { element, length }
+        }
         Operation::RecordAllocate { value, access } => {
             let Type::Record(record) = lookup(local, value)? else {
                 return Err(ValidationError::ExpectedRecord(value));
@@ -445,7 +521,10 @@ fn operation_type(
         Operation::RecordRead { record, field } => {
             let (id, _) = reference_type(local, record)?;
             let ty = storage_field_type(records, id, field)?;
-            if matches!(ty, Type::Record(_) | Type::RecordRef { .. }) {
+            if matches!(
+                ty,
+                Type::Array { .. } | Type::Record(_) | Type::RecordRef { .. }
+            ) {
                 return Err(ValidationError::ExpectedScalarField { record: id, field });
             }
             ty
@@ -569,7 +648,10 @@ fn operation_type(
             left,
             right,
         } => {
-            if matches!(ty, Type::Record(_) | Type::RecordRef { .. }) {
+            if matches!(
+                ty,
+                Type::Array { .. } | Type::Record(_) | Type::RecordRef { .. }
+            ) {
                 return Err(ValidationError::InvalidComparison);
             }
             if matches!(ty, Type::Bool | Type::Unit)
@@ -812,7 +894,7 @@ impl<'a> Frame<'a> {
 fn integer(value: &Value) -> u128 {
     match value {
         Value::UInt { value, .. } => u128::from(*value),
-        Value::Bool(_) | Value::Unit | Value::Record(_) | Value::RecordRef(_) => {
+        Value::Array(_) | Value::Bool(_) | Value::Unit | Value::Record(_) | Value::RecordRef(_) => {
             unreachable!("validated unsigned operand")
         }
     }
@@ -820,7 +902,11 @@ fn integer(value: &Value) -> u128 {
 fn boolean(value: &Value) -> bool {
     match value {
         Value::Bool(value) => *value,
-        Value::UInt { .. } | Value::Unit | Value::Record(_) | Value::RecordRef(_) => {
+        Value::Array(_)
+        | Value::UInt { .. }
+        | Value::Unit
+        | Value::Record(_)
+        | Value::RecordRef(_) => {
             unreachable!("validated Boolean operand")
         }
     }
@@ -903,6 +989,44 @@ fn evaluate(
     profile: PointerWidth,
 ) -> Result<Value, Trap> {
     Ok(match *op {
+        Operation::Array {
+            element,
+            values: ref operands,
+        } => Value::array(
+            element,
+            operands.iter().map(|id| values[id].clone()).collect(),
+        ),
+        Operation::ArrayLength(id) => {
+            let Value::Array(array) = &values[&id] else {
+                unreachable!("validated array")
+            };
+            Value::UInt {
+                ty: UInt::Usize,
+                value: array.length(),
+            }
+        }
+        Operation::ArrayGet { array, index } => {
+            let Value::Array(array) = &values[&array] else {
+                unreachable!("validated array")
+            };
+            let Value::UInt { value: index, .. } = &values[&index] else {
+                unreachable!("validated usize index")
+            };
+            array.get(*index)?
+        }
+        Operation::ArraySetCopy {
+            array,
+            index,
+            value,
+        } => {
+            let Value::Array(array) = &values[&array] else {
+                unreachable!("validated array")
+            };
+            let Value::UInt { value: index, .. } = &values[&index] else {
+                unreachable!("validated usize index")
+            };
+            Value::Array(array.set_copy(*index, &values[&value])?)
+        }
         Operation::Record { record, ref fields } => {
             Value::record(record, fields.iter().map(|id| values[id].clone()).collect())
         }
@@ -990,7 +1114,7 @@ fn evaluate(
         } => {
             let (a, b) = match ty {
                 Type::Unit => (0, 0),
-                Type::Record(_) | Type::RecordRef { .. } => {
+                Type::Array { .. } | Type::Record(_) | Type::RecordRef { .. } => {
                     unreachable!("record comparisons refuse validation")
                 }
                 Type::UInt(_) => (integer(&values[&left]), integer(&values[&right])),
@@ -1019,3 +1143,6 @@ pub use records::{RecordError, RecordField, RecordId, RecordLayout, RecordValue}
 
 mod storage;
 pub use storage::{RecordAccess, RecordHandle, RecordStorage, StorageError};
+
+mod arrays;
+pub use arrays::ArrayValue;
