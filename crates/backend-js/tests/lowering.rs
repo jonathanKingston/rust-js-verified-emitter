@@ -648,10 +648,15 @@ fn closed_calls_match_native_rust_and_preserve_error_order_and_frames() {
 #[test]
 fn call_admission_and_copy_boundaries_stay_conservative() {
     let wide = call_unit(call_fixtures::usize_call(), &[("run", 0)]);
-    assert!(matches!(
-        backend_js::lower_unit(&wide),
-        Err(LoweringError::UnsupportedSignature)
-    ));
+    let module = backend_js::lower_unit(&wide).unwrap();
+    let file = ModuleFile::new(module.source());
+    assert_eq!(
+        file.run(
+            &format!("{LOAD}console.log(m.run(18446744073709551615n));console.log(m.run(1n));"),
+            ""
+        ),
+        "18446744073709551615n\n1\n"
+    );
     let infinite = call_unit(call_fixtures::endless(), &[("run", 0)]);
     let source = backend_js::lower_unit(&infinite).unwrap();
     assert!(!source.source().contains("StepLimit"));
@@ -706,7 +711,7 @@ let touched=0;const hostile={valueOf(){touched++;return 1}};assert.throws(()=>m.
 }
 
 #[test]
-fn record_only_units_convert_without_calls_and_retain_unsupported_width_refusal() {
+fn record_only_units_convert_without_calls_and_accept_unsigned_layouts() {
     let empty = record_fixtures::functions().remove(2);
     let unit = CompilationUnit::validate_with_records(
         vec![empty.clone()],
@@ -740,10 +745,7 @@ fn record_only_units_convert_without_calls_and_retain_unsupported_width_refusal(
         layouts,
     )
     .unwrap();
-    assert!(matches!(
-        backend_js::lower_unit(&unit),
-        Err(LoweringError::UnsupportedSignature)
-    ));
+    assert!(backend_js::lower_unit(&unit).is_ok());
 }
 
 #[test]
