@@ -45,9 +45,17 @@ pub fn lower(decl: &l::Declaration) -> Result<c::ValidatedFunction> {
         .map_err(|e| format!("Core validation: {e}"))
 }
 
+/// Source signatures come from the same declarations as the closed raw unit.
+/// No independently validated Core handle or caller-asserted result type is used.
+pub(crate) struct CallSignature {
+    pub function: c::FunctionId,
+    pub parameters: Vec<c::Type>,
+    pub result: c::Type,
+}
+
 pub(crate) fn lower_raw(
     decl: &l::Declaration,
-    calls: &BTreeMap<l::Id, (c::FunctionId, c::Type)>,
+    calls: &BTreeMap<l::Id, CallSignature>,
 ) -> Result<c::Function> {
     if decl.generics.values().any(|v| !v.is_empty()) {
         return Err("scalar Core refuses generics".into());
@@ -84,6 +92,11 @@ pub(crate) fn lower_raw(
         blocks: vec![],
         calls,
     };
+    // Reuse the typed synthetic-environment preflight pattern from 74eb8ab,
+    // restricted here to calls. Every original call is checked before CPS can
+    // discard a suffix. No synthetic initializedness or instructions survive.
+    lower.preflight_calls(&body.body)?;
+    lower.next = 0;
     let mut env = Env::new();
     let mut params = vec![];
     for (i, t) in inputs.iter().enumerate() {
@@ -108,7 +121,7 @@ pub(crate) fn lower_raw(
     Ok(f)
 }
 struct Lower<'a> {
-    calls: &'a BTreeMap<l::Id, (c::FunctionId, c::Type)>,
+    calls: &'a BTreeMap<l::Id, CallSignature>,
     locals: BTreeMap<l::Id, c::Type>,
     next: usize,
     blocks: Vec<Option<c::Block>>,
@@ -121,6 +134,77 @@ struct DispatchState {
     subject: c::ValueId,
 }
 impl Lower<'_> {
+    fn preflight_calls(&mut self, block: &l::Block) -> Result<()> {
+        let environment: Env = self
+            .locals
+            .iter()
+            .map(|(&id, &ty)| (id, (c::ValueId(id), ty)))
+            .collect();
+        for statement in &block.statements {
+            match &statement.kind {
+                l::StatementKind::Call(call) => {
+                    self.call(call, &environment, &mut vec![])?;
+                }
+                l::StatementKind::Switch(switch) => {
+                    for branch in &switch.branches {
+                        self.preflight_calls(branch)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    // The original-source preflight and actual lowering share these exact
+    // signature/place/constant/unwind checks. Actual operand reads still use
+    // the live environment and can reject uninitialized values.
+    fn call(
+        &mut self,
+        call: &l::CallStatement,
+        env: &Env,
+        out: &mut Vec<c::Instruction>,
+    ) -> Result<(l::Id, c::ValueId, c::Type)> {
+        let source = direct_call(call)?;
+        for statement in &call.on_unwind.statements {
+            if let l::StatementKind::StorageDead(id) = statement.kind
+                && !self.locals.contains_key(&id)
+            {
+                return Err("unknown unwind storage local".into());
+            }
+        }
+        let calls = self.calls;
+        let signature = calls
+            .get(&source)
+            .ok_or("scalar call requires a closed compilation unit")?;
+        let destination = self.place(&call.dest)?;
+        if self.locals[&destination] != signature.result {
+            return Err("LLBC call destination/result mismatch".into());
+        }
+        if call.call.args.len() != signature.parameters.len() {
+            return Err("LLBC call argument arity mismatch".into());
+        }
+        let arguments = call
+            .call
+            .args
+            .iter()
+            .zip(&signature.parameters)
+            .map(|(argument, expected)| {
+                let (value, actual) = self.operand(argument, env, out)?;
+                if actual != *expected {
+                    return Err("LLBC call argument type mismatch".into());
+                }
+                Ok(value)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let value = self.push(
+            c::Operation::Call {
+                function: signature.function,
+                arguments,
+            },
+            out,
+        );
+        Ok((destination, value, signature.result))
+    }
     fn fresh(&mut self) -> c::ValueId {
         let v = c::ValueId(self.next);
         self.next += 1;
@@ -423,35 +507,7 @@ impl Lower<'_> {
                     env.insert(local, (v, t));
                 }
                 l::StatementKind::Call(call) => {
-                    let source = direct_call(call)?;
-                    for statement in &call.on_unwind.statements {
-                        if let l::StatementKind::StorageDead(id) = statement.kind
-                            && !self.locals.contains_key(&id)
-                        {
-                            return Err("unknown unwind storage local".into());
-                        }
-                    }
-                    let &(function, result) = self
-                        .calls
-                        .get(&source)
-                        .ok_or("scalar call requires a closed compilation unit")?;
-                    let destination = self.place(&call.dest)?;
-                    if self.locals[&destination] != result {
-                        return Err("LLBC call destination/result mismatch".into());
-                    }
-                    let arguments = call
-                        .call
-                        .args
-                        .iter()
-                        .map(|argument| self.operand(argument, &env, &mut out).map(|v| v.0))
-                        .collect::<Result<Vec<_>>>()?;
-                    let value = self.push(
-                        c::Operation::Call {
-                            function,
-                            arguments,
-                        },
-                        &mut out,
-                    );
+                    let (destination, value, result) = self.call(call, &env, &mut out)?;
                     env.insert(destination, (value, result));
                 }
                 l::StatementKind::Switch(switch) => {

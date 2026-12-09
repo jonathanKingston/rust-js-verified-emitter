@@ -6,6 +6,7 @@ node --test "$app/tools/lean_rejection.test.mjs"
 python3 "$app/tools/test_verify_refusals.py"
 python3 "$app/tools/test_pr28_rejections.py"
 python3 "$app/tools/test_ready_batch_rejections.py"
+python3 "$app/tools/test_closed_call_rejections.py"
 if [[ $# != 1 ]]; then
     echo "usage: $0 /path/to/Aeneas-release-bundle" >&2
     exit 2

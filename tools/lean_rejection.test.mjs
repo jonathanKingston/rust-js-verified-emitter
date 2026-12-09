@@ -99,3 +99,16 @@ test('captured PR31 paired matcher shape admits only the exact exporter refusal'
  for(const message of resourceMessages){assert.throws(()=>requireAeneasExporterRejection({...original,stdout:message},'paired matcher',reason));assert.throws(()=>requireAeneasExporterRejection({...original,stderr:original.stderr+message},'paired matcher',reason));}
  for(const stderr of [original.stderr+'extra',original.stderr.replace('matcher shape','matcher alternative'),'uncaught exception: expected u32 matcher\n'])assert.throws(()=>requireAeneasExporterRejection({...original,stderr},'paired matcher',reason));
 });
+
+test('captured PR36 foreign callee refuses only its exact source-owner diagnostic',()=>{
+ const record=JSON.parse(readFileSync(new URL('./fixtures/pr36-foreign-callee-refusal.json',import.meta.url)));
+ const reason={kind:'foreign-source-callee',declaration:'SharedCalls.subtract'},original=record.result;
+ assert.equal(record.jsonExists,false);assert.equal(record.certificateExists,false);
+ assert.equal(requireAeneasExporterRejection(original,'foreign callee',reason),original.stderr);
+ assert.throws(()=>requireLeanRejection(original));assert.throws(()=>requireKernelFalseClaim(original,'kernel'));
+ for(const declaration of ['Other.subtract','SharedCalls.subtract;evil',''])assert.throws(()=>requireAeneasExporterRejection(original,'foreign callee',{...reason,declaration}));
+ for(const status of [0,2,124,125,137,-9,null])assert.throws(()=>requireAeneasExporterRejection({...original,status},'foreign callee',reason));
+ assert.throws(()=>requireAeneasExporterRejection({...original,signal:'SIGTERM'},'foreign callee',reason));
+ for(const message of resourceMessages){assert.throws(()=>requireAeneasExporterRejection({...original,stdout:message},'foreign callee',reason));assert.throws(()=>requireAeneasExporterRejection({...original,stderr:original.stderr+message},'foreign callee',reason));}
+ for(const stderr of [original.stderr+'extra','uncaught exception: source declaration has no imported owner\n'])assert.throws(()=>requireAeneasExporterRejection({...original,stderr},'foreign callee',reason));
+});

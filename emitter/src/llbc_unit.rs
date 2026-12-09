@@ -1,7 +1,7 @@
 //! Closed LLBC dependency discovery; the legacy single-function CLI stays separate.
 use crate::{
     llbc as l,
-    scalar_core::{direct_call, lower_raw, scan, ty},
+    scalar_core::{CallSignature, direct_call, lower_raw, scan, ty},
 };
 use core_ir as c;
 use std::collections::BTreeMap;
@@ -92,7 +92,18 @@ pub fn lower_unit(source: &l::Source, roots: &[String]) -> Result<Vec<c::Functio
             let declaration = declarations.get(id).ok_or("unknown LLBC callee")?;
             let signature: l::Signature =
                 serde_json::from_value(declaration.signature.clone()).map_err(|e| e.to_string())?;
-            Ok((*id, (ids[id], ty(signature.output.get())?)))
+            Ok((
+                *id,
+                CallSignature {
+                    function: ids[id],
+                    parameters: signature
+                        .inputs
+                        .iter()
+                        .map(|t| ty(t.get()))
+                        .collect::<Result<_>>()?,
+                    result: ty(signature.output.get())?,
+                },
+            ))
         })
         .collect::<Result<BTreeMap<_, _>>>()?;
     order

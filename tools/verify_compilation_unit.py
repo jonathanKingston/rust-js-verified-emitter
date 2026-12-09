@@ -228,14 +228,23 @@ with tempfile.TemporaryDirectory() as folder:
     foreign.write_text('import Counter\nopen Aeneas Aeneas.Std\ndef externalCaller (n : U32) : Result U32 := SharedCalls.subtract n n\n')
     run(["lean", "-DwarningAsError=true", f"--root={calls}", "-o", calls / "Foreign.olean", foreign], env=env)
     refused_doc = calls / "refused.json"
-    refuses(["lean", "-DwarningAsError=true", "--run", exporter, "Foreign", "externalCaller", refused_doc, calls / "Refused.lean", "refused.json", "--closed-calls"], refused_doc, env=env)
+    refused_certificate = calls / "Refused.lean"
+    exporter_refuses(["lean", "-DwarningAsError=true", "--run", exporter, "Foreign", "externalCaller", refused_doc, refused_certificate, "refused.json", "--closed-calls"],
+                     refused_doc, refused_certificate, {"kind": "foreign-source-callee", "declaration": "SharedCalls.subtract"}, "foreign source callee", env=env)
     original_json, original_certificate = doc.read_text(), certificate.read_text()
+    original_certificate_bytes = certificate.read_bytes()
+    # Fail before testing rejection if the intended certificate mutation drifted.
+    certificate_pattern = '[(.param 1),(.param 0)]'
+    assert original_certificate.count(certificate_pattern) == 1, "argument-forgery certificate pattern missing or ambiguous"
+    changed_certificate = original_certificate.replace(certificate_pattern, '[(.param 0),(.param 1)]', 1)
+    assert changed_certificate != original_certificate, "argument-forgery certificate was not changed"
     # Independently reject changed bytes, and a matching forged tree/byte witness.
     assert '["param",1],["param",0]' in original_json
     doc.write_text(original_json.replace('["param",1],["param",0]', '["param",0],["param",1]', 1))
-    refuses(["lean", "-DwarningAsError=true", certificate], env=env)
-    certificate.write_text(original_certificate.replace('[(.param 1),(.param 0)]', '[(.param 0),(.param 1)]', 1))
-    refuses(["lean", "-DwarningAsError=true", certificate], env=env)
+    kernel_refuses(["lean", "-DwarningAsError=true", certificate], "call argument byte mutation", env=env)
+    certificate.write_text(changed_certificate)
+    assert certificate.read_bytes() != original_certificate_bytes, "argument-forgery certificate bytes were not changed"
+    kernel_refuses(["lean", "-DwarningAsError=true", certificate], "call argument coherent source forgery", env=env)
     doc.write_text(original_json)
     certificate.write_text(original_certificate)
     verify_calls(root, bundle, rust_env, calls, aeneas=(doc,"SharedCalls"), runtime=stage / "dist/scalar.mjs")

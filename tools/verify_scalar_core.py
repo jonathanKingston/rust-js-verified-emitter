@@ -4,7 +4,19 @@ import json
 import shutil
 import subprocess
 import tempfile
+from test_validation import require_rejection
 
+
+def compiler_refuses(root, args, output, diagnostic, label):
+    outputs = (output, output.with_suffix(".d.mts"))
+    for path in outputs:
+        if path.exists():
+            raise AssertionError(f"{label}: refusal output already exists: {path}")
+    result = subprocess.run(args, cwd=root, capture_output=True, text=True)
+    require_rejection(result, label, diagnostic=diagnostic)
+    for path in outputs:
+        if path.exists():
+            raise AssertionError(f"{label}: rejected compiler produced {path}")
 
 def verify(root, bundle, rust_env, temp):
     run = lambda args: subprocess.run(args, cwd=root, env=rust_env, check=True)
@@ -37,16 +49,18 @@ def verify(root, bundle, rust_env, temp):
     declarations = data["translated"]["fun_decls"]
     decl = next(d for d in declarations if d and any("adjust" in str(p) for p in d["item_meta"]["name"]))
     # Unknown syntax/effects must refuse, even when placed after a return.
-    for kind in ["UnknownCoreStatement", {"Call": {}}, {"Loop": {"statements": []}}]:
+    for kind, diagnostic in [
+        ("UnknownCoreStatement", "LLBC emission failed: adjust: unsupported LLBC shape: unknown variant `UnknownCoreStatement`"),
+        ({"Call": {}}, "LLBC emission failed: adjust: unsupported LLBC shape: missing field `call`"),
+        ({"Loop": {"statements": []}}, "LLBC emission failed: adjust: statement after LLBC return"),
+    ]:
         mutated = json.loads(llbc.read_text())
         target = next(d for d in mutated["translated"]["fun_decls"] if d and d["def_id"] == decl["def_id"])
         target["body"]["Structured"]["body"]["statements"].append({"kind": kind})
         bad = temp / "bad-scalar.llbc"
         bad.write_text(json.dumps(mutated))
         refused = temp / "refused.mjs"
-        result = subprocess.run([emitter, bad, refused, bindings], cwd=root, capture_output=True, text=True)
-        if result.returncode == 0 or refused.exists():
-            raise AssertionError(f"scalar refusal failed: {kind!r}")
+        compiler_refuses(root, [emitter, bad, refused, bindings], refused, diagnostic, f"dead scalar statement {kind!r}")
     # A borrow-checker-only read must still name an initialized, typed local.
     mutated = json.loads(llbc.read_text())
     target = next(d for d in mutated["translated"]["fun_decls"] if d and d["def_id"] == decl["def_id"])
@@ -55,11 +69,11 @@ def verify(root, bundle, rust_env, temp):
     marker["kind"]["Borrowck"]["FakeRead"]["kind"] = {"Local": 0}
     bad = temp / "uninitialized-fake-read.llbc"
     bad.write_text(json.dumps(mutated))
-    result = subprocess.run([emitter, bad, temp / "fake-read.mjs", bindings], cwd=root, capture_output=True)
-    assert result.returncode != 0 and not (temp / "fake-read.mjs").exists()
+    compiler_refuses(root, [emitter, bad, temp / "fake-read.mjs", bindings], temp / "fake-read.mjs",
+                     "LLBC emission failed: adjust: uninitialized scalar fake read", "uninitialized scalar fake read")
     bindings.write_text('{"scalar_core_root":"missing"}')
-    result = subprocess.run([emitter, llbc, temp / "missing.mjs", bindings], cwd=root, capture_output=True)
-    assert result.returncode != 0 and not (temp / "missing.mjs").exists()
+    compiler_refuses(root, [emitter, llbc, temp / "missing.mjs", bindings], temp / "missing.mjs",
+                     "LLBC emission failed: scalar Core root must resolve uniquely", "missing scalar root")
     # Same native counter source used by the existing verification suite.
     counter_native = temp / "core-counter-native"
     run(["rustc", "--edition=2021", root / "tools/native.rs", "-o", counter_native])
@@ -67,8 +81,8 @@ def verify(root, bundle, rust_env, temp):
     run([bundle / "charon", "rustc", "--preset=aeneas", "--sysroot=default", "--no-dedup-serialized-ast",
          f"--dest-file={counter_llbc}", "--", "--crate-type=lib", "--edition=2024", "-C", "overflow-checks=on", root / "src/update.rs"])
     bindings.write_text('{"scalar_core_root":"update_mut"}')
-    result = subprocess.run([emitter, counter_llbc, temp / "refused-reference.mjs", bindings], cwd=root, capture_output=True)
-    assert result.returncode != 0 and not (temp / "refused-reference.mjs").exists()
+    compiler_refuses(root, [emitter, counter_llbc, temp / "refused-reference.mjs", bindings], temp / "refused-reference.mjs",
+                     "LLBC emission failed: update_mut: scalar Core supports only u32/bool/unit", "reference scalar root")
     rows = subprocess.check_output([counter_native], text=True).strip().splitlines()
     interpreted = subprocess.check_output([root / "target/emitter/debug/scalar-core-check", counter_llbc, "update_count"],
         input="".join(" ".join(row.split()[:2]) + chr(10) for row in rows), text=True).splitlines()

@@ -45,9 +45,10 @@ export function requireAeneasExporterRejection(result,label,reason) {
     case 'unsupported-functional-effect': expected='unsupported functional operation/effect: ';break;
     case 'unsupported-u64': expected='unsupported scalar signature: Aeneas.Std.U64';exact=true;break;
     case 'unsupported-matcher-shape': expected='unsupported scalar matcher shape';exact=true;break;
+    case 'foreign-source-callee':
     case 'unknown-constant':
       assert(typeof reason.declaration==='string'&&/^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(reason.declaration),label+': invalid expected declaration');
-      expected='Unknown constant '+String.fromCharCode(96)+reason.declaration+String.fromCharCode(96);exact=true;break;
+      expected=reason.kind==='foreign-source-callee'?'callee is outside selected source module: '+reason.declaration:'Unknown constant '+String.fromCharCode(96)+reason.declaration+String.fromCharCode(96);exact=true;break;
     default: assert.fail(label+': unknown exporter admission reason');
   }
   assert(result&&typeof result.stderr==='string',label+': exporter stderr must be captured text');
