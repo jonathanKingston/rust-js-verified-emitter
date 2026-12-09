@@ -1,29 +1,8 @@
 import Lean
 import BrowserPlatform
+import TodoSnapshot
 
 namespace BrowserBoundary
-
-inductive Wire where
-  | unit
-  | nat (value : Nat)
-  | bool (value : Bool)
-  | text (value : String)
-  | null
-  | array (items : List Wire)
-  | object (fields : List (String × Wire))
-  | other
-
-abbrev U32 := Fin (2 ^ 32)
-
-structure SavedTask where
-  id : U32
-  completed : Bool
-  title : String
-
-structure Snapshot where
-  version : U32
-  nextId : U32
-  tasks : List SavedTask
 
 inductive Shape where
   | unit | u32 | bool | text | snapshot | optionalSnapshot
@@ -35,35 +14,6 @@ def Shape.RustValue : Shape → Type
   | .text => String
   | .snapshot => Snapshot
   | .optionalSnapshot => Option Snapshot
-
-def decodeU32 : Wire → Option U32
-  | .nat value => if h : value < 2 ^ 32 then some ⟨value, h⟩ else none
-  | _ => none
-
-def decodeBool : Wire → Option Bool
-  | .bool value => some value
-  | _ => none
-
-def decodeText : Wire → Option String
-  | .text value => some value
-  | _ => none
-
-def decodeTask : Wire → Option SavedTask
-  | .object fields => do
-      let id ← fields.lookup "id" >>= decodeU32
-      let completed ← fields.lookup "completed" >>= decodeBool
-      let title ← fields.lookup "title" >>= decodeText
-      return { id, completed, title }
-  | _ => none
-
-def decodeSnapshot : Wire → Option Snapshot
-  | .object fields => do
-      let version ← fields.lookup "version" >>= decodeU32
-      let nextId ← fields.lookup "next_id" >>= decodeU32
-      let .array items ← fields.lookup "tasks" | none
-      let tasks ← items.mapM decodeTask
-      return { version, nextId, tasks }
-  | _ => none
 
 def decode : (shape : Shape) → Wire → Option shape.RustValue
   | .unit, .unit => some ()
@@ -82,15 +32,12 @@ def validArgs : List Shape → List Wire → Bool
 
 structure Call where
   name : String
-  params : List (String × Shape)
+  args : List Shape
   result : Shape
   operation : BrowserPlatform.Operation
 
-def Call.args (call : Call) : List Shape :=
-  call.params.map Prod.snd
-
 def Call.native (call : Call) : String :=
-  BrowserPlatform.render call.name (call.params.map Prod.fst) call.operation
+  BrowserPlatform.render call.name call.operation
 
 def checkResult (call : Call) (args : List Wire) (value : Wire) :
     Option call.result.RustValue :=
@@ -126,48 +73,46 @@ theorem admitted_call (call : Call) (args : List Wire) (value : Wire)
   · contradiction
 
 def calls : List Call := [
-  ⟨"dom_query", [("root", .u32), ("selector", .text)], .u32, .generated⟩,
-  ⟨"dom_create", [("tag", .text)], .u32, .generated⟩,
-  ⟨"dom_closest", [("id", .u32), ("selector", .text)], .u32, .generated⟩,
-  ⟨"dom_html", [("id", .u32), ("html", .text)], .unit, .generated⟩,
-  ⟨"dom_text", [("id", .u32), ("text", .text)], .unit, .generated⟩,
-  ⟨"dom_number_text", [("id", .u32), ("number", .u32)], .unit, .generated⟩,
-  ⟨"dom_append", [("id", .u32), ("child", .u32)], .unit, .generated⟩,
-  ⟨"dom_insert_before", [("id", .u32), ("child", .u32), ("next", .u32)], .unit, .generated⟩,
-  ⟨"dom_first_child", [("id", .u32)], .u32, .generated⟩,
-  ⟨"dom_next_sibling", [("id", .u32)], .u32, .generated⟩,
-  ⟨"dom_remove", [("id", .u32)], .unit, .generated⟩,
-  ⟨"dom_attribute", [("id", .u32), ("name", .text), ("value", .text)], .unit, .generated⟩,
-  ⟨"dom_id", [("id", .u32), ("value", .u32)], .unit, .generated⟩,
-  ⟨"dom_get_id", [("id", .u32)], .u32, .generated⟩,
-  ⟨"dom_hidden", [("id", .u32), ("value", .bool)], .unit, .generated⟩,
-  ⟨"dom_checked", [("id", .u32)], .bool, .generated⟩,
-  ⟨"dom_set_checked", [("id", .u32), ("value", .bool)], .unit, .generated⟩,
-  ⟨"dom_value", [("id", .u32)], .text, .generated⟩,
-  ⟨"dom_set_value", [("id", .u32), ("value", .text)], .unit, .generated⟩,
-  ⟨"dom_focus", [("id", .u32)], .unit, .generated⟩,
-  ⟨"dom_key", [("id", .u32)], .text, .generated⟩,
-  ⟨"dom_prevent_default", [("id", .u32)], .unit, .generated⟩,
+  ⟨"dom_query", [.u32, .text], .u32, .generated⟩,
+  ⟨"dom_create", [.text], .u32, .generated⟩,
+  ⟨"dom_closest", [.u32, .text], .u32, .generated⟩,
+  ⟨"dom_html", [.u32, .text], .unit, .generated⟩,
+  ⟨"dom_text", [.u32, .text], .unit, .generated⟩,
+  ⟨"dom_number_text", [.u32, .u32], .unit, .generated⟩,
+  ⟨"dom_append", [.u32, .u32], .unit, .generated⟩,
+  ⟨"dom_insert_before", [.u32, .u32, .u32], .unit, .generated⟩,
+  ⟨"dom_first_child", [.u32], .u32, .generated⟩,
+  ⟨"dom_next_sibling", [.u32], .u32, .generated⟩,
+  ⟨"dom_remove", [.u32], .unit, .generated⟩,
+  ⟨"dom_attribute", [.u32, .text, .text], .unit, .generated⟩,
+  ⟨"dom_id", [.u32, .u32], .unit, .generated⟩,
+  ⟨"dom_get_id", [.u32], .u32, .generated⟩,
+  ⟨"dom_hidden", [.u32, .bool], .unit, .generated⟩,
+  ⟨"dom_checked", [.u32], .bool, .generated⟩,
+  ⟨"dom_set_checked", [.u32, .bool], .unit, .generated⟩,
+  ⟨"dom_value", [.u32], .text, .generated⟩,
+  ⟨"dom_set_value", [.u32, .text], .unit, .generated⟩,
+  ⟨"dom_focus", [.u32], .unit, .generated⟩,
+  ⟨"dom_key", [.u32], .text, .generated⟩,
+  ⟨"dom_prevent_default", [.u32], .unit, .generated⟩,
   ⟨"dom_hash", [], .text, .generated⟩,
-  ⟨"dom_text_eq", [("left", .text), ("right", .text)], .bool, .generated⟩,
-  ⟨"dom_listen", [("id", .u32), ("kind", .text), ("action", .u32)], .u32, .generated⟩,
-  ⟨"dom_unlisten", [("id", .u32)], .unit, .generated⟩,
-  ⟨"dom_read_json", [("key", .text)], .optionalSnapshot,
-    .statements r#"  try {
+  ⟨"dom_text_eq", [.text, .text], .bool, .generated⟩,
+  ⟨"dom_listen", [.u32, .text, .u32], .u32, .generated⟩,
+  ⟨"dom_unlisten", [.u32], .unit, .generated⟩,
+  ⟨"dom_read_json", [.text], .optionalSnapshot,
+    .statements ["key"] r#"  try {
     const json = localStorage.getItem(key);
     return json === null ? null : { value: JSON.parse(json) };
   } catch {
     return null;
   }"#⟩,
-  ⟨"dom_write_json", [("key", .text), ("value", .snapshot)], .unit,
-    .statements r#"  try {
+  ⟨"dom_write_json", [.text, .snapshot], .unit,
+    .statements ["key", "value"] r#"  try {
     localStorage.setItem(key, JSON.stringify(value));
   } catch {
     // Unavailable browser storage does not stop the application.
   }"#⟩
 ]
-
-def snapshotContract := "{version:u32,next_id:u32,tasks:[{id:u32,completed:bool,title:text}]}"
 
 def Shape.contract : Shape → String
   | .unit => "unit"
@@ -218,21 +163,7 @@ function record(value, keys) {
   return checked(value, value !== null && typeof value === "object" && !Array.isArray(value)
     && keys.every(key => Object.hasOwn(value, key)), "record");
 }
-function snapshot(value) {
-  record(value, ["version", "next_id", "tasks"]);
-  u32(value.version);
-  u32(value.next_id);
-  checked(value.tasks, Array.isArray(value.tasks), "array");
-  for (let i = 0; i < value.tasks.length; i++) {
-    const task = value.tasks[i];
-    record(task, ["id", "completed", "title"]);
-    u32(task.id);
-    bool(task.completed);
-    text(task.title);
-  }
-  return value;
-}
-function optionalSnapshot(value) {
+"# ++ snapshotGuard ++ r#"function optionalSnapshot(value) {
   if (value === null) return null;
   try {
     return { value: snapshot(record(value, ["value"]).value) };

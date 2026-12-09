@@ -87,6 +87,10 @@ pub enum Receiver {
 }
 
 impl Receiver {
+    pub fn first_argument(self) -> usize {
+        usize::from(!matches!(self, Self::Document))
+    }
+
     pub fn interface(self) -> &'static str {
         match self {
             Self::Document => "Document",
@@ -99,10 +103,26 @@ impl Receiver {
 
 #[derive(Clone, Copy)]
 pub enum Arg {
-    Param(usize),
-    Element(usize),
+    Forward(usize),
     Stringify(usize),
     Literal(&'static str),
+}
+
+#[derive(Clone, Copy)]
+pub enum Arguments {
+    Forward,
+    Explicit(&'static [Arg]),
+}
+
+impl Arguments {
+    pub fn for_call(self, receiver: Receiver, parameter_count: usize) -> Vec<Arg> {
+        match self {
+            Self::Forward => (receiver.first_argument()..parameter_count)
+                .map(Arg::Forward)
+                .collect(),
+            Self::Explicit(args) => args.to_vec(),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -114,9 +134,9 @@ pub enum ResultPolicy {
 
 #[derive(Clone, Copy)]
 pub enum Plan {
-    Method(Receiver, &'static str, &'static [Arg], ResultPolicy),
+    Method(Receiver, &'static str, Arguments, ResultPolicy),
     Read(Receiver, &'static str),
-    Write(Receiver, &'static str, Arg),
+    Write(Receiver, &'static str, Arguments),
     Closest,
     Key,
     PreventDefault,
@@ -126,6 +146,7 @@ pub enum Plan {
     TextEq,
 }
 
+#[derive(Clone, Copy)]
 pub struct Binding {
     pub symbol: &'static str,
     pub params: &'static [(&'static str, Rust)],
@@ -147,54 +168,71 @@ macro_rules! bind {
     };
 }
 
-use Arg::{Element as NodeArg, Literal, Param, Stringify};
+use Arg::{Literal, Stringify};
+use Arguments::{Explicit, Forward};
 use Plan::{Closest, Hash, Key, Listen, Method, PreventDefault, Read, TextEq, Unlisten, Write};
 use Receiver::{Document, Element, Html, Input, QueryRoot};
 use ResultPolicy::{IgnoreNode, Native, NumericId};
+
+macro_rules! property {
+    ($receiver:expr, $member:literal;
+     $getter:ident => $get:ident: $read:ident;
+     $setter:ident => $set:ident: $write:ident) => {
+        [
+            bind!($getter [node: U32] -> $read;
+                [Element::$get]; Read($receiver, $member)),
+            bind!($setter [node: U32, value: $write] -> Unit;
+                [Element::$set]; Write($receiver, $member, Forward)),
+        ]
+    };
+}
+
+const CHECKED: [Binding; 2] = property!(Input, "checked";
+    dom_checked => checked: Bool;
+    dom_set_checked => set_checked: Bool);
+const VALUE: [Binding; 2] = property!(Input, "value";
+    dom_value => value: String;
+    dom_set_value => set_value: Str);
 
 // Browser members come from IDL. This table chooses existing Rust entry points,
 // ABI projections and the adapters for policy that belongs to js-dom.
 pub static BINDINGS: &[Binding] = &[
     bind!(dom_query [root: U32, selector: Str] -> MaybeElement;
-        [DefaultRoot::query, Element::query_in]; Method(QueryRoot, "querySelector", &[Param(1)], Native)),
+        [DefaultRoot::query, Element::query_in]; Method(QueryRoot, "querySelector", Forward, Native)),
     bind!(dom_create [tag: Str] -> Element;
-        [Free::create]; Method(Document, "createElement", &[Param(0)], Native)),
+        [Free::create]; Method(Document, "createElement", Forward, Native)),
     bind!(dom_closest [event: U32, selector: Str] -> MaybeElement;
         [Event::closest]; Closest),
     bind!(dom_html [node: U32, html: StaticStr] -> Unit;
-        [Element::set_markup]; Write(Element, "innerHTML", Param(1))),
+        [Element::set_markup]; Write(Element, "innerHTML", Forward)),
     bind!(dom_text [node: U32, text: Str] -> Unit;
-        [Element::set_text]; Write(Element, "textContent", Param(1))),
+        [Element::set_text]; Write(Element, "textContent", Forward)),
     bind!(dom_number_text [node: U32, number: U32] -> Unit;
-        [Element::set_number_text]; Write(Element, "textContent", Stringify(1))),
+        [Element::set_number_text]; Write(Element, "textContent", Explicit(&[Stringify(1)]))),
     bind!(dom_append [parent: U32, child: ElementRef] -> Unit;
-        [Element::append]; Method(Element, "append", &[NodeArg(1)], Native)),
+        [Element::append]; Method(Element, "append", Forward, Native)),
     bind!(dom_insert_before [parent: U32, child: ElementRef, next: ElementRef] -> Unit;
-        [Element::insert_before]; Method(Element, "insertBefore", &[NodeArg(1), NodeArg(2)], IgnoreNode)),
+        [Element::insert_before]; Method(Element, "insertBefore", Forward, IgnoreNode)),
     bind!(dom_first_child [node: U32] -> MaybeElement;
         [Element::first_element_child]; Read(Element, "firstElementChild")),
     bind!(dom_next_sibling [node: U32] -> MaybeElement;
         [Element::next_element_sibling]; Read(Element, "nextElementSibling")),
     bind!(dom_remove [node: U32] -> Unit;
-        [Element::remove_node]; Method(Element, "remove", &[], Native)),
+        [Element::remove_node]; Method(Element, "remove", Forward, Native)),
     bind!(dom_attribute [node: U32, name: Str, value: Str] -> Unit;
-        [Element::set_attribute]; Method(Element, "setAttribute", &[Param(1), Param(2)], Native)),
+        [Element::set_attribute]; Method(Element, "setAttribute", Forward, Native)),
     bind!(dom_id [node: U32, id: U32] -> Unit;
-        [Element::set_id]; Method(Element, "setAttribute", &[Literal(DATA_ID), Stringify(1)], Native)),
+        [Element::set_id]; Method(Element, "setAttribute", Explicit(&[Literal(DATA_ID), Stringify(1)]), Native)),
     bind!(dom_get_id [node: U32] -> U32;
-        [Element::id]; Method(Element, "getAttribute", &[Literal(DATA_ID)], NumericId)),
+        [Element::id]; Method(Element, "getAttribute", Explicit(&[Literal(DATA_ID)]), NumericId)),
     bind!(dom_hidden [node: U32, value: Bool] -> Unit;
-        [Element::set_hidden]; Write(Html, "hidden", Param(1))),
-    bind!(dom_checked [node: U32] -> Bool;
-        [Element::checked]; Read(Input, "checked")),
-    bind!(dom_set_checked [node: U32, value: Bool] -> Unit;
-        [Element::set_checked]; Write(Input, "checked", Param(1))),
-    bind!(dom_value [node: U32] -> String;
-        [Element::value]; Read(Input, "value")),
-    bind!(dom_set_value [node: U32, value: Str] -> Unit;
-        [Element::set_value]; Write(Input, "value", Param(1))),
+        [Element::set_hidden]; Write(Html, "hidden", Forward)),
+    CHECKED[0],
+    CHECKED[1],
+    VALUE[0],
+    VALUE[1],
     bind!(dom_focus [node: U32] -> Unit;
-        [Element::focus]; Method(Html, "focus", &[], Native)),
+        [Element::focus]; Method(Html, "focus", Forward, Native)),
     bind!(dom_key [event: U32] -> String;
         [Event::key]; Key),
     bind!(dom_prevent_default [event: U32] -> Unit;

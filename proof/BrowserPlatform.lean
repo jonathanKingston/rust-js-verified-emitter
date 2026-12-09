@@ -4,12 +4,12 @@ namespace BrowserPlatform
     separate application-specific ABI. -/
 inductive Operation where
   | generated
-  | statements (source : String)
+  | statements (params : List String) (source : String)
 
-def render (name : String) (params : List String) (operation : Operation) : String :=
+def render (name : String) (operation : Operation) : String :=
   match operation with
   | .generated => s!"generatedDom.{name}"
-  | .statements body => s!"({String.intercalate ", " params}) => " ++ "{\n" ++ body ++ "\n}"
+  | .statements params body => s!"({String.intercalate ", " params}) => " ++ "{\n" ++ body ++ "\n}"
 
 -- Shared machinery for scoped handles and listener dispatch. Browser behavior
 -- and the underlying JS implementation of this runtime are trusted by Lean.

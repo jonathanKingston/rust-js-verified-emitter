@@ -72,9 +72,24 @@ Web IDL projections. Examples include one `Node` for variadic `append`,
 a boolean for `HTMLElement.hidden`, the string arm of `innerHTML` and
 `setAttribute`, and omitted options for `createElement` and `focus`.
 Numeric `data-id` conversion, listener IDs and teardown, text equality,
-and native event brand checks remain explicit host behavior. The registration
+and native event brand checks remain explicit host behavior. Ordinary DOM calls
+forward their Rust arguments in order, resolving element handles when required.
+The input attributes `checked` and `value` each define their getter and setter
+in one entry. The registration
 adapter resolves both `addEventListener` and `removeEventListener` from IDL.
-TodoMVC's JSON persistence uses its own typed storage adapter.
+TodoMVC's typed storage adapter uses [the snapshot schema](schemas/todo_snapshot.json).
+The schema generates the Rust records, Lean decoder and ABI shape, and
+JavaScript structural guard. Rust's restore logic handles version checks, task
+ID ordering, and title normalization.
+
+After editing the schema, regenerate its two checked-in outputs.
+
+```sh
+out=$(mktemp -d)
+python3 tools/gen_todo_snapshot.py schemas/todo_snapshot.json "$out"
+cp "$out/todo_snapshot.rs" src/todo_snapshot.rs
+cp "$out/TodoSnapshot.lean" proof/TodoSnapshot.lean
+```
 
 Restricted Oxc builders generate the dispatch in `dist/dom-idl.mjs`. The
 Lean-generated host supplies the browser capabilities, validates arguments

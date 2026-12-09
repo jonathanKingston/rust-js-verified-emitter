@@ -81,10 +81,12 @@ fn receiver(kind: Receiver, params: &[Symbol], caps: &Capabilities) -> Expr {
     call(caps, name, vec![Expr::local(&params[0])])
 }
 
-fn argument(arg: Arg, params: &[Symbol], caps: &Capabilities) -> Expr {
+fn argument(arg: Arg, binding: &Binding, params: &[Symbol], caps: &Capabilities) -> Expr {
     match arg {
-        Arg::Param(i) => Expr::local(&params[i]),
-        Arg::Element(i) => call(caps, "element", vec![Expr::local(&params[i])]),
+        Arg::Forward(i) if binding.params[i].1 == Rust::ElementRef => {
+            call(caps, "element", vec![Expr::local(&params[i])])
+        }
+        Arg::Forward(i) => Expr::local(&params[i]),
         Arg::Stringify(i) => call(caps, "stringify", vec![Expr::local(&params[i])]),
         Arg::Literal(text) => Expr::string(text),
     }
@@ -92,12 +94,12 @@ fn argument(arg: Arg, params: &[Symbol], caps: &Capabilities) -> Expr {
 
 fn argument_type(arg: Arg, binding: &Binding) -> Result<Value<'static>, String> {
     match arg {
-        Arg::Param(i) => match binding.params[i].1 {
+        Arg::Forward(i) => match binding.params[i].1 {
             Rust::Str | Rust::StaticStr | Rust::String => Ok(Value::Text),
             Rust::Bool => Ok(Value::Bool),
+            Rust::ElementRef => Ok(Value::Object("Node")),
             _ => Err("argument needs an explicit native projection".into()),
         },
-        Arg::Element(i) if binding.params[i].1 == Rust::ElementRef => Ok(Value::Object("Node")),
         Arg::Stringify(i) if binding.params[i].1 == Rust::U32 => Ok(Value::Text),
         Arg::Literal(_) => Ok(Value::Text),
         _ => Err("argument disagrees with its native projection".into()),
@@ -112,7 +114,8 @@ fn lower(
 ) -> Result<Expr, String> {
     let local = |i: usize| Expr::local(&params[i]);
     let native = match binding.plan {
-        Plan::Method(kind, name, args, policy) => {
+        Plan::Method(kind, name, arguments, policy) => {
+            let args = arguments.for_call(kind, params.len());
             let inputs = args
                 .iter()
                 .map(|&arg| argument_type(arg, binding))
@@ -127,7 +130,7 @@ fn lower(
                 method(idl, Receiver::Document.interface(), name, &inputs, &output)?;
             }
             let mut arguments = vec![receiver(kind, params, caps), Expr::string(member)];
-            arguments.extend(args.iter().map(|&arg| argument(arg, params, caps)));
+            arguments.extend(args.iter().map(|&arg| argument(arg, binding, params, caps)));
             let invocation = call(caps, "invoke", arguments);
             match policy {
                 ResultPolicy::Native => lift(caps, binding.result, invocation),
@@ -147,12 +150,16 @@ fn lower(
                 ),
             )
         }
-        Plan::Write(kind, name, source) => {
+        Plan::Write(kind, name, arguments) => {
+            let args = arguments.for_call(kind, params.len());
+            let [source] = args.as_slice() else {
+                return Err("attribute setter needs exactly one argument".into());
+            };
             let member = attribute(
                 idl,
                 kind.interface(),
                 name,
-                &argument_type(source, binding)?,
+                &argument_type(*source, binding)?,
                 true,
             )?;
             call(
@@ -161,7 +168,7 @@ fn lower(
                 vec![
                     receiver(kind, params, caps),
                     Expr::string(member),
-                    argument(source, params, caps),
+                    argument(*source, binding, params, caps),
                 ],
             )
         }
