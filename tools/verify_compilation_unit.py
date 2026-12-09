@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from test_validation import require_rejection
 
 stage, root, bundle = map(Path, sys.argv[1:])
 emitter = root / "target/emitter/debug/scalar-unit-emit"
@@ -20,11 +21,19 @@ def run(args, **kwargs):
         kwargs.setdefault("env", rust_env)
     return subprocess.run(args, check=True, **kwargs)
 
-def refuses(args, output=None, env=None):
+def kernel_refuses(args, label, env=None):
     result = subprocess.run(args, capture_output=True, text=True, env=env)
-    assert result.returncode != 0, args
-    if output:
-        assert not output.exists(), output
+    require_rejection(result, label, mode="kernel-false-claim")
+
+def exporter_refuses(args, output, certificate, reason, label, env=None):
+    for path in (output, certificate):
+        if path.exists():
+            raise AssertionError(f"{label}: refusal output already exists: {path}")
+    result = subprocess.run(args, capture_output=True, text=True, env=env)
+    require_rejection(result, label, mode="aeneas-exporter-admission", reason=reason)
+    for path in (output, certificate):
+        if path.exists():
+            raise AssertionError(f"{label}: rejected export produced {path}")
 
 def manifest(roots, names):
     return {"roots": roots, "exports": [{"name": n, "function": i} for i,n in enumerate(names)], "boundary":"checked_rust_scalars"}
@@ -43,11 +52,11 @@ with tempfile.TemporaryDirectory() as folder:
     cert.write_text(original)
     tree = (stage / "dist/counter-aeneas.json").read_text()
     (temp / "dist/counter-aeneas.json").write_text(tree.replace('["literal",10]', '["literal",11]', 1))
-    refuses(["lean", "-DwarningAsError=true", cert])
+    kernel_refuses(["lean", "-DwarningAsError=true", cert], "tampered functional bytes")
     (temp / "dist/counter-aeneas.json").write_text(tree.replace('["literal",10]', '["literal",11]', 1))
     assert '⟨10, by decide⟩' in original
     cert.write_text(original.replace('⟨10, by decide⟩', '⟨11, by decide⟩', 1))
-    refuses(["lean", "-DwarningAsError=true", cert])
+    kernel_refuses(["lean", "-DwarningAsError=true", cert], "coherent functional source-witness forgery")
     print("Kernel rejected tampered functional bytes and source-equivalence witness.", flush=True)
 
     fixture = temp / "fixture"
@@ -74,9 +83,17 @@ with tempfile.TemporaryDirectory() as folder:
     proof=fixture / "proof/generated/hygiene.lean"
     run(["lean", "-DwarningAsError=true", "--run", exporter, "Counter", "p0", out, proof, "../../dist/hygiene.json"], env=env)
     run(["lean", "-DwarningAsError=true", proof], env=env)
-    for name in ["Refusal.bound", "Refusal.wide", "Fixture.missing"]:
-        out=fixture / "refused.json"
-        refuses(["lean", "-DwarningAsError=true", "--run", exporter, "Counter", name, out, fixture / "refused.lean", "dist/refused.json"], out, env)
+    rejected_exports = [
+        ("Refusal.bound", {"kind": "unsupported-functional-effect"}),
+        ("Refusal.wide", {"kind": "unsupported-u64"}),
+        ("Fixture.missing", {"kind": "unknown-constant", "declaration": "Fixture.missing"}),
+    ]
+    for index, (name, reason) in enumerate(rejected_exports):
+        out = fixture / f"refused-{index}.json"
+        rejected_certificate = fixture / f"refused-{index}.lean"
+        exporter_refuses(["lean", "-DwarningAsError=true", "--run", exporter,
+                          "Counter", name, out, rejected_certificate, f"dist/refused-{index}.json"],
+                         out, rejected_certificate, reason, f"Aeneas exporter {name}", env)
     combined=fixture / "unit.json"
     combined.write_text(json.dumps({"version":1,"functions":declarations}))
     outputs=[]

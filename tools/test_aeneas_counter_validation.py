@@ -3,6 +3,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from test_validation import require_rejection
 
 source, driver = map(Path, sys.argv[1:])
 text = source.read_text()
@@ -34,9 +35,13 @@ with tempfile.TemporaryDirectory() as folder:
     for name, changed in mutations.items():
         inp, out = folder / f"{name}.mjs", folder / f"{name}.lean"
         inp.write_text(changed)
+        if out.exists():
+            raise AssertionError(f"{name}: certificate output already exists")
         result = subprocess.run(["lean", "-DwarningAsError=true", "--run", driver, inp, out], capture_output=True, text=True, timeout=90)
-        if result.returncode == 0 or out.exists() or "translation validation rejected" not in result.stderr:
-            raise AssertionError(f"{name}: {result.stdout}\n{result.stderr}")
+        require_rejection(result, f"Aeneas module mutation {name}",
+                          diagnostic="translation validation rejected")
+        if out.exists():
+            raise AssertionError(f"{name}: rejected module produced a certificate")
     forged = folder / "Forged.lean"
     # Check the bypass attempt in the kernel too, without trusting driver rejection.
     chars = ", ".join(repr(c) for c in mutations["helper-bound"])
@@ -44,5 +49,5 @@ with tempfile.TemporaryDirectory() as folder:
                       f'def chars : List Char := [{chars}]\n'
                       'example : AeneasCounterValidation.parseChars chars = some AeneasCounterValidation.expected := by rfl\n')
     result = subprocess.run(["lean", forged], capture_output=True, text=True, timeout=240)
-    assert result.returncode != 0 and "error:" in result.stdout and "maximum" not in result.stdout, result.stdout
+    require_rejection(result, "forged Aeneas module certificate", mode="kernel-false-claim")
 print(f"Aeneas unit validator rejected {len(mutations)} mutations; kernel rejected forged certificate.", flush=True)

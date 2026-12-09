@@ -1,0 +1,49 @@
+{
+  "provenance": "Actual pinned Lean4.36 diagnostics from labelled synthetic Refusal.bound/U64/unknown-declaration controls; not a Rust-source or performance cohort.",
+  "flags": [
+    "-j1",
+    "-M4096",
+    "-DElab.async=false",
+    "-DwarningAsError=true"
+  ],
+  "cases": [
+    {
+      "name": "bound",
+      "result": {
+        "status": 1,
+        "signal": null,
+        "stdout": "",
+        "stderr": "uncaught exception: unsupported functional operation/effect: do\n  let x ← Aeneas.Std.instHAddUScalarResult.hAdd #0 (Aeneas.Std.U32.ofNat 1 Refusal.bound._proof_1)\n  Aeneas.Std.instHSubUScalarResult.hSub x (Aeneas.Std.U32.ofNat 1 Refusal.bound._proof_1)\n"
+      },
+      "jsonExists": false,
+      "certificateExists": false
+    },
+    {
+      "name": "wide",
+      "result": {
+        "status": 1,
+        "signal": null,
+        "stdout": "",
+        "stderr": "uncaught exception: unsupported scalar signature: Aeneas.Std.U64\n"
+      },
+      "jsonExists": false,
+      "certificateExists": false
+    },
+    {
+      "name": "missing",
+      "result": {
+        "status": 1,
+        "signal": null,
+        "stdout": "",
+        "stderr": "uncaught exception: Unknown constant `Fixture.missing`\n"
+      },
+      "jsonExists": false,
+      "certificateExists": false
+    }
+  ],
+  "controlSource": "-- Synthetic diagnostic controls, not a Rust extraction or source-proof cohort.\nimport Aeneas\nset_option Aeneas.customDoElab false\nopen Aeneas Aeneas.Std\nnamespace Refusal\ndef bound (a : U32) : Result U32 := do\n  let x ← a + 1#u32\n  x - 1#u32\ndef wide (a : U64) : Result U64 := .ok a\nend Refusal\ndef p0 (a : U32) : Result U32 := .ok a\n",
+  "controlSourceSha256": "0687574ef9fa532c3e1776b20650fde9bcf19e55e724954b13b632e1cbe9838c",
+  "captureModule": "Counter",
+  "exporterSourceSha256": "58dfd252b0e783cbf8ca09ca71c14457fa014c2867f7e8669030c2ea954bb069",
+  "leanToolchain": "leanprover/lean4:v4.36.0"
+}

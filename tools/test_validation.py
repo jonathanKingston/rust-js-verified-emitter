@@ -11,18 +11,21 @@ import sys
 import tempfile
 
 
-def require_rejection(result, label, diagnostic=None):
+def require_rejection(result, label, diagnostic=None, *, mode=None, reason=None):
     """Require normal exit1 and intended failure via the shared Node guard.
 
     Explicit diagnostics retain the original stderr-only compiler/driver check.
-    The default requires a Lean checking error. Startup/timeouts from the
+    The default requires a Lean checking error. PR28 additionally selects either
+    a kernel false-claim check or a narrow, recorded exporter-admission reason.
+    Neither changes the ordinary fatal/uncaught-exception policy.
+    Startup/timeouts from the
     original subprocess raise normally; signals/nonchecking exits fail here.
     """
     request = {
         "result": {"status": result.returncode,
                    "signal": f"signal {-result.returncode}" if result.returncode < 0 else None,
                    "stdout": result.stdout, "stderr": result.stderr},
-        "label": label, "diagnostic": diagnostic,
+        "label": label, "diagnostic": diagnostic, "mode": mode, "reason": reason,
     }
     checked = subprocess.run(
         ["node", Path(__file__).resolve().with_name("lean_rejection_cli.mjs")],
