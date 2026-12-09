@@ -69,7 +69,7 @@ with tempfile.TemporaryDirectory() as folder:
     run([bundle / "aeneas", "-backend", "lean", llbc, "-dest", fixture, "-namespace", "Fixture"])
     model = fixture / "Counter.lean"
     # Synthetic refusal fixtures supplement the freshly extracted Rust fixtures.
-    model.write_text(model.read_text() + '\nnamespace Refusal\ndef bound (a : Aeneas.Std.U32) : Aeneas.Std.Result Aeneas.Std.U32 := do\n a % 2#u32\ndef wide (a : Aeneas.Std.U64) : Aeneas.Std.Result Aeneas.Std.U64 := .ok a\nend Refusal\ndef p0 (a : Aeneas.Std.U32) : Aeneas.Std.Result Aeneas.Std.U32 := .ok a\n')
+    model.write_text(model.read_text() + '\nnamespace Refusal\ndef bound (a : Aeneas.Std.U32) : Aeneas.Std.Result Aeneas.Std.U32 := do\n a % 2#u32\ndef wide (a : Aeneas.Std.U64) : Aeneas.Std.Result Aeneas.Std.U64 := .ok a\ndef paired (a b : Aeneas.Std.U32) : Aeneas.Std.Result Aeneas.Std.U32 :=\n match a, b with\n | 0#uscalar, 1#uscalar => .ok 2#u32\n | _, _ => .ok 3#u32\nend Refusal\ndef p0 (a : Aeneas.Std.U32) : Aeneas.Std.Result Aeneas.Std.U32 := .ok a\n')
     env = dict(os.environ, LEAN_PATH=str(fixture) + os.pathsep + os.environ["LEAN_PATH"])
     run(["lean", "-DwarningAsError=true", f"--root={fixture}", "-o", fixture / "Counter.olean", model], env=env)
     declarations=[]
@@ -87,6 +87,7 @@ with tempfile.TemporaryDirectory() as folder:
     rejected_exports = [
         ("Refusal.bound", {"kind": "unsupported-functional-effect"}),
         ("Refusal.wide", {"kind": "unsupported-u64"}),
+        ("Refusal.paired", {"kind": "unsupported-match"}),
         ("Fixture.missing", {"kind": "unknown-constant", "declaration": "Fixture.missing"}),
     ]
     for index, (name, reason) in enumerate(rejected_exports):
@@ -125,7 +126,7 @@ with tempfile.TemporaryDirectory() as folder:
     run([bundle / "aeneas", "-backend", "lean", llbc, "-dest", sequence, "-namespace", "ScalarConformance"])
     env = dict(os.environ, LEAN_PATH=str(sequence) + os.pathsep + os.environ["LEAN_PATH"])
     run(["lean", "-DwarningAsError=true", f"--root={sequence}", "-o", sequence / "Counter.olean", sequence / "Counter.lean"], env=env)
-    names = ["chain", "shared_join", "unused_check", "lazy_and", "lazy_or", "equal_u32", "different_u32", "equal_bool", "different_bool", "negate", "copied", "explicit_trap"]
+    names = ["chain", "shared_join", "unused_check", "lazy_and", "lazy_or", "equal_u32", "different_u32", "equal_bool", "different_bool", "negate", "copied", "explicit_trap", "classify", "checked_subject", "match_result", "match_bool", "nested_matches", "fallback_binding", "selected_subject"]
     declarations = []
     for name in names:
         out = sequence / f"dist/{name}.json"
@@ -149,7 +150,7 @@ with tempfile.TemporaryDirectory() as folder:
     combined = sequence / "unit.json"
     combined.write_text(json.dumps({"version":1,"functions":declarations}))
     outputs = []
-    for frontend, selected in [("llbc", names[:-1]), ("aeneas", names)]:
+    for frontend, selected in [("llbc", [n for n in names if n != "explicit_trap"]), ("aeneas", names)]:
         roots = selected if frontend == "llbc" else [f"ScalarConformance.{n}" for n in selected]
         config = sequence / f"{frontend}.json"
         config.write_text(json.dumps(manifest(roots, selected)))
@@ -168,14 +169,18 @@ with tempfile.TemporaryDirectory() as folder:
     config.write_text(json.dumps(manifest(["explicit_trap"], ["explicit_trap"])))
     refuses([emitter, "llbc", llbc, config, sequence / "refused.mjs"], sequence / "refused.mjs")
     driver = sequence / "native.rs"
-    signatures = [["x","y"],["x","y","b"],["x"],["b","x"],["b","x"],["x","y"],["x","y"],["b","c"],["b","c"],["b"],["x","b"],["x","b"]]
+    signatures = [["x","y"],["x","y","b"],["x"],["b","x"],["b","x"],["x","y"],["x","y"],["b","c"],["b","c"],["b"],["x","b"],["x","b"],["x"],["x"],["x","y"],["x"],["x","y"],["x"],["x","y","b"]]
+    assert len(names) == len(signatures)
     calls = []
     for name, args in zip(names, signatures):
         arglist = ",".join(args)
         placeholders = ",".join(["{}"] * len(args))
         calls.append('let result=std::panic::catch_unwind(||fixture::' + name + '(' + arglist + '));let result=result.map(|v|v.to_string()).unwrap_or_else(|_|"panic".into());println!("' + name + '|' + placeholders + '|{}",' + arglist + ',result);')
-    driver.write_text('#[path=' + json.dumps(str(source)) + '] mod fixture;\nfn main(){std::panic::set_hook(Box::new(|_|{}));for x in [0u32,1,2,7,2147483648,u32::MAX-1,u32::MAX]{for y in [0u32,1,2,7,u32::MAX]{for b in [false,true]{for c in [false,true]{' + ''.join(calls) + '}}}}}')
+    driver.write_text('#[path=' + json.dumps(str(source)) + '] mod fixture;\nfn main(){std::panic::set_hook(Box::new(|_|{}));for x in [0u32,1,2,6,7,8,9,2147483648,u32::MAX-1,u32::MAX]{for y in [0u32,1,2,7,u32::MAX]{for b in [false,true]{for c in [false,true]{' + ''.join(calls) + '}}}}}')
     native = sequence / "native"
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on", driver, "-o", native])
     run(["node", root / "tools/scalar_conformance.mjs", native, *outputs])
-    print("Fresh sequencing, shared joins, comparisons, short-circuit and unused-overflow native parity passed; all 12 Aeneas source certificates checked, with the existing emitter as an additional control.", flush=True)
+    types = sequence / "types.mts"
+    types.write_text("import * as a from './aeneas.mjs'; import * as b from './llbc.mjs'; import * as c from './legacy.mjs';\nfor (const m of [a,b,c]) {const n:number=m.classify(7);const flag:boolean=m.match_bool(n);const selected:number=m.match_result(n,2);void flag;void selected;\n// @ts-expect-error Literal dispatch requires a u32 Number.\nm.classify(true);\n// @ts-expect-error Boolean match results are not Numbers.\nconst wrong:number=m.match_bool(7);void wrong;\n}\n")
+    run(["node", root / "node_modules/typescript/bin/tsc", "--noEmit", "--strict", "--module", "NodeNext", types])
+    print("Fresh sequencing, shared joins, comparisons, short-circuit and unused-overflow native parity passed; all 19 Aeneas source certificates checked, with the existing emitter as an additional control.", flush=True)
