@@ -34,6 +34,7 @@ inductive Tree where
   | bind (ty : Scalar) (value body : Tree)
   | panic
   | assertFail
+  | call (callee : String) (arguments : List ScalarExpr)
   deriving Repr
 
 def equalValues : Value → Value → Option Bool
@@ -77,6 +78,7 @@ def evalWith (params locals : List Value) : Tree → Result Value
       evalWith params (locals ++ [value]) body
   | .panic => .fail .panic
   | .assertFail => .fail .assertionFailure
+  | .call _ _ => .fail .undef
 
 def eval (tree : Tree) (params : List Value) : Result Value := evalWith params [] tree
 
@@ -104,6 +106,7 @@ def encode : Tree → String
   | .bind ty value body => "[\"bind\"," ++ encodeScalar ty ++ "," ++ encode value ++ "," ++ encode body ++ "]"
   | .panic => "[\"panic\"]"
   | .assertFail => "[\"assert_fail\"]"
+  | .call callee arguments => "[\"call\",\"" ++ callee ++ "\",[" ++ String.intercalate "," (arguments.map encodeExpr) ++ "]]"
 def document (declName : String) (params : List Scalar) (result : Scalar) (body : Tree) : String :=
   "{\"version\":1,\"functions\":[{\"name\":\"" ++ declName ++ "\",\"parameters\":[" ++
   String.intercalate "," (params.map encodeScalar) ++ "],\"result\":" ++ encodeScalar result ++ ",\"body\":" ++ encode body ++ "}]}"

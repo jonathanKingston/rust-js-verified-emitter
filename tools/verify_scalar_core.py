@@ -78,7 +78,7 @@ def verify(root, bundle, rust_env, temp):
     print("Fresh renamed scalar LLBC/native parity and unsupported-root/effect refusals passed.", flush=True)
 
 
-def verify_calls(root, bundle, rust_env, temp):
+def verify_calls(root, bundle, rust_env, temp, aeneas=None, runtime=None):
     """Fresh extraction, closed-unit reference execution and emitted JS parity."""
     run = lambda args, **kw: subprocess.run(args, cwd=root, env=rust_env, check=True, **kw)
     source = root / "tools/call_frontend_fixture.rs"
@@ -114,7 +114,7 @@ fn main(){std::panic::set_hook(Box::new(|_|{}));for line in io::stdin().lock().l
     legacy_config.write_text(json.dumps({"owned_collections": True, "export_only": names}))
     legacy = temp / "call-legacy.mjs"
     run([root / "target/emitter/debug/llbc-emit-js", llbc, legacy, legacy_config])
-    shutil.copyfile(root / "dist/scalar.mjs", temp / "scalar.mjs")
+    shutil.copyfile(runtime or root / "dist/scalar.mjs", temp / "scalar.mjs")
     run(["node", root / "tools/call_frontend_parity.mjs", legacy, rows])
     types = temp / "call-types.mts"
     types.write_text('import * as m from "./llbc-calls.mjs";\n'
@@ -125,9 +125,26 @@ fn main(){std::panic::set_hook(Box::new(|_|{}));for line in io::stdin().lock().l
                      '// @ts-expect-error private dependency is absent from declarations\nm.consume(undefined,2);\n')
     run(["node", root / "node_modules/typescript/bin/tsc", "--noEmit", "--strict", "--module", "NodeNext", types])
 
+    if aeneas:
+        doc, namespace = aeneas
+        manifest.write_text(json.dumps({"roots": [f"{namespace}.{n}" for n in names], "exports": [{"name": n, "function": i} for i,n in enumerate(names)], "boundary":"checked_rust_scalars"}))
+        aeneas_module = temp / "aeneas-calls.mjs"
+        run([emitter, "aeneas", doc, manifest, aeneas_module])
+        reference = run([root / "target/emitter/debug/scalar-unit-check", "aeneas", doc, manifest], input=reference_input, text=True, capture_output=True).stdout.splitlines()
+        assert reference == expected
+        run(["node", root / "tools/call_frontend_parity.mjs", aeneas_module, rows])
+        aeneas_types = temp / "aeneas-call-types.mts"
+        aeneas_types.write_text(types.read_text().replace("./llbc-calls.mjs", "./aeneas-calls.mjs"))
+        run(["node", root / "node_modules/typescript/bin/tsc", "--noEmit", "--strict", "--module", "NodeNext", aeneas_types])
+        print("Aeneas closed-call Core/JavaScript matched all 95 native Rust observations, signed-zero and TypeScript checks.", flush=True)
+
     # Keep diagnostic browser modules outside the product distribution.
     target = root / "target/browser-fixtures"
     target.mkdir(parents=True, exist_ok=True)
     for stem, roots, exports in [("chain", ["calculate"], ["run"]), ("triangular", ["triangular"], ["run"]), ("parity", ["even","odd"], ["even","odd"])]:
         manifest.write_text(json.dumps({"roots": roots, "exports": [{"name": n, "function": i} for i,n in enumerate(exports)], "boundary":"checked_rust_scalars"}))
         run([emitter, "llbc", llbc, manifest, target / f"llbc-calls-{stem}.mjs"])
+        if aeneas:
+            doc, namespace = aeneas
+            manifest.write_text(json.dumps({"roots": [f"{namespace}.{r}" for r in roots], "exports": [{"name": n, "function": i} for i,n in enumerate(exports)], "boundary":"checked_rust_scalars"}))
+            run([emitter, "aeneas", doc, manifest, target / f"aeneas-calls-{stem}.mjs"])

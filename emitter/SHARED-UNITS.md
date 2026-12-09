@@ -60,8 +60,7 @@ scalar lets and monadic bindings, comparisons, Boolean not, nested branches and
 explicit panic/assertion failure. Binding results use scoped local indices.
 Each continuation lowers once to a shared Core block; branches transfer captured
 values and the result together. Unused checked expressions still execute.
-Calls, recursion, records, references, other widths/operations and implicit or
-generic binders refuse. Depth, expression and Rust block budgets remain explicit
+The default single-declaration export mode refuses calls/recursion; closed-call mode is described below. Records, references, other widths/operations and implicit or generic binders refuse. Depth, expression and Rust block budgets remain explicit
 resource limits. LLBC scalar admission still refuses the formatting locals/calls
 introduced by literal Rust panic; the Aeneas path handles its assertion effect.
 
@@ -87,7 +86,7 @@ return value, and declarations return `void`. No global lookup or raw source is
 needed. Public numeric/Boolean guards still execute for unit-returning functions
 whose parameters are unused. Public Unit arguments remain rejected by both
 shared frontends and the legacy emitter. The Core model allows private Unit
-parameters, preparing typed calls without introducing call lowering in this PR.
+parameters; both closed-call frontends preserve those values through the shared call backend.
 
 ## Literal unsigned matches
 
@@ -117,8 +116,8 @@ functional equality dispatch. General frontend-to-Core preservation remains open
 Both frontends reuse the existing Core/Oxc branch backend. This is behavioral
 conformance work; LLBC dispatch currently uses functions and comparisons rather
 than the legacy emitter's JavaScript switch. There is no new performance claim.
-Calls and borrows in match subjects still require the corresponding missing
-frontend features. Existing block/depth limits remain admission restrictions.
+Calls in match subjects require closed-call mode; borrowed subjects still need
+reference lowering. Existing block/depth limits remain admission restrictions.
 
 ## Validation and proof limits
 
@@ -161,7 +160,7 @@ preservation theorem, with a printing/ECMAScript bridge afterward.
 ## Shared call API and frontend handoff
 
 The shared Core/Oxc layer now supports closed typed calls, including recursive
-calls, private Unit parameters and trap propagation. The LLBC adapter discovers local nongeneric scalar helper calls by declaration ID, including self/mutual recursion. The Aeneas adapter still refuses helper-call syntax.
+calls, private Unit parameters and trap propagation. The LLBC adapter discovers local nongeneric scalar helper calls by declaration ID, including self/mutual recursion. The Aeneas adapter accepts closed scalar helper calls with the explicit exporter mode below.
 
 Frontends should build `Vec<core_ir::Function>` with stable `FunctionId`s, append
 reachable private dependencies, and preserve selected-root/export identity. Call
@@ -171,7 +170,7 @@ PointerWidth::Bits64)` for the current pinned source profile, then pass that uni
 to `backend_js::lower_unit`. Do not validate contextual functions individually or
 supply a trusted caller-side result type. The unit derives callee signatures.
 
-The next frontend task is Aeneas call interchange plus source certificates. Their shared integration file
+The next frontend tasks are record/reference representations and collection/control features listed in the roadmap. Their shared integration file
 and conformance fixture should be coordinated by one integration owner. Existing
 source admission, unsupported-effect refusal and public guard/error behavior
 must be retained. General source-name/ID correspondence, signature preservation,
@@ -216,3 +215,46 @@ map/signature correspondence, Rust dependency discovery, LLBC-to-Core semantics,
 frame simulation and native/Oxc bridges remain proof obligations. No custom
 axioms or sorry are introduced. Existing artifact-specific source and counter
 certificates remain unchanged and do not certify these new recursive functions.
+
+
+## Aeneas closed-call mode
+
+`ExportAeneasScalar.lean MODULE ROOT1,ROOT2 OUTPUT.json CERTIFICATE.lean BYTE_REFERENCE --closed-calls`
+exports selected roots plus reachable monomorphic scalar dependencies from the
+same imported source module. It reads actual kernel unfolding-theorem metadata,
+checks declaration applications and binder order, and reifies the equation's body.
+This retains `partial_fixpoint` self/mutual calls as explicit call nodes, rather
+than unfolding an arbitrary number of recursive invocations. The original
+five-argument call-free mode and existing distribution bytes are retained.
+
+The added interchange node is `["call","fully.qualified.callee",[operands...]]`.
+It carries no trusted result-type assertion or executable source. The Rust
+frontend resolves full names, preserves selected-root indices, appends reachable
+private dependencies and validates the exact raw Core table. Missing/duplicate
+identities, bad arity/argument/result types, unsupported expressions or effects,
+foreign-module callees and generic/implicit binders refuse. Existing tree/block
+limits and the explicit 256-function budget remain admission restrictions.
+
+The Lean `evalCalls` semantics resolves calls to actual Aeneas source functions.
+Each generated body certificate proves a single compositional unfolding step;
+callee-link equalities independently check the resolver's typed name/argument
+mapping. One exact-byte theorem covers the complete declaration bundle. Two
+small generic model facts preserve saved argument reads and failure-before-
+continuation behavior. The legacy `evalWith` remains call-free and rejects call
+nodes with `undef`, so a new call can never silently acquire call-free semantics.
+
+These are source-body and resolver checks, not a recursive module equivalence or
+termination proof. Source/JSON-to-Core environment/type/name correspondence,
+recursive simulation (including divergence/resource behavior), Oxc printing and
+native JavaScript representation/call semantics remain open. No custom axioms or
+sorry are introduced; ordinary Lean foundational axiom dependencies are reported.
+
+Fresh pinned extraction of the common seven-function Rust fixture checks all
+seven body/callee certificates and complete bytes. Mutation checks reject changed
+argument bytes and a matching forged tree witness. The 95 public observations
+compare Aeneas Core/Oxc output with native Rust and the existing LLBC/legacy
+controls, plus signed-zero and positive/negative TypeScript checks. An additional
+Chromium page loads the actual source-generated modules from ignored
+`target/browser-fixtures`, outside the production distribution. This is functional
+validation, with no new performance claims. Compiler implementation stays
+Rust/Lean/Oxc; the existing 13 Python tooling scripts remain.

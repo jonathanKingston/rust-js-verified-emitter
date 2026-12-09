@@ -32,10 +32,7 @@ pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<Compilat
         return Err("duplicate/empty selected root".into());
     }
     let functions = match frontend {
-        "aeneas" => aeneas_core::lower(input, &manifest.roots)?
-            .into_iter()
-            .map(|f| f.ir().clone())
-            .collect(),
+        "aeneas" => aeneas_core::lower_unit(input, &manifest.roots)?,
         "llbc" => {
             let source: llbc::Source =
                 serde_json::from_slice(input).map_err(|e| format!("LLBC JSON: {e}"))?;
