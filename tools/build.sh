@@ -139,6 +139,7 @@ done
         lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasNominal.olean" "$2/proof/AeneasNominal.lean"
         lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasScalar.olean" "$2/proof/AeneasScalar.lean"
         lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasEncoding.olean" "$2/proof/AeneasEncoding.lean"
+        lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasUnsigned.olean" "$2/proof/AeneasUnsigned.lean"
         node "$2/tools/aeneas_encoding.mjs" "$1" "$2"
         lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasLoopState.olean" "$2/proof/AeneasLoopState.lean"
         lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasLoopResult.olean" "$2/proof/AeneasLoopResult.lean"
@@ -160,6 +161,7 @@ done
         python3 "$2/tools/verify_compilation_unit.py" "$1" "$2" "$3"
         node "$2/tools/export_names.mjs" "$1" "$2"
         node "$2/tools/aeneas_records.mjs" "$1" "$2" "$3"
+        node "$2/tools/aeneas_unsigned.mjs" "$1" "$2" "$3"
         node "$2/tools/empty_records.mjs" "$1" "$2" "$3"
         node "$2/tools/llbc_loops.mjs" "$1" "$2" "$3"
 

@@ -80,40 +80,51 @@ This Studio job overlapped an unmeasured proof-tooling warmup. Its elapsed/resou
 diagnostics are not proof-worker performance evidence. Compiler/model settings
 were unchanged; no shared Lean dependency was rebuilt or modified.
 
-## Integration still required
+## Integration and current dependency
 
-The shared generic declaration printer and scalar diagnostic checker prepared by
-the LLBC unsigned track are a dependency. Exactly those two files are currently
-copied as a root-authorized temporary dependency, with source hashes recorded in
-`/private/tmp/aeneas-unsigned-temporary-dependencies.json`. They are not authored
-by this Aeneas patch. Root must rebase on the published LLBC dependency before
-publication so they are not duplicated. Shared build/verification files remain
-untouched in this checkout.
+The patch is now rebased at `023f42ef0c6f69a8403348c56c32216a5693395b`
+on the published LLBC unsigned parent `74eb8ab`. The generic declaration printer
+and scalar diagnostic checker are supplied by that parent. The earlier Studio
+cohort used exactly those two files as temporary copied dependencies; root checked
+their bytes against the parent and removed the temporary copies before rebasing.
+The historical dependency hash record remains at
+`/private/tmp/aeneas-unsigned-temporary-dependencies.json`.
 
-After integrating that dependency:
+The ordinary build now separately kernel-checks `AeneasUnsigned.lean` after
+`AeneasEncoding.lean` and runs the complete `aeneas_unsigned.mjs` driver after
+the existing Aeneas record driver inside the same Lake environment. The authoritative
+browser list retains its prior seventeen documents and adds the actual-source
+`AENEAS UNSIGNED PASS` document, for eighteen total. `--certificates-only`
+remains a diagnostic mode and is never used by the full gate.
 
-1. Compile `AeneasUnsigned.lean` after `AeneasEncoding.lean` in the existing model
-   stage, with the staged LEAN_PATH and normal separate kernel invocation.
-2. Add `node "$2/tools/aeneas_unsigned.mjs" "$1" "$2" "$3"` after the existing
-   Aeneas record driver inside the build's Lake environment. The harness's default
-   mode checks **707 actual-source native Rust/Core/Oxc observations**,
-   boundary/noncoercion/negative-zero checks and TypeScript checks. Those passed
-   once with the explicit temporary dependency; rerun on the integrated revision. `--certificates-only` is a diagnostic mode, never a merge-gate substitute.
-3. Register `browser/aeneas-unsigned-test.html` with marker
-   `AENEAS UNSIGNED PASS`. The browser consumes the same generated module and
-   native result archive as Node; its boundary adapter is shared.
-4. Run all emitter tests, strict lint, the complete existing source/byte/forgery
-   suite and browser gate; audit default distribution bytes and tracked proofs.
+On this integrated revision, fresh local source/model/TypeScript/Chromium checks
+passed, followed by the **complete authoritative verification suite with all
+eighteen Chromium documents** and full repository lint, run serially. This retains
+the existing four Rust crate suites, all source/byte/negative/mutation/forgery
+checks, actual loop/native/legacy controls, genuine LLBC host64/Wasm32 checks,
+declarations, DOM and Todo checks; the new 707-observation source cohort also runs
+inside the ordinary build. No check was skipped in the successful full rerun.
 
-The harness hardens admission-refusal resource/signal checks and reports explicit
-coverage counts. Those final guards passed in the subsequent 707-observation
-cohort. The complete existing emitter Rust suite and strict all-target clippy passed
-on the Studio, followed by the focused fresh-profile Chromium document. An
-isolated Cargo proxy initially failed before launching clippy; direct invocation
-of the same pinned clippy binary passed, and root separately corrected the
-task-owned proxy. The authoritative full merge gate, all existing source-model
-regressions and legacy distribution-byte audit remain to be completed on the
-integrated revision.
+The first integrated attempt exposed a missing exhaustive `Value.byte` alternative
+in the existing handwritten u32 loop-result codec proof. One explicit rejecting
+case was added; `decodeU32` and its contract are unchanged. A separate bounded
+kernel check passed, then the complete suite was rerun from the beginning. The
+failed compile and its recovery output count as no accepted proof evidence.
+
+All **22** rebuilt default distribution files match the previously verified byte
+map exactly. All **five** generated proof files match verified LLBC parent
+`74eb8ab`, with the exact file set unchanged and no extra proof outputs. The
+semantic integration inputs are `tools/build.sh`, `tools/verify.py` and that one
+codec-proof case. Local evidence is retained in
+`/private/tmp/aeneas-unsigned-integrated-full-retry.log`,
+`/private/tmp/aeneas-unsigned-integrated-lint.log` and
+`/private/tmp/aeneas-unsigned-integrated-audit.json`; the failed first full attempt
+remains separately in `/private/tmp/aeneas-unsigned-integrated-full.log`.
+
+These are correctness checks, not performance measurements. Earlier separate
+Studio cohorts remain recorded above; their timings are not pooled with this run
+or any proof-worker benchmark. Hosted exact-head verification and publication
+remain root integration steps.
 
 ## Proof limits
 
