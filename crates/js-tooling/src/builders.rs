@@ -99,6 +99,7 @@ impl Expr {
 pub struct Stmt(StmtKind);
 #[derive(Debug, Clone)]
 enum StmtKind {
+    FunctionGroup(Vec<Stmt>),
     Const(Symbol, Expr),
     Function(Symbol, Vec<Symbol>, Vec<Stmt>),
     Block(Vec<Stmt>),
@@ -111,6 +112,11 @@ enum StmtKind {
     CheckBool(Symbol),
 }
 impl Stmt {
+    /// A pure group of function declarations, allowing mutual references while
+    /// capturing only values visible before the group. Non-functions refuse.
+    pub fn function_group(functions: Vec<Stmt>) -> Self {
+        Self(StmtKind::FunctionGroup(functions))
+    }
     /// Closed noncoercing primitive scalar admission intrinsics.
     pub fn check_u32(value: &Symbol) -> Self {
         Self(StmtKind::CheckU32(value.clone()))
@@ -147,6 +153,7 @@ impl Stmt {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BuildError {
+    NonFunctionInGroup,
     InvalidName(String),
     InexactNumber,
     ForeignSymbol,
@@ -221,8 +228,8 @@ impl ModuleBuilder {
         })
     }
     /// Validates lexical use before printing. Declarations are admitted in order;
-    /// function self-recursion is allowed, forward references are conservatively
-    /// refused. Each symbol can bind once, even across disjoint scopes.
+    /// function self-recursion and pure declaration groups are allowed. Other
+    /// forward references are conservatively refused. Each symbol can bind once, even across disjoint scopes.
     pub fn finish(
         self,
         body: Vec<Stmt>,
@@ -416,6 +423,24 @@ impl Validator<'_> {
     ) -> Result<(), BuildError> {
         for statement in body {
             match &statement.0 {
+                StmtKind::FunctionGroup(functions) => {
+                    for function in functions {
+                        let StmtKind::Function(symbol, _, _) = &function.0 else {
+                            return Err(BuildError::NonFunctionInGroup);
+                        };
+                        self.bind(symbol, visible)?;
+                    }
+                    for function in functions {
+                        let StmtKind::Function(_, params, body) = &function.0 else {
+                            unreachable!("group checked");
+                        };
+                        let mut inner = visible.clone();
+                        for param in params {
+                            self.bind(param, &mut inner)?;
+                        }
+                        self.statements(body, &mut inner, true)?;
+                    }
+                }
                 StmtKind::RustPanic => {
                     self.globals.insert("Error".into());
                 }
@@ -512,10 +537,21 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
     }
 }
 fn lower_statements<'a>(body: &[Stmt], ast: &AstBuilder<'a>) -> ArenaVec<'a, Statement<'a>> {
-    ArenaVec::from_iter_in(body.iter().map(|stmt| lower_statement(stmt, ast)), ast)
+    let mut statements = ArenaVec::new_in(ast);
+    for stmt in body {
+        if let StmtKind::FunctionGroup(functions) = &stmt.0 {
+            for function in functions {
+                statements.push(lower_statement(function, ast));
+            }
+        } else {
+            statements.push(lower_statement(stmt, ast));
+        }
+    }
+    statements
 }
 fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
     match &stmt.0 {
+        StmtKind::FunctionGroup(_) => unreachable!("function groups are flattened before lowering"),
         StmtKind::CheckU32(value) => lower_check_u32(value, ast),
         StmtKind::CheckBool(value) => lower_check_bool(value, ast),
         StmtKind::RustPanic => Statement::new_throw_statement(

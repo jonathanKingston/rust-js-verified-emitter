@@ -27,6 +27,8 @@ artifacts=(counter-aeneas.mjs counter-aeneas.d.mts counter-aeneas.json counter-u
     cd "$app"
     lean -DwarningAsError=true --root=proof -o "$staged/CoreScalar.olean" proof/CoreScalar.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
+        lean -DwarningAsError=true --root=proof -o "$staged/CoreCalls.olean" proof/CoreCalls.lean
+    LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof proof/CoreAddJs.lean
     lean -DwarningAsError=true --root=proof -o "$staged/ScalarEmitter.olean" proof/ScalarEmitter.lean
     export LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}"

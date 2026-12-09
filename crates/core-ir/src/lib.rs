@@ -1,5 +1,5 @@
 //! Typed scalar Core IR, structural validator and exact reference interpreter.
-//! No frontend, JavaScript lowering, heap, calls or loops are admitted yet.
+//! Closed units add typed calls; source adapters, targets and heap values live outside Core.
 #![doc = include_str!("../README.md")]
 
 use std::{
@@ -96,6 +96,10 @@ pub enum Trap {
 
 #[derive(Debug, Clone)]
 pub enum Operation {
+    Call {
+        function: FunctionId,
+        arguments: Vec<ValueId>,
+    },
     Literal(Value),
     Copy(ValueId),
     Not(ValueId),
@@ -153,6 +157,12 @@ pub struct Function {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ValidationError {
+    UnknownFunction(FunctionId),
+    CallArity {
+        function: FunctionId,
+        expected: usize,
+        actual: usize,
+    },
     NoEntry,
     EntrySignature,
     DuplicateValue(ValueId),
@@ -192,8 +202,16 @@ pub struct ValidatedFunction {
 impl Function {
     /// Validate every block, including unreachable ones. IDs are globally unique,
     /// but operands are block-local: cross-block values must use edge arguments.
-    /// Forward-only edges establish termination without interpreter fuel.
+    /// Forward-only edges establish intraprocedural termination. Calls require
+    /// closed-unit validation and an explicit reference execution budget.
     pub fn validate(self, profile: PointerWidth) -> Result<ValidatedFunction, ValidationError> {
+        self.validate_in(profile, &[])
+    }
+    fn validate_in(
+        self,
+        profile: PointerWidth,
+        signatures: &[Signature],
+    ) -> Result<ValidatedFunction, ValidationError> {
         let entry = self.blocks.first().ok_or(ValidationError::NoEntry)?;
         if entry
             .parameters
@@ -211,7 +229,7 @@ impl Function {
                 bind(&mut defined, &mut local, id, ty)?;
             }
             for instruction in &block.instructions {
-                let ty = operation_type(&instruction.operation, &local, profile)?;
+                let ty = operation_type(&instruction.operation, &local, profile, signatures)?;
                 bind(&mut defined, &mut local, instruction.result, ty)?;
             }
             let edge = |edge: &Edge| -> Result<(), ValidationError> {
@@ -287,8 +305,28 @@ fn operation_type(
     op: &Operation,
     local: &BTreeMap<ValueId, Type>,
     profile: PointerWidth,
+    signatures: &[Signature],
 ) -> Result<Type, ValidationError> {
     Ok(match *op {
+        Operation::Call {
+            function,
+            ref arguments,
+        } => {
+            let signature = signatures
+                .get(function.0)
+                .ok_or(ValidationError::UnknownFunction(function))?;
+            if arguments.len() != signature.parameters.len() {
+                return Err(ValidationError::CallArity {
+                    function,
+                    expected: signature.parameters.len(),
+                    actual: arguments.len(),
+                });
+            }
+            for (&argument, &ty) in arguments.iter().zip(&signature.parameters) {
+                expect(local, argument, ty)?;
+            }
+            signature.result
+        }
         Operation::Literal(value) => {
             if !value.in_range(profile) {
                 return Err(ValidationError::LiteralOutOfRange);
@@ -333,6 +371,9 @@ fn operation_type(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExecutionError {
+    UnknownFunction(FunctionId),
+    CallContextRequired(FunctionId),
+    StepLimit,
     ArgumentCount,
     ArgumentType {
         index: usize,
@@ -364,11 +405,109 @@ impl ValidatedFunction {
         self.profile
     }
     pub fn execute(&self, arguments: &[Value]) -> Result<Value, ExecutionError> {
-        if arguments.len() != self.function.parameters.len() {
+        self.execute_in(arguments, None, None)
+    }
+    fn execute_in<'a>(
+        &'a self,
+        arguments: &[Value],
+        functions: Option<&'a [ValidatedFunction]>,
+        mut fuel: Option<usize>,
+    ) -> Result<Value, ExecutionError> {
+        let mut stack = vec![Frame::new(self, arguments, None)?];
+        loop {
+            if let Some(remaining) = &mut fuel {
+                if *remaining == 0 {
+                    return Err(ExecutionError::StepLimit);
+                }
+                *remaining -= 1;
+            }
+            let frame = stack.last_mut().expect("entry frame or pending caller");
+            let block = &frame.function.function.blocks[frame.block.0];
+            if let Some(instruction) = block.instructions.get(frame.instruction) {
+                frame.instruction += 1;
+                if let Operation::Call {
+                    function,
+                    arguments,
+                } = &instruction.operation
+                {
+                    let functions =
+                        functions.ok_or(ExecutionError::CallContextRequired(*function))?;
+                    let callee = functions
+                        .get(function.0)
+                        .ok_or(ExecutionError::UnknownFunction(*function))?;
+                    let arguments: Vec<_> = arguments.iter().map(|id| frame.values[id]).collect();
+                    let return_to = instruction.result;
+                    stack.push(Frame::new(callee, &arguments, Some(return_to))?);
+                } else {
+                    let value = evaluate(
+                        &instruction.operation,
+                        &frame.values,
+                        frame.function.profile,
+                    )
+                    .map_err(ExecutionError::Trap)?;
+                    frame.values.insert(instruction.result, value);
+                }
+                continue;
+            }
+            let edge = match &block.terminator {
+                Terminator::Return(id) => {
+                    let value = frame.values[id];
+                    let return_to = frame.return_to;
+                    stack.pop();
+                    if let Some(caller) = stack.last_mut() {
+                        caller
+                            .values
+                            .insert(return_to.expect("callee result slot"), value);
+                        continue;
+                    }
+                    return Ok(value);
+                }
+                Terminator::Trap(trap) => return Err(ExecutionError::Trap(*trap)),
+                Terminator::Jump(edge) => edge,
+                Terminator::Branch { condition, yes, no } => {
+                    if boolean(frame.values[condition]) {
+                        yes
+                    } else {
+                        no
+                    }
+                }
+            };
+            let incoming: Vec<_> = edge.arguments.iter().map(|id| frame.values[id]).collect();
+            frame.block = edge.target;
+            frame.instruction = 0;
+            frame.values = frame.function.function.blocks[edge.target.0]
+                .parameters
+                .iter()
+                .map(|&(id, _)| id)
+                .zip(incoming)
+                .collect();
+        }
+    }
+}
+struct Signature {
+    parameters: Vec<Type>,
+    result: Type,
+}
+struct Frame<'a> {
+    function: &'a ValidatedFunction,
+    block: BlockId,
+    instruction: usize,
+    values: BTreeMap<ValueId, Value>,
+    return_to: Option<ValueId>,
+}
+impl<'a> Frame<'a> {
+    fn new(
+        function: &'a ValidatedFunction,
+        arguments: &[Value],
+        return_to: Option<ValueId>,
+    ) -> Result<Self, ExecutionError> {
+        if arguments.len() != function.function.parameters.len() {
             return Err(ExecutionError::ArgumentCount);
         }
-        for (index, (&value, &expected)) in
-            arguments.iter().zip(&self.function.parameters).enumerate()
+        for (index, (&value, &expected)) in arguments
+            .iter()
+            .zip(&function.function.parameters)
+            .enumerate()
         {
             if value.ty() != expected {
                 return Err(ExecutionError::ArgumentType {
@@ -377,43 +516,25 @@ impl ValidatedFunction {
                     actual: value.ty(),
                 });
             }
-            if !value.in_range(self.profile) {
+            if !value.in_range(function.profile) {
                 return Err(ExecutionError::ArgumentOutOfRange { index });
             }
         }
-        let mut incoming = arguments.to_vec();
-        let mut block_id = BlockId(0);
-        loop {
-            let block = &self.function.blocks[block_id.0];
-            let mut values: BTreeMap<_, _> = block
+        Ok(Self {
+            function,
+            block: BlockId(0),
+            instruction: 0,
+            return_to,
+            values: function.function.blocks[0]
                 .parameters
                 .iter()
                 .map(|&(id, _)| id)
-                .zip(incoming)
-                .collect();
-            for instruction in &block.instructions {
-                let value = evaluate(&instruction.operation, &values, self.profile)
-                    .map_err(ExecutionError::Trap)?;
-                values.insert(instruction.result, value);
-            }
-            let edge = match &block.terminator {
-                Terminator::Return(id) => return Ok(values[id]),
-                Terminator::Trap(trap) => return Err(ExecutionError::Trap(*trap)),
-                Terminator::Jump(edge) => edge,
-                Terminator::Branch { condition, yes, no } => {
-                    if boolean(values[condition]) {
-                        yes
-                    } else {
-                        no
-                    }
-                }
-            };
-            // Save all argument values before replacing the block environment.
-            incoming = edge.arguments.iter().map(|id| values[id]).collect();
-            block_id = edge.target;
-        }
+                .zip(arguments.iter().copied())
+                .collect(),
+        })
     }
 }
+
 fn integer(value: Value) -> u128 {
     match value {
         Value::UInt { value, .. } => u128::from(value),
@@ -432,6 +553,7 @@ fn evaluate(
     profile: PointerWidth,
 ) -> Result<Value, Trap> {
     Ok(match *op {
+        Operation::Call { .. } => unreachable!("calls use the explicit frame dispatcher"),
         Operation::Literal(value) => value,
         Operation::Copy(id) => values[&id],
         Operation::Not(id) => Value::Bool(!boolean(values[&id])),

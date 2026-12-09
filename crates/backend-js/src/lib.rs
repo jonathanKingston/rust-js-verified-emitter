@@ -1,6 +1,6 @@
-//! Initial Core IR → restricted builders → Oxc backend. Not used by production.
-//! Generated exports have a private typed ABI: callers supply the exact arity of
-//! canonical u32 Numbers. This crate does not implement hostile-input admission.
+//! Typed Core → restricted builders → Oxc backend, still opt-in.
+//! Complete units include checked primitive public boundaries; standalone
+//! private kernels require their caller to supply admission.
 use core_ir::{
     Arithmetic, Operation, Overflow, Terminator, Type, UInt, ValidatedFunction, Value, ValueId,
 };
@@ -137,15 +137,21 @@ pub fn lower_scalar_private(
 ) -> Result<PrivateScalarModule, LoweringError> {
     let mut m = ModuleBuilder::new();
     let mut decls = vec![];
-    let entry = scalar_into(&mut m, function, &mut decls)?;
+    let entry = scalar_into(&mut m, function, &mut decls, None)?;
     let entry_name = entry.generated_name().to_owned();
     let module = m.finish(decls, vec![])?;
     Ok(PrivateScalarModule { module, entry_name })
+}
+#[derive(Clone, Copy)]
+struct FunctionLinks<'a> {
+    entries: &'a [Symbol],
+    entry: &'a Symbol,
 }
 fn scalar_into(
     m: &mut ModuleBuilder,
     function: &ValidatedFunction,
     decls: &mut Vec<Stmt>,
+    links: Option<FunctionLinks<'_>>,
 ) -> Result<js_tooling::Symbol, LoweringError> {
     use core_ir::{Comparison, Type};
     let ir = function.ir();
@@ -161,6 +167,7 @@ fn scalar_into(
         }
         for i in &b.instructions {
             match i.operation {
+                Operation::Call { .. } if links.is_some() => {}
                 Operation::Literal(Value::Unit)
                 | Operation::Literal(Value::Bool(_))
                 | Operation::Literal(Value::UInt { ty: UInt::U32, .. })
@@ -232,7 +239,10 @@ fn scalar_into(
     let mut blocks = BTreeMap::new();
     for index in (0..ir.blocks.len()).rev() {
         let block = &ir.blocks[index];
-        let name = m.symbol("block")?;
+        let name = match (index, links) {
+            (0, Some(links)) => links.entry.clone(),
+            _ => m.symbol("block")?,
+        };
         let mut vars = BTreeMap::new();
         let mut params = vec![];
         let mut body = vec![];
@@ -243,6 +253,16 @@ fn scalar_into(
         }
         for i in &block.instructions {
             let expr = match i.operation {
+                Operation::Call {
+                    function,
+                    ref arguments,
+                } => {
+                    let links = links.expect("calls admitted only in a closed unit");
+                    Expr::call(
+                        Expr::local(&links.entries[function.0]),
+                        arguments.iter().map(|v| Expr::local(&vars[v])).collect(),
+                    )
+                }
                 Operation::Literal(Value::Unit) => Expr::unit(),
                 Operation::Literal(Value::UInt { value, .. }) => Expr::number(value)?,
                 Operation::Literal(Value::Bool(b)) => Expr::boolean(b),
@@ -319,10 +339,38 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
         vec![b.clone()],
         vec![Stmt::check_bool(&b)],
     ));
-    let mut entries = vec![];
-    for function in unit.functions() {
-        entries.push(scalar_into(&mut m, function, &mut decls)?);
-    }
+    let has_calls = unit.functions().iter().any(|f| {
+        f.ir().blocks.iter().any(|b| {
+            b.instructions
+                .iter()
+                .any(|i| matches!(i.operation, Operation::Call { .. }))
+        })
+    });
+    let entries = if has_calls {
+        let entries = unit
+            .functions()
+            .iter()
+            .map(|_| m.symbol("kernel"))
+            .collect::<Result<Vec<_>, _>>()?;
+        for (index, function) in unit.functions().iter().enumerate() {
+            scalar_into(
+                &mut m,
+                function,
+                &mut decls,
+                Some(FunctionLinks {
+                    entries: &entries,
+                    entry: &entries[index],
+                }),
+            )?;
+        }
+        entries
+    } else {
+        let mut entries = vec![];
+        for function in unit.functions() {
+            entries.push(scalar_into(&mut m, function, &mut decls, None)?);
+        }
+        entries
+    };
     let mut exports = vec![];
     for export in unit.exports() {
         let ir = unit.functions()[export.function.0].ir();
@@ -349,5 +397,10 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
         decls.push(Stmt::function(&entry, params, body));
         exports.push((export.name.clone(), entry));
     }
-    Ok(m.finish(decls, exports)?)
+    let body = if has_calls {
+        vec![Stmt::function_group(decls)]
+    } else {
+        decls
+    };
+    Ok(m.finish(body, exports)?)
 }

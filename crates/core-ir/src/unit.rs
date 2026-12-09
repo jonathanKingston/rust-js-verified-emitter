@@ -1,5 +1,8 @@
 //! Frontend-independent scalar module boundary. Backends own target admission.
-use crate::{Type, ValidatedFunction};
+use crate::{
+    ExecutionError, Function, PointerWidth, Signature, Type, ValidatedFunction, ValidationError,
+    Value,
+};
 use std::collections::BTreeSet;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FunctionId(pub usize);
@@ -22,6 +25,11 @@ pub struct CompilationUnit {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnitError {
+    RequiresRawValidation(FunctionId),
+    Function {
+        function: FunctionId,
+        error: ValidationError,
+    },
     NoFunctions,
     NoExports,
     UnknownFunction(FunctionId),
@@ -35,7 +43,64 @@ impl std::fmt::Display for UnitError {
 }
 impl std::error::Error for UnitError {}
 impl CompilationUnit {
+    /// Validate a closed call graph against signatures derived from these exact
+    /// raw functions. All members use one explicit pointer-width profile.
+    pub fn validate(
+        functions: Vec<Function>,
+        exports: Vec<Export>,
+        boundary: Boundary,
+        profile: PointerWidth,
+    ) -> Result<Self, UnitError> {
+        let signatures: Vec<_> = functions
+            .iter()
+            .map(|f| Signature {
+                parameters: f.parameters.clone(),
+                result: f.result,
+            })
+            .collect();
+        let functions = functions
+            .into_iter()
+            .enumerate()
+            .map(|(index, f)| {
+                f.validate_in(profile, &signatures)
+                    .map_err(|error| UnitError::Function {
+                        function: FunctionId(index),
+                        error,
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Self::assemble(functions, exports, boundary)
+    }
+    /// An explicit reference-interpreter budget, not an emitted JavaScript limit.
+    /// Each instruction (including calls) and terminator consumes one step.
+    pub fn execute(
+        &self,
+        function: FunctionId,
+        arguments: &[Value],
+        fuel: usize,
+    ) -> Result<Value, ExecutionError> {
+        self.functions
+            .get(function.0)
+            .ok_or(ExecutionError::UnknownFunction(function))?
+            .execute_in(arguments, Some(&self.functions), Some(fuel))
+    }
     pub fn new(
+        functions: Vec<ValidatedFunction>,
+        exports: Vec<Export>,
+        boundary: Boundary,
+    ) -> Result<Self, UnitError> {
+        if let Some(index) = functions.iter().position(|f| {
+            f.ir().blocks.iter().any(|b| {
+                b.instructions
+                    .iter()
+                    .any(|i| matches!(i.operation, crate::Operation::Call { .. }))
+            })
+        }) {
+            return Err(UnitError::RequiresRawValidation(FunctionId(index)));
+        }
+        Self::assemble(functions, exports, boundary)
+    }
+    fn assemble(
         functions: Vec<ValidatedFunction>,
         exports: Vec<Export>,
         boundary: Boundary,
@@ -77,5 +142,43 @@ impl CompilationUnit {
         self.functions
             .get(id.0)
             .map(|f| (f.ir().parameters.as_slice(), f.ir().result))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn called_handles_cannot_be_repackaged_under_a_different_context() {
+        let raw = Function {
+            parameters: vec![],
+            result: Type::Unit,
+            blocks: vec![crate::Block {
+                parameters: vec![],
+                instructions: vec![crate::Instruction {
+                    result: crate::ValueId(0),
+                    operation: crate::Operation::Call {
+                        function: FunctionId(0),
+                        arguments: vec![],
+                    },
+                }],
+                terminator: crate::Terminator::Return(crate::ValueId(0)),
+            }],
+        };
+        let exports = vec![Export {
+            name: "run".into(),
+            function: FunctionId(0),
+        }];
+        let unit = CompilationUnit::validate(
+            vec![raw],
+            exports.clone(),
+            Boundary::CheckedRustScalars,
+            PointerWidth::Bits64,
+        )
+        .unwrap();
+        assert!(matches!(
+            CompilationUnit::new(unit.functions, exports, Boundary::CheckedRustScalars),
+            Err(UnitError::RequiresRawValidation(FunctionId(0)))
+        ));
     }
 }

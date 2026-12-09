@@ -481,3 +481,70 @@ fn unit_literal_is_a_closed_ast_value_with_no_global_lookup() {
         "undefined\n"
     );
 }
+
+#[test]
+fn pure_function_groups_allow_mutual_calls_and_prior_captures() {
+    let mut m = ModuleBuilder::new();
+    let x = m.symbol("captured").unwrap();
+    let f = m.symbol("f").unwrap();
+    let g = m.symbol("f").unwrap();
+    let p = m.symbol("n").unwrap();
+    let q = m.symbol("n").unwrap();
+    let member =
+        |name: &js_tooling::Symbol, param: &js_tooling::Symbol, other: &js_tooling::Symbol| {
+            Stmt::function(
+                name,
+                vec![param.clone()],
+                vec![Stmt::if_else(
+                    Expr::binary(Binary::Equal, reference(param), num(0)),
+                    vec![Stmt::return_(reference(&x))],
+                    vec![Stmt::return_(Expr::call(
+                        reference(other),
+                        vec![Expr::binary(Binary::Sub, reference(param), num(1))],
+                    ))],
+                )],
+            )
+        };
+    let functions = vec![member(&f, &p, &g), member(&g, &q, &f)];
+    let generated = m
+        .finish(
+            vec![Stmt::constant(&x, num(42)), Stmt::function_group(functions)],
+            vec![("run".into(), f)],
+        )
+        .unwrap();
+    assert!(generated.scopes().unresolved.is_empty());
+    assert_eq!(
+        run_module(generated.source(), "console.log(m.run(9));"),
+        "42\n"
+    );
+}
+#[test]
+fn function_groups_preserve_initialization_scope_and_declaration_restrictions() {
+    for mode in 0..5 {
+        let mut m = ModuleBuilder::new();
+        let x = m.symbol("x").unwrap();
+        let f = m.symbol("f").unwrap();
+        let function = Stmt::function(&f, vec![], vec![Stmt::return_(reference(&x))]);
+        let body = match mode {
+            0 => vec![
+                Stmt::constant(&x, Expr::call(reference(&f), vec![])),
+                Stmt::function_group(vec![function]),
+            ],
+            1 => vec![
+                Stmt::function_group(vec![function]),
+                Stmt::constant(&x, num(1)),
+            ],
+            2 => vec![Stmt::function_group(vec![Stmt::constant(&x, num(1))])],
+            3 => vec![
+                Stmt::constant(&x, num(1)),
+                Stmt::function_group(vec![function.clone(), function]),
+            ],
+            _ => vec![
+                Stmt::constant(&x, num(1)),
+                Stmt::block(vec![Stmt::function_group(vec![function])]),
+                Stmt::expression(reference(&f)),
+            ],
+        };
+        assert!(m.finish(body, vec![]).is_err(), "mode {mode}");
+    }
+}
