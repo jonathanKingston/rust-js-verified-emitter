@@ -119,3 +119,7 @@ only the exact builtin globals used by the selected intrinsics (`Number`,
 `RangeError`, `TypeError`, and the existing panic `Error`). They expose no general
 global/member/constructor API. Complete-module tests exercise hostile inputs,
 missing/extra arguments, native exceptions and signed zero.
+
+`Expr::unit()` adds one closed literal form: an Oxc unary `void` applied to the
+numeric zero literal. It admits no caller-selected operator or operand and adds
+no global capability. Parser, scope and native execution tests check its output.

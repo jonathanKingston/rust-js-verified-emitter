@@ -101,3 +101,44 @@ pub fn selected_subject(value: u32, other: u32, grow: bool) -> u32 {
         fallback => fallback,
     }
 }
+
+pub fn noop() {}
+pub fn checked_discard(value: u32) {
+    let _checked = value + 1;
+}
+pub fn branch_unit(a: u32, b: u32, grow: bool) {
+    if grow {
+        let _checked = a + b;
+    } else {
+        let _checked = a - b;
+    }
+}
+pub fn unit_match(value: u32) {
+    match value {
+        0 | 7 => (),
+        1 => {
+            let _checked = value - 2;
+        }
+        _ => {
+            let _checked = value + 1;
+        }
+    }
+}
+pub fn unit_copy() {
+    let x = ();
+    let y = x;
+    y
+}
+pub fn assert_unit(value: u32, trap: bool) {
+    if trap {
+        panic!("unit trap");
+    }
+    let _checked = value + 1;
+}
+pub fn unit_argument(_value: ()) -> u32 {
+    42
+}
+
+pub fn unit_ignore(value: u32) {
+    let _ = value;
+}

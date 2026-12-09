@@ -1,18 +1,20 @@
-# Typed scalar Core IR (shared backend PR 3)
+# Typed scalar Core IR
 
-A standalone, dependency-free Rust crate for shared scalar semantics. Neither
-frontend nor the production emitter consumes it yet. It does not depend on Oxc;
-JavaScript lowering is a subsequent PR. The isolated Oxc crate is unchanged.
+A standalone, dependency-free Rust crate for shared scalar semantics. The opt-in LLBC and Aeneas paths consume it through a frontend-independent
+compilation unit. It does not depend on Oxc; JavaScript construction belongs to
+the separate backend. Production defaults remain on the existing emitter.
 
 ## Types and operations
 
-`Type` is Boolean or unsigned u8/u32/usize. Every validated function has an explicit
+`Type` is Unit, Boolean or unsigned u8/u32/usize. Every validated function has an explicit
 `PointerWidth::Bits32` or `Bits64` profile; usize is never inferred from the machine
 running the interpreter. Signatures, block parameters and values carry types.
 
 Instructions are ordered SSA definitions: literals, copies, Boolean not,
 width-directed binary arithmetic, comparisons, and unsigned casts. Comparison
-results are Boolean. Booleans admit only equality/inequality, not ordering.
+results are Boolean. Booleans and Unit admit only equality/inequality, not ordering. Unit is a typed
+singleton value; it is neither a number nor a Boolean and cannot be cast to an
+unsigned width.
 Arithmetic explicitly selects checked or wrapping overflow behaviour:
 
 | Operation | Checked | Wrapping |
@@ -27,7 +29,8 @@ u64 payloads and u128 intermediates. Every admitted operand is below `2^64`, so
 addition and multiplication fit u128; subtraction uses explicit underflow handling.
 Results are bounded before conversion to u64. This is an exact Rust reference,
 not a JavaScript arithmetic implementation. Floating point, signed arithmetic,
-calls, heap/reference operations, loops and source adapters are not admitted.
+calls, heap/reference operations and loops are not admitted. Source adapters
+live outside this crate.
 
 ## Control flow and validation
 
@@ -104,7 +107,8 @@ explicit `Except` errors. General lemmas establish successful checked result
 bounds; add/multiply overflow and subtract underflow; zero-divisor errors;
 division/remainder result bounds; modular range preservation; widening identity;
 checked/wrapping agreement on successful checked values; and first-error/lazy
-branch identities. It uses Std only, with warnings as errors and printed axiom
+branch identities. Unit-discard lemmas establish that checked errors survive a
+Unit result and that discard commutes with lazy branch selection. It uses Std only, with warnings as errors and printed axiom
 ledgers. No custom axioms, admissions or sorry statements are introduced.
 
 These are model proofs, **not** proofs that this Rust crate implements them.

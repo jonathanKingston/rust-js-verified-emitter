@@ -457,3 +457,27 @@ fn admission_intrinsics_require_visible_owned_values() {
     let m = ModuleBuilder::new();
     assert!(m.finish(vec![Stmt::check_bool(&p)], vec![]).is_err());
 }
+
+#[test]
+fn unit_literal_is_a_closed_ast_value_with_no_global_lookup() {
+    let mut m = ModuleBuilder::new();
+    let f = m.symbol("unit").unwrap();
+    let generated = m
+        .finish(
+            vec![Stmt::function(
+                &f,
+                vec![],
+                vec![Stmt::return_(Expr::unit())],
+            )],
+            vec![("unit".into(), f)],
+        )
+        .unwrap();
+    assert!(generated.scopes().unresolved.is_empty());
+    assert_eq!(
+        run_module(
+            generated.source(),
+            "if(m.unit() !== undefined) throw Error('unit'); console.log(typeof m.unit());"
+        ),
+        "undefined\n"
+    );
+}

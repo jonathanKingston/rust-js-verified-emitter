@@ -1,16 +1,20 @@
-//! Fail-closed u32/Boolean structured LLBC → acyclic scalar Core IR.
+//! Fail-closed u32/Boolean/Unit structured LLBC → acyclic scalar Core IR.
 use crate::llbc as l;
 use core_ir as c;
 use std::collections::BTreeMap;
 type Result<T> = std::result::Result<T, String>;
 type Env = BTreeMap<l::Id, (c::ValueId, c::Type)>;
+fn unit_adt(adt: &l::Adt) -> bool {
+    adt.builtin.as_deref() == Some("Tuple") && adt.generics.values().all(Vec::is_empty)
+}
 fn ty(t: &l::Type) -> Result<c::Type> {
     match t {
+        l::Type::Adt(adt) if unit_adt(adt) => Ok(c::Type::Unit),
         l::Type::Scalar(l::Scalar::Bool) => Ok(c::Type::Bool),
         l::Type::Scalar(l::Scalar::Integer(l::IntegerType::Unsigned(w))) if w == "U32" => {
             Ok(c::Type::UInt(c::UInt::U32))
         }
-        _ => Err("scalar Core supports only u32/bool".into()),
+        _ => Err("scalar Core supports only u32/bool/unit".into()),
     }
 }
 
@@ -147,6 +151,14 @@ impl Lower {
         out: &mut Vec<c::Instruction>,
     ) -> Result<(c::ValueId, c::Type)> {
         match r {
+            l::Rvalue::Aggregate(l::Aggregate::Adt(adt, None, None), values)
+                if unit_adt(adt) && values.is_empty() =>
+            {
+                Ok((
+                    self.push(c::Operation::Literal(c::Value::Unit), out),
+                    c::Type::Unit,
+                ))
+            }
             l::Rvalue::Use(o, _) => {
                 let (v, t) = self.operand(o, env, out)?;
                 Ok((self.push(c::Operation::Copy(v), out), t))
@@ -474,6 +486,10 @@ fn scan(block: &l::Block) -> Result<()> {
             l::StatementKind::StorageLive(_)
             | l::StatementKind::StorageDead(_)
             | l::StatementKind::Borrowck(l::Borrowck::FakeRead(_)) => {}
+            l::StatementKind::Assign(
+                _,
+                l::Rvalue::Aggregate(l::Aggregate::Adt(adt, None, None), values),
+            ) if unit_adt(adt) && values.is_empty() => {}
             l::StatementKind::Assign(
                 _,
                 l::Rvalue::Use(_, _)

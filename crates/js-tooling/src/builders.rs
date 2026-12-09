@@ -56,6 +56,7 @@ pub enum Binary {
 pub struct Expr(ExprKind);
 #[derive(Debug, Clone)]
 enum ExprKind {
+    Unit,
     Number(u64),
     Bool(bool),
     String(String),
@@ -64,6 +65,10 @@ enum ExprKind {
     Call(Box<Expr>, Vec<Expr>),
 }
 impl Expr {
+    /// Rust unit as a closed `void 0` AST expression, with no global lookup.
+    pub fn unit() -> Self {
+        Self(ExprKind::Unit)
+    }
     /// Only exact nonnegative Number integers. BigInt/negative literals are later work.
     pub fn number(value: u64) -> Result<Self, BuildError> {
         if value > 9_007_199_254_740_991 {
@@ -460,6 +465,12 @@ impl Validator<'_> {
 
 fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
     match &expr.0 {
+        ExprKind::Unit => Expression::new_unary_expression(
+            SPAN,
+            oxc::syntax::operator::UnaryOperator::Void,
+            Expression::new_numeric_literal(SPAN, 0.0, None, ast),
+            ast,
+        ),
         ExprKind::Number(n) => Expression::new_numeric_literal(SPAN, *n as f64, None, ast),
         ExprKind::Bool(b) => Expression::new_boolean_literal(SPAN, *b, ast),
         ExprKind::String(s) => {

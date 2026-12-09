@@ -42,7 +42,7 @@ does not distinguish zero signs. Declared arguments are checked in order;
 missing arguments reject and extra JS arguments are ignored. Checked arithmetic
 throws `Error("Rust panic")`. These contracts assume the standard builtins.
 
-Current backend admission is acyclic u32/Boolean scalar Core with checked add/sub,
+Current backend admission is acyclic u32/Boolean/Unit Core with checked add/sub,
 comparisons, literals/copies/not, branches/jumps, explicit traps and returns. It emits a function
 per block and retains conservative value transfer. Helpers may be duplicated
 between distinct functions, and guards are emitted even for an unused scalar
@@ -53,7 +53,9 @@ or performance. There are no new browser performance claims.
 
 The Lean exporter reads elaborated expressions from an explicitly selected module
 and declaration. It accepts explicit u32/Boolean parameters in any order and
-`Result u32` or `Result Bool` results. Supported forms include checked add/sub,
+`Result u32`, `Result Bool` or `Result Unit` results. Unit parameters are legal
+in the internal interchange, but public Unit arguments refuse at backend
+admission, matching the legacy boundary. Supported forms include checked add/sub,
 scalar lets and monadic bindings, comparisons, Boolean not, nested branches and
 explicit panic/assertion failure. Binding results use scoped local indices.
 Each continuation lowers once to a shared Core block; branches transfer captured
@@ -64,13 +66,28 @@ resource limits. LLBC scalar admission still refuses the formatting locals/calls
 introduced by literal Rust panic; the Aeneas path handles its assertion effect.
 
 The closed version-1 JSON format contains `functions`, each with `name`,
-`parameters`, `result`, and a tagged-array `body`. Scalar expressions include `param`, scoped `local`, `literal`, `boolean`,
+`parameters`, `result`, and a tagged-array `body`. Scalar expressions include `param`, scoped `local`, `literal`, `boolean`, `unit`,
 `equal`, `different`, `less`, `greater` and `not`. Result nodes include `ret`,
 `add`, `sub`, `branch`, typed `bind`, `panic` and `assert_fail`. Old tags keep
 their existing encodings. JSON is data. The Rust decoder checks the schema,
 indices and literal bounds, lowers to Core, then invokes its validator. The LLBC
 adapter uses PR 5's typed scalar lowering. Both adapters support explicit root
 selection and reject ambiguous/duplicate roots and malformed export references.
+
+## Unit values and unit-returning functions
+
+Both frontends preserve typed Unit values through literals, copies, bindings,
+block arguments and returns. LLBC admits only the empty builtin tuple aggregate;
+other aggregates still refuse. Aeneas reads the actual `Unit.unit` constructor
+and retains assertion results as typed Unit binds, including their failure path.
+A unit result never erases an unused checked computation.
+
+Oxc builds unit results as `void 0`, matching the existing emitter's `undefined`
+return value, and declarations return `void`. No global lookup or raw source is
+needed. Public numeric/Boolean guards still execute for unit-returning functions
+whose parameters are unused. Public Unit arguments remain rejected by both
+shared frontends and the legacy emitter. The Core model allows private Unit
+parameters, preparing typed calls without introducing call lowering in this PR.
 
 ## Literal unsigned matches
 
@@ -116,12 +133,13 @@ facts. The untrusted exporter writes a separate certificate whose kernel-checked
 `json_matches` checks the exact interchange file. Neither evaluator nor format
 assumes counter argument slots. Fresh Rust fixtures cover renamed functions,
 reordered three-argument signatures, Boolean results and zero-argument constants.
-Each extracted fixture receives its own source/JSON certificate. Nineteen fresh
-sequencing and literal-match declarations additionally check shared joins, captured values, unused
+Each extracted fixture receives its own source/JSON certificate. Twenty-six fresh
+sequencing, literal-match and unit-returning declarations additionally check shared joins, captured values, unused
 overflow, short-circuiting, scalar comparisons and extracted assertion failure
 against native Rust and the existing emitter. Match fixtures cover grouped and
 full-width tags, checked and branched subjects, mixed Boolean/u32 environments,
-nested dispatch and fallback bindings. The LLBC panic gap is tested as a refusal. Negative tests
+nested dispatch and fallback bindings. A further source certificate covers an internal Unit parameter whose public
+export is rejected. The LLBC panic gap is tested as a refusal. Negative tests
 alter JSON and a matching source witness, and reject unsupported operations/widths.
 
 The full counter module receives a second exact-byte certificate using the

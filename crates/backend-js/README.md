@@ -95,10 +95,10 @@ are model proofs and execution evidence, not a verified Rust-to-JavaScript path.
 
 ## PR 5 private scalar DAG API
 
-`lower_scalar_private` accepts validated acyclic u32/Boolean Core functions with
+`lower_scalar_private` accepts validated acyclic u32/Boolean/Unit Core functions with
 literals/copies/not, comparisons, checked add/sub, branches/jumps and returns.
 It returns an unexported module and its generated entry name for composition
-inside an existing checked wrapper. Unsupported operations and trap terminators
+inside an existing checked wrapper. Unsupported operations and trap kinds other than explicit panic
 refuse. Reverse declaration order satisfies conservative lexical admission;
 explicit function arguments carry block values simultaneously. Native Rust-panic
 Error helpers are AST-built and differ deliberately from PR 4's private token ABI.
@@ -112,3 +112,15 @@ helpers, wrappers, declarations and exports share one Oxc construction context;
 no legacy source fragments are concatenated. The private PR 5 API reuses the same
 internal lowering. See [shared units](../../emitter/SHARED-UNITS.md) for admission,
 execution tests, proof limits and the future Wasm boundary.
+
+## Typed Unit support
+
+Private kernels also admit Unit literals, copies, block arguments, equality and
+unit-returning control flow. `Expr::unit()` builds Oxc's `void 0` node without a
+global `undefined` reference. Complete modules preserve primitive argument guards
+on unit-returning exports, even when the kernel ignores the argument. Public Unit
+arguments remain rejected, matching the existing emitter; private typed Unit
+parameters are available for later call lowering. Declarations use `void` results.
+Unit results do not remove preceding checked effects. Native tests and functional
+source certificates cover this contract; the native JavaScript/printing bridge
+and general Core-to-AST preservation proof remain open.

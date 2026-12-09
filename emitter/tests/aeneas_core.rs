@@ -243,3 +243,38 @@ fn bind_types_and_scope_escape_are_rejected() {
         assert!(compile(json!([]), "u32", body).is_err());
     }
 }
+
+#[test]
+fn unit_bindings_and_public_input_admission_are_distinct() {
+    let unit = compile(
+        json!(["u32"]),
+        "unit",
+        json!([
+            "bind",
+            "u32",
+            ["add", ["param", 0], ["literal", 1]],
+            ["bind", "unit", ["ret", ["unit"]], ["ret", ["local", 1]]]
+        ]),
+    )
+    .unwrap();
+    assert_eq!(unit.functions()[0].execute(&[num(0)]), Ok(Value::Unit));
+    assert_eq!(
+        unit.functions()[0].execute(&[num(u32::MAX)]),
+        Err(ExecutionError::Trap(Trap::Overflow))
+    );
+    assert!(backend_js::lower_unit(&unit).is_ok());
+    let unit = compile(json!(["unit"]), "unit", json!(["ret", ["param", 0]])).unwrap();
+    assert_eq!(unit.functions()[0].execute(&[Value::Unit]), Ok(Value::Unit));
+    assert!(backend_js::lower_scalar_private(&unit.functions()[0]).is_ok());
+    assert!(
+        backend_js::lower_unit(&unit).is_err(),
+        "legacy public unit arguments must remain rejected"
+    );
+    for body in [
+        json!(["ret", ["unit", 0]]),
+        json!(["ret", ["boolean", true]]),
+        json!(["bind", "unit", ["ret", ["literal", 1]], ["ret", ["unit"]]]),
+    ] {
+        assert!(compile(json!([]), "unit", body).is_err());
+    }
+}

@@ -3,12 +3,14 @@ set_option Aeneas.customDoElab false
 namespace AeneasScalar
 open Aeneas Aeneas.Std
 inductive Scalar where
-  | u32 | bool
+  | u32 | bool | unit
   deriving Repr
 inductive Value where
+  | unit (value : Unit)
   | uint (value : U32)
   | boolean (value : Bool)
 inductive ScalarExpr where
+  | unit
   | param (index : Nat)
   | local (index : Nat)
   | literal (value : Fin 4294967296)
@@ -35,11 +37,13 @@ inductive Tree where
   deriving Repr
 
 def equalValues : Value → Value → Option Bool
+  | .unit _, .unit _ => some true
   | .uint x, .uint y => some (x == y)
   | .boolean x, .boolean y => some (x == y)
   | _, _ => none
 
 def evalExpr (params locals : List Value) : ScalarExpr → Option Value
+  | .unit => some (.unit ())
   | .param i => params[i]?
   | .local i => locals[i]?
   | .literal v => some (.uint (U32.ofNatCore v.val v.isLt))
@@ -77,6 +81,7 @@ def evalWith (params locals : List Value) : Tree → Result Value
 def eval (tree : Tree) (params : List Value) : Result Value := evalWith params [] tree
 
 def encodeExpr : ScalarExpr → String
+  | .unit => "[\"unit\"]"
   | .param i => "[\"param\"," ++ toString i ++ "]"
   | .local i => "[\"local\"," ++ toString i ++ "]"
   | .literal v => "[\"literal\"," ++ toString v.val ++ "]"
@@ -90,7 +95,7 @@ def encodeCondition : Condition → String
   | .atom a => encodeExpr a
   | .less a b => "[\"less\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .greater a b => "[\"greater\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
-def encodeScalar : Scalar → String | .u32 => "\"u32\"" | .bool => "\"bool\""
+def encodeScalar : Scalar → String | .unit => "\"unit\"" | .u32 => "\"u32\"" | .bool => "\"bool\""
 def encode : Tree → String
   | .ret a => "[\"ret\"," ++ encodeExpr a ++ "]"
   | .add a b => "[\"add\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
@@ -129,6 +134,12 @@ theorem dispatch_uint (params locals : List Value) (s tag : ScalarExpr)
     evalWith params locals (.branch (.atom (.equal s tag)) yes no) =
       if x = y then evalWith params locals yes else evalWith params locals no := by
   simp [evalWith, evalCondition, evalExpr, equalValues, hs, ht, Bool.beq_eq_decide_eq]
+theorem return_unit (params locals : List Value) :
+    evalWith params locals (.ret .unit) = .ok (.unit ()) := rfl
+theorem unit_bind_preserves_failure (params locals : List Value) (body : Tree) :
+    evalWith params locals (.bind .unit .assertFail body) = .fail .assertionFailure := by
+  simp [evalWith, bind_tc_eq]
+theorem unit_equality (x y : Unit) : equalValues (.unit x) (.unit y) = some true := rfl
 end AeneasScalar
 #print axioms AeneasScalar.return_param
 #print axioms AeneasScalar.select_true
@@ -139,3 +150,7 @@ end AeneasScalar
 
 #print axioms AeneasScalar.u32_cases
 #print axioms AeneasScalar.dispatch_uint
+
+#print axioms AeneasScalar.return_unit
+#print axioms AeneasScalar.unit_bind_preserves_failure
+#print axioms AeneasScalar.unit_equality
