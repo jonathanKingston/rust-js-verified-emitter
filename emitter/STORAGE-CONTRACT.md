@@ -1,8 +1,7 @@
 # Shared record-storage contract
 
-This is the root-owned contract for the next storage foundation. The current
-compiler still admits immutable record values only; neither frontend nor Oxc
-has general mutable-record lowering yet. Internal Rust storage handles must not
+This is the root-owned contract for the next storage foundation. Core validates and interprets explicit mutable-record operations; neither
+source frontend nor Oxc has mutable-record lowering yet. Internal Rust storage handles must not
 be confused with a new public JS class/brand requirement.
 
 ## Values, identity and access
@@ -58,7 +57,7 @@ unsupported or unjustified reconstruction must remain an explicit admission gap.
 
 1. Typed storage API and small alias/error-state model: opaque handles, context
    validation, nested identity, explicit snapshots, typed writes and permissions.
-2. Core handle types/opcodes, whole-unit validator/type facts and interpreter
+2. Implemented Core handle types/opcodes, whole-unit validator/type facts and interpreter
    storage shared across call frames; keep all existing pure paths unchanged.
 3. Oxc object-field read/write and conversion helpers built entirely as ASTs,
    with guards matching the chosen public boundary and immediate panic effects.

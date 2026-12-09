@@ -216,7 +216,7 @@ precedence remains unchanged. Tests enforce the constructor invariant; actual
 Rust validator/type-fact preservation is still an open general proof obligation.
 
 
-### Prepared record-storage foundation
+### Record storage and ordered Core effects
 
 `CompilationUnit::record_storage()` creates a context-bound record heap with
 opaque read-only/read-write handles. Handles retain identity across reborrows;
@@ -225,9 +225,16 @@ child node. Explicit snapshots create immutable values; linking an existing
 node and storing a by-value payload are distinct operations. Validation precedes
 mutation, and foreign handles/profile-invalid payloads refuse.
 
-This API is prepared for the next mutable-storage stage. There are no storage
-Core opcodes, interpreter call-frame integration, Oxc effects or frontend borrow
-admission yet. The staged contract and remaining bridges are documented in
+`Type::RecordRef` and explicit allocate/project/read/write/link/share/snapshot
+opcodes validate against nominal layouts and access capabilities. Reference
+literals and reference-valued record fields refuse. Calls and simultaneous edge
+transfers preserve handles; a caller-owned `execute_in_storage` context retains
+prior writes after traps or budget exhaustion. Foreign unit/store/handle contexts
+refuse. `execute` creates a fresh context for local allocation.
+
+Oxc and both source frontends still refuse storage: this stage establishes
+reference execution, not mutable Rust or JavaScript admission. The staged
+contract and remaining bridges are documented in
 [`STORAGE-CONTRACT.md`](../../emitter/STORAGE-CONTRACT.md). Tests and the small
-`CoreRecordStorage.lean` alias/error-state model require their own verification;
+`CoreRecordStorage.lean` alias/error-state and `CoreStorageEffects.lean` typed-heap/action models require their own verification;
 they do not establish Rust borrow validity or native JavaScript heap semantics.
