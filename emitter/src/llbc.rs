@@ -102,6 +102,8 @@ pub struct Signature {
 
 #[derive(Deserialize)]
 pub struct TypeDeclaration {
+    #[serde(default)]
+    pub generics: Generics,
     pub def_id: Id,
     pub item_meta: ItemMeta,
     pub kind: Value,

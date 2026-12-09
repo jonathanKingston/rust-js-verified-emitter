@@ -4,6 +4,33 @@ use std::{
     env, fs,
     io::{self, BufRead},
 };
+fn record_json(
+    unit: &core_ir::CompilationUnit,
+    value: &Value,
+) -> Result<serde_json::Value, String> {
+    Ok(match value {
+        Value::Unit => serde_json::Value::Null,
+        Value::Bool(value) => (*value).into(),
+        Value::UInt { value, .. } => (*value).into(),
+        Value::Record(value) => {
+            let layout = unit
+                .records()
+                .get(value.record_id().0)
+                .ok_or("unknown record result")?;
+            if layout.fields.len() != value.fields().len() {
+                return Err("malformed record result".into());
+            }
+            serde_json::Value::Object(
+                layout
+                    .fields
+                    .iter()
+                    .zip(value.fields())
+                    .map(|(field, value)| Ok((field.name.clone(), record_json(unit, value)?)))
+                    .collect::<Result<_, String>>()?,
+            )
+        }
+    })
+}
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let [frontend, input, manifest]: [String; 3] = env::args()
         .skip(1)
@@ -45,9 +72,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Ok(Value::UInt { value, .. }) => println!("{value}"),
             Ok(Value::Bool(value)) => println!("{value}"),
             Ok(Value::Unit) => println!("unit"),
-            Ok(Value::Record(_)) => {
-                return Err("record results require the record diagnostic adapter".into());
-            }
+            Ok(value @ Value::Record(_)) => println!("{}", record_json(&unit, &value)?),
             Err(ExecutionError::Trap(_)) => println!("panic"),
             Err(error) => return Err(format!("reference execution: {error:?}").into()),
         }

@@ -30,6 +30,7 @@ def verify_browser(chrome, no_sandbox, profile):
             flags = ["--no-sandbox"] if no_sandbox else []
             root = f"http://127.0.0.1:{server.server_port}"
             checks = [
+                ("browser/llbc-records-test.html", "LLBC RECORDS PASS", "Chromium passed 48 freshly extracted LLBC record/nested-update cases."),
                 ("browser/record-values-test.html", "RECORD VALUES PASS", "Chromium passed immutable record snapshots, private calls, copy isolation and panic boundaries."),
                 ("browser/aeneas-calls-test.html", "CORE CALLS PASS", "Chromium passed 95 freshly extracted Aeneas call cases and boundary checks."),
                 ("browser/llbc-calls-test.html", "CORE CALLS PASS", "Chromium passed 95 freshly extracted LLBC call cases and boundary checks."),
@@ -257,10 +258,61 @@ def verify_records(bundle, native_env, temp):
     legacy = temp / "record-legacy.mjs"
     run([ROOT / "target/emitter/debug/llbc-emit-js", llbc, legacy, bindings])
     driver = temp / "record-native.rs"
-    driver.write_text('#[path=' + json.dumps(str(ROOT / "tools/record_value_fixture.rs")) + '] mod fixture;\n' + r'''use std::io::{self,BufRead};fn main(){std::panic::set_hook(Box::new(|_|{}));let _=fixture::empty();for line in io::stdin().lock().lines(){let line=line.unwrap();let args:Vec<_>=line.split_whitespace().collect();let result=std::panic::catch_unwind(||fixture::snapshot(args[0].parse().unwrap(),args[1].parse().unwrap()));match result{Ok(v)=>println!("{} {} {} {} {} {} {}",v.before.count,v.after.count,v.alias.count,v.observed,v.before.enabled,v.after.enabled,v.alias.enabled),Err(_)=>println!("panic")}}}''')
+    driver.write_text('#[path=' + json.dumps(str(ROOT / "tools/record_value_fixture.rs")) + '] mod fixture;\n' + r'''use std::io::{self,BufRead};fn main(){std::panic::set_hook(Box::new(|_|{}));let _=fixture::empty();let _=fixture::rewrite as fn(u32,bool,bool)->fixture::Snapshot;for line in io::stdin().lock().lines(){let line=line.unwrap();let args:Vec<_>=line.split_whitespace().collect();let result=std::panic::catch_unwind(||fixture::snapshot(args[0].parse().unwrap(),args[1].parse().unwrap()));match result{Ok(v)=>println!("{} {} {} {} {} {} {}",v.before.count,v.after.count,v.alias.count,v.observed,v.before.enabled,v.after.enabled,v.alias.enabled),Err(_)=>println!("panic")}}}''')
     native = temp / "record-native"
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on", driver, "-o", native], env=native_env)
     run(["node", "tools/record_values.mjs", native, records, legacy])
+    source_records = call_fixtures / "llbc-records.mjs"
+    source_rewrite = call_fixtures / "llbc-rewrite.mjs"
+    manifest = temp / "llbc-records.json"
+    manifest.write_text(json.dumps({"roots":["snapshot","empty"],"exports":[{"name":"snapshot","function":0},{"name":"empty","function":1}],"boundary":"checked_rust_scalars"}))
+    run([ROOT / "target/emitter/debug/scalar-unit-emit", "llbc", llbc, manifest, source_records])
+    run(["node", "tools/record_values.mjs", native, source_records])
+    rewrite_manifest = temp / "llbc-rewrite.json"
+    rewrite_manifest.write_text(json.dumps({"roots":["rewrite"],"exports":[{"name":"rewrite","function":0}],"boundary":"checked_rust_scalars"}))
+    run([ROOT / "target/emitter/debug/scalar-unit-emit", "llbc", llbc, rewrite_manifest, source_rewrite])
+    rewrite_bindings = temp / "rewrite-bindings.json"
+    rewrite_bindings.write_text('{"owned_collections":true,"export_only":["rewrite"]}')
+    legacy_rewrite = temp / "legacy-rewrite.mjs"
+    run([ROOT / "target/emitter/debug/llbc-emit-js", llbc, legacy_rewrite, rewrite_bindings])
+    rewrite_driver = temp / "rewrite-native.rs"
+    rewrite_driver.write_text(driver.read_text().replace('fixture::snapshot(args[0].parse().unwrap(),args[1].parse().unwrap())','fixture::rewrite(args[0].parse().unwrap(),args[1].parse().unwrap(),args[2].parse().unwrap())'))
+    native_rewrite = temp / "rewrite-native"
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on", rewrite_driver, "-o", native_rewrite], env=native_env)
+    keyword_source = temp / "record-keyword.rs"
+    keyword_source.write_text('pub struct Keyword {pub r#type:u32,pub r#default:bool} pub fn keywords(value:u32,flag:bool)->Keyword{let mut state=Keyword{r#type:value,r#default:flag};state.r#type+=1;state}')
+    keyword_llbc = extract_fixture("record_keyword", bundle, native_env, temp, keyword_source)
+    keyword_manifest = temp / "record-keyword.json"
+    keyword_manifest.write_text('{"roots":["keywords"],"exports":[{"name":"keywords","function":0}],"boundary":"checked_rust_scalars"}')
+    keyword_module = call_fixtures / "llbc-keywords.mjs"
+    run([ROOT / "target/emitter/debug/scalar-unit-emit", "llbc", keyword_llbc, keyword_manifest, keyword_module])
+    keyword_bindings = temp / "keyword-bindings.json"
+    keyword_bindings.write_text('{"owned_collections":true,"export_only":["keywords"]}')
+    keyword_legacy = temp / "keyword-legacy.mjs"
+    run([ROOT / "target/emitter/debug/llbc-emit-js", keyword_llbc, keyword_legacy, keyword_bindings])
+    keyword_driver = temp / "keyword-native.rs"
+    keyword_driver.write_text('#[path=' + json.dumps(str(keyword_source)) + '] mod fixture;\n' + r'''use std::io::{self,BufRead};fn main(){std::panic::set_hook(Box::new(|_|{}));for line in io::stdin().lock().lines(){let line=line.unwrap();let args:Vec<_>=line.split_whitespace().collect();let result=std::panic::catch_unwind(||fixture::keywords(args[0].parse().unwrap(),args[1].parse().unwrap()));match result{Ok(v)=>println!("{} {}",v.r#type,v.r#default),Err(_)=>println!("panic")}}}''')
+    keyword_native = temp / "keyword-native"
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on", keyword_driver, "-o", keyword_native], env=native_env)
+    config = temp / "record-source-config.json"
+    config.write_text(json.dumps({k:str(v) for k,v in {"snapshot":source_records,"rewrite":source_rewrite,"legacy":legacy_rewrite,"native_snapshot":native,"native_rewrite":native_rewrite,"checker":ROOT / "target/emitter/debug/scalar-unit-check","llbc":llbc,"snapshot_manifest":manifest,"rewrite_manifest":rewrite_manifest,"keyword":keyword_module,"keyword_legacy":keyword_legacy,"keyword_native":keyword_native,"keyword_llbc":keyword_llbc,"keyword_manifest":keyword_manifest}.items()}))
+    run(["node", "tools/llbc_records.mjs", config])
+    for name,source_text in [
+        ("record_drop", 'pub struct Guard { pub count: u32 } impl Drop for Guard {fn drop(&mut self) {}} pub fn make(count:u32)->Guard{Guard{count}}'),
+        ("record_borrow", 'pub struct Guard { pub count: u32 } pub fn make(count:u32)->Guard{let mut value=Guard{count};let reference=&mut value;reference.count+=1;value}'),
+    ]:
+        source = temp / f"{name}.rs"
+        source.write_text(source_text)
+        refused_llbc = extract_fixture(name, bundle, native_env, temp, source)
+        refused_manifest = temp / f"{name}.json"
+        refused_manifest.write_text('{"roots":["make"],"exports":[{"name":"make","function":0}],"boundary":"checked_rust_scalars"}')
+        refused_output = temp / f"{name}.mjs"
+        result = subprocess.run([ROOT / "target/emitter/debug/scalar-unit-emit", "llbc", refused_llbc, refused_manifest, refused_output], cwd=ROOT, text=True, capture_output=True)
+        assert result.returncode != 0 and not refused_output.exists(), name
+    print("Fresh record destructor and mutable-borrow source cases refused before output.", flush=True)
+
+    run(["node", "node_modules/typescript/bin/tsc", "--noEmit", "--strict", "--module", "NodeNext", "tools/llbc_record_types.mts"])
+
     run(["node", "node_modules/typescript/bin/tsc", "--noEmit", "--strict", "--module", "NodeNext", "tools/record_types.mts"])
 
 
