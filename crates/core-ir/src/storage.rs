@@ -103,6 +103,12 @@ impl RecordStorage {
             access,
         }
     }
+    pub(crate) fn is_for(&self, layouts: &Arc<[RecordLayout]>, profile: PointerWidth) -> bool {
+        Arc::ptr_eq(&self.layouts, layouts) && self.profile == profile
+    }
+    pub(crate) fn validate_handle(&self, handle: &RecordHandle) -> Result<(), StorageError> {
+        self.node(handle).map(|_| ())
+    }
     fn node(&self, handle: &RecordHandle) -> Result<&Node, StorageError> {
         if !Arc::ptr_eq(&self.owner, &handle.owner) {
             return Err(StorageError::ForeignHandle);
@@ -162,6 +168,7 @@ impl RecordStorage {
                         pending.push((child_slot, child.clone()));
                         Field::Record(child_slot)
                     }
+                    Value::RecordRef(_) => unreachable!("validated immutable record payload"),
                     scalar @ (Value::Unit | Value::Bool(_) | Value::UInt { .. }) => {
                         Field::Scalar(scalar.clone())
                     }
@@ -251,6 +258,7 @@ impl RecordStorage {
         let ty = self.field_type(handle, field)?;
         self.check(&value, ty)?;
         let field_value = match value {
+            Value::RecordRef(_) => unreachable!("validated immutable record payload"),
             Value::Record(value) => Field::Record(self.insert_value(value)),
             scalar @ (Value::Unit | Value::Bool(_) | Value::UInt { .. }) => Field::Scalar(scalar),
         };

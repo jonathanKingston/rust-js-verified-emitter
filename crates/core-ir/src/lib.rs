@@ -1,5 +1,5 @@
 //! Typed Core IR, structural validator and exact reference interpreter.
-//! Closed units add typed calls and immutable nominal records; mutable storage is separate.
+//! Closed units add typed calls, nominal values and explicit ordered record storage.
 #![doc = include_str!("../README.md")]
 
 use std::{
@@ -36,6 +36,10 @@ impl UInt {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Type {
+    RecordRef {
+        record: RecordId,
+        access: RecordAccess,
+    },
     Record(RecordId),
     Unit,
     UInt(UInt),
@@ -43,6 +47,7 @@ pub enum Type {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
+    RecordRef(RecordHandle),
     Record(RecordValue),
     Unit,
     UInt { ty: UInt, value: u64 },
@@ -58,13 +63,17 @@ impl Value {
             Self::Bool(_) => Type::Bool,
             Self::Unit => Type::Unit,
             Self::Record(value) => Type::Record(value.record_id()),
+            Self::RecordRef(handle) => Type::RecordRef {
+                record: handle.record_id(),
+                access: handle.access(),
+            },
         }
     }
     fn in_range(&self, profile: PointerWidth) -> bool {
         match self {
             Self::UInt { ty, value } => u128::from(*value) < ty.modulus(profile),
             Self::Bool(_) | Self::Unit => true,
-            Self::Record(_) => false, // aggregate literals must use typed record operations
+            Self::RecordRef(_) | Self::Record(_) => false, // aggregate literals must use typed record operations
         }
     }
 }
@@ -104,6 +113,31 @@ pub enum Trap {
 
 #[derive(Debug, Clone)]
 pub enum Operation {
+    /// Explicit mutable identity; this is not an immutable record copy.
+    RecordAllocate {
+        value: ValueId,
+        access: RecordAccess,
+    },
+    RecordProject {
+        record: ValueId,
+        field: usize,
+    },
+    RecordRead {
+        record: ValueId,
+        field: usize,
+    },
+    RecordWrite {
+        record: ValueId,
+        field: usize,
+        value: ValueId,
+    },
+    RecordLink {
+        record: ValueId,
+        field: usize,
+        value: ValueId,
+    },
+    RecordSnapshot(ValueId),
+    RecordShare(ValueId),
     Record {
         record: RecordId,
         fields: Vec<ValueId>,
@@ -178,6 +212,16 @@ pub struct Function {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ValidationError {
+    ExpectedRecordReference(ValueId),
+    ReadOnlyReference(ValueId),
+    ExpectedScalarField {
+        record: RecordId,
+        field: usize,
+    },
+    ExpectedRecordField {
+        record: RecordId,
+        field: usize,
+    },
     UnknownRecord(RecordId),
     ExpectedRecord(ValueId),
     RecordArity(RecordId),
@@ -240,7 +284,7 @@ impl Function {
         records: &Arc<[RecordLayout]>,
     ) -> Result<ValidatedFunction, ValidationError> {
         let check_type = |ty: Type| -> Result<(), ValidationError> {
-            if let Type::Record(id) = ty {
+            if let Type::Record(id) | Type::RecordRef { record: id, .. } = ty {
                 records
                     .get(id.0)
                     .ok_or(ValidationError::UnknownRecord(id))?;
@@ -341,6 +385,28 @@ fn expect(
     }
     Ok(())
 }
+fn reference_type(
+    local: &BTreeMap<ValueId, Type>,
+    value: ValueId,
+) -> Result<(RecordId, RecordAccess), ValidationError> {
+    match lookup(local, value)? {
+        Type::RecordRef { record, access } => Ok((record, access)),
+        _ => Err(ValidationError::ExpectedRecordReference(value)),
+    }
+}
+fn storage_field_type(
+    records: &[RecordLayout],
+    record: RecordId,
+    field: usize,
+) -> Result<Type, ValidationError> {
+    records
+        .get(record.0)
+        .ok_or(ValidationError::UnknownRecord(record))?
+        .fields
+        .get(field)
+        .map(|f| f.ty)
+        .ok_or(ValidationError::UnknownField { record, field })
+}
 fn operation_type(
     op: &Operation,
     local: &BTreeMap<ValueId, Type>,
@@ -349,6 +415,75 @@ fn operation_type(
     records: &[RecordLayout],
 ) -> Result<Type, ValidationError> {
     Ok(match *op {
+        Operation::RecordAllocate { value, access } => {
+            let Type::Record(record) = lookup(local, value)? else {
+                return Err(ValidationError::ExpectedRecord(value));
+            };
+            Type::RecordRef { record, access }
+        }
+        Operation::RecordSnapshot(value) => {
+            let (record, _) = reference_type(local, value)?;
+            Type::Record(record)
+        }
+        Operation::RecordShare(value) => {
+            let (record, _) = reference_type(local, value)?;
+            Type::RecordRef {
+                record,
+                access: RecordAccess::ReadOnly,
+            }
+        }
+        Operation::RecordProject { record, field } => {
+            let (id, access) = reference_type(local, record)?;
+            let Type::Record(child) = storage_field_type(records, id, field)? else {
+                return Err(ValidationError::ExpectedRecordField { record: id, field });
+            };
+            Type::RecordRef {
+                record: child,
+                access,
+            }
+        }
+        Operation::RecordRead { record, field } => {
+            let (id, _) = reference_type(local, record)?;
+            let ty = storage_field_type(records, id, field)?;
+            if matches!(ty, Type::Record(_) | Type::RecordRef { .. }) {
+                return Err(ValidationError::ExpectedScalarField { record: id, field });
+            }
+            ty
+        }
+        Operation::RecordWrite {
+            record,
+            field,
+            value,
+        } => {
+            let (id, access) = reference_type(local, record)?;
+            if access != RecordAccess::ReadWrite {
+                return Err(ValidationError::ReadOnlyReference(record));
+            }
+            expect(local, value, storage_field_type(records, id, field)?)?;
+            Type::Unit
+        }
+        Operation::RecordLink {
+            record,
+            field,
+            value,
+        } => {
+            let (id, access) = reference_type(local, record)?;
+            if access != RecordAccess::ReadWrite {
+                return Err(ValidationError::ReadOnlyReference(record));
+            }
+            let Type::Record(child) = storage_field_type(records, id, field)? else {
+                return Err(ValidationError::ExpectedRecordField { record: id, field });
+            };
+            expect(
+                local,
+                value,
+                Type::RecordRef {
+                    record: child,
+                    access: RecordAccess::ReadWrite,
+                },
+            )?;
+            Type::Unit
+        }
         Operation::Record { record, ref fields } => {
             let layout = records
                 .get(record.0)
@@ -434,7 +569,7 @@ fn operation_type(
             left,
             right,
         } => {
-            if matches!(ty, Type::Record(_)) {
+            if matches!(ty, Type::Record(_) | Type::RecordRef { .. }) {
                 return Err(ValidationError::InvalidComparison);
             }
             if matches!(ty, Type::Bool | Type::Unit)
@@ -457,6 +592,9 @@ fn operation_type(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExecutionError {
+    StorageContextRequired,
+    StorageContextMismatch,
+    Storage(StorageError),
     UnknownFunction(FunctionId),
     CallContextRequired(FunctionId),
     StepLimit,
@@ -498,7 +636,7 @@ impl ValidatedFunction {
         self.profile
     }
     pub fn execute(&self, arguments: &[Value]) -> Result<Value, ExecutionError> {
-        self.execute_in(arguments, None, None)
+        self.execute_in(arguments, None, None, None)
     }
     /// Bounded reference execution, including cyclic control. A step is one instruction or terminator.
     pub fn execute_with_fuel(
@@ -506,15 +644,16 @@ impl ValidatedFunction {
         arguments: &[Value],
         fuel: usize,
     ) -> Result<Value, ExecutionError> {
-        self.execute_in(arguments, None, Some(fuel))
+        self.execute_in(arguments, None, Some(fuel), None)
     }
     fn execute_in<'a>(
         &'a self,
         arguments: &[Value],
         functions: Option<&'a [ValidatedFunction]>,
         mut fuel: Option<usize>,
+        mut storage: Option<&mut RecordStorage>,
     ) -> Result<Value, ExecutionError> {
-        let mut stack = vec![Frame::new(self, arguments, None)?];
+        let mut stack = vec![Frame::new(self, arguments, None, storage.as_deref())?];
         loop {
             if let Some(remaining) = &mut fuel {
                 if *remaining == 0 {
@@ -541,14 +680,27 @@ impl ValidatedFunction {
                         .map(|id| frame.values[id].clone())
                         .collect();
                     let return_to = instruction.result;
-                    stack.push(Frame::new(callee, &arguments, Some(return_to))?);
+                    stack.push(Frame::new(
+                        callee,
+                        &arguments,
+                        Some(return_to),
+                        storage.as_deref(),
+                    )?);
                 } else {
-                    let value = evaluate(
+                    let value = if let Some(result) = evaluate_storage(
                         &instruction.operation,
                         &frame.values,
-                        frame.function.profile,
-                    )
-                    .map_err(ExecutionError::Trap)?;
+                        storage.as_deref_mut(),
+                    ) {
+                        result?
+                    } else {
+                        evaluate(
+                            &instruction.operation,
+                            &frame.values,
+                            frame.function.profile,
+                        )
+                        .map_err(ExecutionError::Trap)?
+                    };
                     frame.values.insert(instruction.result, value);
                 }
                 continue;
@@ -608,6 +760,7 @@ impl<'a> Frame<'a> {
         function: &'a ValidatedFunction,
         arguments: &[Value],
         return_to: Option<ValueId>,
+        storage: Option<&RecordStorage>,
     ) -> Result<Self, ExecutionError> {
         if arguments.len() != function.function.parameters.len() {
             return Err(ExecutionError::ArgumentCount);
@@ -623,6 +776,13 @@ impl<'a> Frame<'a> {
                     expected,
                     actual: value.ty(),
                 });
+            }
+            if let Value::RecordRef(handle) = value {
+                storage
+                    .ok_or(ExecutionError::StorageContextRequired)?
+                    .validate_handle(handle)
+                    .map_err(ExecutionError::Storage)?;
+                continue;
             }
             match records::check_value(value, expected, &function.records, function.profile) {
                 Ok(()) => {}
@@ -652,7 +812,7 @@ impl<'a> Frame<'a> {
 fn integer(value: &Value) -> u128 {
     match value {
         Value::UInt { value, .. } => u128::from(*value),
-        Value::Bool(_) | Value::Unit | Value::Record(_) => {
+        Value::Bool(_) | Value::Unit | Value::Record(_) | Value::RecordRef(_) => {
             unreachable!("validated unsigned operand")
         }
     }
@@ -660,10 +820,82 @@ fn integer(value: &Value) -> u128 {
 fn boolean(value: &Value) -> bool {
     match value {
         Value::Bool(value) => *value,
-        Value::UInt { .. } | Value::Unit | Value::Record(_) => {
+        Value::UInt { .. } | Value::Unit | Value::Record(_) | Value::RecordRef(_) => {
             unreachable!("validated Boolean operand")
         }
     }
+}
+fn evaluate_storage(
+    op: &Operation,
+    values: &BTreeMap<ValueId, Value>,
+    storage: Option<&mut RecordStorage>,
+) -> Option<Result<Value, ExecutionError>> {
+    if !matches!(
+        op,
+        Operation::RecordAllocate { .. }
+            | Operation::RecordProject { .. }
+            | Operation::RecordRead { .. }
+            | Operation::RecordWrite { .. }
+            | Operation::RecordLink { .. }
+            | Operation::RecordSnapshot(_)
+            | Operation::RecordShare(_)
+    ) {
+        return None;
+    }
+    Some((|| {
+        let storage = storage.ok_or(ExecutionError::StorageContextRequired)?;
+        let handle = |id: &ValueId| {
+            let Value::RecordRef(handle) = &values[id] else {
+                unreachable!("validated reference operand")
+            };
+            handle
+        };
+        Ok(match *op {
+            Operation::RecordAllocate { value, access } => {
+                let Value::Record(value) = &values[&value] else {
+                    unreachable!("validated record allocation")
+                };
+                Value::RecordRef(
+                    storage
+                        .allocate(value.record_id(), value.fields().to_vec(), access)
+                        .map_err(ExecutionError::Storage)?,
+                )
+            }
+            Operation::RecordProject { record, field } => Value::RecordRef(
+                storage
+                    .project(handle(&record), field)
+                    .map_err(ExecutionError::Storage)?,
+            ),
+            Operation::RecordRead { record, field } => storage
+                .read_scalar(handle(&record), field)
+                .map_err(ExecutionError::Storage)?,
+            Operation::RecordWrite {
+                record,
+                field,
+                value,
+            } => {
+                storage
+                    .write_value(handle(&record), field, values[&value].clone())
+                    .map_err(ExecutionError::Storage)?;
+                Value::Unit
+            }
+            Operation::RecordLink {
+                record,
+                field,
+                value,
+            } => {
+                storage
+                    .replace_record_field(handle(&record), field, handle(&value))
+                    .map_err(ExecutionError::Storage)?;
+                Value::Unit
+            }
+            Operation::RecordSnapshot(record) => storage
+                .snapshot(handle(&record))
+                .map_err(ExecutionError::Storage)?,
+            Operation::RecordShare(record) => Value::RecordRef(handle(&record).shared()),
+            _ => unreachable!("storage opcode checked above"),
+        })
+    })())
 }
 fn evaluate(
     op: &Operation,
@@ -692,6 +924,13 @@ fn evaluate(
             fields[field] = values[&value].clone();
             Value::record(record.record_id(), fields)
         }
+        Operation::RecordAllocate { .. }
+        | Operation::RecordProject { .. }
+        | Operation::RecordRead { .. }
+        | Operation::RecordWrite { .. }
+        | Operation::RecordLink { .. }
+        | Operation::RecordSnapshot(_)
+        | Operation::RecordShare(_) => unreachable!("storage uses explicit context dispatcher"),
         Operation::Call { .. } => unreachable!("calls use the explicit frame dispatcher"),
         Operation::Literal(ref value) => value.clone(),
         Operation::Copy(id) => values[&id].clone(),
@@ -751,7 +990,9 @@ fn evaluate(
         } => {
             let (a, b) = match ty {
                 Type::Unit => (0, 0),
-                Type::Record(_) => unreachable!("record comparisons refuse validation"),
+                Type::Record(_) | Type::RecordRef { .. } => {
+                    unreachable!("record comparisons refuse validation")
+                }
                 Type::UInt(_) => (integer(&values[&left]), integer(&values[&right])),
                 Type::Bool => (
                     u128::from(boolean(&values[&left])),

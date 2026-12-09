@@ -9,6 +9,9 @@ fn record_json(
     value: &Value,
 ) -> Result<serde_json::Value, String> {
     Ok(match value {
+        Value::RecordRef(_) => {
+            return Err("storage references require a separate diagnostic ABI".into());
+        }
         Value::Unit => serde_json::Value::Null,
         Value::Bool(value) => (*value).into(),
         Value::UInt { value, .. } => (*value).into(),
@@ -73,6 +76,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Ok(Value::Bool(value)) => println!("{value}"),
             Ok(Value::Unit) => println!("unit"),
             Ok(value @ Value::Record(_)) => println!("{}", record_json(&unit, &value)?),
+            Ok(Value::RecordRef(_)) => {
+                return Err("storage references require a separate diagnostic ABI".into());
+            }
             Err(ExecutionError::Trap(_)) => println!("panic"),
             Err(error) => return Err(format!("reference execution: {error:?}").into()),
         }
