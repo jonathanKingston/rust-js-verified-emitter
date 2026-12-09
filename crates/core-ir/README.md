@@ -1,12 +1,12 @@
-# Typed scalar Core IR
+# Typed Core IR
 
-A standalone, dependency-free Rust crate for shared scalar semantics. The opt-in LLBC and Aeneas paths consume it through a frontend-independent
+A standalone, dependency-free Rust crate for shared scalar and immutable record semantics. The opt-in LLBC and Aeneas paths consume it through a frontend-independent
 compilation unit. It does not depend on Oxc; JavaScript construction belongs to
 the separate backend. Production defaults remain on the existing emitter.
 
 ## Types and operations
 
-`Type` is Unit, Boolean or unsigned u8/u32/usize. Every validated function has an explicit
+`Type` is Unit, Boolean, unsigned u8/u32/usize, or a nominal `RecordId`. Every validated function has an explicit
 `PointerWidth::Bits32` or `Bits64` profile; usize is never inferred from the machine
 running the interpreter. Signatures, block parameters and values carry types.
 
@@ -156,3 +156,37 @@ saved-operand transfer, result-slot restoration and error-unwinding model facts.
 They do not prove the Rust signature/validator implementation, explicit-stack
 step simulation, recursive termination, source resolution or any native JS/Oxc
 bridge. Tests include independent native Rust controls and invalid contexts.
+
+
+## Immutable nominal records and validation facts
+
+`CompilationUnit::validate_with_records` consumes raw functions and an ordered
+record-layout table. Field types may refer to any table index; iterative graph
+validation rejects missing IDs and by-value cycles without assuming declaration
+order. Labels must be unique within a layout. IDs are nominal: equal field shapes
+do not make two record types interchangeable.
+
+`Operation::Record`, `RecordField` and `RecordUpdate` construct, project and
+functionally replace one field. Arity, field bounds and field types are checked,
+including unused operations and unreachable blocks. Record comparison and raw
+aggregate literals refuse. `Copy`, calls and edge transfer retain immutable value
+semantics; an update never writes through an earlier value or saved alias.
+Mutable borrows/storage are not represented by these operations.
+
+`Value` is Clone rather than Copy. Record payloads share opaque immutable storage;
+public accessors expose only read-only fields and the nominal ID. The interpreter
+validates argument shape, nested nominal types and all integer ranges iteratively,
+using the function's explicit pointer profile. Scalar consumers can borrow input
+slices; there is no host-width fallback or JavaScript representation in Core.
+
+The validator retains block-local type maps behind `value_type(block,value)`.
+Backends consume these facts rather than guessing a projection's record layout.
+Facts belong to the immutable validated function and are recomputed when a raw
+clone is validated. Standalone validation has no record table; contextual handles
+cannot be repackaged through the call-free constructor under another layout.
+
+`CoreRecords.lean` proves typed construct/project/update, untouched-field,
+last-write and saved-copy laws in a small dependent-record model. Its extensionality
+lemma and laws are kernel checked without custom axioms or sorry. Actual Rust
+layout validation, type-fact soundness, SSA/alias preservation, reference storage,
+source-to-Core and native target representation remain open proof obligations.

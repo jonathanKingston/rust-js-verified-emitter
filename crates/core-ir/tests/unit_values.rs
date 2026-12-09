@@ -91,13 +91,16 @@ fn unit_copy_transfer_and_checked_effects_preserve_types_and_order() {
         ty: UInt::U32,
         value: u32::MAX.into(),
     };
-    assert_eq!(f.execute(&[max, Value::Bool(false)]), Ok(Value::Unit));
     assert_eq!(
-        f.execute(&[max, Value::Bool(true)]),
+        f.execute(&[max.clone(), Value::Bool(false)]),
+        Ok(Value::Unit)
+    );
+    assert_eq!(
+        f.execute(&[max.clone(), Value::Bool(true)]),
         Err(ExecutionError::Trap(Trap::Overflow))
     );
     assert!(matches!(
-        f.execute(&[max, Value::Unit]),
+        f.execute(&[max.clone(), Value::Unit]),
         Err(ExecutionError::ArgumentType { .. })
     ));
     let mut bad = f.ir().clone();

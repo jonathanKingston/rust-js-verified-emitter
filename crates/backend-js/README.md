@@ -145,3 +145,31 @@ harnesses, not compiler frontend adapters or application packaging. The full
 verifier emits their modules under ignored `target/browser-fixtures`, then checks
 95 call/recursion cases in Chromium in addition to Node/native Rust controls.
 Neither source frontend admits Rust helper calls through this API yet.
+
+
+## Immutable record values
+
+Whole-unit lowering admits validated nominal records with u32/Boolean/Unit or
+nested record fields. Private representations are dense arrays with statically
+validated ordinal accesses. Updates construct a fresh array; they do not mutate
+saved values. Validation-derived block type facts select each update's layout.
+There is no arbitrary property-read or source-snippet API.
+
+Public record results are converted to fresh named objects by one AST-built
+helper per layout. Helpers support forward layout references through pure
+function groups and create independent nested public values even when internal
+immutable storage is shared. Computed string keys keep labels as data, including
+prototype-sensitive spellings; source frontends still apply their own admission
+policy. Public record parameters, unsupported widths and reference storage refuse.
+The scalar-only allocation/emission path is unchanged.
+
+The diagnostic record fixture is handbuilt Core, compared with independent native
+Rust and the legacy emitter; it is not record source-frontend lowering. Both new
+source adapters still refuse record syntax. Tests cover private calls, snapshots,
+copy isolation, empty records, signed zero, overflow, guard order and helper
+privacy. Public declarations use a shared Rust printer with escaped field labels
+and hygienic type aliases; runtime JS remains entirely Oxc built.
+
+`CoreRecords.lean` supplies initial immutable-value model laws. Actual Core type
+facts, array/object conversion, alias/heap/source mapping and printer/native-JS
+bridges remain unproved. No record benchmark or new performance claim is made.

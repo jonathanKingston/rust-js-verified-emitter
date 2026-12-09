@@ -2,6 +2,7 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import argparse
+import json
 import os
 import re
 import shutil
@@ -29,6 +30,7 @@ def verify_browser(chrome, no_sandbox, profile):
             flags = ["--no-sandbox"] if no_sandbox else []
             root = f"http://127.0.0.1:{server.server_port}"
             checks = [
+                ("browser/record-values-test.html", "RECORD VALUES PASS", "Chromium passed immutable record snapshots, private calls, copy isolation and panic boundaries."),
                 ("browser/aeneas-calls-test.html", "CORE CALLS PASS", "Chromium passed 95 freshly extracted Aeneas call cases and boundary checks."),
                 ("browser/llbc-calls-test.html", "CORE CALLS PASS", "Chromium passed 95 freshly extracted LLBC call cases and boundary checks."),
                 ("browser/core-calls-test.html", "CORE CALLS PASS", "Chromium passed 95 typed-call, recursive-frame and private Unit-argument cases."),
@@ -243,6 +245,25 @@ def verify_dom_rust_types(rust_env, temp):
     print("Rust rejected using an Event where an Element operation is required.")
 
 
+def verify_records(bundle, native_env, temp):
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    call_fixtures = ROOT / "target/browser-fixtures"
+    call_fixtures.mkdir(parents=True, exist_ok=True)
+    records = call_fixtures / "records.mjs"
+    run(["cargo", "run", "--quiet", "--locked", "--manifest-path", "emitter/Cargo.toml", "--target-dir", ROOT / "target/lint", "--example", "record-fixture", "--", records])
+    llbc = extract_fixture("record_value_fixture", bundle, native_env, temp)
+    bindings = temp / "record-bindings.json"
+    bindings.write_text('{"owned_collections":true,"export_only":["snapshot","empty"]}')
+    legacy = temp / "record-legacy.mjs"
+    run([ROOT / "target/emitter/debug/llbc-emit-js", llbc, legacy, bindings])
+    driver = temp / "record-native.rs"
+    driver.write_text('#[path=' + json.dumps(str(ROOT / "tools/record_value_fixture.rs")) + '] mod fixture;\n' + r'''use std::io::{self,BufRead};fn main(){std::panic::set_hook(Box::new(|_|{}));let _=fixture::empty();for line in io::stdin().lock().lines(){let line=line.unwrap();let args:Vec<_>=line.split_whitespace().collect();let result=std::panic::catch_unwind(||fixture::snapshot(args[0].parse().unwrap(),args[1].parse().unwrap()));match result{Ok(v)=>println!("{} {} {} {} {} {} {}",v.before.count,v.after.count,v.alias.count,v.observed,v.before.enabled,v.after.enabled,v.alias.enabled),Err(_)=>println!("panic")}}}''')
+    native = temp / "record-native"
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on", driver, "-o", native], env=native_env)
+    run(["node", "tools/record_values.mjs", native, records, legacy])
+    run(["node", "node_modules/typescript/bin/tsc", "--noEmit", "--strict", "--module", "NodeNext", "tools/record_types.mts"])
+
+
 def main():
     parser = argparse.ArgumentParser(description="Check Rust, generated JavaScript, Lean and the DOM.")
     parser.add_argument("--aeneas-dir", type=Path, required=True, help="unpacked pinned Aeneas release")
@@ -302,6 +323,7 @@ def main():
         for case in ["chain", "triangular", "parity"]:
             with (call_fixtures / f"calls-{case}.mjs").open("w") as output:
                 run(["cargo", "run", "--quiet", "--locked", "--manifest-path", "crates/backend-js/Cargo.toml", "--target-dir", ROOT / "target/lint", "--example", "call-fixtures", "--", case], stdout=output)
+        verify_records(bundle, native_env, temp)
         verify_browser(args.chrome, args.chrome_no_sandbox, temp / "profile")
 
 

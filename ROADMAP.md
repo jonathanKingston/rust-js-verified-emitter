@@ -59,7 +59,7 @@ compiler preservation.
 | Literal u32 matches with evaluated-once subjects | Implemented for call-free scalar subjects | Implemented for literal matchers with an exhaustive fallback | Helper calls require closed-unit mode; borrowed subjects require reference lowering; resource limits remain |
 | Unit values and unit-returning functions | Implemented | Implemented with source certificates | Public Unit arguments stay rejected, matching legacy; general environment/representation proofs remain open |
 | Direct calls and unit-returning helpers | Implemented for local nongeneric scalar helpers, including self/mutual recursion; cleanup effects refuse | Implemented for closed monomorphic scalar declarations, including partial_fixpoint recursion, with compositional body/callee certificates | General recursive module/source-to-Core preservation and resource equivalence remain open |
-| Scalar records, projections and local mutable borrows | Missing | Missing | Shared record/reference representation and alias-preserving mutation |
+| Scalar records, projections and local mutable borrows | Source lowering missing | Source lowering missing | Immutable nominal Core/Oxc record values, projections, updates and named result conversion implemented; mutable storage and alias-preserving frontend lowering remain |
 | Fixed arrays, borrowed bytes/slices, u8 and bounded usize uses | Missing | Missing | Types, indexing/bounds, casts, lengths and alias/slice lifetime semantics |
 | Structured loops, break and continue | Missing | Missing | Cyclic/control IR, structured target lowering, loop-carried values |
 | Owned strings/vectors and supported clone/drop operations | Missing | Missing | Text/collection operations and ownership/alias contracts used by TodoMVC |

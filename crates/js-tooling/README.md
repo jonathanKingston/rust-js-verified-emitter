@@ -137,3 +137,14 @@ In particular, a constant initializer cannot call a later group whose body would
 read that uninitialized constant. This supplies mutual recursion without broadly
 relaxing the existing initialization checks. Model-to-native scope preservation
 remains an open proof obligation.
+
+
+## Record construction
+
+`Expr::record` builds a dense array with no holes/spreads. `record_field` admits
+only an exact constant ordinal; callers cannot supply a property expression or
+read a constructor/prototype by name. `Expr::object` builds computed string-key
+properties from data labels and rejects duplicates. Oxc handles string escaping;
+`__proto__` remains an own data property rather than prototype-setter syntax.
+All value/base expressions receive the existing owner, scope and initialization
+checks. These are construction forms, not raw-source or arbitrary-global escapes.

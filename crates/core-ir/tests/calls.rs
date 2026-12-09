@@ -154,10 +154,13 @@ fn every_callee_uses_the_units_explicit_pointer_profile() {
         value: 1u64 << 40,
     };
     let wide = unit(fixtures::usize_call(), PointerWidth::Bits64).unwrap();
-    assert_eq!(wide.execute(FunctionId(0), &[x], 10), Ok(x));
+    assert_eq!(
+        wide.execute(FunctionId(0), std::slice::from_ref(&x), 10),
+        Ok(x.clone())
+    );
     let narrow = unit(fixtures::usize_call(), PointerWidth::Bits32).unwrap();
     assert!(matches!(
-        narrow.execute(FunctionId(0), &[x], 10),
+        narrow.execute(FunctionId(0), std::slice::from_ref(&x), 10),
         Err(ExecutionError::ArgumentOutOfRange { index: 0 })
     ));
 }

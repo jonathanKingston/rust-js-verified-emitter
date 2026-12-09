@@ -5,3 +5,5 @@ pub mod llbc;
 pub mod scalar_core;
 
 mod llbc_unit;
+
+pub mod declarations;

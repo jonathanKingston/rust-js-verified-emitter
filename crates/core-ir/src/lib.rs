@@ -1,10 +1,11 @@
-//! Typed scalar Core IR, structural validator and exact reference interpreter.
-//! Closed units add typed calls; source adapters, targets and heap values live outside Core.
+//! Typed Core IR, structural validator and exact reference interpreter.
+//! Closed units add typed calls and immutable nominal records; mutable storage is separate.
 #![doc = include_str!("../README.md")]
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
+    sync::Arc,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,28 +36,35 @@ impl UInt {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Type {
+    Record(RecordId),
     Unit,
     UInt(UInt),
     Bool,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
+    Record(RecordValue),
     Unit,
     UInt { ty: UInt, value: u64 },
     Bool(bool),
 }
 impl Value {
-    pub fn ty(self) -> Type {
+    pub fn record(record: RecordId, fields: Vec<Value>) -> Self {
+        Self::Record(RecordValue::new(record, fields))
+    }
+    pub fn ty(&self) -> Type {
         match self {
-            Self::UInt { ty, .. } => Type::UInt(ty),
+            Self::UInt { ty, .. } => Type::UInt(*ty),
             Self::Bool(_) => Type::Bool,
             Self::Unit => Type::Unit,
+            Self::Record(value) => Type::Record(value.record_id()),
         }
     }
-    fn in_range(self, profile: PointerWidth) -> bool {
+    fn in_range(&self, profile: PointerWidth) -> bool {
         match self {
-            Self::UInt { ty, value } => u128::from(value) < ty.modulus(profile),
+            Self::UInt { ty, value } => u128::from(*value) < ty.modulus(profile),
             Self::Bool(_) | Self::Unit => true,
+            Self::Record(_) => false, // aggregate literals must use typed record operations
         }
     }
 }
@@ -96,6 +104,19 @@ pub enum Trap {
 
 #[derive(Debug, Clone)]
 pub enum Operation {
+    Record {
+        record: RecordId,
+        fields: Vec<ValueId>,
+    },
+    RecordField {
+        record: ValueId,
+        field: usize,
+    },
+    RecordUpdate {
+        record: ValueId,
+        field: usize,
+        value: ValueId,
+    },
     Call {
         function: FunctionId,
         arguments: Vec<ValueId>,
@@ -157,6 +178,13 @@ pub struct Function {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ValidationError {
+    UnknownRecord(RecordId),
+    ExpectedRecord(ValueId),
+    RecordArity(RecordId),
+    UnknownField {
+        record: RecordId,
+        field: usize,
+    },
     UnknownFunction(FunctionId),
     CallArity {
         function: FunctionId,
@@ -198,6 +226,8 @@ impl std::error::Error for ValidationError {}
 pub struct ValidatedFunction {
     function: Function,
     profile: PointerWidth,
+    records: Arc<[RecordLayout]>,
+    types: Vec<BTreeMap<ValueId, Type>>,
 }
 impl Function {
     /// Validate every block, including unreachable ones. IDs are globally unique,
@@ -205,13 +235,26 @@ impl Function {
     /// Forward-only edges establish intraprocedural termination. Calls require
     /// closed-unit validation and an explicit reference execution budget.
     pub fn validate(self, profile: PointerWidth) -> Result<ValidatedFunction, ValidationError> {
-        self.validate_in(profile, &[])
+        self.validate_in(profile, &[], &Arc::from([]))
     }
     fn validate_in(
         self,
         profile: PointerWidth,
         signatures: &[Signature],
+        records: &Arc<[RecordLayout]>,
     ) -> Result<ValidatedFunction, ValidationError> {
+        let check_type = |ty: Type| -> Result<(), ValidationError> {
+            if let Type::Record(id) = ty {
+                records
+                    .get(id.0)
+                    .ok_or(ValidationError::UnknownRecord(id))?;
+            }
+            Ok(())
+        };
+        check_type(self.result)?;
+        for ty in &self.parameters {
+            check_type(*ty)?;
+        }
         let entry = self.blocks.first().ok_or(ValidationError::NoEntry)?;
         if entry
             .parameters
@@ -223,13 +266,17 @@ impl Function {
             return Err(ValidationError::EntrySignature);
         }
         let mut defined = BTreeSet::new();
+        let mut types = vec![];
         for (index, block) in self.blocks.iter().enumerate() {
             let mut local = BTreeMap::new();
             for &(id, ty) in &block.parameters {
+                check_type(ty)?;
                 bind(&mut defined, &mut local, id, ty)?;
             }
             for instruction in &block.instructions {
-                let ty = operation_type(&instruction.operation, &local, profile, signatures)?;
+                let ty =
+                    operation_type(&instruction.operation, &local, profile, signatures, records)?;
+                check_type(ty)?;
                 bind(&mut defined, &mut local, instruction.result, ty)?;
             }
             let edge = |edge: &Edge| -> Result<(), ValidationError> {
@@ -261,10 +308,13 @@ impl Function {
                 }
                 Terminator::Trap(_) => {}
             }
+            types.push(local);
         }
         Ok(ValidatedFunction {
             function: self,
             profile,
+            records: Arc::clone(records),
+            types,
         })
     }
 }
@@ -306,8 +356,51 @@ fn operation_type(
     local: &BTreeMap<ValueId, Type>,
     profile: PointerWidth,
     signatures: &[Signature],
+    records: &[RecordLayout],
 ) -> Result<Type, ValidationError> {
     Ok(match *op {
+        Operation::Record { record, ref fields } => {
+            let layout = records
+                .get(record.0)
+                .ok_or(ValidationError::UnknownRecord(record))?;
+            if fields.len() != layout.fields.len() {
+                return Err(ValidationError::RecordArity(record));
+            }
+            for (&value, field) in fields.iter().zip(&layout.fields) {
+                expect(local, value, field.ty)?;
+            }
+            Type::Record(record)
+        }
+        Operation::RecordField { record, field } => {
+            let Type::Record(id) = lookup(local, record)? else {
+                return Err(ValidationError::ExpectedRecord(record));
+            };
+            records
+                .get(id.0)
+                .ok_or(ValidationError::UnknownRecord(id))?
+                .fields
+                .get(field)
+                .ok_or(ValidationError::UnknownField { record: id, field })?
+                .ty
+        }
+        Operation::RecordUpdate {
+            record,
+            field,
+            value,
+        } => {
+            let Type::Record(id) = lookup(local, record)? else {
+                return Err(ValidationError::ExpectedRecord(record));
+            };
+            let ty = records
+                .get(id.0)
+                .ok_or(ValidationError::UnknownRecord(id))?
+                .fields
+                .get(field)
+                .ok_or(ValidationError::UnknownField { record: id, field })?
+                .ty;
+            expect(local, value, ty)?;
+            Type::Record(id)
+        }
         Operation::Call {
             function,
             ref arguments,
@@ -327,7 +420,7 @@ fn operation_type(
             }
             signature.result
         }
-        Operation::Literal(value) => {
+        Operation::Literal(ref value) => {
             if !value.in_range(profile) {
                 return Err(ValidationError::LiteralOutOfRange);
             }
@@ -351,6 +444,9 @@ fn operation_type(
             left,
             right,
         } => {
+            if matches!(ty, Type::Record(_)) {
+                return Err(ValidationError::InvalidComparison);
+            }
             if matches!(ty, Type::Bool | Type::Unit)
                 && !matches!(op, Comparison::Equal | Comparison::NotEqual)
             {
@@ -375,6 +471,9 @@ pub enum ExecutionError {
     CallContextRequired(FunctionId),
     StepLimit,
     ArgumentCount,
+    ArgumentShape {
+        index: usize,
+    },
     ArgumentType {
         index: usize,
         expected: Type,
@@ -400,6 +499,10 @@ impl ValidatedFunction {
     /// ```
     pub fn ir(&self) -> &Function {
         &self.function
+    }
+    /// Facts reconstructed by validation, scoped to the original immutable block.
+    pub fn value_type(&self, block: BlockId, value: ValueId) -> Option<Type> {
+        self.types.get(block.0)?.get(&value).copied()
     }
     pub fn profile(&self) -> PointerWidth {
         self.profile
@@ -435,7 +538,10 @@ impl ValidatedFunction {
                     let callee = functions
                         .get(function.0)
                         .ok_or(ExecutionError::UnknownFunction(*function))?;
-                    let arguments: Vec<_> = arguments.iter().map(|id| frame.values[id]).collect();
+                    let arguments: Vec<_> = arguments
+                        .iter()
+                        .map(|id| frame.values[id].clone())
+                        .collect();
                     let return_to = instruction.result;
                     stack.push(Frame::new(callee, &arguments, Some(return_to))?);
                 } else {
@@ -451,7 +557,7 @@ impl ValidatedFunction {
             }
             let edge = match &block.terminator {
                 Terminator::Return(id) => {
-                    let value = frame.values[id];
+                    let value = frame.values[id].clone();
                     let return_to = frame.return_to;
                     stack.pop();
                     if let Some(caller) = stack.last_mut() {
@@ -465,14 +571,18 @@ impl ValidatedFunction {
                 Terminator::Trap(trap) => return Err(ExecutionError::Trap(*trap)),
                 Terminator::Jump(edge) => edge,
                 Terminator::Branch { condition, yes, no } => {
-                    if boolean(frame.values[condition]) {
+                    if boolean(&frame.values[condition]) {
                         yes
                     } else {
                         no
                     }
                 }
             };
-            let incoming: Vec<_> = edge.arguments.iter().map(|id| frame.values[id]).collect();
+            let incoming: Vec<_> = edge
+                .arguments
+                .iter()
+                .map(|id| frame.values[id].clone())
+                .collect();
             frame.block = edge.target;
             frame.instruction = 0;
             frame.values = frame.function.function.blocks[edge.target.0]
@@ -504,7 +614,7 @@ impl<'a> Frame<'a> {
         if arguments.len() != function.function.parameters.len() {
             return Err(ExecutionError::ArgumentCount);
         }
-        for (index, (&value, &expected)) in arguments
+        for (index, (value, &expected)) in arguments
             .iter()
             .zip(&function.function.parameters)
             .enumerate()
@@ -516,8 +626,14 @@ impl<'a> Frame<'a> {
                     actual: value.ty(),
                 });
             }
-            if !value.in_range(function.profile) {
-                return Err(ExecutionError::ArgumentOutOfRange { index });
+            match records::check_value(value, expected, &function.records, function.profile) {
+                Ok(()) => {}
+                Err(records::ValueError::Range) => {
+                    return Err(ExecutionError::ArgumentOutOfRange { index });
+                }
+                Err(records::ValueError::Shape) => {
+                    return Err(ExecutionError::ArgumentShape { index });
+                }
             }
         }
         Ok(Self {
@@ -529,22 +645,26 @@ impl<'a> Frame<'a> {
                 .parameters
                 .iter()
                 .map(|&(id, _)| id)
-                .zip(arguments.iter().copied())
+                .zip(arguments.iter().cloned())
                 .collect(),
         })
     }
 }
 
-fn integer(value: Value) -> u128 {
+fn integer(value: &Value) -> u128 {
     match value {
-        Value::UInt { value, .. } => u128::from(value),
-        Value::Bool(_) | Value::Unit => unreachable!("validated unsigned operand"),
+        Value::UInt { value, .. } => u128::from(*value),
+        Value::Bool(_) | Value::Unit | Value::Record(_) => {
+            unreachable!("validated unsigned operand")
+        }
     }
 }
-fn boolean(value: Value) -> bool {
+fn boolean(value: &Value) -> bool {
     match value {
-        Value::Bool(value) => value,
-        Value::UInt { .. } | Value::Unit => unreachable!("validated Boolean operand"),
+        Value::Bool(value) => *value,
+        Value::UInt { .. } | Value::Unit | Value::Record(_) => {
+            unreachable!("validated Boolean operand")
+        }
     }
 }
 fn evaluate(
@@ -553,13 +673,34 @@ fn evaluate(
     profile: PointerWidth,
 ) -> Result<Value, Trap> {
     Ok(match *op {
+        Operation::Record { record, ref fields } => {
+            Value::record(record, fields.iter().map(|id| values[id].clone()).collect())
+        }
+        Operation::RecordField { record, field } => {
+            let Value::Record(record) = &values[&record] else {
+                unreachable!("validated record");
+            };
+            record.fields()[field].clone()
+        }
+        Operation::RecordUpdate {
+            record,
+            field,
+            value,
+        } => {
+            let Value::Record(record) = &values[&record] else {
+                unreachable!("validated record");
+            };
+            let mut fields = record.fields().to_vec();
+            fields[field] = values[&value].clone();
+            Value::record(record.record_id(), fields)
+        }
         Operation::Call { .. } => unreachable!("calls use the explicit frame dispatcher"),
-        Operation::Literal(value) => value,
-        Operation::Copy(id) => values[&id],
-        Operation::Not(id) => Value::Bool(!boolean(values[&id])),
+        Operation::Literal(ref value) => value.clone(),
+        Operation::Copy(id) => values[&id].clone(),
+        Operation::Not(id) => Value::Bool(!boolean(&values[&id])),
         Operation::Cast { value, target } => Value::UInt {
             ty: target,
-            value: (integer(values[&value]) % target.modulus(profile)) as u64,
+            value: (integer(&values[&value]) % target.modulus(profile)) as u64,
         },
         Operation::Binary {
             ty,
@@ -568,7 +709,7 @@ fn evaluate(
             left,
             right,
         } => {
-            let (a, b) = (integer(values[&left]), integer(values[&right]));
+            let (a, b) = (integer(&values[&left]), integer(&values[&right]));
             let modulus = ty.modulus(profile);
             let n = match op {
                 Arithmetic::Add => a + b,
@@ -612,10 +753,11 @@ fn evaluate(
         } => {
             let (a, b) = match ty {
                 Type::Unit => (0, 0),
-                Type::UInt(_) => (integer(values[&left]), integer(values[&right])),
+                Type::Record(_) => unreachable!("record comparisons refuse validation"),
+                Type::UInt(_) => (integer(&values[&left]), integer(&values[&right])),
                 Type::Bool => (
-                    u128::from(boolean(values[&left])),
-                    u128::from(boolean(values[&right])),
+                    u128::from(boolean(&values[&left])),
+                    u128::from(boolean(&values[&right])),
                 ),
             };
             Value::Bool(match op {
@@ -632,3 +774,6 @@ fn evaluate(
 
 mod unit;
 pub use unit::{Boundary, CompilationUnit, Export, FunctionId, UnitError};
+
+mod records;
+pub use records::{RecordError, RecordField, RecordId, RecordLayout, RecordValue};
