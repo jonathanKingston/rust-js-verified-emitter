@@ -1,0 +1,27 @@
+// Kernel checks against fresh extraction; these adapters are explicitly test-only.
+import {execFileSync,spawnSync} from 'node:child_process';
+import {mkdirSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
+import {join} from 'node:path';
+import assert from 'node:assert/strict';
+import {requireLeanRejection} from './lean_rejection.mjs';
+const [stage,root,bundle]=process.argv.slice(2),out=join(root,'target/aeneas-loop-proof');
+rmSync(out,{recursive:true,force:true});mkdirSync(out,{recursive:true});
+const nativeEnv={...process.env,RUSTUP_TOOLCHAIN:readFileSync(join(root,'rust-toolchain.toml'),'utf8').match(/channel = "([^"]+)"/)[1]};
+for(const key of ['DYLD_LIBRARY_PATH','DYLD_FALLBACK_LIBRARY_PATH','LD_LIBRARY_PATH'])delete nativeEnv[key];
+const env={...process.env,LEAN_PATH:out+':'+stage+':'+process.env.LEAN_PATH};
+const run=(cmd,args,e=env)=>execFileSync(cmd,args,{cwd:root,env:e,stdio:'inherit'});
+const llbc=join(out,'LoopProofSource.llbc');
+run(join(bundle,'charon'),['rustc','--preset=aeneas','--sysroot=default','--no-dedup-serialized-ast',`--dest-file=${llbc}`,'--','--crate-name=loop_proof_source','--crate-type=lib','--edition=2024','-C','overflow-checks=on',join(root,'tools/aeneas_loop_fixture.rs')],nativeEnv);
+run(join(bundle,'aeneas'),['-backend','lean',llbc,'-dest',out,'-namespace','LoopProof'],nativeEnv);
+const proofArgs=['-j1','-M4096','-DElab.async=false','-DwarningAsError=true'];
+run('lean',[...proofArgs,`--root=${out}`,'-o',join(out,'LoopProofSource.olean'),join(out,'LoopProofSource.lean')]);
+const tests=readFileSync(join(root,'proof/AeneasLoopStateTests.lean'),'utf8'),file=join(out,'Tests.lean');
+writeFileSync(file,tests);run('lean',[...proofArgs,file]);
+// Breaking the simultaneous swap or deleting the unused checked operation must
+// fail actual-source equivalence, with resource failures excluded as evidence.
+for(const [from,to] of [['.cont [n1, b, a]','.cont [n1, a, b]'],['let _unused ← value + 1#u32','let _unused := value']]){
+ assert(tests.includes(from));writeFileSync(file,tests.replace(from,to));
+ requireLeanRejection(spawnSync('lean',[...proofArgs,file],{cwd:root,env,encoding:'utf8'}),'Forged loop-state source proof');
+}
+writeFileSync(file,tests);
+console.log('Actual Aeneas loop-state proofs passed: simultaneous swaps, captured values, preserved unused overflow and invalid-state refusal; two forged source adapters rejected.');
