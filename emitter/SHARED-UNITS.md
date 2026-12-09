@@ -1,4 +1,4 @@
-# Shared scalar compilation units (PR 6)
+# Shared scalar compilation units
 
 Both scalar frontends now return `core_ir::CompilationUnit`. A unit contains
 validated Core functions, named exports referring to function IDs, and the
@@ -53,17 +53,21 @@ or performance. There are no new browser performance claims.
 
 The Lean exporter reads elaborated expressions from an explicitly selected module
 and declaration. It accepts explicit u32/Boolean parameters in any order and
-arity (up to 16), and `Result u32` or `Result Bool` results. Parameters use numeric
-signature positions. Supported forms are parameter/literal returns, checked u32
-add/sub results, and nested Boolean or unsigned less/greater branches. Calls,
-binds/let effects, recursion, records, references, other widths/operations and
-implicit/generic binders refuse. Tree depth, comparison-proof and Rust block
-budgets are explicit initial resource limits, not semantic simplifications.
+`Result u32` or `Result Bool` results. Supported forms include checked add/sub,
+scalar lets and monadic bindings, comparisons, Boolean not, nested branches and
+explicit panic/assertion failure. Binding results use scoped local indices.
+Each continuation lowers once to a shared Core block; branches transfer captured
+values and the result together. Unused checked expressions still execute.
+Calls, recursion, records, references, other widths/operations and implicit or
+generic binders refuse. Depth, expression and Rust block budgets remain explicit
+resource limits. LLBC scalar admission still refuses the formatting locals/calls
+introduced by literal Rust panic; the Aeneas path handles its assertion effect.
 
 The closed version-1 JSON format contains `functions`, each with `name`,
-`parameters`, `result`, and a tagged-array `body`. Atoms are `param`, `literal`,
-and `boolean`; result nodes are `ret`, `add`, `sub`, and `branch`; conditions also
-support `less` and `greater`. JSON is data. The Rust decoder checks the schema,
+`parameters`, `result`, and a tagged-array `body`. Scalar expressions include `param`, scoped `local`, `literal`, `boolean`,
+`equal`, `different`, `less`, `greater` and `not`. Result nodes include `ret`,
+`add`, `sub`, `branch`, typed `bind`, `panic` and `assert_fail`. Old tags keep
+their existing encodings. JSON is data. The Rust decoder checks the schema,
 indices and literal bounds, lowers to Core, then invokes its validator. The LLBC
 adapter uses PR 5's typed scalar lowering. Both adapters support explicit root
 selection and reject ambiguous/duplicate roots and malformed export references.
@@ -81,8 +85,11 @@ facts. The untrusted exporter writes a separate certificate whose kernel-checked
 `json_matches` checks the exact interchange file. Neither evaluator nor format
 assumes counter argument slots. Fresh Rust fixtures cover renamed functions,
 reordered three-argument signatures, Boolean results and zero-argument constants.
-Each extracted fixture receives its own source/JSON certificate. Negative tests
-alter JSON and a matching source witness, and reject unsupported effects/widths.
+Each extracted fixture receives its own source/JSON certificate. Twelve fresh
+sequencing declarations additionally check shared joins, captured values, unused
+overflow, short-circuiting, scalar comparisons and extracted assertion failure
+against native Rust. The LLBC panic gap is tested as a refusal. Negative tests
+alter JSON and a matching source witness, and reject unsupported operations/widths.
 
 The full counter module receives a second exact-byte certificate using the
 existing abstract counter interpreter. `ScalarCounterSyntax.lean` shares the
