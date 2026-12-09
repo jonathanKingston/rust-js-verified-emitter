@@ -29,7 +29,7 @@ u64 payloads and u128 intermediates. Every admitted operand is below `2^64`, so
 addition and multiplication fit u128; subtraction uses explicit underflow handling.
 Results are bounded before conversion to u64. This is an exact Rust reference,
 not a JavaScript arithmetic implementation. Floating point, signed arithmetic,
-heap/reference operations and intra-function loops are not admitted. Calls
+heap/reference operations are not admitted. Cyclic intraprocedural edges are supported. Calls
 require closed-unit validation; standalone function validation refuses them. Source adapters
 live outside this crate.
 
@@ -51,13 +51,15 @@ Validation checks **all blocks**, including unreachable blocks:
   branch conditions and return types agree.
 - Literals satisfy their width/profile bounds.
 - Edge targets exist and argument counts/types match target block parameters.
-- Every edge moves to a strictly later block. Loops are deliberately refused,
-  giving each call-free function a finite execution bound. Closed-unit calls may
-  recurse and use an explicit interpreter budget.
+- Edges may target any validated block, including entry and the current block.
+  The same argument arity/type checks apply to backward edges. There is no
+  termination guarantee; cycles and closed-unit recursion may diverge.
 
 The interpreter authenticates argument count, types and ranges before entering
 any block, runs instructions in order, preserves the first trap, and executes
-only the selected branch. A `Value::UInt` may be constructed with an invalid raw
+only the selected branch. Standalone `execute` is unbounded and can diverge;
+`execute_with_fuel(arguments, fuel)` provides explicit bounded execution with
+`StepLimit`, matching the closed-unit budget semantics. A `Value::UInt` may be constructed with an invalid raw
 payload, but validation and runtime argument admission reject it before arithmetic.
 Expected traps and invalid foreign arguments are distinct error variants.
 
@@ -190,3 +192,13 @@ last-write and saved-copy laws in a small dependent-record model. Its extensiona
 lemma and laws are kernel checked without custom axioms or sorry. Actual Rust
 layout validation, type-fact soundness, SSA/alias preservation, reference storage,
 source-to-Core and native target representation remain open proof obligations.
+
+## Cyclic control model
+
+`proof/CoreControl.lean` kernel-checks soundness and completeness of a bounded
+block-transition evaluator relative to finite terminating traces, simultaneous
+operand transfer, and a representation simulation conditional on commuting
+transitions. This model counts blocks; the Rust interpreter counts instructions
+and terminators. The actual Rust validator/type-fact preservation, interpreter
+simulation, Oxc lowering and native JavaScript bridge remain open. No general
+loop termination or complete source-to-JavaScript verification is claimed.

@@ -42,9 +42,11 @@ does not distinguish zero signs. Declared arguments are checked in order;
 missing arguments reject and extra JS arguments are ignored. Checked arithmetic
 throws `Error("Rust panic")`. These contracts assume the standard builtins.
 
-Current backend admission is u32/Boolean/Unit Core with forward intraprocedural edges, closed calls, checked add/sub,
-comparisons, literals/copies/not, branches/jumps, explicit traps and returns. It emits a function
-per block and retains conservative value transfer. Helpers may be duplicated
+Current backend admission is u32/Boolean/Unit/record Core with arbitrary typed intraprocedural edges, closed calls, checked add/sub,
+comparisons, literals/copies/not, branches/jumps, explicit traps and returns. Forward-only functions emit a function
+per block; functions containing a backward edge use one local dispatch loop with
+immutable block constants and simultaneous argument snapshots. Both retain
+conservative value transfer. Helpers may be duplicated
 between distinct functions, and guards are emitted even for an unused scalar
 kind. This PR establishes composition and correctness checks, not optimal size
 or performance. There are no new browser performance claims.
@@ -481,3 +483,29 @@ Charon/Aeneas extraction, Core type-fact preservation or native JavaScript
 representations. Source certificates check functional bodies under the explicit
 encodings. The previously documented compiler proof gaps remain open. No Python
 compiler implementation or new Python tooling script is introduced.
+
+## Cyclic Core foundation (source loop lowering remains pending)
+
+Core validation now admits backward/self edges without relaxing target, arity,
+block-local SSA, type, record or call checks. The shared Oxc backend emits these
+functions with a local `while` dispatch, so block iteration does not consume the
+JavaScript call stack. Calls inside blocks retain ordinary native JS call and
+exception behavior; recursive source calls are not made stack safe by this stage.
+
+The restricted JS construction language adds owned mutable bindings, symbol-only
+assignment, `while`, and unlabelled `continue`. Immutable/out-of-scope/foreign
+writes refuse, as does a continue outside its own function's loop. No source
+snippet, arbitrary property mutation or parser escape hatch is introduced.
+
+`core-cycles-test.html` exercises explicitly handbuilt Core fixtures, including
+100,000 iterations, swap/captured operands, checked direct/private-call additions,
+unused traps, Unit/Boolean/record results, signed zero and boundary rejection.
+These are backend checks, not evidence of Rust `Loop`/`Break`/`Continue` admission.
+The LLBC source adapter still refuses those forms. Aeneas recursive extraction
+continues to use its existing closed-call path. Source loop admission and its
+translation-validation work are the next stage.
+
+`CoreControl.lean` proves small general transition/transfer laws with no custom
+axioms or `sorry`; its simulation theorem has an explicit commuting-transition
+hypothesis which the actual backend has not been proved to satisfy. Existing
+forward-only and default production output must remain byte identical.

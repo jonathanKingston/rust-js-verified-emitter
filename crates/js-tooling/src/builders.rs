@@ -124,6 +124,10 @@ pub struct Stmt(StmtKind);
 enum StmtKind {
     FunctionGroup(Vec<Stmt>),
     Const(Symbol, Expr),
+    Mutable(Symbol, Expr),
+    Assign(Symbol, Expr),
+    While(Expr, Vec<Stmt>),
+    Continue,
     Function(Symbol, Vec<Symbol>, Vec<Stmt>),
     Block(Vec<Stmt>),
     If(Expr, Vec<Stmt>, Vec<Stmt>),
@@ -150,6 +154,19 @@ impl Stmt {
     /// Fixed Rust panic intrinsic; no arbitrary global/constructor access.
     pub fn rust_panic() -> Self {
         Self(StmtKind::RustPanic)
+    }
+    /// Lexically scoped mutable binding. Assignment still requires its owned symbol.
+    pub fn mutable(symbol: &Symbol, value: Expr) -> Self {
+        Self(StmtKind::Mutable(symbol.clone(), value))
+    }
+    pub fn assign(symbol: &Symbol, value: Expr) -> Self {
+        Self(StmtKind::Assign(symbol.clone(), value))
+    }
+    pub fn while_(test: Expr, body: Vec<Self>) -> Self {
+        Self(StmtKind::While(test, body))
+    }
+    pub fn continue_() -> Self {
+        Self(StmtKind::Continue)
     }
     pub fn constant(symbol: &Symbol, value: Expr) -> Self {
         Self(StmtKind::Const(symbol.clone(), value))
@@ -184,6 +201,8 @@ pub enum BuildError {
     DuplicateBinding(String),
     OutOfScope(String),
     ReturnOutsideFunction,
+    ContinueOutsideLoop,
+    ImmutableAssignment(String),
     DuplicateExport(String),
     Tooling(String),
     BindingMismatch,
@@ -264,6 +283,8 @@ impl ModuleBuilder {
             bound: BTreeSet::new(),
             expected: BTreeMap::new(),
             globals: BTreeSet::new(),
+            mutable: BTreeSet::new(),
+            loop_depth: 0,
         };
         let mut visible = BTreeSet::new();
         validator.statements(&body, &mut visible, false)?;
@@ -404,6 +425,8 @@ struct Validator<'a> {
     bound: BTreeSet<usize>,
     expected: BTreeMap<String, usize>,
     globals: BTreeSet<String>,
+    mutable: BTreeSet<usize>,
+    loop_depth: usize,
 }
 impl Validator<'_> {
     fn owned(&self, symbol: &Symbol) -> Result<(), BuildError> {
@@ -486,7 +509,10 @@ impl Validator<'_> {
                         for param in params {
                             self.bind(param, &mut inner)?;
                         }
+                        let outer_depth = self.loop_depth;
+                        self.loop_depth = 0;
                         self.statements(body, &mut inner, true)?;
+                        self.loop_depth = outer_depth;
                     }
                 }
                 StmtKind::RustPanic => {
@@ -503,6 +529,29 @@ impl Validator<'_> {
                     self.reference(value, visible)?;
                     self.globals.insert("TypeError".into());
                 }
+                StmtKind::Mutable(symbol, expr) => {
+                    self.expr(expr, visible)?;
+                    self.bind(symbol, visible)?;
+                    self.mutable.insert(symbol.id);
+                }
+                StmtKind::Assign(symbol, expr) => {
+                    self.reference(symbol, visible)?;
+                    if !self.mutable.contains(&symbol.id) {
+                        return Err(BuildError::ImmutableAssignment(symbol.name.clone()));
+                    }
+                    self.expr(expr, visible)?;
+                }
+                StmtKind::While(test, body) => {
+                    self.expr(test, visible)?;
+                    self.loop_depth += 1;
+                    self.statements(body, &mut visible.clone(), in_function)?;
+                    self.loop_depth -= 1;
+                }
+                StmtKind::Continue => {
+                    if self.loop_depth == 0 {
+                        return Err(BuildError::ContinueOutsideLoop);
+                    }
+                }
                 StmtKind::Const(symbol, expr) => {
                     self.expr(expr, visible)?;
                     self.bind(symbol, visible)?;
@@ -513,7 +562,10 @@ impl Validator<'_> {
                     for param in params {
                         self.bind(param, &mut inner)?;
                     }
+                    let outer_depth = self.loop_depth;
+                    self.loop_depth = 0;
                     self.statements(body, &mut inner, true)?;
+                    self.loop_depth = outer_depth;
                 }
                 StmtKind::Block(body) => {
                     self.statements(body, &mut visible.clone(), in_function)?
@@ -660,27 +712,55 @@ fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
             ),
             ast,
         ),
-        StmtKind::Const(symbol, expr) => Statement::new_variable_declaration(
+        StmtKind::Assign(symbol, expr) => Statement::new_expression_statement(
             SPAN,
-            VariableDeclarationKind::Const,
-            ArenaVec::from_array_in(
-                [VariableDeclarator::new(
+            Expression::new_assignment_expression(
+                SPAN,
+                oxc::syntax::operator::AssignmentOperator::Assign,
+                AssignmentTarget::new_assignment_target_identifier(
                     SPAN,
-                    BindingPattern::new_binding_identifier(
-                        SPAN,
-                        Ident::from_str_in(&symbol.name, ast),
-                        ast,
-                    ),
-                    None,
-                    Some(lower_expr(expr, ast)),
-                    false,
+                    Ident::from_str_in(&symbol.name, ast),
                     ast,
-                )],
+                ),
+                lower_expr(expr, ast),
                 ast,
             ),
-            false,
             ast,
         ),
+        StmtKind::While(test, body) => Statement::new_while_statement(
+            SPAN,
+            lower_expr(test, ast),
+            Statement::new_block_statement(SPAN, lower_statements(body, ast), ast),
+            ast,
+        ),
+        StmtKind::Continue => Statement::new_continue_statement(SPAN, None, ast),
+        StmtKind::Const(symbol, expr) | StmtKind::Mutable(symbol, expr) => {
+            Statement::new_variable_declaration(
+                SPAN,
+                if matches!(stmt.0, StmtKind::Mutable(..)) {
+                    VariableDeclarationKind::Let
+                } else {
+                    VariableDeclarationKind::Const
+                },
+                ArenaVec::from_array_in(
+                    [VariableDeclarator::new(
+                        SPAN,
+                        BindingPattern::new_binding_identifier(
+                            SPAN,
+                            Ident::from_str_in(&symbol.name, ast),
+                            ast,
+                        ),
+                        None,
+                        Some(lower_expr(expr, ast)),
+                        false,
+                        ast,
+                    )],
+                    ast,
+                ),
+                false,
+                ast,
+            )
+        }
         StmtKind::Function(symbol, params, body) => Statement::new_function_declaration(
             SPAN,
             FunctionType::FunctionDeclaration,
