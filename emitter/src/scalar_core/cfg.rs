@@ -450,6 +450,7 @@ mod tests {
             branches: vec![l::Block { statements: vec![] }],
         };
         let mut lower = Lower {
+            array_state: None,
             storage_plan: None,
             records: &RecordContext::default(),
             calls: &BTreeMap::new(),

@@ -30,6 +30,7 @@ def verify_browser(chrome, no_sandbox, profile):
             flags = ["--no-sandbox"] if no_sandbox else []
             root = f"http://127.0.0.1:{server.server_port}"
             checks = [
+                ("browser/llbc-arrays-test.html", "LLBC ARRAYS PASS", "Chromium passed freshly extracted LLBC local arrays and checked reads for host64 and actual wasm32 profiles, full-width bounds and scalar boundaries."),
                 ("browser/llbc-storage-test.html", "LLBC STORAGE PASS", "Chromium passed 384 freshly extracted LLBC private-record storage public observations, shared/mutable calls and guarded boundaries; private failure-state checks remain a separate native/Core cohort."),
                 ("browser/aeneas-unsigned-test.html", "AENEAS UNSIGNED PASS", "Chromium passed 707 freshly extracted Aeneas byte/cast observations, fixed-width comparisons, private calls, records and guarded boundaries."),
                 ("browser/llbc-unsigned-test.html", "LLBC UNSIGNED PASS", "Chromium passed freshly extracted LLBC unsigned scalars for genuine host64/wasm32 profiles, casts, comparisons, records and guarded boundaries."),
@@ -355,8 +356,10 @@ def main():
     run(["node", "tools/verify_llbc_unsigned.mjs", args.aeneas_dir.resolve(),
          "--target-dir", ROOT / "target/lint", "--output-dir", ROOT / "target/llbc-unsigned-source",
          "--require-wasm32"], env=native_env)
+    run(["node", "tools/verify_llbc_arrays.mjs", args.aeneas_dir.resolve(),
+         "--target-dir", ROOT / "target/lint", "--output-dir", ROOT / "target/llbc-array-source"], env=native_env)
     run(["node", "node_modules/typescript/bin/tsc", "--noEmit", "--strict", "--module", "NodeNext",
-         "tools/llbc_unsigned_types.mts"])
+         "tools/llbc_unsigned_types.mts", "tools/llbc_array_types.mts"])
     run(["node", "node_modules/typescript/bin/tsc", "--noEmit", "--strict",
          "--module", "NodeNext", "tools/types.mts", "tools/unit_types.mts"])
     print("TypeScript accepted the generated declarations.", flush=True)

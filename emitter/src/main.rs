@@ -1,5 +1,7 @@
 mod emitter;
 mod llbc;
+#[allow(dead_code)] // Shared lowerer types; legacy admission unchanged.
+mod llbc_array_plan;
 #[allow(dead_code)] // Shared lowerer types; no storage admission in the legacy CLI.
 mod llbc_storage_plan;
 mod option_bindings;

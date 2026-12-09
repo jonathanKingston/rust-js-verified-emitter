@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>LLBC private local-array reads</title>
+<p>Prepared correctness document for freshly extracted host64 and genuine wasm32 LLBC modules. Scalar public boundaries only; no public array/reference ABI or timing measurement. Source validation requires the fresh differential harness to pass first.</p>
+<p id="result">RUNNING</p>
+<script type="module">
+import * as host64 from '../target/llbc-array-source/host.mjs';
+import * as target32 from '../target/llbc-array-source/wasm32.mjs';
+import {checkLlbcArrays} from '../tools/llbc_array_assertions.mjs';
+try {
+  checkLlbcArrays(host64, 64);
+  checkLlbcArrays(target32, 32);
+  document.querySelector('#result').textContent = 'LLBC ARRAYS PASS';
+} catch (error) {
+  document.querySelector('#result').textContent = String(error.stack || error);
+}
+</script>

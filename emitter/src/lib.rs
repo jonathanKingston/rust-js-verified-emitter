@@ -10,3 +10,6 @@ pub mod declarations;
 
 /// Read-only structural planning; never invokes compiler admission or emission.
 pub mod llbc_storage_plan;
+
+/// Checked local-array recognition; no public reference ABI.
+pub mod llbc_array_plan;

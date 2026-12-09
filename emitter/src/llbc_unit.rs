@@ -46,6 +46,7 @@ pub fn lower_unit(
     let selected = order.clone();
     let mut edges: BTreeMap<l::Id, Vec<l::Id>> = BTreeMap::new();
     let mut reference_functions = std::collections::BTreeSet::new();
+    let mut array_plans = BTreeMap::new();
     let mut index = 0;
     while index < order.len() {
         if order.len() > 256 {
@@ -62,11 +63,13 @@ pub fn lower_unit(
         else {
             return Err("scalar Core requires structured body".into());
         };
-        if body
-            .locals
-            .locals
-            .iter()
-            .any(|local| matches!(local.ty.get(), l::Type::Ref(..)))
+        let array_plan = crate::llbc_array_plan::function_plan(source, declaration, profile)?;
+        if array_plan.is_none()
+            && body
+                .locals
+                .locals
+                .iter()
+                .any(|local| matches!(local.ty.get(), l::Type::Ref(..)))
         {
             reference_functions.insert(declaration.def_id);
         }
@@ -75,10 +78,14 @@ pub fn lower_unit(
             order: &mut Vec<l::Id>,
             ids: &mut BTreeMap<l::Id, c::FunctionId>,
             dependencies: &mut Vec<l::Id>,
+            array_plan: Option<&crate::llbc_array_plan::FunctionPlan>,
         ) -> Result<()> {
             for statement in &block.statements {
                 match &statement.kind {
                     l::StatementKind::Call(call) => {
+                        if array_plan.is_some_and(|plan| plan.is_index_call(call)) {
+                            continue;
+                        }
                         let id = crate::scalar_core::storage::discover_call(call)?;
                         dependencies.push(id);
                         if let std::collections::btree_map::Entry::Vacant(entry) = ids.entry(id) {
@@ -86,10 +93,12 @@ pub fn lower_unit(
                             order.push(id);
                         }
                     }
-                    l::StatementKind::Loop(body) => discover(body, order, ids, dependencies)?,
+                    l::StatementKind::Loop(body) => {
+                        discover(body, order, ids, dependencies, array_plan)?
+                    }
                     l::StatementKind::Switch(switch) => {
                         for branch in &switch.branches {
-                            discover(branch, order, ids, dependencies)?;
+                            discover(branch, order, ids, dependencies, array_plan)?;
                         }
                     }
                     _ => {}
@@ -98,7 +107,16 @@ pub fn lower_unit(
             Ok(())
         }
         let mut dependencies = vec![];
-        discover(&body.body, &mut order, &mut ids, &mut dependencies)?;
+        discover(
+            &body.body,
+            &mut order,
+            &mut ids,
+            &mut dependencies,
+            array_plan.as_ref(),
+        )?;
+        if let Some(plan) = array_plan {
+            array_plans.insert(declaration.def_id, plan);
+        }
         edges.insert(declaration.def_id, dependencies);
         index += 1;
     }
@@ -107,11 +125,18 @@ pub fn lower_unit(
         let mut seen = std::collections::BTreeSet::new();
         let mut todo = vec![root];
         let mut storage = false;
+        let mut arrays = false;
         while let Some(id) = todo.pop() {
             if seen.insert(id) {
                 storage |= reference_functions.contains(&id);
+                arrays |= array_plans.contains_key(&id);
                 todo.extend(edges.get(&id).into_iter().flatten());
             }
+        }
+        if storage && arrays {
+            return Err(
+                "mixed local arrays and record storage closure requires separate lowering".into(),
+            );
         }
         if storage {
             for plan in crate::llbc_storage_plan::analyze(source, &[root])?.functions {
@@ -126,6 +151,7 @@ pub fn lower_unit(
     }
     let mut records = RecordContext {
         storage_plans,
+        array_plans,
         shared_profile: Some(profile),
         ..RecordContext::default()
     };
@@ -183,6 +209,11 @@ pub fn lower_unit(
             return Err("expected structured body".into());
         };
         for local in &body.locals.locals {
+            if records.array_plans.get(id).is_some_and(|p| {
+                p.ephemeral.contains(&local.index) || p.arrays.contains_key(&local.index)
+            }) {
+                continue;
+            }
             collect_type(local.ty.get(), &types, &mut records, &mut pending)?;
         }
     }

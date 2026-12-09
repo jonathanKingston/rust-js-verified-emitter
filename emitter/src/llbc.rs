@@ -222,7 +222,11 @@ pub enum Type {
     Scalar(Scalar),
     Adt(Adt),
     Ref(#[allow(dead_code)] Value, Box<Untagged<Type>>, Mutability),
-    Array(Box<Untagged<Type>>, IgnoredAny, IgnoredAny),
+    Array(
+        Box<Untagged<Type>>,
+        #[allow(dead_code)] Value,
+        #[allow(dead_code)] Value,
+    ),
     Slice(Box<Untagged<Type>>, Option<IgnoredAny>),
     #[serde(other)]
     Unsupported,
@@ -430,7 +434,11 @@ pub enum BorrowKind {
 
 #[derive(Deserialize)]
 pub enum Aggregate {
-    Array(Untagged<Type>, IgnoredAny, IgnoredAny),
+    Array(
+        Untagged<Type>,
+        #[allow(dead_code)] Value,
+        #[allow(dead_code)] Value,
+    ),
     Adt(Adt, Option<Id>, Option<IgnoredAny>),
 }
 

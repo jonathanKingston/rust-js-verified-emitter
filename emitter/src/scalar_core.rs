@@ -1,4 +1,5 @@
 //! Fail-closed scalar and by-value record LLBC → typed Core IR.
+mod arrays;
 mod cfg;
 pub(crate) mod storage;
 use crate::llbc as l;
@@ -31,6 +32,7 @@ fn unsigned(width: &str) -> Result<c::UInt> {
 
 #[derive(Default)]
 pub(crate) struct RecordContext {
+    pub array_plans: BTreeMap<l::Id, crate::llbc_array_plan::FunctionPlan>,
     pub storage_plans: BTreeMap<l::Id, crate::llbc_storage_plan::FunctionPlan>,
     // None retains the legacy selected-kernel admission, not a public usize ABI.
     pub shared_profile: Option<c::PointerWidth>,
@@ -142,6 +144,10 @@ pub(crate) fn lower_raw(
     records: &RecordContext,
 ) -> Result<c::Function> {
     let storage_plan = records.storage_plans.get(&decl.def_id);
+    let array_plan = records.array_plans.get(&decl.def_id);
+    if storage_plan.is_some() && array_plan.is_some() {
+        return Err("mixed array and record storage function refused".into());
+    }
     if storage_plan.is_none() && decl.generics.values().any(|v| !v.is_empty()) {
         return Err("scalar Core refuses generics".into());
     }
@@ -157,10 +163,15 @@ pub(crate) fn lower_raw(
     };
     let mut locals = BTreeMap::new();
     for local in &body.locals.locals {
-        if locals
-            .insert(local.index, records.ty(local.ty.get())?)
-            .is_some()
-        {
+        if array_plan.is_some_and(|p| p.ephemeral.contains(&local.index)) {
+            continue;
+        }
+        let ty = if let Some(shape) = array_plan.and_then(|p| p.arrays.get(&local.index)) {
+            shape.core()
+        } else {
+            records.ty(local.ty.get())?
+        };
+        if locals.insert(local.index, ty).is_some() {
             return Err("duplicate LLBC local".into());
         }
     }
@@ -174,9 +185,14 @@ pub(crate) fn lower_raw(
         return Err("LLBC scalar signature/locals mismatch".into());
     }
     if storage_plan.is_none() {
-        scan(&body.body)?;
+        if array_plan.is_some() {
+            scan_with_arrays(&body.body, array_plan)?;
+        } else {
+            scan(&body.body)?;
+        }
     }
     let mut lower = Lower {
+        array_state: array_plan.map(arrays::State::new),
         storage_plan,
         locals,
         next: 0,
@@ -219,6 +235,7 @@ pub(crate) fn lower_raw(
     Ok(f)
 }
 struct Lower<'a> {
+    array_state: Option<arrays::State<'a>>,
     storage_plan: Option<&'a crate::llbc_storage_plan::FunctionPlan>,
     records: &'a RecordContext,
     calls: &'a BTreeMap<l::Id, (c::FunctionId, c::Type)>,
@@ -241,6 +258,13 @@ impl Lower<'_> {
             .map(|(&id, &ty)| (id, (c::ValueId(id), ty)))
             .collect();
         for statement in &block.statements {
+            if self
+                .array_state
+                .as_ref()
+                .is_some_and(|s| s.plan.owns_statement(statement))
+            {
+                continue;
+            }
             match &statement.kind {
                 l::StatementKind::Assign(place, rvalue) => {
                     let expected = self.locate(place)?.2;
@@ -665,6 +689,9 @@ impl Lower<'_> {
         env: &mut Env,
         out: &mut Vec<c::Instruction>,
     ) -> Result<()> {
+        if self.array_effect(s, env, out)? {
+            return Ok(());
+        }
         match &s.kind {
             l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id) => {
                 if !self.locals.contains_key(id) {
@@ -828,9 +855,19 @@ impl Lower<'_> {
 // Validate the original structure too: CPS suffixes may be unreachable on one
 // path, but unsupported effects must never disappear behind an early return.
 pub(crate) fn scan(block: &l::Block) -> Result<()> {
-    scan_at(block, 0)
+    scan_at(block, 0, None)
 }
-fn scan_at(block: &l::Block, depth: usize) -> Result<()> {
+fn scan_with_arrays(
+    block: &l::Block,
+    plan: Option<&crate::llbc_array_plan::FunctionPlan>,
+) -> Result<()> {
+    scan_at(block, 0, plan)
+}
+fn scan_at(
+    block: &l::Block,
+    depth: usize,
+    array_plan: Option<&crate::llbc_array_plan::FunctionPlan>,
+) -> Result<()> {
     let mut returned = false;
     for statement in &block.statements {
         if returned
@@ -840,6 +877,9 @@ fn scan_at(block: &l::Block, depth: usize) -> Result<()> {
             )
         {
             return Err("statement after LLBC return".into());
+        }
+        if array_plan.is_some_and(|p| p.owns_statement(statement)) {
+            continue;
         }
         match &statement.kind {
             l::StatementKind::StorageLive(_)
@@ -872,13 +912,13 @@ fn scan_at(block: &l::Block, depth: usize) -> Result<()> {
             ) => {}
             l::StatementKind::Switch(switch) => {
                 for branch in &switch.branches {
-                    scan_at(branch, depth)?;
+                    scan_at(branch, depth, array_plan)?;
                 }
             }
             l::StatementKind::Call(call) => {
                 direct_call(call)?;
             }
-            l::StatementKind::Loop(body) => scan_at(body, depth + 1)?,
+            l::StatementKind::Loop(body) => scan_at(body, depth + 1, array_plan)?,
             l::StatementKind::Break(level) | l::StatementKind::Continue(level) => {
                 if *level >= depth {
                     return Err("loop jump has no target".into());
@@ -942,6 +982,7 @@ mod dispatch_tests {
         let p = c::ValueId(0);
         let env = BTreeMap::from([(1, (p, t))]);
         let mut lower = Lower {
+            array_state: None,
             storage_plan: None,
             calls: &BTreeMap::new(),
             records: &RecordContext::default(),
