@@ -120,6 +120,7 @@ done
             "$1/dist/counter-core.mjs" "$1/proof/generated/CoreCounterArtifact.lean"
         lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/CoreCounterArtifact.lean"
         python3 "$2/tools/test_core_counter_validation.py" "$1/dist/counter-core.mjs" "$2/proof/ValidateCoreCounterMain.lean"
+        lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasNominal.olean" "$2/proof/AeneasNominal.lean"
         lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasScalar.olean" "$2/proof/AeneasScalar.lean"
         lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasCalls.olean" "$2/proof/AeneasCalls.lean"
         lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasScalarTactics.olean" "$2/proof/AeneasScalarTactics.lean"
@@ -135,6 +136,7 @@ done
         python3 "$2/tools/verify_compilation_unit.py" "$1" "$2" "$3"
         node "$2/tools/export_names.mjs" "$1" "$2"
         node "$2/tools/aeneas_records.mjs" "$1" "$2" "$3"
+        node "$2/tools/empty_records.mjs" "$1" "$2" "$3"
 
     ' _ "$staged" "$app" "$aeneas"
 )
