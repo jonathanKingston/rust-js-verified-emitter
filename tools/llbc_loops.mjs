@@ -6,7 +6,10 @@ import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {checkLoops} from './loop_checks.mjs';
 const [stage,root,bundle]=process.argv.slice(2).map(x=>resolve(x));
-function run(command,args,input){const r=spawnSync(command,args,{cwd:root,input,encoding:'utf8'});assert.equal(r.status,0,`${command}: ${r.stderr}`);return r.stdout;}
+const nativeEnv={...process.env,RUSTUP_TOOLCHAIN:readFileSync(join(root,'rust-toolchain.toml'),'utf8').match(/channel = "([^"]+)"/)[1]};
+// Lake's dynamic-loader paths must not leak into Charon or native Rust tools.
+for(const key of ['DYLD_LIBRARY_PATH','DYLD_FALLBACK_LIBRARY_PATH','LD_LIBRARY_PATH'])delete nativeEnv[key];
+function run(command,args,input){const r=spawnSync(command,args,{cwd:root,env:nativeEnv,input,encoding:'utf8'});assert.equal(r.status,0,`${command}: ${r.error?.message??''} ${r.signal??''} ${r.stdout??''}${r.stderr??''}`);return r.stdout;}
 const llbc=join(stage,'loops.llbc'),manifest=join(stage,'loops-manifest.json');
 const output=join(stage,'loops.mjs'),legacy=join(stage,'loops-legacy.mjs'),native=join(stage,'loops-native');
 const emit=join(root,'target/emitter/debug/scalar-unit-emit'),checker=join(root,'target/emitter/debug/scalar-unit-check');
@@ -26,7 +29,7 @@ assert.equal(nativeRows.length,requests.length);
 const canonical=value=>value&&typeof value==='object'?JSON.stringify(value,Object.keys(value).sort()):JSON.stringify(value);
 const normalize=row=>row==='panic'||row==='unit'?row:canonical(JSON.parse(row));
 assert.deepEqual(referenceRows.map(normalize),nativeRows.map(normalize));
-const bounded=spawnSync(checker,['llbc',llbc,manifest],{cwd:root,input:'7\n',encoding:'utf8'});
+const bounded=spawnSync(checker,['llbc',llbc,manifest],{cwd:root,env:nativeEnv,input:'7\n',encoding:'utf8'});
 assert.notEqual(bounded.status,0);assert.match(bounded.stderr,/StepLimit/);
 assert.deepEqual(run(native,[],'0 100000 7 9\n0 100001 7 9\n').trim().split('\n'),['7','9']);
 const rows=requests.map((r,i)=>({...r,result:nativeRows[i]}));
@@ -48,7 +51,7 @@ for(const [name,mutate] of [
 ]){
  const data=structuredClone(source);mutate(data);const input=join(stage,`${name}.llbc`),out=join(stage,`${name}.mjs`);writeFileSync(input,JSON.stringify(data));
  rmSync(out,{force:true});
- const result=spawnSync(emit,['llbc',input,manifest,out],{cwd:root,encoding:'utf8'});assert.notEqual(result.status,0,name);assert.match(result.stderr,name==='uninitialized'?/uninitialized record\/scalar local/:name.startsWith('bad-')?/loop jump has no target/:/scalar unit refused:/);assert.throws(()=>readFileSync(out));
+ const result=spawnSync(emit,['llbc',input,manifest,out],{cwd:root,env:nativeEnv,encoding:'utf8'});assert.notEqual(result.status,0,name);assert.match(result.stderr,name==='uninitialized'?/uninitialized record\/scalar local/:name.startsWith('bad-')?/loop jump has no target/:/scalar unit refused:/);assert.throws(()=>readFileSync(out));
 }
 writeFileSync(join(stage,'loops-types.mts'),`import * as m from './loops.mjs';
 const n:number=m.rotate(1,2,3);
