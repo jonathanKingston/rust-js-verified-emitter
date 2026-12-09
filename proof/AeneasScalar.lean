@@ -118,6 +118,17 @@ theorem unused_panic_is_preserved (env locals : List Value) (ty : Scalar) (body 
 @[simp] theorem bind_ite {α β : Type} (p : Prop) [Decidable p] (y n : Result α) (f : α → Result β) :
     Aeneas.Std.bind (if p then y else n) f =
       if p then Aeneas.Std.bind y f else Aeneas.Std.bind n f := by by_cases p <;> simp_all
+-- Nondependent elimination of the scalar wrapper, used only by source certificates.
+@[simp] theorem u32_cases {α : Sort u} (value : U32) (f : BitVec 32 → α) :
+    @UScalar.casesOn .U32 (fun _ => α) value f = f value.bv := by cases value; rfl
+
+theorem dispatch_uint (params locals : List Value) (s tag : ScalarExpr)
+    (x y : U32) (yes no : Tree)
+    (hs : evalExpr params locals s = some (.uint x))
+    (ht : evalExpr params locals tag = some (.uint y)) :
+    evalWith params locals (.branch (.atom (.equal s tag)) yes no) =
+      if x = y then evalWith params locals yes else evalWith params locals no := by
+  simp [evalWith, evalCondition, evalExpr, equalValues, hs, ht, Bool.beq_eq_decide_eq]
 end AeneasScalar
 #print axioms AeneasScalar.return_param
 #print axioms AeneasScalar.select_true
@@ -125,3 +136,6 @@ end AeneasScalar
 #print axioms AeneasScalar.bind_evaluates_once
 #print axioms AeneasScalar.unused_panic_is_preserved
 #print axioms AeneasScalar.bind_ite
+
+#print axioms AeneasScalar.u32_cases
+#print axioms AeneasScalar.dispatch_uint

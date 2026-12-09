@@ -43,7 +43,7 @@ missing arguments reject and extra JS arguments are ignored. Checked arithmetic
 throws `Error("Rust panic")`. These contracts assume the standard builtins.
 
 Current backend admission is acyclic u32/Boolean scalar Core with checked add/sub,
-comparisons, literals/copies/not, branches/jumps and returns. It emits a function
+comparisons, literals/copies/not, branches/jumps, explicit traps and returns. It emits a function
 per block and retains conservative value transfer. Helpers may be duplicated
 between distinct functions, and guards are emitted even for an unused scalar
 kind. This PR establishes composition and correctness checks, not optimal size
@@ -72,6 +72,37 @@ indices and literal bounds, lowers to Core, then invokes its validator. The LLBC
 adapter uses PR 5's typed scalar lowering. Both adapters support explicit root
 selection and reject ambiguous/duplicate roots and malformed export references.
 
+## Literal unsigned matches
+
+The LLBC frontend admits typed u32 literal switches with an explicit fallback.
+It evaluates the subject once and carries that value through a sequence of Core
+comparisons. Grouped tags point to one compiled arm. All dispatch tests precede
+their targets, preserving Core's forward-edge invariant. Duplicate/mistyped or
+out-of-range tags, missing fallback, unknown targets and unselected branches
+refuse. Existing Boolean lowering keeps its output unchanged.
+
+The Aeneas exporter reads Lean matcher metadata and validates the closed shape:
+one u32 discriminant, literal unit-thunk alternatives and a final u32 fallback
+binder. It reads patterns from the elaborated matcher signature and lowers them
+to equality branches. The fallback binder aliases the already computed subject;
+checked subject computations remain sequenced in their original bind. Other
+matcher shapes refuse. Nested literal matches and Boolean results use the same
+mechanism, with no source-text recognition or application-specific names.
+
+Source certificates discover the actual auxiliary matcher names through metadata
+and delta-expand them before proving equivalence. They do not hardcode Lean's
+unstable auxiliary spellings or suppress its warnings. The exporter enables Lean
+initializer execution to load environment extensions; this is an isolated IO
+runtime action on pinned modules, not a theorem or extra kernel axiom. The new
+`u32_cases` and `dispatch_uint` facts justify scalar-wrapper elimination and
+functional equality dispatch. General frontend-to-Core preservation remains open.
+
+Both frontends reuse the existing Core/Oxc branch backend. This is behavioral
+conformance work; LLBC dispatch currently uses functions and comparisons rather
+than the legacy emitter's JavaScript switch. There is no new performance claim.
+Calls and borrows in match subjects still require the corresponding missing
+frontend features. Existing block/depth limits remain admission restrictions.
+
 ## Validation and proof limits
 
 The standard build adds separate `counter-unit-llbc.mjs` and
@@ -85,10 +116,12 @@ facts. The untrusted exporter writes a separate certificate whose kernel-checked
 `json_matches` checks the exact interchange file. Neither evaluator nor format
 assumes counter argument slots. Fresh Rust fixtures cover renamed functions,
 reordered three-argument signatures, Boolean results and zero-argument constants.
-Each extracted fixture receives its own source/JSON certificate. Twelve fresh
-sequencing declarations additionally check shared joins, captured values, unused
+Each extracted fixture receives its own source/JSON certificate. Nineteen fresh
+sequencing and literal-match declarations additionally check shared joins, captured values, unused
 overflow, short-circuiting, scalar comparisons and extracted assertion failure
-against native Rust. The LLBC panic gap is tested as a refusal. Negative tests
+against native Rust and the existing emitter. Match fixtures cover grouped and
+full-width tags, checked and branched subjects, mixed Boolean/u32 environments,
+nested dispatch and fallback bindings. The LLBC panic gap is tested as a refusal. Negative tests
 alter JSON and a matching source witness, and reject unsupported operations/widths.
 
 The full counter module receives a second exact-byte certificate using the

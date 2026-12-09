@@ -44,3 +44,60 @@ pub fn explicit_trap(value: u32, trap: bool) -> u32 {
     }
     value
 }
+
+pub fn classify(value: u32) -> u32 {
+    match value {
+        0 | 7 => 10,
+        1 => 20,
+        u32::MAX => 30,
+        _ => 40,
+    }
+}
+pub fn checked_subject(value: u32) -> u32 {
+    match value + 1 {
+        0 | 7 => 10,
+        1 => 20,
+        u32::MAX => 30,
+        _ => 40,
+    }
+}
+pub fn match_result(value: u32, other: u32) -> u32 {
+    let selected = match value {
+        0 | 7 => other + 1,
+        1 => other - 1,
+        _ => other,
+    };
+    selected + value
+}
+pub fn match_bool(value: u32) -> bool {
+    match value {
+        0 | 7 => true,
+        u32::MAX => false,
+        _ => value > 1,
+    }
+}
+pub fn nested_matches(value: u32, other: u32) -> u32 {
+    match value {
+        0 => match other {
+            1 | 9 => 7,
+            _ => 3,
+        },
+        1 | 7 => value + other,
+        _ => other - 1,
+    }
+}
+pub fn fallback_binding(value: u32) -> u32 {
+    match value {
+        0 => 10,
+        other => other + 1,
+    }
+}
+
+pub fn selected_subject(value: u32, other: u32, grow: bool) -> u32 {
+    let selected = if grow { value + 1 } else { other - 1 };
+    match selected {
+        0 | 7 => other,
+        u32::MAX => value,
+        fallback => fallback,
+    }
+}

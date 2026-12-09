@@ -56,7 +56,7 @@ compiler preservation.
 | Primitive u32/Boolean parameters/results, aliases and declarations | Implemented | Implemented | Retain boundary, signed-zero and exception ordering regressions |
 | Checked u32 add/sub and comparisons | Implemented | Implemented, including shared bind continuations | General environment/Core preservation proofs remain open |
 | Boolean equality/not and short-circuit control | Implemented for call-free scalar expressions | Implemented with source certificates | Retain effectful short-circuit and unused-overflow regression tests |
-| Literal u32 matches with evaluated-once subjects | Missing | Missing | Normalize scalar matches without repeating subjects or effects |
+| Literal u32 matches with evaluated-once subjects | Implemented for call-free scalar subjects | Implemented for literal matchers with an exhaustive fallback | Calls/borrows inside subjects require their respective frontend features; resource limits remain |
 | Direct calls and unit-returning helpers | Missing | Missing | Typed unit/call signatures, call effects, stack/error order and target construction |
 | Scalar records, projections and local mutable borrows | Missing | Missing | Shared record/reference representation and alias-preserving mutation |
 | Fixed arrays, borrowed bytes/slices, u8 and bounded usize uses | Missing | Missing | Types, indexing/bounds, casts, lengths and alias/slice lifetime semantics |
