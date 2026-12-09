@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Aeneas source loop conformance</title>
+<p id="result">RUNNING</p>
+<script type="module">
+import * as source from '../target/aeneas-loop-export/module.mjs';
+import {checkAeneasLoops} from '../tools/aeneas_loop_checks.mjs';
+try {
+ const {requests,expected}=await(await fetch('../target/aeneas-loop-export/cases.json')).json();
+ checkAeneasLoops(source,requests,expected);
+ document.querySelector('#result').textContent='AENEAS LOOPS PASS';
+} catch(e){document.querySelector('#result').textContent=String(e.stack||e);}
+</script>
