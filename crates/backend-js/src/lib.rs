@@ -135,6 +135,18 @@ pub struct PrivateScalarModule {
 pub fn lower_scalar_private(
     function: &ValidatedFunction,
 ) -> Result<PrivateScalarModule, LoweringError> {
+    let mut m = ModuleBuilder::new();
+    let mut decls = vec![];
+    let entry = scalar_into(&mut m, function, &mut decls)?;
+    let entry_name = entry.generated_name().to_owned();
+    let module = m.finish(decls, vec![])?;
+    Ok(PrivateScalarModule { module, entry_name })
+}
+fn scalar_into(
+    m: &mut ModuleBuilder,
+    function: &ValidatedFunction,
+    decls: &mut Vec<Stmt>,
+) -> Result<js_tooling::Symbol, LoweringError> {
     use core_ir::{Comparison, Type};
     let ir = function.ir();
     let accepted = |t: Type| matches!(t, Type::Bool | Type::UInt(UInt::U32));
@@ -144,6 +156,9 @@ pub fn lower_scalar_private(
     let mut add = false;
     let mut sub = false;
     for b in &ir.blocks {
+        if b.parameters.iter().any(|(_, ty)| !accepted(*ty)) {
+            return Err(LoweringError::UnsupportedSignature);
+        }
         for i in &b.instructions {
             match i.operation {
                 Operation::Literal(Value::Bool(_))
@@ -170,8 +185,7 @@ pub fn lower_scalar_private(
             return Err(LoweringError::UnsupportedControlFlow);
         }
     }
-    let mut m = ModuleBuilder::new();
-    let mut decls = vec![];
+
     let mut helpers = BTreeMap::new();
     for (needed, subtract) in [(add, false), (sub, true)] {
         if needed {
@@ -279,7 +293,58 @@ pub fn lower_scalar_private(
         decls.push(Stmt::function(&name, params, body));
         blocks.insert(index, name);
     }
-    let entry_name = blocks[&0].generated_name().to_owned();
-    let module = m.finish(decls, vec![])?;
-    Ok(PrivateScalarModule { module, entry_name })
+    Ok(blocks.remove(&0).expect("validated entry block"))
+}
+
+/// Build an entire scalar ES module in one owned AST/symbol context.
+/// Frontends supply only validated Core functions, exports and boundary policy.
+pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, LoweringError> {
+    let core_ir::Boundary::CheckedRustScalars = unit.boundary();
+    let mut m = ModuleBuilder::new();
+    let mut decls = vec![];
+    let check_u32 = m.symbol("checkU32")?;
+    let u = m.symbol("value")?;
+    decls.push(Stmt::function(
+        &check_u32,
+        vec![u.clone()],
+        vec![Stmt::check_u32(&u)],
+    ));
+    let check_bool = m.symbol("checkBool")?;
+    let b = m.symbol("value")?;
+    decls.push(Stmt::function(
+        &check_bool,
+        vec![b.clone()],
+        vec![Stmt::check_bool(&b)],
+    ));
+    let mut entries = vec![];
+    for function in unit.functions() {
+        entries.push(scalar_into(&mut m, function, &mut decls)?);
+    }
+    let mut exports = vec![];
+    for export in unit.exports() {
+        let ir = unit.functions()[export.function.0].ir();
+        let entry = m.symbol("entry")?;
+        let mut params = vec![];
+        let mut body = vec![];
+        for ty in &ir.parameters {
+            let p = m.symbol("argument")?;
+            let guard = match ty {
+                core_ir::Type::UInt(UInt::U32) => &check_u32,
+                core_ir::Type::Bool => &check_bool,
+                _ => return Err(LoweringError::UnsupportedSignature),
+            };
+            body.push(Stmt::expression(Expr::call(
+                Expr::local(guard),
+                vec![Expr::local(&p)],
+            )));
+            params.push(p);
+        }
+        body.push(Stmt::return_(Expr::call(
+            Expr::local(&entries[export.function.0]),
+            params.iter().map(Expr::local).collect(),
+        )));
+        decls.push(Stmt::function(&entry, params, body));
+        exports.push((export.name.clone(), entry));
+    }
+    Ok(m.finish(decls, exports)?)
 }

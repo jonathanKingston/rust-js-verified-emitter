@@ -145,7 +145,7 @@ theorem bytes_match : javascript = include_str "../../dist/counter-core.mjs" := 
 
 theorem parses : parseModule javascript = some expected := by
   rw [← characters_match]
-  simp only [parseModule, String.toList_ofList]
+  simp only [parseModule, ScalarCounterSyntax.parseModule, String.toList_ofList]
   rfl
 
 theorem update_implements_model (count : U32) (increment : Bool) :

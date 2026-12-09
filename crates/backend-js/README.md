@@ -103,3 +103,12 @@ refuse. Reverse declaration order satisfies conservative lexical admission;
 explicit function arguments carry block values simultaneously. Native Rust-panic
 Error helpers are AST-built and differ deliberately from PR 4's private token ABI.
 See the emitter scalar-path document for integration tests and proof boundaries.
+
+## PR 6 complete scalar modules
+
+`lower_unit(&CompilationUnit)` consumes a frontend-independent collection of
+validated functions, export references and an explicit boundary policy. All
+helpers, wrappers, declarations and exports share one Oxc construction context;
+no legacy source fragments are concatenated. The private PR 5 API reuses the same
+internal lowering. See [shared units](../../emitter/SHARED-UNITS.md) for admission,
+execution tests, proof limits and the future Wasm boundary.

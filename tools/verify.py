@@ -33,6 +33,7 @@ def verify_browser(chrome, no_sandbox, profile):
             flags = ["--no-sandbox"] if no_sandbox else []
             root = f"http://127.0.0.1:{server.server_port}"
             checks = [
+                ("browser/unit-counter-test.html", "UNIT COUNTER PASS", "Chromium passed both frontend-independent scalar units."),
                 ("browser/core-counter-test.html", "CORE COUNTER PASS", "Chromium passed the Core/Oxc counter and admission checks."),
                 ("browser/test.html", "BROWSER PASS",
                  "Chromium passed counter bounds, npm interop, and recovery from both Rust panics."),
@@ -312,7 +313,7 @@ def main():
     toolchain = re.search(r'^channel = "([^"]+)"$', (ROOT / "rust-toolchain.toml").read_text(), re.M)[1]
     native_env = dict(os.environ, RUSTUP_TOOLCHAIN=toolchain)
     run(["node", "node_modules/typescript/bin/tsc", "--noEmit", "--strict",
-         "--module", "NodeNext", "tools/types.mts"])
+         "--module", "NodeNext", "tools/types.mts", "tools/unit_types.mts"])
     print("TypeScript accepted the generated declarations.", flush=True)
     with tempfile.TemporaryDirectory() as temp:
         temp = Path(temp)

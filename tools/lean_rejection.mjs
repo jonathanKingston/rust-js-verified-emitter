@@ -33,3 +33,31 @@ export function requireLeanRejection(result, label = 'Lean certificate', diagnos
   }
   return result.stdout + result.stderr;
 }
+
+// This is deliberately separate from both normal checking and generic diagnostic
+// mode. Only these captured Aeneas exporter admission exceptions may lose their
+// leading exception marker; every remaining fatal/resource message is checked.
+export function requireAeneasExporterRejection(result,label,reason) {
+  assert(reason && typeof reason==='object',label+': missing exporter reason');
+  const marker='uncaught exception: ';
+  let expected;let exact=false;
+  switch(reason.kind){
+    case 'unsupported-functional-effect': expected='unsupported functional operation/effect: ';break;
+    case 'unsupported-u64': expected='unsupported scalar signature: Aeneas.Std.U64';exact=true;break;
+    case 'unknown-constant':
+      assert(typeof reason.declaration==='string'&&/^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(reason.declaration),label+': invalid expected declaration');
+      expected='Unknown constant '+String.fromCharCode(96)+reason.declaration+String.fromCharCode(96);exact=true;break;
+    default: assert.fail(label+': unknown exporter admission reason');
+  }
+  assert(result&&typeof result.stderr==='string',label+': exporter stderr must be captured text');
+  if(exact) assert(result.stderr===marker+expected+'\n'||result.stderr===marker+expected,label+': unexpected exporter exception');
+  else assert(result.stderr.startsWith(marker+expected)&&result.stderr.slice((marker+expected).length).trim().length>0,label+': unexpected exporter exception');
+  const checked={...result,stderr:result.stderr.slice(marker.length)};
+  requireLeanRejection(checked,label,expected);
+  return result.stdout+result.stderr;
+}
+export function requireKernelFalseClaim(result,label) {
+  const diagnostic=requireLeanRejection(result,label);
+  assert.match(diagnostic,/Tactic [\x60'"]rfl[\x60'"] failed|type mismatch/i,label+': no equality/type-checking failure for the false claim');
+  return diagnostic;
+}

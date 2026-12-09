@@ -3,7 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {requireLeanRejection} from './lean_rejection.mjs';
+import {readFileSync} from 'node:fs';
+import {requireLeanRejection,requireAeneasExporterRejection,requireKernelFalseClaim} from './lean_rejection.mjs';
 const failure = {status: 1, signal: null, stdout: 'Artifact.lean:1:0: error: Tactic `rfl` failed', stderr: ''};
 const resourceMessages = [
   'maximum number of heartbeats (4000000) has been reached',
@@ -59,4 +60,31 @@ test('JSON-stdin bridge preserves the same fail-closed classification', () => {
     assert.equal(invoke({result}).status, 1);
   const explicit = invoke({result: {...failure, stderr: 'unsupported rvalue'}, diagnostic: 'unsupported rvalue'});
   assert.equal(explicit.status, 0);
+});
+
+const recorded=JSON.parse(readFileSync(new URL('./fixtures/pr28-exporter-refusals.json',import.meta.url)));
+const reasons=[{kind:'unsupported-functional-effect'},{kind:'unsupported-u64'},{kind:'unknown-constant',declaration:'Fixture.missing'}];
+test('only captured exporter admission classes accept their leading exception marker',()=>{
+ for(const [i,item]of recorded.cases.entries()){assert.throws(()=>requireLeanRejection(item.result));assert.equal(requireAeneasExporterRejection(item.result,item.name,reasons[i]),item.result.stderr);}
+});
+test('exporter admission keeps resource, process and unknown-exception failures fatal',()=>{
+ const original=recorded.cases[0].result,reason=reasons[0];
+ for(const status of [0,2,124,125,137,-9,null])assert.throws(()=>requireAeneasExporterRejection({...original,status},'exporter',reason));
+ assert.throws(()=>requireAeneasExporterRejection({...original,signal:'SIGKILL'},'exporter',reason));
+ for(const message of resourceMessages){assert.throws(()=>requireAeneasExporterRejection({...original,stdout:message},'exporter',reason),message);assert.throws(()=>requireAeneasExporterRejection({...original,stderr:original.stderr+'\n'+message},'exporter',reason),message);}
+ for(const stderr of ['uncaught exception: unexpected runtime failure','uncaught exception: out of memory '+original.stderr,original.stderr.replace('unsupported functional operation/effect:','unsupported typo:')])assert.throws(()=>requireAeneasExporterRejection({...original,stderr},'exporter',reason));
+ assert.throws(()=>requireAeneasExporterRejection(recorded.cases[2].result,'missing',{kind:'unknown-constant',declaration:'Other.missing'}));
+ assert.throws(()=>requireAeneasExporterRejection(original,'exporter',{kind:'anything'}));
+});
+test('kernel false claims require checking/equality evidence and never accept admission exceptions',()=>{
+ assert.equal(requireKernelFalseClaim(failure,'kernel'),failure.stdout);
+ assert.throws(()=>requireKernelFalseClaim({...failure,stdout:'file.lean:1:0: error: unexpected token'},'kernel'));
+ for(const item of recorded.cases)assert.throws(()=>requireKernelFalseClaim(item.result,'kernel'));
+});
+test('JSON bridge selects only the explicit closed classification modes',()=>{
+ const cli=fileURLToPath(new URL('./lean_rejection_cli.mjs',import.meta.url));const invoke=request=>spawnSync(process.execPath,[cli],{input:JSON.stringify(request),encoding:'utf8'});
+ for(const [i,item]of recorded.cases.entries())assert.equal(invoke({result:item.result,mode:'aeneas-exporter-admission',reason:reasons[i]}).status,0);
+ assert.equal(invoke({result:failure,mode:'kernel-false-claim'}).status,0);
+ assert.equal(invoke({result:failure,mode:'unknown'}).status,1);
+ assert.equal(invoke({result:recorded.cases[0].result,mode:'default'}).status,1);
 });

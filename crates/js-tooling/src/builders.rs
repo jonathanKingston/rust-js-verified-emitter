@@ -102,8 +102,17 @@ enum StmtKind {
     Throw(Expr),
     Expression(Expr),
     RustPanic,
+    CheckU32(Symbol),
+    CheckBool(Symbol),
 }
 impl Stmt {
+    /// Closed noncoercing primitive scalar admission intrinsics.
+    pub fn check_u32(value: &Symbol) -> Self {
+        Self(StmtKind::CheckU32(value.clone()))
+    }
+    pub fn check_bool(value: &Symbol) -> Self {
+        Self(StmtKind::CheckBool(value.clone()))
+    }
     /// Fixed Rust panic intrinsic; no arbitrary global/constructor access.
     pub fn rust_panic() -> Self {
         Self(StmtKind::RustPanic)
@@ -218,7 +227,7 @@ impl ModuleBuilder {
             owner: &self.owner,
             bound: BTreeSet::new(),
             expected: BTreeMap::new(),
-            panic_used: false,
+            globals: BTreeSet::new(),
         };
         let mut visible = BTreeSet::new();
         validator.statements(&body, &mut visible, false)?;
@@ -269,12 +278,7 @@ impl ModuleBuilder {
             .iter()
             .map(|b| (b.name.clone(), b.references.len()))
             .collect();
-        if scopes.unresolved
-            != if validator.panic_used {
-                vec!["Error".to_string()]
-            } else {
-                vec![]
-            }
+        if scopes.unresolved != validator.globals.into_iter().collect::<Vec<_>>()
             || actual.len() != scopes.bindings.len()
             || actual != validator.expected
         {
@@ -350,7 +354,7 @@ struct Validator<'a> {
     owner: &'a Arc<()>,
     bound: BTreeSet<usize>,
     expected: BTreeMap<String, usize>,
-    panic_used: bool,
+    globals: BTreeSet<String>,
 }
 impl Validator<'_> {
     fn owned(&self, symbol: &Symbol) -> Result<(), BuildError> {
@@ -405,7 +409,20 @@ impl Validator<'_> {
     ) -> Result<(), BuildError> {
         for statement in body {
             match &statement.0 {
-                StmtKind::RustPanic => self.panic_used = true,
+                StmtKind::RustPanic => {
+                    self.globals.insert("Error".into());
+                }
+                StmtKind::CheckU32(value) => {
+                    // The intrinsic references its argument in three expressions.
+                    for _ in 0..3 {
+                        self.reference(value, visible)?;
+                    }
+                    self.globals.extend(["Number".into(), "RangeError".into()]);
+                }
+                StmtKind::CheckBool(value) => {
+                    self.reference(value, visible)?;
+                    self.globals.insert("TypeError".into());
+                }
                 StmtKind::Const(symbol, expr) => {
                     self.expr(expr, visible)?;
                     self.bind(symbol, visible)?;
@@ -486,6 +503,8 @@ fn lower_statements<'a>(body: &[Stmt], ast: &AstBuilder<'a>) -> ArenaVec<'a, Sta
 }
 fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
     match &stmt.0 {
+        StmtKind::CheckU32(value) => lower_check_u32(value, ast),
+        StmtKind::CheckBool(value) => lower_check_bool(value, ast),
         StmtKind::RustPanic => Statement::new_throw_statement(
             SPAN,
             Expression::new_new_expression(
@@ -605,4 +624,120 @@ fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
             Statement::new_expression_statement(SPAN, expression, ast)
         }
     }
+}
+
+// These fixed intrinsics expose no arbitrary property/global/constructor API.
+fn boundary_error<'a>(
+    constructor: &'static str,
+    message: &'static str,
+    ast: &AstBuilder<'a>,
+) -> Statement<'a> {
+    Statement::new_throw_statement(
+        SPAN,
+        Expression::new_new_expression(
+            SPAN,
+            Expression::new_identifier(SPAN, constructor, ast),
+            None,
+            ArenaVec::from_array_in(
+                [Argument::from(Expression::new_string_literal(
+                    SPAN, message, None, ast,
+                ))],
+                ast,
+            ),
+            ast,
+        ),
+        ast,
+    )
+}
+fn lower_check_bool<'a>(value: &Symbol, ast: &AstBuilder<'a>) -> Statement<'a> {
+    let condition = Expression::new_binary_expression(
+        SPAN,
+        Expression::new_unary_expression(
+            SPAN,
+            oxc::syntax::operator::UnaryOperator::Typeof,
+            lower_expr(&Expr::local(value), ast),
+            ast,
+        ),
+        BinaryOperator::StrictInequality,
+        lower_expr(&Expr::string("boolean"), ast),
+        ast,
+    );
+    Statement::new_if_statement(
+        SPAN,
+        condition,
+        Statement::new_block_statement(
+            SPAN,
+            ArenaVec::from_array_in(
+                [boundary_error("TypeError", "Expected a Rust bool", ast)],
+                ast,
+            ),
+            ast,
+        ),
+        None,
+        ast,
+    )
+}
+fn lower_check_u32<'a>(value: &Symbol, ast: &AstBuilder<'a>) -> Statement<'a> {
+    let member = Expression::new_static_member_expression(
+        SPAN,
+        Expression::new_identifier(SPAN, "Number", ast),
+        IdentifierName::new(SPAN, "isInteger", ast),
+        false,
+        ast,
+    );
+    let call = Expression::new_call_expression(
+        SPAN,
+        member,
+        None,
+        ArenaVec::from_array_in([Argument::from(lower_expr(&Expr::local(value), ast))], ast),
+        false,
+        ast,
+    );
+    let range = |op, n| {
+        Statement::new_if_statement(
+            SPAN,
+            lower_expr(
+                &Expr::binary(
+                    op,
+                    Expr::local(value),
+                    Expr::number(n).expect("exact u32 bound"),
+                ),
+                ast,
+            ),
+            Statement::new_block_statement(
+                SPAN,
+                ArenaVec::from_array_in(
+                    [boundary_error("RangeError", "Expected a Rust u32", ast)],
+                    ast,
+                ),
+                ast,
+            ),
+            None,
+            ast,
+        )
+    };
+    Statement::new_if_statement(
+        SPAN,
+        call,
+        Statement::new_block_statement(
+            SPAN,
+            ArenaVec::from_array_in(
+                [
+                    range(Binary::Less, 0),
+                    range(Binary::Greater, u64::from(u32::MAX)),
+                ],
+                ast,
+            ),
+            ast,
+        ),
+        Some(Statement::new_block_statement(
+            SPAN,
+            ArenaVec::from_array_in(
+                [boundary_error("RangeError", "Expected a Rust u32", ast)],
+                ast,
+            ),
+            ast,
+        )),
+        ast,
+    )
 }

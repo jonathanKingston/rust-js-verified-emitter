@@ -501,3 +501,6 @@ fn evaluate(
         }
     })
 }
+
+mod unit;
+pub use unit::{Boundary, CompilationUnit, Export, FunctionId, UnitError};
