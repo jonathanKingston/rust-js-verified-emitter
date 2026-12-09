@@ -150,6 +150,7 @@ enum StmtKind {
     Const(Symbol, Expr),
     Mutable(Symbol, Expr),
     Assign(Symbol, Expr),
+    RecordWrite(Symbol, u64, Expr),
     While(Expr, Vec<Stmt>),
     Continue,
     Function(Symbol, Vec<Symbol>, Vec<Stmt>),
@@ -229,6 +230,14 @@ impl Stmt {
     }
     pub fn assign(symbol: &Symbol, value: Expr) -> Self {
         Self(StmtKind::Assign(symbol.clone(), value))
+    }
+    /// Write one exact ordinal of a visible local record. This does not rebind
+    /// the local and supplies no heap/type/bounds or public-input admission.
+    /// Target ownership and lexical visibility are checked by finish().
+    pub fn record_write(record: &Symbol, field: usize, value: Expr) -> Result<Self, BuildError> {
+        let index = u64::try_from(field).map_err(|_| BuildError::InexactNumber)?;
+        Expr::number(index)?;
+        Ok(Self(StmtKind::RecordWrite(record.clone(), index, value)))
     }
     pub fn while_(test: Expr, body: Vec<Self>) -> Self {
         Self(StmtKind::While(test, body))
@@ -623,6 +632,10 @@ impl Validator<'_> {
                     }
                     self.expr(expr, visible)?;
                 }
+                StmtKind::RecordWrite(record, _, value) => {
+                    self.reference(record, visible)?;
+                    self.expr(value, visible)?;
+                }
                 StmtKind::While(test, body) => {
                     self.expr(test, visible)?;
                     self.loop_depth += 1;
@@ -832,6 +845,23 @@ fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
                     ast,
                 ),
                 lower_expr(expr, ast),
+                ast,
+            ),
+            ast,
+        ),
+        StmtKind::RecordWrite(record, index, value) => Statement::new_expression_statement(
+            SPAN,
+            Expression::new_assignment_expression(
+                SPAN,
+                oxc::syntax::operator::AssignmentOperator::Assign,
+                AssignmentTarget::new_computed_member_expression(
+                    SPAN,
+                    lower_expr(&Expr::local(record), ast),
+                    Expression::new_numeric_literal(SPAN, *index as f64, None, ast),
+                    false,
+                    ast,
+                ),
+                lower_expr(value, ast),
                 ast,
             ),
             ast,
