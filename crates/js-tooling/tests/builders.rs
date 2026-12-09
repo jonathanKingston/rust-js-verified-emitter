@@ -450,3 +450,14 @@ fn rust_panic_is_a_fixed_intrinsic_and_cannot_be_shadowed_by_a_hint() {
         "true\nRust panic\n"
     );
 }
+
+#[test]
+fn admission_intrinsics_require_visible_owned_values() {
+    let mut m = ModuleBuilder::new();
+    let p = m.symbol("p").unwrap();
+    assert!(m.finish(vec![Stmt::check_u32(&p)], vec![]).is_err());
+    let mut foreign = ModuleBuilder::new();
+    let p = foreign.symbol("value").unwrap();
+    let m = ModuleBuilder::new();
+    assert!(m.finish(vec![Stmt::check_bool(&p)], vec![]).is_err());
+}

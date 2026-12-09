@@ -22,7 +22,7 @@ fi
 
 staged=$(mktemp -d)
 trap 'rm -rf -- "$staged"' EXIT
-artifacts=(counter-core.mjs counter-core.d.mts counter.mjs counter.d.mts host.mjs host.d.mts scalar.mjs scalar-add.mjs
+artifacts=(counter-aeneas.mjs counter-aeneas.d.mts counter-aeneas.json counter-unit-llbc.mjs counter-unit-llbc.d.mts counter-core.mjs counter-core.d.mts counter.mjs counter.d.mts host.mjs host.d.mts scalar.mjs scalar-add.mjs
     scanner.mjs scanner.d.mts todo.mjs todo.d.mts todo-dom.mjs todo-dom.d.mts
     dom-checked.mjs todo-entry.mjs todo-app.mjs)
 (
@@ -70,6 +70,7 @@ artifacts=(counter-core.mjs counter-core.d.mts counter.mjs counter.d.mts host.mj
     emitter="$app/target/emitter/debug/llbc-emit-js"
     "$emitter" "$staged/counter.llbc" "$staged/counter.mjs" bindings.json
     "$emitter" "$staged/counter.llbc" "$staged/counter-core.mjs" core-counter-bindings.json
+    "$app/target/emitter/debug/scalar-unit-emit" llbc "$staged/counter.llbc" scalar-counter-unit.json "$staged/counter-unit-llbc.mjs"
     "$emitter" "$staged/host.llbc" "$staged/host.mjs" bindings.json
     "$emitter" "$staged/scanner.llbc" "$staged/scanner.mjs" scanner-bindings.json
     "$emitter" "$staged/todo.llbc" "$staged/todo.mjs" todo-bindings.json
@@ -94,7 +95,7 @@ artifacts=(counter-core.mjs counter-core.d.mts counter.mjs counter.d.mts host.mj
 "$aeneas/aeneas" -backend lean "$staged/scanner.llbc" -dest "$staged" -namespace MarkdownModel
 mkdir -p "$staged/proof/generated" "$staged/dist"
 for artifact in "${artifacts[@]}"; do
-    mv "$staged/$artifact" "$staged/dist/"
+    if [[ $artifact != counter-aeneas.* ]]; then mv "$staged/$artifact" "$staged/dist/"; fi
 done
 (
     cd "$aeneas/backends/lean"
@@ -110,17 +111,33 @@ done
             "$1/dist/counter.mjs" "$1/proof/generated/CounterArtifact.lean"
         lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/CounterArtifact.lean"
         python3 "$2/tools/test_validation.py" "$1/dist/counter.mjs" "$2/proof/ValidateCounterMain.lean"
+        lean -DwarningAsError=true --root="$2/proof" -o "$1/ScalarCounterSyntax.olean" "$2/proof/ScalarCounterSyntax.lean"
         lean -DwarningAsError=true --root="$2/proof" -o "$1/CoreCounterValidation.olean" "$2/proof/CoreCounterValidation.lean"
         lean -DwarningAsError=true --run "$2/proof/ValidateCoreCounterMain.lean" \
             "$1/dist/counter-core.mjs" "$1/proof/generated/CoreCounterArtifact.lean"
         lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/CoreCounterArtifact.lean"
         python3 "$2/tools/test_core_counter_validation.py" "$1/dist/counter-core.mjs" "$2/proof/ValidateCoreCounterMain.lean"
-    ' _ "$staged" "$app"
+        lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasScalar.olean" "$2/proof/AeneasScalar.lean"
+        lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasScalarTactics.olean" "$2/proof/AeneasScalarTactics.lean"
+        lean -DwarningAsError=true --run "$2/proof/ExportAeneasScalar.lean" Counter CounterModel.update_count \
+            "$1/dist/counter-aeneas.json" "$1/proof/generated/AeneasScalarArtifact.lean" ../../dist/counter-aeneas.json
+        lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/AeneasScalarArtifact.lean"
+        "$2/target/emitter/debug/scalar-unit-emit" aeneas "$1/dist/counter-aeneas.json" "$2/aeneas-counter-unit.json" "$1/dist/counter-aeneas.mjs"
+        lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasCounterValidation.olean" "$2/proof/AeneasCounterValidation.lean"
+        lean -DwarningAsError=true --run "$2/proof/ValidateAeneasCounterMain.lean" \
+            "$1/dist/counter-aeneas.mjs" "$1/proof/generated/AeneasCounterArtifact.lean"
+        lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/AeneasCounterArtifact.lean"
+        python3 "$2/tools/test_aeneas_counter_validation.py" "$1/dist/counter-aeneas.mjs" "$2/proof/ValidateAeneasCounterMain.lean"
+        python3 "$2/tools/verify_compilation_unit.py" "$1" "$2" "$3"
+
+    ' _ "$staged" "$app" "$aeneas"
 )
 mkdir -p "$app/dist" "$app/proof/generated"
 cp "$staged/Counter.lean" "$app/proof/generated/Counter.lean"
 cp "$staged/proof/generated/CounterArtifact.lean" "$app/proof/generated/CounterArtifact.lean"
 cp "$staged/proof/generated/CoreCounterArtifact.lean" "$app/proof/generated/CoreCounterArtifact.lean"
+cp "$staged/proof/generated/AeneasScalarArtifact.lean" "$app/proof/generated/AeneasScalarArtifact.lean"
+cp "$staged/proof/generated/AeneasCounterArtifact.lean" "$app/proof/generated/AeneasCounterArtifact.lean"
 for artifact in "${artifacts[@]}"; do
     cp "$staged/dist/$artifact" "$app/dist/"
 done
