@@ -14,7 +14,7 @@ import threading
 from test_validation import require_rejection
 from test_typed_host import verify_typed_host
 from verify_generated_scalars import verify as verify_generated_scalars
-from verify_scalar_core import verify as verify_scalar_core
+from verify_scalar_core import verify as verify_scalar_core, verify_calls
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -33,6 +33,7 @@ def verify_browser(chrome, no_sandbox, profile):
             flags = ["--no-sandbox"] if no_sandbox else []
             root = f"http://127.0.0.1:{server.server_port}"
             checks = [
+                ("browser/llbc-calls-test.html", "CORE CALLS PASS", "Chromium passed 95 freshly extracted LLBC call cases and boundary checks."),
                 ("browser/core-calls-test.html", "CORE CALLS PASS", "Chromium passed 95 typed-call, recursive-frame and private Unit-argument cases."),
                 ("browser/unit-counter-test.html", "UNIT COUNTER PASS", "Chromium passed both frontend-independent scalar units."),
                 ("browser/core-counter-test.html", "CORE COUNTER PASS", "Chromium passed the Core/Oxc counter and admission checks."),
@@ -327,6 +328,7 @@ def main():
         verify_generated_scalars(ROOT, bundle, native_env, temp)
         run(["node", "tools/checked_add.mjs", emit_fixture("checked_add", bundle, native_env, temp)])
         verify_scalar_core(ROOT, bundle, native_env, temp)
+        verify_calls(ROOT, bundle, native_env, temp)
         verify_branching(bundle, native_env, temp)
         verify_scanner(bundle, native_env, temp)
         typed_host = extract_fixture("typed_host", bundle, native_env, temp)
