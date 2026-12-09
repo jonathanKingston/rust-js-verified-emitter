@@ -36,6 +36,17 @@ def exporter_refuses(args, output, certificate, reason, label, env=None):
         if path.exists():
             raise AssertionError(f"{label}: rejected export produced {path}")
 
+def compiler_refuses(args, output, label, diagnostic, env=None):
+    outputs = (output, output.with_suffix(".d.mts"))
+    for path in outputs:
+        if path.exists():
+            raise AssertionError(f"{label}: refusal output already exists: {path}")
+    result = subprocess.run(args, capture_output=True, text=True, env=env)
+    require_rejection(result, label, diagnostic=diagnostic)
+    for path in outputs:
+        if path.exists():
+            raise AssertionError(f"{label}: rejected compiler produced {path}")
+
 def manifest(roots, names):
     return {"roots": roots, "exports": [{"name": n, "function": i} for i,n in enumerate(names)], "boundary":"checked_rust_scalars"}
 
@@ -87,7 +98,7 @@ with tempfile.TemporaryDirectory() as folder:
     rejected_exports = [
         ("Refusal.bound", {"kind": "unsupported-functional-effect"}),
         ("Refusal.wide", {"kind": "unsupported-u64"}),
-        ("Refusal.paired", {"kind": "unsupported-match"}),
+        ("Refusal.paired", {"kind": "unsupported-matcher-shape"}),
         ("Fixture.missing", {"kind": "unknown-constant", "declaration": "Fixture.missing"}),
     ]
     for index, (name, reason) in enumerate(rejected_exports):
@@ -144,7 +155,7 @@ with tempfile.TemporaryDirectory() as folder:
     dropped = sequence / "proof/generated/dropped.lean"
     dropped.write_text(re.sub(r"^def program : Tree := .*", "def program : Tree := (.ret (.literal ⟨42, by decide⟩))", certificate, flags=re.M))
     try:
-        refuses(["lean", "-DwarningAsError=true", dropped], env=env)
+        kernel_refuses(["lean", "-DwarningAsError=true", dropped], "dropped checked effect", env=env)
     finally:
         unused.write_text(original_unused)
     argument_json = sequence / "dist/unit_argument.json"
@@ -155,10 +166,10 @@ with tempfile.TemporaryDirectory() as folder:
         config = sequence / f"{frontend}-unit-argument.json"
         config.write_text(json.dumps(manifest([root_name], ["unit_argument"])))
         out = sequence / f"{frontend}-unit-argument.mjs"
-        refuses([emitter, frontend, source_input, config, out], out)
+        compiler_refuses([emitter, frontend, source_input, config, out], out, f"{frontend} unit argument", diagnostic="scalar unit refused: UnsupportedSignature")
     config = sequence / "legacy-unit-argument.json"
     config.write_text(json.dumps({"owned_collections": True, "export_only": ["unit_argument"]}))
-    refuses([root / "target/emitter/debug/llbc-emit-js", llbc, sequence / "legacy-unit-argument.mjs", config], sequence / "legacy-unit-argument.mjs")
+    compiler_refuses([root / "target/emitter/debug/llbc-emit-js", llbc, sequence / "legacy-unit-argument.mjs", config], sequence / "legacy-unit-argument.mjs", "legacy unit argument", diagnostic="LLBC emission failed: unit_argument: public inputs must be u32 or bool")
     combined = sequence / "unit.json"
     combined.write_text(json.dumps({"version":1,"functions":declarations}))
     outputs = []
@@ -179,7 +190,7 @@ with tempfile.TemporaryDirectory() as folder:
     # LLBC scalar admission still refuses panic formatting temporaries/calls.
     config = sequence / "panic.json"
     config.write_text(json.dumps(manifest(["explicit_trap"], ["explicit_trap"])))
-    refuses([emitter, "llbc", llbc, config, sequence / "refused.mjs"], sequence / "refused.mjs")
+    compiler_refuses([emitter, "llbc", llbc, config, sequence / "refused.mjs"], sequence / "refused.mjs", "panic formatting temporaries", diagnostic="scalar unit refused: scalar Core supports only u32/bool/unit")
     driver = sequence / "native.rs"
     signatures = [["x","y"],["x","y","b"],["x"],["b","x"],["b","x"],["x","y"],["x","y"],["b","c"],["b","c"],["b"],["x","b"],["x","b"],["x"],["x"],["x","y"],["x"],["x","y"],["x"],["x","y","b"],[],["x"],["x","y","b"],["x"],[],["x","b"],["x"]]
     assert len(names) == len(signatures)

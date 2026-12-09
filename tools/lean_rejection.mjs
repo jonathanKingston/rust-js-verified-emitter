@@ -44,6 +44,7 @@ export function requireAeneasExporterRejection(result,label,reason) {
   switch(reason.kind){
     case 'unsupported-functional-effect': expected='unsupported functional operation/effect: ';break;
     case 'unsupported-u64': expected='unsupported scalar signature: Aeneas.Std.U64';exact=true;break;
+    case 'unsupported-matcher-shape': expected='unsupported scalar matcher shape';exact=true;break;
     case 'unknown-constant':
       assert(typeof reason.declaration==='string'&&/^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(reason.declaration),label+': invalid expected declaration');
       expected='Unknown constant '+String.fromCharCode(96)+reason.declaration+String.fromCharCode(96);exact=true;break;

@@ -1,0 +1,29 @@
+{
+  "provenance": "Actual pinned Lean4.36 diagnostic from synthetic paired matcher control; not a Rust extraction or source/performance cohort.",
+  "flags": [
+    "-DwarningAsError=true"
+  ],
+  "source": "-- Synthetic matcher diagnostic control, not a Rust source cohort.\nimport Aeneas\nset_option Aeneas.customDoElab false\nopen Aeneas Aeneas.Std\nnamespace Refusal\ndef paired (a b : U32) : Result U32 :=\n match a, b with\n | 0#uscalar, 1#uscalar => .ok 2#u32\n | _, _ => .ok 3#u32\nend Refusal\n",
+  "sourceHash": "a5fcb38389cb10caf7bad6bc17b488388a100054f0b1b04dfef1c5926afcbba6",
+  "exporterHash": "4ba22658d6f5095a25137ee23759e3805fba4d4ca9a5b8da3d1fa82c9d829951",
+  "leanToolchain": "leanprover/lean4:v4.36.0",
+  "command": [
+    "/private/tmp/rust-js-verified-test/elan/bin/lean",
+    "-DwarningAsError=true",
+    "--run",
+    "/Users/jonathankingston/.codex/worktrees/restack-shared-units-29-31-33/rust-js-verified-emitter/proof/ExportAeneasScalar.lean",
+    "Counter",
+    "Refusal.paired",
+    "/private/tmp/batch29-31-33-models/paired.json",
+    "/private/tmp/batch29-31-33-models/paired.lean",
+    "paired.json"
+  ],
+  "result": {
+    "status": 1,
+    "signal": null,
+    "stdout": "",
+    "stderr": "uncaught exception: unsupported scalar matcher shape\n"
+  },
+  "jsonExists": false,
+  "certificateExists": false
+}
