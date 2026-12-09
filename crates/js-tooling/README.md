@@ -171,3 +171,48 @@ frontend. No new Lean preservation claim is made: the Rust decimal formatter,
 Oxc BigInt AST/printer/parser and native BigInt execution bridge remain open.
 Width-directed lowering and its arithmetic model/representation obligations are
 the following stage; Core's exact unsigned reference semantics already exist.
+
+## Checked numeric-index tokens
+
+`ModuleBuilder::numeric_index(hint)` mints an opaque owned `NumericIndex`. It has
+no unchecked constructor or Symbol getter. `Stmt::checked_index(&token, source,
+upper_bound: u32)` evaluates source once and binds the token in the current scope.
+Primitive BigInts are checked against zero and the exact exclusive BigInt bound
+before Number conversion. Other inputs must pass the closed noncoercing native
+`Number.isInteger` predicate and the same full-value numeric bounds. Invalid
+strings (including constructor/prototype spellings), objects, Symbols, fractions,
+NaN/infinities, negatives and out-of-bounds values throw the fixed Rust panic.
+There is no truncation/modulo normalization that could turn invalid values valid.
+An empty bound rejects every index. Successful Number `-0` is retained; a valid
+BigInt is converted only after its value is known to lie below the u32 bound.
+
+`Expr::indexed_read(&array_symbol, &token)` and
+`Stmt::indexed_write(&array_symbol, &token, value)` accept only that token as a
+dynamic key. `Expr::index_value(&token)` can read its normalized primitive value
+without exposing the binding. Property writes do not rebind const array locals.
+The internal check expansion is shared by lexical validation and AST lowering;
+foreign, unbound, duplicate and escaping-branch tokens refuse. Existing output
+allocates no new symbols/globals or statements when these forms are unused.
+
+This is a restricted syntax/bounds foundation, not array/source admission. The
+caller still supplies target shape, actual-length and Core type/effect facts;
+the token proves a check against its chosen exact constant, not that the target
+has that length. No public array ABI, arbitrary dynamic-expression member key,
+raw-source constructor or arbitrary named-property API is introduced.
+
+Tests cover token privacy/ownership/scopes, native rejection before target
+access/coercion, huge signed/unsigned BigInts before instrumented Number conversion,
+empty/maximum bounds, signed zero, exactly-once source/RHS evaluation, throw order,
+property writes through const bindings and unchanged unused output. The complete
+js-tooling suite passed: five unit tests, 27 existing builder tests, four new index
+test groups with Node execution, one runnable doctest and eight compile-fail
+doctests. Strict all-target clippy with warnings denied also passed. No compiler,
+Core, source frontend or public array ABI was widened by these checks.
+
+Existing `CoreScalar.bounded_success` describes preservation of an admitted Nat
+index and its bound; `CoreScalar.first_error` describes skipping a continuation
+after failure. Those abstract laws apply only after primitive/integer/nonnegative
+admission. They do not prove that this builder's check, native BigInt/Number
+conversion, lexical expansion, Oxc AST/printing or JavaScript effects implement
+the models. Those preservation bridges remain open; passing tests will not
+complete Rust-to-JavaScript verification.
