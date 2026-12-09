@@ -403,14 +403,18 @@ fn statement_calls_and_boolean_literals_are_supported() {
     let callback = module.symbol("callback").unwrap();
     let generated = module
         .finish(
-            vec![Stmt::function(
-                &run,
-                vec![callback.clone()],
-                vec![
-                    Stmt::expression(Expr::call(reference(&callback), vec![])),
-                    Stmt::return_(Expr::boolean(true)),
-                ],
-            )],
+            vec![
+                Stmt::expression(Expr::string("top-level string")),
+                Stmt::function(
+                    &run,
+                    vec![callback.clone()],
+                    vec![
+                        Stmt::expression(Expr::string("use strict")),
+                        Stmt::expression(Expr::call(reference(&callback), vec![])),
+                        Stmt::return_(Expr::boolean(true)),
+                    ],
+                ),
+            ],
             vec![("run".into(), run)],
         )
         .unwrap();
