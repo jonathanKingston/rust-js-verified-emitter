@@ -218,3 +218,47 @@ verification. The scalar single-function certificate path and tracked counter
 proof artifacts are retained. Hosted before/after timings and run identities are
 recorded in the follow-up PR; local timings are separate observations and are not
 pooled with Linux measurements.
+
+## Reusing exporter setup without reusing proof results
+
+`build.sh` compiles `ExportAeneasScalar.lean` once into its fresh staging directory.
+`RunAeneasScalar.lean` imports that module and runs its existing entry point. No
+compiled exporter is restored from a cross-build cache. The direct source entry
+point remains available for regression comparisons.
+
+The three basic signature exports and 26 scalar conformance exports use two
+bounded batches. A batch imports one source module once, then runs the existing
+export logic with fresh per-request reification state. Its JSON request file is
+an array of ordinary exporter argument lists; every list must name the same
+module. Empty, malformed, cross-module and >256-request batches refuse. The
+report contains one `exit_code` and `error` per request; the harness requires every
+positive result to succeed and checks the report length. Requests are processed
+in order, and a refused request does not suppress subsequent requests.
+
+Each original JSON/certificate file is still generated separately. Each original
+source/byte certificate is still kernel-checked in its own Lean process; every
+existing mutation/refusal/native/browser check remains. The additional exporter
+regression compares source, compiled-single and batch output bytes, checks the
+positive certificates independently, exercises a failed request between valid
+ones, and rejects invalid batch manifests. This reuses an immutable source
+module environment within one process, not proof success or mutable compiler
+state across builds. No proof statement, evaluator or compiler admission rule is
+changed by this optimization.
+
+## Installation work still repeated
+
+The configured caches hold npm downloads, Cargo downloads and the pinned
+Aeneas/Elan/Chromium archives. They do not hold installed Rust/Lean toolchains,
+Ubuntu packages, extracted toolchains, `node_modules`, Cargo build directories,
+or prepared Mathlib/Aeneas build outputs. Setup still verifies/unpacks archives,
+runs rustup/Elan, runs `npm ci`, and prepares the pinned Mathlib dependencies.
+Mathlib's own download store (`~/.cache/mathlib`, overridable with
+`MATHLIB_CACHE_DIR`/`XDG_CACHE_HOME`) is also not in the workflow cache list.
+
+The recent stacked-branch manual runs reported cache misses even for configured
+stores: GitHub cache scope does not let a new branch restore caches saved only
+on a sibling research branch. Warming matching keys on the default branch after
+the tooling changes land is a separate improvement from adding cache coverage.
+Node/Python setup also uses the runner's tool cache through the pinned setup
+actions. Installation-cache changes are deliberately separate from the exporter
+comparison; proof objects/results remain outside the workflow caches.
