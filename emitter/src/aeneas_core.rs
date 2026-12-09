@@ -1,4 +1,4 @@
-//! Closed functional scalar interchange from elaborated Aeneas declarations.
+//! Closed functional interchange from elaborated Aeneas declarations.
 //! Parameters use typed signature positions, never application-specific slots.
 use core_ir as c;
 use serde::Deserialize;
@@ -7,12 +7,12 @@ use std::collections::BTreeMap;
 type Result<T> = std::result::Result<T, String>;
 #[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
-enum Scalar {
+enum Primitive {
     Unit,
     U32,
     Bool,
 }
-impl Scalar {
+impl Primitive {
     fn core(self) -> c::Type {
         match self {
             Self::Unit => c::Type::Unit,
@@ -20,6 +20,32 @@ impl Scalar {
             Self::Bool => c::Type::Bool,
         }
     }
+}
+#[derive(Deserialize, Clone, Copy)]
+#[serde(untagged, deny_unknown_fields)]
+enum Scalar {
+    Named(Primitive),
+    Record { record: usize },
+}
+impl Scalar {
+    fn core(self) -> c::Type {
+        match self {
+            Self::Named(ty) => ty.core(),
+            Self::Record { record } => c::Type::Record(c::RecordId(record)),
+        }
+    }
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Field {
+    name: String,
+    ty: Scalar,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    name: String,
+    fields: Vec<Field>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,6 +60,8 @@ struct Declaration {
 struct Document {
     version: u32,
     functions: Vec<Declaration>,
+    #[serde(default)]
+    records: Vec<Record>,
 }
 fn parts(v: &Value) -> Result<(&str, &[Value])> {
     let a = v.as_array().ok_or("expected tagged array")?;
@@ -47,6 +75,7 @@ enum Exit {
 }
 struct Lower<'a> {
     calls: &'a BTreeMap<String, (c::FunctionId, c::Type)>,
+    records: &'a [c::RecordLayout],
     next: usize,
     blocks: Vec<Option<c::Block>>,
     joins: Vec<Vec<usize>>,
@@ -120,6 +149,44 @@ impl Lower<'_> {
                 ),
                 c::Type::Bool,
             )),
+            ("record", [id, fields]) => {
+                let id = usize::try_from(id.as_u64().ok_or("expected record ID")?)
+                    .map_err(|_| "record ID overflow")?;
+                let layout = self.records.get(id).ok_or("unknown functional record")?;
+                let fields = fields.as_array().ok_or("expected record fields")?;
+                if fields.len() != layout.fields.len() {
+                    return Err("functional record field count mismatch".into());
+                }
+                let fields = fields
+                    .iter()
+                    .map(|field| self.expression(field, frame, out).map(|v| v.0))
+                    .collect::<Result<Vec<_>>>()?;
+                let record = c::RecordId(id);
+                Ok((
+                    self.push(out, c::Operation::Record { record, fields }),
+                    c::Type::Record(record),
+                ))
+            }
+            ("field", [id, field, base]) => {
+                let id = usize::try_from(id.as_u64().ok_or("expected record ID")?)
+                    .map_err(|_| "record ID overflow")?;
+                let field = usize::try_from(field.as_u64().ok_or("expected field index")?)
+                    .map_err(|_| "field index overflow")?;
+                let ty = self
+                    .records
+                    .get(id)
+                    .and_then(|layout| layout.fields.get(field))
+                    .ok_or("unknown functional record field")?
+                    .ty;
+                let (record, base_type) = self.expression(base, frame, out)?;
+                if base_type != c::Type::Record(c::RecordId(id)) {
+                    return Err("functional projection nominal type mismatch".into());
+                }
+                Ok((
+                    self.push(out, c::Operation::RecordField { record, field }),
+                    ty,
+                ))
+            }
             ("not", [a]) => {
                 let (value, _) = self.expression(a, frame, out)?;
                 Ok((self.push(out, c::Operation::Not(value)), c::Type::Bool))
@@ -297,11 +364,53 @@ pub fn lower(bytes: &[u8], roots: &[String]) -> Result<Vec<c::ValidatedFunction>
 }
 
 pub fn lower_unit(bytes: &[u8], roots: &[String]) -> Result<Vec<c::Function>> {
+    let program = lower_program(bytes, roots)?;
+    if !program.records.is_empty() {
+        return Err("functional record functions require whole-unit layout validation".into());
+    }
+    Ok(program.functions)
+}
+
+pub(crate) fn lower_program(bytes: &[u8], roots: &[String]) -> Result<crate::compilation::Program> {
     let doc: Document =
         serde_json::from_slice(bytes).map_err(|e| format!("Aeneas scalar JSON: {e}"))?;
     if doc.version != 1 {
         return Err("unsupported Aeneas scalar version".into());
     }
+    if doc.records.len() > 256 {
+        return Err("functional record budget exceeded".into());
+    }
+    let mut names = std::collections::BTreeSet::new();
+    let records = doc
+        .records
+        .iter()
+        .map(|record| {
+            if record.name.is_empty() || !names.insert(&record.name) {
+                return Err("duplicate/empty functional record name".to_owned());
+            }
+            let fields = record
+                .fields
+                .iter()
+                .map(|field| {
+                    let mut chars = field.name.chars();
+                    if field.name == "__proto__"
+                        || !chars
+                            .next()
+                            .is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
+                        || !chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
+                        || matches!(field.ty.core(), c::Type::Unit)
+                    {
+                        return Err("unsupported functional record field".to_owned());
+                    }
+                    Ok(c::RecordField {
+                        name: field.name.clone(),
+                        ty: field.ty.core(),
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Ok(c::RecordLayout { fields })
+        })
+        .collect::<Result<Vec<_>>>()?;
     let mut declarations = BTreeMap::new();
     for declaration in &doc.functions {
         if declaration.name.is_empty()
@@ -369,13 +478,14 @@ pub fn lower_unit(bytes: &[u8], roots: &[String]) -> Result<Vec<c::Function>> {
             Ok((name.clone(), (ids[name], declaration.result.core())))
         })
         .collect::<Result<BTreeMap<_, _>>>()?;
-    order
+    let functions = order
         .iter()
         .map(|name| {
             let d = declarations[name];
             let signature = d.parameters.iter().map(|t| t.core()).collect();
             let mut lower = Lower {
                 calls: &calls,
+                records: &records,
                 next: 0,
                 blocks: vec![],
                 signature,
@@ -390,5 +500,6 @@ pub fn lower_unit(bytes: &[u8], roots: &[String]) -> Result<Vec<c::Function>> {
                 blocks: lower.blocks.into_iter().map(Option::unwrap).collect(),
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    Ok(crate::compilation::Program { functions, records })
 }

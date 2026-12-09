@@ -7,11 +7,52 @@ checks source equivalence and exact interchange bytes before backend admission. 
 set_option Aeneas.customDoElab false
 open Lean Lean.Meta AeneasScalar
 private def head (e : Expr) (declName : Name) (arity : Nat) : Bool := e.isAppOfArity declName arity
-private def scalar (e : Expr) : MetaM Scalar := do
-  if ← isDefEq e (mkConst ``Unit) then return .unit
+private structure RecordField where
+  label : String
+  projection : Name
+  ty : Scalar
+  deriving Inhabited
+private structure RecordInfo where
+  declName : Name
+  ctor : Name
+  fields : Array RecordField := #[]
+  complete : Bool := false
+  deriving Inhabited
+private abbrev ExportM := StateT (Array RecordInfo) MetaM
+private partial def scalar (e : Expr) : ExportM Scalar := do
+  let e := e.consumeMData
+  if e == mkConst ``Unit then return .unit
   if ← isDefEq e (mkConst ``Aeneas.Std.U32) then return .u32
   if ← isDefEq e (mkConst ``Bool) then return .bool
-  throwError "unsupported scalar signature: {e}"
+  let .const declName [] := e | throwError "unsupported functional type: {e}"
+  let env ← getEnv
+  let some structureInfo := getStructureInfo? env declName
+    | throwError "unsupported or erased nominal functional type: {e}"
+  let .inductInfo info ← getConstInfo declName | throwError "expected structure type"
+  unless info.numParams == 0 && info.numIndices == 0 && info.levelParams.isEmpty &&
+      info.ctors.length == 1 && structureInfo.parentInfo.isEmpty && !structureInfo.fieldNames.isEmpty do
+    throwError "unsupported generic, inherited or empty functional record: {e}"
+  let records ← get
+  if let some id := records.findIdx? (·.declName == declName) then
+    unless records[id]!.complete do throwError "recursive functional record"
+    return .record id
+  unless records.size < 256 do throwError "functional record budget exceeded"
+  let id := records.size
+  modify (·.push ⟨declName, info.ctors.head!, #[], false⟩)
+  let mut fields := #[]
+  for index in [:structureInfo.fieldNames.size] do
+    let some projection := structureInfo.getProjFn? index | throwError "missing field projection"
+    let .forallE _ domain ty .default := (← getConstInfo projection).type
+      | throwError "unsupported dependent functional field"
+    unless domain == e && !ty.hasLooseBVars do throwError "dependent functional field"
+    let label := structureInfo.fieldNames[index]!.getString!
+    unless label != "__proto__" && !label.isEmpty && label.toList.all (fun c => c.isAscii && (c.isAlphanum || c == '_')) && !label.toList.head!.isDigit do
+      throwError "unsupported functional field declName"
+    let fieldType ← scalar ty
+    if let .unit := fieldType then throwError "unsupported unit functional field"
+    fields := fields.push ⟨label, projection, fieldType⟩
+  modify (fun records => records.set! id ⟨declName, info.ctors.head!, fields, true⟩)
+  return .record id
 private def natLiteral (e : Expr) : MetaM Nat := do
   let e := if head e ``OfNat.ofNat 3 then e.getAppArgs[1]! else e
   let .lit (.natVal n) := e | throwError "expected natural literal"
@@ -24,13 +65,22 @@ private def patternLiteral (e : Expr) : MetaM ScalarExpr := do
   unless (← natLiteral bv.getAppArgs[0]!) == 32 do throwError "expected 32-bit pattern"
   let n ← natLiteral bv.getAppArgs[1]!
   if h : n < 4294967296 then return .literal ⟨n,h⟩ else throwError "u32 pattern out of range"
+private def isPlace : ScalarExpr → Bool
+  | .param _ | .local _ => true
+  | .field _ _ base => isPlace base
+  | _ => false
 mutual
-private partial def expression (ctx : List (Option ScalarExpr)) (fuel : Nat) (e : Expr) : MetaM ScalarExpr := do
+private partial def expression (ctx : List (Option ScalarExpr)) (fuel : Nat) (e : Expr) : ExportM ScalarExpr := do
   if fuel == 0 then throwError "scalar expression depth exceeded"
   let e := e.consumeMData
   if let .bvar i := e then
     let some (some value) := ctx[i]? | throwError "out-of-scope or unsupported scalar value"
     return value
+  if let .letE _ ty value body _ := e then
+    let _ ← scalar ty
+    let value ← expression ctx (fuel-1) value
+    unless isPlace value do throwError "expression let requires an immutable place"
+    return ← expression (some value :: ctx) (fuel-1) body
   if e == mkConst ``Unit.unit then return .unit
   if e == mkConst ``Bool.true then return .boolean true
   if e == mkConst ``Bool.false then return .boolean false
@@ -44,8 +94,23 @@ private partial def expression (ctx : List (Option ScalarExpr)) (fuel : Nat) (e 
   if head e ``BEq.beq 4 then return .equal (← expression ctx (fuel-1) a[2]!) (← expression ctx (fuel-1) a[3]!)
   if head e ``bne 4 then return .different (← expression ctx (fuel-1) a[2]!) (← expression ctx (fuel-1) a[3]!)
   if head e ``Decidable.decide 2 then return ← proposition ctx (fuel-1) a[0]!
-  throwError "unsupported scalar expression: {e}"
-private partial def proposition (ctx : List (Option ScalarExpr)) (fuel : Nat) (e : Expr) : MetaM ScalarExpr := do
+  if let .proj structureName index base := e then
+    let .record id ← scalar (mkConst structureName) | throwError "expected nominal projection"
+    return .field id index (← expression ctx (fuel-1) base)
+  if let .const declName [] := e.getAppFn then
+    let env ← getEnv
+    if let some projection := env.getProjectionFnInfo? declName then
+      unless projection.numParams == 0 && !projection.fromClass && a.size == 1 do
+        throwError "unsupported parameterized projection {declName}, params={projection.numParams}, class={projection.fromClass}, arity={a.size}"
+      let .ctorInfo ctor ← getConstInfo projection.ctorName | throwError "expected ctor"
+      let .record id ← scalar (mkConst ctor.induct) | throwError "expected record"
+      return .field id projection.i (← expression ctx (fuel-1) a[0]!)
+    if let .ctorInfo ctor ← getConstInfo declName then
+      let .record id ← scalar (mkConst ctor.induct) | throwError "expected record ctor"
+      unless a.size == ctor.numFields do throwError "functional ctor field count"
+      return .record id (← a.toList.mapM (expression ctx (fuel-1)))
+  throwError "unsupported scalar expression: {repr e}"
+private partial def proposition (ctx : List (Option ScalarExpr)) (fuel : Nat) (e : Expr) : ExportM ScalarExpr := do
   if fuel == 0 then throwError "scalar proposition depth exceeded"
   let e := e.consumeMData
   let a := e.getAppArgs
@@ -66,7 +131,7 @@ private partial def proposition (ctx : List (Option ScalarExpr)) (fuel : Nat) (e
   if head e ``GT.gt 4 then return .greater (← expression ctx (fuel-1) a[2]!) (← expression ctx (fuel-1) a[3]!)
   throwError "unsupported scalar proposition: {e}"
 end
-private def condition (ctx : List (Option ScalarExpr)) (fuel : Nat) (e : Expr) : MetaM Condition := do
+private def condition (ctx : List (Option ScalarExpr)) (fuel : Nat) (e : Expr) : ExportM Condition := do
   let e := e.consumeMData
   let a := e.getAppArgs
   if head e ``Eq 3 && a[0]! == mkConst ``Bool && a[2]! == mkConst ``Bool.true then
@@ -74,7 +139,7 @@ private def condition (ctx : List (Option ScalarExpr)) (fuel : Nat) (e : Expr) :
   if head e ``LT.lt 4 then return .less (← expression ctx fuel a[2]!) (← expression ctx fuel a[3]!)
   if head e ``GT.gt 4 then return .greater (← expression ctx fuel a[2]!) (← expression ctx fuel a[3]!)
   return .atom (← proposition ctx fuel e)
-private partial def reify (ctx : List (Option ScalarExpr)) (locals fuel : Nat) (e : Expr) (returning := false) (calls := false) : MetaM Tree := do
+private partial def reify (ctx : List (Option ScalarExpr)) (locals fuel : Nat) (e : Expr) (returning := false) (calls := false) : ExportM Tree := do
   if fuel == 0 then throwError "functional tree depth exceeded"
   let e := e.consumeMData
   let a := e.getAppArgs
@@ -141,11 +206,13 @@ private def termExpr : ScalarExpr → String
   | .less a b => s!"(.less {termExpr a} {termExpr b})"
   | .greater a b => s!"(.greater {termExpr a} {termExpr b})"
   | .not a => s!"(.not {termExpr a})"
+  | .record id fields => s!"(.record {id} [" ++ String.intercalate "," (fields.map termExpr) ++ "])"
+  | .field id index base => s!"(.field {id} {index} {termExpr base})"
 private def termCondition : Condition → String
   | .atom a => s!"(.atom {termExpr a})"
   | .less a b => s!"(.less {termExpr a} {termExpr b})"
   | .greater a b => s!"(.greater {termExpr a} {termExpr b})"
-private def typeTerm : Scalar → String | .unit => ".unit" | .u32 => ".u32" | .bool => ".bool"
+private def typeTerm : Scalar → String | .unit => ".unit" | .u32 => ".u32" | .bool => ".bool" | .record id => s!"(.record {id})"
 private def term : Tree → String
   | .ret a => s!"(.ret {termExpr a})"
   | .add a b => s!"(.add {termExpr a} {termExpr b})"
@@ -155,9 +222,9 @@ private def term : Tree → String
   | .panic => ".panic"
   | .assertFail => ".assertFail"
   | .call callee arguments => s!"(.call {reprStr callee} [" ++ String.intercalate "," (arguments.map termExpr) ++ "])"
-private def typeName : Scalar → String | .unit => "Unit" | .u32 => "U32" | .bool => "Bool"
-private def valueCtor : Scalar → String | .unit => "Value.unit" | .u32 => "Value.uint" | .bool => "Value.boolean"
-private partial def declaration (e t : Expr) (params : List Scalar := []) (calls := false) : MetaM (List Scalar × Scalar × Tree) := do
+private def typeName (records : Array RecordInfo) : Scalar → String | .unit => "Unit" | .u32 => "U32" | .bool => "Bool" | .record id => "_root_." ++ records[id]!.declName.toString
+private def valueCtor : Scalar → String | .unit => "Value.unit" | .u32 => "Value.uint" | .bool => "Value.boolean" | .record id => s!"encodeRecord{id}"
+private partial def declaration (e t : Expr) (params : List Scalar := []) (calls := false) : ExportM (List Scalar × Scalar × Tree) := do
   match e.consumeMData, t.consumeMData with
   | .lam _ ty body .default, .forallE _ _ rest .default =>
       declaration body rest (params ++ [← scalar ty]) calls
@@ -192,13 +259,41 @@ private structure ClosedDeclaration where
   equation : Name
   matchers : List Name
 
+-- Decode only exact nominal layouts when resolving actual source calls.
+private partial def decodePattern (records : Array RecordInfo) (ty : Scalar) (stem : String) (fuel := 256) : IO (String × String) := do
+  if fuel == 0 then throw (IO.userError "record codec depth exceeded")
+  match ty with
+  | .record id =>
+      let record := records[id]!
+      let fields ← record.fields.toList.zipIdx |>.mapM (fun (field,index) => decodePattern records field.ty s!"{stem}f{index}" (fuel-1))
+      return (s!"(Value.record {id} [" ++ String.intercalate "," (fields.map Prod.fst) ++ "])",
+        "(_root_." ++ record.ctor.toString ++ " " ++ String.intercalate " " (fields.map Prod.snd) ++ ")")
+  | _ => return (s!"({valueCtor ty} {stem})", stem)
+private def codecDefinitions (records : Array RecordInfo) : IO String := do
+  let mut emitted : List Nat := []
+  let mut code := ""
+  while emitted.length < records.size do
+    let before := emitted.length
+    for id in [:records.size] do
+      let record := records[id]!
+      let ready := record.fields.all (fun f => match f.ty with | .record nested => emitted.contains nested | _ => true)
+      if !emitted.contains id && ready then
+        let values := record.fields.toList.map (fun f => valueCtor f.ty ++ " (_root_." ++ f.projection.toString ++ " value)")
+        code := code ++ s!"def encodeRecord{id} (value : _root_.{record.declName}) : Value := Value.record {id} [" ++ String.intercalate "," values ++ "]\n"
+        emitted := emitted ++ [id]
+    if emitted.length == before then throw (IO.userError "cyclic record codecs")
+  return code
+private def layoutTerms (records : Array RecordInfo) : String :=
+  "[" ++ String.intercalate "," (records.toList.map (fun r => "(" ++ reprStr r.declName.toString ++ ",[" ++
+    String.intercalate "," (r.fields.toList.map (fun f => "(" ++ reprStr f.label ++ "," ++ typeTerm f.ty ++ ")")) ++ "])")) ++ "]"
+
 private def exportClosed (moduleText rootsText output certificate reference : String) : IO UInt32 := do
   let roots := rootsText.splitOn ","
   unless validName moduleText && !roots.isEmpty && roots.all validName && roots.eraseDups.length == roots.length do
     throw (IO.userError "invalid/duplicate closed scalar roots")
   unsafe enableInitializersExecution
   let env ← importModules #[{module := moduleText.toName}] {} 0 (loadExts := true)
-  let (entries,_,_) ← (do
+  let ((entries,records),_,_) ← ((do
     let mut pending := roots
     let mut entries : List ClosedDeclaration := []
     let mut index := 0
@@ -223,8 +318,16 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         unless validName dependency do throwError "invalid functional callee callee"
         unless pending.contains dependency do pending := pending ++ [dependency]
       index := index+1
-    return entries : MetaM (List ClosedDeclaration)).toIO
+    return entries : ExportM (List ClosedDeclaration)).run #[]).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
+  for record in records do
+    unless validName record.declName.toString do throw (IO.userError "unsupported functional record name")
+    let some owner := env.getModuleIdxFor? record.declName | throw (IO.userError "record has no source owner")
+    unless env.header.moduleNames[owner.toNat]? == some moduleText.toName do
+      throw (IO.userError "record is outside selected source module")
+  let codecs ← codecDefinitions records
+  let codecNames := (List.range records.size).map (fun id => s!"encodeRecord{id}")
+  let layouts := layoutTerms records
   let mut programs := ""
   let mut resolver := "def calls : CallResolver\n"
   let mut proofs := ""
@@ -233,14 +336,16 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     let program := s!"program{i}"
     programs := programs ++ s!"def {program} : Tree := {term entry.tree}\n"
     let names := entry.parameters.zipIdx |>.map (fun (_,j) => s!"p{j}")
-    let binders := entry.parameters.zip names |>.map (fun (ty,p) => s!"({p} : {typeName ty})")
+    let binders := entry.parameters.zip names |>.map (fun (ty,p) => s!"({p} : {typeName records ty})")
     let values := entry.parameters.zip names |>.map (fun (ty,p) => s!"{valueCtor ty} {p}")
     let source := "_root_." ++ entry.callee ++ " " ++ String.intercalate " " names
-    resolver := resolver ++ "  | " ++ reprStr entry.callee ++ ", [" ++ String.intercalate "," values ++
-      "] => do return " ++ valueCtor entry.result ++ " (← " ++ source ++ ")\n"
+    let patterns ← entry.parameters.zip names |>.mapM (fun (ty,p) => decodePattern records ty p)
+    let decodedSource := "_root_." ++ entry.callee ++ " " ++ String.intercalate " " (patterns.map Prod.snd)
+    resolver := resolver ++ "  | " ++ reprStr entry.callee ++ ", [" ++ String.intercalate "," (patterns.map Prod.fst) ++
+      "] => do return " ++ valueCtor entry.result ++ " (← " ++ decodedSource ++ ")\n"
     let simps := [program,"calls","evalCalls","evalArguments","evalExpr","equalValues","evalCondition",
       "massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases"] ++
-      entry.matchers.map (fun n => "_root_." ++ n.toString)
+      entry.matchers.map (fun n => "_root_." ++ n.toString) ++ codecNames ++ ["List.mapM", "List.mapM.loop"]
     proofs := proofs ++ "theorem callee_eq" ++ toString i ++ " " ++ String.intercalate " " binders ++
       " : calls " ++ reprStr entry.callee ++ " [" ++ String.intercalate "," values ++
       "] = (do return " ++ valueCtor entry.result ++ " (← " ++ source ++ ")) := by rfl\n"
@@ -254,10 +359,10 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   resolver := resolver ++ "  | _, _ => .fail .undef\n"
   let cert := "import " ++ moduleText ++ "\nimport AeneasScalarTactics\nimport AeneasCalls\n" ++
     "set_option Aeneas.customDoElab false\nset_option maxRecDepth 32768\nset_option maxHeartbeats 4000000\n" ++
-    "open Aeneas Aeneas.Std AeneasScalar\nnamespace AeneasCallsArtifact\n" ++ programs ++ resolver ++ proofs ++
-    "theorem json_matches : documentMany [" ++ String.intercalate "," documents ++ "] = include_str " ++ reprStr reference ++
+    "open Aeneas Aeneas.Std AeneasScalar\nnamespace AeneasCallsArtifact\n" ++ codecs ++ programs ++ resolver ++ proofs ++
+    "theorem json_matches : documentWithRecords " ++ layouts ++ " [" ++ String.intercalate "," documents ++ "] = include_str " ++ reprStr reference ++
     " := by rfl\nend AeneasCallsArtifact\n"
-  IO.FS.writeFile output (documentMany (entries.map (fun e => (e.callee,e.parameters,e.result,e.tree))))
+  IO.FS.writeFile output (documentWithRecords (records.toList.map (fun r => (r.declName.toString,r.fields.toList.map (fun f => (f.label,f.ty))))) (entries.map (fun e => (e.callee,e.parameters,e.result,e.tree))))
   IO.FS.writeFile certificate cert
   return 0
 
@@ -271,17 +376,18 @@ def main (args : List String) : IO UInt32 := do
   -- This IO action supplies no theorem or kernel axiom.
   unsafe enableInitializersExecution
   let env ← importModules #[{module := moduleText.toName}] {} 0 (loadExts := true)
-  let ((params,result,tree,matchers),_,_) ← (do
+  let (((params,result,tree,matchers),records),_,_) ← ((do
     let info ← getConstInfo rootText.toName
     let some value := info.value? | throwError "expected definition"
     let (params,result,tree) ← declaration value info.type
     let mut matchers := []
     for declName in value.getUsedConstants do
       if (← getMatcherInfo? declName).isSome then matchers := matchers ++ [declName]
-    return (params,result,tree,matchers) : MetaM (List Scalar × Scalar × Tree × List Name)).toIO
+    return (params,result,tree,matchers) : ExportM (List Scalar × Scalar × Tree × List Name)).run #[]).toIO
       {fileName := "functional scalar export",fileMap := default} {env := env}
+  unless records.isEmpty do throw (IO.userError "record exports require --closed-calls whole-unit certificates")
   let names := params.zipIdx |>.map (fun (_,i) => s!"p{i}")
-  let binders := params.zip names |>.map (fun (ty,p) => s!"({p} : {typeName ty})")
+  let binders := params.zip names |>.map (fun (ty,p) => s!"({p} : {typeName records ty})")
   let values := params.zip names |>.map (fun (ty,p) => s!"{valueCtor ty} {p}")
   let source := "_root_." ++ rootText ++ " " ++ String.intercalate " " names
   let paramsTerm := "[" ++ String.intercalate "," (params.map typeTerm) ++ "]"
