@@ -1,0 +1,2 @@
+20 native/legacy ordinary-object storage observations matched across 5 roots.
+LEGACY-JS-ONLY same-object alias observation (no valid-Rust parity claim): {"outcome":"ok","result":8,"pair":{"left":8,"right":19}}

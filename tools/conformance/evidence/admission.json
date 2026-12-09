@@ -1,0 +1,22 @@
+{
+  "local_call": {
+    "exit": 0,
+    "diagnostic": ""
+  },
+  "write_then_check": {
+    "exit": 0,
+    "diagnostic": ""
+  },
+  "observe_then_write": {
+    "exit": 0,
+    "diagnostic": ""
+  },
+  "nested_call": {
+    "exit": 0,
+    "diagnostic": ""
+  },
+  "distinct_arguments": {
+    "exit": 0,
+    "diagnostic": ""
+  }
+}

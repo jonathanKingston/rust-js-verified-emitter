@@ -1,0 +1,134 @@
+{
+  "date": "2026-12-09",
+  "inventory_base": "4225bc34151a7ab709c681edd4acebdd200a8673",
+  "verified_compiler_checkout_head": "a5680a26813ea3585d47927a60734980c14076f4",
+  "rust_toolchain": "nightly-2026-11-25",
+  "rustc_version": "1.102.0-nightly (739adecd4 2026-11-24)",
+  "charon_version": "0.1.336 (e24d723784bbaf54f33165d3b50ef1fe056de168)",
+  "aeneas_version": "nightly-2026.12.06-7d2dc39",
+  "native_flags": [
+    "--edition=2024",
+    "-C",
+    "overflow-checks=yes",
+    "-C",
+    "panic=unwind"
+  ],
+  "charon_flags": [
+    "rustc",
+    "--preset=aeneas",
+    "--sysroot=default",
+    "--no-dedup-serialized-ast",
+    "--crate-name=reference_storage",
+    "--crate-type=lib",
+    "--edition=2024",
+    "-C",
+    "overflow-checks=on"
+  ],
+  "aeneas_flags": [
+    "-backend",
+    "lean",
+    "-namespace",
+    "ReferenceStorage"
+  ],
+  "native_legacy_comparisons": 20,
+  "roots_admitted": 5,
+  "aeneas_generated_bodies": 7,
+  "lean_kernel_check_run": false,
+  "browser_run": false,
+  "hashes": {
+    "verified_llbc_emit_js_binary": {
+      "sha256": "2436ccab7584bfe23cd4595ea63db177f69860c955a3ddaf52bc4fcd9e6f8574",
+      "bytes": 20944688
+    },
+    "full_llbc": {
+      "sha256": "1b9733a6b029ab24550e57bab7d3e94d0c402a6dffc6ca94946d9e5b072c1ab7",
+      "bytes": 270373
+    },
+    "aeneas_primitives": {
+      "sha256": "ea312dfb113a04126f7d975b934266fc420bd3209a0b14466f6ec76089d93bbb",
+      "bytes": 17360
+    },
+    "ReferenceStorage.lean": {
+      "sha256": "55b54e896b8e2d08b941aa61b479378993575e5bfb3373000e839efb7bc66db7",
+      "bytes": 3818
+    },
+    "admission.json": {
+      "sha256": "dbd0090e764d4502cbbb8a7f99311badb1612ad950b73ce41d5b4268d5d5b59b",
+      "bytes": 321
+    },
+    "distinct_arguments.mjs": {
+      "sha256": "1f030f0cb4b86da17e8da3c766753c32bd54fc86e5b609e33f37e99f873d7ecb",
+      "bytes": 1697
+    },
+    "llbc-provenance.json": {
+      "sha256": "d7de681db68c830d29ea2fb8c3afd67aeab83f3357fbf2204ffbfb9853ebded8",
+      "bytes": 68626
+    },
+    "local_call.mjs": {
+      "sha256": "649b76b7d30fc4b1fdad1615fb7b12cb25c75e80db9981446a6b46941e09d155",
+      "bytes": 1144
+    },
+    "nested_call.mjs": {
+      "sha256": "1ce579e4ff3d82b14b3fd71ac897a317b946aed495cabf019cc1e508fe8133d1",
+      "bytes": 1605
+    },
+    "node.log": {
+      "sha256": "dc7bfa989e7cc2a274bccc786f38946fef8c49fa6ee6edb91e70150ea7785af2",
+      "bytes": 210
+    },
+    "observe_then_write.mjs": {
+      "sha256": "e65f8e4965eacb69a4efbfa6b4c10d3fb35a8ee9fa9d486e2864698a652f0261",
+      "bytes": 1327
+    },
+    "reference_storage.rs": {
+      "sha256": "248c2b8009a447d79ebe56156dfd28c0ed33f63ffaf033ab4726bab01539113a",
+      "bytes": 1327
+    },
+    "reference_storage_checks.mjs": {
+      "sha256": "a778c54c541ab8762b2101d8c62706b8a9c044ec9446896a9090e0cc776064a5",
+      "bytes": 4143
+    },
+    "reference_storage_native.rs": {
+      "sha256": "ee7bf2ced0f52710fc70979f6d8e4d18c52458a341137cee955fed932f220d97",
+      "bytes": 3286
+    },
+    "scalar-add.mjs": {
+      "sha256": "6b8e36bbff2cbf49a803625f525524e504e21fc57e386efe5b7302fd82d61fec",
+      "bytes": 182
+    },
+    "scalar.mjs": {
+      "sha256": "07df53f42ac5278b4e66dce07da1d23de65230cff752d1f3abc7432379b2a18f",
+      "bytes": 406
+    },
+    "write_then_check.mjs": {
+      "sha256": "0c0202b445d6f2f4a8fce088d78cdbf57391e61bcb45a5283eb1833efc807df4",
+      "bytes": 1325
+    },
+    "local_call.bindings.json": {
+      "sha256": "0905637e00c83d7978e4aa1c946f964a91d1c1f2a4f7f4d35efd8e219167f0cc",
+      "bytes": 83
+    },
+    "write_then_check.bindings.json": {
+      "sha256": "c33836ba29302c26a37c33966a470442656a701b5ab41f6433540dfdd6057881",
+      "bytes": 89
+    },
+    "observe_then_write.bindings.json": {
+      "sha256": "de9ad59be789b83fb672846ad71fb6b133df757fd70cf18c2fb6b47b53e72a00",
+      "bytes": 91
+    },
+    "nested_call.bindings.json": {
+      "sha256": "656ef806b7989b040eb6799b6f78120bf4ef063bf5479bce210d85298f6f16c9",
+      "bytes": 84
+    },
+    "distinct_arguments.bindings.json": {
+      "sha256": "bab068ed3dcefe452ce2a83db1e97453aebc43a2aeb0d868a1a9133c92a5e586",
+      "bytes": 91
+    },
+    "reference_storage.llbc": {
+      "sha256": "1b9733a6b029ab24550e57bab7d3e94d0c402a6dffc6ca94946d9e5b072c1ab7",
+      "bytes": 270373
+    }
+  },
+  "archived_full_llbc": "reference_storage.llbc",
+  "original_full_artifact_directory": "/private/tmp/reference-storage-conformance"
+}
