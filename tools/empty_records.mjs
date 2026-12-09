@@ -5,6 +5,7 @@ import {join,basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
 import {requireLeanRejection} from './lean_rejection.mjs';
+import {mutateCertificate,withoutSourceProofs} from './aeneas_certificate.mjs';
 import {roots,requests,outcome,checkEmpty} from './empty_record_checks.mjs';
 const [stage,root,bundle]=process.argv.slice(2),out=join(root,'target/browser-fixtures/empty-records');
 rmSync(out,{recursive:true,force:true});mkdirSync(out,{recursive:true});
@@ -14,11 +15,12 @@ const env={...process.env,LEAN_PATH:out+':'+process.env.LEAN_PATH};
 const run=(cmd,args,e=env)=>execFileSync(cmd,args,{env:e,cwd:root,stdio:'inherit'});
 const llbc=join(out,'EmptySource.llbc'),meta=join(out,'translation.json'),doc=join(out,'unit.json'),cert=join(out,'Artifact.lean');
 const exporter=join(root,'proof/ExportAeneasScalar.lean');
+const proofArgs=['-j1','-M4096','-DElab.async=false','-DwarningAsError=true'];
 run(join(bundle,'charon'),['rustc','--preset=aeneas','--sysroot=default','--no-dedup-serialized-ast',`--dest-file=${llbc}`,'--','--crate-name=empty_source','--crate-type=lib','--edition=2024','-C','overflow-checks=on',join(root,'tools/empty_record_fixture.rs')],rustEnv);
 run(join(bundle,'aeneas'),['-backend','lean','-emit-json',llbc,'-dest',out,'-namespace','EmptySource'],rustEnv);
 run('lean',['-DwarningAsError=true',`--root=${out}`,'-o',join(out,'EmptySource.olean'),join(out,'EmptySource.lean')]);
 const args=(selected,output,proof,metadata=meta,source=llbc)=>['-DwarningAsError=true','--run',exporter,'EmptySource',selected,output,proof,basename(output),'--closed-calls','--nominal-types',metadata,source];
-run('lean',args(roots.map(n=>'EmptySource.'+n).join(','),doc,cert));run('lean',['-DwarningAsError=true',cert]);
+run('lean',args(roots.map(n=>'EmptySource.'+n).join(','),doc,cert));run('lean',[...proofArgs,cert]);
 const originalDoc=readFileSync(doc,'utf8'),originalCert=readFileSync(cert,'utf8'),data=JSON.parse(originalDoc);
 const declarations=new Map(data.functions.map(f=>[f.name,f]));
 assert.equal(declarations.get('EmptySource.unit').result,'unit');assert.equal(declarations.get('EmptySource.unit_alias').result,'unit');
@@ -30,8 +32,11 @@ try{
  const jsonFrom=`["record",${empty},[]]`,jsonTo=`["record",${other},[]]`;
  const termFrom=`(.record ${empty} [])`,termTo=`(.record ${other} [])`;
  assert(originalDoc.includes(jsonFrom)&&originalCert.includes(termFrom));
- writeFileSync(doc,originalDoc.replace(jsonFrom,jsonTo));writeFileSync(cert,originalCert.replace(termFrom,termTo));
- const r=spawnSync('lean',['-DwarningAsError=true',cert],{env,cwd:root,encoding:'utf8'});
+ writeFileSync(doc,originalDoc.replaceAll(jsonFrom,jsonTo));
+ const forged=mutateCertificate(originalCert,termFrom,termTo,jsonFrom,jsonTo);
+ writeFileSync(cert,withoutSourceProofs(forged));run('lean',[...proofArgs,cert]);
+ writeFileSync(cert,forged);
+ const r=spawnSync('lean',[...proofArgs,cert],{env,cwd:root,encoding:'utf8'});
  requireLeanRejection(r,'Forged nominal-empty-record certificate');
 }finally{writeFileSync(doc,originalDoc);writeFileSync(cert,originalCert)}
 const originalMeta=JSON.parse(readFileSync(meta,'utf8')),originalSource=JSON.parse(readFileSync(llbc,'utf8'));
@@ -64,7 +69,7 @@ const noHints=join(out,'no-hints.json');writeFileSync(noHints,JSON.stringify({..
 const primitiveDoc=join(out,'primitive.json'),primitiveCert=join(out,'Primitive.lean');
 run('lean',args('EmptySource.unit',primitiveDoc,primitiveCert,noHints));
 assert.equal(JSON.parse(readFileSync(primitiveDoc,'utf8')).functions[0].result,'unit');
-run('lean',['-DwarningAsError=true',primitiveCert]);
+run('lean',[...proofArgs,primitiveCert]);
 const emitter=join(root,'target/emitter/debug/scalar-unit-emit'),checker=join(root,'target/emitter/debug/scalar-unit-check'),modules={};
 for(const frontend of ['llbc','aeneas']){
  const config=join(out,`${frontend}.json`);writeFileSync(config,JSON.stringify({roots:roots.map(n=>frontend==='aeneas'?'EmptySource.'+n:n),exports:roots.map((name,functionIndex)=>({name,function:functionIndex})),boundary:'checked_rust_scalars'}));

@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
 import {requireLeanRejection} from './lean_rejection.mjs';
+import {mutateCertificate,withoutSourceProofs} from './aeneas_certificate.mjs';
 import {requests,outcome,checkRecords} from './aeneas_record_checks.mjs';
 const [stage,root,bundle]=process.argv.slice(2);
 const out=join(root,'target/browser-fixtures/aeneas-records');
@@ -20,12 +21,13 @@ run(join(bundle,'aeneas'),['-backend','lean',llbc,'-dest',out,'-namespace','Reco
 run('lean',['-DwarningAsError=true',`--root=${out}`,'-o',join(out,'Records.olean'),join(out,'Records.lean')],leanEnv);
 const doc=join(out,'unit.json'),cert=join(out,'Artifact.lean');
 const exporter=join(root,'proof/ExportAeneasScalar.lean');
+const proofArgs=['-j1','-M4096','-DElab.async=false','-DwarningAsError=true'];
 const exportArgs=['-DwarningAsError=true','--run',exporter,'Records','RecordSource.snapshot,RecordSource.rewrite',doc,cert,'unit.json','--closed-calls'];
 run('lean',exportArgs,leanEnv);
-run('lean',['-DwarningAsError=true',cert],leanEnv);
+run('lean',[...proofArgs,cert],leanEnv);
 const originalJSON=readFileSync(doc,'utf8'),originalCert=readFileSync(cert,'utf8');
 function rejectedLean(file){
- const result=spawnSync('lean',['-DwarningAsError=true',file],{cwd:root,env:leanEnv,encoding:'utf8'});
+ const result=spawnSync('lean',[...proofArgs,file],{cwd:root,env:leanEnv,encoding:'utf8'});
  requireLeanRejection(result,'Forged record source/byte certificate');
 }
 try{
@@ -35,9 +37,11 @@ try{
  rejectedLean(cert);
  // A matching forged field projection and JSON witness must fail source equivalence.
  assert(originalJSON.includes('["field",1,0,'));assert(originalCert.includes('(.field 1 0 '));
- writeFileSync(doc,originalJSON.replace('["field",1,0,','["field",1,1,'));
- writeFileSync(cert,originalCert.replace('(.field 1 0 ','(.field 1 1 '));
- rejectedLean(cert);
+ writeFileSync(doc,originalJSON.replaceAll('["field",1,0,','["field",1,1,'));
+ const forged=mutateCertificate(originalCert,'(.field 1 0 ','(.field 1 1 ','["field",1,0,','["field",1,1,');
+ // The forged tree's bytes must check independently before source rejection counts.
+ writeFileSync(cert,withoutSourceProofs(forged));run('lean',[...proofArgs,cert],leanEnv);
+ writeFileSync(cert,forged);rejectedLean(cert);
 }finally{writeFileSync(doc,originalJSON);writeFileSync(cert,originalCert)}
 const refused=join(out,'refused.json'),refusedCert=join(out,'Refused.lean');
 function refusesExport(module,roots,diagnostic){
