@@ -13,8 +13,8 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let source = fs::read_to_string(input)?;
     let source = idl::without_wildcard_exposures(&source);
-    let surface = idl::resolve(&source)?;
-    let bindings = bindings::Bindings::new(&surface);
+    let idl = idl::Idl::parse(&source)?;
+    let bindings = bindings::Bindings::new(&idl)?;
 
     let output = Path::new(&output);
     fs::create_dir_all(output)?;
