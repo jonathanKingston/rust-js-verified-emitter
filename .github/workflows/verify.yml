@@ -84,6 +84,7 @@ jobs:
         shell: bash
         run: |
           source "$RUNNER_TEMP/compiler-toolchains/env.sh"
+          export VALIDATION_PROFILE_JSONL="$RUNNER_TEMP/certificate-timings.jsonl"
           python3 tools/verify.py --aeneas-dir "$AENEAS_DIR" \
             --chrome "$CHROME" --chrome-no-sandbox \
             --timings-json "$RUNNER_TEMP/validation-timings.json" \
@@ -102,5 +103,6 @@ jobs:
           path: |
             ${{ runner.temp }}/compiler-verification.log
             ${{ runner.temp }}/validation-timings.json
+            ${{ runner.temp }}/certificate-timings.jsonl
           if-no-files-found: ignore
           retention-days: 7

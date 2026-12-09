@@ -8,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 
+from validation_timing import TIMINGS
+
 stage, root, bundle = map(Path, sys.argv[1:])
 emitter = root / "target/emitter/debug/scalar-unit-emit"
 exporter = root / "proof/ExportAeneasScalar.lean"
@@ -19,10 +21,12 @@ for key in ["DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH", "LD_LIBRARY_PATH"
 def run(args, **kwargs):
     if Path(args[0]).name in {"rustc", "charon", "aeneas"}:
         kwargs.setdefault("env", rust_env)
-    return subprocess.run(args, check=True, **kwargs)
+    return TIMINGS.run(args, check=True, **kwargs)
 
 def refuses(args, output=None, env=None):
-    result = subprocess.run(args, capture_output=True, text=True, env=env)
+    with TIMINGS.stage("expected refusal: " + " ".join(map(str,args))):
+        result = subprocess.run(args, capture_output=True, text=True, env=env)
+        assert result.returncode != 0, args
     assert result.returncode != 0, args
     if output:
         assert not output.exists(), output
@@ -192,9 +196,11 @@ with tempfile.TemporaryDirectory() as folder:
     env = dict(os.environ, LEAN_PATH=str(calls) + os.pathsep + os.environ["LEAN_PATH"])
     run(["lean", "-DwarningAsError=true", f"--root={calls}", "-o", calls / "Counter.olean", calls / "Counter.lean"], env=env)
     doc, certificate = calls / "calls.json", calls / "Artifact.lean"
+    # As with record certificates, bound Lean workers/memory without skipping proofs.
+    closed_proof = ["lean", "-j1", "-M4096", "-DElab.async=false", "-DwarningAsError=true", certificate]
     selected = "SharedCalls.calculate,SharedCalls.triangular,SharedCalls.even,SharedCalls.odd"
     run(["lean", "-DwarningAsError=true", "--run", exporter, "Counter", selected, doc, certificate, "calls.json", "--closed-calls"], env=env)
-    run(["lean", "-DwarningAsError=true", certificate], env=env)
+    run(closed_proof, env=env)
     foreign = calls / "Foreign.lean"
     foreign.write_text('import Counter\nopen Aeneas Aeneas.Std\ndef externalCaller (n : U32) : Result U32 := SharedCalls.subtract n n\n')
     run(["lean", "-DwarningAsError=true", f"--root={calls}", "-o", calls / "Foreign.olean", foreign], env=env)
@@ -204,10 +210,11 @@ with tempfile.TemporaryDirectory() as folder:
     # Independently reject changed bytes, and a matching forged tree/byte witness.
     assert '["param",1],["param",0]' in original_json
     doc.write_text(original_json.replace('["param",1],["param",0]', '["param",0],["param",1]', 1))
-    refuses(["lean", "-DwarningAsError=true", certificate], env=env)
+    refuses(closed_proof, env=env)
     certificate.write_text(original_certificate.replace('[(.param 1),(.param 0)]', '[(.param 0),(.param 1)]', 1))
-    refuses(["lean", "-DwarningAsError=true", certificate], env=env)
+    refuses(closed_proof, env=env)
     doc.write_text(original_json)
     certificate.write_text(original_certificate)
+    run(["node", root / "tools/closed_call_certificate.mjs", doc, certificate], env=env)
     verify_calls(root, bundle, rust_env, calls, aeneas=(doc,"SharedCalls"), runtime=stage / "dist/scalar.mjs")
     print("Seven Aeneas closed-call source bodies and callee links kernel checked, with exact bytes and argument-order mutation rejection.", flush=True)

@@ -173,3 +173,48 @@ Timings describe validation overhead, not generated-program performance.
 
 Cold/warm CI savings have not been benchmarked. The phase measurements should guide
 any later incremental Lean build or bounded parallelism work.
+
+## Certificate profiling and compositional scalar byte checks
+
+The source-certificate/fixture phase now times each top-level Lean check and
+fixture script. `verify_compilation_unit.py` also times individual extraction,
+export, source/byte checks and expected refusals. To retain subprocess timings:
+
+```sh
+export VALIDATION_PROFILE_JSONL="$PWD/target/certificate-timings.jsonl"
+mkdir -p target
+python3 tools/verify.py --aeneas-dir "$AENEAS_DIR" --chrome "$CHROME" \
+  --timings-json target/validation-timings.json
+```
+
+The JSONL file appends schema-1 objects with `pid`, `name`, `seconds` and `status`.
+Use a fresh destination for each run. Parent checks include child time; records
+must not be added together. CI uploads this file alongside the existing reports.
+The command wrapper inherits streams, executes an argument vector directly, and
+preserves nonzero exit codes and child signal identity. Expected-refusal records
+report whether the refusal assertion passed; they do not turn failed positive
+proofs into successful checks.
+
+The completed PR #48 Linux baseline (run 48307060756, commit 4fdb369) measured
+4043.29 seconds for full verification, including 3924.67 seconds in the
+source-certificate/fixture phase. Timestamped output contains two approximately
+1173- and 1044-second gaps around the closed-call scalar fixture and its negative
+checks; these gaps include multiple operations, not isolated command timings.
+
+Closed-call scalar documents previously used `rfl` on the complete JSON encoder,
+although record documents already had compositional byte witnesses. They now use
+the same existing kernel-checked encoder laws and character-list tactics. The
+`documentWithRecords ... = include_str ...` proposition, source-body/callee
+statements and proof scripts are unchanged. JSON output is unchanged. All existing
+positive proofs, mutations and forged-certificate checks remain. An additional
+coherent argument-order mutation must first pass byte-only checking and then
+produce a genuine Lean source-checking error; resource exhaustion is not accepted.
+Closed-call checks use the same single-worker/4-GB limits as record certificates.
+
+This changes proof construction, not the functional evaluator or compiler
+semantics. It introduces no theorem axioms, `sorry`, hash replacement, native
+oracle, proof-result cache or skipped check. It does not complete general compiler
+verification. The scalar single-function certificate path and tracked counter
+proof artifacts are retained. Hosted before/after timings and run identities are
+recorded in the follow-up PR; local timings are separate observations and are not
+pooled with Linux measurements.

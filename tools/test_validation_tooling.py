@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 import validate
+import validation_timing
 import verify
 from validation_timing import Timings
 
@@ -37,6 +38,43 @@ class TimingTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()), self.assertRaises(subprocess.CalledProcessError) as error:
             Timings().run([sys.executable, "-c", "raise SystemExit(7)"], check=True)
         self.assertEqual(error.exception.returncode, 7)
+
+    def test_jsonl_profile_includes_pass_and_failure(self):
+        with tempfile.TemporaryDirectory() as folder:
+            profile = Path(folder) / "profile.jsonl"
+            with patch.dict(os.environ, VALIDATION_PROFILE_JSONL=str(profile)), redirect_stdout(io.StringIO()):
+                timing = Timings()
+                with timing.stage("pass"):
+                    pass
+                with self.assertRaises(ValueError):
+                    with timing.stage("failure"):
+                        raise ValueError("expected")
+            rows = [json.loads(line) for line in profile.read_text().splitlines()]
+            self.assertEqual([r["status"] for r in rows], ["passed", "failed"])
+            self.assertTrue(all(r["schema"] == 1 and r["pid"] == os.getpid() for r in rows))
+
+    def test_command_wrapper_exit_status_and_literal_arguments(self):
+        with tempfile.TemporaryDirectory() as folder:
+            profile = Path(folder) / "profile.jsonl"
+            env = dict(os.environ, VALIDATION_PROFILE_JSONL=str(profile))
+            # The marker is a literal argument; the wrapper never invokes a shell.
+            marker = str(Path(folder) / "must-not-exist")
+            result = subprocess.run([sys.executable, str(validate.ROOT / "tools/validation_timing.py"), "--",
+                                     sys.executable, "-c", "import sys; raise SystemExit(7)", f"$(touch {marker})"],
+                                    env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 7)
+            self.assertFalse(Path(marker).exists())
+            self.assertEqual(json.loads(profile.read_text())["status"], "failed")
+
+    @unittest.skipUnless(os.name == "posix", "Unix signal identity")
+    def test_command_wrapper_preserves_signal_identity(self):
+        import signal
+        for signum in (signal.SIGTERM, signal.SIGKILL):
+            with self.subTest(signal=signum):
+                result = subprocess.run([sys.executable, str(validate.ROOT / "tools/validation_timing.py"), "--",
+                                         sys.executable, "-c", f"import os; os.kill(os.getpid(), {int(signum)})"],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, -signum)
 
     def test_interrupt_is_failed(self):
         timing = Timings()

@@ -449,20 +449,21 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       " = (do return " ++ valueCtor entry.result ++ " (← " ++ source ++ ")) := by\n" ++
       "  conv_rhs => rw [_root_." ++ entry.equation.toString ++ "]\n  scalar_finish [" ++ String.intercalate "," simps ++ "]\n" ++
       "#print axioms source_eq" ++ toString i ++ "\n"
-    if !records.isEmpty then
-      let lemmaName := s!"program_bytes{i}"
-      let (bodyLemma, nextState) := (bytesTree entry.tree).run encodingState
-      encodingState := nextState
-      byteProofs := byteProofs ++ s!"theorem {lemmaName} : encode {program} = {stringTerm (encode entry.tree)} := by simpa only [{program}] using {bodyLemma}\n"
-      byteLemmas := byteLemmas ++ [lemmaName]
+    -- Scalar closed-call documents need the same compositional byte witnesses
+    -- as records: whole-document rfl repeatedly normalizes all nested encoders.
+    let lemmaName := s!"program_bytes{i}"
+    let (bodyLemma, nextState) := (bytesTree entry.tree).run encodingState
+    encodingState := nextState
+    byteProofs := byteProofs ++ s!"theorem {lemmaName} : encode {program} = {stringTerm (encode entry.tree)} := by simpa only [{program}] using {bodyLemma}\n"
+    byteLemmas := byteLemmas ++ [lemmaName]
     documents := documents ++ ["(" ++ reprStr entry.callee ++ ",[" ++ String.intercalate "," (entry.parameters.map typeTerm) ++
       "]," ++ typeTerm entry.result ++ "," ++ program ++ ")"]
   resolver := resolver ++ "  | _, _ => .fail .undef\n"
-  let cert := "import " ++ moduleText ++ "\nimport AeneasScalarTactics\nimport AeneasCalls\n" ++ (if records.isEmpty then "" else "import AeneasEncoding\n") ++
+  let cert := "import " ++ moduleText ++ "\nimport AeneasScalarTactics\nimport AeneasCalls\nimport AeneasEncoding\n" ++
     "set_option Aeneas.customDoElab false\nset_option maxRecDepth 32768\nset_option maxHeartbeats 4000000\n" ++
     "open Aeneas Aeneas.Std AeneasScalar\nnamespace AeneasCallsArtifact\n" ++ codecs ++ programs ++ resolver ++ proofs ++ encodingState.code ++ byteProofs ++
     "theorem json_matches : documentWithRecords " ++ layouts ++ " [" ++ String.intercalate "," documents ++ "] = include_str " ++ reprStr reference ++
-    (if records.isEmpty then " := by rfl\n" else " := by\n  byte_string_prepare\n  (conv_lhs => simp only [documentWithRecords, documentMany, declarationJSON, List.map, List.isEmpty, encodeScalar," ++ String.intercalate "," byteLemmas ++ "])\n  byte_string_finish\n") ++ "end AeneasCallsArtifact\n" ++ (if records.isEmpty then "" else "#print axioms AeneasCallsArtifact.json_matches\n")
+    (" := by\n  byte_string_prepare\n  (conv_lhs => simp only [documentWithRecords, documentMany, declarationJSON, List.map, List.isEmpty, encodeScalar," ++ String.intercalate "," byteLemmas ++ "])\n  byte_string_finish\n") ++ "end AeneasCallsArtifact\n" ++ "#print axioms AeneasCallsArtifact.json_matches\n"
   IO.FS.writeFile output (documentWithRecords (records.toList.map (fun r => (r.declName.toString,r.fields.toList.map (fun f => (f.label,f.ty))))) (entries.map (fun e => (e.callee,e.parameters,e.result,e.tree))))
   IO.FS.writeFile certificate cert
   return 0
