@@ -68,7 +68,8 @@ Typed Core IR and overflow semantics belong to later PRs.
    captured by nested functions.
 5. Return occurs inside a function; exports name visible top-level bindings and
    have unique valid external names.
-6. After lowering to Oxc AST, scope analysis/codegen/reparse must succeed with no
+6. After lowering to Oxc AST, codegen must reparse to the same syntax tree
+   ignoring source locations and redundant parentheses. Scope analysis must find no
    unresolved names, except the fixed builtin `Error` when `Stmt::rust_panic()` is
    used. That closed intrinsic emits `throw new Error("Rust panic")`; it accepts
    no source, expression or global name. Parsed binding names and per-binding reference counts must
@@ -104,8 +105,8 @@ forged symbols are unavailable. Test fixture/harness JS is not emitted runtime c
 This PR states invariants and checks them in Rust; it adds **no Lean theorem**.
 The remaining general obligations are name-supply injectivity, validator soundness
 for lexical scope/initialization, and binder/reference-preserving lowering to the
-actual Oxc AST. The parsed name/count comparison is a useful integration check,
-not a per-expression equivalence certificate or proof of evaluation order.
+actual Oxc AST. The syntax-tree check catches changes to operators, literals, and
+statement order that can pass a binding-name or count comparison.
 
 Oxc AST, semantic analysis, printer/parser and native JS execution remain trusted.
 Same-tool printing/reparsing is not an independent proof. Tests exercise Node's

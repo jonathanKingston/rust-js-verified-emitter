@@ -1,5 +1,5 @@
-//! Verification driver for freshly extracted two-argument u32/bool fixtures.
-use core_ir::{Type, UInt, Value};
+//! Verification driver for freshly extracted scalar programs.
+use core_ir::{ExecutionError, Trap, Type, UInt, Value};
 use llbc_emit_js::{llbc, scalar_core};
 use std::{
     error::Error,
@@ -30,30 +30,32 @@ fn run() -> Result<(), Box<dyn Error>> {
         return Err("root must resolve uniquely".into());
     }
     let function = scalar_core::lower(roots[0])?;
-    if function.ir().parameters != [Type::UInt(UInt::U32), Type::Bool] {
-        return Err("fixture driver expects u32/bool arguments".into());
-    }
     for line in io::stdin().lock().lines() {
         let line = line?;
         let fields: Vec<_> = line.split_whitespace().collect();
-        if fields.len() != 2 {
-            return Err("expected count and bool".into());
+        if fields.len() != function.ir().parameters.len() {
+            return Err("input arity disagrees with the scalar signature".into());
         }
-        let value = function.execute(&[
-            Value::UInt {
-                ty: UInt::U32,
-                value: u64::from(fields[0].parse::<u32>()?),
-            },
-            Value::Bool(fields[1].parse()?),
-        ])?;
-        let Value::UInt {
-            ty: UInt::U32,
-            value,
-        } = value
-        else {
-            return Err("expected u32 result".into());
-        };
-        println!("{value}");
+        let arguments = fields
+            .iter()
+            .zip(&function.ir().parameters)
+            .map(|(text, ty)| -> Result<_, Box<dyn Error>> {
+                match ty {
+                    Type::Bool => Ok(Value::Bool(text.parse()?)),
+                    Type::UInt(UInt::U32) => Ok(Value::UInt {
+                        ty: UInt::U32,
+                        value: u64::from(text.parse::<u32>()?),
+                    }),
+                    _ => Err("expected a scalar u32 or bool argument".into()),
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        match function.execute(&arguments) {
+            Ok(Value::UInt { value, .. }) => println!("{value}"),
+            Ok(Value::Bool(value)) => println!("{value}"),
+            Err(ExecutionError::Trap(Trap::Overflow | Trap::Underflow)) => println!("panic"),
+            Err(error) => return Err(error.into()),
+        }
     }
     Ok(())
 }

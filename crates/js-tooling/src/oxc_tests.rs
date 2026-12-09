@@ -6,7 +6,7 @@ use std::{
 use crate::{
     Phase,
     allocator::{Allocator, ArenaVec},
-    analyse_module, analyse_program,
+    analyse_module, analyse_program, analyse_source,
     ast::{ast::*, builder::AstBuilder},
     generate_module,
     span::{SPAN, SourceType},
@@ -164,8 +164,7 @@ fn constructed_ast_prints_reparses_and_executes() {
             .len(),
         1
     );
-    let source = generate_module(&program).unwrap();
-    let after = analyse_module(&source).unwrap();
+    let (source, after) = generate_module(&program).unwrap();
     assert!(after.unresolved.is_empty());
     assert_eq!(
         after
@@ -189,6 +188,20 @@ fn constructed_ast_prints_reparses_and_executes() {
         Some("\"quote\\\" slash\\\\ newline\\n nul\\u0000 🌍\u{2028}\"")
     );
     assert_eq!(lines.next(), None);
+}
+
+#[test]
+fn round_trip_checks_operators_even_when_bindings_agree() {
+    let allocator = Allocator::default();
+    let program = fixture(&allocator);
+    let (source, scopes) = generate_module(&program).unwrap();
+    let changed = source.replacen(" + 1", " - 1", 1);
+    assert_ne!(changed, source);
+    assert_eq!(analyse_module(&changed).unwrap(), scopes);
+    assert_eq!(
+        analyse_source(&changed, Some(&program)).unwrap_err().phase,
+        Phase::RoundTrip
+    );
 }
 
 #[test]

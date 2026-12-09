@@ -36,7 +36,8 @@ repeatable verification recipe, not a hermetic or bit-reproducible OS image.
   scanner. Clippy treats warnings as errors
   and rejects debug macros, unfinished implementations, and undocumented
   unsafe blocks.
-- The isolated Oxc wrapper tests construct ASTs, generate and reparse modules,
+- The isolated Oxc wrapper requires printed modules to reparse to the same AST,
+  ignoring source locations and redundant parentheses. Tests construct ASTs,
   inspect scope resolution, reject syntax errors, and independently check/execute
   generated JavaScript in Node. The opt-in scalar path uses Oxc through the same restricted builders.
 - The scalar Core IR tests cover validation, exhaustive byte arithmetic, full-width
@@ -54,6 +55,9 @@ repeatable verification recipe, not a hermetic or bit-reproducible OS image.
   for both exports and bounds, with 17 parser/kernel mutation checks; fresh renamed
   LLBC/native/Core/Node parity, full-width counter comparisons, refusal regressions
   and a functional Chromium document exercise the path.
+- A generated scalar corpus compares native Rust, the Core interpreter and five
+  JavaScript output modes. Lean checks generic scalar block/function lowering in
+  the abstract semantics, including instruction order and branch transfers.
 - Checked scalar exports compared with BigInt over 49 operand pairs.
 - Native Rust versus emitted JavaScript over 30 transitions per entry point and
   JavaScript scalar-input rejection.

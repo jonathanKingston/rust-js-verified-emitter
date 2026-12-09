@@ -1,11 +1,11 @@
 //! Restricted, owned construction language. Oxc types never cross this API.
-use crate::{ScopeReport, analyse_module, generate_module};
+use crate::{ScopeReport, generate_module};
 use oxc::{
     allocator::{Allocator, ArenaVec},
     ast::{ast::*, builder::AstBuilder},
     span::{SPAN, SourceType},
     str::Ident,
-    syntax::operator::BinaryOperator,
+    syntax::operator::{BinaryOperator, UnaryOperator},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -262,10 +262,8 @@ impl ModuleBuilder {
             statements,
             &ast,
         );
-        let source =
+        let (source, scopes) =
             generate_module(&program).map_err(|error| BuildError::Tooling(error.to_string()))?;
-        let scopes =
-            analyse_module(&source).map_err(|error| BuildError::Tooling(error.to_string()))?;
         let actual: BTreeMap<_, _> = scopes
             .bindings
             .iter()
@@ -596,7 +594,15 @@ fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
         }
         StmtKind::Throw(expr) => Statement::new_throw_statement(SPAN, lower_expr(expr, ast), ast),
         StmtKind::Expression(expr) => {
-            Statement::new_expression_statement(SPAN, lower_expr(expr, ast), ast)
+            let expression = lower_expr(expr, ast);
+            // A bare string at the start of a body reparses as a directive.
+            // The builder represents an expression statement with a discarded result.
+            let expression = if matches!(expression, Expression::StringLiteral(_)) {
+                Expression::new_unary_expression(SPAN, UnaryOperator::Void, expression, ast)
+            } else {
+                expression
+            };
+            Statement::new_expression_statement(SPAN, expression, ast)
         }
     }
 }

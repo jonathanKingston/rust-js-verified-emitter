@@ -10,6 +10,7 @@ import tempfile
 import threading
 
 from test_typed_host import verify_typed_host
+from verify_generated_scalars import verify as verify_generated_scalars
 from verify_scalar_core import verify as verify_scalar_core
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -272,6 +273,7 @@ def main():
         bundle = args.aeneas_dir.resolve()
         shutil.copyfile(ROOT / "dist/scalar.mjs", temp / "scalar.mjs")
         shutil.copyfile(ROOT / "dist/scalar-add.mjs", temp / "scalar-add.mjs")
+        verify_generated_scalars(ROOT, bundle, native_env, temp)
         run(["node", "tools/checked_add.mjs", emit_fixture("checked_add", bundle, native_env, temp)])
         verify_scalar_core(ROOT, bundle, native_env, temp)
         verify_branching(bundle, native_env, temp)
