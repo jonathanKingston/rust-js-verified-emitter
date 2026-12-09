@@ -9,10 +9,13 @@ private def scalar (e : Expr) : MetaM Scalar := do
   if ← isDefEq e (mkConst ``Aeneas.Std.U32) then return .u32
   if ← isDefEq e (mkConst ``Bool) then return .bool
   throwError "unsupported scalar signature: {e}"
-private def atom (arity : Nat) (e : Expr) : MetaM Atom := do
+mutual
+private partial def expression (ctx : List (Option ScalarExpr)) (fuel : Nat) (e : Expr) : MetaM ScalarExpr := do
+  if fuel == 0 then throwError "scalar expression depth exceeded"
   let e := e.consumeMData
   if let .bvar i := e then
-    if i < arity then return .param (arity-1-i) else throwError "out-of-scope parameter"
+    let some (some value) := ctx[i]? | throwError "out-of-scope or unsupported scalar value"
+    return value
   if e == mkConst ``Bool.true then return .boolean true
   if e == mkConst ``Bool.false then return .boolean false
   if head e ``Aeneas.Std.U32.ofNat 2 then
@@ -20,60 +23,97 @@ private def atom (arity : Nat) (e : Expr) : MetaM Atom := do
     let n := if head n ``OfNat.ofNat 3 then n.getAppArgs[1]! else n
     let .lit (.natVal n) := n | throwError "expected u32 literal"
     if h : n < 4294967296 then return .literal ⟨n,h⟩ else throwError "u32 literal out of range"
-  throwError "unsupported scalar atom: {e}"
-private def condition (arity : Nat) (e : Expr) : MetaM Condition := do
+  let a := e.getAppArgs
+  if head e ``Bool.not 1 then return .not (← expression ctx (fuel-1) a[0]!)
+  if head e ``BEq.beq 4 then return .equal (← expression ctx (fuel-1) a[2]!) (← expression ctx (fuel-1) a[3]!)
+  if head e ``bne 4 then return .different (← expression ctx (fuel-1) a[2]!) (← expression ctx (fuel-1) a[3]!)
+  if head e ``Decidable.decide 2 then return ← proposition ctx (fuel-1) a[0]!
+  throwError "unsupported scalar expression: {e}"
+private partial def proposition (ctx : List (Option ScalarExpr)) (fuel : Nat) (e : Expr) : MetaM ScalarExpr := do
+  if fuel == 0 then throwError "scalar proposition depth exceeded"
+  let e := e.consumeMData
+  let a := e.getAppArgs
+  if e == mkConst ``True then return .boolean true
+  if e == mkConst ``False then return .boolean false
+  if head e ``Not 1 then return .not (← proposition ctx (fuel-1) a[0]!)
+  if head e ``Eq 3 || head e ``Ne 3 then
+    if a[0]! == mkSort .zero then
+      let left ← proposition ctx (fuel-1) a[1]!
+      let right ← proposition ctx (fuel-1) a[2]!
+      return if head e ``Eq 3 then .equal left right else .different left right
+    if head e ``Eq 3 && a[0]! == mkConst ``Bool && a[2]! == mkConst ``Bool.true then
+      return ← expression ctx (fuel-1) a[1]!
+    let left ← expression ctx (fuel-1) a[1]!
+    let right ← expression ctx (fuel-1) a[2]!
+    return if head e ``Eq 3 then .equal left right else .different left right
+  if head e ``LT.lt 4 then return .less (← expression ctx (fuel-1) a[2]!) (← expression ctx (fuel-1) a[3]!)
+  if head e ``GT.gt 4 then return .greater (← expression ctx (fuel-1) a[2]!) (← expression ctx (fuel-1) a[3]!)
+  throwError "unsupported scalar proposition: {e}"
+end
+private def condition (ctx : List (Option ScalarExpr)) (fuel : Nat) (e : Expr) : MetaM Condition := do
   let e := e.consumeMData
   let a := e.getAppArgs
   if head e ``Eq 3 && a[0]! == mkConst ``Bool && a[2]! == mkConst ``Bool.true then
-    return .atom (← atom arity a[1]!)
-  if head e ``LT.lt 4 then return .less (← atom arity a[2]!) (← atom arity a[3]!)
-  if head e ``GT.gt 4 then return .greater (← atom arity a[2]!) (← atom arity a[3]!)
-  throwError "unsupported scalar condition: {e}"
-private partial def reify (arity fuel : Nat) (e : Expr) : MetaM Tree := do
+    return .atom (← expression ctx fuel a[1]!)
+  if head e ``LT.lt 4 then return .less (← expression ctx fuel a[2]!) (← expression ctx fuel a[3]!)
+  if head e ``GT.gt 4 then return .greater (← expression ctx fuel a[2]!) (← expression ctx fuel a[3]!)
+  return .atom (← proposition ctx fuel e)
+private partial def reify (ctx : List (Option ScalarExpr)) (locals fuel : Nat) (e : Expr) (returning := false) : MetaM Tree := do
   if fuel == 0 then throwError "functional tree depth exceeded"
   let e := e.consumeMData
   let a := e.getAppArgs
-  if head e ``ite 5 then return .branch (← condition arity a[1]!) (← reify arity (fuel-1) a[3]!) (← reify arity (fuel-1) a[4]!)
-  if head e ``Aeneas.Std.Result.ok 2 then return .ret (← atom arity a[1]!)
-  if head e ``HAdd.hAdd 6 then return .add (← atom arity a[4]!) (← atom arity a[5]!)
-  if head e ``HSub.hSub 6 then return .sub (← atom arity a[4]!) (← atom arity a[5]!)
+  if let .letE _ ty value body _ := e then
+    let ty ← scalar ty
+    return .bind ty (.ret (← expression ctx fuel value)) (← reify (some (.local locals) :: ctx) (locals+1) (fuel-1) body returning)
+  if head e ``ite 5 then return .branch (← condition ctx fuel a[1]!) (← reify ctx locals (fuel-1) a[3]! returning) (← reify ctx locals (fuel-1) a[4]! returning)
+  if returning then return .ret (← expression ctx fuel e)
+  if head e ``Aeneas.Std.Result.ok 2 then return ← reify ctx locals (fuel-1) a[1]! true
+  if head e ``Bind.bind 6 || head e ``Aeneas.Std.bind 4 then
+    let value := if head e ``Bind.bind 6 then a[4]! else a[2]!
+    let continuation := if head e ``Bind.bind 6 then a[5]! else a[3]!
+    let .lam _ binderType body .default := continuation | throwError "expected explicit scalar bind continuation"
+    if head value ``Aeneas.Std.massert 2 then
+      unless ← isDefEq binderType (mkConst ``Unit) do throwError "expected assertion unit continuation"
+      return .branch (.atom (← proposition ctx fuel value.getAppArgs[0]!))
+        (← reify (none :: ctx) locals (fuel-1) body) .assertFail
+    let ty ← scalar binderType
+    return .bind ty (← reify ctx locals (fuel-1) value) (← reify (some (.local locals) :: ctx) (locals+1) (fuel-1) body)
+  if head e ``HAdd.hAdd 6 then return .add (← expression ctx fuel a[4]!) (← expression ctx fuel a[5]!)
+  if head e ``HSub.hSub 6 then return .sub (← expression ctx fuel a[4]!) (← expression ctx fuel a[5]!)
+  if head e ``Aeneas.Std.Result.fail 2 && a[1]! == mkConst ``Aeneas.Std.Error.panic then return .panic
   throwError "unsupported functional operation/effect: {e}"
-private def termAtom : Atom → String
+private def termExpr : ScalarExpr → String
   | .param i => s!"(.param {i})"
+  | .local i => s!"(.local {i})"
   | .literal v => s!"(.literal ⟨{v.val}, by decide⟩)"
   | .boolean b => s!"(.boolean {b})"
+  | .equal a b => s!"(.equal {termExpr a} {termExpr b})"
+  | .different a b => s!"(.different {termExpr a} {termExpr b})"
+  | .less a b => s!"(.less {termExpr a} {termExpr b})"
+  | .greater a b => s!"(.greater {termExpr a} {termExpr b})"
+  | .not a => s!"(.not {termExpr a})"
 private def termCondition : Condition → String
-  | .atom a => s!"(.atom {termAtom a})"
-  | .less a b => s!"(.less {termAtom a} {termAtom b})"
-  | .greater a b => s!"(.greater {termAtom a} {termAtom b})"
-private def term : Tree → String
-  | .ret a => s!"(.ret {termAtom a})"
-  | .add a b => s!"(.add {termAtom a} {termAtom b})"
-  | .sub a b => s!"(.sub {termAtom a} {termAtom b})"
-  | .branch c y n => s!"(.branch {termCondition c} {term y} {term n})"
-private def propAtom (names : List String) : Atom → String
-  | .param i => "(" ++ names[i]! ++ ".val : Nat)"
-  | .literal v => s!"({v.val} : Nat)"
-  | .boolean _ => "unsupported_boolean_comparison"
-private def propositions (names : List String) : Tree → List String
-  | .branch c y n =>
-      let own := match c with
-        | .less a b => [propAtom names a ++ " < " ++ propAtom names b]
-        | .greater a b => [propAtom names b ++ " < " ++ propAtom names a]
-        | _ => []
-      own ++ propositions names y ++ propositions names n
-  | _ => []
-private def typeName : Scalar → String | .u32 => "U32" | .bool => "Bool"
+  | .atom a => s!"(.atom {termExpr a})"
+  | .less a b => s!"(.less {termExpr a} {termExpr b})"
+  | .greater a b => s!"(.greater {termExpr a} {termExpr b})"
 private def typeTerm : Scalar → String | .u32 => ".u32" | .bool => ".bool"
+private def term : Tree → String
+  | .ret a => s!"(.ret {termExpr a})"
+  | .add a b => s!"(.add {termExpr a} {termExpr b})"
+  | .sub a b => s!"(.sub {termExpr a} {termExpr b})"
+  | .branch c y n => s!"(.branch {termCondition c} {term y} {term n})"
+  | .bind ty value body => s!"(.bind {typeTerm ty} {term value} {term body})"
+  | .panic => ".panic"
+  | .assertFail => ".assertFail"
+private def typeName : Scalar → String | .u32 => "U32" | .bool => "Bool"
 private def valueCtor : Scalar → String | .u32 => "Value.uint" | .bool => "Value.boolean"
 private partial def declaration (e t : Expr) (params : List Scalar := []) : MetaM (List Scalar × Scalar × Tree) := do
   match e.consumeMData, t.consumeMData with
   | .lam _ ty body .default, .forallE _ _ rest .default =>
-      if params.length >= 16 then throwError "scalar arity limit exceeded"
       declaration body rest (params ++ [← scalar ty])
   | body, result =>
       unless head result ``Aeneas.Std.Result 1 do throwError "expected Result scalar"
-      return (params, ← scalar result.getAppArgs[0]!, ← reify params.length 64 body)
+      return (params, ← scalar result.getAppArgs[0]!, ← reify ((params.zipIdx).map (fun (_,i) => some (ScalarExpr.param i))).reverse 0 64 body)
 private def validName (s : String) : Bool :=
   s.splitOn "." |>.all (fun p => !p.isEmpty && p.toList.all (fun c => c.isAscii && (c.isAlphanum || c == '_')) && !p.toList.head!.isDigit)
 def main (args : List String) : IO UInt32 := do
@@ -89,19 +129,14 @@ def main (args : List String) : IO UInt32 := do
   let names := params.zipIdx |>.map (fun (_,i) => s!"p{i}")
   let binders := params.zip names |>.map (fun (ty,p) => s!"({p} : {typeName ty})")
   let values := params.zip names |>.map (fun (ty,p) => s!"{valueCtor ty} {p}")
-  let boolCases := params.zip names |>.filterMap (fun (ty,p) => match ty with | .bool => some s!"cases {p} <;> " | _ => none)
-  let props := (propositions names tree).eraseDups
-  if props.length + boolCases.length > 8 then throw (IO.userError "source-certificate comparison budget exceeded")
-  let propCases := props.zipIdx |>.map (fun (p,i) => s!"by_cases h{i} : {p} <;> ")
-  let hypotheses := props.zipIdx |>.map (fun (_,i) => s!"h{i}")
   let source := "_root_." ++ rootText ++ " " ++ String.intercalate " " names
   let paramsTerm := "[" ++ String.intercalate "," (params.map typeTerm) ++ "]"
-  let simpCode := "scalar_finish [program, eval, evalAtom, evalCondition, _root_." ++ rootText ++ ", pure_tc_eq, bind_tc_eq" ++ (if hypotheses.isEmpty then "" else "," ++ String.intercalate "," hypotheses) ++ "]"
+  let simpCode := "scalar_finish [program, eval, evalWith, evalExpr, equalValues, evalCondition, massert, bne, Bool.beq_eq_decide_eq, _root_." ++ rootText ++ ", pure_tc_eq, bind_tc_eq" ++ "]"
   let cert := "import " ++ moduleText ++ "\nimport AeneasScalarTactics\nset_option Aeneas.customDoElab false\n" ++
     "set_option maxRecDepth 32768\nset_option maxHeartbeats 4000000\nopen Aeneas Aeneas.Std AeneasScalar\nnamespace AeneasScalarArtifact\n" ++
     "def program : Tree := " ++ term tree ++ "\n" ++
     "theorem source_eq " ++ String.intercalate " " binders ++ " :\n  eval program [" ++ String.intercalate "," values ++ "] =\n" ++
-    "    (do return " ++ valueCtor result ++ " (← " ++ source ++ ")) := by\n  " ++ String.join boolCases ++ String.join propCases ++
+    "    (do return " ++ valueCtor result ++ " (← " ++ source ++ ")) := by\n  " ++
     simpCode ++ "\n" ++
     "theorem json_matches : document " ++ reprStr rootText ++ " " ++ paramsTerm ++ " " ++ typeTerm result ++
     " program = include_str " ++ reprStr reference ++ " := by rfl\nend AeneasScalarArtifact\n" ++

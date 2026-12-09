@@ -83,3 +83,163 @@ fn closed_schema_types_indices_and_unsupported_effects_refuse() {
         .is_err()
     );
 }
+
+#[test]
+fn checked_bindings_preserve_error_order_and_lexical_values() {
+    let unit = compile(
+        json!(["u32", "u32"]),
+        "u32",
+        json!([
+            "bind",
+            "u32",
+            ["add", ["param", 0], ["literal", 1]],
+            [
+                "bind",
+                "u32",
+                ["sub", ["param", 1], ["literal", 1]],
+                ["add", ["local", 0], ["local", 1]]
+            ]
+        ]),
+    )
+    .unwrap();
+    let f = &unit.functions()[0];
+    assert_eq!(f.execute(&[num(4), num(3)]), Ok(num(7)));
+    assert_eq!(
+        f.execute(&[num(u32::MAX), num(0)]),
+        Err(ExecutionError::Trap(Trap::Overflow))
+    );
+    assert_eq!(
+        f.execute(&[num(0), num(0)]),
+        Err(ExecutionError::Trap(Trap::Underflow))
+    );
+    assert_eq!(f.execute(&[num(0), num(u32::MAX)]), Ok(num(u32::MAX)));
+}
+#[test]
+fn branch_results_share_one_continuation_and_keep_captured_parameters() {
+    let unit = compile(
+        json!(["u32", "u32", "bool"]),
+        "u32",
+        json!([
+            "bind",
+            "u32",
+            [
+                "branch",
+                ["param", 2],
+                ["add", ["param", 0], ["param", 1]],
+                ["sub", ["param", 0], ["param", 1]]
+            ],
+            [
+                "bind",
+                "u32",
+                ["add", ["local", 0], ["literal", 2]],
+                ["sub", ["local", 1], ["param", 1]]
+            ]
+        ]),
+    )
+    .unwrap();
+    let f = &unit.functions()[0];
+    assert_eq!(
+        f.execute(&[num(10), num(3), Value::Bool(true)]),
+        Ok(num(12))
+    );
+    assert_eq!(
+        f.execute(&[num(10), num(3), Value::Bool(false)]),
+        Ok(num(6))
+    );
+    let arithmetic = f
+        .ir()
+        .blocks
+        .iter()
+        .flat_map(|b| &b.instructions)
+        .filter(|i| matches!(i.operation, core_ir::Operation::Binary { .. }))
+        .count();
+    assert_eq!(
+        arithmetic, 4,
+        "the two-operation continuation must not be duplicated into both arms"
+    );
+    for (index, b) in f.ir().blocks.iter().enumerate() {
+        if let core_ir::Terminator::Jump(e) = &b.terminator {
+            assert!(e.target.0 > index);
+        }
+    }
+}
+#[test]
+fn boolean_expressions_and_unused_or_short_circuited_effects() {
+    let unit = compile(
+        json!(["bool", "bool"]),
+        "bool",
+        json!(["ret", ["not", ["equal", ["param", 0], ["param", 1]]]]),
+    )
+    .unwrap();
+    assert_eq!(
+        unit.functions()[0].execute(&[Value::Bool(true), Value::Bool(false)]),
+        Ok(Value::Bool(true))
+    );
+    let unit = compile(
+        json!(["u32", "u32"]),
+        "bool",
+        json!(["ret", ["different", ["param", 0], ["param", 1]]]),
+    )
+    .unwrap();
+    assert_eq!(
+        unit.functions()[0].execute(&[num(0), num(u32::MAX)]),
+        Ok(Value::Bool(true))
+    );
+    let unit = compile(
+        json!(["bool"]),
+        "bool",
+        json!([
+            "branch",
+            ["param", 0],
+            [
+                "bind",
+                "u32",
+                ["add", ["literal", 4294967295u64], ["literal", 1]],
+                ["ret", ["boolean", true]]
+            ],
+            ["ret", ["boolean", false]]
+        ]),
+    )
+    .unwrap();
+    assert_eq!(
+        unit.functions()[0].execute(&[Value::Bool(false)]),
+        Ok(Value::Bool(false))
+    );
+    assert_eq!(
+        unit.functions()[0].execute(&[Value::Bool(true)]),
+        Err(ExecutionError::Trap(Trap::Overflow))
+    );
+    assert!(backend_js::lower_unit(&unit).is_ok());
+    let unit = compile(json!([]), "u32", json!(["panic"])).unwrap();
+    assert_eq!(
+        unit.functions()[0].execute(&[]),
+        Err(ExecutionError::Trap(Trap::Explicit))
+    );
+    assert!(backend_js::lower_unit(&unit).is_ok());
+}
+#[test]
+fn bind_types_and_scope_escape_are_rejected() {
+    for body in [
+        json!(["ret", ["local", 0]]),
+        json!([
+            "bind",
+            "bool",
+            ["ret", ["literal", 1]],
+            ["ret", ["literal", 0]]
+        ]),
+        json!([
+            "bind",
+            "u32",
+            [
+                "bind",
+                "u32",
+                ["ret", ["literal", 1]],
+                ["ret", ["local", 0]]
+            ],
+            ["ret", ["local", 1]]
+        ]),
+        json!(["bind", "u32", ["ret", ["local", 0]], ["ret", ["local", 0]]]),
+    ] {
+        assert!(compile(json!([]), "u32", body).is_err());
+    }
+}

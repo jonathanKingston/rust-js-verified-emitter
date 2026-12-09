@@ -181,7 +181,7 @@ fn scalar_into(
                 _ => return Err(LoweringError::UnsupportedOperation(i.result)),
             }
         }
-        if matches!(b.terminator, Terminator::Trap(_)) {
+        if matches!(b.terminator, Terminator::Trap(trap) if trap != core_ir::Trap::Explicit) {
             return Err(LoweringError::UnsupportedControlFlow);
         }
     }
@@ -288,7 +288,8 @@ fn scalar_into(
                 vec![Stmt::return_(edge(yes))],
                 vec![Stmt::return_(edge(no))],
             ),
-            _ => unreachable!("trap refused"),
+            Terminator::Trap(core_ir::Trap::Explicit) => Stmt::rust_panic(),
+            _ => unreachable!("unsupported trap refused"),
         });
         decls.push(Stmt::function(&name, params, body));
         blocks.insert(index, name);

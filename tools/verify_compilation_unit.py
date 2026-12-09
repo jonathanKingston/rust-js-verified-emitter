@@ -3,6 +3,7 @@ from pathlib import Path
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -68,7 +69,7 @@ with tempfile.TemporaryDirectory() as folder:
     run([bundle / "aeneas", "-backend", "lean", llbc, "-dest", fixture, "-namespace", "Fixture"])
     model = fixture / "Counter.lean"
     # Synthetic refusal fixtures supplement the freshly extracted Rust fixtures.
-    model.write_text(model.read_text() + '\nnamespace Refusal\ndef bound (a : Aeneas.Std.U32) : Aeneas.Std.Result Aeneas.Std.U32 := do\n let x ← a + 1#u32\n x - 1#u32\ndef wide (a : Aeneas.Std.U64) : Aeneas.Std.Result Aeneas.Std.U64 := .ok a\nend Refusal\ndef p0 (a : Aeneas.Std.U32) : Aeneas.Std.Result Aeneas.Std.U32 := .ok a\n')
+    model.write_text(model.read_text() + '\nnamespace Refusal\ndef bound (a : Aeneas.Std.U32) : Aeneas.Std.Result Aeneas.Std.U32 := do\n a % 2#u32\ndef wide (a : Aeneas.Std.U64) : Aeneas.Std.Result Aeneas.Std.U64 := .ok a\nend Refusal\ndef p0 (a : Aeneas.Std.U32) : Aeneas.Std.Result Aeneas.Std.U32 := .ok a\n')
     env = dict(os.environ, LEAN_PATH=str(fixture) + os.pathsep + os.environ["LEAN_PATH"])
     run(["lean", "-DwarningAsError=true", f"--root={fixture}", "-o", fixture / "Counter.olean", model], env=env)
     declarations=[]
@@ -111,4 +112,70 @@ with tempfile.TemporaryDirectory() as folder:
     types=fixture / "types.mts"
     types.write_text("import * as a from './aeneas.mjs'; import * as b from './llbc.mjs';\nfor(const m of [a,b]){const n:number=m.choose(true,1,2);const flag:boolean=m.flag(n,true);const c:number=m.answer();void flag;void c;\n// @ts-expect-error Wrong parameter order.\nm.choose(1,true,2);\n// @ts-expect-error Constant takes no arguments.\nm.answer(1);\n}\n")
     run(["node", root / "node_modules/typescript/bin/tsc", "--noEmit", "--strict", "--module", "NodeNext", types])
-    print("Fresh Rust/Aeneas/LLBC shared units passed reordered three-argument, Boolean-result and zero-argument fixture parity; unsupported effects/widths refused.", flush=True)
+    print("Fresh Rust/Aeneas/LLBC shared units passed reordered three-argument, Boolean-result and zero-argument fixture parity; unsupported operations/widths refused.", flush=True)
+
+    # Fresh sequencing fixture: source certificates precede backend admission.
+    sequence = temp / "sequence"
+    sequence.mkdir()
+    (sequence / "dist").mkdir()
+    (sequence / "proof/generated").mkdir(parents=True)
+    llbc = sequence / "counter.llbc"
+    source = root / "tools/scalar_conformance.rs"
+    run([bundle / "charon", "rustc", "--preset=aeneas", "--sysroot=default", "--no-dedup-serialized-ast", f"--dest-file={llbc}", "--", "--crate-name=counter", "--crate-type=lib", "--edition=2024", "-C", "overflow-checks=on", source])
+    run([bundle / "aeneas", "-backend", "lean", llbc, "-dest", sequence, "-namespace", "ScalarConformance"])
+    env = dict(os.environ, LEAN_PATH=str(sequence) + os.pathsep + os.environ["LEAN_PATH"])
+    run(["lean", "-DwarningAsError=true", f"--root={sequence}", "-o", sequence / "Counter.olean", sequence / "Counter.lean"], env=env)
+    names = ["chain", "shared_join", "unused_check", "lazy_and", "lazy_or", "equal_u32", "different_u32", "equal_bool", "different_bool", "negate", "copied", "explicit_trap"]
+    declarations = []
+    for name in names:
+        out = sequence / f"dist/{name}.json"
+        proof = sequence / f"proof/generated/{name}.lean"
+        run(["lean", "-DwarningAsError=true", "--run", exporter, "Counter", f"ScalarConformance.{name}", out, proof, f"../../dist/{name}.json"], env=env)
+        run(["lean", "-DwarningAsError=true", proof], env=env)
+        declarations += json.loads(out.read_text())["functions"]
+    # Matching changed JSON is insufficient if an unused checked effect is dropped.
+    unused = sequence / "dist/unused_check.json"
+    original_unused = unused.read_text()
+    changed = json.loads(original_unused)
+    changed["functions"][0]["body"] = ["ret", ["literal", 42]]
+    unused.write_text(json.dumps(changed, separators=(",", ":")))
+    certificate = (sequence / "proof/generated/unused_check.lean").read_text()
+    dropped = sequence / "proof/generated/dropped.lean"
+    dropped.write_text(re.sub(r"^def program : Tree := .*", "def program : Tree := (.ret (.literal ⟨42, by decide⟩))", certificate, flags=re.M))
+    try:
+        refuses(["lean", "-DwarningAsError=true", dropped], env=env)
+    finally:
+        unused.write_text(original_unused)
+    combined = sequence / "unit.json"
+    combined.write_text(json.dumps({"version":1,"functions":declarations}))
+    outputs = []
+    for frontend, selected in [("llbc", names[:-1]), ("aeneas", names)]:
+        roots = selected if frontend == "llbc" else [f"ScalarConformance.{n}" for n in selected]
+        config = sequence / f"{frontend}.json"
+        config.write_text(json.dumps(manifest(roots, selected)))
+        out = sequence / f"{frontend}.mjs"
+        run([emitter, frontend, llbc if frontend == "llbc" else combined, config, out])
+        outputs.append(out)
+    # Existing emitter control uses its established owned-scalar admission mode.
+    legacy_config = sequence / "legacy.json"
+    legacy_config.write_text(json.dumps({"owned_collections": True}))
+    legacy = sequence / "legacy.mjs"
+    run([root / "target/emitter/debug/llbc-emit-js", llbc, legacy, legacy_config])
+    shutil.copyfile(stage / "dist/scalar.mjs", sequence / "scalar.mjs")
+    outputs.append(legacy)
+    # LLBC scalar admission still refuses panic formatting temporaries/calls.
+    config = sequence / "panic.json"
+    config.write_text(json.dumps(manifest(["explicit_trap"], ["explicit_trap"])))
+    refuses([emitter, "llbc", llbc, config, sequence / "refused.mjs"], sequence / "refused.mjs")
+    driver = sequence / "native.rs"
+    signatures = [["x","y"],["x","y","b"],["x"],["b","x"],["b","x"],["x","y"],["x","y"],["b","c"],["b","c"],["b"],["x","b"],["x","b"]]
+    calls = []
+    for name, args in zip(names, signatures):
+        arglist = ",".join(args)
+        placeholders = ",".join(["{}"] * len(args))
+        calls.append('let result=std::panic::catch_unwind(||fixture::' + name + '(' + arglist + '));let result=result.map(|v|v.to_string()).unwrap_or_else(|_|"panic".into());println!("' + name + '|' + placeholders + '|{}",' + arglist + ',result);')
+    driver.write_text('#[path=' + json.dumps(str(source)) + '] mod fixture;\nfn main(){std::panic::set_hook(Box::new(|_|{}));for x in [0u32,1,2,7,2147483648,u32::MAX-1,u32::MAX]{for y in [0u32,1,2,7,u32::MAX]{for b in [false,true]{for c in [false,true]{' + ''.join(calls) + '}}}}}')
+    native = sequence / "native"
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on", driver, "-o", native])
+    run(["node", root / "tools/scalar_conformance.mjs", native, *outputs])
+    print("Fresh sequencing, shared joins, comparisons, short-circuit and unused-overflow native parity passed; all 12 Aeneas source certificates checked, with the existing emitter as an additional control.", flush=True)
