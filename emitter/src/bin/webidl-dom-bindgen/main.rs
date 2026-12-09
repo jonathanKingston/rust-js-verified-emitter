@@ -1,6 +1,7 @@
-//! Generate the two Web IDL bindings admitted by the js-dom browser ABI.
+//! Generate the checked js-dom surface from pinned DOM, HTML and UI Events IDL.
 mod bindings;
 mod idl;
+mod javascript;
 
 use std::{error::Error, fs, path::Path};
 
@@ -9,17 +10,27 @@ fn main() -> Result<(), Box<dyn Error>> {
         .skip(1)
         .collect::<Vec<_>>()
         .try_into()
-        .map_err(|_| "usage: webidl-dom-bindgen DOM.idl OUTPUT_DIRECTORY")?;
+        .map_err(|_| "usage: webidl-dom-bindgen WEBREF_DIRECTORY OUTPUT_DIRECTORY")?;
 
-    let source = fs::read_to_string(input)?;
-    let source = idl::without_wildcard_exposures(&source);
-    let idl = idl::Idl::parse(&source)?;
-    let bindings = bindings::Bindings::new(&idl)?;
+    let input = Path::new(&input);
+    let sources = ["dom.idl", "html.idl", "uievents.idl"].map(|name| {
+        fs::read_to_string(input.join(name)).map(|source| (name, idl::normalize(name, &source)))
+    });
+    let sources = sources.into_iter().collect::<Result<Vec<_>, _>>()?;
+    let sources = sources
+        .iter()
+        .map(|(file, source)| (*file, source.as_str()))
+        .collect::<Vec<_>>();
+    let idl = idl::Idl::parse(&sources)?;
+    let javascript = javascript::generate(&idl)?;
 
     let output = Path::new(&output);
     fs::create_dir_all(output)?;
-    fs::write(output.join("webidl.rs"), bindings.rust())?;
-    fs::write(output.join("dom-idl-signatures.json"), bindings.contracts())?;
-    fs::write(output.join("dom-idl.mjs"), bindings.javascript()?)?;
+    fs::write(output.join("webidl.rs"), bindings::rust())?;
+    fs::write(
+        output.join("dom-idl-signatures.json"),
+        bindings::contracts(),
+    )?;
+    fs::write(output.join("dom-idl.mjs"), javascript)?;
     Ok(())
 }

@@ -1,50 +1,15 @@
 namespace BrowserPlatform
 
-inductive Receiver where
-  | element
-  | input
-  | htmlElement
-
-def Receiver.source : Receiver → String
-  | .element => "element(id)"
-  | .input => "input(id)"
-  | .htmlElement => "get(id, HTMLElement)"
-
-inductive WebIdlBinding where
-  | query
-  | text
-
-def WebIdlBinding.source : WebIdlBinding → String
-  | .query => "bindQuery(invokeDomMethod, () => document, element, put)"
-  | .text => "bindText(writeDomProperty, element)"
-
-/-- Native operations are selected by the same entries that declare the foreign
-    signatures. The escape hatch covers storage, listener and cross-realm
-    behavior that needs more than a Web IDL member access. -/
+/-- The generated host supplies js-dom operations. Storage callbacks have a
+    separate application-specific ABI. -/
 inductive Operation where
-  | read (receiver : Receiver) (member : String)
-  | write (receiver : Receiver) (member value : String)
-  | method (receiver : Receiver) (member : String) (args : List String)
-  | expression (source : String)
+  | generated
   | statements (source : String)
-  | webIdl (binding : WebIdlBinding)
 
-def render (params : List String) (returnsValue : Bool) (operation : Operation) : String :=
+def render (name : String) (params : List String) (operation : Operation) : String :=
   match operation with
-  | .webIdl binding => binding.source
-  | _ =>
-    let body := match operation with
-      | .statements body => body
-      | _ =>
-        let expr := match operation with
-          | .read receiver member => s!"{receiver.source}.{member}"
-          | .write receiver member value => s!"{receiver.source}.{member} = {value}"
-          | .method receiver member args =>
-            s!"{receiver.source}.{member}({String.intercalate ", " args})"
-          | .expression source => source
-          | _ => ""
-        (if returnsValue then "  return " else "  ") ++ expr ++ ";"
-    s!"({String.intercalate ", " params}) => " ++ "{\n" ++ body ++ "\n}"
+  | .generated => s!"generatedDom.{name}"
+  | .statements body => s!"({String.intercalate ", " params}) => " ++ "{\n" ++ body ++ "\n}"
 
 -- Shared machinery for scoped handles and listener dispatch. Browser behavior
 -- and the underlying JS implementation of this runtime are trusted by Lean.
@@ -78,8 +43,8 @@ function get(id, kind) {
 const element = id => get(id, Element);
 const input = id => get(id, HTMLInputElement);
 
-function invokeDomMethod(receiver, member, argument) {
-  return receiver[member](argument);
+function invokeDomMethod(receiver, member, ...args) {
+  return receiver[member](...args);
 }
 
 function writeDomProperty(receiver, member, value) {
@@ -91,6 +56,48 @@ function eventProperty(id, prototype, property) {
   const { get } = Object.getOwnPropertyDescriptor(prototype, property);
   return get.call(frame?.values.get(id));
 }
+
+function registerListener(id, kind, action, add, remove) {
+  const { scope } = frame;
+  const target = id === 0 ? window : element(id);
+  const listener = scope.nextListener++;
+  if (listener > 0xffffffff) throw new RangeError("DOM listener handle exhausted");
+  const dispatch = event => scope.dispatch(action, event);
+  target[add](kind, dispatch);
+  scope.listeners.set(listener, () => target[remove](kind, dispatch));
+  return listener;
+}
+
+function removeListener(id) {
+  const { listeners } = frame.scope;
+  listeners.get(id)?.();
+  listeners.delete(id);
+}
+
+const capabilities = {
+  documentRoot: () => document,
+  windowRoot: () => window,
+  queryRoot: id => id === 0 ? document : element(id),
+  element,
+  htmlElement: id => get(id, HTMLElement),
+  input,
+  invoke: invokeDomMethod,
+  read: (receiver, member) => receiver[member],
+  write: writeDomProperty,
+  put,
+  stringify: value => String(value),
+  number: value => Number(value),
+  eventClosest: (id, selector, targetMember, closestMember) => {
+    const target = eventProperty(id, Event.prototype, targetMember);
+    return target instanceof Element ? target[closestMember](selector) : null;
+  },
+  keyboardKey: (id, member) => eventProperty(id, KeyboardEvent.prototype, member),
+  preventDefault: (id, member) => Event.prototype[member].call(frame?.values.get(id)),
+  listen: registerListener,
+  unlisten: removeListener,
+};
+const generatedDom = Object.create(null);
+bindDom(name => capabilities[name], (name, operation) => { generatedDom[name] = operation; });
 
 export function start(mount, onEvent, unmount) {
   const pending = [];

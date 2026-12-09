@@ -7,9 +7,14 @@ import sys
 emitter, llbc, bindings_path, idl_path = map(Path, sys.argv[1:])
 bindings = json.loads(bindings_path.read_text())
 idl = json.loads(idl_path.read_text())
-for name in ("dom_query", "dom_text"):
-    if idl[name] != bindings["host_signatures"][name]:
-        raise SystemExit(f"Web IDL signature for {name} disagrees with the checked host contract")
+# Snapshot storage belongs to TodoMVC. Every js-dom contract has a generated binding.
+checked_dom = {
+    name: signature for name, signature in bindings["host_signatures"].items()
+    if name not in {"dom_read_json", "dom_write_json"}
+}
+for name in sorted(idl.keys() | checked_dom.keys()):
+    if idl.get(name) != checked_dom.get(name):
+        raise SystemExit(f"Generated signature for {name} disagrees with the checked host contract")
 print("Generated Web IDL signatures match the checked DOM host contract.")
 
 bindings["host_signatures"]["dom_hash"][1] = "bool"

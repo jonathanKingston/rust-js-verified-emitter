@@ -27,7 +27,7 @@ emitter="$app/target/emitter/debug/llbc-emit-js"
 (
     cd "$app"
     RUSTUP_TOOLCHAIN="$toolchain" cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter"
-    target/emitter/debug/webidl-dom-bindgen node_modules/@webref/idl/dom.idl "$staged"
+    target/emitter/debug/webidl-dom-bindgen node_modules/@webref/idl "$staged"
     diff -u browser-rust/js-dom/src/webidl.rs "$staged/webidl.rs"
     lean -DwarningAsError=true --root=proof -o "$staged/CoreScalar.olean" proof/CoreScalar.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \

@@ -19,7 +19,7 @@ Core IR and restricted Oxc builders, alongside the default counter path.
 | Lean dependencies | The release bundle's `lake-manifest.json` revisions and matching Mathlib cache |
 | Elan installer | `v4.5.0` |
 | Oxc wrapper | `=0.162.0`; separate `crates/js-tooling/Cargo.lock` |
-| DOM Web IDL | Curated `@webref/idl@3.86.0` in `package-lock.json`, parsed by `weedle2=5.0.0` |
+| Web IDL | DOM, HTML and UI Events from curated `@webref/idl@3.86.0`, parsed by `weedle2=5.0.0` |
 | Node / Python | `24.22.1` / `3.12.12` |
 | TypeScript and npm formatter | `package-lock.json`, installed with `npm ci --include=dev` |
 | Chromium | Chrome for Testing headless shell `131.0.6778.85`, Linux x86-64 |
@@ -59,10 +59,10 @@ repeatable verification recipe, not a hermetic or bit-reproducible OS image.
 - Native Rust versus emitted JavaScript over 30 transitions per entry point and
   JavaScript scalar-input rejection.
 - TypeScript checking of generated declarations.
-- Regenerating the two `js-dom` bindings from pinned Web IDL and comparing
-  their projected signatures with the checked Lean host contract. Chromium
-  exercises scoped lookup, missing nodes, literal markup, Unicode and the
-  native invalid-selector exception.
+- Regenerating all 26 `js-dom` bindings and comparing their signatures with
+  the independently checked Lean contract. The browser fixtures cover every
+  generated call, including element and window listener teardown, wrong-kind
+  and stale handles, attributes and input state, focus, and composed adapters.
 - Unsupported Rust remainder rejected by the emitter.
 - A real Chromium DOM, npm formatter import, both counter bounds, explicit and
   bounds-check panic paths, and counter clicks after the next event-loop turn.

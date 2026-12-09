@@ -1,25 +1,49 @@
 use weedle::{
     Definition, Definitions, Parse,
     argument::{Argument, ArgumentList},
-    attribute::{ExtendedAttribute, ExtendedAttributeList},
     interface::InterfaceMember,
     mixin::MixinMember,
-    types::{AttributedType, NonAnyType, ReturnType, SingleType, Type},
+    types::{NonAnyType, ReturnType, SingleType, Type, UnionMemberType, UnionType},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum IdlType<'a> {
-    DomString { nullable: bool },
-    Interface { name: &'a str, nullable: bool },
+#[derive(Debug, PartialEq, Eq)]
+pub enum Value<'a> {
+    Unit,
+    Text,
+    Bool,
+    Object(&'a str),
+    Optional(Box<Self>),
+    Union(Vec<Self>),
+    Other,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+impl<'a> Value<'a> {
+    pub fn admits(&self, supplied: &Self) -> bool {
+        match self {
+            Self::Optional(inner) => inner.admits(supplied) || self == supplied,
+            Self::Union(choices) => choices.iter().any(|choice| choice.admits(supplied)),
+            _ => self == supplied,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct ArgumentType<'a> {
+    pub value: Value<'a>,
+    pub optional: bool,
+    pub variadic: bool,
+}
+
+#[derive(Debug)]
 pub enum Signature<'a> {
     Method {
-        input: IdlType<'a>,
-        output: IdlType<'a>,
+        inputs: Vec<ArgumentType<'a>>,
+        output: Value<'a>,
     },
-    Setter(IdlType<'a>),
+    Attribute {
+        value: Value<'a>,
+        readonly: bool,
+    },
 }
 
 pub struct Member<'a> {
@@ -29,9 +53,10 @@ pub struct Member<'a> {
 
 pub struct Idl<'a>(Definitions<'a>);
 
-pub fn without_wildcard_exposures(source: &str) -> String {
-    // weedle2 5.0.0 cannot parse these exposure annotations. Preserve line numbers.
-    source
+pub fn normalize(file: &str, source: &str) -> String {
+    // Weedle2 5.0.0 cannot parse wildcard exposure or float-valued extended
+    // attributes. HTML's numeric reflect default belongs to an unused member.
+    let normalized: String = source
         .split_inclusive('\n')
         .map(|line| {
             if line.trim() == "[Exposed=*]" {
@@ -40,25 +65,37 @@ pub fn without_wildcard_exposures(source: &str) -> String {
                 line
             }
         })
-        .collect()
+        .collect();
+    if file == "html.idl" {
+        normalized.replace(
+            "[CEReactions, ReflectPositive, ReflectDefault=1.0] attribute double max;",
+            "[CEReactions, ReflectPositive, ReflectDefault] attribute double max;",
+        )
+    } else {
+        normalized
+    }
 }
 
 impl<'a> Idl<'a> {
-    pub fn parse(source: &'a str) -> Result<Self, String> {
-        // weedle::parse asserts that no input remains. Keep the unparsed offset.
-        let (remaining, definitions) =
-            Definitions::parse(source).map_err(|err| format!("weedle2: {err:?}"))?;
-        if !remaining.trim().is_empty() {
-            let offset = source.len() - remaining.len();
-            let line = source[..offset]
-                .bytes()
-                .filter(|byte| *byte == b'\n')
-                .count()
-                + 1;
-            let preview = remaining.trim_start().chars().take(180).collect::<String>();
-            return Err(format!("weedle2 stopped at dom.idl:{line}: {preview}"));
+    pub fn parse(files: &[(&str, &'a str)]) -> Result<Self, String> {
+        let mut all = Definitions::new();
+        for (file, source) in files {
+            // weedle::parse asserts that no input remains. Keep the unparsed offset.
+            let (remaining, definitions) =
+                Definitions::parse(source).map_err(|err| format!("{file}: weedle2: {err:?}"))?;
+            if !remaining.trim().is_empty() {
+                let offset = source.len() - remaining.len();
+                let line = source[..offset]
+                    .bytes()
+                    .filter(|byte| *byte == b'\n')
+                    .count()
+                    + 1;
+                let preview = remaining.trim_start().chars().take(180).collect::<String>();
+                return Err(format!("weedle2 stopped at {file}:{line}: {preview}"));
+            }
+            all.extend(definitions);
         }
-        Ok(Self(definitions))
+        Ok(Self(all))
     }
 
     pub fn member(&self, receiver: &'a str, member: &str) -> Result<Member<'a>, String> {
@@ -176,68 +213,89 @@ impl<'a> Candidate<'_, 'a> {
     fn signature(self) -> Result<Signature<'a>, String> {
         match self {
             Self::Interface(InterfaceMember::Operation(op))
-                if op.attributes.is_none() && op.modifier.is_none() && op.special.is_none() =>
+                if op.modifier.is_none() && op.special.is_none() =>
             {
-                method(&op.args.body, &op.return_type)
+                Ok(method(&op.args.body, &op.return_type))
             }
-            Self::Mixin(MixinMember::Operation(op))
-                if op.attributes.is_none() && op.stringifier.is_none() =>
-            {
-                method(&op.args.body, &op.return_type)
+            Self::Mixin(MixinMember::Operation(op)) if op.stringifier.is_none() => {
+                Ok(method(&op.args.body, &op.return_type))
             }
-            Self::Interface(InterfaceMember::Attribute(attr))
-                if attr.modifier.is_none() && attr.readonly.is_none() =>
-            {
-                setter(&attr.type_, attr.attributes.as_ref())
+            Self::Interface(InterfaceMember::Attribute(attr)) if attr.modifier.is_none() => {
+                Ok(Signature::Attribute {
+                    value: type_value(&attr.type_.type_),
+                    readonly: attr.readonly.is_some(),
+                })
             }
-            Self::Mixin(MixinMember::Attribute(attr))
-                if attr.stringifier.is_none() && attr.readonly.is_none() =>
-            {
-                setter(&attr.type_, attr.attributes.as_ref())
+            Self::Mixin(MixinMember::Attribute(attr)) if attr.stringifier.is_none() => {
+                Ok(Signature::Attribute {
+                    value: type_value(&attr.type_.type_),
+                    readonly: attr.readonly.is_some(),
+                })
             }
-            _ => Err("unsupported operation or writable attribute".into()),
+            _ => Err("unsupported operation or attribute".into()),
         }
     }
 }
 
-fn method<'a>(args: &ArgumentList<'a>, result: &ReturnType<'a>) -> Result<Signature<'a>, String> {
-    let [Argument::Single(input)] = args.list.as_slice() else {
-        return Err("method must take one required argument".into());
+fn method<'a>(args: &ArgumentList<'a>, result: &ReturnType<'a>) -> Signature<'a> {
+    let inputs = args
+        .list
+        .iter()
+        .map(|arg| match arg {
+            Argument::Single(arg) => ArgumentType {
+                value: type_value(&arg.type_.type_),
+                optional: arg.optional.is_some(),
+                variadic: false,
+            },
+            Argument::Variadic(arg) => ArgumentType {
+                value: type_value(&arg.type_),
+                optional: false,
+                variadic: true,
+            },
+        })
+        .collect();
+    let output = match result {
+        ReturnType::Undefined(_) => Value::Unit,
+        ReturnType::Type(ty) => type_value(ty),
     };
-    if input.optional.is_some() || input.attributes.is_some() || input.type_.attributes.is_some() {
-        return Err("unsupported argument annotations".into());
-    }
-    let ReturnType::Type(output) = result else {
-        return Err("method must return a value".into());
-    };
-    Ok(Signature::Method {
-        input: idl_type(&input.type_.type_)?,
-        output: idl_type(output)?,
-    })
+    Signature::Method { inputs, output }
 }
 
-fn setter<'a>(
-    ty: &AttributedType<'a>,
-    attributes: Option<&ExtendedAttributeList<'a>>,
-) -> Result<Signature<'a>, String> {
-    // The native browser setter handles custom-element reactions.
-    let supported = matches!(attributes.map(|attrs| attrs.body.list.as_slice()),
-        Some([ExtendedAttribute::NoArgs(attr)]) if (attr.0).0 == "CEReactions");
-    if !supported || ty.attributes.is_some() {
-        return Err("expected a plain attribute type and [CEReactions]".into());
+fn optional(value: Value<'_>, nullable: bool) -> Value<'_> {
+    if nullable {
+        Value::Optional(Box::new(value))
+    } else {
+        value
     }
-    Ok(Signature::Setter(idl_type(&ty.type_)?))
 }
 
-fn idl_type<'a>(ty: &Type<'a>) -> Result<IdlType<'a>, String> {
+fn type_value<'a>(ty: &Type<'a>) -> Value<'a> {
     match ty {
-        Type::Single(SingleType::NonAny(NonAnyType::DOMString(value))) => Ok(IdlType::DomString {
-            nullable: value.q_mark.is_some(),
-        }),
-        Type::Single(SingleType::NonAny(NonAnyType::Identifier(value))) => Ok(IdlType::Interface {
-            name: value.type_.0,
-            nullable: value.q_mark.is_some(),
-        }),
-        _ => Err(format!("unsupported type: {ty:?}")),
+        Type::Single(SingleType::NonAny(ty)) => single(ty),
+        Type::Union(ty) => union(&ty.type_, ty.q_mark.is_some()),
+        _ => Value::Other,
     }
+}
+
+fn single<'a>(ty: &NonAnyType<'a>) -> Value<'a> {
+    match ty {
+        NonAnyType::DOMString(ty) => optional(Value::Text, ty.q_mark.is_some()),
+        NonAnyType::USVString(ty) => optional(Value::Text, ty.q_mark.is_some()),
+        NonAnyType::Boolean(ty) => optional(Value::Bool, ty.q_mark.is_some()),
+        NonAnyType::Identifier(ty) => optional(Value::Object(ty.type_.0), ty.q_mark.is_some()),
+        _ => Value::Other,
+    }
+}
+
+fn union<'a>(ty: &UnionType<'a>, nullable: bool) -> Value<'a> {
+    let choices = ty
+        .body
+        .list
+        .iter()
+        .map(|member| match member {
+            UnionMemberType::Single(ty) => single(&ty.type_),
+            UnionMemberType::Union(ty) => union(&ty.type_, ty.q_mark.is_some()),
+        })
+        .collect();
+    optional(Value::Union(choices), nullable)
 }

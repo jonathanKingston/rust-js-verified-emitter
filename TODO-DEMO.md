@@ -56,22 +56,29 @@ current Rust callback returns. Handles are never reused and each use checks
 the browser class, including the input-element requirement for value and
 checked operations. Native event accessors check events across browser windows. The host also detaches listeners if mount fails.
 
-The build regenerates `query`, `query_in` and `set_text` from the curated
-`@webref/idl@3.86.0` snapshot. Weedle2 parses the snapshot after the generator
-skips the standalone `[Exposed=*]` annotations that version 5.0.0 cannot parse.
-The build checks the checked-in Rust wrappers against fresh output and
-compares the projected ABI to the Lean host contract.
+The build generates all 26 foreign declarations and their public Rust wrappers
+from the `js-dom` binding table. The resolver reads the curated `dom.idl`,
+`html.idl` and `uievents.idl` files from `@webref/idl@3.86.0`. It finds members
+on base interfaces, partial declarations and included mixins. The build
+compares the generated ABI with the Lean host contract.
 
-The binding specifications select the native member, Rust entry points, and
-foreign symbol for each operation. The resolver discovers where each member
-is declared through the IDL graph. For this snapshot, it follows
-`ParentNode` for both query receivers and `Element`'s inheritance from
-`Node` for `textContent`. A shared renderer emits the wrapper
-functions and retains the existing handle-zero convention and non-null
-setter input. Oxc builds the native dispatch in `dist/dom-idl.mjs` using the
-resolved member names. The Lean-generated host supplies the browser call and
-assignment capabilities, scoped handles, listener dispatch and existing argument
-and result guards.
+Weedle2 5.0.0 needs two compatibility edits to the parser input. Standalone
+`[Exposed=*]` lines are skipped, and the unrelated floating-point
+`ReflectDefault=1.0` metadata on `HTMLProgressElement.max` is omitted.
+Selected member names, types and annotations come from the pinned declarations.
+
+The explicit policy supplies Rust names, callback-scoped handles and supported
+Web IDL projections. Examples include one `Node` for variadic `append`,
+a boolean for `HTMLElement.hidden`, the string arm of `innerHTML` and
+`setAttribute`, and omitted options for `createElement` and `focus`.
+Numeric `data-id` conversion, listener IDs and teardown, text equality,
+and native event brand checks remain explicit host behavior. The registration
+adapter resolves both `addEventListener` and `removeEventListener` from IDL.
+TodoMVC's JSON persistence uses its own typed storage adapter.
+
+Restricted Oxc builders generate the dispatch in `dist/dom-idl.mjs`. The
+Lean-generated host supplies the browser capabilities, validates arguments
+and results, and owns the scoped handle table and listener lifecycle.
 Native DOM and storage behavior remains part of the trusted browser platform.
 
 ## Supported Rust and verification
@@ -105,7 +112,8 @@ emitted modules remain available for inspection and diagnostics.
 | --- | ---: | ---: |
 | Previous five-file Rust build | 41.5 KB | 10.3 KB |
 | Readable Rust bundle before Web IDL dispatch | 31.4 KB | 7.4 KB |
-| Rust bundle with Web IDL dispatch | 32.2 KB | 7.7 KB |
+| Rust bundle with Web IDL dispatch for query and text | 32.2 KB | 7.7 KB |
+| Rust bundle with the full generated `js-dom` surface | 37.2 KB | 8.7 KB |
 | [Published vanilla TodoMVC](https://todomvc.com/examples/javascript-es6/dist/) | 12.1 KB | 4.5 KB |
 
 Run `python3 tools/todo_size.py` after the build to measure the bundled and

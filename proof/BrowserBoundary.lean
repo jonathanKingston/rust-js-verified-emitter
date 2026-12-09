@@ -90,8 +90,7 @@ def Call.args (call : Call) : List Shape :=
   call.params.map Prod.snd
 
 def Call.native (call : Call) : String :=
-  let returnsValue := match call.result with | .unit => false | _ => true
-  BrowserPlatform.render (call.params.map Prod.fst) returnsValue call.operation
+  BrowserPlatform.render call.name (call.params.map Prod.fst) call.operation
 
 def checkResult (call : Call) (args : List Wire) (value : Wire) :
     Option call.result.RustValue :=
@@ -127,68 +126,32 @@ theorem admitted_call (call : Call) (args : List Wire) (value : Wire)
   · contradiction
 
 def calls : List Call := [
-  ⟨"dom_query", [("root", .u32), ("selector", .text)], .u32,
-    .webIdl .query⟩,
-  ⟨"dom_create", [("tag", .text)], .u32,
-    .expression "put(document.createElement(tag))"⟩,
-  ⟨"dom_closest", [("id", .u32), ("selector", .text)], .u32,
-    .statements r#"  const target = eventProperty(id, Event.prototype, "target");
-  return put(target instanceof Element ? target.closest(selector) : null);"#⟩,
-  ⟨"dom_html", [("id", .u32), ("html", .text)], .unit,
-    .write .element "innerHTML" "html"⟩,
-  ⟨"dom_text", [("id", .u32), ("text", .text)], .unit,
-    .webIdl .text⟩,
-  ⟨"dom_number_text", [("id", .u32), ("number", .u32)], .unit,
-    .write .element "textContent" "String(number)"⟩,
-  ⟨"dom_append", [("id", .u32), ("child", .u32)], .unit,
-    .method .element "append" ["element(child)"]⟩,
-  ⟨"dom_insert_before", [("id", .u32), ("child", .u32), ("next", .u32)], .unit,
-    .method .element "insertBefore" ["element(child)", "element(next)"]⟩,
-  ⟨"dom_first_child", [("id", .u32)], .u32,
-    .expression "put(element(id).firstElementChild)"⟩,
-  ⟨"dom_next_sibling", [("id", .u32)], .u32,
-    .expression "put(element(id).nextElementSibling)"⟩,
-  ⟨"dom_remove", [("id", .u32)], .unit,
-    .method .element "remove" []⟩,
-  ⟨"dom_attribute", [("id", .u32), ("name", .text), ("value", .text)], .unit,
-    .method .element "setAttribute" ["name", "value"]⟩,
-  ⟨"dom_id", [("id", .u32), ("value", .u32)], .unit,
-    .method .element "setAttribute" [r#""data-id""#, "String(value)"]⟩,
-  ⟨"dom_get_id", [("id", .u32)], .u32,
-    .expression r#"Number(element(id).getAttribute("data-id"))"#⟩,
-  ⟨"dom_hidden", [("id", .u32), ("value", .bool)], .unit,
-    .write .htmlElement "hidden" "value"⟩,
-  ⟨"dom_checked", [("id", .u32)], .bool,
-    .read .input "checked"⟩,
-  ⟨"dom_set_checked", [("id", .u32), ("value", .bool)], .unit,
-    .write .input "checked" "value"⟩,
-  ⟨"dom_value", [("id", .u32)], .text,
-    .read .input "value"⟩,
-  ⟨"dom_set_value", [("id", .u32), ("value", .text)], .unit,
-    .write .input "value" "value"⟩,
-  ⟨"dom_focus", [("id", .u32)], .unit,
-    .method .htmlElement "focus" []⟩,
-  ⟨"dom_key", [("id", .u32)], .text,
-    .expression r#"eventProperty(id, KeyboardEvent.prototype, "key")"#⟩,
-  ⟨"dom_prevent_default", [("id", .u32)], .unit,
-    .expression "Event.prototype.preventDefault.call(frame?.values.get(id))"⟩,
-  ⟨"dom_hash", [], .text,
-    .expression "window.location.hash"⟩,
-  ⟨"dom_text_eq", [("left", .text), ("right", .text)], .bool,
-    .expression "left === right"⟩,
-  ⟨"dom_listen", [("id", .u32), ("kind", .text), ("action", .u32)], .u32,
-    .statements r#"  const { scope } = frame;
-  const target = id === 0 ? window : element(id);
-  const listener = scope.nextListener++;
-  if (listener > 0xffffffff) throw new RangeError("DOM listener handle exhausted");
-  const dispatch = event => scope.dispatch(action, event);
-  target.addEventListener(kind, dispatch);
-  scope.listeners.set(listener, () => target.removeEventListener(kind, dispatch));
-  return listener;"#⟩,
-  ⟨"dom_unlisten", [("id", .u32)], .unit,
-    .statements r#"  const { listeners } = frame.scope;
-  listeners.get(id)?.();
-  listeners.delete(id);"#⟩,
+  ⟨"dom_query", [("root", .u32), ("selector", .text)], .u32, .generated⟩,
+  ⟨"dom_create", [("tag", .text)], .u32, .generated⟩,
+  ⟨"dom_closest", [("id", .u32), ("selector", .text)], .u32, .generated⟩,
+  ⟨"dom_html", [("id", .u32), ("html", .text)], .unit, .generated⟩,
+  ⟨"dom_text", [("id", .u32), ("text", .text)], .unit, .generated⟩,
+  ⟨"dom_number_text", [("id", .u32), ("number", .u32)], .unit, .generated⟩,
+  ⟨"dom_append", [("id", .u32), ("child", .u32)], .unit, .generated⟩,
+  ⟨"dom_insert_before", [("id", .u32), ("child", .u32), ("next", .u32)], .unit, .generated⟩,
+  ⟨"dom_first_child", [("id", .u32)], .u32, .generated⟩,
+  ⟨"dom_next_sibling", [("id", .u32)], .u32, .generated⟩,
+  ⟨"dom_remove", [("id", .u32)], .unit, .generated⟩,
+  ⟨"dom_attribute", [("id", .u32), ("name", .text), ("value", .text)], .unit, .generated⟩,
+  ⟨"dom_id", [("id", .u32), ("value", .u32)], .unit, .generated⟩,
+  ⟨"dom_get_id", [("id", .u32)], .u32, .generated⟩,
+  ⟨"dom_hidden", [("id", .u32), ("value", .bool)], .unit, .generated⟩,
+  ⟨"dom_checked", [("id", .u32)], .bool, .generated⟩,
+  ⟨"dom_set_checked", [("id", .u32), ("value", .bool)], .unit, .generated⟩,
+  ⟨"dom_value", [("id", .u32)], .text, .generated⟩,
+  ⟨"dom_set_value", [("id", .u32), ("value", .text)], .unit, .generated⟩,
+  ⟨"dom_focus", [("id", .u32)], .unit, .generated⟩,
+  ⟨"dom_key", [("id", .u32)], .text, .generated⟩,
+  ⟨"dom_prevent_default", [("id", .u32)], .unit, .generated⟩,
+  ⟨"dom_hash", [], .text, .generated⟩,
+  ⟨"dom_text_eq", [("left", .text), ("right", .text)], .bool, .generated⟩,
+  ⟨"dom_listen", [("id", .u32), ("kind", .text), ("action", .u32)], .u32, .generated⟩,
+  ⟨"dom_unlisten", [("id", .u32)], .unit, .generated⟩,
   ⟨"dom_read_json", [("key", .text)], .optionalSnapshot,
     .statements r#"  try {
     const json = localStorage.getItem(key);
@@ -227,7 +190,7 @@ def Call.wrapper (call : Call) : String :=
   s!"export const {call.name} = boundary({call.native}, [{guards}], {call.result.guardName});\n"
 
 def js := "// Generated from BrowserBoundary.lean and BrowserPlatform.lean.\n" ++
-  "import { bindQuery, bindText } from './dom-idl.mjs';\n\n" ++
+  "import { bindDom } from './dom-idl.mjs';\n\n" ++
   BrowserPlatform.runtime ++
 r#"function checked(value, valid, type) {
   if (!valid) throw new TypeError(`Invalid DOM boundary value: expected ${type}`);
