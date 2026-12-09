@@ -1,0 +1,2 @@
+8 distinct-object native/legacy observations matched; equal success states and different first.left after second overflow.
+{"overflow":{"write_before":{"outcome":"panic","result":null,"first":{"left":7,"right":19},"second":{"left":4294967295,"right":29}},"write_after":{"outcome":"panic","result":null,"first":{"left":31,"right":19},"second":{"left":4294967295,"right":29}}}}

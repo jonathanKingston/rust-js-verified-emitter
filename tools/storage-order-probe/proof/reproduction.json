@@ -1,0 +1,49 @@
+{
+  "date": "2026-12-09",
+  "lean_version": "4.36.0",
+  "lean_commit": "611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9",
+  "platform": "arm64-apple-darwin24.6.0",
+  "aeneas_version": "nightly-2026.12.06-7d2dc39",
+  "workdir": "/private/tmp/rust-js-verified-test/aeneas-bundle/backends/lean",
+  "elan_home": "/private/tmp/rust-js-verified-test/elan",
+  "fresh_proof_directory": "/private/tmp/storage-order-proof",
+  "flags": [
+    "-j1",
+    "-M4096",
+    "-DElab.async=false",
+    "-DwarningAsError=true"
+  ],
+  "commands": [
+    "lake env lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root=PROOF_DIR -o PROOF_DIR/Order.olean PROOF_DIR/Order.lean",
+    "lake env sh -c 'LEAN_PATH=\"PROOF_DIR${LEAN_PATH:+:$LEAN_PATH}\" lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root=PROOF_DIR -o PROOF_DIR/SameFunctionalResult.olean PROOF_DIR/SameFunctionalResult.lean'"
+  ],
+  "order_compile_exit": 0,
+  "equality_compile_exit": 0,
+  "axioms": [
+    "propext",
+    "Classical.choice",
+    "Quot.sound"
+  ],
+  "custom_axioms": false,
+  "sorry": false,
+  "native_oracle": false,
+  "scope": "Equality of the actual extracted functional declarations; no Rust/heap/compiler preservation theorem.",
+  "hashes": {
+    "Order.lean": {
+      "sha256": "ce1cf50a6f460548bdade2d75dbf788ce4f7f69db14c4f23c5370b3f3b0b0736",
+      "bytes": 1835
+    },
+    "SameFunctionalResult.lean": {
+      "sha256": "48ea4f9d5742344b89e7c1714da69fce017d1db423713d1b72de46a26f0af90d",
+      "bytes": 148
+    },
+    "equality-build.log": {
+      "sha256": "4b21f503f518015320e39dc0e8f0db0555aa17ac88fb11b6e89bc8fc18e129e1",
+      "bytes": 84
+    },
+    "order-build.log": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    }
+  }
+}

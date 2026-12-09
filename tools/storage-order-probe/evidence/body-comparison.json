@@ -1,0 +1,15 @@
+{
+  "comparison": "actual generated declarations excluding their own declaration names and normalizing whitespace only",
+  "declarations": {
+    "write_before": {
+      "exact_after_declaration_name": "(first : Pair) (second : Pair) : Result (Std.U32 \u00d7 Pair \u00d7 Pair) := do\n  let i \u2190 second.left + 1#u32\n  ok (7#u32, { first with left := 7#u32 }, { second with left := i })",
+      "whitespace_normalized": "def (first : Pair) (second : Pair) : Result (Std.U32 \u00d7 Pair \u00d7 Pair) := do let i \u2190 second.left + 1#u32 ok (7#u32, { first with left := 7#u32 }, { second with left := i })"
+    },
+    "write_after": {
+      "exact_after_declaration_name": "(first : Pair) (second : Pair) : Result (Std.U32 \u00d7 Pair \u00d7 Pair) := do\n  let i \u2190 second.left + 1#u32\n  ok (7#u32, { first with left := 7#u32 }, { second with left := i })",
+      "whitespace_normalized": "def (first : Pair) (second : Pair) : Result (Std.U32 \u00d7 Pair \u00d7 Pair) := do let i \u2190 second.left + 1#u32 ok (7#u32, { first with left := 7#u32 }, { second with left := i })"
+    }
+  },
+  "equal": true,
+  "exact_terms_equal_after_declaration_name_removal": true
+}

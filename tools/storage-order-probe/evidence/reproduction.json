@@ -1,0 +1,129 @@
+{
+  "date": "2026-12-09",
+  "inventory_commit": "3f51702608ffb4f6ef933f17288cfab5bc4de6d9",
+  "verified_compiler_checkout_head": "a5680a26813ea3585d47927a60734980c14076f4",
+  "rust_toolchain": "nightly-2026-11-25",
+  "rustc_version": "1.102.0-nightly (739adecd4 2026-11-24)",
+  "charon_version": "0.1.336 (e24d723784bbaf54f33165d3b50ef1fe056de168)",
+  "aeneas_version": "nightly-2026.12.06-7d2dc39",
+  "native_flags": [
+    "--edition=2024",
+    "-C",
+    "overflow-checks=yes",
+    "-C",
+    "panic=unwind"
+  ],
+  "charon_flags": [
+    "rustc",
+    "--preset=aeneas",
+    "--sysroot=default",
+    "--no-dedup-serialized-ast",
+    "--crate-name=storage_order",
+    "--crate-type=lib",
+    "--edition=2024",
+    "-C",
+    "overflow-checks=on"
+  ],
+  "aeneas_flags": [
+    "-backend",
+    "lean",
+    "-namespace",
+    "StorageOrder"
+  ],
+  "native_legacy_comparisons": 8,
+  "legacy_roots_admitted": 2,
+  "exact_generated_terms_equal_after_removing_declaration_name": true,
+  "lean_kernel_check_run": false,
+  "browser_run": false,
+  "original_temporary_directory": "/private/tmp/storage-order-probe",
+  "hashes": {
+    "Order.lean": {
+      "sha256": "ce1cf50a6f460548bdade2d75dbf788ce4f7f69db14c4f23c5370b3f3b0b0736",
+      "bytes": 1835
+    },
+    "admission.json": {
+      "sha256": "d617482c2e1a3592d97c686dbf95aa30845e3d003f15b0e6d1d8ec715c3e782b",
+      "bytes": 124
+    },
+    "aeneas.log": {
+      "sha256": "56a0554ec991e3912946f93d773d3832ad0a171d294a5376f7e84321a49b7e01",
+      "bytes": 1994
+    },
+    "body-comparison.json": {
+      "sha256": "68bbb56e83eb43f0f3f0e22d0b08ef008d3babeeb4b95069be347134b4e25907",
+      "bytes": 1172
+    },
+    "charon.log": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    "checks.mjs": {
+      "sha256": "baa3e935da914bd38d5ce229fbde935227ead04b14074896d2b91b98bc4bf3a1",
+      "bytes": 2319
+    },
+    "native-build.log": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    "native.rs": {
+      "sha256": "b3ccf9aeb3c366c6a1020eb62702f5bfd6df0c31dbf2c06e1ae299148ddd66c7",
+      "bytes": 1337
+    },
+    "node.log": {
+      "sha256": "1bdbf921df2cf050f640caee7640e5c158436516bd54b8b1c46dac3d2b4d0852",
+      "bytes": 376
+    },
+    "order.llbc": {
+      "sha256": "eaf82457843d89d9bc7036eb11ac8b6694c761d04056f0115eb895fe209ab820",
+      "bytes": 219646
+    },
+    "order.rs": {
+      "sha256": "85a4b3cfb26e24468c49907ad9f27754d529fa82659ada7a0387d5407320bf00",
+      "bytes": 389
+    },
+    "scalar-add.mjs": {
+      "sha256": "6b8e36bbff2cbf49a803625f525524e504e21fc57e386efe5b7302fd82d61fec",
+      "bytes": 182
+    },
+    "scalar.mjs": {
+      "sha256": "07df53f42ac5278b4e66dce07da1d23de65230cff752d1f3abc7432379b2a18f",
+      "bytes": 406
+    },
+    "write_after.bindings.json": {
+      "sha256": "742730a7d59b15eab84a918f38ac160d12c953e9913059fbb473d342604c10c6",
+      "bytes": 80
+    },
+    "write_after.d.mts": {
+      "sha256": "b4a02d50810b862ee4218992671f07422b1dd82ca974773ab13a94373eeedb4a",
+      "bytes": 149
+    },
+    "write_after.emit.log": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    "write_after.mjs": {
+      "sha256": "c14cee5b4c95f62496c2e0464692b9ba2ef6c2096687dc051d76421e798f11e5",
+      "bytes": 1090
+    },
+    "write_before.bindings.json": {
+      "sha256": "46c57f09f297053c4d4bea9b7f94589738fc05b326abf2e7fc9112e29af3c7f9",
+      "bytes": 81
+    },
+    "write_before.d.mts": {
+      "sha256": "3911c29c715727e0171036c459f5129292b73682fa51f2d8fabc86d97fb48889",
+      "bytes": 150
+    },
+    "write_before.emit.log": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    "write_before.mjs": {
+      "sha256": "8024976858d57764071d8541731f287f4098fc0171bcccf5c83a78bf310bac71",
+      "bytes": 1091
+    },
+    "verified_llbc_emit_js_binary": {
+      "sha256": "2436ccab7584bfe23cd4595ea63db177f69860c955a3ddaf52bc4fcd9e6f8574",
+      "bytes": 20944688
+    }
+  }
+}

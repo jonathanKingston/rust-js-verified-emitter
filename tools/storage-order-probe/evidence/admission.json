@@ -1,0 +1,10 @@
+{
+  "write_before": {
+    "exit": 0,
+    "diagnostic": ""
+  },
+  "write_after": {
+    "exit": 0,
+    "diagnostic": ""
+  }
+}
