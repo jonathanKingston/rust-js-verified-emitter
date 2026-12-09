@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>LLBC source call integration tests</title>
+<p id="result">Running</p>
+<script type="module">
+import * as chain from '../target/browser-fixtures/llbc-calls-chain.mjs';
+import * as tri from '../target/browser-fixtures/llbc-calls-triangular.mjs';
+import * as parity from '../target/browser-fixtures/llbc-calls-parity.mjs';
+const result = document.querySelector('#result');
+function assert(condition, message) { if (!condition) throw Error(message); }
+function throws(action, kind, message) {
+  try { action(); } catch (e) { assert(e.constructor === kind && (!message || e.message === message), 'wrong exception'); return; }
+  throw Error('missing exception');
+}
+try {
+  let checks = 0;
+  for (const a of [0,1,7,0x80000000,0xffffffff]) {
+    for (const b of [0,1,9,0x80000000,0xffffffff]) {
+      if (b < a || b-a === 0xffffffff) throws(() => chain.run(a,b), Error, 'Rust panic');
+      else assert(chain.run(a,b) === b-a, 'saved arguments or Unit transfer');
+      checks++;
+    }
+  }
+  for (const n of [0,1,2,7,31,100]) { assert(tri.run(n) === n*(n+1)/2, 'recursive frame'); checks++; }
+  for (let n=0;n<32;n++) { assert(parity.even(n) === (n%2 === 0), 'even'); assert(parity.odd(n) === (n%2 === 1), 'odd'); checks+=2; }
+  let touched = 0;
+  const hostile = {valueOf() { touched++; return 0; }};
+  throws(() => chain.run(hostile,1), RangeError);
+  throws(() => parity.even(1n), RangeError);
+  assert(touched === 0, 'coercion at the public boundary');
+  assert(Object.keys(chain).join(',') === 'run', 'private callee exported');
+  assert(checks === 95, 'fixture count');
+  result.textContent = 'CORE CALLS PASS';
+} catch (error) { result.textContent = `CORE CALLS FAIL: ${error.message}`; throw error; }
+</script>

@@ -1,4 +1,4 @@
-//! Fail-closed u32/Boolean/Unit structured LLBC → acyclic scalar Core IR.
+//! Fail-closed u32/Boolean/Unit structured LLBC → scalar Core IR.
 use crate::llbc as l;
 use core_ir as c;
 use std::collections::BTreeMap;
@@ -7,7 +7,7 @@ type Env = BTreeMap<l::Id, (c::ValueId, c::Type)>;
 fn unit_adt(adt: &l::Adt) -> bool {
     adt.builtin.as_deref() == Some("Tuple") && adt.generics.values().all(Vec::is_empty)
 }
-fn ty(t: &l::Type) -> Result<c::Type> {
+pub(crate) fn ty(t: &l::Type) -> Result<c::Type> {
     match t {
         l::Type::Adt(adt) if unit_adt(adt) => Ok(c::Type::Unit),
         l::Type::Scalar(l::Scalar::Bool) => Ok(c::Type::Bool),
@@ -18,7 +18,37 @@ fn ty(t: &l::Type) -> Result<c::Type> {
     }
 }
 
+// Cleanup-free scalar calls propagate the original panic. Do not discard
+// observable unwind effects or treat an arbitrary cleanup body as a resume.
+pub(crate) fn direct_call(call: &l::CallStatement) -> Result<l::Id> {
+    let l::Function::Regular(reference) = &call.call.func;
+    if reference.generics.values().any(|v| !v.is_empty()) {
+        return Err("scalar Core refuses generic calls".into());
+    }
+    let Some((last, prefix)) = call.on_unwind.statements.split_last() else {
+        return Err("scalar call requires explicit unwind resume".into());
+    };
+    if !matches!(last.kind, l::StatementKind::UnwindResume)
+        || prefix
+            .iter()
+            .any(|s| !matches!(s.kind, l::StatementKind::StorageDead(_)))
+    {
+        return Err("scalar Core refuses call unwind effects".into());
+    }
+    let l::FunctionKind::Fun(id) = reference.kind;
+    Ok(id)
+}
+
 pub fn lower(decl: &l::Declaration) -> Result<c::ValidatedFunction> {
+    lower_raw(decl, &BTreeMap::new())?
+        .validate(c::PointerWidth::Bits64)
+        .map_err(|e| format!("Core validation: {e}"))
+}
+
+pub(crate) fn lower_raw(
+    decl: &l::Declaration,
+    calls: &BTreeMap<l::Id, (c::FunctionId, c::Type)>,
+) -> Result<c::Function> {
     if decl.generics.values().any(|v| !v.is_empty()) {
         return Err("scalar Core refuses generics".into());
     }
@@ -52,6 +82,7 @@ pub fn lower(decl: &l::Declaration) -> Result<c::ValidatedFunction> {
         locals,
         next: 0,
         blocks: vec![],
+        calls,
     };
     let mut env = Env::new();
     let mut params = vec![];
@@ -74,10 +105,10 @@ pub fn lower(decl: &l::Declaration) -> Result<c::ValidatedFunction> {
             .collect::<Option<Vec<_>>>()
             .ok_or("unfinished scalar blocks")?,
     };
-    f.validate(c::PointerWidth::Bits64)
-        .map_err(|e| format!("Core validation: {e}"))
+    Ok(f)
 }
-struct Lower {
+struct Lower<'a> {
+    calls: &'a BTreeMap<l::Id, (c::FunctionId, c::Type)>,
     locals: BTreeMap<l::Id, c::Type>,
     next: usize,
     blocks: Vec<Option<c::Block>>,
@@ -89,7 +120,7 @@ struct DispatchState {
     instructions: Vec<c::Instruction>,
     subject: c::ValueId,
 }
-impl Lower {
+impl Lower<'_> {
     fn fresh(&mut self) -> c::ValueId {
         let v = c::ValueId(self.next);
         self.next += 1;
@@ -391,6 +422,38 @@ impl Lower {
                     }
                     env.insert(local, (v, t));
                 }
+                l::StatementKind::Call(call) => {
+                    let source = direct_call(call)?;
+                    for statement in &call.on_unwind.statements {
+                        if let l::StatementKind::StorageDead(id) = statement.kind
+                            && !self.locals.contains_key(&id)
+                        {
+                            return Err("unknown unwind storage local".into());
+                        }
+                    }
+                    let &(function, result) = self
+                        .calls
+                        .get(&source)
+                        .ok_or("scalar call requires a closed compilation unit")?;
+                    let destination = self.place(&call.dest)?;
+                    if self.locals[&destination] != result {
+                        return Err("LLBC call destination/result mismatch".into());
+                    }
+                    let arguments = call
+                        .call
+                        .args
+                        .iter()
+                        .map(|argument| self.operand(argument, &env, &mut out).map(|v| v.0))
+                        .collect::<Result<Vec<_>>>()?;
+                    let value = self.push(
+                        c::Operation::Call {
+                            function,
+                            arguments,
+                        },
+                        &mut out,
+                    );
+                    env.insert(destination, (value, result));
+                }
                 l::StatementKind::Switch(switch) => {
                     let l::Scrutinee::Value(scrutinee) = &switch.data.scrutinee else {
                         return Err("scalar Core refuses discriminant switch".into());
@@ -471,7 +534,7 @@ impl Lower {
 
 // Validate the original structure too: CPS suffixes may be unreachable on one
 // path, but unsupported effects must never disappear behind an early return.
-fn scan(block: &l::Block) -> Result<()> {
+pub(crate) fn scan(block: &l::Block) -> Result<()> {
     let mut returned = false;
     for statement in &block.statements {
         if returned
@@ -509,6 +572,9 @@ fn scan(block: &l::Block) -> Result<()> {
                 for branch in &switch.branches {
                     scan(branch)?;
                 }
+            }
+            l::StatementKind::Call(call) => {
+                direct_call(call)?;
             }
             l::StatementKind::Return => returned = true,
             _ => return Err("scalar Core refuses statement/effect".into()),
@@ -567,6 +633,7 @@ mod dispatch_tests {
         let p = c::ValueId(0);
         let env = BTreeMap::from([(1, (p, t))]);
         let mut lower = Lower {
+            calls: &BTreeMap::new(),
             locals: BTreeMap::from([(0, t), (1, t)]),
             next: 1,
             blocks: vec![None],

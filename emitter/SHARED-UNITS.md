@@ -18,7 +18,7 @@ A manifest selects roots and names their exports, for example:
 {"roots":["choose","flag"],"exports":[{"name":"calculate","function":0},{"name":"enabled","function":1}],"boundary":"checked_rust_scalars"}
 ```
 
-Function IDs index the selected roots. Multiple exports may refer to the same
+Selected roots occupy the initial function IDs; LLBC appends reachable private dependencies. Exports may refer only to selected roots. Multiple exports may refer to the same
 function. This is an explicit application configuration, not a compiler rewrite
 of mutable functions. The counter manifests expose the pure kernel under both
 demo export names; the counter certificate checks agreement with both source
@@ -42,7 +42,7 @@ does not distinguish zero signs. Declared arguments are checked in order;
 missing arguments reject and extra JS arguments are ignored. Checked arithmetic
 throws `Error("Rust panic")`. These contracts assume the standard builtins.
 
-Current backend admission is acyclic u32/Boolean/Unit Core with checked add/sub,
+Current backend admission is u32/Boolean/Unit Core with forward intraprocedural edges, closed calls, checked add/sub,
 comparisons, literals/copies/not, branches/jumps, explicit traps and returns. It emits a function
 per block and retains conservative value transfer. Helpers may be duplicated
 between distinct functions, and guards are emitted even for an unused scalar
@@ -161,8 +161,7 @@ preservation theorem, with a printing/ECMAScript bridge afterward.
 ## Shared call API and frontend handoff
 
 The shared Core/Oxc layer now supports closed typed calls, including recursive
-calls, private Unit parameters and trap propagation. The current LLBC/Aeneas
-adapters still produce call-free units and refuse Rust helper-call syntax.
+calls, private Unit parameters and trap propagation. The LLBC adapter discovers local nongeneric scalar helper calls by declaration ID, including self/mutual recursion. The Aeneas adapter still refuses helper-call syntax.
 
 Frontends should build `Vec<core_ir::Function>` with stable `FunctionId`s, append
 reachable private dependencies, and preserve selected-root/export identity. Call
@@ -172,8 +171,7 @@ PointerWidth::Bits64)` for the current pinned source profile, then pass that uni
 to `backend_js::lower_unit`. Do not validate contextual functions individually or
 supply a trusted caller-side result type. The unit derives callee signatures.
 
-The next independent frontend tasks are LLBC direct-call/dependency lowering and
-Aeneas call interchange plus source certificates. Their shared integration file
+The next frontend task is Aeneas call interchange plus source certificates. Their shared integration file
 and conformance fixture should be coordinated by one integration owner. Existing
 source admission, unsupported-effect refusal and public guard/error behavior
 must be retained. General source-name/ID correspondence, signature preservation,
@@ -185,3 +183,36 @@ Fresh pinned Charon/Aeneas extraction confirms regular private calls, erased Uni
 sequence results, and `partial_fixpoint` declarations for self/mutual recursion.
 Frontend work must retain these distinctions and report any staged admission
 restriction explicitly; Core support alone does not establish source conformance.
+
+
+## LLBC closed-call frontend
+
+The frontend resolves manifest roots uniquely, keeps their indices, and appends
+reachable dependencies once by serialized declaration ID. It validates the closed
+raw Core table as a unit; call arity and argument types come from the actual
+callee bodies. Duplicate IDs, missing/external/non-normal dependencies, generics,
+unsupported locals or effects, and malformed signatures refuse. Unselected,
+unreachable declarations are not lowered. A 256-function admission budget remains
+an explicit resource restriction, not a source-language semantic guarantee.
+
+Calls read all scalar operands from the saved caller environment before assigning
+the destination. Private Unit arguments and checked effects are retained. Unwind
+bodies must consist only of known-local StorageDead statements followed by one
+UnwindResume; arbitrary cleanup, panic replacement or recovery refuses. The legacy
+single-function scalar API still refuses contextual calls. Production defaults
+continue to use the existing emitter.
+
+The standard verifier freshly extracts `tools/call_frontend_fixture.rs`, compares
+95 observations among independent native Rust, closed-unit Core execution and
+Node (including the legacy emitter control), then checks the same cases in Chromium. Generated declarations also receive positive and negative TypeScript checks. This covers reordered arguments,
+private Unit transfer, unused overflow, recursive frame restoration and mutual
+recursion. Diagnostic modules stay under ignored target/browser-fixtures. These
+are functional checks, not timing measurements or a source preservation proof.
+
+`ScalarCallLinking.lean` kernel-checks three initial abstract facts: admitted
+source IDs cannot alias, linking preserves the selected body's outcome given a
+correct inverse ID map, and appending dependencies retains root positions. The
+map/signature correspondence, Rust dependency discovery, LLBC-to-Core semantics,
+frame simulation and native/Oxc bridges remain proof obligations. No custom
+axioms or sorry are introduced. Existing artifact-specific source and counter
+certificates remain unchanged and do not certify these new recursive functions.
