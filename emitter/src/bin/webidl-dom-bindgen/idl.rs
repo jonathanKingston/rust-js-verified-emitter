@@ -29,6 +29,7 @@ impl<'a> Value<'a> {
 
 #[derive(Debug)]
 pub struct ArgumentType<'a> {
+    pub name: &'a str,
     pub value: Value<'a>,
     pub optional: bool,
     pub variadic: bool,
@@ -243,11 +244,13 @@ fn method<'a>(args: &ArgumentList<'a>, result: &ReturnType<'a>) -> Signature<'a>
         .iter()
         .map(|arg| match arg {
             Argument::Single(arg) => ArgumentType {
+                name: arg.identifier.0,
                 value: type_value(&arg.type_.type_),
                 optional: arg.optional.is_some(),
                 variadic: false,
             },
             Argument::Variadic(arg) => ArgumentType {
+                name: arg.identifier.0,
                 value: type_value(&arg.type_),
                 optional: false,
                 variadic: true,

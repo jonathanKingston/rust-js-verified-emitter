@@ -2,7 +2,7 @@ use js_tooling::{Binary, Expr, ModuleBuilder, Stmt, Symbol};
 use std::{collections::BTreeMap, error::Error};
 
 use crate::{
-    bindings::{Arg, BINDINGS, Binding, HEADER, Plan, Receiver, ResultPolicy, Rust},
+    bindings::{Arg, Binding, HEADER, Plan, Receiver, ResultPolicy, Rust},
     idl::{Idl, Signature, Value},
 };
 
@@ -28,7 +28,7 @@ const CAPABILITIES: &[&str] = &[
 
 type Capabilities = BTreeMap<&'static str, Symbol>;
 
-pub fn generate(idl: &Idl<'_>) -> Result<String, Box<dyn Error>> {
+pub fn generate(idl: &Idl<'_>, bindings: &[Binding]) -> Result<String, Box<dyn Error>> {
     let mut module = ModuleBuilder::new();
     let bind = module.symbol("bindDom")?;
     let capability = module.symbol("capability")?;
@@ -41,8 +41,8 @@ pub fn generate(idl: &Idl<'_>) -> Result<String, Box<dyn Error>> {
         body.push(Stmt::constant(&symbol, initializer));
         caps.insert(name, symbol);
     }
-    for binding in BINDINGS {
-        let function = module.symbol(binding.symbol)?;
+    for binding in bindings {
+        let function = module.symbol(&binding.symbol)?;
         let params = binding
             .params
             .iter()
@@ -58,7 +58,7 @@ pub fn generate(idl: &Idl<'_>) -> Result<String, Box<dyn Error>> {
         body.push(Stmt::function(&function, params, vec![statement]));
         body.push(Stmt::expression(Expr::call(
             Expr::local(&register),
-            vec![Expr::string(binding.symbol), Expr::local(&function)],
+            vec![Expr::string(&binding.symbol), Expr::local(&function)],
         )));
     }
     let bind_function = Stmt::function(&bind, vec![capability, register], body);
@@ -172,20 +172,18 @@ fn lower(
                 ],
             )
         }
-        Plan::Closest => {
+        Plan::Closest(name) => {
             let target = read(
                 idl,
                 "Event",
                 "target",
                 &optional(Value::Object("EventTarget")),
             )?;
-            let closest = method(
-                idl,
-                "Element",
-                "closest",
-                &[Value::Text],
-                &result_type(binding.result)?,
-            )?;
+            let [_, _] = params else {
+                return Err("event closest requires one selector argument".into());
+            };
+            let args = [argument_type(Arg::Forward(1), binding)?];
+            let closest = method(idl, "Element", name, &args, &result_type(binding.result)?)?;
             lift(
                 caps,
                 binding.result,
@@ -201,17 +199,20 @@ fn lower(
                 ),
             )
         }
-        Plan::Key => {
-            let member = read(idl, "KeyboardEvent", "key", &result_type(binding.result)?)?;
+        Plan::Key(name) => {
+            let member = read(idl, "KeyboardEvent", name, &result_type(binding.result)?)?;
             call(caps, "keyboardKey", vec![local(0), Expr::string(member)])
         }
-        Plan::PreventDefault => {
-            let member = method(idl, "Event", "preventDefault", &[], &Value::Unit)?;
+        Plan::PreventDefault(name) => {
+            let [_] = params else {
+                return Err("preventDefault takes no arguments".into());
+            };
+            let member = method(idl, "Event", name, &[], &result_type(binding.result)?)?;
             call(caps, "preventDefault", vec![local(0), Expr::string(member)])
         }
-        Plan::Hash => {
+        Plan::Hash(name) => {
             let location = read(idl, "Window", "location", &Value::Object("Location"))?;
-            let hash = read(idl, "Location", "hash", &result_type(binding.result)?)?;
+            let hash = read(idl, "Location", name, &result_type(binding.result)?)?;
             let window = call(caps, "windowRoot", vec![]);
             let location = call(caps, "read", vec![window, Expr::string(location)]);
             call(caps, "read", vec![location, Expr::string(hash)])

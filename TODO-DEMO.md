@@ -56,27 +56,30 @@ current Rust callback returns. Handles are never reused and each use checks
 the browser class, including the input-element requirement for value and
 checked operations. Native event accessors check events across browser windows. The host also detaches listeners if mount fails.
 
-The build generates all 26 foreign declarations and their public Rust wrappers
-from the `js-dom` binding table. The resolver reads the curated `dom.idl`,
-`html.idl` and `uievents.idl` files from `@webref/idl@3.86.0`. It finds members
-on base interfaces, partial declarations and included mixins. The build
-compares the generated ABI with the Lean host contract.
+The build derives 23 entries in the `js-dom` binding table from selected Web IDL
+members and adds three Rust bridge helpers. The resolver reads
+`dom.idl`, `html.idl` and `uievents.idl` from `@webref/idl@3.86.0` and finds
+members on base interfaces, partial declarations and included mixins. The
+same table drives all 26 foreign declarations, the public Rust wrappers and Oxc
+dispatch. The build compares the generated ABI with the Lean host contract.
 
 Weedle2 5.0.0 needs two compatibility edits to the parser input. Standalone
 `[Exposed=*]` lines are skipped, and the unrelated floating-point
 `ReflectDefault=1.0` metadata on `HTMLProgressElement.max` is omitted.
 Selected member names, types and annotations come from the pinned declarations.
 
-The explicit policy supplies Rust names, callback-scoped handles and supported
-Web IDL projections. Examples include one `Node` for variadic `append`,
-a boolean for `HTMLElement.hidden`, the string arm of `innerHTML` and
-`setAttribute`, and omitted options for `createElement` and `focus`.
-Numeric `data-id` conversion, listener IDs and teardown, text equality,
-and native event brand checks remain explicit host behavior. Ordinary DOM calls
-forward their Rust arguments in order, resolving element handles when required.
-The input attributes `checked` and `value` each define their getter and setter
-in one entry. The registration
-adapter resolves both `addEventListener` and `removeEventListener` from IDL.
+The generator derives ordinary Rust names, argument names, parameter and result
+types, and accessors from the resolved member. For example, `Element?` gives
+`Option<Element>`, and each writable input property (`checked` or `value`)
+generates a getter and a setter. Compatibility overrides in
+[`policy.rs`](emitter/src/bin/webidl-dom-bindgen/policy.rs) preserve existing Rust
+and ABI names and narrow the native signatures. For example, `set_text(&str)`
+accepts a string for nullable `textContent`, variadic `append` takes one
+`&Element`, and `insert_before` requires a reference element and discards the
+returned node. The policy also defines numeric `data-id` conversion, the
+cross-realm event adapters, and the three bridge helpers for text equality,
+listener registration, and listener removal. Listener registration resolves
+both `addEventListener` and `removeEventListener` from IDL.
 TodoMVC's typed storage adapter uses [the snapshot schema](schemas/todo_snapshot.json).
 The schema generates the Rust records, Lean decoder and ABI shape, and
 JavaScript structural guard. Rust's restore logic handles version checks, task

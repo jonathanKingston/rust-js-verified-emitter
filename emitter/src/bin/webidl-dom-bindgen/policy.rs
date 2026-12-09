@@ -1,0 +1,246 @@
+//! Select the current js-dom surface and preserve its Rust API and host ABI.
+use crate::{
+    bindings::{Arg::*, Binding, Plan, Receiver::*, ResultPolicy, Rust, Scope},
+    idl::Idl,
+    table::{self, Access::*, ArgumentAdapter, Overrides, Target::*},
+};
+
+pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
+    const DEFAULT: Overrides = Overrides::NONE;
+    const DATA_ID: &str = "data-id";
+    let mut bindings = Vec::new();
+    let mut select = |target, member, access, overrides| {
+        bindings.extend(table::resolve(idl, target, member, access, overrides)?);
+        Ok::<(), String>(())
+    };
+
+    select(
+        Direct(QueryRoot),
+        "querySelector",
+        Method,
+        Overrides {
+            rust_name: Some("query_in"),
+            abi_name: Some("dom_query"),
+            extra_wrapper: Some(("query", Scope::DefaultRoot)),
+            argument_names: &["selector"],
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(Document),
+        "createElement",
+        Method,
+        Overrides {
+            rust_name: Some("create"),
+            argument_names: &["tag"],
+            arity: Some(1),
+            ..DEFAULT
+        },
+    )?;
+    select(
+        EventClosest,
+        "closest",
+        Method,
+        Overrides {
+            argument_names: &["selector"],
+            ..DEFAULT
+        },
+    )?;
+
+    select(
+        Direct(Element),
+        "innerHTML",
+        Write,
+        Overrides {
+            rust_name: Some("set_markup"),
+            abi_name: Some("dom_html"),
+            argument_names: &["html"],
+            argument_types: &[(0, Rust::StaticStr)],
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(Element),
+        "textContent",
+        Write,
+        Overrides {
+            rust_name: Some("set_text"),
+            abi_name: Some("dom_text"),
+            argument_names: &["text"],
+            argument_types: &[(0, Rust::Str)],
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(Element),
+        "textContent",
+        Write,
+        Overrides {
+            rust_name: Some("set_number_text"),
+            abi_name: Some("dom_number_text"),
+            adapter: Some(ArgumentAdapter {
+                rust_inputs: &[("number", Rust::U32)],
+                native_args: &[Stringify(1)],
+            }),
+            ..DEFAULT
+        },
+    )?;
+
+    select(
+        Direct(Element),
+        "append",
+        Method,
+        Overrides {
+            receiver_name: Some("parent"),
+            argument_names: &["child"],
+            argument_types: &[(0, Rust::ElementRef)],
+            arity: Some(1),
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(Element),
+        "insertBefore",
+        Method,
+        Overrides {
+            receiver_name: Some("parent"),
+            argument_names: &["child", "next"],
+            argument_types: &[(0, Rust::ElementRef), (1, Rust::ElementRef)],
+            result: ResultPolicy::IgnoreNode,
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(Element),
+        "firstElementChild",
+        Read,
+        Overrides {
+            abi_name: Some("dom_first_child"),
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(Element),
+        "nextElementSibling",
+        Read,
+        Overrides {
+            abi_name: Some("dom_next_sibling"),
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(Element),
+        "remove",
+        Method,
+        Overrides {
+            rust_name: Some("remove_node"),
+            abi_name: Some("dom_remove"),
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(Element),
+        "setAttribute",
+        Method,
+        Overrides {
+            abi_name: Some("dom_attribute"),
+            argument_names: &["name"],
+            argument_types: &[(1, Rust::Str)],
+            ..DEFAULT
+        },
+    )?;
+
+    // The numeric helpers hide the native attribute name from the Rust API.
+    select(
+        Direct(Element),
+        "setAttribute",
+        Method,
+        Overrides {
+            rust_name: Some("set_id"),
+            abi_name: Some("dom_id"),
+            adapter: Some(ArgumentAdapter {
+                rust_inputs: &[("id", Rust::U32)],
+                native_args: &[Literal(DATA_ID), Stringify(1)],
+            }),
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(Element),
+        "getAttribute",
+        Method,
+        Overrides {
+            rust_name: Some("id"),
+            abi_name: Some("dom_get_id"),
+            adapter: Some(ArgumentAdapter {
+                rust_inputs: &[],
+                native_args: &[Literal(DATA_ID)],
+            }),
+            result: ResultPolicy::NumericId,
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(Html),
+        "hidden",
+        Write,
+        Overrides {
+            abi_name: Some("dom_hidden"),
+            argument_types: &[(0, Rust::Bool)],
+            ..DEFAULT
+        },
+    )?;
+    select(Direct(Input), "checked", Property, DEFAULT)?;
+    select(Direct(Input), "value", Property, DEFAULT)?;
+    select(
+        Direct(Html),
+        "focus",
+        Method,
+        Overrides {
+            arity: Some(0),
+            ..DEFAULT
+        },
+    )?;
+    select(KeyboardEvent, "key", Read, DEFAULT)?;
+    select(Event, "preventDefault", Method, DEFAULT)?;
+    select(WindowLocation, "hash", Read, DEFAULT)?;
+
+    bindings.extend(helpers());
+    Ok(bindings)
+}
+
+fn helpers() -> [Binding; 3] {
+    // Action codes and listener ownership are part of the Rust bridge.
+    let mut listen = Binding::new(
+        "listen",
+        None,
+        Scope::Element,
+        vec![
+            ("node".into(), Rust::U32),
+            ("kind".into(), Rust::Str),
+            ("action".into(), Rust::U32),
+        ],
+        Rust::Listener,
+        Plan::Listen,
+    );
+    listen.add_wrapper("listen_window", Scope::DefaultRoot);
+    [
+        Binding::new(
+            "text_eq",
+            None,
+            Scope::Free,
+            vec![("left".into(), Rust::Str), ("right".into(), Rust::Str)],
+            Rust::Bool,
+            Plan::TextEq,
+        ),
+        listen,
+        Binding::new(
+            "remove",
+            Some("dom_unlisten"),
+            Scope::Listener,
+            vec![("listener".into(), Rust::U32)],
+            Rust::Unit,
+            Plan::Unlisten,
+        ),
+    ]
+}

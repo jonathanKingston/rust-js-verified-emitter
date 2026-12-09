@@ -2,6 +2,8 @@
 mod bindings;
 mod idl;
 mod javascript;
+mod policy;
+mod table;
 
 use std::{error::Error, fs, path::Path};
 
@@ -22,14 +24,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         .map(|(file, source)| (*file, source.as_str()))
         .collect::<Vec<_>>();
     let idl = idl::Idl::parse(&sources)?;
-    let javascript = javascript::generate(&idl)?;
+    let bindings = policy::bindings(&idl)?;
+    let javascript = javascript::generate(&idl, &bindings)?;
 
     let output = Path::new(&output);
     fs::create_dir_all(output)?;
-    fs::write(output.join("webidl.rs"), bindings::rust())?;
+    fs::write(output.join("webidl.rs"), bindings::rust(&bindings))?;
     fs::write(
         output.join("dom-idl-signatures.json"),
-        bindings::contracts(),
+        bindings::contracts(&bindings),
     )?;
     fs::write(output.join("dom-idl.mjs"), javascript)?;
     Ok(())
