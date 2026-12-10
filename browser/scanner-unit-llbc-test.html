@@ -1,0 +1,23 @@
+<!doctype html><meta charset="utf-8"><title>Unchanged scanner through shared LLBC</title>
+<body><p id="result">Running scanner correctness checks…</p><script type="module">
+import {scannerCases, observeScanner, checkScannerBoundary} from '../tools/scanner_unit_cases.mjs';
+function assert(value, message='Assertion failed') {if (!value) throw Error(message);}
+assert.equal=(a,b,message)=>assert(Object.is(a,b), message ?? `${a} != ${b}`);
+assert.deepEqual=(a,b)=>assert(JSON.stringify(a)===JSON.stringify(b), 'Different structured result');
+assert.throws=(action,predicate)=>{try{action();}catch(error){assert(predicate===TypeError?error instanceof TypeError:predicate(error),'Wrong rejection');return;}throw Error('Expected rejection');};
+try {
+  const base='../target/scanner-unit-llbc/';
+  const report=await(await fetch(base+'report.json')).json();
+  assert(report.complete===true, 'Fresh complete scanner acceptance required');
+  const bytes=await(await fetch(base+'scanner.mjs')).arrayBuffer();
+  const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)), b=>b.toString(16).padStart(2,'0')).join('');
+  assert.equal(digest,report.copiedModuleSha256,'Scanner bytes differ from accepted artifact');
+  const module=await import(base+'scanner.mjs');
+  const expected=await(await fetch(base+'expected.json')).json();
+  const cases=scannerCases();
+  assert.equal(cases.length,report.histories); assert.equal(expected.length,cases.length);
+  cases.forEach((input,i)=>assert.equal(observeScanner(module.scan,input),expected[i],`History ${i}`));
+  checkScannerBoundary(module.scan,assert);
+  document.querySelector('#result').textContent='SCANNER UNIT LLBC PASS';
+} catch(error) {document.querySelector('#result').textContent=String(error);}
+</script>

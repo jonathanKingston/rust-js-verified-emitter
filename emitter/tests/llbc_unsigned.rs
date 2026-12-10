@@ -285,7 +285,7 @@ fn legacy_selected_kernel_keeps_its_existing_width_and_cast_admission() {
 }
 
 #[test]
-fn pre_cfg_admission_checks_dead_literals_casts_and_new_unsigned_switches() {
+fn pre_cfg_admission_checks_dead_literals_casts_and_invalid_unsigned_switches() {
     let divergent = statement(json!({"Loop":{"statements":[statement(json!({"Continue":0}))]}}));
     for rvalue in [
         json!({"Use":[literal("U8","256"),null]}),
@@ -299,6 +299,7 @@ fn pre_cfg_admission_checks_dead_literals_casts_and_new_unsigned_switches() {
         ]);
         assert!(compile(&source(vec![f], 8), &["run".into()]).is_err());
     }
+    // U8 now reaches live return initialization checks; usize switches still refuse.
     for width in ["U8", "Usize"] {
         let mut f = identity(width);
         f["body"]["Structured"]["body"]["statements"] = json!([statement(

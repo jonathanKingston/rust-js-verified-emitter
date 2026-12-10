@@ -36,6 +36,8 @@ def verify_browser(chrome, no_sandbox, profile):
             flags = ["--no-sandbox"] if no_sandbox else []
             root = f"http://127.0.0.1:{server.server_port}"
             checks = [
+                ("browser/scanner-unit-llbc-test.html", "SCANNER UNIT LLBC PASS", "Chromium passed the unchanged scanner through LLBC/Core/Oxc against native Rust history results and public boundary controls."),
+                ("browser/llbc-u8-switch-test.html", "LLBC U8 SWITCH PASS", "Chromium passed fresh LLBC typed byte matches, bounded loops and guarded boundaries for genuine host64/Wasm32 source profiles."),
                 ("browser/llbc-unsigned-test.html", "LLBC UNSIGNED PASS", "Chromium passed freshly extracted LLBC unsigned scalars for genuine host64/wasm32 profiles, casts, comparisons, records and guarded boundaries."),
                 ("browser/aeneas-unsigned-test.html", "AENEAS UNSIGNED PASS", "Chromium passed 707 freshly extracted Aeneas byte/cast observations, fixed-width comparisons, private calls, records and guarded boundaries."),
                 ("browser/aeneas-byte-matches-test.html", "AENEAS BYTE MATCHES PASS", "Chromium passed 2054 actual Rust byte-match observations across boundary, grouped/default, local, early-return and loop contexts with guarded boundaries."),
@@ -72,18 +74,18 @@ def verify_browser(chrome, no_sandbox, profile):
             thread.join()
 
 
-def verify_llbc_unsigned(bundle, native_env):
-    output = ROOT / "target/llbc-unsigned-source"
+def run_llbc_source_stage(bundle, native_env, script, directory, extra=(), inputs=()):
+    output = ROOT / directory
     report = output / "report.json"
     previous = report.read_bytes() if report.exists() else None
-    TIMINGS.run(["node", "tools/verify_llbc_unsigned.mjs", bundle,
+    TIMINGS.run(["node", script, bundle,
                  "--target-dir", ROOT / "target/lint", "--output-dir", output,
-                 "--require-wasm32"], env=native_env, cwd=ROOT, check=True)
+                 *extra], env=native_env, cwd=ROOT, check=True)
     current = report.read_bytes()
     if current == previous:
         raise SystemExit("LLBC unsigned source command did not publish a fresh completed report")
     checked = json.loads(current)
-    source_hash = hashlib.sha256((ROOT / "tools/verify_llbc_unsigned.mjs").read_bytes()).hexdigest()
+    source_hash = hashlib.sha256((ROOT / script).read_bytes()).hexdigest()
     if checked.get("complete") is not True or checked.get("harnessSourceSha256") != source_hash:
         raise SystemExit("LLBC unsigned source report is incomplete or belongs to different harness bytes")
     files = checked.get("publishedFiles", {})
@@ -92,8 +94,31 @@ def verify_llbc_unsigned(bundle, native_env):
     for name, expected in files.items():
         if hashlib.sha256((output / name).read_bytes()).hexdigest() != expected:
             raise SystemExit("LLBC unsigned published fixture differs from completed report")
+    if inputs:
+        hashes = checked.get("sourceInputHashes", {})
+        if set(hashes) != set(inputs) or any(
+            hashlib.sha256((ROOT / name).read_bytes()).hexdigest() != value
+            for name, value in hashes.items()
+        ):
+            raise SystemExit("LLBC source input hashes are stale or incomplete")
+
+
+def verify_llbc_unsigned(bundle, native_env):
+    run_llbc_source_stage(bundle, native_env, "tools/verify_llbc_unsigned.mjs",
+                          "target/llbc-unsigned-source", ("--require-wasm32",))
     TIMINGS.run(["node", "node_modules/typescript/bin/tsc", "--noEmit", "--strict", "--module", "NodeNext",
                  "tools/llbc_unsigned_types.mts"], cwd=ROOT, check=True)
+
+
+def verify_llbc_u8_switches(bundle, native_env):
+    inputs = ("tools/verify_llbc_u8_switches.mjs", "tools/llbc_u8_switch_fixture.rs",
+              "tools/llbc_u8_switch_bridge.rs", "tools/llbc_u8_switch_native.rs",
+              "tools/llbc_u8_switch_wasm.rs", "tools/llbc_u8_switch_assertions.mjs",
+              "tools/llbc_u8_switch_checks.mjs", "tools/llbc_u8_switch_mutations.mjs",
+              "tools/lean_rejection.mjs", "tools/llbc_unsigned_outputs.mjs", "dist/scalar.mjs")
+    run_llbc_source_stage(bundle, native_env, inputs[0], "target/llbc-u8-switch-source",
+                          inputs=inputs)
+
 
 
 def extract_fixture(name, bundle, rust_env, temp, source=None):
@@ -159,6 +184,13 @@ def verify_scanner(bundle, rust_env, temp):
     run([ROOT / "target/emitter/debug/llbc-emit-js", llbc, shared, shared_bindings])
     run(["node", "tools/scanner.mjs", native, ROOT / "dist/scanner.mjs", baseline,
          ROOT / "dist/scalar.mjs", shared, ROOT / "dist/scalar-add.mjs"])
+    # Additional opt-in workload path; retain every legacy scanner assertion.
+    unit = temp / "scanner-unit-llbc.mjs"
+    manifest = ROOT / "scanner-scalar-unit.json"
+    run([ROOT / "target/emitter/debug/scalar-unit-emit", "llbc", llbc, manifest, unit])
+    run(["node", "tools/scanner_unit.mjs", native, unit, baseline,
+         ROOT / "target/emitter/debug/scalar-unit-check", llbc, manifest,
+         ROOT / "target/scanner-unit-llbc"])
     run(["python3", "tools/test_readable_order.py", ROOT / "target/emitter/debug/llbc-emit-js",
          llbc, shared_bindings, temp])
     order_llbc = extract_fixture("guard_order", bundle, rust_env, temp)
@@ -451,6 +483,7 @@ def verify_all(args):
     toolchain = re.search(r'^channel = "([^"]+)"$', (ROOT / "rust-toolchain.toml").read_text(), re.M)[1]
     native_env = dict(os.environ, RUSTUP_TOOLCHAIN=toolchain)
     verify_llbc_unsigned(args.aeneas_dir.resolve(), native_env)
+    verify_llbc_u8_switches(args.aeneas_dir.resolve(), native_env)
     run(["node", "node_modules/typescript/bin/tsc", "--noEmit", "--strict",
          "--module", "NodeNext", "tools/types.mts", "tools/unit_types.mts"])
     print("TypeScript accepted the generated declarations.", flush=True)

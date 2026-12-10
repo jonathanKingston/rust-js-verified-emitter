@@ -251,7 +251,7 @@ fn switch_end(
     instructions: &mut Vec<c::Instruction>,
     edges: &[c::Edge],
 ) -> Result<c::Terminator> {
-    let (cases, fallback) = match switch_plan::validate(switch, ty)? {
+    let (kind, cases, fallback) = match switch_plan::validate(switch, ty)? {
         switch_plan::SwitchPlan::Bool(arms) => {
             return Ok(c::Terminator::Branch {
                 condition: subject,
@@ -259,7 +259,11 @@ fn switch_end(
                 no: edges[arms[0]].clone(),
             });
         }
-        switch_plan::SwitchPlan::U32 { cases, fallback } => (cases, fallback),
+        switch_plan::SwitchPlan::Unsigned {
+            kind,
+            cases,
+            fallback,
+        } => (kind, cases, fallback),
     };
     if cases.is_empty() {
         return Ok(c::Terminator::Jump(edges[fallback].clone()));
@@ -293,7 +297,7 @@ fn switch_end(
     for (i, &(value, arm)) in cases.iter().enumerate() {
         let tag = lower.push(
             c::Operation::Literal(c::Value::UInt {
-                ty: c::UInt::U32,
+                ty: kind,
                 value: value.into(),
             }),
             &mut active_instructions,
@@ -405,6 +409,7 @@ mod tests {
             branches: vec![l::Block { statements: vec![] }],
         };
         let mut lower = Lower {
+            slice_plan: byte_slices::Plan::default(),
             records: &RecordContext::default(),
             calls: &BTreeMap::new(),
             locals: BTreeMap::new(),
