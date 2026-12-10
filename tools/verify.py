@@ -36,6 +36,7 @@ def verify_browser(chrome, no_sandbox, profile):
             flags = ["--no-sandbox"] if no_sandbox else []
             root = f"http://127.0.0.1:{server.server_port}"
             checks = [
+                ("browser/scanner-unit-llbc-test.html", "SCANNER UNIT LLBC PASS", "Chromium passed the unchanged scanner through LLBC/Core/Oxc against native Rust history results and public boundary controls."),
                 ("browser/llbc-unsigned-test.html", "LLBC UNSIGNED PASS", "Chromium passed freshly extracted LLBC unsigned scalars for genuine host64/wasm32 profiles, casts, comparisons, records and guarded boundaries."),
                 ("browser/aeneas-unsigned-test.html", "AENEAS UNSIGNED PASS", "Chromium passed 707 freshly extracted Aeneas byte/cast observations, fixed-width comparisons, private calls, records and guarded boundaries."),
                 ("browser/core-unsigned-test.html", "CORE UNSIGNED PASS", "Chromium passed synthetic Core unsigned ABI for explicit 32/64 profiles, canonical scalars, casts, noncoercion and bounds-before-conversion."),
@@ -158,6 +159,13 @@ def verify_scanner(bundle, rust_env, temp):
     run([ROOT / "target/emitter/debug/llbc-emit-js", llbc, shared, shared_bindings])
     run(["node", "tools/scanner.mjs", native, ROOT / "dist/scanner.mjs", baseline,
          ROOT / "dist/scalar.mjs", shared, ROOT / "dist/scalar-add.mjs"])
+    # Additional opt-in workload path; retain every legacy scanner assertion.
+    unit = temp / "scanner-unit-llbc.mjs"
+    manifest = ROOT / "scanner-scalar-unit.json"
+    run([ROOT / "target/emitter/debug/scalar-unit-emit", "llbc", llbc, manifest, unit])
+    run(["node", "tools/scanner_unit.mjs", native, unit, baseline,
+         ROOT / "target/emitter/debug/scalar-unit-check", llbc, manifest,
+         ROOT / "target/scanner-unit-llbc"])
     run(["python3", "tools/test_readable_order.py", ROOT / "target/emitter/debug/llbc-emit-js",
          llbc, shared_bindings, temp])
     order_llbc = extract_fixture("guard_order", bundle, rust_env, temp)
