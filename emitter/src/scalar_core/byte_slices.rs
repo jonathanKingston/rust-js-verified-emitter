@@ -645,6 +645,29 @@ mod tests {
         assert!(compile(&v).is_err());
     }
     #[test]
+    fn malformed_intrinsic_declaration_refuses_even_in_constant_dead_source() {
+        let mut v = fixture();
+        let mut length = loop_body(&mut v)[9]["kind"]["Call"].clone();
+        length["call"]["args"][0]["Move"]["kind"]["Local"] = json!(1);
+        let boolean = tagged(json!({"Scalar":"Bool"}));
+        let constant = |value| tagged(json!({"kind":{"Bool":value},"ty":boolean}));
+        let dead = json!({"kind":{"Switch":{
+            "data":{"scrutinee":{"Value":{"Const":constant(false)}},"branches":[[constant(false),1]],"fallback":0},
+            "branches":[{"statements":[{"kind":{"Call":length}}]},{"statements":[]}]
+        }}});
+        decl(&mut v, 20)["body"]["Structured"]["body"]["statements"]
+            .as_array_mut()
+            .unwrap()
+            .insert(6, dead);
+        compile(&v).unwrap();
+        decl(&mut v, 22)["signature"]["output"] = uint("U32");
+        assert!(
+            compile(&v)
+                .unwrap_err()
+                .contains("byte slice length declaration mismatch")
+        );
+    }
+    #[test]
     fn ordinary_calls_still_refuse_undefined_behavior_unwind() {
         let mut v = fixture();
         let raw = loop_body(&mut v)[24]["kind"]["Call"].clone();
