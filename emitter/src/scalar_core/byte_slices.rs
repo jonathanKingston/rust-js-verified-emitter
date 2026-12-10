@@ -9,7 +9,9 @@ pub(crate) enum Intrinsic {
     Length,
     Index,
 }
-pub(crate) type Intrinsics = BTreeMap<l::Id, Intrinsic>;
+// Retain failed candidate checks by identity, but only selected/original-body
+// calls demand them. Unused foreign range intrinsics are outside this subset.
+pub(crate) type Intrinsics = BTreeMap<l::Id, Result<Intrinsic>>;
 pub(crate) fn byte(t: &l::Type) -> bool {
     matches!(t, l::Type::Scalar(l::Scalar::Integer(l::IntegerType::Unsigned(w))) if w == "U8")
 }
@@ -136,148 +138,152 @@ pub(crate) fn identify(source: &l::Source) -> Result<Intrinsics> {
         if !is_len && !is_index {
             continue;
         }
-        if d.item_meta.is_local || d.item_meta.is_extern || d.body != json!("Opaque") {
-            return Err("byte slice intrinsic must be foreign opaque".into());
-        }
-        let mut generics = params(
-            json!([{"index":0,"name":null,"variance":if is_len {"Covariant"} else {"Invariant"},"mutability":"Unknown","late_bound":true}]),
-        );
-        generics["outlives"] = json!([{"regions":[],"outlives":[],"skip_binder":[{"Lub":variable()},{"Var":{"Free":0}}]}]);
-        if serde_json::to_value(&d.generics).map_err(|e| e.to_string())? != generics {
-            return Err("byte slice intrinsic generic signature mismatch".into());
-        }
-        let kind = if is_len {
-            let expected_impl = json!({"Impl":{"Ty":{"params":params(json!([])),"skip_binder":sliced(tagged(json!({"TypeVar":{"Bound":[0,0]}}))),"kind":"InherentImplBlock"}}});
-            if !matches!(d.item_meta.name.as_slice(),[a,b,l::PathPart::Other(v),e] if a.ident()==Some("core") && b.ident()==Some("slice") && e.ident()==Some("len") && v==&expected_impl)
-                || d.src != json!({"InherentImpl":{"self_ty":sliced(variable())}})
-                || d.signature != signature(json!([reference(sliced(variable()))]), uint("Usize"))
-            {
-                return Err("byte slice length declaration mismatch".into());
+        let candidate = (|| -> Result<Intrinsic> {
+            if d.item_meta.is_local || d.item_meta.is_extern || d.body != json!("Opaque") {
+                return Err("byte slice intrinsic must be foreign opaque".into());
             }
-            Intrinsic::Length
-        } else {
-            let src = d
-                .src
-                .get("TraitImpl")
-                .ok_or("byte slice index requires trait implementation")?;
-            let imp = src
-                .pointer("/impl_ref/id")
-                .and_then(Value::as_u64)
-                .ok_or("missing byte slice implementation")?;
-            let trait_id = src
-                .pointer("/trait_ref/id")
-                .and_then(Value::as_u64)
-                .ok_or("missing byte slice trait")?;
-            let args = generic_args(json!([uint("Usize"), sliced(variable()), variable()]));
-            let expected_src = json!({"TraitImpl":{"impl_ref":{"id":imp,"generics":generic_args(json!([variable()]))},"trait_ref":{"id":trait_id,"generics":args},"item_id":4,"reuses_default":false}});
-            let bound = tagged(json!({"TypeVar":{"Bound":[0,0]}}));
-            let expected_impl = json!({"Impl":{"Trait":{"impl_id":imp,"impl_trait":{"Untagged":{"params":params(json!([])),"skip_binder":{"id":trait_id,"generics":generic_args(json!([uint("Usize"),sliced(bound.clone()),bound]))},"kind":"TraitImplBlock"}},"is_negative":false}}});
-            let l::PathPart::Other(path_impl) = &d.item_meta.name[3] else {
-                unreachable!()
-            };
-            if path_impl != &expected_impl
-                || d.src != expected_src
-                || d.signature
-                    != signature(
-                        json!([uint("Usize"), reference(sliced(variable()))]),
-                        reference(variable()),
+            let mut generics = params(
+                json!([{"index":0,"name":null,"variance":if is_len {"Covariant"} else {"Invariant"},"mutability":"Unknown","late_bound":true}]),
+            );
+            generics["outlives"] = json!([{"regions":[],"outlives":[],"skip_binder":[{"Lub":variable()},{"Var":{"Free":0}}]}]);
+            if serde_json::to_value(&d.generics).map_err(|e| e.to_string())? != generics {
+                return Err("byte slice intrinsic generic signature mismatch".into());
+            }
+            let kind = if is_len {
+                let expected_impl = json!({"Impl":{"Ty":{"params":params(json!([])),"skip_binder":sliced(tagged(json!({"TypeVar":{"Bound":[0,0]}}))),"kind":"InherentImplBlock"}}});
+                if !matches!(d.item_meta.name.as_slice(),[a,b,l::PathPart::Other(v),e] if a.ident()==Some("core") && b.ident()==Some("slice") && e.ident()==Some("len") && v==&expected_impl)
+                    || d.src != json!({"InherentImpl":{"self_ty":sliced(variable())}})
+                    || d.signature
+                        != signature(json!([reference(sliced(variable()))]), uint("Usize"))
+                {
+                    return Err("byte slice length declaration mismatch".into());
+                }
+                Intrinsic::Length
+            } else {
+                let src = d
+                    .src
+                    .get("TraitImpl")
+                    .ok_or("byte slice index requires trait implementation")?;
+                let imp = src
+                    .pointer("/impl_ref/id")
+                    .and_then(Value::as_u64)
+                    .ok_or("missing byte slice implementation")?;
+                let trait_id = src
+                    .pointer("/trait_ref/id")
+                    .and_then(Value::as_u64)
+                    .ok_or("missing byte slice trait")?;
+                let args = generic_args(json!([uint("Usize"), sliced(variable()), variable()]));
+                let expected_src = json!({"TraitImpl":{"impl_ref":{"id":imp,"generics":generic_args(json!([variable()]))},"trait_ref":{"id":trait_id,"generics":args},"item_id":4,"reuses_default":false}});
+                let bound = tagged(json!({"TypeVar":{"Bound":[0,0]}}));
+                let expected_impl = json!({"Impl":{"Trait":{"impl_id":imp,"impl_trait":{"Untagged":{"params":params(json!([])),"skip_binder":{"id":trait_id,"generics":generic_args(json!([uint("Usize"),sliced(bound.clone()),bound]))},"kind":"TraitImplBlock"}},"is_negative":false}}});
+                let l::PathPart::Other(path_impl) = &d.item_meta.name[3] else {
+                    unreachable!()
+                };
+                if path_impl != &expected_impl
+                    || d.src != expected_src
+                    || d.signature
+                        != signature(
+                            json!([uint("Usize"), reference(sliced(variable()))]),
+                            reference(variable()),
+                        )
+                {
+                    return Err("byte slice index declaration mismatch".into());
+                }
+                let traits: Vec<_> = source
+                    .translated
+                    .trait_decls
+                    .iter()
+                    .flatten()
+                    .filter(|t| t.def_id as u64 == trait_id)
+                    .collect();
+                if traits.len() != 1
+                    || traits[0].item_meta.is_local
+                    || traits[0].item_meta.is_extern
+                    || !named(
+                        &traits[0].item_meta,
+                        &["core", "slice", "index", "SliceIndex"],
                     )
-            {
-                return Err("byte slice index declaration mismatch".into());
-            }
-            let traits: Vec<_> = source
-                .translated
-                .trait_decls
-                .iter()
-                .flatten()
-                .filter(|t| t.def_id as u64 == trait_id)
-                .collect();
-            if traits.len() != 1
-                || traits[0].item_meta.is_local
-                || traits[0].item_meta.is_extern
-                || !named(
-                    &traits[0].item_meta,
-                    &["core", "slice", "index", "SliceIndex"],
+                {
+                    return Err("byte slice trait identity mismatch".into());
+                }
+                let details = &traits[0].details;
+                let mut trait_params = params(json!([]));
+                trait_params["types"] = json!([{"index":0,"name":"Self","variance":"Unknown"},{"index":1,"name":"T","variance":"Unknown"},{"index":2,"name":"Self_Output","variance":"Invariant"}]);
+                if details.get("src") != Some(&json!("Normal"))
+                    || details.get("is_unsafe") != Some(&json!(true))
+                    || details.get("is_auto") != Some(&json!(false))
+                    || details.get("generics") != Some(&trait_params)
+                {
+                    return Err("byte slice trait definition mismatch".into());
+                }
+                let methods = details
+                    .get("methods")
+                    .and_then(Value::as_array)
+                    .ok_or("missing byte slice trait methods")?;
+                let index_methods = methods
+                    .iter()
+                    .filter(|m| m.get("kind") == Some(&json!({"TraitMethod":[trait_id,4]})))
+                    .collect::<Vec<_>>();
+                let tv = |id| tagged(json!({"TypeVar":{"Free":id}}));
+                let rr = |id| tagged(json!({"Ref":[{"Var":{"Bound":[0,0]}},tv(id),"Shared"]}));
+                let expected_sig = signature(json!([tv(0), rr(1)]), rr(2));
+                if index_methods.len() != 1
+                    || index_methods[0].pointer("/skip_binder/name") != Some(&json!("index"))
+                    || index_methods[0].pointer("/skip_binder/signature") != Some(&expected_sig)
+                    || index_methods[0].pointer("/skip_binder/default") != Some(&Value::Null)
+                {
+                    return Err("byte slice trait index signature mismatch".into());
+                }
+                let implementations = source
+                    .translated
+                    .trait_impls
+                    .as_ref()
+                    .ok_or("missing byte slice implementation table")?;
+                let matching: Vec<_> = implementations
+                    .iter()
+                    .filter(|t| t.get("def_id") == Some(&json!(imp)))
+                    .collect();
+                if matching.len() != 1 {
+                    return Err("byte slice implementation identity mismatch".into());
+                }
+                let i = matching[0];
+                let meta: l::ItemMeta = serde_json::from_value(
+                    i.get("item_meta")
+                        .cloned()
+                        .ok_or("missing slice implementation metadata")?,
                 )
-            {
-                return Err("byte slice trait identity mismatch".into());
-            }
-            let details = &traits[0].details;
-            let mut trait_params = params(json!([]));
-            trait_params["types"] = json!([{"index":0,"name":"Self","variance":"Unknown"},{"index":1,"name":"T","variance":"Unknown"},{"index":2,"name":"Self_Output","variance":"Invariant"}]);
-            if details.get("src") != Some(&json!("Normal"))
-                || details.get("is_unsafe") != Some(&json!(true))
-                || details.get("is_auto") != Some(&json!(false))
-                || details.get("generics") != Some(&trait_params)
-            {
-                return Err("byte slice trait definition mismatch".into());
-            }
-            let methods = details
-                .get("methods")
-                .and_then(Value::as_array)
-                .ok_or("missing byte slice trait methods")?;
-            let index_methods = methods
-                .iter()
-                .filter(|m| m.get("kind") == Some(&json!({"TraitMethod":[trait_id,4]})))
-                .collect::<Vec<_>>();
-            let tv = |id| tagged(json!({"TypeVar":{"Free":id}}));
-            let rr = |id| tagged(json!({"Ref":[{"Var":{"Bound":[0,0]}},tv(id),"Shared"]}));
-            let expected_sig = signature(json!([tv(0), rr(1)]), rr(2));
-            if index_methods.len() != 1
-                || index_methods[0].pointer("/skip_binder/name") != Some(&json!("index"))
-                || index_methods[0].pointer("/skip_binder/signature") != Some(&expected_sig)
-                || index_methods[0].pointer("/skip_binder/default") != Some(&Value::Null)
-            {
-                return Err("byte slice trait index signature mismatch".into());
-            }
-            let implementations = source
-                .translated
-                .trait_impls
-                .as_ref()
-                .ok_or("missing byte slice implementation table")?;
-            let matching: Vec<_> = implementations
-                .iter()
-                .filter(|t| t.get("def_id") == Some(&json!(imp)))
-                .collect();
-            if matching.len() != 1 {
-                return Err("byte slice implementation identity mismatch".into());
-            }
-            let i = matching[0];
-            let meta: l::ItemMeta = serde_json::from_value(
-                i.get("item_meta")
-                    .cloned()
-                    .ok_or("missing slice implementation metadata")?,
-            )
-            .map_err(|e| e.to_string())?;
-            let method = i
-                .get("methods")
-                .and_then(Value::as_array)
-                .ok_or("missing slice index methods")?
-                .iter()
-                .filter(|m| m.get("kind") == Some(&json!({"TraitMethod":[trait_id,4]})))
-                .collect::<Vec<_>>();
-            let expected_method = json!({
-                "params":{"regions":[{"index":0,"name":null,"variance":"Invariant","mutability":"Unknown","late_bound":true}],"types":[],"const_generics":[],"trait_clauses":[],"outlives":[],"trait_type_constraints":[]},
-                "skip_binder":{"id":d.def_id,"generics":{"regions":[{"Var":{"Bound":[0,0]}}],"types":[variable()],"const_generics":[],"trait_refs":[]}},
-                "kind":{"TraitMethod":[trait_id,4]}
-            });
-            let valid_impl_path = matches!(meta.name.as_slice(),[a,b,c,l::PathPart::Other(v)] if a.ident()==Some("core") && b.ident()==Some("slice") && c.ident()==Some("index") && v==&expected_impl);
-            if !valid_impl_path
-                || meta.is_local
-                || meta.is_extern
-                || i.get("src") != Some(&json!("Normal"))
-                || i.get("is_negative") != Some(&json!(false))
-                || i.get("is_unsafe") != Some(&json!(true))
-                || i.get("impl_trait") != Some(&json!({"id":trait_id,"generics":args}))
-                || i.get("generics") != Some(&params(json!([])))
-                || method.len() != 1
-                || method[0] != &expected_method
-            {
-                return Err("byte slice index implementation mismatch".into());
-            }
-            Intrinsic::Index
-        };
-        if out.insert(d.def_id, kind).is_some() {
+                .map_err(|e| e.to_string())?;
+                let method = i
+                    .get("methods")
+                    .and_then(Value::as_array)
+                    .ok_or("missing slice index methods")?
+                    .iter()
+                    .filter(|m| m.get("kind") == Some(&json!({"TraitMethod":[trait_id,4]})))
+                    .collect::<Vec<_>>();
+                let expected_method = json!({
+                    "params":{"regions":[{"index":0,"name":null,"variance":"Invariant","mutability":"Unknown","late_bound":true}],"types":[],"const_generics":[],"trait_clauses":[],"outlives":[],"trait_type_constraints":[]},
+                    "skip_binder":{"id":d.def_id,"generics":{"regions":[{"Var":{"Bound":[0,0]}}],"types":[variable()],"const_generics":[],"trait_refs":[]}},
+                    "kind":{"TraitMethod":[trait_id,4]}
+                });
+                let valid_impl_path = matches!(meta.name.as_slice(),[a,b,c,l::PathPart::Other(v)] if a.ident()==Some("core") && b.ident()==Some("slice") && c.ident()==Some("index") && v==&expected_impl);
+                if !valid_impl_path
+                    || meta.is_local
+                    || meta.is_extern
+                    || i.get("src") != Some(&json!("Normal"))
+                    || i.get("is_negative") != Some(&json!(false))
+                    || i.get("is_unsafe") != Some(&json!(true))
+                    || i.get("impl_trait") != Some(&json!({"id":trait_id,"generics":args}))
+                    || i.get("generics") != Some(&params(json!([])))
+                    || method.len() != 1
+                    || method[0] != &expected_method
+                {
+                    return Err("byte slice index implementation mismatch".into());
+                }
+                Intrinsic::Index
+            };
+            Ok(kind)
+        })();
+        if out.insert(d.def_id, candidate).is_some() {
             return Err("duplicate byte slice intrinsic identity".into());
         }
     }
@@ -287,9 +293,10 @@ pub(crate) fn intrinsic(
     call: &l::CallStatement,
     entries: &Intrinsics,
 ) -> Result<Option<Intrinsic>> {
-    let Some(&kind) = entries.get(&function_id(call)) else {
+    let Some(candidate) = entries.get(&function_id(call)) else {
         return Ok(None);
     };
+    let kind = *candidate.as_ref().map_err(Clone::clone)?;
     let l::Function::Regular(r) = &call.call.func;
     let valid_region = matches!(r.generics.get("regions").map(Vec::as_slice),Some([v]) if v=="Erased" || v.as_object().is_some_and(|o| o.len()==1 && o.get("Body").and_then(Value::as_u64).is_some()));
     if r.generics.len() != 4
@@ -618,6 +625,21 @@ mod tests {
                 "mutation {mutation} unexpectedly admitted"
             );
         }
+    }
+    #[test]
+    fn unused_unsupported_foreign_index_candidates_do_not_hide_selected_checks() {
+        let mut v = fixture();
+        let mut unused = decl(&mut v, 8).clone();
+        unused["def_id"] = json!(999);
+        unused["signature"]["inputs"][0] = uint("U32");
+        v["translated"]["fun_decls"]
+            .as_array_mut()
+            .unwrap()
+            .push(unused);
+        compile(&v).unwrap();
+        loop_body(&mut v)[24]["kind"]["Call"]["call"]["func"]["Regular"]["kind"]["Fun"] =
+            json!(999);
+        assert!(compile(&v).is_err());
     }
     #[test]
     fn ordinary_calls_still_refuse_undefined_behavior_unwind() {
