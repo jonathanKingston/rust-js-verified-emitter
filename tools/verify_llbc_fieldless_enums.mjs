@@ -45,7 +45,16 @@ assert.throws(() => module.code(1), { name: 'TypeError', message: 'Expected a Ru
 assert.equal(readFileSync(join(directory, 'unit.d.mts'), 'utf8'),
   'export function code(p0: boolean): number;\nexport function zero(): number;\n');
 select(['empty_filter']);
-refuse('public-enum', llbc, 'UnsupportedSignature');
+const returned = join(directory, 'enum-result.mjs');
+const publicEnum = compile(llbc, returned);
+assert.equal(publicEnum.error, undefined);
+assert.equal(publicEnum.signal, null);
+assert.equal(publicEnum.status, 0, publicEnum.stderr);
+assert.equal((await import(pathToFileURL(returned))).empty_filter(), 0);
+assert.equal(readFileSync(join(directory, 'enum-result.d.mts'), 'utf8'),
+  'export function empty_filter(): 0 | 8 | 4294967295;\n');
+select(['accepts_filter']);
+refuse('public-enum-parameter', llbc, 'UnsupportedSignature');
 select(['code', 'zero']);
 
 const source = JSON.parse(readFileSync(llbc, 'utf8'));
