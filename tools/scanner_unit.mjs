@@ -4,14 +4,21 @@ import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {createHash} from 'node:crypto';
+import {beginAttempt, bindInputs, hashFile, legacyRuntime, publishScanner} from './scanner_unit_freshness.mjs';
 import {requireProcessSuccess} from './lean_rejection.mjs';
-import {scannerCases, observeScanner, checkScannerBoundary} from './scanner_unit_cases.mjs';
-const [native, modulePath, legacyPath, checker, llbc, manifest, output, tscOverride] = process.argv.slice(2);
-if (!output) throw Error('usage: scanner_unit.mjs NATIVE MODULE LEGACY CHECKER LLBC MANIFEST OUTPUT [TSC]');
-fs.mkdirSync(output, {recursive: true});
-const reportPath = path.join(output, 'report.json');
-fs.writeFileSync(reportPath, JSON.stringify({complete: false}) + '\n');
+import {scannerCases, observeScanner, checkScannerBoundary, checkScannerChangingLength} from './scanner_unit_cases.mjs';
+const [native, modulePath, legacyPath, checker, llbc, manifest, outputRoot, tscOverride, requestId] = process.argv.slice(2);
+if (!outputRoot) throw Error('usage: scanner_unit.mjs NATIVE MODULE LEGACY CHECKER LLBC MANIFEST OUTPUT TSC REQUEST_ID');
+const output = beginAttempt(outputRoot, requestId);
+const declarations = modulePath.replace(/\.mjs$/, '.d.mts');
+const tsc = tscOverride ?? new URL('../node_modules/typescript/bin/tsc', import.meta.url).pathname;
+const runtime = legacyRuntime(legacyPath);
+const sourceInputs = ['../src/scanner.rs', './scanner_native.rs', './scanner_unit.mjs', './scanner_unit_cases.mjs', './scanner_unit_freshness.mjs', './lean_rejection.mjs'].map(relative => new URL(relative, import.meta.url).pathname);
+for (const name of ['scalar.mjs', 'scalar-add.mjs']) sourceInputs.push(new URL('../dist/' + name, import.meta.url).pathname);
+const emitter = new URL('../target/emitter/debug/scalar-unit-emit', import.meta.url).pathname;
+const bindings = bindInputs([native, modulePath, declarations, legacyPath, runtime, checker, llbc, manifest, process.execPath, tsc, emitter, ...sourceInputs]);
+assert.equal(hashFile(runtime), hashFile(new URL('../dist/' + path.basename(runtime), import.meta.url)), 'consumed legacy runtime differs from fresh dist runtime');
+fs.copyFileSync(runtime, path.join(output, 'legacy-scalar.mjs'));
 const module = await import(pathToFileURL(path.resolve(modulePath)));
 const legacy = await import(pathToFileURL(path.resolve(legacyPath)));
 const cases = scannerCases();
@@ -36,6 +43,7 @@ for (const [index, input] of cases.entries()) {
 }
 checkScannerBoundary(module.scan, assert);
 checkScannerBoundary(legacy.scan, assert);
+const changingLengthControls = checkScannerChangingLength(module.scan, legacy.scan, assert);
 assert.deepEqual(module.scan(Buffer.from([35,32]), 0, 0), {phase: 2, headings: 1});
 // Check Core on every reached single chunk, with each state supplied explicitly.
 // Legacy supplies the transition request states; complete histories above have
@@ -58,10 +66,6 @@ for (const input of cases) {
 const actual = command([checker, 'llbc', llbc, manifest], coreRequests.join('\n') + '\n');
 assert.equal(actual.length, coreExpected.length);
 actual.forEach((line, i) => assert.deepEqual(line === 'panic' ? line : JSON.parse(line), coreExpected[i], `Core transition ${i}`));
-const declarations = modulePath.replace(/\.mjs$/, '.d.mts');
-const hash = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-const sourceInputs = ['../src/scanner.rs', './scanner_native.rs', './scanner_unit.mjs', './scanner_unit_cases.mjs'].map(relative => new URL(relative, import.meta.url).pathname);
-const bindings = Object.fromEntries([native, modulePath, declarations, legacyPath, checker, llbc, manifest, ...sourceInputs].map(file => [path.resolve(file), hash(file)]));
 fs.copyFileSync(modulePath, path.join(output, 'scanner.mjs'));
 fs.copyFileSync(declarations, path.join(output, 'scanner.d.mts'));
 const types = path.join(output, 'scanner-types.mts');
@@ -74,8 +78,10 @@ scan(new Uint8Array(), 0n, 0);
 // @ts-expect-error result fields are numeric
 const bad: string = result.phase;
 `);
-const tsc = tscOverride ?? new URL('../node_modules/typescript/bin/tsc', import.meta.url).pathname;
 command([process.execPath, tsc, '--noEmit', '--strict', '--module', 'NodeNext', types]);
 fs.writeFileSync(path.join(output, 'expected.json'), JSON.stringify(expected) + '\n');
-fs.writeFileSync(reportPath, JSON.stringify({complete: true, histories: cases.length, coreTransitions: actual.length, bindings, copiedModuleSha256: hash(path.join(output, 'scanner.mjs'))}, null, 2) + '\n');
+fs.copyFileSync(new URL('./scanner_unit_cases.mjs', import.meta.url), path.join(output, 'scanner-cases.mjs'));
+fs.copyFileSync(legacyPath, path.join(output, 'legacy.mjs'));
+for (const name of ['scalar.mjs', 'scalar-add.mjs']) fs.copyFileSync(new URL('../dist/' + name, import.meta.url), path.join(output, name));
+publishScanner(outputRoot, output, {requestId, histories:cases.length, coreTransitions:actual.length, changingLengthControls, bindings});
 console.log(`Unchanged native Rust, legacy and shared LLBC/Core/Oxc scanner agree on ${cases.length} histories; ${actual.length} Core transitions and public boundary controls passed.`);

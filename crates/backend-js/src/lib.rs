@@ -1,6 +1,7 @@
 //! Typed Core → restricted builders → Oxc backend, still opt-in.
 //! Complete units include checked primitive public boundaries; standalone
 //! private kernels require their caller to supply admission.
+mod byte_bounds;
 mod unsigned;
 
 use core_ir::{
@@ -301,6 +302,7 @@ fn scalar_into(
     };
     let mut dispatch_body = vec![];
     let mut blocks = BTreeMap::new();
+    let byte_bounds = byte_bounds::BoundsReuse::new(function);
 
     for index in (0..ir.blocks.len()).rev() {
         let block = &ir.blocks[index];
@@ -323,7 +325,7 @@ fn scalar_into(
                 params.push(p);
             }
         }
-        for i in &block.instructions {
+        for (instruction_index, i) in block.instructions.iter().enumerate() {
             let record_layout = |value| {
                 let Some(Type::Record(id)) = function.value_type(BlockId(index), value) else {
                     unreachable!("validated record fact");
@@ -370,15 +372,29 @@ fn scalar_into(
                 Operation::Literal(Value::Bool(b)) => Expr::boolean(b),
                 Operation::Copy(v) => Expr::local(&vars[&v]),
                 Operation::ByteSliceLength(slice) => Expr::byte_slice_length(&vars[&slice]),
-                Operation::ByteSliceGet { slice, index } => {
+                Operation::ByteSliceGet {
+                    slice,
+                    index: byte_index,
+                } => {
                     let checked = m.numeric_index("byteIndex")?;
                     // SSA symbols are not rebound between this full-width check
                     // and its adjacent read. NumericIndex proves no view shape.
-                    body.push(Stmt::checked_byte_index(
-                        &checked,
-                        &vars[&slice],
-                        Expr::local(&vars[&index]),
-                    ));
+                    if byte_bounds.for_get(index, instruction_index, slice, byte_index) {
+                        // Proven true index<len, len<=u32::MAX. The existing
+                        // opaque token still checks the full input before any
+                        // BigInt conversion. No additional .length observation.
+                        body.push(Stmt::checked_index(
+                            &checked,
+                            Expr::local(&vars[&byte_index]),
+                            u32::MAX,
+                        ));
+                    } else {
+                        body.push(Stmt::checked_byte_index(
+                            &checked,
+                            &vars[&slice],
+                            Expr::local(&vars[&byte_index]),
+                        ));
+                    }
                     Expr::indexed_read(&vars[&slice], &checked)
                 }
 
