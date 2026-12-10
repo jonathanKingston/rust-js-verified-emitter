@@ -2,12 +2,12 @@
 // No synthetic JSON or handwritten target adapter is used for the positive path.
 import assert from 'node:assert/strict';
 import {execFileSync,spawnSync} from 'node:child_process';
-import {mkdirSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
+import {mkdirSync,readFileSync,writeFileSync,rmSync,copyFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {requireLeanRejection} from './lean_rejection.mjs';
 import {mutateCertificate,withoutSourceProofs} from './aeneas_certificate.mjs';
-import {checkAeneasLoops} from './aeneas_loop_checks.mjs';
+import {checkAeneasLoops,loopNames,loopArguments,checkSyntheticPredicates} from './aeneas_loop_checks.mjs';
 const [stage,root]=process.argv.slice(2);
 // aeneas_loop_state.mjs freshly extracted and checked this source in this gate.
 const source=join(root,'target/aeneas-loop-proof');
@@ -18,12 +18,12 @@ const nativeEnv={...process.env,RUSTUP_TOOLCHAIN:readFileSync(join(root,'rust-to
 for(const key of ['DYLD_LIBRARY_PATH','DYLD_FALLBACK_LIBRARY_PATH','LD_LIBRARY_PATH'])delete nativeEnv[key];
 const run=(command,args,input,e=env)=>execFileSync(command,args,{cwd:root,env:e,input,encoding:'utf8'});
 const doc=join(out,'unit.json'),certificate=join(out,'Artifact.lean');
-run('lean',['-DwarningAsError=true','--run',join(root,'proof/ExportAeneasScalar.lean'),'LoopProofSource','LoopProof.rotate,LoopProof.captured',doc,certificate,'unit.json','--closed-calls']);
+run('lean',['-DwarningAsError=true','--run',join(root,'proof/ExportAeneasScalar.lean'),'LoopProofSource',loopNames.map(name=>'LoopProof.'+name).join(','),doc,certificate,'unit.json','--closed-calls']);
 const proofArgs=['-j1','-M4096','-DElab.async=false','-DwarningAsError=true'];
 const check=()=>run('lean',[...proofArgs,certificate]);
 process.stdout.write(check());
 const originalJSON=readFileSync(doc,'utf8'),originalCert=readFileSync(certificate,'utf8');
-assert.equal(JSON.parse(originalJSON).functions.length,4);
+assert.equal(JSON.parse(originalJSON).functions.length,16);
 function rejected(){requireLeanRejection(spawnSync('lean',[...proofArgs,certificate],{cwd:root,env,encoding:'utf8'}),'Forged automatic loop source/byte certificate');}
 try{
  writeFileSync(doc,originalJSON+' ');rejected();writeFileSync(doc,originalJSON);
@@ -49,7 +49,7 @@ try{
  }
 }finally{writeFileSync(doc,originalJSON);writeFileSync(certificate,originalCert)}
 const manifest=join(out,'manifest.json'),module=join(out,'module.mjs');
-writeFileSync(manifest,JSON.stringify({roots:['LoopProof.rotate','LoopProof.captured'],exports:[{name:'rotate',function:0},{name:'captured',function:1}],boundary:'checked_rust_scalars'}));
+writeFileSync(manifest,JSON.stringify({roots:loopNames.map(name=>'LoopProof.'+name),exports:loopNames.map((name,functionId)=>({name,function:functionId})),boundary:'checked_rust_scalars'}));
 run(join(root,'target/emitter/debug/scalar-unit-emit'),['aeneas',doc,manifest,module]);
 const native=join(out,'native');run('rustc',['--edition=2024','-C','overflow-checks=on',join(root,'tools/aeneas_loop_native.rs'),'-o',native],undefined,nativeEnv);
 const requests=[];
@@ -57,14 +57,29 @@ for(const n of [0,1,2,3,16])for(const a of [0,1,4294967294,4294967295]){
  for(const b of [0,9,4294967295])requests.push([0,n,a,b]);
  requests.push([1,n,a,0]);
 }
+for(const n of [0,1,2,3,16]){
+ for(const flag of [0,1])requests.push([2,n,flag,0]);
+ for(const a of [0,1,2,7,4294967294,4294967295])for(const id of [3,4,5])requests.push([id,n,a,0]);
+ for(const repeats of [0,1,3])for(const value of [0,1,4294967294,4294967295])requests.push([6,n,repeats,value]);
+}
 const expected=run(native,[],requests.map(row=>row.join(' ')).join('\n')+'\n',nativeEnv).trim().split('\n');
-const coreInput=requests.map(([id,n,a,b])=>[id,n,a,...(id===0?[b]:[])].join(' ')).join('\n')+'\n';
+const coreInput=requests.map(row=>[row[0],...loopArguments(row)].join(' ')).join('\n')+'\n';
 const core=run(join(root,'target/emitter/debug/scalar-unit-check'),['aeneas',doc,manifest],coreInput).trim().split('\n');
 assert.deepEqual(core,expected);
 const m=await import(pathToFileURL(module));
+const legacy=join(out,'legacy.mjs'),legacyManifest=join(out,'legacy.json');
+writeFileSync(legacyManifest,JSON.stringify({owned_collections:true,export_only:loopNames}));
+run(join(root,'target/emitter/debug/llbc-emit-js'),[join(source,'LoopProofSource.llbc'),legacy,legacyManifest]);
+copyFileSync(join(stage,'dist/scalar.mjs'),join(out,'scalar.mjs'));
+copyFileSync(join(stage,'dist/scalar-add.mjs'),join(out,'scalar-add.mjs'));
 checkAeneasLoops(m,requests,expected);
+checkAeneasLoops(await import(pathToFileURL(legacy)),requests,expected);
 writeFileSync(join(out,'types.mts'),`import * as m from './module.mjs';
-const n:number=m.rotate(1,2,3);const unit:void=m.captured(n,7);
+const n:number=m.rotate(1,2,3);const unit:void=m.captured(n,7);const flag:boolean=m.flip(n,false);
+const classified:number=m.classify(n,7);const called:number=m.calls(n,7);const guarded:void=m.guarded(n,7);const nested:void=m.nested(n,3,7);
+// @ts-expect-error The loop flag requires Boolean.
+m.flip(n,1);
+void flag;void classified;void called;void guarded;void nested;
 // @ts-expect-error u32 inputs use Number.
 m.rotate(1n,2,3);
 // @ts-expect-error A Unit result is not numeric.
@@ -75,4 +90,29 @@ void unit;
 `);
 run('node',[join(root,'node_modules/typescript/bin/tsc'),'--noEmit','--strict','--module','NodeNext',join(out,'types.mts')]);
 writeFileSync(join(out,'cases.json'),JSON.stringify({requests,expected}));
-console.log(`${requests.length} actual Aeneas loop cases matched native Rust, Core and Oxc; automatic whole-source and byte certificates, coherent forgeries, captured overflow, simultaneous swaps and stack/boundary checks passed.`);
+// Separate handwritten functional-source coverage for logical And/Or,
+// Boolean And/Not and non-loop guard lowering. Never count these as native Rust.
+const predicateSource=join(root,'proof/AeneasPredicateSourceTests.lean');
+run('lean',[...proofArgs,`--root=${join(root,'proof')}`,'-o',join(out,'AeneasPredicateSourceTests.olean'),predicateSource]);
+const predicateJSON=join(out,'predicates.json'),predicateCert=join(out,'PredicateArtifact.lean');
+run('lean',['-DwarningAsError=true','--run',join(root,'proof/ExportAeneasScalar.lean'),'AeneasPredicateSourceTests','PredicateSource.predicate,PredicateSource.proposition',predicateJSON,predicateCert,'predicates.json','--closed-calls']);
+run('lean',[...proofArgs,predicateCert]);
+const predicateText=readFileSync(predicateJSON,'utf8'),predicateProof=readFileSync(predicateCert,'utf8');
+const andTerm='(.branch (.atom (.param 0)) (.branch (.atom (.param 1)) (.ret .unit) .assertFail) .assertFail)';
+const orTerm='(.branch (.atom (.param 0)) (.ret .unit) (.branch (.atom (.param 1)) (.ret .unit) .assertFail))';
+const andJSON='["branch",["param",0],["branch",["param",1],["ret",["unit"]],["assert_fail"]],["assert_fail"]]';
+const orJSON='["branch",["param",0],["ret",["unit"]],["branch",["param",1],["ret",["unit"]],["assert_fail"]]]';
+assert(predicateText.includes(andJSON));assert(predicateProof.includes(andTerm));
+try{
+ const forged=predicateProof.replaceAll(andTerm,orTerm);
+ writeFileSync(predicateJSON,predicateText.replaceAll(andJSON,orJSON));
+ writeFileSync(predicateCert,withoutSourceProofs(forged));run('lean',[...proofArgs,predicateCert]);
+ writeFileSync(predicateCert,forged);
+ requireLeanRejection(spawnSync('lean',[...proofArgs,predicateCert],{cwd:root,env,encoding:'utf8'}),'Forged conjunction-as-disjunction source certificate');
+}finally{writeFileSync(predicateJSON,predicateText);writeFileSync(predicateCert,predicateProof)}
+const predicateManifest=join(out,'predicates-manifest.json'),predicateModule=join(out,'predicates.mjs');
+writeFileSync(predicateManifest,JSON.stringify({roots:['PredicateSource.predicate','PredicateSource.proposition'],exports:[{name:'predicate',function:0},{name:'proposition',function:1}],boundary:'checked_rust_scalars'}));
+run(join(root,'target/emitter/debug/scalar-unit-emit'),['aeneas',predicateJSON,predicateManifest,predicateModule]);
+checkSyntheticPredicates(await import(pathToFileURL(predicateModule)));
+console.log('Handwritten functional-predicate source certificates and eight Boolean truth-table cases passed; a coherent conjunction-as-disjunction forgery was rejected.');
+console.log(`${requests.length} actual Aeneas loop cases matched native Rust, Core, Oxc and the legacy emitter; automatic whole-source and byte certificates, coherent forgeries, captured overflow, simultaneous swaps and stack/boundary checks passed.`);

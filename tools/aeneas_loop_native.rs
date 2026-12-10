@@ -18,6 +18,17 @@ fn main() {
                 source::captured(n, a);
                 "unit".into()
             }
+            2 => source::flip(n, a != 0).to_string(),
+            3 => source::classify(n, a).to_string(),
+            4 => source::calls(n, a).to_string(),
+            5 => {
+                source::guarded(n, a);
+                "unit".into()
+            }
+            6 => {
+                source::nested(n, a, b);
+                "unit".into()
+            }
             _ => panic!("unknown function"),
         });
         println!("{}", result.unwrap_or_else(|_| "panic".into()));
