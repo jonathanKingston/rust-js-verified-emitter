@@ -5,8 +5,9 @@ import {execFileSync,spawnSync} from 'node:child_process';
 import {mkdirSync,readFileSync,writeFileSync,rmSync,copyFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {requireLeanRejection} from './lean_rejection.mjs';
-import {mutateCertificate,withoutSourceProofs} from './aeneas_certificate.mjs';
+import {requireKernelFalseClaim,requireLeanSuccess} from './lean_rejection.mjs';
+import {withoutSourceProofs} from './aeneas_certificate.mjs';
+import {forgeLoopCertificate,withoutLoopSourceProofs,repairLeafWitnesses} from './loop_certificate.mjs';
 import {checkAeneasLoops,loopNames,loopArguments,checkSyntheticPredicates} from './aeneas_loop_checks.mjs';
 const [stage,root]=process.argv.slice(2);
 // aeneas_loop_state.mjs freshly extracted and checked this source in this gate.
@@ -24,27 +25,26 @@ const check=()=>run('lean',[...proofArgs,certificate]);
 process.stdout.write(check());
 const originalJSON=readFileSync(doc,'utf8'),originalCert=readFileSync(certificate,'utf8');
 assert.equal(JSON.parse(originalJSON).functions.length,16);
-function rejected(){requireLeanRejection(spawnSync('lean',[...proofArgs,certificate],{cwd:root,env,encoding:'utf8'}),'Forged automatic loop source/byte certificate');}
+function rejected(){requireKernelFalseClaim(spawnSync('lean',[...proofArgs,certificate],{cwd:root,env,encoding:'utf8'}),'Forged automatic loop source/byte certificate');}
 try{
  writeFileSync(doc,originalJSON+' ');rejected();writeFileSync(doc,originalJSON);
  for(const [from,to,jsonFrom,jsonTo] of [
   ['(.cont [(.local 3),(.local 2),(.local 1)])','(.cont [(.local 3),(.local 1),(.local 2)])','["continue",[["local",3],["local",2],["local",1]]]','["continue",[["local",3],["local",1],["local",2]]]'],
   ['(.add (.param 1) (.literal ⟨1, by decide⟩))','(.ret (.param 1))','["add",["param",1],["literal",1]]','["ret",["param",1]]'],
  ]){
-  assert(originalJSON.includes(jsonFrom));
-  writeFileSync(doc,originalJSON.replaceAll(jsonFrom,jsonTo));
-  let forged=mutateCertificate(originalCert,from,to,jsonFrom,jsonTo);
+  const mutation=forgeLoopCertificate(originalCert,originalJSON,from,to,jsonFrom,jsonTo);
+  writeFileSync(doc,mutation.json);
+  let forged=mutation.certificate;
   if(to==='(.ret (.param 1))'){
    // Changing node kind also changes its local encoder law. Re-prove this small
    // forged leaf by definitional equality; parent witnesses remain compositional.
-   const updated=forged.replace(/(theorem bytes_chunk\d+ : encode \(\.ret \(\.param 1\)\) = [^\n]* := )by\n  byte_node encode_add_bytes \[[^\n]*\]\n/,'$1by rfl\n');
-   assert.notEqual(updated,forged);forged=updated;
+   forged=repairLeafWitnesses(forged,mutation.program,to,'encode_add_bytes',1);
   }
   // First prove the forged IR still matches its exact bytes. A stale witness
   // must not count as rejection of the actual-source equivalence obligation.
-  const byteOnly=withoutSourceProofs(forged).replace(/^theorem loopStep_eq\d+\b[\s\S]*?^  scalar_finish \[[^\n]*\]\n/gm,'');
-  assert(!byteOnly.includes('theorem loopStep_eq'));
-  writeFileSync(certificate,byteOnly);check();
+  const byteOnly=withoutLoopSourceProofs(forged);
+  writeFileSync(certificate,byteOnly);
+  requireLeanSuccess(spawnSync('lean',[...proofArgs,certificate],{cwd:root,env,encoding:'utf8'}),'Byte-coherent loop control');
   writeFileSync(certificate,forged);rejected();
  }
 }finally{writeFileSync(doc,originalJSON);writeFileSync(certificate,originalCert)}
@@ -104,20 +104,13 @@ const andJSON='["branch",["param",0],["branch",["param",1],["ret",["unit"]],["as
 const orJSON='["branch",["param",0],["ret",["unit"]],["branch",["param",1],["ret",["unit"]],["assert_fail"]]]';
 assert(predicateText.includes(andJSON));assert(predicateProof.includes(andTerm));
 try{
- const forgedTree=mutateCertificate(predicateProof,andTerm,orTerm,andJSON,orJSON);
- // A changed branch shape needs a new local encoder proof as well as coherent
- // bytes. This small leaf can be checked by definitional equality; its parents
- // continue to use opaque compositional witnesses.
- const lines=forgedTree.split('\n');let repaired=0;
- for(let i=0;i<lines.length;i++)if(lines[i].startsWith('theorem bytes_chunk')&&lines[i].includes(' : encode '+orTerm+' = ')){
-  assert.match(lines[i+1],/^  byte_node encode_branch_bytes /);
-  lines[i]=lines[i].replace(/:= by$/,':= by rfl');lines[i+1]='';repaired++;
- }
- assert.equal(repaired,2);const forged=lines.join('\n');
- writeFileSync(predicateJSON,predicateText.replaceAll(andJSON,orJSON));
- writeFileSync(predicateCert,withoutSourceProofs(forged));run('lean',[...proofArgs,predicateCert]);
+ const mutation=forgeLoopCertificate(predicateProof,predicateText,andTerm,orTerm,andJSON,orJSON);
+ const forged=repairLeafWitnesses(mutation.certificate,mutation.program,orTerm,'encode_branch_bytes',1);
+ writeFileSync(predicateJSON,mutation.json);
+ writeFileSync(predicateCert,withoutSourceProofs(forged));
+ requireLeanSuccess(spawnSync('lean',[...proofArgs,predicateCert],{cwd:root,env,encoding:'utf8'}),'Byte-coherent predicate control');
  writeFileSync(predicateCert,forged);
- requireLeanRejection(spawnSync('lean',[...proofArgs,predicateCert],{cwd:root,env,encoding:'utf8'}),'Forged conjunction-as-disjunction source certificate');
+ requireKernelFalseClaim(spawnSync('lean',[...proofArgs,predicateCert],{cwd:root,env,encoding:'utf8'}),'Forged conjunction-as-disjunction source certificate');
 }finally{writeFileSync(predicateJSON,predicateText);writeFileSync(predicateCert,predicateProof)}
 const predicateManifest=join(out,'predicates-manifest.json'),predicateModule=join(out,'predicates.mjs');
 writeFileSync(predicateManifest,JSON.stringify({roots:['PredicateSource.predicate','PredicateSource.proposition'],exports:[{name:'predicate',function:0},{name:'proposition',function:1}],boundary:'checked_rust_scalars'}));

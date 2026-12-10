@@ -236,16 +236,21 @@ with tempfile.TemporaryDirectory() as folder:
     original_certificate_bytes = certificate.read_bytes()
     # Fail before testing rejection if the intended certificate mutation drifted.
     certificate_pattern = '[(.param 1),(.param 0)]'
-    assert original_certificate.count(certificate_pattern) == 1, "argument-forgery certificate pattern missing or ambiguous"
-    changed_certificate = original_certificate.replace(certificate_pattern, '[(.param 0),(.param 1)]', 1)
+    program_lines = [line for line in original_certificate.splitlines()
+                     if line.startswith("def program") and " : Tree := " in line and certificate_pattern in line]
+    assert len(program_lines) == 1, "argument-forgery program missing or ambiguous"
+    program_line = program_lines[0]
+    assert program_line.count(certificate_pattern) == 1, "argument-forgery certificate pattern missing or ambiguous"
+    changed_line = program_line.replace(certificate_pattern, '[(.param 0),(.param 1)]', 1)
+    changed_certificate = original_certificate.replace(program_line, changed_line, 1)
     assert changed_certificate != original_certificate, "argument-forgery certificate was not changed"
-    # Independently reject changed bytes, and a matching forged tree/byte witness.
+    # Reject changed JSON and a changed program with deliberately stale byte chunks.
     assert '["param",1],["param",0]' in original_json
     doc.write_text(original_json.replace('["param",1],["param",0]', '["param",0],["param",1]', 1))
     kernel_refuses(["lean", "-DwarningAsError=true", certificate], "call argument byte mutation", env=env)
     certificate.write_text(changed_certificate)
     assert certificate.read_bytes() != original_certificate_bytes, "argument-forgery certificate bytes were not changed"
-    kernel_refuses(["lean", "-DwarningAsError=true", certificate], "call argument coherent source forgery", env=env)
+    kernel_refuses(["lean", "-DwarningAsError=true", certificate], "call argument stale-encoding tree mutation", env=env)
     doc.write_text(original_json)
     certificate.write_text(original_certificate)
     run(["node", root / "tools/closed_call_certificate.mjs", doc, certificate], env=env)

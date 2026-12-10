@@ -79,3 +79,15 @@ export function requireKernelFalseClaim(result,label) {
   assert.match(diagnostic,/Tactic [\x60'"]rfl[\x60'"] failed|type mismatch|Tactic [\x60'"]apply[\x60'"] failed: could not unify the conclusion of the term/i,label+': no equality/type-checking failure for the false claim');
   return diagnostic;
 }
+
+// A positive control must not hide a resource/internal failure behind exit0.
+export function requireLeanSuccess(result,label='Lean positive control') {
+  assert(result && typeof result==='object',label+': missing process result');
+  assert.equal(result.error,undefined,label+': process failed to start');
+  assert.equal(result.signal,null,label+': process was terminated by a signal');
+  assert.equal(result.status,0,label+': expected normal successful exit0');
+  assert.equal(typeof result.stdout,'string',label+': stdout must be captured text');
+  assert.equal(typeof result.stderr,'string',label+': stderr must be captured text');
+  assert.doesNotMatch(result.stdout+'\n'+result.stderr,fatal,label+': process/resource failure is not proof success');
+  return result.stdout+result.stderr;
+}

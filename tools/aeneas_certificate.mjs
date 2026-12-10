@@ -2,6 +2,8 @@
 // so a source-forgery test cannot pass because an incidental encoding chunk broke.
 import assert from 'node:assert/strict';
 export function mutateCertificate(certificate, termFrom, termTo, jsonFrom, jsonTo) {
+  assert(typeof termFrom==='string'&&termFrom.length>0&&termFrom!==termTo,'Noop IR mutation');
+  assert(typeof jsonFrom==='string'&&jsonFrom.length>0&&jsonFrom!==jsonTo,'Noop byte mutation');
   assert(certificate.includes(termFrom),'Missing IR mutation target');
   let changedBytes=0;
   const updated=certificate.replaceAll(termFrom,termTo).replace(
@@ -13,6 +15,7 @@ export function mutateCertificate(certificate, termFrom, termTo, jsonFrom, jsonT
       return '(String.ofList ['+[...text.replaceAll(jsonFrom,jsonTo)].map(c=>'Char.ofNat '+c.codePointAt(0)).join(',')+'])';
     });
   assert(changedBytes>0,'No encoding witnesses mutated');
+  assert.notEqual(updated,certificate,'Certificate mutation did not change bytes');
   return updated;
 }
 export function withoutSourceProofs(certificate) {
