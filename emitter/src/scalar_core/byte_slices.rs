@@ -1,6 +1,9 @@
 //! Narrow readonly byte-slice source admission. References to elements never
 //! become Core reference values: one producer and its adjacent read are planned
 //! together before reachability filtering. No arbitrary dereference is admitted.
+// The legacy binary shares scalar_core but never performs shared-unit foreign
+// declaration discovery. These paths are exercised by the shared frontend.
+#![allow(dead_code)]
 use super::*;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -458,7 +461,7 @@ mod tests {
             .unwrap()
     }
     fn compile(v: &Value) -> Result<c::CompilationUnit> {
-        crate::compilation::compile("llbc",&serde_json::to_vec(v).unwrap(),br#"{"roots":["scan"],"exports":[{"name":"scan","function":0}],"boundary":"checked_rust_scalars"}"#)
+        llbc_emit_js::compilation::compile("llbc",&serde_json::to_vec(v).unwrap(),br#"{"roots":["scan"],"exports":[{"name":"scan","function":0}],"boundary":"checked_rust_scalars"}"#)
     }
     #[test]
     fn readonly_scanner_slice_operations_and_results() {

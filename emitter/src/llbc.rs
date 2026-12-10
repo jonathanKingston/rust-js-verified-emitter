@@ -70,6 +70,7 @@ pub struct TraitDeclaration {
     pub def_id: Id,
     pub item_meta: ItemMeta,
     #[serde(flatten)]
+    #[allow(dead_code)] // Shared-unit intrinsic metadata; legacy decoder also builds.
     pub details: BTreeMap<String, Value>,
 }
 
@@ -115,7 +116,7 @@ pub enum PathPart {
         #[serde(rename = "Builtin")]
         builtin: (String, IgnoredAny),
     },
-    Other(Value),
+    Other(#[allow(dead_code)] Value),
 }
 
 impl PathPart {
