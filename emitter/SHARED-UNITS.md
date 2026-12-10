@@ -638,3 +638,30 @@ external cache, two jobs, no incremental compilation and debug-symbol reductions
 normal Linux gate flags remain authoritative. The full combined merge gate is
 still required. No browser or performance result is claimed by these bounded
 checks, and the source/Core/Oxc preservation gaps above remain open.
+
+## Aeneas loop-state proof foundation
+
+`AeneasLoopState.lean` proves a representation theorem for the actual pinned
+`Aeneas.Std.loop`, using its least-fixed-point induction principle. If a target
+step at an encoded state equals the source step with continuation states encoded,
+then both complete loops return the same `Result`. No termination measure,
+iteration bound or surjectivity of the encoding is assumed. The two inequalities
+are established separately by admissible fixed-point induction, so the result
+also applies when iteration diverges. Return values retain their original type;
+conversion of returned values is a separate bridge.
+
+The commuting-step premise must still be proved for an actual lowering. Fresh
+Rust extraction tests instantiate the theorem with a simultaneous three-slot
+swap and a loop with a captured value and unused checked addition. The test
+adapters are handwritten Lean definitions, explicitly separate from compiler
+output. Both whole-source equalities quantify over all typed inputs. Changing
+the swap order or deleting the checked addition must produce a Lean checking
+error; process/resource failures do not count. Malformed target state shape is
+also checked. Printed axioms contain only the standard Lean axiom ledger.
+
+This foundation does not yet admit Aeneas loop nodes into the interchange or
+lower them into Core. That stage still needs loop-step reification, explicit
+capture/state slots, type/effect validation, exact-byte witnesses and Core edge
+construction, followed by source/native/Core/Oxc/browser comparisons and forged
+interchange checks. The theorem does not establish actual TypeFact preservation,
+Core/Oxc simulation or native JavaScript arithmetic and heap semantics.
