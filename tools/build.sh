@@ -2,7 +2,7 @@
 set -euo pipefail
 
 app=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-node --test "$app/tools/lean_rejection.test.mjs" "$app/tools/record_rejection_checks.test.mjs" "$app/tools/aeneas_certificate.test.mjs" "$app/tools/loop_rejection_checks.test.mjs" "$app/tools/closed_call_certificate.test.mjs" "$app/tools/aeneas_loop_rejections.test.mjs" "$app/tools/loop_certificate.test.mjs" "$app/tools/product_certificate.test.mjs" "$app/tools/product_alias_checks.test.mjs"
+node --test "$app/tools/lean_rejection.test.mjs" "$app/tools/record_rejection_checks.test.mjs" "$app/tools/aeneas_certificate.test.mjs" "$app/tools/loop_rejection_checks.test.mjs" "$app/tools/closed_call_certificate.test.mjs" "$app/tools/aeneas_loop_rejections.test.mjs" "$app/tools/loop_certificate.test.mjs" "$app/tools/product_certificate.test.mjs" "$app/tools/product_alias_checks.test.mjs" "$app/tools/exporter_reuse.test.mjs"
 python3 "$app/tools/test_verify_refusals.py"
 python3 "$app/tools/test_pr28_rejections.py"
 python3 "$app/tools/test_ready_batch_rejections.py"
@@ -147,8 +147,9 @@ time (
         lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasCalls.olean" "$2/proof/AeneasCalls.lean"
         lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasFunctionalLoops.olean" "$2/proof/AeneasFunctionalLoops.lean"
         lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasScalarTactics.olean" "$2/proof/AeneasScalarTactics.lean"
+        lean -DwarningAsError=true --root="$2/proof" -o "$1/ExportAeneasScalar.olean" "$2/proof/ExportAeneasScalar.lean"
         node "$2/tools/aeneas_loop_export.mjs" "$1" "$2"
-        lean -DwarningAsError=true --run "$2/proof/ExportAeneasScalar.lean" Counter CounterModel.update_count \
+        lean -DwarningAsError=true --run "$2/proof/RunAeneasScalar.lean" Counter CounterModel.update_count \
             "$1/dist/counter-aeneas.json" "$1/proof/generated/AeneasScalarArtifact.lean" ../../dist/counter-aeneas.json
         lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/AeneasScalarArtifact.lean"
         "$2/target/emitter/debug/scalar-unit-emit" aeneas "$1/dist/counter-aeneas.json" "$2/aeneas-counter-unit.json" "$1/dist/counter-aeneas.mjs"

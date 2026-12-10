@@ -16,7 +16,7 @@ for(const key of ['DYLD_LIBRARY_PATH','DYLD_FALLBACK_LIBRARY_PATH','LD_LIBRARY_P
 const env={...process.env,LEAN_PATH:out+':'+process.env.LEAN_PATH};
 const run=(cmd,args,e=env)=>execFileSync(cmd,args,{env:e,cwd:root,stdio:'inherit'});
 const llbc=join(out,'EmptySource.llbc'),meta=join(out,'translation.json'),doc=join(out,'unit.json'),cert=join(out,'Artifact.lean');
-const exporter=join(root,'proof/ExportAeneasScalar.lean');
+const exporter=join(root,'proof/RunAeneasScalar.lean');
 const proofArgs=['-j1','-M4096','-DElab.async=false','-DwarningAsError=true'];
 run(join(bundle,'charon'),['rustc','--preset=aeneas','--sysroot=default','--no-dedup-serialized-ast',`--dest-file=${llbc}`,'--','--crate-name=empty_source','--crate-type=lib','--edition=2024','-C','overflow-checks=on',join(root,'tools/empty_record_fixture.rs')],rustEnv);
 run(join(bundle,'aeneas'),['-backend','lean','-emit-json',llbc,'-dest',out,'-namespace','EmptySource'],rustEnv);
