@@ -328,3 +328,121 @@ fn public_strings_record_fields_and_comparisons_remain_refused() {
         ));
     }
 }
+
+#[test]
+fn owned_text_roundtrips_through_an_exported_record() {
+    let content = "title\0\né e\u{301} 🦀";
+    let function = Function {
+        parameters: vec![],
+        result: Type::Record(RecordId(0)),
+        blocks: vec![Block {
+            parameters: vec![],
+            instructions: vec![
+                ins(0, Operation::Literal(text(content))),
+                ins(1, Operation::StringFromStr(v(0))),
+                ins(2, Operation::StringAsStr(v(1))),
+                ins(3, Operation::StringFromStr(v(2))),
+                ins(
+                    4,
+                    Operation::Record {
+                        record: RecordId(0),
+                        fields: vec![v(3)],
+                    },
+                ),
+            ],
+            terminator: Terminator::Return(v(4)),
+        }],
+    };
+    for profile in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let unit = CompilationUnit::validate_with_records(
+            vec![function.clone()],
+            vec![Export {
+                name: "make".into(),
+                function: FunctionId(0),
+            }],
+            Boundary::CheckedRustScalars,
+            profile,
+            vec![RecordLayout {
+                fields: vec![RecordField {
+                    name: "title".into(),
+                    ty: Type::String,
+                }],
+            }],
+        )
+        .unwrap();
+        assert_eq!(
+            unit.execute(FunctionId(0), &[], 20),
+            Ok(Value::record(
+                RecordId(0),
+                vec![Value::String(content.into())]
+            ))
+        );
+        let mut storage = unit.record_storage();
+        let initial = Value::String(content.into());
+        let record = storage
+            .allocate(RecordId(0), vec![initial.clone()], RecordAccess::ReadWrite)
+            .unwrap();
+        let shared = record.shared();
+        let previous = storage.snapshot(&shared).unwrap();
+        assert!(storage.write_value(&record, 0, text("borrowed")).is_err());
+        assert_eq!(storage.read_scalar(&shared, 0).unwrap(), initial);
+        let replacement = Value::String("replacement".into());
+        storage
+            .write_value(&record, 0, replacement.clone())
+            .unwrap();
+        assert_eq!(storage.read_scalar(&shared, 0).unwrap(), replacement);
+        assert_eq!(previous, Value::record(RecordId(0), vec![initial]));
+        let module = backend_js::lower_unit(&unit).unwrap();
+        node(
+            module.source(),
+            &format!(
+                "assert.deepEqual(m.make(),{{title:{}}});",
+                expected(content)
+            ),
+        );
+    }
+}
+
+#[test]
+fn owned_text_conversions_require_the_right_types_and_no_public_input() {
+    let mut function = literal("title");
+    function.result = Type::String;
+    function.blocks[0].instructions[1].operation = Operation::StringAsStr(v(0));
+    assert!(matches!(
+        function.clone().validate(PointerWidth::Bits64),
+        Err(ValidationError::TypeMismatch {
+            expected: Type::String,
+            actual: Type::Str,
+            ..
+        })
+    ));
+    function.blocks[0].instructions[1].operation =
+        Operation::Literal(Value::String("unconstructed".into()));
+    assert_eq!(
+        function.validate(PointerWidth::Bits64).unwrap_err(),
+        ValidationError::LiteralOutOfRange
+    );
+
+    let unit = CompilationUnit::validate(
+        vec![Function {
+            parameters: vec![Type::String],
+            result: Type::String,
+            blocks: vec![Block {
+                parameters: vec![(v(0), Type::String)],
+                instructions: vec![],
+                terminator: Terminator::Return(v(0)),
+            }],
+        }],
+        vec![Export {
+            name: "identity".into(),
+            function: FunctionId(0),
+        }],
+        Boundary::CheckedRustScalars,
+        PointerWidth::Bits64,
+    )
+    .unwrap();
+    assert_eq!(
+        backend_js::lower_unit(&unit).unwrap_err(),
+        backend_js::LoweringError::UnsupportedSignature
+    );
+}

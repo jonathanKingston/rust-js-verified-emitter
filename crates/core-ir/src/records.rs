@@ -151,7 +151,7 @@ pub(crate) fn check_value(
                 }
             }
             Value::RecordRef(_) => return Err(ValueError::Shape),
-            Value::Str(_) | Value::Bool(_) | Value::Unit => {}
+            Value::Str(_) | Value::String(_) | Value::Bool(_) | Value::Unit => {}
         }
     }
     Ok(())

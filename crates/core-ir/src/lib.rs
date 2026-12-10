@@ -40,6 +40,8 @@ pub enum Type {
     ByteSlice,
     /// Immutable UTF-8 text, currently used only by private string lowering.
     Str,
+    /// Owned UTF-8 contents. Capacity, pointer identity, and in-place string mutation are outside this model.
+    String,
     RecordRef {
         record: RecordId,
         access: RecordAccess,
@@ -53,6 +55,7 @@ pub enum Type {
 pub enum Value {
     ByteSlice(Arc<[u8]>),
     Str(Arc<str>),
+    String(Arc<str>),
     RecordRef(RecordHandle),
     Record(RecordValue),
     Unit,
@@ -70,6 +73,7 @@ impl Value {
         match self {
             Self::ByteSlice(_) => Type::ByteSlice,
             Self::Str(_) => Type::Str,
+            Self::String(_) => Type::String,
             Self::UInt { ty, .. } => Type::UInt(*ty),
             Self::Bool(_) => Type::Bool,
             Self::Unit => Type::Unit,
@@ -84,7 +88,8 @@ impl Value {
         match self {
             Self::UInt { ty, value } => u128::from(*value) < ty.modulus(profile),
             Self::Str(_) | Self::Bool(_) | Self::Unit => true,
-            Self::ByteSlice(_) | Self::RecordRef(_) | Self::Record(_) => false, // aggregate literals must use typed record operations
+            // Owned and aggregate values require typed construction operations.
+            Self::ByteSlice(_) | Self::String(_) | Self::RecordRef(_) | Self::Record(_) => false,
         }
     }
 }
@@ -125,6 +130,8 @@ pub enum Trap {
 
 #[derive(Debug, Clone)]
 pub enum Operation {
+    StringFromStr(ValueId),
+    StringAsStr(ValueId),
     ByteSliceLength(ValueId),
     ByteSliceGet {
         slice: ValueId,
@@ -432,6 +439,14 @@ fn operation_type(
     records: &[RecordLayout],
 ) -> Result<Type, ValidationError> {
     Ok(match *op {
+        Operation::StringFromStr(view) => {
+            expect(local, view, Type::Str)?;
+            Type::String
+        }
+        Operation::StringAsStr(string) => {
+            expect(local, string, Type::String)?;
+            Type::Str
+        }
         Operation::ByteSliceLength(slice) => {
             expect(local, slice, Type::ByteSlice)?;
             Type::UInt(UInt::Usize)
@@ -600,7 +615,11 @@ fn operation_type(
         } => {
             if matches!(
                 ty,
-                Type::ByteSlice | Type::Str | Type::Record(_) | Type::RecordRef { .. }
+                Type::ByteSlice
+                    | Type::Str
+                    | Type::String
+                    | Type::Record(_)
+                    | Type::RecordRef { .. }
             ) {
                 return Err(ValidationError::InvalidComparison);
             }
@@ -846,6 +865,7 @@ fn integer(value: &Value) -> u128 {
         Value::UInt { value, .. } => u128::from(*value),
         Value::ByteSlice(_)
         | Value::Str(_)
+        | Value::String(_)
         | Value::Bool(_)
         | Value::Unit
         | Value::Record(_)
@@ -859,6 +879,7 @@ fn boolean(value: &Value) -> bool {
         Value::Bool(value) => *value,
         Value::ByteSlice(_)
         | Value::Str(_)
+        | Value::String(_)
         | Value::UInt { .. }
         | Value::Unit
         | Value::Record(_)
@@ -974,6 +995,18 @@ fn evaluate(
         | Operation::RecordSnapshot(_)
         | Operation::RecordShare(_) => unreachable!("storage uses explicit context dispatcher"),
         Operation::Call { .. } => unreachable!("calls use the explicit frame dispatcher"),
+        Operation::StringFromStr(view) => {
+            let Value::Str(contents) = &values[&view] else {
+                unreachable!("validated UTF-8 view");
+            };
+            Value::String(Arc::clone(contents))
+        }
+        Operation::StringAsStr(string) => {
+            let Value::String(contents) = &values[&string] else {
+                unreachable!("validated owned string");
+            };
+            Value::Str(Arc::clone(contents))
+        }
         Operation::ByteSliceLength(slice) => {
             let Value::ByteSlice(bytes) = &values[&slice] else {
                 unreachable!("validated byte slice")
@@ -1055,7 +1088,11 @@ fn evaluate(
         } => {
             let (a, b) = match ty {
                 Type::Unit => (0, 0),
-                Type::ByteSlice | Type::Str | Type::Record(_) | Type::RecordRef { .. } => {
+                Type::ByteSlice
+                | Type::Str
+                | Type::String
+                | Type::Record(_)
+                | Type::RecordRef { .. } => {
                     unreachable!("unsupported types cannot reach a comparison")
                 }
                 Type::UInt(_) => (integer(&values[&left]), integer(&values[&right])),

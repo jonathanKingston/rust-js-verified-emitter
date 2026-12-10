@@ -3,7 +3,8 @@ mod record_traits;
 use crate::{
     llbc as l,
     scalar_core::{
-        CallSignature, RecordContext, byte_slices, direct_call, lower_raw, scan_with, ty,
+        CallSignature, RecordContext, byte_slices, direct_call, lower_raw, owned_text, scan_with,
+        ty,
     },
 };
 use core_ir as c;
@@ -35,6 +36,7 @@ pub fn lower_unit(
     let mut records = RecordContext {
         shared_profile: Some(profile),
         byte_intrinsics,
+        owned_text: owned_text::Intrinsics::identify(source)?,
         promoted_globals,
         ..RecordContext::default()
     };
@@ -83,12 +85,14 @@ pub fn lower_unit(
             block: &l::Block,
             order: &mut Vec<l::Id>,
             ids: &mut BTreeMap<l::Id, c::FunctionId>,
-            intrinsics: &byte_slices::Intrinsics,
+            records: &RecordContext<'_>,
         ) -> Result<()> {
             for statement in &block.statements {
                 match &statement.kind {
                     l::StatementKind::Call(call) => {
-                        if byte_slices::intrinsic(call, intrinsics)?.is_some() {
+                        if records.owned_text.validate_from_str_call(call)?
+                            || byte_slices::intrinsic(call, &records.byte_intrinsics)?.is_some()
+                        {
                             continue;
                         }
                         let id = direct_call(call)?;
@@ -97,10 +101,10 @@ pub fn lower_unit(
                             order.push(id);
                         }
                     }
-                    l::StatementKind::Loop(body) => discover(body, order, ids, intrinsics)?,
+                    l::StatementKind::Loop(body) => discover(body, order, ids, records)?,
                     l::StatementKind::Switch(switch) => {
                         for branch in &switch.branches {
-                            discover(branch, order, ids, intrinsics)?;
+                            discover(branch, order, ids, records)?;
                         }
                     }
                     _ => {}
@@ -108,7 +112,7 @@ pub fn lower_unit(
             }
             Ok(())
         }
-        discover(&body.body, &mut order, &mut ids, &records.byte_intrinsics)?;
+        discover(&body.body, &mut order, &mut ids, &records)?;
         index += 1;
     }
     let mut types = BTreeMap::new();
@@ -123,7 +127,7 @@ pub fn lower_unit(
         records: &mut RecordContext,
         pending: &mut Vec<l::Id>,
     ) -> Result<()> {
-        if ty(t).is_ok() {
+        if ty(t).is_ok() || records.owned_text.is_string(t) {
             return Ok(());
         }
         let l::Type::Adt(adt) = t else {

@@ -41,6 +41,7 @@ time (
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof -o "$staged/LlbcUnsigned.olean" proof/LlbcUnsigned.lean
     lean -DwarningAsError=true --root=proof proof/CorePromotedStr.lean
+    lean -DwarningAsError=true --root=proof proof/CoreOwnedText.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreByteSlices.olean" proof/CoreByteSlices.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof -o "$staged/CoreByteBoundsReuse.olean" proof/CoreByteBoundsReuse.lean
@@ -98,8 +99,12 @@ time (
         -- --crate-name=todo --crate-type=lib --edition=2024 -C overflow-checks=on src/todo.rs
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/promoted-str.llbc" \
         -- --crate-name=promoted_str_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_promoted_str_fixture.rs
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/owned-text.llbc" \
+        -- --crate-name=owned_text_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_owned_text_fixture.rs
+    rustc --edition=2024 tools/llbc_owned_text_native.rs -o "$staged/owned-text-native"
     cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter"
     node tools/verify_llbc_promoted_str.mjs "$app/target/emitter/debug/scalar-unit-emit" "$staged/promoted-str.llbc" "$staged"
+    node tools/verify_llbc_owned_text.mjs "$app/target/emitter/debug/scalar-unit-emit" "$staged/owned-text.llbc" "$staged/owned-text-native" "$staged"
     mkdir -p "$app/target/browser-fixtures"
     cargo run --quiet --locked --manifest-path crates/backend-js/Cargo.toml \
         --target-dir "$app/target/lint" --example cycles > "$app/target/browser-fixtures/core-cycles.mjs"

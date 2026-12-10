@@ -1,6 +1,7 @@
 //! Fail-closed scalar and by-value record LLBC → typed Core IR.
 pub(crate) mod byte_slices;
 mod cfg;
+pub(crate) mod owned_text;
 pub(crate) mod promoted_str;
 mod switch_plan;
 use crate::llbc as l;
@@ -40,6 +41,7 @@ pub(crate) struct RecordContext<'source> {
     pub ids: BTreeMap<l::Id, c::RecordId>,
     pub layouts: Vec<c::RecordLayout>,
     pub byte_intrinsics: byte_slices::Intrinsics,
+    pub owned_text: owned_text::Intrinsics,
     pub promoted_globals: BTreeMap<l::Id, &'source l::GlobalDeclaration>,
 }
 impl RecordContext<'_> {
@@ -53,6 +55,9 @@ impl RecordContext<'_> {
             .ok_or_else(|| "unknown LLBC record identity".into())
     }
     pub fn ty(&self, t: &l::Type) -> Result<c::Type> {
+        if self.owned_text.is_string(t) {
+            return Ok(c::Type::String);
+        }
         if let l::Type::Adt(adt) = t
             && !unit_adt(adt)
         {
@@ -109,6 +114,12 @@ pub(crate) fn direct_call(call: &l::CallStatement) -> Result<l::Id> {
     if reference.generics.values().any(|v| !v.is_empty()) {
         return Err("scalar Core refuses generic calls".into());
     }
+    cleanup_free_call(call)?;
+    let l::FunctionKind::Fun(id) = reference.kind;
+    Ok(id)
+}
+
+fn cleanup_free_call(call: &l::CallStatement) -> Result<()> {
     let Some((last, prefix)) = call.on_unwind.statements.split_last() else {
         return Err("scalar call requires explicit unwind resume".into());
     };
@@ -119,8 +130,7 @@ pub(crate) fn direct_call(call: &l::CallStatement) -> Result<l::Id> {
     {
         return Err("scalar Core refuses call unwind effects".into());
     }
-    let l::FunctionKind::Fun(id) = reference.kind;
-    Ok(id)
+    Ok(())
 }
 
 pub fn lower(decl: &l::Declaration) -> Result<c::ValidatedFunction> {
@@ -295,14 +305,20 @@ impl Lower<'_> {
         env: &Env,
         out: &mut Vec<c::Instruction>,
     ) -> Result<(c::ValueId, c::Type)> {
-        if let Some(intrinsic) = byte_slices::intrinsic(call, &self.records.byte_intrinsics)? {
-            for statement in &call.on_unwind.statements {
-                if let l::StatementKind::StorageDead(id) = statement.kind
-                    && !self.locals.contains_key(&id)
-                {
-                    return Err("unknown unwind storage local".into());
-                }
+        if self.records.owned_text.validate_from_str_call(call)? {
+            self.check_unwind_storage(call)?;
+            let [argument] = call.call.args.as_slice() else {
+                return Err("String::from operand arity mismatch".into());
+            };
+            let (value, ty) = self.operand(argument, env, out)?;
+            if ty != c::Type::Str || self.locate(&call.dest)?.2 != c::Type::String {
+                return Err("String::from operand/destination type mismatch".into());
             }
+            let result = self.push(c::Operation::StringFromStr(value), out);
+            return Ok((result, c::Type::String));
+        }
+        if let Some(intrinsic) = byte_slices::intrinsic(call, &self.records.byte_intrinsics)? {
+            self.check_unwind_storage(call)?;
             let expected: &[c::Type] = match intrinsic {
                 byte_slices::Intrinsic::Length => &[c::Type::ByteSlice],
                 byte_slices::Intrinsic::Index => {
@@ -345,13 +361,7 @@ impl Lower<'_> {
             return Ok((self.push(op, out), result));
         }
         let source = direct_call(call)?;
-        for statement in &call.on_unwind.statements {
-            if let l::StatementKind::StorageDead(id) = statement.kind
-                && !self.locals.contains_key(&id)
-            {
-                return Err("unknown unwind storage local".into());
-            }
-        }
+        self.check_unwind_storage(call)?;
         let calls = self.calls;
         let signature = calls
             .get(&source)
@@ -515,6 +525,16 @@ impl Lower<'_> {
         });
         id
     }
+    fn check_unwind_storage(&self, call: &l::CallStatement) -> Result<()> {
+        for statement in &call.on_unwind.statements {
+            if let l::StatementKind::StorageDead(id) = statement.kind
+                && !self.locals.contains_key(&id)
+            {
+                return Err("unknown unwind storage local".into());
+            }
+        }
+        Ok(())
+    }
     fn operand(
         &mut self,
         o: &l::Operand,
@@ -527,6 +547,11 @@ impl Lower<'_> {
                     && matches!(self.records.ty(p.ty.get())?, c::Type::Record(_))
                 {
                     return Err("copies of records are outside the admitted source subset".into());
+                }
+                if self.records.owned_text.is_string(p.ty.get()) {
+                    // The constructor can produce a return value. Source moves
+                    // still require validation against initialization and drops.
+                    return Err("owned String operands require source move analysis".into());
                 }
                 self.read_place(p, env, out)
             }
@@ -978,7 +1003,9 @@ fn scan_at(block: &l::Block, depth: usize, records: &RecordContext<'_>) -> Resul
                 byte_slices::reborrow(b)?;
             }
             l::StatementKind::Call(call) => {
-                if byte_slices::intrinsic(call, intrinsics)?.is_none() {
+                if !records.owned_text.validate_from_str_call(call)?
+                    && byte_slices::intrinsic(call, intrinsics)?.is_none()
+                {
                     direct_call(call)?;
                 }
             }

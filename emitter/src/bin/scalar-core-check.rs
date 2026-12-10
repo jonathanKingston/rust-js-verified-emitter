@@ -12,6 +12,9 @@ fn scalar_output(value: Value) -> Result<String, Box<dyn Error>> {
         Value::ByteSlice(_) => {
             Err("scalar-core-check supports only u32/bool results; ByteSlice result refused".into())
         }
+        Value::String(_) => {
+            Err("scalar-core-check supports only u32/bool results; String result refused".into())
+        }
         Value::Str(_) => {
             Err("scalar-core-check supports only u32/bool results; Str result refused".into())
         }

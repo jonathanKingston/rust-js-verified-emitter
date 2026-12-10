@@ -175,7 +175,7 @@ fn scalar_into(
     let accepted = |t: Type| {
         matches!(
             t,
-            Type::Unit | Type::Bool | Type::UInt(_) | Type::ByteSlice | Type::Str
+            Type::Unit | Type::Bool | Type::UInt(_) | Type::ByteSlice | Type::Str | Type::String
         ) || matches!(t, Type::Record(id) if id.0 < records.len())
     };
     if !accepted(ir.result) || ir.parameters.iter().any(|t| !accepted(*t)) {
@@ -200,9 +200,13 @@ fn scalar_into(
                 | Operation::Literal(Value::Str(_))
                 | Operation::Copy(_)
                 | Operation::Not(_) => {}
-                Operation::ByteSliceLength(_) | Operation::ByteSliceGet { .. } => {}
+                Operation::ByteSliceLength(_)
+                | Operation::ByteSliceGet { .. }
+                | Operation::StringFromStr(_)
+                | Operation::StringAsStr(_) => {}
                 Operation::Compare { ty, .. }
-                    if accepted(ty) && !matches!(ty, Type::ByteSlice | Type::Str) => {}
+                    if accepted(ty)
+                        && !matches!(ty, Type::ByteSlice | Type::Str | Type::String) => {}
                 Operation::Cast { value, target } => {
                     let Some(Type::UInt(source)) = function.value_type(BlockId(index), value)
                     else {
@@ -375,7 +379,9 @@ fn scalar_into(
                 Operation::Literal(Value::UInt { value, .. }) => unsigned::literal(value)?,
                 Operation::Literal(Value::Bool(b)) => Expr::boolean(b),
                 Operation::Literal(Value::Str(ref value)) => Expr::string(value.as_ref()),
-                Operation::Copy(v) => Expr::local(&vars[&v]),
+                Operation::Copy(v) | Operation::StringFromStr(v) | Operation::StringAsStr(v) => {
+                    Expr::local(&vars[&v])
+                }
                 Operation::ByteSliceLength(slice) => Expr::byte_slice_length(&vars[&slice]),
                 Operation::ByteSliceGet {
                     slice,
@@ -566,7 +572,7 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
         })
     });
     let accepted = |ty: Type| {
-        matches!(ty, Type::Unit | Type::Bool | Type::UInt(_))
+        matches!(ty, Type::Unit | Type::Bool | Type::UInt(_) | Type::String)
             || matches!(ty,Type::Record(id) if id.0<unit.records().len())
     };
     if unit

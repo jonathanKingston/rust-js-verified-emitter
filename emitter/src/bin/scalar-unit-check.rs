@@ -12,6 +12,7 @@ fn record_json(
         Value::ByteSlice(_) => {
             return Err("byte slice results require a separate diagnostic ABI".into());
         }
+        Value::String(value) => serde_json::Value::String(value.to_string()),
         Value::Str(_) => {
             return Err("string results require a separate diagnostic ABI".into());
         }
@@ -101,7 +102,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Ok(Value::UInt { value, .. }) => println!("{value}"),
             Ok(Value::Bool(value)) => println!("{value}"),
             Ok(Value::Unit) => println!("unit"),
-            Ok(value @ Value::Record(_)) => println!("{}", record_json(&unit, &value)?),
+            Ok(value @ (Value::Record(_) | Value::String(_))) => {
+                println!("{}", record_json(&unit, &value)?)
+            }
             Ok(Value::ByteSlice(_)) => {
                 return Err("byte slice results require a separate diagnostic ABI".into());
             }
