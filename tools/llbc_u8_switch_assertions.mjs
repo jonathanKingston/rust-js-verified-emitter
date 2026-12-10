@@ -22,5 +22,8 @@ export function checkBoundary(module){
  for(const name of names)for(const value of [hostile,'1',1n,undefined,null,true,NaN,Infinity,-1,256,0.5]){
   let error;try{module[name](value,1);}catch(caught){error=caught;}if(error?.constructor!==RangeError)throw Error('expected u8 RangeError '+name);
  }
+ for(const name of ['looping','byte_state'])for(const value of [hostile,'1',1n,undefined,null,true,NaN,Infinity,-1,2**32,0.5]){
+  let error;try{module[name](1,value);}catch(caught){error=caught;}if(error?.constructor!==RangeError)throw Error('expected u32 step RangeError '+name);
+ }
  if(touched!==0||module.boundary(-0)!==255||module.returning(-0)!==255)throw Error('byte boundary coerced or changed zero matching');
 }

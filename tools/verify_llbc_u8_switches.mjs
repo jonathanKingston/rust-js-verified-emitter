@@ -17,7 +17,7 @@ function invoke(args,{input,diagnostic}={}){
 }
 const installed=invoke(['rustup','target','list','--installed']).trim().split('\n');if(!installed.includes('wasm32-unknown-unknown'))throw Error(missingWasmDiagnostic.slice('Error: '.length));
 attempt=freshRunDirectory(output);console.log('Fresh LLBC U8 switch attempt: '+attempt);
-const inputs=['tools/verify_llbc_u8_switches.mjs','tools/llbc_u8_switch_fixture.rs','tools/llbc_u8_switch_bridge.rs','tools/llbc_u8_switch_native.rs','tools/llbc_u8_switch_wasm.rs','tools/llbc_u8_switch_assertions.mjs','tools/llbc_u8_switch_checks.mjs','tools/llbc_u8_switch_mutations.mjs','tools/lean_rejection.mjs','tools/llbc_unsigned_outputs.mjs'];
+const inputs=['tools/verify_llbc_u8_switches.mjs','tools/llbc_u8_switch_fixture.rs','tools/llbc_u8_switch_bridge.rs','tools/llbc_u8_switch_native.rs','tools/llbc_u8_switch_wasm.rs','tools/llbc_u8_switch_assertions.mjs','tools/llbc_u8_switch_checks.mjs','tools/llbc_u8_switch_mutations.mjs','tools/lean_rejection.mjs','tools/llbc_unsigned_outputs.mjs','dist/scalar.mjs'];
 const sourceInputHashes=Object.fromEntries(inputs.map(file=>[file,hash(path.join(root,file))]));
 invoke(['cargo','build','--locked','--manifest-path','emitter/Cargo.toml','--target-dir',target,'--bins']);
 const emit=path.join(target,'debug/scalar-unit-emit'),checker=path.join(target,'debug/scalar-unit-check'),legacy=path.join(target,'debug/llbc-emit-js');
@@ -28,7 +28,9 @@ const observations=text=>text.trimEnd().split('\n');
 const nativeInput=data=>data.map(row=>[row.name,...row.args].join(' ')).join('\n')+'\n';
 assert.deepEqual(observations(invoke([native],{input:nativeInput(rows)})),rows.map(row=>String(row.expected)));
 assert.deepEqual(observations(invoke([native],{input:nativeInput(bridgeRows)})),bridgeRows.map(row=>String(row.expected)));
-fs.copyFileSync(path.join(root,'dist/scalar.mjs'),path.join(attempt,'scalar.mjs'));
+const copiedRuntime=path.join(attempt,'scalar.mjs');
+fs.copyFileSync(path.join(root,'dist/scalar.mjs'),copiedRuntime);
+assert.equal(hash(copiedRuntime),sourceInputHashes['dist/scalar.mjs'],'runtime changed between source hash and copy');
 function extract(label,source,expectedProfile,targetName){
  const file=path.join(attempt,label+'.llbc');requireAbsent([file]);invoke([path.join(bundle,'charon'),'rustc','--preset=aeneas','--sysroot=default','--no-dedup-serialized-ast','--dest-file='+file,'--','--crate-name=llbc_u8_switch_fixture','--crate-type=lib','--edition=2024','-C','overflow-checks=on',...(targetName?['--target='+targetName]:[]),path.join(root,source)]);
  const data=JSON.parse(fs.readFileSync(file));assert.equal(data.charon_version,'0.1.336');assert.equal(data.has_errors,false);const targets=data.translated.target_information;assert.equal(targets.length,1);assert(targets[0].key.length>0);assert.equal(targets[0].value.target_pointer_size*8,expectedProfile);if(targetName)assert.equal(targets[0].key,targetName);return {file,data,target:targets[0].key};
@@ -49,8 +51,10 @@ for(const [label,profile,targetName] of [['host',64,null],['wasm32',32,'wasm32-u
  const types=path.join(attempt,label+'-types.mts');fs.writeFileSync(types,`import * as m from './${label}.mjs';const a:number=m.boundary(255);const b:number=m.looping(1,3);\n// @ts-expect-error primitive numeric byte\nm.boundary(1n);\n// @ts-expect-error numeric count\nm.byte_state(0,true);\n`);invoke(['node',path.join(root,'node_modules/typescript/bin/tsc'),'--noEmit','--strict','--module','NodeNext',types]);
  profiles.push({label,profile,target:extracted.target,sourceCases:rows.length,sourceControl:targetName?'genuine Rust wasm32 (handwritten bounded scalar adapters)':'native host Rust',legacyBridgeCases:256,legacyBridge:'separate handwritten public-U32/private-byte source; current preserved legacy emitter, not direct public byte ABI',oldPublicByteAbi:'strict expected refusal retained',strictSwitchMutations:refusals,sourceSha256:hash(extracted.file),bridgeSourceSha256:hash(bridge.file)});
 }
-const toolVersions={rustc:invoke(['rustc','--version','--verbose']),cargo:invoke(['cargo','--version']),node:process.version};
-const toolHashes=Object.fromEntries([emit,checker,legacy,path.join(bundle,'charon'),path.join(bundle,'charon-driver')].map(file=>[file,hash(file)]));
+const rustcBinary=invoke(['rustup','which','rustc']).trim();assert(fs.statSync(rustcBinary).isFile());
+const toolVersions={rustc:invoke([rustcBinary,'--version','--verbose']),cargo:invoke(['cargo','--version']),node:process.version};
+const toolHashes=Object.fromEntries([emit,checker,legacy,rustcBinary,path.join(bundle,'charon'),path.join(bundle,'charon-driver')].map(file=>[file,hash(file)]));
+const controlHashes={native:hash(native),wasm:hash(wasm),copiedRuntime:hash(copiedRuntime)};assert.equal(controlHashes.copiedRuntime,sourceInputHashes['dist/scalar.mjs']);
 const publishedFiles=publishProfiles(output,attempt,profiles);
-const report={complete:true,runDirectory:attempt,harnessSourceSha256:hash(fileURLToPath(import.meta.url)),sourceInputHashes,toolVersions,toolHashes,reports:profiles,publishedFiles,target32:'checked genuine extraction/Wasm',limits:'behavioral source/native/Wasm/Core/Oxc evidence; no source/TypeFact/native JS/Oxc preservation proof; no scanner/slice admission'};
+const report={complete:true,runDirectory:attempt,harnessSourceSha256:hash(fileURLToPath(import.meta.url)),sourceInputHashes,toolVersions,toolHashes,rustcBinary,controlHashes,reports:profiles,publishedFiles,target32:'checked genuine extraction/Wasm',limits:'behavioral source/native/Wasm/Core/Oxc evidence; no source/TypeFact/native JS/Oxc preservation proof; no scanner/slice admission'};
 const bytes=JSON.stringify(report,null,2)+'\n';fs.writeFileSync(path.join(attempt,'report.json'),bytes);fs.writeFileSync(path.join(output,'report.json'),bytes);console.log('LLBC U8 SWITCH SOURCE COMPLETE\n'+bytes);

@@ -55,7 +55,11 @@ pair publishes canonical fixtures, and the completed report is written last.
 This is not transactional I/O: the caller requires new completed report bytes,
 current controller/imported-helper/input hashes and all four output hashes.
 Missing pinned Wasm targets, resource/process failures or stale artifacts fail.
-Raw per-command streams/inputs and tool/compiler hashes are retained.
+Raw per-command streams/inputs and tool/compiler hashes are retained. The consumed
+`dist/scalar.mjs` produced by the preceding complete build is input-hash bound to
+its copied bridge runtime. Native/Wasm outputs and the actual rustup-resolved
+rustc executable are hashed; both byte and second-u32 step arguments receive
+noncoercive boundary checks.
 
 The durable wiring is **prepared/light-tested only**, not yet run through Cargo,
 actual extraction/native/Wasm/Node/TS/browser or the full gate. Its fixtures and

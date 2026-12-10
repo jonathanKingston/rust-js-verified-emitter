@@ -112,7 +112,7 @@ def verify_llbc_u8_switches(bundle, native_env):
               "tools/llbc_u8_switch_bridge.rs", "tools/llbc_u8_switch_native.rs",
               "tools/llbc_u8_switch_wasm.rs", "tools/llbc_u8_switch_assertions.mjs",
               "tools/llbc_u8_switch_checks.mjs", "tools/llbc_u8_switch_mutations.mjs",
-              "tools/lean_rejection.mjs", "tools/llbc_unsigned_outputs.mjs")
+              "tools/lean_rejection.mjs", "tools/llbc_unsigned_outputs.mjs", "dist/scalar.mjs")
     run_llbc_source_stage(bundle, native_env, inputs[0], "target/llbc-u8-switch-source",
                           inputs=inputs)
 

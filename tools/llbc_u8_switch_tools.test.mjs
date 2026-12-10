@@ -24,3 +24,10 @@ test('mandatory hooks retain strict guards, report-last publication and separate
  assert(!script.includes('rmSync'));assert(!script.includes('requireLeanSuccess'));
  const gate=fs.readFileSync(path.join(root,'tools/verify.py'),'utf8');assert(gate.includes('verify_llbc_u8_switches(args.aeneas_dir.resolve(), native_env)'));assert(gate.includes('LLBC U8 SWITCH PASS'));
 });
+
+test('second u32 argument boundary checks are noncoercive and full width',()=>{
+ const text=fs.readFileSync(path.join(root,'tools/llbc_u8_switch_assertions.mjs'),'utf8');
+ assert(text.includes("['looping','byte_state']"));assert(text.includes('module[name](1,value)'));assert(text.includes('2**32'));
+ const controller=fs.readFileSync(path.join(root,'tools/verify_llbc_u8_switches.mjs'),'utf8');
+ for(const needle of ['dist/scalar.mjs','hash(copiedRuntime)',"['rustup','which','rustc']",'rustcBinary,','native:hash(native)','wasm:hash(wasm)'])assert(controller.includes(needle),needle);
+});
