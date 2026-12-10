@@ -3,6 +3,7 @@
 //! Region identities are retained, never interpreted as a lifetime certificate.
 use crate::llbc as l;
 mod owner_liveness;
+mod reservation;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, String>;
@@ -259,6 +260,9 @@ fn signature(d: &l::Declaration) -> Result<(Vec<Shape>, Shape)> {
 /// Structural planning only; shared lowering additionally requires the stricter policy.
 /// Success is structural readiness, not borrow checking or translation validity.
 pub fn analyze(source: &l::Source, roots: &[l::Id]) -> Result<StoragePlan> {
+    analyze_impl(source, roots, false)
+}
+fn analyze_impl(source: &l::Source, roots: &[l::Id], disjoint: bool) -> Result<StoragePlan> {
     if source.has_errors
         || source.charon_version != "0.1.336"
         || source.translated.preset != "Aeneas"
@@ -390,7 +394,7 @@ pub fn analyze(source: &l::Source, roots: &[l::Id]) -> Result<StoragePlan> {
         {
             crate::scalar_core::lower(d).map_err(|e| format!("scalar dependency: {e}"))?;
         } else {
-            inspect(&body.body, &locals, &layouts, &decls, &mut plan)?;
+            inspect(&body.body, &locals, &layouts, &decls, &mut plan, disjoint)?;
         }
         queue.extend(plan.callees.iter().copied());
         plans.push(plan);
@@ -404,6 +408,7 @@ fn inspect(
     layouts: &BTreeMap<l::Id, Vec<Shape>>,
     decls: &BTreeMap<l::Id, &l::Declaration>,
     plan: &mut FunctionPlan,
+    disjoint: bool,
 ) -> Result<()> {
     let mut initialized: BTreeSet<_> = (1..=plan.parameters.len()).collect();
     let mut references: BTreeMap<l::Id, FlatPlace> = BTreeMap::new();
@@ -415,7 +420,17 @@ fn inspect(
         }
         match &s.kind {
             l::StatementKind::StorageLive(id) => {
-                if pending.is_some() && !matches!(locals.get(id), Some(Shape::U32 | Shape::Bool)) {
+                if pending.is_some()
+                    && !matches!(locals.get(id), Some(Shape::U32 | Shape::Bool))
+                    && !(disjoint
+                        && matches!(
+                            locals.get(id),
+                            Some(Shape::Reference {
+                                access: Access::Shared,
+                                ..
+                            })
+                        ))
+                {
                     return Err("non-scalar storage change during reservation".into());
                 }
                 if !locals.contains_key(id) {
@@ -448,7 +463,7 @@ fn inspect(
                 }
             }
             l::StatementKind::Assign(dest, l::Rvalue::Ref(b)) => {
-                if pending.is_some() {
+                if pending.is_some() && !(disjoint && matches!(b.kind, l::BorrowKind::Shared)) {
                     return Err("competing borrow during two-phase reservation".into());
                 }
                 validate_unit_metadata(b)?;
@@ -677,10 +692,11 @@ fn inspect(
 }
 
 /// Admission policy layered on the retained structural planner. One inherited
-/// writable capability is suspended by one explicit loan and restored only by
-/// its known closed call. No public references, callbacks or disjoint aliases.
+/// writable capability is suspended by explicit loans until its known closed
+/// call; one fresh disjoint local readonly argument may be prepared alongside it.
+/// No public references, arbitrary aliases, callbacks or reentrant calls.
 pub(crate) fn analyze_for_lowering(source: &l::Source, roots: &[l::Id]) -> Result<StoragePlan> {
-    let plan = analyze(source, roots)?;
+    let plan = analyze_impl(source, roots, true)?;
     let declarations: BTreeMap<_, _> = source
         .translated
         .fun_decls
@@ -702,27 +718,7 @@ pub(crate) fn analyze_for_lowering(source: &l::Source, roots: &[l::Id]) -> Resul
             .iter()
             .filter(|s| matches!(s, Shape::Reference { .. }))
             .collect();
-        if references.len() > 1
-            || references.iter().any(|s| {
-                !matches!(
-                    s,
-                    Shape::Reference {
-                        access: Access::Writable,
-                        ..
-                    }
-                )
-            })
-            || function
-                .parameters
-                .iter()
-                .any(|s| matches!(s, Shape::Record(_)))
-            || matches!(function.result, Shape::Record(_) | Shape::Reference { .. })
-        {
-            return Err(
-                "storage admission requires one private writable reference and scalar values"
-                    .into(),
-            );
-        }
+        reservation::check_parameters(function)?;
         check_region_binders(declaration, references.len())?;
         check_inherent_identity(declaration, &types)?;
         let l::Body::Structured(body) =
@@ -741,152 +737,7 @@ pub(crate) fn analyze_for_lowering(source: &l::Source, roots: &[l::Id]) -> Resul
                 return Err("storage local region is unknown or out of scope".into());
             }
         }
-        let mut owners = owner_liveness::OwnerLiveness::new(&body)?;
-        let mut reserved = None;
-        let mut chain = BTreeSet::new();
-        let mut live_references: BTreeSet<_> = function
-            .parameters
-            .iter()
-            .enumerate()
-            .filter_map(|(i, p)| matches!(p, Shape::Reference { .. }).then_some(i + 1))
-            .collect();
-        for (position, statement) in body.body.statements.iter().enumerate() {
-            owners.check(statement)?;
-            match &statement.kind {
-                l::StatementKind::Assign(dest, l::Rvalue::Ref(borrow)) => {
-                    if !matches!(borrow.kind, l::BorrowKind::Mut | l::BorrowKind::TwoPhaseMut) {
-                        return Err("storage admission refuses readonly loans".into());
-                    }
-                    let l::PlaceKind::Local(id) = dest.kind else {
-                        return Err("storage loan requires a local destination".into());
-                    };
-                    if id <= function.parameters.len()
-                        || live_references.contains(&id)
-                        || !chain.insert(id)
-                    {
-                        return Err("storage loan requires a fresh temporary capability".into());
-                    }
-                    if let Some(parent) = reserved
-                        && !matches!(&borrow.place.kind,l::PlaceKind::Projection(base,l::Projection::Deref) if matches!(base.kind,l::PlaceKind::Local(id) if id==parent))
-                    {
-                        return Err("storage admission refuses competing loans".into());
-                    }
-                    live_references.insert(id);
-                    reserved = Some(id);
-                }
-                l::StatementKind::Call(call) => {
-                    let l::Function::Regular(reference) = &call.call.func;
-                    let l::FunctionKind::Fun(id) = reference.kind;
-                    let callee = declarations.get(&id).ok_or("unknown storage callee")?;
-                    let regions = reference
-                        .generics
-                        .get("regions")
-                        .ok_or("storage call missing regions")?;
-                    if reference.generics.len() != 4
-                        || !["types", "const_generics", "trait_refs"]
-                            .iter()
-                            .all(|k| reference.generics.get(*k).is_some_and(Vec::is_empty))
-                        || regions.len() != callee.generics.get("regions").map_or(0, Vec::len)
-                        || regions.iter().any(|r| {
-                            r.as_object().is_none_or(|o| o.len() != 1)
-                                || r["Body"].as_u64().is_none_or(|n| n >= count)
-                        })
-                    {
-                        return Err("storage call region instantiation mismatch".into());
-                    }
-                    let mut consumed = vec![];
-                    for argument in &call.call.args {
-                        if let l::Operand::Move(place) | l::Operand::Copy(place, _) = argument
-                            && matches!(shape(place.ty.get())?, Shape::Reference { .. })
-                        {
-                            let l::Operand::Move(l::Place {
-                                kind: l::PlaceKind::Local(local),
-                                ..
-                            }) = argument
-                            else {
-                                return Err("storage call requires one explicit loan move".into());
-                            };
-                            consumed.push(*local);
-                        }
-                    }
-                    if consumed.len() > 1
-                        || (reserved.is_some() && consumed.as_slice() != reserved.as_slice())
-                        || (reserved.is_none() && !consumed.is_empty())
-                    {
-                        return Err("storage call must consume exactly its reserved loan".into());
-                    }
-                    for id in consumed {
-                        live_references.remove(&id);
-                    }
-                    chain.clear();
-                    reserved = None;
-                }
-                l::StatementKind::StorageLive(local) | l::StatementKind::StorageDead(local)
-                    if reserved.is_none() =>
-                {
-                    live_references.remove(local);
-                }
-                l::StatementKind::StorageLive(local) | l::StatementKind::StorageDead(local)
-                    if reserved.is_some() =>
-                {
-                    if !matches!(
-                        body.locals
-                            .locals
-                            .iter()
-                            .find(|l| l.index == *local)
-                            .map(|l| shape(l.ty.get()))
-                            .transpose()?,
-                        Some(Shape::U32 | Shape::Bool)
-                    ) {
-                        return Err(
-                            "storage reservation permits only scalar lifetime markers".into()
-                        );
-                    }
-                }
-                l::StatementKind::Assign(dest, l::Rvalue::Use(operand, _))
-                    if reserved.is_some() =>
-                {
-                    if !matches!(dest.kind, l::PlaceKind::Local(_))
-                        || !matches!(shape(dest.ty.get())?, Shape::U32 | Shape::Bool)
-                        || !matches!(
-                            operand,
-                            l::Operand::Const(_)
-                                | l::Operand::Move(l::Place {
-                                    kind: l::PlaceKind::Local(_),
-                                    ..
-                                })
-                                | l::Operand::Copy(
-                                    l::Place {
-                                        kind: l::PlaceKind::Local(_),
-                                        ..
-                                    },
-                                    _
-                                )
-                        )
-                    {
-                        return Err(
-                            "storage reservation permits only inert local scalar preparation"
-                                .into(),
-                        );
-                    }
-                }
-                l::StatementKind::Borrowck(l::Borrowck::FakeRead(place)) if reserved.is_some() => {
-                    if !matches!(place.kind, l::PlaceKind::Local(_))
-                        || !matches!(shape(place.ty.get())?, Shape::U32 | Shape::Bool)
-                    {
-                        return Err("storage reservation forbids reading a borrowed base".into());
-                    }
-                }
-                _ if reserved.is_some() => {
-                    return Err("storage reservation must end at its next typed call".into());
-                }
-                _ => {}
-            }
-            owners.observe(position, statement)?;
-        }
-        if reserved.is_some() {
-            return Err("storage loan is not consumed".into());
-        }
+        reservation::check(function, &body, count, &declarations)?;
     }
     fn visit(
         id: l::Id,

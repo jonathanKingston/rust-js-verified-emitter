@@ -1,0 +1,354 @@
+//! Source-only footprint checks. Readonly Core handles may alias writable ones;
+//! this policy admits a stronger closed-source premise only at checked calls.
+use super::*;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Origin {
+    Parameter(l::Id),
+    Owned(l::Id),
+}
+struct Loan {
+    leaf: l::Id,
+    origin: Origin,
+    start: usize,
+    chain: BTreeSet<l::Id>,
+}
+fn access(ty: &Shape) -> Option<Access> {
+    if let Shape::Reference { access, .. } = ty {
+        Some(*access)
+    } else {
+        None
+    }
+}
+pub(super) fn check_parameters(function: &FunctionPlan) -> Result<()> {
+    let refs: Vec<_> = function.parameters.iter().filter_map(access).collect();
+    if refs.iter().filter(|a| **a == Access::Writable).count() > 1
+        || refs.iter().filter(|a| **a == Access::Shared).count() > 1
+        || (refs.contains(&Access::Shared) && refs.as_slice() != [Access::Writable, Access::Shared])
+        || function
+            .parameters
+            .iter()
+            .any(|s| matches!(s, Shape::Record(_)))
+        || matches!(function.result, Shape::Record(_) | Shape::Reference { .. })
+    {
+        return Err("storage admission requires ordered private writable/readonly references and scalar values".into());
+    }
+    Ok(())
+}
+fn root(place: &l::Place) -> l::Id {
+    match &place.kind {
+        l::PlaceKind::Local(id) => *id,
+        l::PlaceKind::Projection(base, _) => root(base),
+        l::PlaceKind::Global(_) => usize::MAX,
+    }
+}
+fn origin(
+    place: &l::Place,
+    owned: &BTreeMap<l::Id, usize>,
+    references: &BTreeMap<l::Id, Origin>,
+    retired: &BTreeSet<l::Id>,
+) -> Result<Origin> {
+    match &place.kind {
+        l::PlaceKind::Local(id) if owned.contains_key(id) => Ok(Origin::Owned(*id)),
+        l::PlaceKind::Projection(base, l::Projection::Deref)
+            if matches!(base.kind, l::PlaceKind::Local(_)) =>
+        {
+            let id = root(base);
+            if retired.contains(&id) {
+                return Err("readonly temporary used after its consuming call".into());
+            }
+            references
+                .get(&id)
+                .copied()
+                .ok_or("borrow has no checked storage origin".into())
+        }
+        _ => Err("borrow requires a checked owned local or reference origin".into()),
+    }
+}
+fn read_places(value: &l::Rvalue) -> Vec<&l::Place> {
+    fn operand(v: &l::Operand) -> Option<&l::Place> {
+        match v {
+            l::Operand::Copy(p, _) | l::Operand::Move(p) => Some(p),
+            _ => None,
+        }
+    }
+    match value {
+        l::Rvalue::Use(o, _) | l::Rvalue::UnaryOp(_, o) => operand(o).into_iter().collect(),
+        l::Rvalue::BinaryOp(_, a, b) => [operand(a), operand(b)].into_iter().flatten().collect(),
+        l::Rvalue::Aggregate(_, values) => values.iter().filter_map(operand).collect(),
+        l::Rvalue::Discriminant(p) => vec![p],
+        l::Rvalue::Ref(b) => vec![&b.place],
+    }
+}
+pub(super) fn check(
+    function: &FunctionPlan,
+    body: &l::StructuredBody,
+    count: u64,
+    declarations: &BTreeMap<l::Id, &l::Declaration>,
+) -> Result<()> {
+    let locals: BTreeMap<_, _> = body
+        .locals
+        .locals
+        .iter()
+        .map(|l| Ok((l.index, shape(l.ty.get())?)))
+        .collect::<Result<_>>()?;
+    let mut owners = super::owner_liveness::OwnerLiveness::new(body)?;
+    let mut origins: BTreeMap<_, _> = function
+        .parameters
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| access(p).map(|_| (i + 1, Origin::Parameter(i + 1))))
+        .collect();
+    let mut live: BTreeSet<_> = origins.keys().copied().collect();
+    let mut retired = BTreeSet::new();
+    let mut owned = BTreeMap::new();
+    let mut reconstructed = BTreeSet::new();
+    let mut writable: Option<Loan> = None;
+    let mut readonly: Option<Loan> = None;
+    for (position, statement) in body.body.statements.iter().enumerate() {
+        owners.check(statement)?;
+        let used: Vec<_> = match &statement.kind {
+            l::StatementKind::Assign(p, r) => std::iter::once(p).chain(read_places(r)).collect(),
+            l::StatementKind::Borrowck(l::Borrowck::FakeRead(p)) => vec![p],
+            l::StatementKind::Call(call) => std::iter::once(&call.dest)
+                .chain(call.call.args.iter().filter_map(|o| match o {
+                    l::Operand::Move(p) | l::Operand::Copy(p, _) => Some(p),
+                    _ => None,
+                }))
+                .collect(),
+            _ => vec![],
+        };
+        if used.iter().any(|p| retired.contains(&root(p))) {
+            return Err("readonly temporary used after its consuming call".into());
+        }
+        match &statement.kind {
+            l::StatementKind::Assign(dest, l::Rvalue::Ref(borrow)) => {
+                let l::PlaceKind::Local(id) = dest.kind else {
+                    return Err("storage loan requires a local destination".into());
+                };
+                if id <= function.parameters.len() || live.contains(&id) {
+                    return Err("storage loan requires a fresh temporary capability".into());
+                }
+                let source = origin(&borrow.place, &owned, &origins, &retired)?;
+                match borrow.kind {
+                    l::BorrowKind::Mut | l::BorrowKind::TwoPhaseMut => {
+                        if readonly.is_some() {
+                            return Err(
+                                "writable reservation cannot change during readonly preparation"
+                                    .into(),
+                            );
+                        }
+                        if let Some(parent) = &mut writable {
+                            if !matches!(&borrow.place.kind,l::PlaceKind::Projection(base,l::Projection::Deref) if root(base)==parent.leaf)
+                                || source != parent.origin
+                                || !parent.chain.insert(id)
+                            {
+                                return Err("storage admission refuses competing loans".into());
+                            }
+                            parent.leaf = id;
+                        } else {
+                            writable = Some(Loan {
+                                leaf: id,
+                                origin: source,
+                                start: position,
+                                chain: BTreeSet::from([id]),
+                            });
+                        }
+                    }
+                    l::BorrowKind::Shared => {
+                        let parent = writable
+                            .as_ref()
+                            .ok_or("readonly argument requires an active writable reservation")?;
+                        if source == parent.origin {
+                            return Err(
+                                "readonly argument aliases the reserved writable origin".into()
+                            );
+                        }
+                        if let Some(shared) = &mut readonly {
+                            if !matches!(&borrow.place.kind,l::PlaceKind::Projection(base,l::Projection::Deref) if root(base)==shared.leaf)
+                                || source != shared.origin
+                                || !shared.chain.insert(id)
+                            {
+                                return Err(
+                                    "readonly argument must reborrow its checked leaf".into()
+                                );
+                            }
+                            shared.leaf = id;
+                        } else {
+                            let Origin::Owned(local) = source else {
+                                return Err(
+                                    "readonly argument requires a fresh disjoint owned local"
+                                        .into(),
+                                );
+                            };
+                            if reconstructed.contains(&local) {
+                                return Err(
+                                    "disjoint owned record must have one fresh construction".into(),
+                                );
+                            }
+                            if local <= function.parameters.len()
+                                || owned
+                                    .get(&local)
+                                    .is_none_or(|created| *created >= parent.start)
+                            {
+                                return Err("readonly local must be constructed before writable reservation".into());
+                            }
+                            // All source records are flat and all value moves/aliases
+                            // refuse. This owned local gets a fresh Core allocation.
+                            readonly = Some(Loan {
+                                leaf: id,
+                                origin: source,
+                                start: position,
+                                chain: BTreeSet::from([id]),
+                            });
+                        }
+                    }
+                    _ => return Err("unsupported storage loan kind".into()),
+                }
+                origins.insert(id, source);
+                live.insert(id);
+            }
+            l::StatementKind::Call(call) => {
+                let l::Function::Regular(reference) = &call.call.func;
+                let l::FunctionKind::Fun(id) = reference.kind;
+                let callee = declarations.get(&id).ok_or("unknown storage callee")?;
+                let regions = reference
+                    .generics
+                    .get("regions")
+                    .ok_or("storage call missing regions")?;
+                if reference.generics.len() != 4
+                    || !["types", "const_generics", "trait_refs"]
+                        .iter()
+                        .all(|k| reference.generics.get(*k).is_some_and(Vec::is_empty))
+                    || regions.len() != callee.generics.get("regions").map_or(0, Vec::len)
+                    || regions.iter().any(|r| {
+                        r.as_object().is_none_or(|o| o.len() != 1)
+                            || r["Body"].as_u64().is_none_or(|n| n >= count)
+                    })
+                {
+                    return Err("storage call region instantiation mismatch".into());
+                }
+                let mut consumed = vec![];
+                for argument in &call.call.args {
+                    if let l::Operand::Move(p) | l::Operand::Copy(p, _) = argument
+                        && let Some(kind) = access(&shape(p.ty.get())?)
+                    {
+                        let l::Operand::Move(l::Place {
+                            kind: l::PlaceKind::Local(local),
+                            ..
+                        }) = argument
+                        else {
+                            return Err("storage call requires one explicit loan move".into());
+                        };
+                        if retired.contains(local) {
+                            return Err("readonly temporary used after its consuming call".into());
+                        }
+                        consumed.push((kind, *local));
+                    }
+                }
+                let expected: Vec<_> = writable
+                    .as_ref()
+                    .map(|l| (Access::Writable, l.leaf))
+                    .into_iter()
+                    .chain(readonly.as_ref().map(|l| (Access::Shared, l.leaf)))
+                    .collect();
+                if consumed != expected {
+                    return Err("storage call must consume exactly its reserved loan".into());
+                }
+                if let Some(shared) = readonly.take() {
+                    retired.extend(shared.chain.iter().copied());
+                }
+                for (_, id) in consumed {
+                    live.remove(&id);
+                    origins.remove(&id);
+                    retired.remove(&id);
+                }
+                writable = None;
+            }
+            l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id) => {
+                if writable.is_some() {
+                    let scalar = matches!(locals.get(id), Some(Shape::U32 | Shape::Bool));
+                    let new_readonly = matches!(statement.kind, l::StatementKind::StorageLive(_))
+                        && matches!(
+                            locals.get(id),
+                            Some(Shape::Reference {
+                                access: Access::Shared,
+                                ..
+                            })
+                        )
+                        && *id > function.parameters.len()
+                        && !live.contains(id)
+                        && !retired.contains(id);
+                    if !scalar && !new_readonly {
+                        return Err("storage reservation permits only scalar or fresh readonly lifetime markers".into());
+                    }
+                }
+                if matches!(statement.kind, l::StatementKind::StorageLive(_))
+                    && retired.contains(id)
+                {
+                    return Err("readonly temporary must end before reuse".into());
+                }
+                live.remove(id);
+                origins.remove(id);
+                retired.remove(id);
+            }
+            l::StatementKind::Assign(dest, l::Rvalue::Use(operand, _)) if writable.is_some() => {
+                if !matches!(dest.kind, l::PlaceKind::Local(_))
+                    || !matches!(shape(dest.ty.get())?, Shape::U32 | Shape::Bool)
+                    || !matches!(
+                        operand,
+                        l::Operand::Const(_)
+                            | l::Operand::Move(l::Place {
+                                kind: l::PlaceKind::Local(_),
+                                ..
+                            })
+                            | l::Operand::Copy(
+                                l::Place {
+                                    kind: l::PlaceKind::Local(_),
+                                    ..
+                                },
+                                _
+                            )
+                    )
+                {
+                    return Err(
+                        "storage reservation permits only inert local scalar preparation".into(),
+                    );
+                }
+            }
+            l::StatementKind::Borrowck(l::Borrowck::FakeRead(p)) if writable.is_some() => {
+                if !matches!(p.kind, l::PlaceKind::Local(_))
+                    || !matches!(shape(p.ty.get())?, Shape::U32 | Shape::Bool)
+                {
+                    return Err("storage reservation forbids reading a borrowed base".into());
+                }
+            }
+            _ if writable.is_some() => {
+                return Err("storage reservation must end at its next typed call".into());
+            }
+            l::StatementKind::Assign(
+                dest,
+                l::Rvalue::Aggregate(l::Aggregate::Adt(_, None, None), _),
+            ) if matches!(shape(dest.ty.get())?, Shape::Record(_)) => {
+                let l::PlaceKind::Local(id) = dest.kind else {
+                    return Err("fresh disjoint record requires a local constructor".into());
+                };
+                if id == 0 || id <= function.parameters.len() {
+                    return Err("fresh disjoint record requires an owned local".into());
+                }
+                // Preserve the old mutable-only policy for pre-borrow replacements;
+                // only a proposed disjoint readonly origin needs one constructor.
+                if owned.insert(id, position).is_some() {
+                    reconstructed.insert(id);
+                }
+            }
+            _ => {}
+        }
+        owners.observe(position, statement)?;
+    }
+    if writable.is_some() || readonly.is_some() {
+        return Err("storage loan is not consumed".into());
+    }
+    // Source metadata is read only. The implementation never turns region IDs
+    // or readonly access into a claim of global no-alias for Core references.
+    Ok(())
+}

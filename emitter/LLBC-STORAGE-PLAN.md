@@ -7,14 +7,27 @@ trait/Self/Alias/Opaque guards and public boundary restrictions intact. Core
 storage types and semantics are unchanged.
 
 The additional `analyze_for_lowering` policy admits only closed, acyclic private
-calls using at most one writable reference and scalar arguments/results. Every
-loan uses a fresh temporary and reaches its known call through only local scalar
-preparation. An adjacent reborrow may derive from the currently reserved leaf;
-parents remain suspended until that call completes. Competing bases, readonly
-argument preparation, reference copies/returns, callbacks and recursive capability
-calls refuse. Formal Free regions and local Body regions are separately checked;
+calls with at most one writable reference, at most one readonly reference, and
+scalar arguments/results. A readonly reference requires a writable one. Reference arguments occur in writable/readonly order. Every
+loan uses a fresh temporary and reaches its known call through only inert local
+scalar preparation and the checked readonly-loan sequence below. Adjacent mutable
+reborrows derive from the reserved leaf; parents remain suspended until the call
+completes. Formal Free regions and local Body regions are separately checked;
 matching integers do not establish a lifetime equivalence. Inherent method paths,
 Self identities, safe Rust ABI, region instantiation and unwind cleanup are checked.
+
+A writable reservation may additionally prepare a shared borrow and an immediate
+shared dereference-reborrow of one already-constructed, distinct owned flat local.
+The local must have one fresh constructor before the reservation. Source origin
+identity, rather than different nominal record IDs, establishes distinctness;
+the fixture deliberately uses the same `Cell` type for both records. Reference
+copies, forks, arbitrary incoming readonly aliases, writable retargeting during
+readonly preparation, reconstruction, interposed effects/calls and readonly
+parent use after the consuming call refuse. The original owner-epoch guard runs
+before every policy step, including reads through retired or dead-owner aliases.
+Readonly parameters are a conditional closed-call premise, not a global no-alias
+property of Core handles. Public references, callbacks and recursive capability
+calls remain refused.
 
 Address-taken flat u32/bool records use the existing Core record handles. The
 source local remains logically a record; its live environment stores the actual
@@ -35,11 +48,24 @@ retained state after overflow without adding a public reference interface.
 checks, source/tool/output hashes and report-last publication. Its private export
 is test-only; the generated public module remains scalar-only.
 
+`tools/llbc_disjoint_loans_fixture.rs` is the separate actual-source consumer:
+a two-phase writable reborrow, followed by a fresh owned local shared borrow and
+shared dereference-reborrow, then a known private call. This matches the operand
+order observed in the retained full TodoMVC `on_event` declaration, but admits no
+public App ABI or composite App storage. Snapshot host wire is unrelated and
+remains outside this slice. `tools/verify_llbc_disjoint_loans.mjs` compares both
+records in native/Core/private-JS observers, checks the public scalar result,
+and rejects same-origin aliases, readonly escape/retirement, phase, metadata,
+reinitialization and cleanup mutants with exact exit1 and absent paired outputs.
+The original mutable-reborrow fixture and every lifetime control remain separate.
+
 No new source or heap preservation theorem is claimed. Existing CoreRecordStorage
 and CoreStorageEffects models describe conditional alias/error semantics. Actual
 source lifetime/borrow planning, TypeFacts, native array ownership/prototypes,
 Oxc output and frontend-to-Core preservation remain open bridges. Passing native,
-Core and Node comparisons does not close these obligations.
+Core and Node comparisons does not close these obligations. The unchanged
+CoreRecordStorage, CoreStorageEffects and LlbcOwnerLiveness models are reused;
+there is no new theorem connecting this source provenance checker to Core.
 
 ## Retained preparation provenance
 
