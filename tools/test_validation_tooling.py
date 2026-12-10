@@ -70,6 +70,7 @@ class FocusedTests(unittest.TestCase):
         self.assertTrue(all("-DwarningAsError=true" in c.args[0] for c in calls))
         self.assertEqual(len({c.kwargs["env"]["LEAN_PATH"] for c in calls}), 1)
         self.assertIn("CoreScalarJs", validate.MODELS)
+        self.assertEqual(validate.MODELS[:2], ("CoreScalar", "CoreUnsignedValues"))
         self.assertLess(validate.MODELS.index("CoreAddJs"), validate.MODELS.index("CoreScalarJs"))
         self.assertFalse(Path(calls[0].kwargs["env"]["LEAN_PATH"]).exists())
 

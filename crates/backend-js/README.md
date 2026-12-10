@@ -190,3 +190,60 @@ fixture use handbuilt Core, clearly separate from frontend extraction. The LLBC 
 now lowers its supported scalar and by-value record loops to this control;
 shared Aeneas `loop`/`ControlFlow` admission remains open. See `proof/CoreControl.lean` for
 initial conditional simulation laws and the remaining proof gaps.
+
+## Typed unsigned values (backend-only admission)
+
+The general `lower_scalar_private` / `lower_unit` APIs now admit existing Core
+`u8`, `u32`, and explicitly profiled `usize` literals, copies, comparisons and
+unsigned casts, including closed calls, cyclic transfers and immutable record
+fields/results. This change leaves both source frontends' admission unchanged.
+The dedicated `lower_checked_u32_add` API retains its narrow admission and output.
+Existing u32 checked add/sub lowering is unchanged. Other arithmetic still
+refuses, including unused operations and operations in unreachable blocks.
+
+Core has no separate `UInt::U64` variant. This stage adds no u64/u128 Core type
+or corresponding shared-frontend admission. Only `usize` under the explicit
+64-bit profile uses the wide lane below; the u128 AST literal constructor is
+syntax capability, not another admitted Core integer type.
+
+The representation contract is:
+
+- u8, u32 and usize32 use bounded primitive Numbers.
+- usize64 uses Number through 9007199254740991 and BigInt above that threshold.
+- Public handbuilt-Core usize64 arguments admit nonnegative safe Numbers or
+  unsigned full-width BigInts. BigInt bounds are checked **before** conversion;
+  only small admitted BigInts convert to Number. Objects and coercible strings
+  refuse without calling user conversion hooks. u8/u32/usize32 reject BigInts.
+- Private callers must provide canonical values; this makes strict equality
+  valid without mixed-lane conversion. Relational operators also compare exact
+  canonical unsigned values across Number and BigInt lanes.
+- Identity and widening casts are copies, preserving Number `-0`. Narrowing is
+  modulo 256 or 2^32. Wide inputs branch on primitive BigInt, take the BigInt
+  remainder first, then convert that bounded result to Number. Number inputs
+  use exact unsigned remainder by a power of two. Number remainder retains `-0`.
+
+New guard helpers are emitted only when an exported parameter needs one. Cast
+helpers are deduplicated per function. Existing u32-only paths allocate no new
+symbols/helpers and retain their emitted bytes. Existing legacy private usize
+lowering uses bounded Numbers; this does not establish a legacy public usize ABI.
+No array/byte/slice primitives or additional arithmetic are claimed by this stage.
+
+`tests/unsigned.rs` contains explicitly handbuilt-Core fixtures, differential
+native Rust/Core/Node checks for both pointer profiles, all cast and comparison
+forms, boundary/seeded full-width samples, closed calls, cycles and immutable
+records, hostile inputs, signed zero and instrumented conversion ordering.
+They are behavioral checks, not extracted-Rust conformance certificates.
+`proof/CoreUnsignedValues.lean` models canonical encoding injectivity, ranges,
+strict equality and exact-domain narrowing using `CoreScalar.cast`. Its Nat
+model excludes signed zero. Actual validator/TypeFacts preservation, native
+JavaScript arithmetic/conversion and Oxc printing bridges remain open; these
+small model laws do not prove Rust-to-JavaScript compilation correctness.
+
+The small `unsigned-values` diagnostic example takes an explicit `32` or `64`
+pointer profile and emits synthetic validated Core through the backend. Its
+shared `tools/core_unsigned_checks.mjs` adapter checks canonical representations,
+full-width bounds before Number conversion, casts, hostile admission and signed
+zero in Node and `browser/core-unsigned-test.html`. The browser document imports
+`target/browser-fixtures/core-unsigned32.mjs` and `core-unsigned64.mjs`. These are
+handbuilt Core ABI checks, not extracted Rust or generated TypeScript; declaration
+frontend admission has not been widened by this work.

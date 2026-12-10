@@ -858,3 +858,73 @@ fn bigint_operators_use_native_exact_integer_semantics_and_owned_symbols() {
         BuildError::ForeignSymbol
     );
 }
+
+#[test]
+fn closed_unsigned_guards_and_bigint_conversion_keep_symbol_ownership() {
+    let mut module = ModuleBuilder::new();
+    let byte = module.symbol("byte").unwrap();
+    let arg = module.symbol("value").unwrap();
+    let size = module.symbol("size").unwrap();
+    let wide = module.symbol("value").unwrap();
+    let generated = module
+        .finish(
+            vec![
+                Stmt::function(
+                    &byte,
+                    vec![arg.clone()],
+                    vec![Stmt::check_u8(&arg), Stmt::return_(Expr::local(&arg))],
+                ),
+                Stmt::function(
+                    &size,
+                    vec![wide.clone()],
+                    vec![
+                        Stmt::check_usize_bigint64(&wide),
+                        Stmt::return_(Expr::is_bigint(&wide)),
+                    ],
+                ),
+            ],
+            vec![("byte".into(), byte), ("size".into(), size)],
+        )
+        .unwrap();
+    assert_eq!(generated.scopes().unresolved, vec!["Number", "RangeError"]);
+    assert_eq!(
+        run_module(
+            generated.source(),
+            r#"
+      let hooks=0;const hostile={valueOf(){hooks++;return 0}};
+      const rejects=(f,value)=>{try{f(value);throw Error('accepted')}catch(e){if(e.constructor!==RangeError)throw e}};
+      for(const n of [0,255])if(m.byte(n)!==n)throw Error('byte');
+      for(const n of [-1,256,1n,'1',hostile])rejects(m.byte,n);
+      for(const n of [0n,2n**64n-1n])if(m.size(n)!==true)throw Error('size');
+      for(const n of [-1n,2n**64n,1,'1',hostile])rejects(m.size,n);
+      if(hooks!==0)throw Error('coercion');console.log('guards pass');
+    "#
+        ),
+        "guards pass\n"
+    );
+    let mut local = ModuleBuilder::new();
+    let mut foreign = ModuleBuilder::new();
+    let f = foreign.symbol("value").unwrap();
+    let target = local.symbol("result").unwrap();
+    for expression in [Expr::is_bigint(&f), Expr::number_from_bigint(&f)] {
+        let mut m = ModuleBuilder::new();
+        let value = m.symbol("result").unwrap();
+        assert_eq!(
+            m.finish(vec![Stmt::constant(&value, expression)], vec![])
+                .unwrap_err(),
+            BuildError::ForeignSymbol
+        );
+    }
+    assert_eq!(
+        local
+            .finish(
+                vec![
+                    Stmt::check_usize_bigint64(&f),
+                    Stmt::constant(&target, Expr::boolean(true))
+                ],
+                vec![]
+            )
+            .unwrap_err(),
+        BuildError::ForeignSymbol
+    );
+}
