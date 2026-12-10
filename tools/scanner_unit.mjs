@@ -7,8 +7,9 @@ import {pathToFileURL} from 'node:url';
 import {beginAttempt, bindInputs, hashFile, legacyRuntime, publishScanner} from './scanner_unit_freshness.mjs';
 import {requireProcessSuccess} from './lean_rejection.mjs';
 import {scannerCases, observeScanner, checkScannerBoundary, checkScannerChangingLength} from './scanner_unit_cases.mjs';
-const [native, modulePath, legacyPath, checker, llbc, manifest, outputRoot, tscOverride, requestId] = process.argv.slice(2);
-if (!outputRoot) throw Error('usage: scanner_unit.mjs NATIVE MODULE LEGACY CHECKER LLBC MANIFEST OUTPUT TSC REQUEST_ID');
+const [native, modulePath, legacyPath, checker, llbc, manifest, outputRoot, tscOverride, requestId, frontend = 'llbc'] = process.argv.slice(2);
+assert(['llbc','aeneas'].includes(frontend), 'scanner frontend must be llbc or aeneas');
+if (!outputRoot) throw Error('usage: scanner_unit.mjs NATIVE MODULE LEGACY CHECKER LLBC MANIFEST OUTPUT TSC REQUEST_ID [llbc|aeneas]');
 const output = beginAttempt(outputRoot, requestId);
 const declarations = modulePath.replace(/\.mjs$/, '.d.mts');
 const tsc = tscOverride ?? new URL('../node_modules/typescript/bin/tsc', import.meta.url).pathname;
@@ -66,7 +67,7 @@ for (const input of cases) {
     }
   }
 }
-const actual = command([checker, 'llbc', llbc, manifest], coreRequests.join('\n') + '\n');
+const actual = command([checker, frontend, llbc, manifest], coreRequests.join('\n') + '\n');
 assert.equal(actual.length, coreExpected.length);
 actual.forEach((line, i) => assert.deepEqual(line === 'panic' ? line : JSON.parse(line), coreExpected[i], `Core transition ${i}`));
 fs.copyFileSync(modulePath, path.join(output, 'scanner.mjs'));
@@ -86,5 +87,5 @@ fs.writeFileSync(path.join(output, 'expected.json'), JSON.stringify(expected) + 
 fs.copyFileSync(new URL('./scanner_unit_cases.mjs', import.meta.url), path.join(output, 'scanner-cases.mjs'));
 fs.copyFileSync(legacyPath, path.join(output, 'legacy.mjs'));
 for (const name of ['scalar.mjs', 'scalar-add.mjs']) fs.copyFileSync(new URL('../dist/' + name, import.meta.url), path.join(output, name));
-publishScanner(outputRoot, output, {requestId, histories:cases.length, coreTransitions:actual.length, changingLengthControls, bindings});
-console.log(`Unchanged native Rust, legacy and shared LLBC/Core/Oxc scanner agree on ${cases.length} histories; ${actual.length} Core transitions and public boundary controls passed.`);
+publishScanner(outputRoot, output, {requestId, frontend, histories:cases.length, coreTransitions:actual.length, changingLengthControls, bindings});
+console.log(`Unchanged native Rust, legacy and shared ${frontend.toUpperCase()}/Core/Oxc scanner agree on ${cases.length} histories; ${actual.length} Core transitions and public boundary controls passed.`);
