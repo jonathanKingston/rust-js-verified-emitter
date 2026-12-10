@@ -20,6 +20,8 @@ fn check_declaration(declaration: &TypeDeclaration) -> Result<()> {
     let refusal = || "invalid standard Option declaration".to_string();
     if declaration.item_meta.is_local
         || declaration.item_meta.is_extern
+        || declaration.item_meta.lang_item.as_deref() != Some("Option")
+        || declaration.item_meta.diagnostic_item != "Option"
         || declaration.src != "Normal"
         || declaration.ptr_metadata != "None"
         || declaration.kind.as_object().is_none_or(|o| o.len() != 1)

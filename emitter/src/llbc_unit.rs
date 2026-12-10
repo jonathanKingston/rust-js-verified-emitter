@@ -33,6 +33,13 @@ pub fn lower_unit(
             return Err("duplicate LLBC global identity".into());
         }
     }
+    let option = l::option_schema::identify(source)?;
+    let option_declaration = source
+        .translated
+        .type_decls
+        .iter()
+        .flatten()
+        .find(|declaration| Some(declaration.def_id) == option);
     let mut records = RecordContext {
         shared_profile: Some(profile),
         byte_intrinsics,
@@ -40,6 +47,7 @@ pub fn lower_unit(
         vectors: vectors::Intrinsics::identify(source)?,
         enums: fieldless_enums::Enums::identify(source),
         promoted_globals,
+        option_declaration,
         ..RecordContext::default()
     };
     let mut order = vec![];
@@ -130,6 +138,11 @@ pub fn lower_unit(
         records: &mut RecordContext,
         pending: &mut Vec<l::Id>,
     ) -> Result<()> {
+        if let l::Type::Adt(adt) = t
+            && let Some(payload) = records.optional_payload(adt)?
+        {
+            return collect_type(payload.get(), types, records, pending);
+        }
         if let Some(element) = records.vectors.element(t)? {
             return collect_type(element.get(), types, records, pending);
         }

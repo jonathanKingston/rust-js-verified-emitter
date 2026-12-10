@@ -114,7 +114,12 @@ time (
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/moved-vector.llbc" \
         -- --crate-name=moved_vector_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_moved_vector_fixture.rs
     rustc --edition=2024 tools/llbc_moved_vector_native.rs -o "$staged/moved-vector-native"
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/optional-record.llbc" \
+        -- --crate-name=optional_record_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_optional_record_fixture.rs
+    rustc --edition=2024 tools/llbc_optional_record_native.rs -o "$staged/optional-record-native"
     cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter"
+    node tools/verify_llbc_optional_record.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/scalar-unit-check" "$staged/optional-record.llbc" "$staged/optional-record-native" "$staged"
     node tools/verify_llbc_moved_vector.mjs "$app/target/emitter/debug/scalar-unit-check" \
         "$staged/moved-vector.llbc" "$staged/todo.llbc" "$staged/moved-vector-native" "$staged"
     node tools/verify_llbc_promoted_str.mjs "$app/target/emitter/debug/scalar-unit-emit" "$staged/promoted-str.llbc" "$staged"

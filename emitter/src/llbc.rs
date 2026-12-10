@@ -304,7 +304,7 @@ pub enum Scalar {
 #[derive(Deserialize)]
 pub enum IntegerType {
     Unsigned(String),
-    Signed(IgnoredAny),
+    Signed(Value),
     #[serde(other)]
     Unsupported,
 }
@@ -451,7 +451,7 @@ pub enum IntegerConstant {
 
 #[derive(Deserialize)]
 pub enum Rvalue {
-    Use(Operand, IgnoredAny),
+    Use(Operand, Value),
     BinaryOp(BinaryOp, Operand, Operand),
     UnaryOp(UnaryOp, Operand),
     Ref(Borrow),
