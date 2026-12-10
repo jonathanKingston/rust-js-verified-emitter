@@ -34,7 +34,7 @@ export function checkProductAliases(stage,root,parent,env){
  for(const row of paths){
   mkdirSync(row.directory,{recursive:true});
   assert.equal(existsSync(row.doc),false);assert.equal(existsSync(row.certificate),false);
-  const args=['-DwarningAsError=true','--run',join(root,'proof/ExportAeneasScalar.lean'),'ProductAliasGuard','ProductAliasGuard.'+row.name,row.doc,row.certificate,'unit.json','--closed-calls','--nominal-types',join(fixture,'translation.json'),join(fixture,'source.llbc.json')];
+  const args=['-DwarningAsError=true','--run',join(root,'proof/RunAeneasScalar.lean'),'ProductAliasGuard','ProductAliasGuard.'+row.name,row.doc,row.certificate,'unit.json','--closed-calls','--nominal-types',join(fixture,'translation.json'),join(fixture,'source.llbc.json')];
   if(!row.sources){
    const result=spawnSync('lean',args,options);
    captureProcess(row.directory,'export',result);
