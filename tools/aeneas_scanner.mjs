@@ -5,7 +5,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {createHash, randomBytes} from 'node:crypto';
-import {requireProcessSuccess, requireKernelFalseClaim} from './lean_rejection.mjs';
+import {requireProcessSuccess, requireLeanSuccess, requireLeanRejection, requireKernelFalseClaim} from './lean_rejection.mjs';
+import {wrongScannerDecoder,wrongScannerHeader} from './aeneas_scanner_certificate.mjs';
+import {checkProfileRefusals} from './aeneas_scanner_controls.mjs';
 import {requireClosedCompletion} from './aeneas_completion.mjs';
 import {publishScanner, publishedNames, hashFile} from './scanner_unit_freshness.mjs';
 import {mutateProgramCertificate, withoutSourceProofs} from './aeneas_certificate.mjs';
@@ -75,6 +77,24 @@ try {
     fs.writeFileSync(cert,forged);
     requireKernelFalseClaim(invoke('coherent-source-negative','lean',[...flags,cert]),'Scanner changed newline source semantics');
   } finally {fs.writeFileSync(doc,originalJSON);fs.writeFileSync(cert,originalCert);}
+  try {
+    const decoder=wrongScannerDecoder(originalCert,namespace);
+    const prefix=path.join(out,'TypedDecoder.lean'),object=path.join(out,'TypedDecoder.olean');
+    fs.writeFileSync(prefix,decoder.prefix);assert(!fs.existsSync(object));
+    requireLeanSuccess(invoke('typed-decoder-prefix','lean',[...flags,'--root='+out,'-o',object,prefix]),'Scanner wrong decoder is well typed','AENEAS SCANNER TYPED DECODER PREFIX COMPLETE');assert(fs.existsSync(object));
+    fs.writeFileSync(cert,decoder.certificate);
+    requireKernelFalseClaim(invoke('typed-decoder-falseclaim','lean',[...flags,cert]),'Scanner wrong phase decoder');
+    const changedHeader=wrongScannerHeader(originalCert,originalJSON);
+    fs.writeFileSync(doc,changedHeader.json);fs.writeFileSync(cert,originalCert);
+    requireKernelFalseClaim(invoke('stale-header-byte-negative','lean',[...flags,cert]),'Scanner source header exact bytes');
+    fs.writeFileSync(cert,changedHeader.certificate);
+    requireClosedCompletion(invoke('coherent-header-byte-positive','lean',[...flags,cert]),changedHeader.certificate,'Coherent header byte/source certificate is not target preservation',2);
+    const refused=path.join(out,'wrong-header.mjs'),declarations=path.join(out,'wrong-header.d.mts');
+    assert(!fs.existsSync(refused)&&!fs.existsSync(declarations));
+    requireLeanRejection(invoke('coherent-header-profile-refusal',emitter,['aeneas',doc,manifest,refused]),'Coherent header operational profile refusal','scalar unit refused: Aeneas pointer admission requires explicit matching 64-bit source and Lean widths');
+    assert(!fs.existsSync(refused)&&!fs.existsSync(declarations));
+  } finally {fs.writeFileSync(doc,originalJSON);fs.writeFileSync(cert,originalCert);}
+  report.profileRefusals=checkProfileRefusals({out:path.join(out,'profile-refusals'),document:json,manifest:JSON.parse(fs.readFileSync(manifest)),emitter,invoke});
   report.header=header;report.files=Object.fromEntries(['unit.json','Artifact.lean','manifest.json','scanner.mjs','scanner.d.mts'].map(n=>[n,sha(path.join(out,n))]));
   report.complete=true;save();
   fs.writeFileSync(path.join(outputRoot,'latest-report.json'),JSON.stringify({run:out,...report},null,2)+'\n');

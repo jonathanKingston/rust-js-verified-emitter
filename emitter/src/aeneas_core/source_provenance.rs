@@ -126,7 +126,12 @@ pub(crate) fn source_profile(
     ) {
         return Err("Aeneas source artifact byte binding mismatch".into());
     }
-    let source: llbc::Source = serde_json::from_str(&artifacts.llbc)
+    let source_json: Value = serde_json::from_str(&artifacts.llbc)
+        .map_err(|e| format!("Aeneas source artifact LLBC: {e}"))?;
+    if source_json.get("has_errors").and_then(Value::as_bool) != Some(false) {
+        return Err("unexpected Aeneas source artifact Charon format".into());
+    }
+    let source: llbc::Source = serde_json::from_value(source_json)
         .map_err(|e| format!("Aeneas source artifact LLBC: {e}"))?;
     if source.charon_version != "0.1.336"
         || source.has_errors
@@ -239,6 +244,27 @@ mod tests {
         let (mut doc, artifacts) = fixture(8);
         doc["source_target"]["unknown"] = json!(true);
         assert!(profile(&doc, Some(&artifacts)).is_err());
+    }
+    #[test]
+    fn pointer_source_requires_explicit_error_free_extraction() {
+        for value in [None, Some(Value::Null), Some(json!(true))] {
+            let (mut doc, mut artifacts) = fixture(8);
+            let mut llbc: Value = serde_json::from_str(&artifacts.llbc).unwrap();
+            match value {
+                Some(value) => llbc["has_errors"] = value,
+                None => {
+                    llbc.as_object_mut().unwrap().remove("has_errors");
+                }
+            }
+            artifacts.llbc = llbc.to_string();
+            doc["source_target"]["llbc_bytes"] = json!(artifacts.llbc.len());
+            doc["source_target"]["llbc_sha256"] =
+                json!(format!("{:x}", Sha256::digest(artifacts.llbc.as_bytes())));
+            assert_eq!(
+                profile(&doc, Some(&artifacts)).unwrap_err(),
+                "unexpected Aeneas source artifact Charon format"
+            );
+        }
     }
     #[test]
     fn malformed_target_tables_cannot_be_relabelled_by_hashes() {
