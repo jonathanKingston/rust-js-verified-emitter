@@ -15,13 +15,25 @@ const {requireClosedCompletion}=await import(pathToFileURL(root+'/tools/aeneas_c
 const flags=['-j1','-M4096','-DElab.async=false','-DwarningAsError=true'];
 const env={...process.env,LEAN_PATH:[source,stage,process.env.LEAN_PATH??''].join(':')};
 const rustEnv={...process.env};for(const k of ['DYLD_LIBRARY_PATH','DYLD_FALLBACK_LIBRARY_PATH','LD_LIBRARY_PATH'])delete rustEnv[k];
-const report={complete:false,scope:'Focused Linux scanner extraction/export/whole-positive diagnostic; not full verification',flags,platform:process.platform,arch:process.arch,leanPath:env.LEAN_PATH,models:[],commands:[]};
+const report={wholeFlags:null,wholeMemoryMiB:null,complete:false,scope:'Focused Linux scanner extraction/export/whole-positive diagnostic; not full verification',flags,platform:process.platform,arch:process.arch,leanPath:env.LEAN_PATH,models:[],commands:[]};
 const save=()=>fs.writeFileSync(out+'/report.json',JSON.stringify(report,null,2)+'\n');save();
+function memoryHeadroom() {
+ const read=p=>{try{return fs.readFileSync(p,'utf8').trim()}catch{return null}};
+ const info=read('/proc/meminfo')??'';
+ const amount=name=>{const m=info.match(new RegExp('^'+name+':\\s*(\\d+)', 'm'));return m?Math.floor(Number(m[1])/65536)*64:null;};
+ const limit=read('/sys/fs/cgroup/memory.max'),current=read('/sys/fs/cgroup/memory.current');
+ const cgroupLimitMiB=limit&&/^\d+$/.test(limit)?Math.floor(Number(limit)/67108864)*64:null;
+ const cgroupCurrentMiB=current&&/^\d+$/.test(current)?Math.ceil(Number(current)/67108864)*64:null;
+ const hostTotalMiB=amount('MemTotal'),hostAvailableMiB=amount('MemAvailable');
+ const cgroupAvailable=cgroupLimitMiB!==null&&cgroupCurrentMiB!==null?Math.max(0,cgroupLimitMiB-cgroupCurrentMiB):null;
+ const candidates=[hostAvailableMiB,cgroupAvailable].filter(n=>n!==null);
+ return {hostTotalMiB,hostAvailableMiB,cgroupLimitMiB,cgroupCurrentMiB,effectiveAvailableMiB:candidates.length?Math.min(...candidates):null};
+}
 function writeSafe(forced) {
  const last=report.commands.at(-1);
  const raw=last ? fs.readFileSync(last.stdout,'utf8')+'\n'+fs.readFileSync(last.stderr,'utf8') : '';
- let category=forced??'checking-failure';
- if(!forced){
+ let category=forced??report.safeFailure??'checking-failure';
+ if(!forced&&!report.safeFailure){
   if(/excessive memory consumption|memory_exception|maximum.*memory|out[ -]of[ -]memory/i.test(raw))category='memory-limit';
   else if(/stack overflow|stack exhausted|maximum recursion depth/i.test(raw))category='stack';
   else if(/bad_alloc|malloc\(|double free|corrupted size|allocation failure/i.test(raw))category='allocator';
@@ -33,9 +45,9 @@ function writeSafe(forced) {
  }
  const rounded=(field)=>Math.ceil(Math.max(0,...(last?.samples??[]).map(r=>Number.parseInt(r[field]??'0',10)||0))/65536)*64;
  const label=last?.label??'';
- const phase=label.startsWith('model-')?'model':label==='charon'||label==='aeneas'?'extraction':label==='compile-scanner'?'source-compile':label==='export-scanner'?'export':label==='whole-scanner-positive'?'whole-positive':'preflight';
+ const phase=report.safeFailure==='insufficient-headroom'?'preflight':label.startsWith('model-')?'model':label==='charon'||label==='aeneas'?'extraction':label==='compile-scanner'?'source-compile':label==='export-scanner'?'export':label==='whole-scanner-positive'?'whole-positive':'preflight';
  const allowedSignals=['SIGABRT','SIGSEGV','SIGKILL','SIGTERM','SIGINT','SIGBUS','SIGILL'];
- fs.writeFileSync(out+'/safe-summary.json',JSON.stringify({category,phase,exit:Number.isInteger(last?.status)?last.status:null,signal:last?.signal?(allowedSignals.includes(last.signal)?last.signal:'other-signal'):null,maxRssMiB:Math.max(rounded('VmRSS'),rounded('VmHWM')),maxSwapMiB:rounded('VmSwap')})+'\n');
+ fs.writeFileSync(out+'/safe-summary.json',JSON.stringify({category,phase,exit:Number.isInteger(last?.status)?last.status:null,signal:last?.signal?(allowedSignals.includes(last.signal)?last.signal:'other-signal'):null,maxRssMiB:Math.max(rounded('VmRSS'),rounded('VmHWM')),maxSwapMiB:rounded('VmSwap'),memoryLimitMiB:last?.argv?.includes('-M6144')?6144:last?.argv?.includes('-M5120')?5120:last?.argv?.includes('-M4096')?4096:null,...(report.beforeWholeMemory??memoryHeadroom())})+'\n');
 }
 async function invoke(label,command,args,customEnv=env){
  const prefix=out+'/processes/'+String(report.commands.length).padStart(3,'0')+'-'+label;
@@ -73,6 +85,13 @@ try{
  await run('export-scanner','lean',['-DwarningAsError=true','--run',root+'/proof/RunAeneasScalar.lean','Scanner','MarkdownModel.scan',source+'/unit.json',source+'/Artifact.lean','unit.json','--closed-calls','--source-target64',source+'/source-target.json',source+'/scanner.llbc',source+'/Scanner.lean']);
  const json=JSON.parse(fs.readFileSync(source+'/unit.json'));assert.deepEqual(json.functions.map(f=>f.name),['MarkdownModel.scan','MarkdownModel.scan_loop']);
  report.certificateSha256=hash(source+'/Artifact.lean');report.jsonSha256=hash(source+'/unit.json');save();
- requireClosedCompletion(await invoke('whole-scanner-positive','lean',[...flags,source+'/Artifact.lean']),fs.readFileSync(source+'/Artifact.lean','utf8'),'Focused actual Linux scanner source/header/bytes',2);
+ report.beforeWholeMemory=memoryHeadroom();save();
+ // Select once from measured aggregate availability. No retry or smaller-check substitution.
+ const available=report.beforeWholeMemory.effectiveAvailableMiB;
+ const selected=available!==null&&available>=6912?6144:available!==null&&available>=5888?5120:null;
+ if(selected===null){report.safeFailure='insufficient-headroom';throw Error('insufficient diagnostic headroom');}
+ const wholeFlags=flags.map(arg=>arg==='-M4096'?'-M'+selected:arg);
+ report.wholeMemoryMiB=selected;report.wholeFlags=wholeFlags;save();
+ requireClosedCompletion(await invoke('whole-scanner-positive','lean',[...wholeFlags,source+'/Artifact.lean']),fs.readFileSync(source+'/Artifact.lean','utf8'),'Focused actual Linux scanner source/header/bytes',2);
  report.complete=true;save();writeSafe('completed');
 }catch(error){report.failure=String(error);report.complete=false;save();writeSafe();process.exitCode=1;}
