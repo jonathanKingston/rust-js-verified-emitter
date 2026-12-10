@@ -59,3 +59,9 @@ test('closed matcher proofs expand metadata before simplification without auxili
  const exporter=read('proof/ExportAeneasScalar.lean');assert(exporter.includes('let unfold := if entry.matchers.isEmpty then'));assert(exporter.includes('else "  scalar_expand_matchers _root_." ++ entry.callee'));
  assert(!exporter.includes('entry.matchers.map (fun n => "_root_." ++ n.toString)'));assert(exporter.includes('unfold ++ sourceProofTactic entry.tree program simps'));assert(!exporter.includes('linter.auxLemma false'));
 });
+
+test('actual closed byte fixture pins the private extracted loop helper',()=>{
+ const harness=read('tools/aeneas_byte_matches.mjs');
+ for(const text of ["'ByteMatchSource.looping_loop'","assert.equal(document.functions.length,6)","publicFunctions:5,wholeLedgers:13,coherentLedgers:7","'Whole byte-match source/byte certificate',functionCount","'Coherent byte-match bytes',functionCount,'callee-only'"])assert(harness.includes(text),text);
+ assert(harness.includes("exports:names.map((name,functionId)=>({name,function:functionId}))"));
+});

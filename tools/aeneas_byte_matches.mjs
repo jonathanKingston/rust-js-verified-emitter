@@ -14,7 +14,7 @@ import {names,requests,checkBoundary} from './aeneas_byte_matches_checks.mjs';
 const [stage,root,bundle,...options]=process.argv.slice(2);assert(stage&&root&&bundle);assert(options.every(x=>x==='--capture-only'));
 const outputRoot=join(root,'target/aeneas-byte-matches');mkdirSync(outputRoot,{recursive:true});const out=mkdtempSync(join(outputRoot,'run-'));mkdirSync(join(out,'processes'));
 const h=p=>createHash('sha256').update(readFileSync(p)).digest('hex');
-const report={scope:'Fresh U8-match source cohort; not productionU8-public-ABI parity, scanner support or timing',complete:false,sourceFunctions:5,wholeLedgers:11,coherentLedgers:6,cases:0,commands:[],sourceHashes:{}};
+const report={scope:'Fresh U8-match source cohort; not productionU8-public-ABI parity, scanner support or timing',complete:false,sourceFunctions:6,publicFunctions:5,wholeLedgers:13,coherentLedgers:7,cases:0,commands:[],sourceHashes:{}};
 for(const file of['proof/ExportAeneasScalar.lean','proof/RunAeneasScalar.lean','proof/AeneasScalarMatcher.lean','tools/aeneas_byte_matches_fixture.rs','tools/aeneas_byte_matches_native.rs','tools/aeneas_byte_matches_checks.mjs'])report.sourceHashes[file]=h(join(root,file));
 const save=()=>writeFileSync(join(out,'report.json'),JSON.stringify(report,null,2)+'\n');save();
 const flags=['-j1','-M4096','-DElab.async=false','-DwarningAsError=true'];
@@ -66,8 +66,8 @@ run_meta Lean.logInfo "BYTE MATCH MALFORMED INPUT MODULE COMPLETE"
  }
  if(options.includes('--capture-only')){report.captureOnly=true;report.syntheticWrappedSourcePositives=2;save();console.log('U8 NORMALIZED PATTERN CAPTURED '+out);process.exit(0);}
  const doc=join(out,'unit.json'),cert=join(out,'Artifact.lean');run('export','lean',exportArgs('ByteMatches',names.map(n=>'ByteMatchSource.'+n).join(','),doc,cert));
- const json=readFileSync(doc,'utf8'),proof=readFileSync(cert,'utf8'),document=JSON.parse(json);assert.equal(document.functions.length,5);assert.deepEqual(document.functions.map(f=>f.name),names.map(n=>'ByteMatchSource.'+n));
- requireClosedCompletion(invoke('whole','lean',[...flags,cert]),proof,'Whole byte-match source/byte certificate',5);
+ const json=readFileSync(doc,'utf8'),proof=readFileSync(cert,'utf8'),document=JSON.parse(json);const expected=[...names.map(n=>'ByteMatchSource.'+n),'ByteMatchSource.looping_loop'];assert.equal(document.functions.length,6);assert.deepEqual(document.functions.map(f=>f.name),expected);const functionCount=document.functions.length;
+ requireClosedCompletion(invoke('whole','lean',[...flags,cert]),proof,'Whole byte-match source/byte certificate',functionCount);
  try{
   writeFileSync(doc,json+' ');requireKernelFalseClaim(invoke('wrong-bytes','lean',[...flags,cert]),'Stale byte document');writeFileSync(doc,json);
   const termFrom='(.byteLiteral ⟨0, by decide⟩)',termTo='(.byteLiteral ⟨2, by decide⟩)',jsonFrom='["byte_literal",0]',jsonTo='["byte_literal",2]';
@@ -75,7 +75,7 @@ run_meta Lean.logInfo "BYTE MATCH MALFORMED INPUT MODULE COMPLETE"
   // Preserve exact document formatting; only the selected first function changes.
   const head=json.indexOf(jsonFrom);assert(head>=0);const forgedJSON=json.slice(0,head)+jsonTo+json.slice(head+jsonFrom.length);assert.deepEqual(JSON.parse(forgedJSON),changed);
   writeFileSync(cert,forged);requireKernelFalseClaim(invoke('stale-ir','lean',[...flags,cert]),'Changed IR with unchanged document');
-  writeFileSync(doc,forgedJSON);const byteOnly=withoutSourceProofs(forged);writeFileSync(cert,byteOnly);requireClosedCompletion(invoke('coherent-bytes','lean',[...flags,cert]),byteOnly,'Coherent byte-match bytes',5,'callee-only');
+  writeFileSync(doc,forgedJSON);const byteOnly=withoutSourceProofs(forged);writeFileSync(cert,byteOnly);requireClosedCompletion(invoke('coherent-bytes','lean',[...flags,cert]),byteOnly,'Coherent byte-match bytes',functionCount,'callee-only');
   writeFileSync(cert,forged);requireKernelFalseClaim(invoke('coherent-source','lean',[...flags,cert]),'Wrong selected tag/source equality');
   writeFileSync(doc,json);
   const resolver=proof.split('\n').filter(line=>line.includes('| "ByteMatchSource.boundary", '));assert.equal(resolver.length,1);assert.equal(resolver[0].split('(.byte p0)').length,2);const wrong=proof.replace(resolver[0],resolver[0].replace('(.byte p0)','(.uint p0)'));assert.notEqual(wrong,proof);writeFileSync(cert,wrong);requireKernelFalseClaim(invoke('wrong-decoder','lean',[...flags,cert]),'Wrong byte argument decoder');

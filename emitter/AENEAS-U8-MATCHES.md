@@ -88,3 +88,11 @@ refusal evidence. `tools/fixtures/aeneas-u8-matcher-focused.json` binds raw rece
 source/tool/artifact hashes. Existing dependency sources/models were reused
 read-only from accepted4e with current hashes; no old receipt was rebranded.
 The full source/native/JS/TS/forgery/regression stage above remains pending.
+
+The first current-prefix actual Rust probe exposed the real closed inventory:
+five public roots plus extracted private `ByteMatchSource.looping_loop`, six
+functions total. Its kernel printed all13 named ledgers with normal exit0; the
+strict guard rejected the prepared count5, so attempt01 is INVALID harness
+classification, not a whole-suite pass. The corrected harness pins all six
+identities and requires13 whole/7 coherent-byte ledgers while exporting only
+the five roots. Source/compiler/proof-template code did not change.
