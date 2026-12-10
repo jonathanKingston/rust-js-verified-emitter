@@ -187,8 +187,10 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
     let .lit (.natVal n) := n | throwError "expected u8 literal"
     if h : n < 256 then return .byteLiteral ⟨n,h⟩ else throwError "u8 literal out of range"
   if head e ``Aeneas.Std.Slice.len 2 then
-    unless (← scalar (← inferType e.getAppArgs[1]!)) == .bytes do throwError "expected Slice U8 length operand"
-    return .byteSliceLength (← expression ctx (fuel-1) e.getAppArgs[1]! (some .bytes))
+    unless (← scalar e.getAppArgs[0]!) == .u8 do throwError "expected Slice U8 length element"
+    let slice ← expression ctx (fuel-1) e.getAppArgs[1]! (some .bytes)
+    unless (← operandType ctx slice) == .bytes do throwError "expected Slice U8 length operand"
+    return .byteSliceLength slice
   if head e ``Aeneas.Std.UScalar.cast 3 then
     let args := e.getAppArgs
     unless args[0]! == mkConst ``Aeneas.Std.UScalarTy.U8 || args[0]! == mkConst ``Aeneas.Std.UScalarTy.U32 do
@@ -318,7 +320,7 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
   let e := e.consumeMData
   let a := e.getAppArgs
   if head e ``Aeneas.Std.Slice.index_usize 3 then
-    unless (← scalar (← inferType a[1]!)) == .bytes do throwError "expected Slice U8 index operand"
+    unless (← scalar a[0]!) == .u8 do throwError "expected Slice U8 index element"
     let slice ← expression ctx (fuel-1) a[1]! (some .bytes)
     let index ← expression ctx (fuel-1) a[2]! (some .usize)
     unless (← operandType ctx slice) == .bytes && (← operandType ctx index) == .usize do
