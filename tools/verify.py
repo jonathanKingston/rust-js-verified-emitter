@@ -36,6 +36,7 @@ def verify_browser(chrome, no_sandbox, profile):
             root = f"http://127.0.0.1:{server.server_port}"
             checks = [
                 ("browser/core-storage-test.html", "CORE STORAGE PASS", "Chromium passed handbuilt Core private storage, snapshots, read-only aliases and unsigned representation lanes."),
+                ("browser/core-arrays-test.html", "CORE ARRAYS PASS", "Chromium passed handbuilt Core private immutable arrays across four scalar lanes, full-width bounds and snapshot isolation."),
                 ("browser/core-unsigned-test.html", "CORE UNSIGNED PASS", "Chromium passed synthetic Core unsigned ABI for explicit 32/64 profiles, canonical scalars, casts, noncoercion and bounds-before-conversion."),
                 ("browser/aeneas-loops-test.html", "AENEAS LOOPS PASS", "Chromium passed actual Aeneas source loops, simultaneous swaps, captured overflow and public boundaries."),
                 ("browser/llbc-loops-test.html", "LLBC LOOPS PASS", "Chromium passed freshly extracted LLBC loops, nested jumps, initialization, calls and records."),
@@ -418,6 +419,7 @@ def verify_all(args):
     run(["bash", "tools/build.sh", args.aeneas_dir.resolve()])
     print("Lean checked scalar emission, LLBC checked addition, scalar branching, Rust model proofs, "
           "the counter JavaScript translation certificate, and the DOM boundary model.", flush=True)
+    run(["node", "tools/verify_core_arrays.mjs"])
     run(["node", "tools/scalars.mjs"])
     run(["node", "tools/verify_core_storage.mjs"])
     run(["node", "tools/dom_boundary.mjs"])
