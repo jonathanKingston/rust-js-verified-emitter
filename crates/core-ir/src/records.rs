@@ -37,6 +37,7 @@ impl RecordValue {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecordError {
+    ByteSliceField { record: RecordId, field: usize },
     ReferenceField { record: RecordId, field: usize },
     UnknownRecord(RecordId),
     DuplicateField { record: RecordId, name: String },
@@ -56,6 +57,12 @@ pub(crate) fn validate_layouts(layouts: &[RecordLayout]) -> Result<(), RecordErr
     for (i, layout) in layouts.iter().enumerate() {
         let mut names = BTreeSet::new();
         for (index, field) in layout.fields.iter().enumerate() {
+            if field.ty == Type::ByteSlice {
+                return Err(RecordError::ByteSliceField {
+                    record: RecordId(i),
+                    field: index,
+                });
+            }
             if matches!(field.ty, Type::RecordRef { .. }) {
                 return Err(RecordError::ReferenceField {
                     record: RecordId(i),
@@ -128,6 +135,11 @@ pub(crate) fn check_value(
             }
             Value::UInt { ty, value } => {
                 if u128::from(*value) >= ty.modulus(profile) {
+                    return Err(ValueError::Range);
+                }
+            }
+            Value::ByteSlice(bytes) => {
+                if bytes.len() as u128 > u128::from(u32::MAX) {
                     return Err(ValueError::Range);
                 }
             }
