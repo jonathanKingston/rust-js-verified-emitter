@@ -1,4 +1,4 @@
-import AeneasScalar
+import AeneasCalls
 import Lean
 
 /- Proof construction only: simplification followed by definitional equality on
@@ -44,6 +44,31 @@ elab "scalar_expand_matchers" root:ident : tactic => do
   if matchers.isEmpty then throwError "no scalar matchers found"
   deltaTarget #[rootName]
   deltaTarget matchers
+
+/- A bounded proof-construction attempt, not a source admission rule. Unclosed
+focused goals restore the complete tactic state before the original fallback.
+Runtime, interrupt and internal exceptions must never become fallback evidence. -/
+namespace AeneasScalarProof
+def tryFocused (focused : TacticM Unit) : TacticM Bool := do
+  try
+    focused
+    return (← getGoals).isEmpty
+  catch error =>
+    if error.isRuntime || error.isInterrupt then throw error
+    match error with
+    | .internal .. => throw error
+    | _ => return false
+end AeneasScalarProof
+
+elab "scalar_return_finish" "[" program:ident "]" "[" decls:ident,* "]" : tactic => do
+  let saved ← Tactic.saveState
+  let closed ← AeneasScalarProof.tryFocused do
+    evalTactic (← `(tactic| simp only [$program:ident, AeneasScalar.evalCalls,
+      AeneasScalar.evalExpr, Aeneas.Std.pure_tc_eq, Aeneas.Std.bind_tc_eq, Aeneas.Std.bind_ok,
+      List.getElem?_cons_succ, List.getElem?_cons_zero]))
+  unless closed do
+    saved.restore (restoreInfo := true)
+    evalTactic (← `(tactic| scalar_finish [$[$decls:ident],*]))
 
 /- Successful tagged-aggregate decoding fixes both the target shape and the
 source constructor. This is proof construction only; every resulting case and

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 app=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-node --test "$app/tools/lean_rejection.test.mjs" "$app/tools/record_rejection_checks.test.mjs" "$app/tools/aeneas_certificate.test.mjs" "$app/tools/loop_rejection_checks.test.mjs" "$app/tools/closed_call_certificate.test.mjs" "$app/tools/aeneas_loop_rejections.test.mjs" "$app/tools/loop_certificate.test.mjs" "$app/tools/product_certificate.test.mjs" "$app/tools/product_alias_checks.test.mjs"
+node --test "$app/tools/aeneas_return_checks.test.mjs" "$app/tools/aeneas_completion.test.mjs" "$app/tools/lean_rejection.test.mjs" "$app/tools/record_rejection_checks.test.mjs" "$app/tools/aeneas_certificate.test.mjs" "$app/tools/loop_rejection_checks.test.mjs" "$app/tools/closed_call_certificate.test.mjs" "$app/tools/aeneas_loop_rejections.test.mjs" "$app/tools/loop_certificate.test.mjs" "$app/tools/product_certificate.test.mjs" "$app/tools/product_alias_checks.test.mjs"
 python3 "$app/tools/test_verify_refusals.py"
 python3 "$app/tools/test_pr28_rejections.py"
 python3 "$app/tools/test_ready_batch_rejections.py"
@@ -149,6 +149,7 @@ time (
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasCalls.olean" "$2/proof/AeneasCalls.lean"
         check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasFunctionalLoops.olean" "$2/proof/AeneasFunctionalLoops.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasScalarTactics.olean" "$2/proof/AeneasScalarTactics.lean"
+        check node "$2/tools/aeneas_return_checks.mjs" "$1" "$2"
         check node "$2/tools/aeneas_loop_export.mjs" "$1" "$2"
         check lean -DwarningAsError=true --run "$2/proof/ExportAeneasScalar.lean" Counter CounterModel.update_count \
             "$1/dist/counter-aeneas.json" "$1/proof/generated/AeneasScalarArtifact.lean" ../../dist/counter-aeneas.json

@@ -45,5 +45,8 @@ test('missing/ambiguous program, JSON, chunk identities and no-op mutations fail
 
 test('positive byte controls require clean captured success, including exit0 resource failures',()=>{
  const good={status:0,signal:null,stdout:'checked axioms',stderr:''};requireLeanSuccess(good,'positive','checked axioms');
+ assert.throws(()=>requireLeanSuccess(good));
+ for(const stdout of ['', 'checked axioms sorryAx'])assert.throws(()=>requireLeanSuccess({...good,stdout},'positive','checked axioms'));
+ assert.throws(()=>requireLeanSuccess({...good,stdout:'',stderr:'checked axioms'},'positive','checked axioms'));
  for(const patch of [{status:1},{signal:'SIGKILL'},{error:new Error('spawn')},{stdout:undefined},{stderr:undefined},{stdout:'out of memory'},{stderr:'internal Lean error'},{stdout:'maximum number of heartbeats'},{stderr:'uncaught exception: failed'}])assert.throws(()=>requireLeanSuccess({...good,...patch},'positive','checked axioms'));
 });

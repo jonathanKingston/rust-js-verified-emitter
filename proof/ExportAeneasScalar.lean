@@ -833,6 +833,13 @@ private def loopProofText (records : Array RecordInfo) (index : Nat) (parameters
     s!"#print axioms source_eq{index}\n"
   return definitions ++ stepProof ++ proof
 
+-- Proof construction only; unclosed goals restore state before the original fallback.
+private def sourceProofTactic (tree : Tree) (program : String) (simps : List String) : String :=
+  let fallback := "  scalar_finish [" ++ String.intercalate "," simps ++ "]\n"
+  match tree with
+  | .ret _ => "  scalar_return_finish [" ++ program ++ "] [" ++ String.intercalate "," simps ++ "]\n"
+  | _ => fallback
+
 private def exportClosed (moduleText rootsText output certificate reference : String) (nominals : Array Name := #[]) : IO UInt32 := do
   let roots := rootsText.splitOn ","
   unless validName moduleText && !roots.isEmpty && roots.all validName && roots.eraseDups.length == roots.length do
@@ -903,15 +910,15 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       (if records.any (·.product) then ["Aeneas.Std.uncurry"] else []) ++ ["List.mapM", "List.mapM.loop"]
     proofs := proofs ++ "theorem callee_eq" ++ toString i ++ " " ++ String.intercalate " " binders ++
       " : calls " ++ reprStr entry.callee ++ " [" ++ String.intercalate "," values ++
-      "] = (do return " ++ valueCtor entry.result ++ " (← " ++ source ++ ")) := by\n" ++ calleeProof records (entry.parameters.zip names)
-    proofs := proofs ++ "#print axioms callee_eq" ++ toString i ++ "\n"
+      "] = (do return " ++ valueCtor entry.result ++ " (← " ++ source ++ ")) := by\n" ++ calleeProof records (entry.parameters.zip names) ++
+      "#print axioms callee_eq" ++ toString i ++ "\n"
     if let some loopInfo := entry.loopInfo then
       proofs := proofs ++ (← loopProofText records i entry.parameters program source entry.equation.toString loopInfo simps)
     else
       proofs := proofs ++ "theorem source_eq" ++ toString i ++ " " ++ String.intercalate " " binders ++
         " :\n  evalCalls calls [" ++ String.intercalate "," values ++ "] [] " ++ program ++
         " = (do return " ++ valueCtor entry.result ++ " (← " ++ source ++ ")) := by\n" ++
-        "  conv_rhs => rw [_root_." ++ entry.equation.toString ++ "]\n  scalar_finish [" ++ String.intercalate "," simps ++ "]\n" ++
+        "  conv_rhs => rw [_root_." ++ entry.equation.toString ++ "]\n" ++ sourceProofTactic entry.tree program simps ++
         "#print axioms source_eq" ++ toString i ++ "\n"
     -- Scalar closed units need the same compositional byte witnesses as records
     -- and loops: whole-document rfl repeatedly normalizes nested encoders.
