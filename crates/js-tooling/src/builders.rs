@@ -31,6 +31,8 @@ impl Symbol {
     }
 }
 
+pub const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+
 #[derive(Debug, Clone, Copy)]
 pub enum Binary {
     Add,
@@ -62,6 +64,8 @@ enum ExprKind {
     Unit,
     Number(u64),
     BigInt(u128),
+    IsBigInt(Symbol),
+    NumberFromBigInt(Symbol),
     Bool(bool),
     String(String),
     Local(Symbol),
@@ -95,7 +99,7 @@ impl Expr {
     }
     /// Only exact nonnegative Number integers. Never round or switch to BigInt.
     pub fn number(value: u64) -> Result<Self, BuildError> {
-        if value > 9_007_199_254_740_991 {
+        if value > MAX_SAFE_INTEGER {
             return Err(BuildError::InexactNumber);
         }
         Ok(Self(ExprKind::Number(value)))
@@ -109,6 +113,15 @@ impl Expr {
     /// ```
     pub fn bigint(value: u128) -> Self {
         Self(ExprKind::BigInt(value))
+    }
+    /// Closed primitive type test on an already bound value.
+    pub fn is_bigint(value: &Symbol) -> Self {
+        Self(ExprKind::IsBigInt(value.clone()))
+    }
+    /// Fixed Number conversion on a visible value. Typed lowering must first
+    /// establish a BigInt input and an exactly representable target range.
+    pub fn number_from_bigint(value: &Symbol) -> Self {
+        Self(ExprKind::NumberFromBigInt(value.clone()))
     }
     pub fn boolean(value: bool) -> Self {
         Self(ExprKind::Bool(value))
@@ -146,8 +159,32 @@ enum StmtKind {
     Throw(Expr),
     Expression(Expr),
     RustPanic,
-    CheckU32(Symbol),
+    CheckUnsigned(Symbol, NumberAdmission),
+    CheckUsizeBigInt(Symbol),
     CheckBool(Symbol),
+}
+#[derive(Debug, Clone, Copy)]
+enum NumberAdmission {
+    U8,
+    U32,
+    Usize32,
+    SafeUsize64,
+}
+impl NumberAdmission {
+    fn maximum(self) -> u64 {
+        match self {
+            Self::U8 => u64::from(u8::MAX),
+            Self::U32 | Self::Usize32 => u64::from(u32::MAX),
+            Self::SafeUsize64 => MAX_SAFE_INTEGER,
+        }
+    }
+    fn message(self) -> &'static str {
+        match self {
+            Self::U8 => "Expected a Rust u8",
+            Self::U32 => "Expected a Rust u32",
+            Self::Usize32 | Self::SafeUsize64 => "Expected a Rust usize",
+        }
+    }
 }
 impl Stmt {
     /// A pure group of function declarations, allowing mutual references while
@@ -157,7 +194,27 @@ impl Stmt {
     }
     /// Closed noncoercing primitive scalar admission intrinsics.
     pub fn check_u32(value: &Symbol) -> Self {
-        Self(StmtKind::CheckU32(value.clone()))
+        Self(StmtKind::CheckUnsigned(value.clone(), NumberAdmission::U32))
+    }
+    pub fn check_u8(value: &Symbol) -> Self {
+        Self(StmtKind::CheckUnsigned(value.clone(), NumberAdmission::U8))
+    }
+    pub fn check_usize32(value: &Symbol) -> Self {
+        Self(StmtKind::CheckUnsigned(
+            value.clone(),
+            NumberAdmission::Usize32,
+        ))
+    }
+    /// The exact Number lane of a 64-bit usize. Larger values require BigInt.
+    pub fn check_usize_number64(value: &Symbol) -> Self {
+        Self(StmtKind::CheckUnsigned(
+            value.clone(),
+            NumberAdmission::SafeUsize64,
+        ))
+    }
+    /// Full unsigned 64-bit bounds before any Number conversion.
+    pub fn check_usize_bigint64(value: &Symbol) -> Self {
+        Self(StmtKind::CheckUsizeBigInt(value.clone()))
     }
     pub fn check_bool(value: &Symbol) -> Self {
         Self(StmtKind::CheckBool(value.clone()))
@@ -480,7 +537,11 @@ impl Validator<'_> {
                 Ok(())
             }
             ExprKind::RecordField(record, _) => self.expr(record, visible),
-            ExprKind::Local(symbol) => self.reference(symbol, visible),
+            ExprKind::Local(symbol) | ExprKind::IsBigInt(symbol) => self.reference(symbol, visible),
+            ExprKind::NumberFromBigInt(symbol) => {
+                self.globals.insert("Number".into());
+                self.reference(symbol, visible)
+            }
             ExprKind::Binary(_, left, right) => {
                 self.expr(left, visible)?;
                 self.expr(right, visible)
@@ -531,12 +592,18 @@ impl Validator<'_> {
                 StmtKind::RustPanic => {
                     self.globals.insert("Error".into());
                 }
-                StmtKind::CheckU32(value) => {
+                StmtKind::CheckUnsigned(value, _) => {
                     // The intrinsic references its argument in three expressions.
                     for _ in 0..3 {
                         self.reference(value, visible)?;
                     }
                     self.globals.extend(["Number".into(), "RangeError".into()]);
+                }
+                StmtKind::CheckUsizeBigInt(value) => {
+                    for _ in 0..3 {
+                        self.reference(value, visible)?;
+                    }
+                    self.globals.insert("RangeError".into());
                 }
                 StmtKind::CheckBool(value) => {
                     self.reference(value, visible)?;
@@ -655,6 +722,26 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
             None,
             ast,
         ),
+        ExprKind::IsBigInt(value) => Expression::new_binary_expression(
+            SPAN,
+            Expression::new_unary_expression(
+                SPAN,
+                oxc::syntax::operator::UnaryOperator::Typeof,
+                lower_expr(&Expr::local(value), ast),
+                ast,
+            ),
+            BinaryOperator::StrictEquality,
+            lower_expr(&Expr::string("bigint"), ast),
+            ast,
+        ),
+        ExprKind::NumberFromBigInt(value) => Expression::new_call_expression(
+            SPAN,
+            Expression::new_identifier(SPAN, "Number", ast),
+            None,
+            ArenaVec::from_array_in([Argument::from(lower_expr(&Expr::local(value), ast))], ast),
+            false,
+            ast,
+        ),
         ExprKind::Bool(b) => Expression::new_boolean_literal(SPAN, *b, ast),
         ExprKind::String(s) => {
             Expression::new_string_literal(SPAN, oxc::str::JSStr::from_str_in(s, ast), None, ast)
@@ -710,7 +797,8 @@ fn lower_statements<'a>(body: &[Stmt], ast: &AstBuilder<'a>) -> ArenaVec<'a, Sta
 fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
     match &stmt.0 {
         StmtKind::FunctionGroup(_) => unreachable!("function groups are flattened before lowering"),
-        StmtKind::CheckU32(value) => lower_check_u32(value, ast),
+        StmtKind::CheckUnsigned(value, admission) => lower_check_unsigned(value, *admission, ast),
+        StmtKind::CheckUsizeBigInt(value) => lower_check_usize_bigint(value, ast),
         StmtKind::CheckBool(value) => lower_check_bool(value, ast),
         StmtKind::RustPanic => Statement::new_throw_statement(
             SPAN,
@@ -912,7 +1000,11 @@ fn lower_check_bool<'a>(value: &Symbol, ast: &AstBuilder<'a>) -> Statement<'a> {
         ast,
     )
 }
-fn lower_check_u32<'a>(value: &Symbol, ast: &AstBuilder<'a>) -> Statement<'a> {
+fn lower_check_unsigned<'a>(
+    value: &Symbol,
+    admission: NumberAdmission,
+    ast: &AstBuilder<'a>,
+) -> Statement<'a> {
     let member = Expression::new_static_member_expression(
         SPAN,
         Expression::new_identifier(SPAN, "Number", ast),
@@ -935,14 +1027,14 @@ fn lower_check_u32<'a>(value: &Symbol, ast: &AstBuilder<'a>) -> Statement<'a> {
                 &Expr::binary(
                     op,
                     Expr::local(value),
-                    Expr::number(n).expect("exact u32 bound"),
+                    Expr::number(n).expect("exact unsigned Number bound"),
                 ),
                 ast,
             ),
             Statement::new_block_statement(
                 SPAN,
                 ArenaVec::from_array_in(
-                    [boundary_error("RangeError", "Expected a Rust u32", ast)],
+                    [boundary_error("RangeError", admission.message(), ast)],
                     ast,
                 ),
                 ast,
@@ -959,7 +1051,7 @@ fn lower_check_u32<'a>(value: &Symbol, ast: &AstBuilder<'a>) -> Statement<'a> {
             ArenaVec::from_array_in(
                 [
                     range(Binary::Less, 0),
-                    range(Binary::Greater, u64::from(u32::MAX)),
+                    range(Binary::Greater, admission.maximum()),
                 ],
                 ast,
             ),
@@ -968,11 +1060,46 @@ fn lower_check_u32<'a>(value: &Symbol, ast: &AstBuilder<'a>) -> Statement<'a> {
         Some(Statement::new_block_statement(
             SPAN,
             ArenaVec::from_array_in(
-                [boundary_error("RangeError", "Expected a Rust u32", ast)],
+                [boundary_error("RangeError", admission.message(), ast)],
                 ast,
             ),
             ast,
         )),
+        ast,
+    )
+}
+
+fn lower_check_usize_bigint<'a>(value: &Symbol, ast: &AstBuilder<'a>) -> Statement<'a> {
+    let conditions = [
+        Expr::binary(Binary::Equal, Expr::is_bigint(value), Expr::boolean(false)),
+        Expr::binary(Binary::Less, Expr::local(value), Expr::bigint(0)),
+        Expr::binary(
+            Binary::Greater,
+            Expr::local(value),
+            Expr::bigint(u128::from(u64::MAX)),
+        ),
+    ];
+    Statement::new_block_statement(
+        SPAN,
+        ArenaVec::from_iter_in(
+            conditions.iter().map(|condition| {
+                Statement::new_if_statement(
+                    SPAN,
+                    lower_expr(condition, ast),
+                    Statement::new_block_statement(
+                        SPAN,
+                        ArenaVec::from_array_in(
+                            [boundary_error("RangeError", "Expected a Rust usize", ast)],
+                            ast,
+                        ),
+                        ast,
+                    ),
+                    None,
+                    ast,
+                )
+            }),
+            ast,
+        ),
         ast,
     )
 }

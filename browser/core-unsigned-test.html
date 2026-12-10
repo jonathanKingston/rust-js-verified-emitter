@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Synthetic Core unsigned ABI</title>
+<p>Handbuilt Core diagnostics for explicit 32-bit and 64-bit pointer profiles. No Rust extraction or performance measurement.</p>
+<p id="result">RUNNING</p>
+<script type="module">
+import * as profile32 from '../target/browser-fixtures/core-unsigned32.mjs';
+import * as profile64 from '../target/browser-fixtures/core-unsigned64.mjs';
+import {checkUnsigned} from '../tools/core_unsigned_checks.mjs';
+try {
+  checkUnsigned(profile32, 32);
+  checkUnsigned(profile64, 64);
+  document.querySelector('#result').textContent = 'CORE UNSIGNED PASS';
+} catch (error) {
+  document.querySelector('#result').textContent = String(error.stack || error);
+}
+</script>
