@@ -5,6 +5,9 @@ use serde::{Deserialize, de::IgnoredAny};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[allow(dead_code)] // Only shared units resolve generated drop metadata.
+pub(crate) mod generated_destruct;
+
 pub type Id = usize;
 pub type Generics = BTreeMap<String, Vec<Value>>;
 
@@ -365,7 +368,15 @@ pub enum StatementKind {
     PlaceMention(IgnoredAny),
     Borrowck(Borrowck),
     Assign(Place, Rvalue),
-    Drop { place: Place },
+    Drop {
+        place: Place,
+        #[serde(default)]
+        fn_ptr: Value,
+        #[serde(default)]
+        kind: Value,
+        #[serde(default)]
+        on_unwind: Value,
+    },
     Call(CallStatement),
     Switch(Switch),
     Loop(Block),

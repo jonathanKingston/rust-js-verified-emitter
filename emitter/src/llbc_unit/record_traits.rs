@@ -1,14 +1,6 @@
 //! Selected immutable-record trait admission only. Adapted from the later
 //! LLBC storage-source metadata validator; admits no references or storage.
 use crate::{llbc as l, scalar_core::RecordContext};
-#[path = "generated_destruct.rs"]
-mod generated_destruct;
-pub(crate) fn checked_generated_destruct(
-    source: &l::Source,
-    entry: &serde_json::Value,
-) -> std::result::Result<l::Id, String> {
-    generated_destruct::check(source, entry)
-}
 type Result<T> = std::result::Result<T, String>;
 pub(crate) fn validate_trait_table(source: &l::Source, records: &RecordContext) -> Result<()> {
     let entries = source
@@ -151,7 +143,7 @@ pub(crate) fn validate_trait_table(source: &l::Source, records: &RecordContext) 
         .map_err(|_| "malformed trait implementation metadata")?;
         let generated = entry.get("src") == Some(&serde_json::Value::String("Builtin".into()));
         if generated {
-            checked_generated_destruct(source, entry)?;
+            l::generated_destruct::check(source, entry)?;
         }
         if (!generated && entry.get("src") != Some(&serde_json::Value::String("Normal".into())))
             || !entry

@@ -3,11 +3,14 @@
 use super::{Result, l};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+mod drop_glue;
 
 #[derive(Default)]
 pub(crate) struct Intrinsics {
     vector: Option<l::Id>,
     constructors: BTreeMap<l::Id, Result<()>>,
+    drop_glue: BTreeMap<l::Id, Result<()>>,
+    global_allocator: Option<l::Id>,
 }
 
 fn args(element: Value) -> Value {
@@ -55,7 +58,7 @@ impl Intrinsics {
         Ok(Some(ty))
     }
 
-    pub(crate) fn identify(source: &l::Source) -> Result<Self> {
+    pub(crate) fn type_metadata(source: &l::Source) -> Result<Self> {
         let mut vector_intrinsics = Self::default();
         for declaration in source.translated.type_decls.iter().flatten() {
             let [package, module, ty] = declaration.item_meta.name.as_slice() else {
@@ -76,9 +79,16 @@ impl Intrinsics {
                 return Err("duplicate foreign Vec declaration".into());
             }
         }
+        Ok(vector_intrinsics)
+    }
+
+    pub(crate) fn identify(source: &l::Source) -> Result<Self> {
+        let mut vector_intrinsics = Self::type_metadata(source)?;
         let Some(id) = vector_intrinsics.vector else {
             return Ok(vector_intrinsics);
         };
+        vector_intrinsics.global_allocator = drop_glue::global_allocator(source)?;
+        vector_intrinsics.drop_glue = drop_glue::identify(source, id);
         for declaration in source.translated.fun_decls.iter().flatten() {
             if declaration.item_meta.diagnostic_item == "vec_new" {
                 vector_intrinsics

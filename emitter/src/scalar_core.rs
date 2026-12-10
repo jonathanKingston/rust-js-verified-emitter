@@ -2,6 +2,7 @@
 pub(crate) mod byte_slices;
 mod cfg;
 pub(crate) mod fieldless_enums;
+mod moved_vectors;
 pub(crate) mod owned_text;
 pub(crate) mod promoted_str;
 mod switch_plan;
@@ -164,6 +165,19 @@ pub(crate) struct CallSignature {
     pub result: c::Type,
 }
 
+fn local_place_occurrences(v: &serde_json::Value, id: l::Id) -> usize {
+    match v {
+        serde_json::Value::Object(o) => {
+            usize::from(o.len() == 1 && o.get("Local") == Some(&serde_json::json!(id)))
+                + o.values()
+                    .map(|v| local_place_occurrences(v, id))
+                    .sum::<usize>()
+        }
+        serde_json::Value::Array(a) => a.iter().map(|v| local_place_occurrences(v, id)).sum(),
+        _ => 0,
+    }
+}
+
 pub(crate) fn lower_raw(
     decl: &l::Declaration,
     calls: &BTreeMap<l::Id, CallSignature>,
@@ -215,8 +229,10 @@ pub(crate) fn lower_raw(
     } else {
         scan_with(&body.body, records)?;
     }
+    let moved_vectors = moved_vectors::Plan::build(&body, &decl.body, records)?;
     let mut lower = Lower {
         slice_plan,
+        moved_vectors,
         locals,
         next: 0,
         blocks: vec![],
@@ -256,6 +272,7 @@ pub(crate) fn lower_raw(
 }
 struct Lower<'a> {
     slice_plan: byte_slices::Plan,
+    moved_vectors: moved_vectors::Plan,
     records: &'a RecordContext<'a>,
     calls: &'a BTreeMap<l::Id, CallSignature>,
     locals: BTreeMap<l::Id, c::Type>,
@@ -295,6 +312,9 @@ impl Lower<'_> {
                     let mut out = vec![];
                     let (value, result) = self.call(call, &environment, &mut out)?;
                     self.write_place(&call.dest, value, result, &mut environment, &mut out)?;
+                }
+                l::StatementKind::Drop { place, .. } => {
+                    self.vacuous_drop(place, &mut environment)?
                 }
                 l::StatementKind::Switch(switch) => {
                     let l::Scrutinee::Value(subject) = &switch.data.scrutinee else {
@@ -578,7 +598,9 @@ impl Lower<'_> {
                     // still require validation against initialization and drops.
                     return Err("owned String operands require source move analysis".into());
                 }
-                if self.records.vectors.element(p.ty.get())?.is_some() {
+                if self.records.vectors.element(p.ty.get())?.is_some()
+                    && !matches!((o,&p.kind),(l::Operand::Move(_),l::PlaceKind::Local(id)) if self.moved_vectors.contains(*id))
+                {
                     return Err("owned Vec operands require source move analysis".into());
                 }
                 self.read_place(p, env, out)
@@ -893,6 +915,16 @@ impl Lower<'_> {
         }
         Ok(())
     }
+    fn vacuous_drop(&self, place: &l::Place, env: &mut Env) -> Result<()> {
+        let l::PlaceKind::Local(id) = place.kind else {
+            return Err("conditional Vec drop requires an unaliased local".into());
+        };
+        if !self.moved_vectors.contains(id) {
+            return Err("conditional Vec drop is not proved vacuous after one record move".into());
+        }
+        env.remove(&id);
+        Ok(())
+    }
     fn effect(
         &mut self,
         s: &l::Statement,
@@ -917,6 +949,7 @@ impl Lower<'_> {
                 let (value, result) = self.call(call, env, out)?;
                 self.write_place(&call.dest, value, result, env, out)?;
             }
+            l::StatementKind::Drop { place, .. } => self.vacuous_drop(place, env)?,
             _ => return Err("not a scalar effect".into()),
         }
         Ok(())
@@ -935,6 +968,7 @@ impl Lower<'_> {
                 | l::StatementKind::StorageDead(_)
                 | l::StatementKind::Borrowck(_)
                 | l::StatementKind::Assign(..)
+                | l::StatementKind::Drop { .. }
                 | l::StatementKind::Call(_) => self.effect(s, &mut env, &mut out)?,
                 l::StatementKind::Switch(switch) => {
                     let l::Scrutinee::Value(scrutinee) = &switch.data.scrutinee else {
@@ -1072,6 +1106,14 @@ fn scan_at(block: &l::Block, depth: usize, records: &RecordContext<'_>) -> Resul
             {
                 byte_slices::reborrow(b)?;
             }
+            l::StatementKind::Drop {
+                place,
+                fn_ptr,
+                kind,
+                on_unwind,
+            } if records
+                .vectors
+                .validate_conditional_drop(place, fn_ptr, kind, on_unwind)? => {}
             l::StatementKind::Call(call) => {
                 if !records.vectors.validate_new_call(call)?
                     && !records.owned_text.validate_from_str_call(call)?
@@ -1145,6 +1187,7 @@ mod dispatch_tests {
         let env = BTreeMap::from([(1, (p, t))]);
         let mut lower = Lower {
             slice_plan: byte_slices::Plan::default(),
+            moved_vectors: moved_vectors::Plan::default(),
             calls: &BTreeMap::new(),
             records: &RecordContext::default(),
             locals: BTreeMap::from([(0, t), (1, t)]),

@@ -1,6 +1,7 @@
 //! Metadata-only recognition of Charon's generated Destruct implementation.
 //! This grants no permission to execute a Drop or its cleanup body.
-use super::{Result, l};
+use crate::llbc as l;
+type Result<T> = std::result::Result<T, String>;
 use serde_json::{Value, json};
 fn args(regions: Value, types: Value) -> Value {
     json!({"regions":regions,"types":types,"const_generics":[],"trait_refs":[]})
@@ -23,7 +24,7 @@ fn bound(value: &mut Value) {
         }
     }
 }
-pub(super) fn check(source: &l::Source, entry: &Value) -> Result<l::Id> {
+pub(crate) fn check(source: &l::Source, entry: &Value) -> Result<l::Id> {
     let refusal = || "invalid generated Destruct metadata join".to_string();
     let id = entry["def_id"].as_u64().ok_or_else(refusal)?;
     let trait_id = entry["impl_trait"]["id"].as_u64().ok_or_else(refusal)?;
@@ -144,7 +145,7 @@ pub(super) fn check(source: &l::Source, entry: &Value) -> Result<l::Id> {
         }
     }
     if !types.is_empty() {
-        let vectors = crate::scalar_core::vectors::Intrinsics::identify(source)?;
+        let vectors = crate::scalar_core::vectors::Intrinsics::type_metadata(source)?;
         if types.len() != 2
             || vectors
                 .element(self_type.get())?
