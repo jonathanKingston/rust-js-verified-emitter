@@ -1,7 +1,9 @@
-# Typed U8 switches: parity preparation
+# Typed U8 switches: scanner dependency
 
-This isolated change adds typed `u8` integer switches to the opt-in shared LLBC
-frontend on frozen61 `d44c8fb`. It reuses existing Core `UInt::U8`, equality,
+This isolated change ports typed `u8` integer switches to the opt-in shared LLBC
+frontend on repaired PR95 head `f67540632226e54456d8fc59a9f0429f20f253b2`.
+The original feature and durable controls are retained from `2e1afbd`, `4e38f44`,
+`446c03f`, and `30b3fc9`, originally based on frozen61 `d44c8fb`. It reuses existing Core `UInt::U8`, equality,
 branches and backend representation. It changes neither Core nor the arithmetic
 policy, pointer-target metadata, public ABI or scanner/array/slice admission.
 The legacy compiler and Aeneas frontend are unchanged.
@@ -61,11 +63,38 @@ its copied bridge runtime. Native/Wasm outputs and the actual rustup-resolved
 rustc executable are hashed; both byte and second-u32 step arguments receive
 noncoercive boundary checks.
 
-The durable controller subsequently passed a separate fresh acceptance at
-`30b3fc9`: actual host64 and genuine Wasm32 source/native/Core/Oxc/TypeScript
-checks and one fresh Chrome correctness document. The scanner integration tree
-still needs its complete gate; this does not reattribute those older results. Its fixtures and
+The durable wiring is **prepared/light-tested only**, not yet run through Cargo,
+actual extraction/native/Wasm/Node/TS/browser or the full gate. Its fixtures and
 adapters are handwritten validation, never compiler output. No new theorem or
 Rust-to-JavaScript preservation claim is made; actual frontend/TypeFact/native
 JavaScript/Oxc bridges remain open. Equality/branch semantics reuse existing Core
 contracts. Final publication-prefix integration and authoritative CI are pending.
+
+## Repaired-prefix integration
+
+This PR supplies the byte-match dependency used by the unchanged scanner's
+newline/hash/space dispatch. Readonly byte-slice types/operations, scanner
+frontend admission and its workload checks are separate changes; this PR alone
+does not claim scanner compilation. It includes no Core, JavaScript AST/backend,
+Aeneas, workload, proof-model or generated-certificate changes.
+
+On this prefix, the three LLBC compiler source files and original U8 controllers
+are byte-identical to `30b3fc9`. The sole cherry-pick conflict was the build's
+Node list, resolved by adding the U8 test while retaining every existing entry.
+The original build bytes are recovered by removing only that entry; existing
+verification ASTs are recovered by removing the new stage/browser document and
+mechanically inlining the unchanged original unsigned stage. All PR95 proof
+files, including its refreshed generated counter artifact, remain byte-identical.
+
+Light checks passed: 26 Node tests across the new U8 and preserved unsigned/byte
+controls, 19 Python validation-tooling tests, and shell/Python syntax checks.
+The first Python run hit only a sandbox denial creating its mocked fixture
+directory; it passed with isolated-worktree write permission. No new local Cargo,
+Charon, Lean, Wasm or browser run is claimed. Historical 2,560 host64 and 2,560
+genuine Wasm32 cohorts, 256-value/profile legacy bridges and mutations above
+remain separately attributed to their original checked compiler/receipt bytes.
+
+Publication is held on PR95 reaching main and a successful unchanged full Linux
+gate on the actual combined tree. The new-prefix CI is authoritative; matching
+source hashes and old behavioral evidence do not substitute for that gate or
+prove the Rust/TypeFact/native-JavaScript/Oxc bridges.

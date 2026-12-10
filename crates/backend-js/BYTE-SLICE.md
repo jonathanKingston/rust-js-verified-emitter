@@ -37,3 +37,28 @@ are not a completed representation/alias/heap/source/TypeFact/Oxc bridge.
 Only light formatting/scope checks have run on this component; compilation and
 behavioral/source acceptance await owner coordination and root review. No
 benchmark, performance policy or source preservation claim is made.
+
+## Dominating-bound reuse
+
+A conservative backwards search follows only unique predecessor edges, copies
+and exact U32-to-usize identity widenings. It requires the completed true edge
+of an unsigned `index < ByteSliceLength(sameView)` comparison, corresponding
+simultaneous parameter transfers, and no intervening unsupported effect. Joins,
+cycles, changed operands/views, calls, extra length observations, wide-index
+origins and unproved cases keep the original checked operation.
+
+A successful search uses the existing opaque static-cap checked index, then
+reads the same view. It introduces no unchecked Core operation or AST escape
+hatch. The strict static cap follows from `index < length < 2^32`. This removes
+an extra ordinary `length` observation in the actual scanner. Eight observed
+changing-length controls now agree with production; this is not a proof covering
+all native JS/exotic objects or the actual backwards analysis.
+
+The immediate consumer is the unchanged scanner in a separate LLBC frontend PR.
+This foundation does not admit slice Rust source through either frontend. Its
+focused acceptance includes all-byte reads, both explicit pointer profiles,
+strict public guards and output restrictions, fallback conditions and private
+view identity/effect order. Compiler implementation uses Rust/Oxc; the two new
+Lean modules state small conditional models, with actual compiler/representation
+preservation bridges remaining open. The complete combined Linux gate is a
+merge requirement in addition to those focused results.
