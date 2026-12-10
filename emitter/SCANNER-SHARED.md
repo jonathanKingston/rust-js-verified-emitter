@@ -95,6 +95,38 @@ do not substitute for it. GitHub creation/dispatch HTTP500 responses are
 infrastructure failures, never passing runs or proof rejections.
 All existing scanner shape/size/order checks and all other full-gate checks stay.
 
+## Aeneas frontend and cross-frontend parity
+
+The same unchanged Rust scanner also compiles through `scalar-unit-emit aeneas`.
+The Aeneas frontend recognizes read-only byte slices, length and checked element
+reads and lowers them into the same Core operations. Its pointer-dependent input
+requires a single 64-bit Charon source target and a 64-bit Lean runtime. The
+versioned header refers to the exact LLBC and Lean source bytes and appears in
+the JSON byte certificate. The Rust decoder checks the supplied artifacts again
+before admitting target-dependent values. This operational check complements
+the pure Lean width facts, which state their width assumption explicitly.
+
+The focused source cohort at `81e16aa` checked two callee claims, two source
+claims and the whole JSON byte claim on the actual scanner. The later runtime
+cohort at `38aad13` rebuilt the emitters and native oracle, and re-emitted each
+frontend from its retained source inputs. Each lane passed 4,247 complete
+histories, 6,526 Core checks using legacy-supplied transition states, eight
+changing-length controls and strict TypeScript. Independent fresh Chromium
+processes passed both sets of runtime artifacts. This second cohort reused the
+source inputs and did not rerun the Lean certificate.
+
+The first Aeneas output repeated the length observation because its guard and
+get were separated by functional binds. The shared backend now traces the
+widened index and the length of the same view through unique predecessor edges
+and pure transfers. A successful trace reuses the existing checked numeric
+index and avoids a second length read. Unproved cases retain the dynamic check.
+The accepted LLBC module and declarations remained byte-identical in the
+cross-frontend runtime cohort.
+
+Source and byte claims, metadata refusals, runtime parity and browser checks
+have distinct jobs in the full gate. The gate uses the staged shipped scanner as
+the public boundary comparator and checks the frontend identity in the receipt.
+
 ## Proof scope and remaining workload milestones
 
 The new model proves pure list-view facts. It does not prove the actual LLBC
@@ -104,11 +136,8 @@ input hashes and behavioral parity are evidence, not extraction preservation.
 JavaScript's exotic objects, globals and mutable/detachable backing stores remain
 part of the existing public policy rather than a stronger newly proved ABI.
 
-The next consumer is this same scanner through Aeneas. Its actual first failure
-was `Aeneas.Std.Slice Aeneas.Std.U8`; target-dependent `usize` also requires an
-explicit source/Lean width binding, never a host guess. TodoMVC through both
-frontends follows. Scanner success is not complete emitter conformance: public
-mutable references, Vec mutation/recursive owned data, strings, Option/Result,
+TodoMVC through both frontends follows. Remaining emitter conformance includes
+public mutable references, Vec mutation/recursive owned data, strings, Option/Result,
 enums, host imports/callback lifetimes and remaining edge/admission cases still
 need workload-driven implementation and validation. Native Rust Wasm controls
 are not a Core-to-Wasm backend. Python validation tooling remains separate from

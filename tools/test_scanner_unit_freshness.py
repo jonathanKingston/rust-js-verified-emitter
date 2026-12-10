@@ -43,6 +43,7 @@ class ScannerReceiptTests(unittest.TestCase):
                         (directory / name).write_bytes(data)
                     published[name] = hashlib.sha256(data).hexdigest()
                 report = {"complete":mode != "incomplete", "requestId":request_id,
+                          "frontend":"aeneas" if mode == "wrong-frontend" else "llbc",
                           "attempt":str(attempt), "bindings":bindings, "publishedFiles":published}
                 if mode == "stale":
                     report["requestId"] = "old"
@@ -72,7 +73,7 @@ class ScannerReceiptTests(unittest.TestCase):
         self.stage("good")
 
     def test_silent_stale_incomplete_or_mutated_reports_refuse(self):
-        modes = ["silent", "stale", "incomplete", "missing-binding", "missing-output", "wrong-attempt",
+        modes = ["silent", "stale", "incomplete", "wrong-frontend", "missing-binding", "missing-output", "wrong-attempt",
                  "changed-input", "changed-runtime", "changed-attempt", "changed-receipt"]
         modes += ["changed-published:" + name for name in verify.SCANNER_PUBLISHED]
         for mode in modes:

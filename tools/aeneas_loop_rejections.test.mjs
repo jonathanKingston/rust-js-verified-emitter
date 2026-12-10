@@ -6,7 +6,9 @@ import {createHash} from 'node:crypto';
 import {requireLoopAdapterRejection} from './aeneas_loop_rejections.mjs';
 import {requireKernelFalseClaim} from './lean_rejection.mjs';
 const receipt=JSON.parse(readFileSync(new URL('./fixtures/pr46-47-loop-adapter-refusals.json',import.meta.url)));
-const current=JSON.parse(readFileSync(new URL('./fixtures/pr64-loop-result-adapter-refusals.json',import.meta.url)));
+const byteVariantText=readFileSync(new URL('./fixtures/pr64-loop-result-adapter-refusals.json',import.meta.url),'utf8');
+const byteVariant=JSON.parse(byteVariantText);
+const current=JSON.parse(readFileSync(new URL('./fixtures/scanner-loop-result-adapter-refusals.json',import.meta.url)));
 const hash=text=>createHash('sha256').update(text).digest('hex');
 for(const [kind,row] of Object.entries(receipt.cases))test('exact retained loop adapter case '+kind,()=>{
  const file='/fresh/'+row.argv.at(-1).split('/').at(-1);
@@ -23,12 +25,10 @@ test('captured adapter mutations match the actual current test-only source',()=>
  for(const [kind,file,from,to] of cases){const source=readFileSync(new URL('../proof/'+file,import.meta.url),'utf8');assert.equal(source.split(from).length,2);assert.equal(source.replace(from,to),(current.cases[kind]??receipt.cases[kind]).mutatedSource)}
 });
 
-test('fresh byte-variant result captures keep source/model/positive identities and strict guards',()=>{
- assert.deepEqual(Object.keys(current.cases).sort(),['decoder','result']);
- for(const[model,row]of Object.entries(current.models))assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),row.sourceSha256);
- assert.equal(hash(readFileSync(new URL('../proof/AeneasLoopResultTests.lean',import.meta.url),'utf8')),current.positiveSourceSha256);
- for(const[kind,row]of Object.entries(current.cases)){
-  assert.equal(row.positive.requiredLedgers,4);assert.equal(row.positive.sourceSha256,current.positiveSourceSha256);
+function checkResultCapture(capture) {
+ assert.deepEqual(Object.keys(capture.cases).sort(),['decoder','result']);
+ for(const[kind,row]of Object.entries(capture.cases)){
+  assert.equal(row.positive.requiredLedgers,4);assert.equal(row.positive.sourceSha256,capture.positiveSourceSha256);
   const file='/fresh/CurrentResultTests.lean',result={status:row.status,signal:row.signal,stdout:row.rawStreams.stdout.replaceAll(row.argv.at(-1),file),stderr:row.rawStreams.stderr};
   assert.equal(row.error,null);for(const stream of['stdout','stderr'])assert.equal(hash(row.rawStreams[stream]),row[stream+'Sha256']);
   requireLoopAdapterRejection(result,kind,file,row.mutatedSource);
@@ -36,4 +36,16 @@ test('fresh byte-variant result captures keep source/model/positive identities a
   for(const patch of[{status:0},{status:2},{status:137},{signal:'SIGKILL'},{error:new Error('spawn')},{stdout:result.stdout+'out of memory'},{stdout:'error: unknown constant'}])assert.throws(()=>requireLoopAdapterRejection({...result,...patch},kind,file,row.mutatedSource));
   assert.throws(()=>requireLoopAdapterRejection(result,kind,file,row.mutatedSource+' '));
  }
+}
+
+test('prior byte-variant result captures stay immutable and use strict refusal guards',()=>{
+ assert.equal(hash(byteVariantText),'e5724a390cc4bba08017fa72a4b3b27b977be8f46b5671b3c403cb6d78ae7cac');
+ checkResultCapture(byteVariant);
+});
+
+test('slice-aware result captures bind current model and positive source bytes',()=>{
+ assert.deepEqual(Object.keys(current.models).sort(),['AeneasEncoding','AeneasLoopResult','AeneasLoopState','AeneasScalar','AeneasSourceTarget','AeneasUnsigned']);
+ for(const[model,row]of Object.entries(current.models))assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),row.sourceSha256);
+ assert.equal(hash(readFileSync(new URL('../proof/AeneasLoopResultTests.lean',import.meta.url),'utf8')),current.positiveSourceSha256);
+ checkResultCapture(current);
 });

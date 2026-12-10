@@ -19,6 +19,16 @@ struct Manifest {
     roots: Vec<String>,
     exports: Vec<ExportSpec>,
     boundary: BoundarySpec,
+    #[serde(default, deserialize_with = "source_artifacts")]
+    source_artifacts: Option<aeneas_core::SourceArtifacts>,
+}
+fn source_artifacts<'de, D>(
+    deserializer: D,
+) -> Result<Option<aeneas_core::SourceArtifacts>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    aeneas_core::SourceArtifacts::deserialize(deserializer).map(Some)
 }
 pub(crate) struct Program {
     pub functions: Vec<core_ir::Function>,
@@ -38,9 +48,12 @@ pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<Compilat
     let (program, profile) = match frontend {
         "aeneas" => (
             aeneas_core::lower_program(input, &manifest.roots)?,
-            core_ir::PointerWidth::Bits64,
+            aeneas_core::source_profile(input, manifest.source_artifacts.as_ref())?,
         ),
         "llbc" => {
+            if manifest.source_artifacts.is_some() {
+                return Err("LLBC does not accept Aeneas source_artifacts".into());
+            }
             let source: llbc::Source =
                 serde_json::from_slice(input).map_err(|e| format!("LLBC JSON: {e}"))?;
             if source.has_errors

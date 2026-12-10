@@ -1,0 +1,287 @@
+//! Operational source/target binding only. Hashes are not extraction preservation
+//! and the reported Lean width does not discharge a kernel numBits hypothesis.
+use super::{Document, Primitive, Scalar};
+use crate::llbc;
+use core_ir::PointerWidth;
+use serde::Deserialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SourceArtifacts {
+    pub(crate) module_name: String,
+    pub(crate) llbc: String,
+    pub(crate) lean_module: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SourceTarget {
+    version: u32,
+    module_name: String,
+    target_key: String,
+    pointer_bytes: u8,
+    lean_pointer_bits: u8,
+    llbc_sha256: String,
+    llbc_bytes: u64,
+    lean_sha256: String,
+    lean_bytes: u64,
+}
+
+fn pointer_type(ty: Scalar) -> bool {
+    matches!(ty, Scalar::Named(Primitive::Usize | Primitive::ByteSlice))
+}
+fn pointer_body(body: &Value) -> bool {
+    let Some(values) = body.as_array() else {
+        return false;
+    };
+    match values.first().and_then(Value::as_str) {
+        Some("byte_slice_len" | "byte_slice_get") => return true,
+        Some("cast" | "bind") if values.get(1).and_then(Value::as_str) == Some("usize") => {
+            return true;
+        }
+        Some("loop")
+            if values.get(1).and_then(Value::as_str) == Some("usize")
+                || values
+                    .get(2)
+                    .and_then(Value::as_array)
+                    .is_some_and(|types| types.iter().any(|ty| ty.as_str() == Some("usize"))) =>
+        {
+            return true;
+        }
+        _ => {}
+    }
+    values.iter().any(pointer_body)
+}
+fn module_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.split('.').all(|part| {
+            let mut chars = part.chars();
+            chars
+                .next()
+                .is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
+                && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
+        })
+}
+fn binding(bytes: &[u8], expected_bytes: u64, expected_sha: &str) -> bool {
+    u64::try_from(bytes.len()).ok() == Some(expected_bytes)
+        && expected_sha.len() == 64
+        && expected_sha
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        && format!("{:x}", Sha256::digest(bytes)) == expected_sha
+}
+
+pub(crate) fn source_profile(
+    input: &[u8],
+    artifacts: Option<&SourceArtifacts>,
+) -> Result<PointerWidth, String> {
+    let doc: Document =
+        serde_json::from_slice(input).map_err(|e| format!("Aeneas scalar JSON: {e}"))?;
+    if doc.version != 1 {
+        return Err("unsupported Aeneas scalar version".into());
+    }
+    let uses_pointer = doc.functions.iter().any(|function| {
+        function.parameters.iter().copied().any(pointer_type)
+            || pointer_type(function.result)
+            || pointer_body(&function.body)
+    }) || doc
+        .records
+        .iter()
+        .any(|record| record.fields.iter().any(|field| pointer_type(field.ty)));
+    let raw: Value =
+        serde_json::from_slice(input).map_err(|e| format!("Aeneas scalar JSON: {e}"))?;
+    if raw.get("source_target").is_some() && doc.source_target.is_none() {
+        return Err("malformed Aeneas source_target".into());
+    }
+    if !uses_pointer {
+        if doc.source_target.is_some() || artifacts.is_some() {
+            return Err("unused Aeneas source_target/source_artifacts".into());
+        }
+        // Historical fixed-width units do not depend on this profile.
+        return Ok(PointerWidth::Bits64);
+    }
+    let target = doc
+        .source_target
+        .ok_or("pointer-aware Aeneas requires source_target")?;
+    let artifacts = artifacts.ok_or("pointer-aware Aeneas requires source_artifacts")?;
+    if target.version != 1 || target.pointer_bytes != 8 || target.lean_pointer_bits != 64 {
+        return Err(
+            "Aeneas pointer admission requires explicit matching 64-bit source and Lean widths"
+                .into(),
+        );
+    }
+    if !module_name(&target.module_name) || target.module_name != artifacts.module_name {
+        return Err("Aeneas source module identity mismatch".into());
+    }
+    if !binding(
+        artifacts.llbc.as_bytes(),
+        target.llbc_bytes,
+        &target.llbc_sha256,
+    ) || !binding(
+        artifacts.lean_module.as_bytes(),
+        target.lean_bytes,
+        &target.lean_sha256,
+    ) {
+        return Err("Aeneas source artifact byte binding mismatch".into());
+    }
+    let source_json: Value = serde_json::from_str(&artifacts.llbc)
+        .map_err(|e| format!("Aeneas source artifact LLBC: {e}"))?;
+    if source_json.get("has_errors").and_then(Value::as_bool) != Some(false) {
+        return Err("unexpected Aeneas source artifact Charon format".into());
+    }
+    let source: llbc::Source = serde_json::from_value(source_json)
+        .map_err(|e| format!("Aeneas source artifact LLBC: {e}"))?;
+    if source.charon_version != "0.1.336"
+        || source.has_errors
+        || source.translated.preset != "Aeneas"
+    {
+        return Err("unexpected Aeneas source artifact Charon format".into());
+    }
+    if source.translated.pointer_width()? != PointerWidth::Bits64
+        || source.translated.target_information[0].key != target.target_key
+    {
+        return Err("Aeneas source target identity/width mismatch".into());
+    }
+    Ok(PointerWidth::Bits64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn fixture(pointer_bytes: u8) -> (Value, SourceArtifacts) {
+        // Synthetic schema fixture, not an extracted Rust/source-proof claim.
+        let llbc = json!({"charon_version":"0.1.336","has_errors":false,"translated":{
+            "preset":"Aeneas","target_information":[{"key":"recorded-target","value":{"target_pointer_size":pointer_bytes}}],
+            "trait_impls":[],"fun_decls":[],"type_decls":[],"global_decls":[]
+        }}).to_string();
+        let lean_module = "-- synthetic profile-binding fixture\nimport Aeneas\n".to_owned();
+        let header = json!({"version":1,"module_name":"Scanner","target_key":"recorded-target",
+            "pointer_bytes":8,"lean_pointer_bits":64,"llbc_sha256":format!("{:x}",Sha256::digest(llbc.as_bytes())),
+            "llbc_bytes":llbc.len(),"lean_sha256":format!("{:x}",Sha256::digest(lean_module.as_bytes())),"lean_bytes":lean_module.len()});
+        (
+            json!({"version":1,"functions":[{"name":"Source.scan","parameters":["byte_slice"],"result":"u32","body":["ret",["literal",0]]}],"source_target":header}),
+            SourceArtifacts {
+                module_name: "Scanner".into(),
+                llbc,
+                lean_module,
+            },
+        )
+    }
+    fn profile(doc: &Value, artifacts: Option<&SourceArtifacts>) -> Result<PointerWidth, String> {
+        source_profile(doc.to_string().as_bytes(), artifacts)
+    }
+    #[test]
+    fn exact_artifacts_and_explicit_64_target_are_required() {
+        let (doc, mut artifacts) = fixture(8);
+        assert_eq!(
+            profile(&doc, Some(&artifacts)).unwrap(),
+            PointerWidth::Bits64
+        );
+        assert!(
+            profile(&doc, None)
+                .unwrap_err()
+                .contains("requires source_artifacts")
+        );
+        artifacts.lean_module.push(' ');
+        assert!(
+            profile(&doc, Some(&artifacts))
+                .unwrap_err()
+                .contains("byte binding mismatch")
+        );
+    }
+    #[test]
+    fn width_module_and_header_mismatches_refuse() {
+        let (doc, artifacts) = fixture(8);
+        for (key, value) in [
+            ("version", json!(2)),
+            ("pointer_bytes", json!(4)),
+            ("lean_pointer_bits", json!(32)),
+            ("module_name", json!("Other")),
+            ("target_key", json!("Other")),
+            ("llbc_sha256", json!("0".repeat(64))),
+            ("llbc_bytes", json!(0)),
+            ("lean_bytes", json!(0)),
+        ] {
+            let mut changed = doc.clone();
+            changed["source_target"][key] = value;
+            assert!(profile(&changed, Some(&artifacts)).is_err(), "{key}");
+        }
+        let (doc, artifacts) = fixture(4);
+        assert!(
+            profile(&doc, Some(&artifacts))
+                .unwrap_err()
+                .contains("target identity/width mismatch")
+        );
+    }
+    #[test]
+    fn absent_null_partial_unused_and_unknown_metadata_refuse() {
+        let (mut doc, artifacts) = fixture(8);
+        doc.as_object_mut().unwrap().remove("source_target");
+        assert!(
+            profile(&doc, Some(&artifacts))
+                .unwrap_err()
+                .contains("requires source_target")
+        );
+        doc["source_target"] = Value::Null;
+        assert!(
+            profile(&doc, Some(&artifacts))
+                .unwrap_err()
+                .contains("malformed")
+        );
+        doc["source_target"] = json!({"version":1});
+        assert!(profile(&doc, Some(&artifacts)).is_err());
+        let fixed = json!({"version":1,"functions":[{"name":"f","parameters":["u32"],"result":"u32","body":["ret",["param",0]]}]});
+        assert_eq!(profile(&fixed, None).unwrap(), PointerWidth::Bits64);
+        assert!(
+            profile(&fixed, Some(&artifacts))
+                .unwrap_err()
+                .contains("unused")
+        );
+        let (mut doc, artifacts) = fixture(8);
+        doc["source_target"]["unknown"] = json!(true);
+        assert!(profile(&doc, Some(&artifacts)).is_err());
+    }
+    #[test]
+    fn pointer_source_requires_explicit_error_free_extraction() {
+        for value in [None, Some(Value::Null), Some(json!(true))] {
+            let (mut doc, mut artifacts) = fixture(8);
+            let mut llbc: Value = serde_json::from_str(&artifacts.llbc).unwrap();
+            match value {
+                Some(value) => llbc["has_errors"] = value,
+                None => {
+                    llbc.as_object_mut().unwrap().remove("has_errors");
+                }
+            }
+            artifacts.llbc = llbc.to_string();
+            doc["source_target"]["llbc_bytes"] = json!(artifacts.llbc.len());
+            doc["source_target"]["llbc_sha256"] =
+                json!(format!("{:x}", Sha256::digest(artifacts.llbc.as_bytes())));
+            assert_eq!(
+                profile(&doc, Some(&artifacts)).unwrap_err(),
+                "unexpected Aeneas source artifact Charon format"
+            );
+        }
+    }
+    #[test]
+    fn malformed_target_tables_cannot_be_relabelled_by_hashes() {
+        for targets in [
+            json!([]),
+            json!([{"key":"a","value":{"target_pointer_size":8}},{"key":"b","value":{"target_pointer_size":8}}]),
+            json!([{"key":"","value":{"target_pointer_size":8}}]),
+            json!([{"key":"recorded-target","value":{"target_pointer_size":16}}]),
+        ] {
+            let (mut doc, mut artifacts) = fixture(8);
+            let mut llbc: Value = serde_json::from_str(&artifacts.llbc).unwrap();
+            llbc["translated"]["target_information"] = targets;
+            artifacts.llbc = llbc.to_string();
+            doc["source_target"]["llbc_bytes"] = json!(artifacts.llbc.len());
+            doc["source_target"]["llbc_sha256"] =
+                json!(format!("{:x}", Sha256::digest(artifacts.llbc.as_bytes())));
+            assert!(profile(&doc, Some(&artifacts)).is_err());
+        }
+    }
+}

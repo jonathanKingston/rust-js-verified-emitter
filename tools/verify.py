@@ -38,6 +38,7 @@ def verify_browser(chrome, no_sandbox, profile):
             root = f"http://127.0.0.1:{server.server_port}"
             checks = [
                 ("browser/scanner-unit-llbc-test.html", "SCANNER UNIT LLBC PASS", "Chromium passed the unchanged scanner through LLBC/Core/Oxc against native Rust history results and public boundary controls."),
+                ("browser/scanner-unit-llbc-test.html?frontend=aeneas", "SCANNER UNIT AENEAS PASS", "Chromium passed the unchanged scanner through Aeneas/Core/Oxc against native Rust history results and public boundary controls."),
                 ("browser/llbc-u8-switch-test.html", "LLBC U8 SWITCH PASS", "Chromium passed fresh LLBC typed byte matches, bounded loops and guarded boundaries for genuine host64/Wasm32 source profiles."),
                 ("browser/llbc-unsigned-test.html", "LLBC UNSIGNED PASS", "Chromium passed freshly extracted LLBC unsigned scalars for genuine host64/wasm32 profiles, casts, comparisons, records and guarded boundaries."),
                 ("browser/aeneas-unsigned-test.html", "AENEAS UNSIGNED PASS", "Chromium passed 707 freshly extracted Aeneas byte/cast observations, fixed-width comparisons, private calls, records and guarded boundaries."),
@@ -66,7 +67,8 @@ def verify_browser(chrome, no_sandbox, profile):
                                 "TEST_CHROME_NO_SANDBOX": "1" if no_sandbox else "0"},
                            check=True, timeout=90)
             for path, expected, message in checks:
-                if path == "browser/scanner-unit-llbc-test.html":
+                scanner_document = path.partition("?")[0] == "browser/scanner-unit-llbc-test.html"
+                if scanner_document:
                     # Hash/fetch/import work needs real time, not a virtual clock.
                     profile.mkdir(parents=True, exist_ok=True)
                     evidence = tempfile.mkdtemp(prefix="scanner-browser-", dir=profile)
@@ -80,7 +82,7 @@ def verify_browser(chrome, no_sandbox, profile):
                     result = subprocess.run(command, text=True, capture_output=True,
                                             check=True, timeout=30)
                 except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
-                    if path != "browser/scanner-unit-llbc-test.html":
+                    if not scanner_document:
                         raise
                     failure = ("timed out after 30 seconds" if isinstance(error, subprocess.TimeoutExpired)
                                else f"exited with status {error.returncode}")
@@ -216,7 +218,8 @@ def run_scanner_unit_stage(native, unit, baseline, checker, llbc, manifest, outp
     report_path = output / "report.json"
     raw = report_path.read_bytes()
     report = json.loads(raw)
-    if report.get("complete") is not True or report.get("requestId") != request_id:
+    if (report.get("complete") is not True or report.get("requestId") != request_id
+            or report.get("frontend") != "llbc"):
         raise SystemExit("Scanner controller did not publish this request's complete receipt")
     if report.get("bindings") != bindings or any(
         hashlib.sha256(Path(file).read_bytes()).hexdigest() != digest for file, digest in bindings.items()

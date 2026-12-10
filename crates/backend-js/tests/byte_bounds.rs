@@ -423,3 +423,201 @@ fn private_abi_violation_still_checks_full_bigint_before_static_conversion() {
  "#,
     );
 }
+
+// Actual Aeneas functional binds separate the widening, length observation and
+// comparison into different blocks. Synthetic Core shape, not extracted source.
+fn separated_binds(mode: &str) -> Vec<Function> {
+    let mut functions = fixture("good");
+    let main = &mut functions[0];
+    main.blocks = vec![
+        Block {
+            parameters: vec![
+                (v(0), Type::ByteSlice),
+                (v(1), Type::ByteSlice),
+                (v(2), u()),
+                (v(3), u()),
+                (v(4), Type::Bool),
+            ],
+            instructions: vec![cast(5, if mode == "changed-index" { 3 } else { 2 })],
+            terminator: Terminator::Jump(edge(1, &[2, 0, 5, 1, 3, 4])),
+        },
+        Block {
+            parameters: vec![
+                (v(10), u()),
+                (v(11), Type::ByteSlice),
+                (v(12), z()),
+                (v(13), Type::ByteSlice),
+                (v(14), u()),
+                (v(15), Type::Bool),
+            ],
+            instructions: vec![ins(16, Operation::ByteSliceLength(v(11)))],
+            terminator: Terminator::Jump(edge(2, &[11, 10, 12, 16, 13, 14, 15])),
+        },
+        Block {
+            parameters: vec![
+                (v(20), Type::ByteSlice),
+                (v(21), u()),
+                (v(22), z()),
+                (v(23), z()),
+                (v(24), Type::ByteSlice),
+                (v(25), u()),
+                (v(26), Type::Bool),
+            ],
+            instructions: vec![ins(
+                27,
+                Operation::Compare {
+                    ty: z(),
+                    op: Comparison::Less,
+                    left: v(22),
+                    right: v(23),
+                },
+            )],
+            terminator: Terminator::Branch {
+                condition: v(27),
+                yes: edge(3, &[20, 21, 24, 25, 26]),
+                no: edge(4, &[]),
+            },
+        },
+        Block {
+            parameters: vec![
+                (v(30), Type::ByteSlice),
+                (v(31), u()),
+                (v(32), Type::ByteSlice),
+                (v(33), u()),
+                (v(34), Type::Bool),
+            ],
+            instructions: vec![
+                ins(35, Operation::Copy(v(31))),
+                cast(36, 35),
+                ins(
+                    37,
+                    Operation::ByteSliceGet {
+                        slice: v(if mode == "changed-view" { 32 } else { 30 }),
+                        index: v(36),
+                    },
+                ),
+            ],
+            terminator: Terminator::Return(v(37)),
+        },
+        Block {
+            parameters: vec![],
+            instructions: vec![ins(
+                40,
+                Operation::Literal(Value::UInt {
+                    ty: UInt::U8,
+                    value: 0,
+                }),
+            )],
+            terminator: Terminator::Return(v(40)),
+        },
+    ];
+    if mode == "effect" {
+        main.blocks[1].instructions.push(ins(
+            17,
+            Operation::Call {
+                function: FunctionId(1),
+                arguments: vec![],
+            },
+        ));
+    }
+    if mode == "other-length" {
+        main.blocks[1]
+            .instructions
+            .push(ins(17, Operation::ByteSliceLength(v(13))));
+    }
+    if mode == "join" {
+        main.blocks.push(Block {
+            parameters: vec![
+                (v(50), Type::ByteSlice),
+                (v(51), u()),
+                (v(52), z()),
+                (v(53), z()),
+                (v(54), Type::ByteSlice),
+                (v(55), u()),
+                (v(56), Type::Bool),
+            ],
+            instructions: vec![],
+            terminator: Terminator::Jump(edge(2, &[50, 51, 52, 53, 54, 55, 56])),
+        });
+    }
+    functions
+}
+fn separated_unit(mode: &str, profile: PointerWidth) -> CompilationUnit {
+    CompilationUnit::validate(
+        separated_binds(mode),
+        vec![Export {
+            name: "read".into(),
+            function: FunctionId(0),
+        }],
+        Boundary::CheckedRustScalars,
+        profile,
+    )
+    .unwrap()
+}
+#[test]
+fn separately_bound_length_and_widened_index_reuse_only_the_same_unique_pure_chain() {
+    for profile in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let unit = separated_unit("good", profile);
+        let module = backend_js::lower_unit(&unit).unwrap();
+        assert_eq!(module.source().matches(".length").count(), 3);
+        for index in [0, 1, 2, u64::from(u32::MAX)] {
+            let expected = if index < 2 {
+                [35, 32][index as usize]
+            } else {
+                0
+            };
+            assert_eq!(
+                unit.execute(
+                    FunctionId(0),
+                    &[
+                        Value::bytes(vec![35, 32]),
+                        Value::bytes(vec![]),
+                        Value::UInt {
+                            ty: UInt::U32,
+                            value: index
+                        },
+                        Value::UInt {
+                            ty: UInt::U32,
+                            value: 0
+                        },
+                        Value::Bool(true)
+                    ],
+                    100
+                ),
+                Ok(Value::UInt {
+                    ty: UInt::U8,
+                    value: expected
+                })
+            );
+        }
+        node(
+            module.source(),
+            r#"
+          for(const index of [0,1,2,0xffffffff])assert.equal(m.read(Uint8Array.of(35,32),new Uint8Array(),index,0,true),index<2?[35,32][index]:0);
+          for(const sequence of [[2,2,0],[2,2,2,0]]){let reads=0;const view=Uint8Array.of(35,32);Object.defineProperty(view,'length',{get(){return sequence[Math.min(reads++,sequence.length-1)];}});assert.equal(m.read(view,new Uint8Array(),-0,0,true),35);assert.equal(reads,2);}
+        "#,
+        );
+    }
+}
+#[test]
+fn separated_bound_provenance_revokes_for_different_views_indices_effects_lengths_and_joins() {
+    for profile in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        for mode in [
+            "changed-view",
+            "changed-index",
+            "effect",
+            "other-length",
+            "join",
+        ] {
+            let unit = separated_unit(mode, profile);
+            let module = backend_js::lower_unit(&unit).unwrap();
+            assert!(module.source().matches(".length").count() >= 5, "{mode}");
+            if mode != "changed-view" {
+                node(
+                    module.source(),
+                    "assert.equal(m.read(Uint8Array.of(35,32),new Uint8Array(),0,0,true),35);",
+                );
+            }
+        }
+    }
+}

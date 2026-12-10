@@ -26,6 +26,9 @@ noncomputable def evalCalls (calls : CallResolver) (params locals : List Value) 
   | .call callee arguments => match evalArguments params locals arguments with
       | some values => calls callee values
       | none => .fail .undef
+  | .byteSliceGet slice index => match evalExpr params locals slice, evalExpr params locals index with
+      | some (.bytes value), some (.usize index) => do return .byte (← Slice.index_usize value index)
+      | _, _ => .fail .undef
   | .loop _ _ initial body => match evalArguments params locals initial with
       | some values => Aeneas.Std.loop (fun state => evalStepCalls calls params (locals ++ state) body) values
       | none => .fail .undef
@@ -59,6 +62,17 @@ def documentWithRecords (records : List (String × List (String × Scalar)))
   let layouts := records.map (fun (recordName,fields) => "{\"name\":\"" ++ recordName ++ "\",\"fields\":[" ++
     String.intercalate "," (fields.map (fun (label,ty) => "{\"name\":\"" ++ label ++ "\",\"ty\":" ++ encodeScalar ty ++ "}")) ++ "]}")
   "{\"version\":1,\"records\":[" ++ String.intercalate "," layouts ++ "],\"functions\":[" ++ String.intercalate "," (entries.map declarationJSON) ++ "]}"
+
+-- Pointer-aware artifacts alone carry this optional operational source context.
+-- The original documentWithRecords function and all fixed-width bytes are kept.
+def documentWithSourceTarget (target : AeneasSourceTarget.Header)
+    (records : List (String × List (String × Scalar)))
+    (entries : List (String × List Scalar × Scalar × Tree)) : String :=
+  let layouts := records.map (fun (recordName,fields) => "{\"name\":\"" ++ recordName ++ "\",\"fields\":[" ++
+    String.intercalate "," (fields.map (fun (label,ty) => "{\"name\":\"" ++ label ++ "\",\"ty\":" ++ encodeScalar ty ++ "}")) ++ "]}")
+  "{\"version\":1,\"source_target\":" ++ AeneasSourceTarget.encode target ++
+    (if records.isEmpty then "" else ",\"records\":[" ++ String.intercalate "," layouts ++ "]") ++
+    ",\"functions\":[" ++ String.intercalate "," (entries.map declarationJSON) ++ "]}"
 
 theorem call_reads_saved_arguments (calls : CallResolver) (params locals : List Value)
     (callee : String) (arguments : List ScalarExpr) (values : List Value)
