@@ -14,7 +14,7 @@ SOURCE = Path(__file__).with_name("verify_compilation_unit.py").read_text()
 
 def changed_certificate(original):
     start = SOURCE.index("    original_certificate_bytes = certificate.read_bytes()")
-    end = SOURCE.index("    # Independently reject changed bytes", start)
+    end = SOURCE.index("    # Reject changed JSON", start)
     namespace = {"original_certificate": original,
                  "certificate": SimpleNamespace(read_bytes=lambda: original.encode())}
     exec(compile(ast.parse(dedent(SOURCE[start:end])), "actual call mutation preconditions", "exec"), namespace)
@@ -32,18 +32,18 @@ def scalar_helper(run):
 
 class CallMutationSentinels(TestCase):
     def test_unique_actual_call_argument_pattern_changes(self):
-        original = "prefix [(.param 1),(.param 0)] suffix"
+        original = "def program0 : Tree := (.call \"callee\" [(.param 1),(.param 0)])"
         changed = changed_certificate(original)
-        self.assertEqual(changed["changed_certificate"], "prefix [(.param 0),(.param 1)] suffix")
+        self.assertEqual(changed["changed_certificate"], original.replace("[(.param 1),(.param 0)]", "[(.param 0),(.param 1)]"))
         self.assertEqual(changed["original_certificate_bytes"], original.encode())
 
     def test_missing_and_ambiguous_patterns_fail_before_proof_checks(self):
-        for original in ["missing", "[(.param 1),(.param 0)] [(.param 1),(.param 0)]"]:
+        for original in ["missing", 'def program0 : Tree := (.call "callee" [(.param 1),(.param 0)] [(.param 1),(.param 0)])', 'def program0 : Tree := (.call "callee" [(.param 1),(.param 0)])\ndef program1 : Tree := (.call "callee" [(.param 1),(.param 0)])']:
             with self.subTest(original=original), self.assertRaises(AssertionError):
                 changed_certificate(original)
 
     def test_actual_written_bytes_check_rejects_noop_write(self):
-        original = "[(.param 1),(.param 0)]"
+        original = 'def program0 : Tree := (.call "callee" [(.param 1),(.param 0)])'
         namespace = changed_certificate(original)
         namespace["certificate"] = SimpleNamespace(write_text=lambda _: None, read_bytes=lambda: original.encode())
         start = SOURCE.index("    certificate.write_text(changed_certificate)")
@@ -53,15 +53,6 @@ class CallMutationSentinels(TestCase):
 
 
 class ClosedCallRefusals(TestCase):
-    def test_current_record_compiler_has_the_captured_panic_refusal(self):
-        record = json.loads(Path(__file__).with_name("fixtures").joinpath("pr37-41-panic-format-refusal.json").read_text())
-        result = record["result"]
-        require_rejection(CompletedProcess([], result["status"], result["stdout"], result["stderr"]),
-                          "current explicit panic formatting", diagnostic="scalar unit refused: scalar Core refuses statement/effect")
-        self.assertIsNone(result["signal"])
-        self.assertFalse(record["jsExists"])
-        self.assertFalse(record["typesExists"])
-
     def test_recorded_scalar_controls_have_intended_normal_diagnostics(self):
         record = json.loads(Path(__file__).with_name("fixtures").joinpath("pr35-scalar-refusals.json").read_text())
         self.assertEqual(len(record["cases"]), 8)

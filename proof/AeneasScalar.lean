@@ -30,6 +30,7 @@ inductive Condition where
   | less (left right : ScalarExpr)
   | greater (left right : ScalarExpr)
   deriving Repr
+mutual
 inductive Tree where
   | ret (value : ScalarExpr)
   | add (left right : ScalarExpr)
@@ -39,7 +40,17 @@ inductive Tree where
   | panic
   | assertFail
   | call (callee : String) (arguments : List ScalarExpr)
+  | loop (result : Scalar) (states : List Scalar) (initial : List ScalarExpr) (body : LoopStep)
   deriving Repr
+inductive LoopStep where
+  | cont (values : List ScalarExpr)
+  | done (value : ScalarExpr)
+  | branch (condition : Condition) (yes no : LoopStep)
+  | bind (ty : Scalar) (value : Tree) (body : LoopStep)
+  | panic
+  | assertFail
+  deriving Repr
+end
 
 def equalValues : Value → Value → Option Bool
   | .unit _, .unit _ => some true
@@ -72,7 +83,12 @@ def evalCondition (params locals : List Value) : Condition → Option Bool
   | .greater a b => match evalExpr params locals a, evalExpr params locals b with
       | some (.uint x), some (.uint y) => some (decide (x > y)) | _, _ => none
 
-def evalWith (params locals : List Value) : Tree → Result Value
+def evalArguments (params locals : List Value) : List ScalarExpr → Option (List Value)
+  | [] => some []
+  | value :: rest => do return (← evalExpr params locals value) :: (← evalArguments params locals rest)
+
+mutual
+noncomputable def evalWith (params locals : List Value) : Tree → Result Value
   | .ret a => match evalExpr params locals a with | some v => .ok v | none => .fail .undef
   | .add a b => match evalExpr params locals a, evalExpr params locals b with
       | some (.uint x), some (.uint y) => do return .uint (← x + y) | _, _ => .fail .undef
@@ -87,8 +103,25 @@ def evalWith (params locals : List Value) : Tree → Result Value
   | .panic => .fail .panic
   | .assertFail => .fail .assertionFailure
   | .call _ _ => .fail .undef
+  | .loop _ _ initial body => match evalArguments params locals initial with
+      | some values => Aeneas.Std.loop (fun state => evalStepWith params (locals ++ state) body) values
+      | none => .fail .undef
+noncomputable def evalStepWith (params locals : List Value) : LoopStep → Result (ControlFlow (List Value) Value)
+  | .cont values => match evalArguments params locals values with
+      | some values => .ok (.cont values) | none => .fail .undef
+  | .done value => match evalExpr params locals value with
+      | some value => .ok (.done value) | none => .fail .undef
+  | .branch c yes no => match evalCondition params locals c with
+      | some b => if b then evalStepWith params locals yes else evalStepWith params locals no
+      | none => .fail .undef
+  | .bind _ value body => do
+      let value ← evalWith params locals value
+      evalStepWith params (locals ++ [value]) body
+  | .panic => .fail .panic
+  | .assertFail => .fail .assertionFailure
+end
 
-def eval (tree : Tree) (params : List Value) : Result Value := evalWith params [] tree
+noncomputable def eval (tree : Tree) (params : List Value) : Result Value := evalWith params [] tree
 
 -- Untrusted executable encoder. The pinned Lean compiler cannot generate native
 -- code for a nested recursor directly. Every emitted artifact is separately
@@ -131,6 +164,7 @@ def encodeCondition : Condition → String
   | .less a b => "[\"less\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .greater a b => "[\"greater\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
 def encodeScalar : Scalar → String | .unit => "\"unit\"" | .u32 => "\"u32\"" | .bool => "\"bool\"" | .record id => "{\"record\":" ++ toString id ++ "}"
+mutual
 def encode : Tree → String
   | .ret a => "[\"ret\"," ++ encodeExpr a ++ "]"
   | .add a b => "[\"add\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
@@ -140,6 +174,18 @@ def encode : Tree → String
   | .panic => "[\"panic\"]"
   | .assertFail => "[\"assert_fail\"]"
   | .call callee arguments => "[\"call\",\"" ++ callee ++ "\",[" ++ String.intercalate "," (arguments.map encodeExpr) ++ "]]"
+  | .loop result states initial body => "[\"loop\"," ++ encodeScalar result ++ ",[" ++
+      String.intercalate "," (states.map encodeScalar) ++ "],[" ++
+      String.intercalate "," (initial.map encodeExpr) ++ "]," ++ encodeStep body ++ "]"
+def encodeStep : LoopStep → String
+  | .cont values => "[\"continue\",[" ++ String.intercalate "," (values.map encodeExpr) ++ "]]"
+  | .done value => "[\"done\"," ++ encodeExpr value ++ "]"
+  | .branch c yes no => "[\"branch\"," ++ encodeCondition c ++ "," ++ encodeStep yes ++ "," ++ encodeStep no ++ "]"
+  | .bind ty value body => "[\"bind\"," ++ encodeScalar ty ++ "," ++ encode value ++ "," ++ encodeStep body ++ "]"
+  | .panic => "[\"panic\"]"
+  | .assertFail => "[\"assert_fail\"]"
+end
+
 def document (declName : String) (params : List Scalar) (result : Scalar) (body : Tree) : String :=
   "{\"version\":1,\"functions\":[{\"name\":\"" ++ declName ++ "\",\"parameters\":[" ++
   String.intercalate "," (params.map encodeScalar) ++ "],\"result\":" ++ encodeScalar result ++ ",\"body\":" ++ encode body ++ "}]}"

@@ -34,10 +34,30 @@ theorem encode_sub_bytes (a b : ScalarExpr) : encode (.sub a b) = "[\"sub\"," ++
 theorem encode_bind_bytes (ty : Scalar) (value body : Tree) : encode (.bind ty value body) = "[\"bind\"," ++ encodeScalar ty ++ "," ++ encode value ++ "," ++ encode body ++ "]" := rfl
 theorem encode_branch_bytes (condition : Condition) (yes no : Tree) : encode (.branch condition yes no) = "[\"branch\"," ++ encodeCondition condition ++ "," ++ encode yes ++ "," ++ encode no ++ "]" := rfl
 theorem encode_call_bytes (callee : String) (arguments : List ScalarExpr) : encode (.call callee arguments) = "[\"call\",\"" ++ callee ++ "\",[" ++ String.intercalate "," (arguments.map encodeExpr) ++ "]]" := rfl
+theorem encode_loop_bytes (result : Scalar) (states : List Scalar)
+    (initial : List ScalarExpr) (body : LoopStep) :
+    encode (.loop result states initial body) = "[\"loop\"," ++ encodeScalar result ++ ",[" ++
+      String.intercalate "," (states.map encodeScalar) ++ "],[" ++
+      String.intercalate "," (initial.map encodeExpr) ++ "]," ++ encodeStep body ++ "]" := rfl
+
+theorem encodeStep_cont_bytes (values : List ScalarExpr) :
+    encodeStep (.cont values) = "[\"continue\",[" ++ String.intercalate "," (values.map encodeExpr) ++ "]]" := rfl
+theorem encodeStep_done_bytes (value : ScalarExpr) :
+    encodeStep (.done value) = "[\"done\"," ++ encodeExpr value ++ "]" := rfl
+theorem encodeStep_branch_bytes (condition : Condition) (yes no : LoopStep) :
+    encodeStep (.branch condition yes no) = "[\"branch\"," ++ encodeCondition condition ++ "," ++ encodeStep yes ++ "," ++ encodeStep no ++ "]" := rfl
+theorem encodeStep_bind_bytes (ty : Scalar) (value : Tree) (body : LoopStep) :
+    encodeStep (.bind ty value body) = "[\"bind\"," ++ encodeScalar ty ++ "," ++ encode value ++ "," ++ encodeStep body ++ "]" := rfl
+
 theorem encodeCondition_atom_bytes (e : ScalarExpr) : encodeCondition (.atom e) = encodeExpr e := rfl
 theorem encodeCondition_less_bytes (a b : ScalarExpr) : encodeCondition (.less a b) = "[\"less\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
 theorem encodeCondition_greater_bytes (a b : ScalarExpr) : encodeCondition (.greater a b) = "[\"greater\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
 
+#print axioms encode_loop_bytes
+#print axioms encodeStep_cont_bytes
+#print axioms encodeStep_done_bytes
+#print axioms encodeStep_branch_bytes
+#print axioms encodeStep_bind_bytes
 #print axioms encode_ret_bytes
 #print axioms encode_add_bytes
 #print axioms encode_sub_bytes

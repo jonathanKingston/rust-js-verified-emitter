@@ -4,8 +4,25 @@ import Lean
 /- Proof construction only: simplification followed by definitional equality on
 remaining goals. Every constructed term is checked by Lean's kernel. -/
 open Lean Elab Tactic Meta
+namespace AeneasPredicate
+-- Pure conditional identities used by source certificates after Aeneas folds
+-- conditional assertions into formulas. They add no compiler trust assumption.
+theorem or_branch {α : Sort u} (p q : Prop) [Decidable p] [Decidable q] (yes no : α) :
+    (if p ∨ q then yes else no) = (if p then yes else if q then yes else no) := by
+  by_cases hp : p <;> by_cases hq : q <;> simp [hp, hq]
+theorem and_branch {α : Sort u} (p q : Prop) [Decidable p] [Decidable q] (yes no : α) :
+    (if p ∧ q then yes else no) = (if p then (if q then yes else no) else no) := by
+  by_cases hp : p <;> by_cases hq : q <;> simp [hp, hq]
+theorem bool_false_branch {α : Sort u} (b : Bool) (yes no : α) :
+    (if b = false then yes else no) = (if b = true then no else yes) := by
+  cases b <;> rfl
+#print axioms or_branch
+#print axioms and_branch
+#print axioms bool_false_branch
+end AeneasPredicate
+
 elab "scalar_finish" "[" decls:ident,* "]" : tactic => do
-  evalTactic (← `(tactic| simp [$[$decls:ident],*]))
+  evalTactic (← `(tactic| simp [$[$decls:ident],*, AeneasPredicate.or_branch, AeneasPredicate.and_branch, AeneasPredicate.bool_false_branch]))
   for goal in ← getGoals do
     goal.withContext do
       try goal.refl

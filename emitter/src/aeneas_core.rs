@@ -73,12 +73,33 @@ enum Exit {
     Return,
     Join { slot: usize, captured: usize },
 }
+#[derive(Clone, Copy)]
+enum Mode {
+    Value(Exit),
+    Step(usize),
+}
+struct LoopInfo {
+    header: usize,
+    captured: usize,
+    state_types: Vec<c::Type>,
+    result: c::Type,
+    done: Exit,
+}
+impl Mode {
+    fn value(self) -> Result<Exit> {
+        match self {
+            Self::Value(exit) => Ok(exit),
+            Self::Step(_) => Err("loop step requires done/continue".into()),
+        }
+    }
+}
 struct Lower<'a> {
     calls: &'a BTreeMap<String, (c::FunctionId, c::Type)>,
     records: &'a [c::RecordLayout],
     next: usize,
     blocks: Vec<Option<c::Block>>,
     joins: Vec<Vec<usize>>,
+    loops: Vec<LoopInfo>,
     signature: Vec<c::Type>,
     budget: usize,
     expression_budget: usize,
@@ -221,7 +242,7 @@ impl Lower<'_> {
             _ => Err("unsupported scalar expression".into()),
         }
     }
-    fn block(&mut self, t: &Value, types: &[c::Type], exit: Exit) -> Result<usize> {
+    fn block(&mut self, t: &Value, types: &[c::Type], mode: Mode) -> Result<usize> {
         self.budget = self
             .budget
             .checked_sub(1)
@@ -229,7 +250,7 @@ impl Lower<'_> {
         let index = self.blocks.len();
         self.blocks.push(None);
         let frame: Vec<_> = types.iter().map(|ty| (self.fresh(), *ty)).collect();
-        self.fill(index, t, frame, exit)?;
+        self.fill(index, t, frame, mode)?;
         Ok(index)
     }
     fn finish_value(
@@ -257,15 +278,57 @@ impl Lower<'_> {
         index: usize,
         t: &Value,
         frame: Vec<(c::ValueId, c::Type)>,
-        exit: Exit,
+        mode: Mode,
     ) -> Result<()> {
         let mut out = vec![];
         let terminator = match parts(t)? {
             ("ret", [a]) => {
+                let exit = mode.value()?;
                 let (value, _) = self.expression(a, &frame, &mut out)?;
                 self.finish_value(index, value, &frame, exit)
             }
+            ("done", [a]) => {
+                let Mode::Step(id) = mode else {
+                    return Err("done outside functional loop step".into());
+                };
+                let exit = self.loops[id].done;
+                let expected = self.loops[id].result;
+                let (value, actual) = self.expression(a, &frame, &mut out)?;
+                if actual != expected {
+                    return Err("functional loop result type mismatch".into());
+                }
+                self.finish_value(index, value, &frame, exit)
+            }
+            ("continue", [values]) => {
+                let Mode::Step(id) = mode else {
+                    return Err("continue outside functional loop step".into());
+                };
+                let LoopInfo {
+                    header,
+                    captured,
+                    state_types,
+                    ..
+                } = &self.loops[id];
+                let (header, captured, state_types) = (*header, *captured, state_types.clone());
+                let values = values.as_array().ok_or("expected continuation operands")?;
+                if values.len() != state_types.len() {
+                    return Err("functional continuation arity mismatch".into());
+                }
+                let mut arguments: Vec<_> = frame[..captured].iter().map(|v| v.0).collect();
+                for (value, expected) in values.iter().zip(state_types) {
+                    let (value, actual) = self.expression(value, &frame, &mut out)?;
+                    if actual != expected {
+                        return Err("functional continuation type mismatch".into());
+                    }
+                    arguments.push(value);
+                }
+                c::Terminator::Jump(c::Edge {
+                    target: c::BlockId(header),
+                    arguments,
+                })
+            }
             (tag @ ("add" | "sub"), [a, b]) => {
+                let exit = mode.value()?;
                 let (left, _) = self.expression(a, &frame, &mut out)?;
                 let (right, _) = self.expression(b, &frame, &mut out)?;
                 let result = self.push(
@@ -285,6 +348,7 @@ impl Lower<'_> {
                 self.finish_value(index, result, &frame, exit)
             }
             ("call", [name, arguments]) => {
+                let exit = mode.value()?;
                 let name = name.as_str().ok_or("expected functional callee name")?;
                 let &(function, _) = self.calls.get(name).ok_or("unknown functional callee")?;
                 let arguments = arguments
@@ -308,11 +372,11 @@ impl Lower<'_> {
                 let types: Vec<_> = frame.iter().map(|v| v.1).collect();
                 let arguments: Vec<_> = frame.iter().map(|v| v.0).collect();
                 let yes = c::Edge {
-                    target: c::BlockId(self.block(y, &types, exit)?),
+                    target: c::BlockId(self.block(y, &types, mode)?),
                     arguments: arguments.clone(),
                 };
                 let no = c::Edge {
-                    target: c::BlockId(self.block(n, &types, exit)?),
+                    target: c::BlockId(self.block(n, &types, mode)?),
                     arguments,
                 };
                 c::Terminator::Branch { condition, yes, no }
@@ -325,8 +389,13 @@ impl Lower<'_> {
                 let captured = frame.len();
                 let mut types: Vec<_> = frame.iter().map(|v| v.1).collect();
                 types.push(ty.core());
-                self.fill(index, value, frame, Exit::Join { slot, captured })?;
-                let target = self.block(body, &types, exit)?;
+                self.fill(
+                    index,
+                    value,
+                    frame,
+                    Mode::Value(Exit::Join { slot, captured }),
+                )?;
+                let target = self.block(body, &types, mode)?;
                 for block in self.joins[slot].clone() {
                     let c::Terminator::Jump(edge) = &mut self.blocks[block]
                         .as_mut()
@@ -338,6 +407,60 @@ impl Lower<'_> {
                     edge.target = c::BlockId(target);
                 }
                 return Ok(());
+            }
+            ("loop", [result, state_types, initial, body]) => {
+                let exit = mode.value()?;
+                let result: Scalar = serde_json::from_value(result.clone())
+                    .map_err(|_| "unsupported functional loop result type")?;
+                let result = result.core();
+                if matches!(result, c::Type::Record(id) if id.0 >= self.records.len()) {
+                    return Err("unknown functional loop result record".into());
+                }
+                let state_types: Vec<Scalar> = serde_json::from_value(state_types.clone())
+                    .map_err(|_| "unsupported functional loop state types")?;
+                let state_types: Vec<_> = state_types.into_iter().map(Scalar::core).collect();
+                let initial = initial
+                    .as_array()
+                    .ok_or("expected functional loop initial operands")?;
+                if initial.len() != state_types.len() {
+                    return Err("functional loop initial arity mismatch".into());
+                }
+                let mut arguments: Vec<_> = frame.iter().map(|v| v.0).collect();
+                for (value, expected) in initial.iter().zip(&state_types) {
+                    let (value, actual) = self.expression(value, &frame, &mut out)?;
+                    if actual != *expected {
+                        return Err("functional loop initial type mismatch".into());
+                    }
+                    arguments.push(value);
+                }
+                self.budget = self
+                    .budget
+                    .checked_sub(1)
+                    .ok_or("functional block budget exceeded")?;
+                let header = self.blocks.len();
+                self.blocks.push(None);
+                let header_types: Vec<_> = frame
+                    .iter()
+                    .map(|v| v.1)
+                    .chain(state_types.iter().copied())
+                    .collect();
+                let header_frame = header_types
+                    .into_iter()
+                    .map(|ty| (self.fresh(), ty))
+                    .collect();
+                let id = self.loops.len();
+                self.loops.push(LoopInfo {
+                    header,
+                    captured: frame.len(),
+                    state_types,
+                    result,
+                    done: exit,
+                });
+                self.fill(header, body, header_frame, Mode::Step(id))?;
+                c::Terminator::Jump(c::Edge {
+                    target: c::BlockId(header),
+                    arguments,
+                })
             }
             _ => return Err("unsupported Aeneas result/effect node".into()),
         };
@@ -448,7 +571,11 @@ pub(crate) fn lower_program(bytes: &[u8], roots: &[String]) -> Result<crate::com
                 dependencies(value, remaining - 1, found)?;
                 dependencies(body, remaining - 1, found)?;
             }
-            ("ret", [_]) | ("add" | "sub", [_, _]) | ("panic" | "assert_fail", []) => {}
+            ("loop", [_, _, _, body]) => dependencies(body, remaining - 1, found)?,
+            ("ret" | "done", [_])
+            | ("continue", [_])
+            | ("add" | "sub", [_, _])
+            | ("panic" | "assert_fail", []) => {}
             _ => return Err("unsupported Aeneas result/effect node".into()),
         }
         Ok(())
@@ -492,8 +619,9 @@ pub(crate) fn lower_program(bytes: &[u8], roots: &[String]) -> Result<crate::com
                 budget: 127,
                 expression_budget: 4096,
                 joins: vec![],
+                loops: vec![],
             };
-            lower.block(&d.body, &lower.signature.clone(), Exit::Return)?;
+            lower.block(&d.body, &lower.signature.clone(), Mode::Value(Exit::Return))?;
             Ok(c::Function {
                 parameters: lower.signature,
                 result: d.result.core(),
