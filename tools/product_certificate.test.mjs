@@ -142,3 +142,11 @@ test('handwritten alias fixture pairs remain explicit, distinct and unexecuted',
  assert(!translation.types.some(row=>row.lean_name==='ProductAliasGuard.OrdinaryProduct'));
  assert(plan.cases.some(row=>row.root==='ProductAliasGuard.ordinary_product'&&row.expected==='complete-positive'));
 });
+
+// Pinned only after validation-01 captured all3 actual synthetic alias refusals.
+test('captured nominal alias invariant requires its exact diagnostic and normal exit1',()=>{
+ const result={status:1,signal:null,stdout:'',stderr:'uncaught exception: nominal metadata does not describe a monomorphic Unit alias\n'};
+ const reason={kind:'nominal-unit-alias'};
+ requireAeneasExporterRejection(result,'registered alias',reason);
+ for(const change of[{status:0},{status:2},{status:124},{status:125},{status:null},{signal:'SIGABRT'},{error:new Error('spawn')},{stderr:result.stderr+'uncaught exception: extra\n'},{stdout:'out-of-memory'},{stdout:'out of memory'},{stdout:'failed to allocate'},{stdout:'unexpected checking error'},{stderr:'uncaught exception: another invariant\n'}])assert.throws(()=>requireAeneasExporterRejection({...result,...change},'registered alias',reason));
+});

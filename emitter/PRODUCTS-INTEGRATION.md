@@ -1,6 +1,6 @@
 # Product-valued loop integration status
 
-This is an uncommitted preparation port of original #53
+This is a private integration port of original #53
 `cf8211ef15aea43f9ef3a662331dcebd42aa6cd6` onto the root-owned private loop base
 `0b4e7f1d0bcbcee432e3fc2d13f397b55567b902` (tree
 `fa328d9957be1aaca044665f3a775ff369d8c6e0`). Original #53 history is retained.
@@ -19,9 +19,10 @@ Registered nominal identity is checked immediately after metadata stripping,
 before primitive definitional equality or product normalization. The exact
 existing monomorphic-Unit-alias condition and nominal interning are reused;
 registered names cannot silently become primitive/product types. Handwritten
-Lean/synthetic metadata regression pairs are prepared under
-`tools/fixtures/product-alias-guard`; their compile/export checks remain unrun,
-and no new refusal diagnostic is pinned before the actual trace.
+Lean/synthetic metadata regression pairs are under
+`tools/fixtures/product-alias-guard`. Fresh validation captured three exact
+registered-alias refusals and checked both positive controls before pinning the
+new diagnostic; these are not Rust extraction observations.
 
 Current nominal metadata, call signatures, original-source switch/preflight
 checks, CoreScalarJs, compositional bytes, closed-call controls and captured loop
@@ -41,36 +42,71 @@ exact exporter reason to the existing catalogue;
 resource failures, extra exceptions, signals and non-1 rejection exits remain
 invalid. This does not broaden the kernel false-claim matcher.
 
-## Validation performed here
+## Bounded validation
 
-Only lightweight tests have run (27 passed): scoped mutation/claim boundaries, false-success
-and false-rejection controls, current captured adapter receipts, cohort identity
-and nested snapshot normalization. The cohort generator contains **400 distinct
-total rows**, retaining the prior 240-row prefix plus 160 aggregate rows. This is
-a source/control inventory, not 400 executed Rust comparisons or new proof data.
+The private checkpoint `9332d91723b85e1a8fd4bc6462dd3a25b42ff8b0` (tree
+`798a980ac1dea55e95b7ea300641489002ee27cd`) passed a fresh, isolated local
+validation. Pinned Rust → Charon → Aeneas extraction produced 24 definitions.
+All **400 total** cases matched native Rust, Core, Oxc and the legacy emitter.
+The cohort retains the prior 240-row prefix and adds 160 aggregate rows.
+Snapshot identity/isolation, signed zero, public noncoercion, panic/overflow,
+TypeScript and the 100,000/100,001 stack checks passed. These are not timings.
 
-## Required bounded acceptance
+The whole positive certificate printed all 49 required ledgers: 24 callee,
+24 source and exact JSON. The selected wrong-decoder byte control retained
+exactly 48 ledgers; restoring its two codec laws and dependent source claim
+produced a normal checking rejection. Original-byte corruption, coherent swap,
+deleted unused overflow, public-product paired-absence refusal and captured
+adapter refusals passed. An independent post-audit checked every positive
+certificate's final completion, no `sorryAx`, and all actual process statuses.
 
-Before publication, root must schedule:
+Separate cohorts passed: 48 record cases, 29 nominal-empty/Unit cases, eight
+handwritten predicate truth-table cases, and two positive/three refused
+handwritten Lean/synthetic metadata alias pairs. Do not pool them with the 400
+extracted loop cases. The alias negatives each returned normal exit1, empty
+stdout, paired output absence and exactly the captured nominal Unit-alias
+invariant diagnostic.
 
-- Run the handwritten registered-U32/Bool/Prod alias refusals with actual raw
-  traces and paired output absence, plus valid registered Unit/unregistered
-  product positives; label these separately from Rust extraction.
-- Fresh pinned Rust/Charon/Aeneas extraction; all 24 source declarations and
-  callee links; exact interchange bytes and complete positive kernel certificate.
-- Decoder roundtrip and soundness for arbitrary target values, commuting loop
-  steps and the scoped wrong-tag byte-positive/full-negative control.
-- Existing byte corruption, coherent swap, dropped-unused-overflow and
-  conjunction-as-disjunction controls, with no resource/process failure accepted
-  as semantic rejection; all retained adapter refusals must still pass.
-- All 400 native Rust/Core/Oxc/legacy comparisons, snapshot isolation,
-  signed-zero/noncoercion/panic checks, TypeScript and current browser documents.
-  The 100,000/100,001 loop cases are stack-safety observations, not timings.
-- Full unchanged verification, Rust checks and generated-proof/dist audits on
-  the final combined tree, retaining every existing check and proof budget.
+All 84 Lean invocations were retained: 36 runtime refusals, 12 kernel negatives,
+13 completion-audited certificate positives, 16 model/source positives and seven
+runtime positives. Every kernel check used `-j1 -M4096 -DElab.async=false
+-DwarningAsError=true`; untrusted exporter budgets were unchanged. The three
+reused compiler binaries were hash-bound to the validated base after all compiler
+Rust sources/manifests/locks were proved byte-identical. Native fixtures and
+Lean models were compiled freshly. No browser run or full gate was performed.
 
-No Lean, Rust compilation, Studio proof job, browser run or benchmark was run for
-this preparation stage. No commit or push is authorized yet. Runtime values and
-public record APIs receive no new semantic contract. Source-to-functional-IR
+The evidence is retained outside Git at
+`products-integration-53/validation-01` in the external build archive. Its
+`FINAL.json` SHA-256 is
+`2de47526ea051ce03b98d7205ac8a87374a1612818e57decc8be6a7160f52cca`.
+Raw stdout/stderr and invocation receipts are retained; all eight whole-product
+positive/forged inputs match archived exact bytes by recorded input SHA-256.
+The frozen executed source is unchanged by later diagnostic-catalogue and
+documentation updates.
+
+## Durable CI wiring after the frozen run
+
+`tools/product_alias_checks.mjs` is called by the existing loop export driver.
+It explicitly checks the two positive dependency/claim inventories and all three
+captured refusals, using the central mandatory success guard and exact observed
+refusal catalogue. Every stale module/JSON/certificate blocks all processes;
+raw module/kernel/refusal outputs and statuses are retained. A fixture-only
+`fixture_ready : True` ledger makes even its module compilation completion
+explicit. This ledger and durable wiring were added after the frozen run; only
+mocked-process functional tests have run for the wiring, and its fresh kernel
+execution remains for the combined CI gate. The extracted Rust, exporter,
+models and 400-case proof/runtime artifacts remain byte-identical to 9332d91.
+
+## Remaining integration
+
+Before publication/adoption, run unchanged verification, Rust checks, browser
+documents and generated-proof/dist audits on the final combined tree. Keep every
+existing check and proof budget. Root owns that scheduling and publication; this
+private checkpoint has not been pushed.
+
+Public record APIs receive no new semantic contract. Source-to-functional-IR
 certificates do not establish extraction, actual TypeFact/SSA/heap preservation,
-native JavaScript arithmetic or Oxc/minifier correctness.
+native JavaScript arithmetic or Oxc/minifier correctness. The transitive public
+product refusal follows record fields recursively and fails closed on depth
+exhaustion; the direct product refusal was executed, while the transitive path
+was source-audited.

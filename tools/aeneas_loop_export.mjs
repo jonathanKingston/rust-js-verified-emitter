@@ -9,6 +9,7 @@ import {requireKernelFalseClaim,requireLeanSuccess,requireAeneasExporterRejectio
 import {withoutSourceProofs} from './aeneas_certificate.mjs';
 import {forgeLoopCertificate,withoutLoopSourceProofs,repairLeafWitnesses} from './loop_certificate.mjs';
 import {forgeProductDecoder,withoutSelectedDecoderClaims} from './product_certificate.mjs';
+import {checkProductAliases} from './product_alias_checks.mjs';
 import {checkAeneasLoops,loopNames,loopArguments,loopRequests,checkSyntheticPredicates,normalizeLoopRow} from './aeneas_loop_checks.mjs';
 const [stage,root]=process.argv.slice(2);
 // aeneas_loop_state.mjs freshly extracted and checked this source in this gate.
@@ -139,5 +140,6 @@ const predicateManifest=join(out,'predicates-manifest.json'),predicateModule=joi
 writeFileSync(predicateManifest,JSON.stringify({roots:['PredicateSource.predicate','PredicateSource.proposition'],exports:[{name:'predicate',function:0},{name:'proposition',function:1}],boundary:'checked_rust_scalars'}));
 run(join(root,'target/emitter/debug/scalar-unit-emit'),['aeneas',predicateJSON,predicateManifest,predicateModule]);
 checkSyntheticPredicates(await import(pathToFileURL(predicateModule)));
+checkProductAliases(stage,root,out,env);
 console.log('Handwritten functional-predicate source certificates and eight Boolean truth-table cases passed; a coherent conjunction-as-disjunction forgery was rejected.');
 console.log(`${requests.length} actual Aeneas loop cases matched native Rust, Core, Oxc and the legacy emitter; automatic whole-source and byte certificates, coherent forgeries, captured overflow, simultaneous swaps and stack/boundary checks passed.`);

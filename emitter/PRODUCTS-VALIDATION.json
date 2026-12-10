@@ -1,0 +1,78 @@
+{
+  "scope": "Bounded local validation of private9332 product integration, not a full gate or benchmark",
+  "executedRevision": "9332d91723b85e1a8fd4bc6462dd3a25b42ff8b0",
+  "executedTree": "798a980ac1dea55e95b7ea300641489002ee27cd",
+  "sourceArchiveSha256": "b033e1edea063187446839904813aac7529ec338959e3c0d99ebfcf9f036616b",
+  "mainProductCohort": {
+    "cases": 400,
+    "definitions": 24,
+    "wholeClaims": 49,
+    "wrongDecoderRetainedClaims": 48,
+    "nativeCoreOxcLegacy": true
+  },
+  "separateCohorts": {
+    "records": 48,
+    "nominalEmptyUnit": 29,
+    "handwrittenPredicateTruthTable": 8,
+    "handwrittenSyntheticAliasPositive": 2,
+    "handwrittenSyntheticAliasRefusal": 3
+  },
+  "kernelFlags": [
+    "-j1",
+    "-M4096",
+    "-DElab.async=false",
+    "-DwarningAsError=true"
+  ],
+  "untrustedExporterBudgets": "unchanged; no added kernel memory cap",
+  "processAudit": {
+    "invocations": 84,
+    "counts": {
+      "runtime-negative-parent-scoped": 36,
+      "certificate-positive-completion-audited": 13,
+      "model-or-source-positive": 16,
+      "kernel-negative-parent-scoped": 12,
+      "runtime-positive": 7
+    }
+  },
+  "compilerReuseBase": "0b4e7f1d0bcbcee432e3fc2d13f397b55567b902",
+  "compilerBinaryHashes": {
+    "scalar-unit-emit": "347791fd4feb0edd846fafc665f38be944279a7573d0cf543ecc140b189c32e4",
+    "scalar-unit-check": "2bdcac80132a9675b26963dde5b09b63a8d3e823e0d365bd781911d257339416",
+    "llbc-emit-js": "10846525ab977d48cc12cd7856001478c6afd2d9dbb86c070280472a85ce6dfa"
+  },
+  "compilerRustSourceManifestsLocks": "Every tracked compiler input byte-identical to reuse base; complete per-file hashes retained in raw provenance",
+  "proofInputHashes": {
+    "proof/ExportAeneasScalar.lean": "26d09aa5e894ef0817acadfecb42a33327adc40d23506f1dc64993d9ccd53604",
+    "proof/AeneasScalarTactics.lean": "d377fe1f1be6f5e814b6bae5e14ade55e1bf12ed43701d22586a591fd8d52a3e",
+    "tools/aeneas_loop_fixture.rs": "7a144c7b1f8f8f9c5ddc328da81fdf19ee11b89ea01353c73ff6950ba540b524",
+    "tools/aeneas_loop_native.rs": "cfd05841f9dea97368e9cb4490b9952428ab5b42cc45cf2298646b27f9d433e7",
+    "tools/fixtures/product-alias-guard/ProductAliasGuard.lean": "1b15dbc1a7aef64cf3399c0d5a6dd429cfcf91c07ef21ec232ddaf2707e59e2d"
+  },
+  "artifactHashes": {
+    "artifacts/aeneas-loop-proof/LoopProofSource.llbc": "78fd2bbebe03cfeab64f96c9f01b79341a4f6e480afe8c1b28e3fa6aafb2cfea",
+    "artifacts/aeneas-loop-proof/LoopProofSource.lean": "73317b664a5bcc1199a790d906f8132b3522df4b1c24dccb5756aa664c6fdcc4",
+    "retained-product-controls/original.lean": "3b5f30861debe0ae6a4989eeaec9f830ac3752434d4ca0db5ae84c0e8cdedb55",
+    "retained-product-controls/original.json": "32c4340b9e45a0a8e4abf12839f90431bdbda23c42589377f795cbee429e97f8",
+    "retained-product-controls/invocation-bindings.json": "bd7ebc158b59f764ada4fd00ad9eb948a5cf4cd800952a2f47b7e72399c03f87"
+  },
+  "rawEvidence": {
+    "relativeDirectory": "products-integration-53/validation-01",
+    "FINALsha256": "2de47526ea051ce03b98d7205ac8a87374a1612818e57decc8be6a7160f52cca",
+    "manifestSha256": "815dbd0b7101295f8e0cd7bddd3467ddd01ddcfb3ed0c1cf8854c03e83dca6bc",
+    "archive": "products-integration-53/validation-01-clean.tar.gz",
+    "archiveBytes": 3660916,
+    "archiveSha256": "7ed45828bbf46a420aa399332b6e93e0af269d3a8fea7f60c07c1bce52ff816a",
+    "fullyVerifiedArchivedFiles": 483
+  },
+  "laterDurableWiring": "Product alias driver and fixture-ready ledger added after executed revision; mocked-process tests only until fresh combined CI. Exporter/models/native/runtime source unchanged.",
+  "remaining": [
+    "Final combined unchanged full verification/Rust/browser/reproducibility gate",
+    "No general extraction, TypeFact/SSA/heap, native JS/Oxc/minifier preservation proof claimed"
+  ],
+  "durableLightweightTests": {
+    "cases": 57,
+    "passed": 57,
+    "scope": "Mocked process/control and existing rejection/certificate tests, not new kernel evidence",
+    "logSha256": "505a0737b1cd0068cb46e3dc6783c904f21a08af101ca5605e7f216c8ebe82d5"
+  }
+}

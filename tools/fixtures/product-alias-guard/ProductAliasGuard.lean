@@ -21,3 +21,9 @@ def ordinary_private (value : OrdinaryProduct) : Result U32 := .ok value.1
 def ordinary_product (value : U32) (flag : Bool) : Result U32 :=
   ordinary_private (value, flag)
 end ProductAliasGuard
+
+-- Durable module completion only; not exported as a compiler source root.
+namespace ProductAliasGuard
+theorem fixture_ready : True := by trivial
+#print axioms fixture_ready
+end ProductAliasGuard
