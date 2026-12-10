@@ -192,11 +192,20 @@ pub struct Field {
 }
 
 #[derive(Deserialize)]
+#[allow(dead_code)] // The legacy emitter ignores promotion metadata.
 pub struct GlobalDeclaration {
     pub def_id: Id,
     pub global_kind: Value,
     pub ty: Value,
     pub value: Value,
+    #[serde(default)]
+    pub item_meta: Value,
+    #[serde(default)]
+    pub generics: Value,
+    #[serde(default)]
+    pub ptr_metadata: Value,
+    #[serde(default)]
+    pub src: Value,
 }
 
 #[derive(Deserialize)]
@@ -336,6 +345,8 @@ pub enum PlaceKind {
 #[derive(Deserialize)]
 pub struct GlobalRef {
     pub id: Id,
+    #[serde(default)]
+    pub generics: Value,
 }
 
 #[derive(Deserialize)]

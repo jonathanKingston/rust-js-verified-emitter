@@ -38,6 +38,8 @@ impl UInt {
 pub enum Type {
     /// Read-only borrowed bytes; public inputs retain the existing u32 length cap.
     ByteSlice,
+    /// Immutable UTF-8 text, currently used only by private string lowering.
+    Str,
     RecordRef {
         record: RecordId,
         access: RecordAccess,
@@ -50,6 +52,7 @@ pub enum Type {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
     ByteSlice(Arc<[u8]>),
+    Str(Arc<str>),
     RecordRef(RecordHandle),
     Record(RecordValue),
     Unit,
@@ -66,6 +69,7 @@ impl Value {
     pub fn ty(&self) -> Type {
         match self {
             Self::ByteSlice(_) => Type::ByteSlice,
+            Self::Str(_) => Type::Str,
             Self::UInt { ty, .. } => Type::UInt(*ty),
             Self::Bool(_) => Type::Bool,
             Self::Unit => Type::Unit,
@@ -79,7 +83,7 @@ impl Value {
     fn in_range(&self, profile: PointerWidth) -> bool {
         match self {
             Self::UInt { ty, value } => u128::from(*value) < ty.modulus(profile),
-            Self::Bool(_) | Self::Unit => true,
+            Self::Str(_) | Self::Bool(_) | Self::Unit => true,
             Self::ByteSlice(_) | Self::RecordRef(_) | Self::Record(_) => false, // aggregate literals must use typed record operations
         }
     }
@@ -469,7 +473,7 @@ fn operation_type(
             let ty = storage_field_type(records, id, field)?;
             if matches!(
                 ty,
-                Type::ByteSlice | Type::Record(_) | Type::RecordRef { .. }
+                Type::ByteSlice | Type::Str | Type::Record(_) | Type::RecordRef { .. }
             ) {
                 return Err(ValidationError::ExpectedScalarField { record: id, field });
             }
@@ -596,7 +600,7 @@ fn operation_type(
         } => {
             if matches!(
                 ty,
-                Type::ByteSlice | Type::Record(_) | Type::RecordRef { .. }
+                Type::ByteSlice | Type::Str | Type::Record(_) | Type::RecordRef { .. }
             ) {
                 return Err(ValidationError::InvalidComparison);
             }
@@ -841,6 +845,7 @@ fn integer(value: &Value) -> u128 {
     match value {
         Value::UInt { value, .. } => u128::from(*value),
         Value::ByteSlice(_)
+        | Value::Str(_)
         | Value::Bool(_)
         | Value::Unit
         | Value::Record(_)
@@ -853,6 +858,7 @@ fn boolean(value: &Value) -> bool {
     match value {
         Value::Bool(value) => *value,
         Value::ByteSlice(_)
+        | Value::Str(_)
         | Value::UInt { .. }
         | Value::Unit
         | Value::Record(_)
@@ -1049,8 +1055,8 @@ fn evaluate(
         } => {
             let (a, b) = match ty {
                 Type::Unit => (0, 0),
-                Type::ByteSlice | Type::Record(_) | Type::RecordRef { .. } => {
-                    unreachable!("record comparisons refuse validation")
+                Type::ByteSlice | Type::Str | Type::Record(_) | Type::RecordRef { .. } => {
+                    unreachable!("unsupported types cannot reach a comparison")
                 }
                 Type::UInt(_) => (integer(&values[&left]), integer(&values[&right])),
                 Type::Bool => (

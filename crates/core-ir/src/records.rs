@@ -38,6 +38,7 @@ impl RecordValue {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecordError {
     ByteSliceField { record: RecordId, field: usize },
+    StringField { record: RecordId, field: usize },
     ReferenceField { record: RecordId, field: usize },
     UnknownRecord(RecordId),
     DuplicateField { record: RecordId, name: String },
@@ -59,6 +60,12 @@ pub(crate) fn validate_layouts(layouts: &[RecordLayout]) -> Result<(), RecordErr
         for (index, field) in layout.fields.iter().enumerate() {
             if field.ty == Type::ByteSlice {
                 return Err(RecordError::ByteSliceField {
+                    record: RecordId(i),
+                    field: index,
+                });
+            }
+            if field.ty == Type::Str {
+                return Err(RecordError::StringField {
                     record: RecordId(i),
                     field: index,
                 });
@@ -144,7 +151,7 @@ pub(crate) fn check_value(
                 }
             }
             Value::RecordRef(_) => return Err(ValueError::Shape),
-            Value::Bool(_) | Value::Unit => {}
+            Value::Str(_) | Value::Bool(_) | Value::Unit => {}
         }
     }
     Ok(())

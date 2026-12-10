@@ -12,6 +12,9 @@ fn record_json(
         Value::ByteSlice(_) => {
             return Err("byte slice results require a separate diagnostic ABI".into());
         }
+        Value::Str(_) => {
+            return Err("string results require a separate diagnostic ABI".into());
+        }
         Value::RecordRef(_) => {
             return Err("storage references require a separate diagnostic ABI".into());
         }
@@ -101,6 +104,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Ok(value @ Value::Record(_)) => println!("{}", record_json(&unit, &value)?),
             Ok(Value::ByteSlice(_)) => {
                 return Err("byte slice results require a separate diagnostic ABI".into());
+            }
+            Ok(Value::Str(_)) => {
+                return Err("string results require a separate diagnostic ABI".into());
             }
             Ok(Value::RecordRef(_)) => {
                 return Err("storage references require a separate diagnostic ABI".into());

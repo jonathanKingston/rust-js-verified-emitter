@@ -173,8 +173,10 @@ fn scalar_into(
     use core_ir::{Comparison, Type};
     let ir = function.ir();
     let accepted = |t: Type| {
-        matches!(t, Type::Unit | Type::Bool | Type::UInt(_) | Type::ByteSlice)
-            || matches!(t, Type::Record(id) if id.0 < records.len())
+        matches!(
+            t,
+            Type::Unit | Type::Bool | Type::UInt(_) | Type::ByteSlice | Type::Str
+        ) || matches!(t, Type::Record(id) if id.0 < records.len())
     };
     if !accepted(ir.result) || ir.parameters.iter().any(|t| !accepted(*t)) {
         return Err(LoweringError::UnsupportedSignature);
@@ -195,10 +197,12 @@ fn scalar_into(
                 Operation::Literal(Value::Unit)
                 | Operation::Literal(Value::Bool(_))
                 | Operation::Literal(Value::UInt { .. })
+                | Operation::Literal(Value::Str(_))
                 | Operation::Copy(_)
                 | Operation::Not(_) => {}
                 Operation::ByteSliceLength(_) | Operation::ByteSliceGet { .. } => {}
-                Operation::Compare { ty, .. } if accepted(ty) && ty != Type::ByteSlice => {}
+                Operation::Compare { ty, .. }
+                    if accepted(ty) && !matches!(ty, Type::ByteSlice | Type::Str) => {}
                 Operation::Cast { value, target } => {
                     let Some(Type::UInt(source)) = function.value_type(BlockId(index), value)
                     else {
@@ -370,6 +374,7 @@ fn scalar_into(
                 Operation::Literal(Value::Unit) => Expr::unit(),
                 Operation::Literal(Value::UInt { value, .. }) => unsigned::literal(value)?,
                 Operation::Literal(Value::Bool(b)) => Expr::boolean(b),
+                Operation::Literal(Value::Str(ref value)) => Expr::string(value.as_ref()),
                 Operation::Copy(v) => Expr::local(&vars[&v]),
                 Operation::ByteSliceLength(slice) => Expr::byte_slice_length(&vars[&slice]),
                 Operation::ByteSliceGet {
@@ -633,7 +638,7 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
     let mut exports = vec![];
     for export in unit.exports() {
         let ir = unit.functions()[export.function.0].ir();
-        if ir.result == Type::ByteSlice {
+        if matches!(ir.result, Type::ByteSlice | Type::Str) {
             return Err(LoweringError::UnsupportedSignature);
         }
         let entry = m.symbol("entry")?;

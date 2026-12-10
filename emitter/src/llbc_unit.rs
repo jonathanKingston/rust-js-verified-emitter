@@ -26,6 +26,18 @@ pub fn lower_unit(
         }
     }
     let byte_intrinsics = byte_slices::identify(source)?;
+    let mut promoted_globals = BTreeMap::new();
+    for global in source.translated.global_decls.iter().flatten() {
+        if promoted_globals.insert(global.def_id, global).is_some() {
+            return Err("duplicate LLBC global identity".into());
+        }
+    }
+    let mut records = RecordContext {
+        shared_profile: Some(profile),
+        byte_intrinsics,
+        promoted_globals,
+        ..RecordContext::default()
+    };
     let mut order = vec![];
     for root in roots {
         let matches: Vec<_> = declarations
@@ -66,7 +78,7 @@ pub fn lower_unit(
         else {
             return Err("scalar Core requires structured body".into());
         };
-        scan_with(&body.body, &byte_intrinsics)?;
+        scan_with(&body.body, &records)?;
         fn discover(
             block: &l::Block,
             order: &mut Vec<l::Id>,
@@ -96,14 +108,9 @@ pub fn lower_unit(
             }
             Ok(())
         }
-        discover(&body.body, &mut order, &mut ids, &byte_intrinsics)?;
+        discover(&body.body, &mut order, &mut ids, &records.byte_intrinsics)?;
         index += 1;
     }
-    let mut records = RecordContext {
-        shared_profile: Some(profile),
-        byte_intrinsics,
-        ..RecordContext::default()
-    };
     let mut types = BTreeMap::new();
     for declaration in source.translated.type_decls.iter().flatten() {
         if types.insert(declaration.def_id, declaration).is_some() {
@@ -190,7 +197,7 @@ pub fn lower_unit(
             }
             collect_type(field.ty.get(), &types, &mut records, &mut pending)?;
             let ty = records.ty(field.ty.get())?;
-            if matches!(ty, c::Type::Unit | c::Type::ByteSlice) {
+            if matches!(ty, c::Type::Unit | c::Type::ByteSlice | c::Type::Str) {
                 return Err("record fields must be unsigned/bool or admitted records".into());
             }
             layout.push(c::RecordField {

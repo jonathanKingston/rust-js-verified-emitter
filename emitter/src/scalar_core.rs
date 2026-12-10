@@ -1,6 +1,7 @@
 //! Fail-closed scalar and by-value record LLBC → typed Core IR.
 pub(crate) mod byte_slices;
 mod cfg;
+pub(crate) mod promoted_str;
 mod switch_plan;
 use crate::llbc as l;
 use core_ir as c;
@@ -15,6 +16,7 @@ pub(crate) fn ty(t: &l::Type) -> Result<c::Type> {
         l::Type::Adt(adt) if unit_adt(adt) => Ok(c::Type::Unit),
         l::Type::Scalar(l::Scalar::Bool) => Ok(c::Type::Bool),
         t if byte_slices::slice(t) => Ok(c::Type::ByteSlice),
+        t if promoted_str::shared_ref(t) => Ok(c::Type::Str),
         l::Type::Scalar(l::Scalar::Integer(l::IntegerType::Unsigned(w))) => {
             Ok(c::Type::UInt(unsigned(w)?))
         }
@@ -32,14 +34,15 @@ fn unsigned(width: &str) -> Result<c::UInt> {
 }
 
 #[derive(Default)]
-pub(crate) struct RecordContext {
+pub(crate) struct RecordContext<'source> {
     // None retains the legacy selected-kernel admission, not a public usize ABI.
     pub shared_profile: Option<c::PointerWidth>,
     pub ids: BTreeMap<l::Id, c::RecordId>,
     pub layouts: Vec<c::RecordLayout>,
     pub byte_intrinsics: byte_slices::Intrinsics,
+    pub promoted_globals: BTreeMap<l::Id, &'source l::GlobalDeclaration>,
 }
-impl RecordContext {
+impl RecordContext<'_> {
     pub fn adt(&self, adt: &l::Adt) -> Result<c::RecordId> {
         if adt.builtin.is_some() || adt.generics.values().any(|v| !v.is_empty()) {
             return Err("record requires a nongeneric named type".into());
@@ -59,7 +62,7 @@ impl RecordContext {
         if self.shared_profile.is_none()
             && matches!(
                 ty,
-                c::Type::UInt(c::UInt::U8 | c::UInt::Usize) | c::Type::ByteSlice
+                c::Type::UInt(c::UInt::U8 | c::UInt::Usize) | c::Type::ByteSlice | c::Type::Str
             )
         {
             return Err("legacy scalar Core supports only u32/bool/unit".into());
@@ -183,7 +186,7 @@ pub(crate) fn lower_raw(
     if records.shared_profile.is_none() {
         scan(&body.body)?;
     } else {
-        scan_with(&body.body, &records.byte_intrinsics)?;
+        scan_with(&body.body, records)?;
     }
     let mut lower = Lower {
         slice_plan,
@@ -226,7 +229,7 @@ pub(crate) fn lower_raw(
 }
 struct Lower<'a> {
     slice_plan: byte_slices::Plan,
-    records: &'a RecordContext,
+    records: &'a RecordContext<'a>,
     calls: &'a BTreeMap<l::Id, CallSignature>,
     locals: BTreeMap<l::Id, c::Type>,
     next: usize,
@@ -543,7 +546,18 @@ impl Lower<'_> {
     ) -> Result<(c::ValueId, c::Type)> {
         match r {
             l::Rvalue::Ref(b) if self.records.shared_profile.is_some() => {
-                let base = byte_slices::reborrow(b)?;
+                if promoted_str::is_str(b.place.ty.get())
+                    && matches!(b.place.kind, l::PlaceKind::Global(_))
+                {
+                    let text = promoted_str::literal(b, self.records)?;
+                    let value = c::Value::Str(text.into());
+                    return Ok((self.push(c::Operation::Literal(value), out), c::Type::Str));
+                }
+                let base = if promoted_str::is_str(b.place.ty.get()) {
+                    promoted_str::reborrow(b)?
+                } else {
+                    byte_slices::reborrow(b)?
+                };
                 let (value, ty) = self.read_place(base, env, out)?;
                 Ok((self.push(c::Operation::Copy(value), out), ty))
             }
@@ -898,12 +912,13 @@ impl Lower<'_> {
 // Validate the original structure too: CPS suffixes may be unreachable on one
 // path, but unsupported effects must never disappear behind an early return.
 pub(crate) fn scan(block: &l::Block) -> Result<()> {
-    scan_with(block, &byte_slices::Intrinsics::new())
+    scan_with(block, &RecordContext::default())
 }
-pub(crate) fn scan_with(block: &l::Block, intrinsics: &byte_slices::Intrinsics) -> Result<()> {
-    scan_at(block, 0, intrinsics)
+pub(crate) fn scan_with(block: &l::Block, records: &RecordContext<'_>) -> Result<()> {
+    scan_at(block, 0, records)
 }
-fn scan_at(block: &l::Block, depth: usize, intrinsics: &byte_slices::Intrinsics) -> Result<()> {
+fn scan_at(block: &l::Block, depth: usize, records: &RecordContext<'_>) -> Result<()> {
+    let intrinsics = &records.byte_intrinsics;
     let mut returned = false;
     for statement in &block.statements {
         if returned
@@ -945,7 +960,16 @@ fn scan_at(block: &l::Block, depth: usize, intrinsics: &byte_slices::Intrinsics)
             ) => {}
             l::StatementKind::Switch(switch) => {
                 for branch in &switch.branches {
-                    scan_at(branch, depth, intrinsics)?;
+                    scan_at(branch, depth, records)?;
+                }
+            }
+            l::StatementKind::Assign(_, l::Rvalue::Ref(b))
+                if records.shared_profile.is_some() && promoted_str::is_str(b.place.ty.get()) =>
+            {
+                if matches!(b.place.kind, l::PlaceKind::Global(_)) {
+                    promoted_str::literal(b, records)?;
+                } else {
+                    promoted_str::reborrow(b)?;
                 }
             }
             l::StatementKind::Assign(_, l::Rvalue::Ref(b))
@@ -958,7 +982,7 @@ fn scan_at(block: &l::Block, depth: usize, intrinsics: &byte_slices::Intrinsics)
                     direct_call(call)?;
                 }
             }
-            l::StatementKind::Loop(body) => scan_at(body, depth + 1, intrinsics)?,
+            l::StatementKind::Loop(body) => scan_at(body, depth + 1, records)?,
             l::StatementKind::Break(level) | l::StatementKind::Continue(level) => {
                 if *level >= depth {
                     return Err("loop jump has no target".into());
