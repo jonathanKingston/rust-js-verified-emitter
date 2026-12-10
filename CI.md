@@ -2,12 +2,13 @@
 
 `.github/workflows/verify.yml` runs the entire existing suite on pull requests to
 `main`, pushes to `main`, and manual dispatch. It starts from a clean Ubuntu 24.04
-x86-64 checkout without dependency/build caches or pre-generated `dist/` files.
+x86-64 checkout without pre-generated `dist/` files. CI caches dependency downloads,
+not compiler build outputs or successful verification results.
 The workflow uses read-only repository permissions and immutable action SHAs.
 
 Charon LLBC feeds the Rust ES-module emitter and Aeneas Lean model generation.
-An explicit opt-in counter scalar kernel additionally passes through validated
-Core IR and restricted Oxc builders; default output remains unchanged.
+Opt-in scalar units, closed calls and immutable nominal records additionally pass
+through validated Core IR and restricted Oxc builders; default output is unchanged.
 
 ## Pinned inputs
 
@@ -116,3 +117,72 @@ Aeneas fixtures with varied signatures, exact functional-source/JSON certificate
 and the whole Oxc counter artifact certificate and mutation checks. A separate
 Chromium document loads both units and TypeScript checks both declarations.
 See `emitter/SHARED-UNITS.md` for the precise admission and open proof obligations.
+
+
+## Fast development feedback and timings
+
+`tools/verify.py` remains the complete verification entry point, with all existing
+checks enabled. CI still runs strict lints, the complete suite and generated-proof
+reproducibility. Focused commands are development checks, not merge approval.
+
+```sh
+# No Aeneas bundle or browser required:
+python3 tools/validate.py rust                 # all four compiler crate suites
+python3 tools/validate.py rust --crate ast     # restricted builders / Oxc
+python3 tools/validate.py rust --crate core    # validator / interpreter
+python3 tools/validate.py rust --crate js      # Core-to-Oxc lowering
+python3 tools/validate.py rust --crate emitter
+python3 tools/validate.py lean-models          # nine fresh Core/model checks
+
+# Each integration command first runs the existing full build, including proofs.
+# This is deliberately slower than unit checks: there is no stale-build bypass.
+python3 tools/validate.py build --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py records --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py calls --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py branching --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py scanner --aeneas-dir "$AENEAS_DIR"
+
+# Unchanged full gate, with optional machine-readable diagnostic timings:
+python3 tools/verify.py --aeneas-dir "$AENEAS_DIR" --chrome "$CHROME" \
+  --timings-json target/validation-timings.json
+python3 -m unittest discover -s tools -p test_validation_tooling.py -v
+```
+
+`lean-models` compiles CoreScalar, CoreInitialization, CoreRecords,
+CoreRecordPaths, CoreCalls, CoreControl, ScalarCallLinking, CoreAddJs and CoreScalarJs in
+order into a fresh temporary directory. It does not check Aeneas source/byte
+certificates, extraction or browsers. Each focused success explicitly identifies
+itself as not the full merge gate. Focused checks write only in their own checkout
+and temporary directories; do not run them concurrently with another build in the
+same checkout.
+
+Both entry points print monotonic wall-clock timings and accept `--timings-json`.
+The JSON schema is `{ "schema": 1, "records": [{ "name": "…", "seconds": 0.0,
+"status": "passed" }] }`. Failures and interrupts record `failed` and propagate;
+the report is written in a `finally` block (a forced process kill cannot write it).
+Records can overlap: full-suite, integration and command records are nested and
+must not be summed. `build.sh` additionally prints three phase durations to stderr
+for core models/runtime, extraction/JavaScript and source certificates/fixtures.
+These shell durations remain in the log, not as separate JSON records. CI uploads
+the JSON report beside the verification log even when verification fails.
+Timings describe validation overhead, not generated-program performance.
+
+## Dependency cache boundaries
+
+- setup-node caches npm's package-download store keyed by `package-lock.json`;
+  `npm ci --include=dev` still runs and verifies package integrity.
+- Cargo caches registry indexes, package archives and Git object databases. The
+  exact key includes runner OS/architecture, all Cargo lockfiles and the Rust pin.
+  No broad fallback keys or target directories are restored; locked builds/tests
+  and Clippy still run.
+- The pinned toolchain archive cache includes runner OS/architecture and the setup
+  script/Rust/Lean pins. `setup_ci.sh` checks every restored archive against its
+  hardcoded SHA-256 before extraction. Missing/corrupt entries are downloaded to a
+  partial file, verified and renamed only on success. Every run unpacks afresh and
+  installs/checks the pinned tools. Rust/Lean installations and prepared Mathlib
+  build outputs are not cached by this change.
+- `dist/`, generated proof artifacts, local `.olean` files and test outcomes are
+  never restored from these caches. A cache hit does not skip any merge check.
+
+Cold/warm CI savings have not been benchmarked. The phase measurements should guide
+any later incremental Lean build or bounded parallelism work.
