@@ -5,13 +5,14 @@ import TodoSnapshot
 namespace BrowserBoundary
 
 inductive Shape where
-  | unit | u32 | bool | text | snapshot | optionalSnapshot
+  | unit | u32 | bool | text | optionalText | snapshot | optionalSnapshot
 
 def Shape.RustValue : Shape → Type
   | .unit => Unit
   | .u32 => U32
   | .bool => Bool
   | .text => String
+  | .optionalText => Option String
   | .snapshot => Snapshot
   | .optionalSnapshot => Option Snapshot
 
@@ -21,6 +22,10 @@ def decode : (shape : Shape) → Wire → Option shape.RustValue
   | .u32, value => decodeU32 value
   | .bool, value => decodeBool value
   | .text, value => decodeText value
+  | .optionalText, .null => some none
+  | .optionalText, .object [(key, value)] =>
+    if key = "value" then (decodeText value).map some else none
+  | .optionalText, _ => none
   | .snapshot, value => decodeSnapshot value
   | .optionalSnapshot, .object fields => some (fields.lookup "value" >>= decodeSnapshot)
   | .optionalSnapshot, _ => some none
@@ -93,10 +98,16 @@ def calls : List Call := [
   ⟨"dom_attribute", [.u32, .text, .text], .unit, .generated⟩,
   ⟨"dom_id", [.u32, .u32], .unit, .generated⟩,
   ⟨"dom_get_id", [.u32], .u32, .generated⟩,
+  ⟨"dom_get_attribute", [.u32, .text], .optionalText, .generated⟩,
   ⟨"dom_has_attribute", [.u32, .text], .bool, .generated⟩,
   ⟨"dom_remove_attribute", [.u32, .text], .unit, .generated⟩,
   ⟨"dom_toggle_attribute", [.u32, .text], .bool, .generated⟩,
   ⟨"dom_toggle_attribute_to", [.u32, .text, .bool], .bool, .generated⟩,
+  ⟨"dom_tag_name", [.u32], .text, .generated⟩,
+  ⟨"dom_class_name", [.u32], .text, .generated⟩,
+  ⟨"dom_set_class_name", [.u32, .text], .unit, .generated⟩,
+  ⟨"dom_matches", [.u32, .text], .bool, .generated⟩,
+  ⟨"dom_contains", [.u32, .u32], .bool, .generated⟩,
   ⟨"dom_add_class", [.u32, .text], .unit, .generated⟩,
   ⟨"dom_remove_class", [.u32, .text], .unit, .generated⟩,
   ⟨"dom_toggle_class", [.u32, .text], .bool, .generated⟩,
@@ -138,6 +149,7 @@ def Shape.contract : Shape → String
   | .u32 => "u32"
   | .bool => "bool"
   | .text => "text"
+  | .optionalText => "?text"
   | .snapshot => snapshotContract
   | .optionalSnapshot => "?" ++ snapshotContract
 
@@ -146,6 +158,7 @@ def Shape.guardName : Shape → String
   | .u32 => "u32"
   | .bool => "bool"
   | .text => "text"
+  | .optionalText => "optionalText"
   | .snapshot => "snapshot"
   | .optionalSnapshot => "optionalSnapshot"
 
@@ -174,6 +187,13 @@ function bool(value) {
 }
 function text(value) {
   return checked(value, typeof value === "string" && value.isWellFormed(), "text");
+}
+function optionalText(value) {
+  if (value === null) return null;
+  record(value, ["value"]);
+  checked(value, Object.keys(value).length === 1, "optional text");
+  text(value.value);
+  return value;
 }
 function unit(value) {
   return checked(value, value === undefined, "unit");

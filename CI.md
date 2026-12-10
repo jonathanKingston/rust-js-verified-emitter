@@ -64,7 +64,7 @@ repeatable verification recipe, not a hermetic or bit-reproducible OS image.
 - Native Rust versus emitted JavaScript over 30 transitions per entry point and
   JavaScript scalar-input rejection.
 - TypeScript checking of generated declarations.
-- Regenerating all 45 `js-dom` bindings and comparing their signatures with
+- Regenerating all 51 `js-dom` bindings and comparing their signatures with
   the independently checked Lean contract. The browser fixtures cover every
   generated call, including element and window listener teardown, wrong-kind
   and stale handles, attributes and input state, focus, and composed adapters.

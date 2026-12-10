@@ -243,6 +243,15 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
             ..DEFAULT
         },
     )?;
+    select(
+        Direct(Element),
+        "getAttribute",
+        Method,
+        Overrides {
+            argument_names: &["name"],
+            ..DEFAULT
+        },
+    )?;
     for (member, abi_name) in [
         ("hasAttribute", "dom_has_attribute"),
         ("removeAttribute", "dom_remove_attribute"),
@@ -269,6 +278,28 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
             abi_name: Some("dom_toggle_attribute_to"),
             argument_names: &["name", "force"],
             arity: Some(2),
+            ..DEFAULT
+        },
+    )?;
+
+    select(Direct(Element), "tagName", Read, DEFAULT)?;
+    select(Direct(Element), "className", Property, DEFAULT)?;
+    select(
+        Direct(Element),
+        "matches",
+        Method,
+        Overrides {
+            argument_names: &["selector"],
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(Element),
+        "contains",
+        Method,
+        Overrides {
+            argument_names: &["other"],
+            argument_types: &[(0, Rust::ElementRef)],
             ..DEFAULT
         },
     )?;

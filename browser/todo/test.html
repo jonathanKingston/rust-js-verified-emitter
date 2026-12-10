@@ -280,8 +280,18 @@ try {
     dom.dom_append(root, flag);
     const nativeFlag = fixture.lastElementChild;
     equal(dom.dom_has_attribute(flag, "data-🦀"), false);
+    equal(dom.dom_get_attribute(flag, "data-🦀"), null);
     dom.dom_attribute(flag, "data-🦀", "雪");
     equal(dom.dom_has_attribute(flag, "data-🦀"), true);
+    equal(dom.dom_get_attribute(flag, "data-🦀").value, "雪");
+    dom.dom_attribute(flag, "data-empty", "");
+    equal(dom.dom_get_attribute(flag, "data-empty").value, "");
+    equal(dom.dom_tag_name(flag), "DIV");
+    equal(dom.dom_matches(flag, "div[data-empty]"), true);
+    equal(dom.dom_matches(flag, "span"), false);
+    equal(dom.dom_contains(root, flag), true);
+    equal(dom.dom_contains(flag, flag), true);
+    equal(dom.dom_contains(flag, root), false);
     dom.dom_remove_attribute(flag, "data-🦀");
     equal(nativeFlag.hasAttribute("data-🦀"), false);
     dom.dom_remove_attribute(flag, "absent");
@@ -307,6 +317,10 @@ try {
     equal(dom.dom_toggle_class_to(flag, "hidden", true), true);
     equal(dom.dom_toggle_class_to(flag, "hidden", true), true);
     equal(nativeFlag.className, "雪 hidden");
+    equal(dom.dom_class_name(flag), "雪 hidden");
+    dom.dom_set_class_name(flag, "a b");
+    equal(dom.dom_has_class(flag, "b"), true);
+    dom.dom_set_class_name(flag, "雪 hidden");
     let tokenError = false;
     try {
       dom.dom_add_class(flag, "two words");
