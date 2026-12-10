@@ -97,7 +97,7 @@ with tempfile.TemporaryDirectory() as folder:
     run(["lean", "-DwarningAsError=true", proof], env=env)
     rejected_exports = [
         ("Refusal.bound", {"kind": "unsupported-functional-effect"}),
-        ("Refusal.wide", {"kind": "unsupported-u64"}),
+        ("Refusal.wide", {"kind": "unsupported-nominal-u64"}),
         ("Refusal.paired", {"kind": "unsupported-matcher-shape"}),
         ("Fixture.missing", {"kind": "unknown-constant", "declaration": "Fixture.missing"}),
     ]

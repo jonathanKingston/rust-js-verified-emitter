@@ -246,7 +246,10 @@ fn calls_in_dead_cps_suffixes_still_use_actual_source_signatures() {
         ty: UInt::U32,
         value: 7,
     };
-    assert_eq!(unit.execute(FunctionId(0), &[value], 100), Ok(value));
+    assert_eq!(
+        unit.execute(FunctionId(0), std::slice::from_ref(&value), 100),
+        Ok(value)
+    );
     assert!(unit.functions()[0].ir().blocks.iter().all(|b| {
         b.instructions
             .iter()
@@ -302,10 +305,10 @@ fn synthetic_call_preflight_never_initializes_real_source_locals() {
         } else {
             source_call(&mut source)["call"]["args"] = json!([{"Copy":[place(0),null]}]);
         }
+        let error = compile(&source, &["root"], 0).unwrap_err();
         assert!(
-            compile(&source, &["root"], 0)
-                .unwrap_err()
-                .contains("uninitialized scalar local")
+            error.contains("uninitialized record/scalar local"),
+            "{error}"
         );
     }
     // Known unwind markers do not require their slots to be initialized.

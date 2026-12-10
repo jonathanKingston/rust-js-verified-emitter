@@ -2,11 +2,12 @@
 set -euo pipefail
 
 app=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-node --test "$app/tools/lean_rejection.test.mjs"
+node --test "$app/tools/lean_rejection.test.mjs" "$app/tools/record_rejection_checks.test.mjs" "$app/tools/aeneas_certificate.test.mjs"
 python3 "$app/tools/test_verify_refusals.py"
 python3 "$app/tools/test_pr28_rejections.py"
 python3 "$app/tools/test_ready_batch_rejections.py"
 python3 "$app/tools/test_closed_call_rejections.py"
+python3 "$app/tools/test_record_refusals.py"
 if [[ $# != 1 ]]; then
     echo "usage: $0 /path/to/Aeneas-release-bundle" >&2
     exit 2
@@ -129,6 +130,8 @@ done
         python3 "$2/tools/test_core_counter_validation.py" "$1/dist/counter-core.mjs" "$2/proof/ValidateCoreCounterMain.lean"
         lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasNominal.olean" "$2/proof/AeneasNominal.lean"
         lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasScalar.olean" "$2/proof/AeneasScalar.lean"
+        lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasEncoding.olean" "$2/proof/AeneasEncoding.lean"
+        node "$2/tools/aeneas_encoding.mjs" "$1" "$2"
         lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasCalls.olean" "$2/proof/AeneasCalls.lean"
         lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasScalarTactics.olean" "$2/proof/AeneasScalarTactics.lean"
         lean -DwarningAsError=true --run "$2/proof/ExportAeneasScalar.lean" Counter CounterModel.update_count \

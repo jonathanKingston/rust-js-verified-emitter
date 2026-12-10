@@ -1,9 +1,13 @@
 // Executable metadata admission plus independently checked functional source.
 import {execFileSync,spawnSync} from 'node:child_process';
-import {mkdirSync,rmSync,writeFileSync,readFileSync,copyFileSync,existsSync} from 'node:fs';
+import {mkdirSync,rmSync,writeFileSync,readFileSync,copyFileSync} from 'node:fs';
 import {join,basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
+import {requireKernelFalseClaim,requireAeneasExporterRejection} from './lean_rejection.mjs';
+import {replaceUnique,writeChanged,requireAbsent} from './record_rejection_checks.mjs';
+import {mutateProgramCertificate,withoutSourceProofs} from './aeneas_certificate.mjs';
+import {checkNominalTraits} from './nominal_trait_checks.mjs';
 import {roots,requests,outcome,checkEmpty} from './empty_record_checks.mjs';
 const [stage,root,bundle]=process.argv.slice(2),out=join(root,'target/browser-fixtures/empty-records');
 rmSync(out,{recursive:true,force:true});mkdirSync(out,{recursive:true});
@@ -13,11 +17,12 @@ const env={...process.env,LEAN_PATH:out+':'+process.env.LEAN_PATH};
 const run=(cmd,args,e=env)=>execFileSync(cmd,args,{env:e,cwd:root,stdio:'inherit'});
 const llbc=join(out,'EmptySource.llbc'),meta=join(out,'translation.json'),doc=join(out,'unit.json'),cert=join(out,'Artifact.lean');
 const exporter=join(root,'proof/ExportAeneasScalar.lean');
+const proofArgs=['-j1','-M4096','-DElab.async=false','-DwarningAsError=true'];
 run(join(bundle,'charon'),['rustc','--preset=aeneas','--sysroot=default','--no-dedup-serialized-ast',`--dest-file=${llbc}`,'--','--crate-name=empty_source','--crate-type=lib','--edition=2024','-C','overflow-checks=on',join(root,'tools/empty_record_fixture.rs')],rustEnv);
 run(join(bundle,'aeneas'),['-backend','lean','-emit-json',llbc,'-dest',out,'-namespace','EmptySource'],rustEnv);
 run('lean',['-DwarningAsError=true',`--root=${out}`,'-o',join(out,'EmptySource.olean'),join(out,'EmptySource.lean')]);
 const args=(selected,output,proof,metadata=meta,source=llbc)=>['-DwarningAsError=true','--run',exporter,'EmptySource',selected,output,proof,basename(output),'--closed-calls','--nominal-types',metadata,source];
-run('lean',args(roots.map(n=>'EmptySource.'+n).join(','),doc,cert));run('lean',['-DwarningAsError=true',cert]);
+run('lean',args(roots.map(n=>'EmptySource.'+n).join(','),doc,cert));run('lean',[...proofArgs,cert]);
 const originalDoc=readFileSync(doc,'utf8'),originalCert=readFileSync(cert,'utf8'),data=JSON.parse(originalDoc);
 const declarations=new Map(data.functions.map(f=>[f.name,f]));
 assert.equal(declarations.get('EmptySource.unit').result,'unit');assert.equal(declarations.get('EmptySource.unit_alias').result,'unit');
@@ -26,12 +31,23 @@ assert.notEqual(empty,other);assert.equal(declarations.get('EmptySource.empty_al
 assert.equal(data.records[empty].fields.length,0);assert.equal(data.records[other].fields.length,0);
 // Matching JSON and tree edits must not bless a different nominal empty tag.
 try{
- const jsonFrom=`["record",${empty},[]]`,jsonTo=`["record",${other},[]]`;
- const termFrom=`(.record ${empty} [])`,termTo=`(.record ${other} [])`;
- assert(originalDoc.includes(jsonFrom)&&originalCert.includes(termFrom));
- writeFileSync(doc,originalDoc.replace(jsonFrom,jsonTo));writeFileSync(cert,originalCert.replace(termFrom,termTo));
- const r=spawnSync('lean',['-DwarningAsError=true',cert],{env,cwd:root,encoding:'utf8'});
- assert.notEqual(r.status,0);assert.match(r.stdout+r.stderr,/error:/);
+ const entry=data.functions.find(f=>f.name==='EmptySource.empty');
+ assert.equal(data.functions.filter(f=>f.name==='EmptySource.empty').length,1,'unique empty source function');
+ assert.deepEqual(entry.body,['ret',['record',empty,[]]]);
+ const jsonFrom=JSON.stringify(entry),jsonTo=JSON.stringify({...entry,body:['ret',['record',other,[]]]});
+ const program=data.functions.indexOf(entry);
+ const termFrom=`def program${program} : Tree := (.ret (.record ${empty} []))`;
+ const termTo=`def program${program} : Tree := (.ret (.record ${other} []))`;
+ const changedDoc=replaceUnique(originalDoc,jsonFrom,jsonTo,'empty-tag JSON');
+ replaceUnique(originalCert,termFrom,termTo,'empty-tag source-program certificate');
+ const changedCert=mutateProgramCertificate(originalCert,program,`(.record ${empty} [])`,`(.record ${other} [])`,`["record",${empty},[]]`,`["record",${other},[]]`);
+ const bytesOnly=withoutSourceProofs(changedCert);
+ writeChanged(doc,originalDoc,changedDoc,'empty-tag JSON');
+ writeChanged(cert,originalCert,bytesOnly,'empty-tag byte-only certificate');
+ run('lean',[...proofArgs,cert]);
+ writeChanged(cert,bytesOnly,changedCert,'empty-tag source certificate');
+ const r=spawnSync('lean',[...proofArgs,cert],{env,cwd:root,encoding:'utf8'});
+ requireKernelFalseClaim(r,'coherent empty-tag forgery');
 }finally{writeFileSync(doc,originalDoc);writeFileSync(cert,originalCert)}
 const originalMeta=JSON.parse(readFileSync(meta,'utf8')),originalSource=JSON.parse(readFileSync(llbc,'utf8'));
 const emptyEntry=originalMeta.types.find(t=>t.lean_name==='EmptySource.Empty');assert(emptyEntry);
@@ -50,20 +66,32 @@ const mutations=[
  m=>{m.types.find(t=>t.def_id===emptyEntry.def_id).lean_name='Unit'},
  (m,s)=>{const f=structuredClone(s.translated.fun_decls.find(f=>f?.item_meta.is_local&&f.src==='Normal'));f.src={TraitImpl:{trait_ref:{generics:{types:[{Untagged:{Adt:{id:emptyEntry.def_id}}}]}}}};s.translated.fun_decls.push(f)},
 ];
+// Exact historical850 diagnostics, bound to identical AeneasNominal source bytes.
+const metadataReasons=[
+ {kind:'nominal-metadata',reason:'version'}, {kind:'nominal-metadata',reason:'version'},
+ {kind:'nominal-metadata',reason:'crate'}, {kind:'nominal-metadata',reason:'duplicate'},
+ ...Array.from({length:3},()=>({kind:'erased-nominal',declaration:'EmptySource.Empty'})),
+ {kind:'nominal-metadata',reason:'unknown-id'}, {kind:'nominal-metadata',reason:'rust-path'},
+ {kind:'nominal-metadata',reason:'module-name'},
+ {kind:'erased-nominal',declaration:'EmptySource.Empty'}, {kind:'erased-nominal',declaration:'EmptySource.Empty'},
+];
+assert.equal(metadataReasons.length,mutations.length);
 for(let i=0;i<mutations.length;i++){
  const m=structuredClone(originalMeta),s=structuredClone(originalSource);mutations[i](m,s);
  const mp=join(out,`bad-meta-${i}.json`),sp=join(out,`bad-source-${i}.llbc`),op=join(out,`refused-${i}.json`),cp=join(out,`Refused${i}.lean`);
  writeFileSync(mp,JSON.stringify(m));writeFileSync(sp,JSON.stringify(s));
+ requireAbsent([op,cp],`metadata mutation ${i} before`);
  const r=spawnSync('lean',args('EmptySource.empty',op,cp,mp,sp),{env,cwd:root,encoding:'utf8'});
- assert.notEqual(r.status,0,`Metadata mutation ${i} admitted`);assert.match(r.stdout+r.stderr,/metadata|nominal|erased/);
- assert.equal(existsSync(op),false);assert.equal(existsSync(cp),false);
+ requireAeneasExporterRejection(r,`metadata mutation ${i}`,metadataReasons[i]);
+ requireAbsent([op,cp],`metadata mutation ${i} after`);
 }
 // No nominal hints are needed to compile a true Unit root, even in this crate.
+checkNominalTraits({out,meta:originalMeta,source:originalSource,args,env,root});
 const noHints=join(out,'no-hints.json');writeFileSync(noHints,JSON.stringify({...originalMeta,types:[]}));
 const primitiveDoc=join(out,'primitive.json'),primitiveCert=join(out,'Primitive.lean');
 run('lean',args('EmptySource.unit',primitiveDoc,primitiveCert,noHints));
 assert.equal(JSON.parse(readFileSync(primitiveDoc,'utf8')).functions[0].result,'unit');
-run('lean',['-DwarningAsError=true',primitiveCert]);
+run('lean',[...proofArgs,primitiveCert]);
 const emitter=join(root,'target/emitter/debug/scalar-unit-emit'),checker=join(root,'target/emitter/debug/scalar-unit-check'),modules={};
 for(const frontend of ['llbc','aeneas']){
  const config=join(out,`${frontend}.json`);writeFileSync(config,JSON.stringify({roots:roots.map(n=>frontend==='aeneas'?'EmptySource.'+n:n),exports:roots.map((name,functionIndex)=>({name,function:functionIndex})),boundary:'checked_rust_scalars'}));

@@ -122,10 +122,9 @@ pub(crate) fn lower_raw(
         calls,
         records,
     };
-    // Reuse the typed synthetic-environment preflight pattern from 74eb8ab,
-    // restricted here to calls. Every original call is checked before CPS can
-    // discard a suffix. No synthetic initializedness or instructions survive.
-    lower.preflight_calls(&body.body)?;
+    // Validate every original expression/place/call before CPS can discard a
+    // suffix. Disposable typed values/instructions never initialize live source.
+    lower.preflight(&body.body)?;
     lower.next = 0;
     let mut env = Env::new();
     let mut params = vec![];
@@ -165,7 +164,7 @@ struct DispatchState {
     subject: c::ValueId,
 }
 impl Lower<'_> {
-    fn preflight_calls(&mut self, block: &l::Block) -> Result<()> {
+    fn preflight(&mut self, block: &l::Block) -> Result<()> {
         let mut environment: Env = self
             .locals
             .iter()
@@ -173,6 +172,19 @@ impl Lower<'_> {
             .collect();
         for statement in &block.statements {
             match &statement.kind {
+                l::StatementKind::Assign(place, value) => {
+                    let mut discarded = vec![];
+                    let (value, ty) = self.rvalue(value, &environment, &mut discarded)?;
+                    self.write_place(place, value, ty, &mut environment, &mut discarded)?;
+                }
+                l::StatementKind::Borrowck(l::Borrowck::FakeRead(place)) => {
+                    self.read_place(place, &environment, &mut vec![])?;
+                }
+                l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id) => {
+                    if !self.locals.contains_key(id) {
+                        return Err("unknown storage local".into());
+                    }
+                }
                 l::StatementKind::Call(call) => {
                     let mut out = vec![];
                     let (value, result) = self.call(call, &environment, &mut out)?;
@@ -180,7 +192,7 @@ impl Lower<'_> {
                 }
                 l::StatementKind::Switch(switch) => {
                     for branch in &switch.branches {
-                        self.preflight_calls(branch)?;
+                        self.preflight(branch)?;
                     }
                 }
                 _ => {}
@@ -395,9 +407,20 @@ impl Lower<'_> {
             }
             l::Rvalue::Aggregate(l::Aggregate::Adt(adt, None, None), values) => {
                 let record = self.records.adt(adt)?;
+                let fields = &self.records.layouts[record.0].fields;
+                if values.len() != fields.len() {
+                    return Err("LLBC record aggregate field count mismatch".into());
+                }
                 let fields = values
                     .iter()
-                    .map(|o| self.operand(o, env, out).map(|v| v.0))
+                    .zip(fields)
+                    .map(|(operand, field)| {
+                        let (value, ty) = self.operand(operand, env, out)?;
+                        if ty != field.ty {
+                            return Err("LLBC record aggregate field type mismatch".into());
+                        }
+                        Ok(value)
+                    })
                     .collect::<Result<Vec<_>>>()?;
                 Ok((
                     self.push(c::Operation::Record { record, fields }, out),
@@ -441,6 +464,9 @@ impl Lower<'_> {
                         )
                     }
                     l::BinaryOp::Eq | l::BinaryOp::Ne | l::BinaryOp::Lt | l::BinaryOp::Gt => {
+                        if !matches!(at, c::Type::Bool | c::Type::UInt(c::UInt::U32)) {
+                            return Err("scalar comparison requires u32 or bool".into());
+                        }
                         let op = match op {
                             l::BinaryOp::Eq => c::Comparison::Equal,
                             l::BinaryOp::Ne => c::Comparison::NotEqual,

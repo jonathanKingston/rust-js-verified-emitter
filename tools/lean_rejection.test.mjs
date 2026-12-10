@@ -145,3 +145,20 @@ test('kernel false-claim guard recognizes the observed apply unification failure
  for(const status of [0,2,124,125,137,null])assert.throws(()=>requireKernelFalseClaim({...normal,status},'source forgery'));
  for(const message of resourceMessages)for(const stream of ['stdout','stderr'])assert.throws(()=>requireKernelFalseClaim({...normal,[stream]:normal[stream]+'\n'+message},'source forgery'));
 });
+
+test('captured trait-table refusals bind the repaired checker and remain closed',async()=>{
+ const {createHash}=await import('node:crypto');
+ const receipt=JSON.parse(readFileSync(new URL('./fixtures/pr41-nominal-trait-refusals.json',import.meta.url)));
+ assert.equal(receipt.checkerHash,createHash('sha256').update(readFileSync(new URL('../proof/AeneasNominal.lean',import.meta.url))).digest('hex'));
+ assert.equal(receipt.receipts.length,18);
+ for(const row of receipt.receipts){
+  const result={status:row.status,signal:row.signal,stdout:row.stdout,stderr:row.stderr};
+  assert.equal(row.jsonExists,false);assert.equal(row.certificateExists,false);
+  assert.equal(requireAeneasExporterRejection(result,row.label,row.expected),row.stdout+row.stderr);
+  assert.throws(()=>requireLeanRejection(result));assert.throws(()=>requireKernelFalseClaim(result,'kernel'));
+  for(const status of [0,2,124,125,137,-9,null])assert.throws(()=>requireAeneasExporterRejection({...result,status},row.label,row.expected));
+  for(const message of resourceMessages)for(const stream of ['stdout','stderr'])assert.throws(()=>requireAeneasExporterRejection({...result,[stream]:result[stream]+message},row.label,row.expected));
+  assert.throws(()=>requireAeneasExporterRejection({...result,stderr:result.stderr+'unexpected'},row.label,row.expected));
+ }
+ for(const reason of ['constructor','__proto__','unknown'])assert.throws(()=>requireAeneasExporterRejection({status:1,signal:null,stdout:'',stderr:'uncaught exception: nominal metadata requires trait implementation table\n'},'trait metadata',{kind:'nominal-trait-metadata',reason}));
+});

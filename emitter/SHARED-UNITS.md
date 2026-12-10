@@ -481,3 +481,23 @@ Charon/Aeneas extraction, Core type-fact preservation or native JavaScript
 representations. Source certificates check functional bodies under the explicit
 encodings. The previously documented compiler proof gaps remain open. No Python
 compiler implementation or new Python tooling script is introduced.
+
+## Exact-byte witnesses and trait metadata admission
+
+The record certificate path selectively reuses the compositional encoder from
+PR45 (`ac36558573f005f6787861f216ae062e8150adcb`). Each encoding node receives a
+kernel-checked equality to its literal bytes, and parent nodes reuse child
+witnesses. The interchange JSON and JavaScript remain unchanged; no native
+oracle, custom axiom or larger kernel budget replaces an equality check.
+Coherent-forgery controls first check the altered encoding without source
+proofs, then require the complete source certificate to fail. Empty-tag mutation
+is scoped to one program and its own encoding witnesses.
+
+LLBC record admission checks original expressions, places and calls before CPS
+can discard a continuation, using disposable typed values that never initialize
+live source locals. Selected records require present trait metadata; aliases,
+opaque or ambiguous trait arguments cannot silently establish nonapplicability.
+The Aeneas nominal decoder likewise inspects the complete trait table, including
+implementations with omitted methods and aliases of selected empty records.
+These executable admission checks and their controls do not establish a formal
+Rust/Charon/Aeneas metadata-join or frontend preservation theorem.

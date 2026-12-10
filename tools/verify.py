@@ -349,23 +349,33 @@ def verify_records(bundle, native_env, temp):
     config = temp / "record-source-config.json"
     config.write_text(json.dumps({k:str(v) for k,v in {"snapshot":source_records,"rewrite":source_rewrite,"legacy":legacy_rewrite,"native_snapshot":native,"native_rewrite":native_rewrite,"checker":ROOT / "target/emitter/debug/scalar-unit-check","llbc":llbc,"snapshot_manifest":manifest,"rewrite_manifest":rewrite_manifest,"keyword":keyword_module,"keyword_legacy":keyword_legacy,"keyword_native":keyword_native,"keyword_llbc":keyword_llbc,"keyword_manifest":keyword_manifest}.items()}))
     run(["node", "tools/llbc_records.mjs", config])
-    for name,source_text in [
-        ("record_drop", 'pub struct Guard { pub count: u32 } impl Drop for Guard {fn drop(&mut self) {}} pub fn make(count:u32)->Guard{Guard{count}}'),
-        ("record_borrow", 'pub struct Guard { pub count: u32 } pub fn make(count:u32)->Guard{let mut value=Guard{count};let reference=&mut value;reference.count+=1;value}'),
+    # Exact fresh diagnostic controls captured with the narrow record admission fix.
+    for name,diagnostic,source_text in [
+        ("record_drop", "trait/destructor implementations on admitted records require separate lowering", 'pub struct Guard { pub count: u32 } impl Drop for Guard {fn drop(&mut self) {}} pub fn make(count:u32)->Guard{Guard{count}}'),
+        ("record_borrow", "scalar Core refuses statement/effect", 'pub struct Guard { pub count: u32 } pub fn make(count:u32)->Guard{let mut value=Guard{count};let reference=&mut value;reference.count+=1;value}'),
     ]:
-        source = temp / f"{name}.rs"
-        source.write_text(source_text)
-        refused_llbc = extract_fixture(name, bundle, native_env, temp, source)
-        refused_manifest = temp / f"{name}.json"
-        refused_manifest.write_text('{"roots":["make"],"exports":[{"name":"make","function":0}],"boundary":"checked_rust_scalars"}')
-        refused_output = temp / f"{name}.mjs"
-        result = subprocess.run([ROOT / "target/emitter/debug/scalar-unit-emit", "llbc", refused_llbc, refused_manifest, refused_output], cwd=ROOT, text=True, capture_output=True)
-        assert result.returncode != 0 and not refused_output.exists(), name
+        verify_record_refusal(name, diagnostic, source_text, bundle, native_env, temp)
     print("Fresh record destructor and mutable-borrow source cases refused before output.", flush=True)
 
     run(["node", "node_modules/typescript/bin/tsc", "--noEmit", "--strict", "--module", "NodeNext", "tools/llbc_record_types.mts"])
 
     run(["node", "node_modules/typescript/bin/tsc", "--noEmit", "--strict", "--module", "NodeNext", "tools/record_types.mts"])
+
+
+def verify_record_refusal(name, diagnostic, source_text, bundle, native_env, temp):
+    source = temp / f"{name}.rs"
+    source.write_text(source_text)
+    refused_llbc = extract_fixture(name, bundle, native_env, temp, source)
+    refused_manifest = temp / f"{name}.json"
+    refused_manifest.write_text('{"roots":["make"],"exports":[{"name":"make","function":0}],"boundary":"checked_rust_scalars"}')
+    refused_output = temp / f"{name}.mjs"
+    outputs = [refused_output, refused_output.with_suffix(".d.mts")]
+    if any(output.exists() for output in outputs):
+        raise SystemExit(f"{name}: stale compiler output")
+    result = subprocess.run([ROOT / "target/emitter/debug/scalar-unit-emit", "llbc", refused_llbc, refused_manifest, refused_output], cwd=ROOT, text=True, capture_output=True)
+    require_rejection(result, f"record source refusal {name}", diagnostic=diagnostic)
+    if any(output.exists() for output in outputs):
+        raise SystemExit(f"{name}: refused source left compiler output")
 
 
 def main():

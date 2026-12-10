@@ -70,7 +70,7 @@ def verify(root, bundle, rust_env, temp):
     bad = temp / "uninitialized-fake-read.llbc"
     bad.write_text(json.dumps(mutated))
     compiler_refuses(root, [emitter, bad, temp / "fake-read.mjs", bindings], temp / "fake-read.mjs",
-                     "LLBC emission failed: adjust: uninitialized scalar fake read", "uninitialized scalar fake read")
+                     "LLBC emission failed: adjust: uninitialized record/scalar local", "uninitialized scalar fake read")
     bindings.write_text('{"scalar_core_root":"missing"}')
     compiler_refuses(root, [emitter, llbc, temp / "missing.mjs", bindings], temp / "missing.mjs",
                      "LLBC emission failed: scalar Core root must resolve uniquely", "missing scalar root")
@@ -82,7 +82,7 @@ def verify(root, bundle, rust_env, temp):
          f"--dest-file={counter_llbc}", "--", "--crate-type=lib", "--edition=2024", "-C", "overflow-checks=on", root / "src/update.rs"])
     bindings.write_text('{"scalar_core_root":"update_mut"}')
     compiler_refuses(root, [emitter, counter_llbc, temp / "refused-reference.mjs", bindings], temp / "refused-reference.mjs",
-                     "LLBC emission failed: update_mut: scalar Core supports only u32/bool/unit", "reference scalar root")
+                     "LLBC emission failed: update_mut: unknown LLBC record identity", "reference scalar root")
     rows = subprocess.check_output([counter_native], text=True).strip().splitlines()
     interpreted = subprocess.check_output([root / "target/emitter/debug/scalar-core-check", counter_llbc, "update_count"],
         input="".join(" ".join(row.split()[:2]) + chr(10) for row in rows), text=True).splitlines()

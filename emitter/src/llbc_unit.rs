@@ -1,4 +1,5 @@
 //! Closed LLBC dependency discovery; the legacy single-function CLI stays separate.
+mod record_traits;
 use crate::{
     llbc as l,
     scalar_core::{CallSignature, RecordContext, direct_call, lower_raw, scan, ty},
@@ -184,6 +185,7 @@ pub fn lower_unit(source: &l::Source, roots: &[String]) -> Result<crate::compila
     // Retain the existing record subset's trait refusal even if its method body
     // is not in the selected normal-function call graph. Ignore generated glue.
     if !records.ids.is_empty() {
+        record_traits::validate_trait_table(source, &records)?;
         fn uses_record(ty: &l::Type, records: &RecordContext) -> Result<bool> {
             Ok(match ty {
                 l::Type::Adt(adt) => {

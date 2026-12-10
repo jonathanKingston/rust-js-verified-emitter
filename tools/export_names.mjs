@@ -1,10 +1,12 @@
 // Generate both frontends from the freshly built counter controls. Names are
 // manifest data; the compiler must construct every JS export through Oxc.
 import {execFileSync, spawnSync} from 'node:child_process';
-import {mkdirSync, writeFileSync, copyFileSync, existsSync} from 'node:fs';
+import {mkdirSync, writeFileSync, copyFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
+import {requireLeanRejection} from './lean_rejection.mjs';
+import {requireAbsent} from './record_rejection_checks.mjs';
 import {names, checkExports} from './export_name_checks.mjs';
 const [stage, root] = process.argv.slice(2);
 const output = join(root, 'target/browser-fixtures/export-names');
@@ -34,11 +36,11 @@ for (const [frontend, input, selected] of [
   for (const name of ['', 'x;evil()', 'x\n', 'a-b', '1x', '"default"', 'x\\u0061', 'λ']) {
     writeFileSync(config, JSON.stringify({...manifest, exports: [{name, function: 0}]}));
     const refused = join(output, 'refused.mjs');
+    const outputs=[refused,join(output,'refused.d.mts')];
+    requireAbsent(outputs,frontend+' invalid export before');
     const result = spawnSync(emitter, [frontend, input, config, refused], {encoding: 'utf8'});
-    assert.notEqual(result.status, 0, `${frontend} admitted ${JSON.stringify(name)}`);
-    assert.match(result.stderr, name === '' ? /EmptyExport/ : /InvalidName/);
-    assert.equal(existsSync(refused), false);
-    assert.equal(existsSync(join(output, 'refused.d.mts')), false);
+    requireLeanRejection(result,frontend+' invalid export '+JSON.stringify(name),name===''?'EmptyExport':'InvalidName');
+    requireAbsent(outputs,frontend+' invalid export after');
   }
 }
 writeFileSync(join(output, 'types.mts'), types.join('\n'));

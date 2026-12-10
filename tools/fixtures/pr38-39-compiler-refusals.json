@@ -1,0 +1,137 @@
+{
+  "scope": "Fresh pinned Charon and actual CLI diagnostic controls. Not new native conformance or Lean evidence. Compiler is original41 plus narrow record admission fix, not unmodified41.",
+  "rows": [
+    {
+      "label": "record_drop",
+      "binary": "/Volumes/RemoteWork/codex-rust-js-builds/2026-12-09/llbc-record-admission/nightly-2026-11-25/debug/scalar-unit-emit",
+      "binaryHash": "724b5be78dc31ed70abcff854160054511ee1eef857b388546c74749a1068a2b",
+      "binaryBase": "original41+frozen narrow record admission fix e21a43681f557c550982cc9289d6ef778040fbc8cb687f33c63a9d12b3b48e46",
+      "argv": [
+        "llbc",
+        "/private/tmp/pr37-41-refusal-evidence/record_drop.llbc",
+        "/private/tmp/pr37-41-refusal-evidence/record_drop.json",
+        "/private/tmp/pr37-41-refusal-evidence/record_drop.mjs"
+      ],
+      "inputHash": "93eb0e467af21051710faf6429eb9ba79e7c025fa9311f68f55b5824367f0558",
+      "configHash": "361ad21896aaa6d56fdef6de040d3e4f782b612e7066996d9e6056dca06a02cd",
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: trait/destructor implementations on admitted records require separate lowering\n",
+      "moduleExists": false,
+      "declarationExists": false,
+      "sourceHash": "454dab6a50908d4a8604e2fb2850cce8d53d46068c3916e1dbc2a331ba7cf38c",
+      "charonCommand": [
+        "/private/tmp/rust-js-verified-test/aeneas-bundle/charon",
+        "rustc",
+        "--preset=aeneas",
+        "--sysroot=default",
+        "--no-dedup-serialized-ast",
+        "--dest-file=/private/tmp/pr37-41-refusal-evidence/record_drop.llbc",
+        "--",
+        "--crate-name=record_drop",
+        "--crate-type=lib",
+        "--edition=2024",
+        "-C",
+        "overflow-checks=on",
+        "/private/tmp/pr37-41-refusal-evidence/record_drop.rs"
+      ]
+    },
+    {
+      "label": "record_borrow",
+      "binary": "/Volumes/RemoteWork/codex-rust-js-builds/2026-12-09/llbc-record-admission/nightly-2026-11-25/debug/scalar-unit-emit",
+      "binaryHash": "724b5be78dc31ed70abcff854160054511ee1eef857b388546c74749a1068a2b",
+      "binaryBase": "original41+frozen narrow record admission fix e21a43681f557c550982cc9289d6ef778040fbc8cb687f33c63a9d12b3b48e46",
+      "argv": [
+        "llbc",
+        "/private/tmp/pr37-41-refusal-evidence/record_borrow.llbc",
+        "/private/tmp/pr37-41-refusal-evidence/record_borrow.json",
+        "/private/tmp/pr37-41-refusal-evidence/record_borrow.mjs"
+      ],
+      "inputHash": "c05abea929716fa2a89230ac150ee25ab705680df259acd02c5fe2f076351b1b",
+      "configHash": "361ad21896aaa6d56fdef6de040d3e4f782b612e7066996d9e6056dca06a02cd",
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: scalar Core refuses statement/effect\n",
+      "moduleExists": false,
+      "declarationExists": false,
+      "sourceHash": "0dff93d78f39d9f9b9ed2c4ea87b49f1d2456c0aa2543fa04f72bcc17df2d84f",
+      "charonCommand": [
+        "/private/tmp/rust-js-verified-test/aeneas-bundle/charon",
+        "rustc",
+        "--preset=aeneas",
+        "--sysroot=default",
+        "--no-dedup-serialized-ast",
+        "--dest-file=/private/tmp/pr37-41-refusal-evidence/record_borrow.llbc",
+        "--",
+        "--crate-name=record_borrow",
+        "--crate-type=lib",
+        "--edition=2024",
+        "-C",
+        "overflow-checks=on",
+        "/private/tmp/pr37-41-refusal-evidence/record_borrow.rs"
+      ]
+    },
+    {
+      "label": "public-record",
+      "binary": "/Volumes/RemoteWork/codex-rust-js-builds/2026-12-09/llbc-record-admission/nightly-2026-11-25/debug/scalar-unit-emit",
+      "binaryHash": "724b5be78dc31ed70abcff854160054511ee1eef857b388546c74749a1068a2b",
+      "binaryBase": "original41+frozen narrow record admission fix e21a43681f557c550982cc9289d6ef778040fbc8cb687f33c63a9d12b3b48e46",
+      "argv": [
+        "llbc",
+        "/private/tmp/llbc-record-admission-retained/aeneas-records/Records.llbc",
+        "/private/tmp/pr37-41-refusal-evidence/public-record.json",
+        "/private/tmp/pr37-41-refusal-evidence/public-record.mjs"
+      ],
+      "inputHash": "c000600fb6aec0e2b44316e3f4e5c01dd1bf5a8eaa4dd16833b7c323f704e5d3",
+      "configHash": "82efbdd0e2dc20f0dcf6d586796ad07c6a3fb074f49f53e900771950dc42176a",
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: UnsupportedSignature\n",
+      "moduleExists": false,
+      "declarationExists": false
+    },
+    {
+      "label": "empty-export",
+      "binary": "/Volumes/RemoteWork/codex-rust-js-builds/2026-12-09/llbc-record-admission/nightly-2026-11-25/debug/scalar-unit-emit",
+      "binaryHash": "724b5be78dc31ed70abcff854160054511ee1eef857b388546c74749a1068a2b",
+      "binaryBase": "original41+frozen narrow record admission fix e21a43681f557c550982cc9289d6ef778040fbc8cb687f33c63a9d12b3b48e46",
+      "argv": [
+        "llbc",
+        "/private/tmp/llbc-record-admission-retained/aeneas-records/Records.llbc",
+        "/private/tmp/pr37-41-refusal-evidence/empty-export.json",
+        "/private/tmp/pr37-41-refusal-evidence/empty-export.mjs"
+      ],
+      "inputHash": "c000600fb6aec0e2b44316e3f4e5c01dd1bf5a8eaa4dd16833b7c323f704e5d3",
+      "configHash": "044f0b79c534fd58af916fcdef8867239b699b22d3e01838cc94fec8d523cb40",
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: EmptyExport\n",
+      "moduleExists": false,
+      "declarationExists": false
+    },
+    {
+      "label": "invalid-export",
+      "binary": "/Volumes/RemoteWork/codex-rust-js-builds/2026-12-09/llbc-record-admission/nightly-2026-11-25/debug/scalar-unit-emit",
+      "binaryHash": "724b5be78dc31ed70abcff854160054511ee1eef857b388546c74749a1068a2b",
+      "binaryBase": "original41+frozen narrow record admission fix e21a43681f557c550982cc9289d6ef778040fbc8cb687f33c63a9d12b3b48e46",
+      "argv": [
+        "llbc",
+        "/private/tmp/llbc-record-admission-retained/aeneas-records/Records.llbc",
+        "/private/tmp/pr37-41-refusal-evidence/invalid-export.json",
+        "/private/tmp/pr37-41-refusal-evidence/invalid-export.mjs"
+      ],
+      "inputHash": "c000600fb6aec0e2b44316e3f4e5c01dd1bf5a8eaa4dd16833b7c323f704e5d3",
+      "configHash": "179232a302c42760ef63f0351d1d2b4f291c3e4049d67aa29431871776a642fb",
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: Construction(InvalidName(\"x;evil()\"))\n",
+      "moduleExists": false,
+      "declarationExists": false
+    }
+  ]
+}

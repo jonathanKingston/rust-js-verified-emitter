@@ -337,6 +337,48 @@ private partial def calleeProof (records : Array RecordInfo) (bindings : List (S
         String.intercalate " " (fields.map Prod.snd) ++ " =>\n" ++ calleeProof records (fields ++ rest) (indent+2)
     | _ => calleeProof records rest indent
 
+-- Each encoder application is checked against its literal bytes once. Parent
+-- witnesses rewrite child equalities instead of normalizing their IR again.
+private structure EncodingState where
+  next : Nat := 0
+  code : String := ""
+private def stringTerm (value : String) : String :=
+  "(String.ofList [" ++ String.intercalate "," (value.toList.map (fun c => s!"Char.ofNat {c.toNat}")) ++ "])"
+private def byteWitness (lhs bytes rule : String) (children : List String) : StateM EncodingState String := do
+  let currentState : EncodingState ← get
+  let witnessName := s!"bytes_chunk{currentState.next}"
+  let proofText := if rule.isEmpty then "by rfl\n" else
+    "by\n  byte_node " ++ rule ++ " [" ++ String.intercalate "," children ++ "]\n"
+  set ({ next := currentState.next+1, code := currentState.code ++ s!"theorem {witnessName} : {lhs} = {stringTerm bytes} := {proofText}" } : EncodingState)
+  return witnessName
+private partial def bytesExpr (e : ScalarExpr) : StateM EncodingState String := do
+  let (rule, children) ← match e with
+    | .equal a b => pure ("encodeExpr_equal_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .different a b => pure ("encodeExpr_different_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .less a b => pure ("encodeExpr_less_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .greater a b => pure ("encodeExpr_greater_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .not a => pure ("encodeExpr_not_bytes", [← bytesExpr a])
+    | .field _ _ base => pure ("encodeExpr_field_bytes", [← bytesExpr base])
+    | .record _ fields => pure ("encodeExpr_record_bytes", ← fields.mapM bytesExpr)
+    | _ => pure ("", [])
+  byteWitness ("encodeExpr " ++ termExpr e) (encodeExpr e) rule children
+private def bytesCondition (condition : Condition) : StateM EncodingState String := do
+  let (rule,children) ← match condition with
+    | .atom e => pure ("encodeCondition_atom_bytes", [← bytesExpr e])
+    | .less a b => pure ("encodeCondition_less_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .greater a b => pure ("encodeCondition_greater_bytes", [← bytesExpr a, ← bytesExpr b])
+  byteWitness ("encodeCondition " ++ termCondition condition) (encodeCondition condition) rule children
+private partial def bytesTree (tree : Tree) : StateM EncodingState String := do
+  let (rule,children) ← match tree with
+    | .ret e => pure ("encode_ret_bytes", [← bytesExpr e])
+    | .add a b => pure ("encode_add_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .sub a b => pure ("encode_sub_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .branch condition yes no => pure ("encode_branch_bytes", [← bytesCondition condition, ← bytesTree yes, ← bytesTree no])
+    | .bind _ value body => pure ("encode_bind_bytes", [← bytesTree value, ← bytesTree body])
+    | .call _ arguments => pure ("encode_call_bytes", ← arguments.mapM bytesExpr)
+    | _ => pure ("", [])
+  byteWitness ("encode " ++ term tree) (encode tree) rule children
+
 private def exportClosed (moduleText rootsText output certificate reference : String) (nominals : Array Name := #[]) : IO UInt32 := do
   let roots := rootsText.splitOn ","
   unless validName moduleText && !roots.isEmpty && roots.all validName && roots.eraseDups.length == roots.length do
@@ -382,6 +424,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   let mut resolver := "def calls : CallResolver\n"
   let mut proofs := ""
   let mut documents := []
+  let mut byteProofs := ""
+  let mut encodingState : EncodingState := {}
+  let mut byteLemmas : List String := []
   for (entry,i) in entries.zipIdx do
     let program := s!"program{i}"
     programs := programs ++ s!"def {program} : Tree := {term entry.tree}\n"
@@ -404,14 +449,20 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       " = (do return " ++ valueCtor entry.result ++ " (← " ++ source ++ ")) := by\n" ++
       "  conv_rhs => rw [_root_." ++ entry.equation.toString ++ "]\n  scalar_finish [" ++ String.intercalate "," simps ++ "]\n" ++
       "#print axioms source_eq" ++ toString i ++ "\n"
+    if !records.isEmpty then
+      let lemmaName := s!"program_bytes{i}"
+      let (bodyLemma, nextState) := (bytesTree entry.tree).run encodingState
+      encodingState := nextState
+      byteProofs := byteProofs ++ s!"theorem {lemmaName} : encode {program} = {stringTerm (encode entry.tree)} := by simpa only [{program}] using {bodyLemma}\n"
+      byteLemmas := byteLemmas ++ [lemmaName]
     documents := documents ++ ["(" ++ reprStr entry.callee ++ ",[" ++ String.intercalate "," (entry.parameters.map typeTerm) ++
       "]," ++ typeTerm entry.result ++ "," ++ program ++ ")"]
   resolver := resolver ++ "  | _, _ => .fail .undef\n"
-  let cert := "import " ++ moduleText ++ "\nimport AeneasScalarTactics\nimport AeneasCalls\n" ++
+  let cert := "import " ++ moduleText ++ "\nimport AeneasScalarTactics\nimport AeneasCalls\n" ++ (if records.isEmpty then "" else "import AeneasEncoding\n") ++
     "set_option Aeneas.customDoElab false\nset_option maxRecDepth 32768\nset_option maxHeartbeats 4000000\n" ++
-    "open Aeneas Aeneas.Std AeneasScalar\nnamespace AeneasCallsArtifact\n" ++ codecs ++ programs ++ resolver ++ proofs ++
+    "open Aeneas Aeneas.Std AeneasScalar\nnamespace AeneasCallsArtifact\n" ++ codecs ++ programs ++ resolver ++ proofs ++ encodingState.code ++ byteProofs ++
     "theorem json_matches : documentWithRecords " ++ layouts ++ " [" ++ String.intercalate "," documents ++ "] = include_str " ++ reprStr reference ++
-    " := by rfl\nend AeneasCallsArtifact\n"
+    (if records.isEmpty then " := by rfl\n" else " := by\n  byte_string_prepare\n  (conv_lhs => simp only [documentWithRecords, documentMany, declarationJSON, List.map, List.isEmpty, encodeScalar," ++ String.intercalate "," byteLemmas ++ "])\n  byte_string_finish\n") ++ "end AeneasCallsArtifact\n" ++ (if records.isEmpty then "" else "#print axioms AeneasCallsArtifact.json_matches\n")
   IO.FS.writeFile output (documentWithRecords (records.toList.map (fun r => (r.declName.toString,r.fields.toList.map (fun f => (f.label,f.ty))))) (entries.map (fun e => (e.callee,e.parameters,e.result,e.tree))))
   IO.FS.writeFile certificate cert
   return 0
