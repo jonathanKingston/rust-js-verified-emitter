@@ -174,7 +174,8 @@ impl RecordStorage {
                     scalar @ (Value::Unit
                     | Value::Bool(_)
                     | Value::UInt { .. }
-                    | Value::String(_)) => Field::Scalar(scalar.clone()),
+                    | Value::String(_)
+                    | Value::Vector { .. }) => Field::Scalar(scalar.clone()),
                 });
             }
             self.nodes[slot].fields = fields;
@@ -265,9 +266,11 @@ impl RecordStorage {
                 unreachable!("validated immutable record payload")
             }
             Value::Record(value) => Field::Record(self.insert_value(value)),
-            scalar @ (Value::Unit | Value::Bool(_) | Value::UInt { .. } | Value::String(_)) => {
-                Field::Scalar(scalar)
-            }
+            scalar @ (Value::Unit
+            | Value::Bool(_)
+            | Value::UInt { .. }
+            | Value::String(_)
+            | Value::Vector { .. }) => Field::Scalar(scalar),
         };
         self.nodes[handle.slot].fields[field] = field_value;
         Ok(())

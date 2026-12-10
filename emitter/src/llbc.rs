@@ -102,6 +102,8 @@ pub struct ItemMeta {
     pub is_local: bool,
     pub is_extern: bool,
     pub lang_item: Option<String>,
+    #[serde(default)]
+    pub diagnostic_item: Value,
     pub attr_info: Attributes,
 }
 

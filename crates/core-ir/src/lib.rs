@@ -35,6 +35,24 @@ impl UInt {
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VectorElement {
+    Bool,
+    UInt(UInt),
+    String,
+    Record(RecordId),
+}
+impl VectorElement {
+    pub fn ty(self) -> Type {
+        match self {
+            Self::Bool => Type::Bool,
+            Self::UInt(width) => Type::UInt(width),
+            Self::String => Type::String,
+            Self::Record(id) => Type::Record(id),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Type {
     /// Read-only borrowed bytes; public inputs retain the existing u32 length cap.
     ByteSlice,
@@ -42,6 +60,8 @@ pub enum Type {
     Str,
     /// Owned UTF-8 contents. Capacity, pointer identity, and in-place string mutation are outside this model.
     String,
+    /// Homogeneous owned value. Element aliases and mutation are outside this model.
+    Vector(VectorElement),
     RecordRef {
         record: RecordId,
         access: RecordAccess,
@@ -56,15 +76,28 @@ pub enum Value {
     ByteSlice(Arc<[u8]>),
     Str(Arc<str>),
     String(Arc<str>),
+    Vector {
+        element: VectorElement,
+        elements: Arc<[Value]>,
+    },
     RecordRef(RecordHandle),
     Record(RecordValue),
     Unit,
-    UInt { ty: UInt, value: u64 },
+    UInt {
+        ty: UInt,
+        value: u64,
+    },
     Bool(bool),
 }
 impl Value {
     pub fn bytes(bytes: Vec<u8>) -> Self {
         Self::ByteSlice(bytes.into())
+    }
+    pub fn vector(element: VectorElement, elements: Vec<Value>) -> Self {
+        Self::Vector {
+            element,
+            elements: elements.into(),
+        }
     }
     pub fn record(record: RecordId, fields: Vec<Value>) -> Self {
         Self::Record(RecordValue::new(record, fields))
@@ -74,6 +107,7 @@ impl Value {
             Self::ByteSlice(_) => Type::ByteSlice,
             Self::Str(_) => Type::Str,
             Self::String(_) => Type::String,
+            Self::Vector { element, .. } => Type::Vector(*element),
             Self::UInt { ty, .. } => Type::UInt(*ty),
             Self::Bool(_) => Type::Bool,
             Self::Unit => Type::Unit,
@@ -89,7 +123,11 @@ impl Value {
             Self::UInt { ty, value } => u128::from(*value) < ty.modulus(profile),
             Self::Str(_) | Self::Bool(_) | Self::Unit => true,
             // Owned and aggregate values require typed construction operations.
-            Self::ByteSlice(_) | Self::String(_) | Self::RecordRef(_) | Self::Record(_) => false,
+            Self::ByteSlice(_)
+            | Self::String(_)
+            | Self::Vector { .. }
+            | Self::RecordRef(_)
+            | Self::Record(_) => false,
         }
     }
 }
@@ -130,6 +168,7 @@ pub enum Trap {
 
 #[derive(Debug, Clone)]
 pub enum Operation {
+    VectorEmpty(VectorElement),
     StringFromStr(ValueId),
     StringAsStr(ValueId),
     ByteSliceLength(ValueId),
@@ -308,7 +347,10 @@ impl Function {
         records: &Arc<[RecordLayout]>,
     ) -> Result<ValidatedFunction, ValidationError> {
         let check_type = |ty: Type| -> Result<(), ValidationError> {
-            if let Type::Record(id) | Type::RecordRef { record: id, .. } = ty {
+            if let Type::Record(id)
+            | Type::RecordRef { record: id, .. }
+            | Type::Vector(VectorElement::Record(id)) = ty
+            {
                 records
                     .get(id.0)
                     .ok_or(ValidationError::UnknownRecord(id))?;
@@ -439,6 +481,14 @@ fn operation_type(
     records: &[RecordLayout],
 ) -> Result<Type, ValidationError> {
     Ok(match *op {
+        Operation::VectorEmpty(element) => {
+            if let VectorElement::Record(id) = element {
+                records
+                    .get(id.0)
+                    .ok_or(ValidationError::UnknownRecord(id))?;
+            }
+            Type::Vector(element)
+        }
         Operation::StringFromStr(view) => {
             expect(local, view, Type::Str)?;
             Type::String
@@ -618,6 +668,7 @@ fn operation_type(
                 Type::ByteSlice
                     | Type::Str
                     | Type::String
+                    | Type::Vector(_)
                     | Type::Record(_)
                     | Type::RecordRef { .. }
             ) {
@@ -866,6 +917,7 @@ fn integer(value: &Value) -> u128 {
         Value::ByteSlice(_)
         | Value::Str(_)
         | Value::String(_)
+        | Value::Vector { .. }
         | Value::Bool(_)
         | Value::Unit
         | Value::Record(_)
@@ -880,6 +932,7 @@ fn boolean(value: &Value) -> bool {
         Value::ByteSlice(_)
         | Value::Str(_)
         | Value::String(_)
+        | Value::Vector { .. }
         | Value::UInt { .. }
         | Value::Unit
         | Value::Record(_)
@@ -995,6 +1048,7 @@ fn evaluate(
         | Operation::RecordSnapshot(_)
         | Operation::RecordShare(_) => unreachable!("storage uses explicit context dispatcher"),
         Operation::Call { .. } => unreachable!("calls use the explicit frame dispatcher"),
+        Operation::VectorEmpty(element) => Value::vector(element, vec![]),
         Operation::StringFromStr(view) => {
             let Value::Str(contents) = &values[&view] else {
                 unreachable!("validated UTF-8 view");
@@ -1091,6 +1145,7 @@ fn evaluate(
                 Type::ByteSlice
                 | Type::Str
                 | Type::String
+                | Type::Vector(_)
                 | Type::Record(_)
                 | Type::RecordRef { .. } => {
                     unreachable!("unsupported types cannot reach a comparison")

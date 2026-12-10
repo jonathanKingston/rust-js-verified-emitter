@@ -1,5 +1,5 @@
 //! Nominal immutable record layouts and structural value admission.
-use crate::{PointerWidth, Type, Value};
+use crate::{PointerWidth, Type, Value, VectorElement};
 use std::{collections::BTreeSet, sync::Arc};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct RecordId(pub usize);
@@ -82,7 +82,7 @@ pub(crate) fn validate_layouts(layouts: &[RecordLayout]) -> Result<(), RecordErr
                     name: field.name.clone(),
                 });
             }
-            if let Type::Record(id) = field.ty {
+            if let Type::Record(id) | Type::Vector(VectorElement::Record(id)) = field.ty {
                 if id.0 >= layouts.len() {
                     return Err(RecordError::UnknownRecord(id));
                 }
@@ -149,6 +149,9 @@ pub(crate) fn check_value(
                 if bytes.len() as u128 > u128::from(u32::MAX) {
                     return Err(ValueError::Range);
                 }
+            }
+            Value::Vector { element, elements } => {
+                work.extend(elements.iter().map(|value| (value, element.ty())));
             }
             Value::RecordRef(_) => return Err(ValueError::Shape),
             Value::Str(_) | Value::String(_) | Value::Bool(_) | Value::Unit => {}

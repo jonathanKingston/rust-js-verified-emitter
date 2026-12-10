@@ -6,7 +6,7 @@ mod unsigned;
 
 use core_ir::{
     Arithmetic, BlockId, Operation, Overflow, RecordLayout, Terminator, Type, UInt,
-    ValidatedFunction, Value, ValueId,
+    ValidatedFunction, Value, ValueId, VectorElement,
 };
 use js_tooling::{Binary, BuildError, Expr, GeneratedModule, ModuleBuilder, Stmt, Symbol};
 use std::{collections::BTreeMap, fmt};
@@ -175,8 +175,16 @@ fn scalar_into(
     let accepted = |t: Type| {
         matches!(
             t,
-            Type::Unit | Type::Bool | Type::UInt(_) | Type::ByteSlice | Type::Str | Type::String
-        ) || matches!(t, Type::Record(id) if id.0 < records.len())
+            Type::Unit
+                | Type::Bool
+                | Type::UInt(_)
+                | Type::ByteSlice
+                | Type::Str
+                | Type::String
+                | Type::Vector(
+                    VectorElement::Bool | VectorElement::UInt(_) | VectorElement::String
+                )
+        ) || matches!(t, Type::Record(id) | Type::Vector(VectorElement::Record(id)) if id.0 < records.len())
     };
     if !accepted(ir.result) || ir.parameters.iter().any(|t| !accepted(*t)) {
         return Err(LoweringError::UnsupportedSignature);
@@ -200,13 +208,17 @@ fn scalar_into(
                 | Operation::Literal(Value::Str(_))
                 | Operation::Copy(_)
                 | Operation::Not(_) => {}
+                Operation::VectorEmpty(element) if accepted(Type::Vector(element)) => {}
                 Operation::ByteSliceLength(_)
                 | Operation::ByteSliceGet { .. }
                 | Operation::StringFromStr(_)
                 | Operation::StringAsStr(_) => {}
                 Operation::Compare { ty, .. }
                     if accepted(ty)
-                        && !matches!(ty, Type::ByteSlice | Type::Str | Type::String) => {}
+                        && !matches!(
+                            ty,
+                            Type::ByteSlice | Type::Str | Type::String | Type::Vector(_)
+                        ) => {}
                 Operation::Cast { value, target } => {
                     let Some(Type::UInt(source)) = function.value_type(BlockId(index), value)
                     else {
@@ -375,6 +387,7 @@ fn scalar_into(
                         arguments.iter().map(|v| Expr::local(&vars[v])).collect(),
                     )
                 }
+                Operation::VectorEmpty(_) => Expr::record(vec![]),
                 Operation::Literal(Value::Unit) => Expr::unit(),
                 Operation::Literal(Value::UInt { value, .. }) => unsigned::literal(value)?,
                 Operation::Literal(Value::Bool(b)) => Expr::boolean(b),
@@ -644,7 +657,7 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
     let mut exports = vec![];
     for export in unit.exports() {
         let ir = unit.functions()[export.function.0].ir();
-        if matches!(ir.result, Type::ByteSlice | Type::Str) {
+        if matches!(ir.result, Type::ByteSlice | Type::Str | Type::Vector(_)) {
             return Err(LoweringError::UnsupportedSignature);
         }
         let entry = m.symbol("entry")?;
@@ -656,6 +669,7 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
             let guard = match ty {
                 core_ir::Type::UInt(UInt::U32) => &check_u32,
                 core_ir::Type::Bool => &check_bool,
+                core_ir::Type::Vector(_) => return Err(LoweringError::UnsupportedSignature),
                 core_ir::Type::ByteSlice => {
                     body.push(Stmt::check_byte_slice(&p));
                     arguments.push(Expr::local(&p));

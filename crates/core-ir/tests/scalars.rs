@@ -272,6 +272,7 @@ fn booleans_comparisons_copy_and_not_preserve_types() {
                 Type::ByteSlice
                 | Type::Str
                 | Type::String
+                | Type::Vector(_)
                 | Type::Record(_)
                 | Type::RecordRef { .. } => {
                     unreachable!("scalar-only test table")

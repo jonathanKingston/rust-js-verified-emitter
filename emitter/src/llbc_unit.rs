@@ -4,7 +4,7 @@ use crate::{
     llbc as l,
     scalar_core::{
         CallSignature, RecordContext, byte_slices, direct_call, lower_raw, owned_text, scan_with,
-        ty,
+        ty, vectors,
     },
 };
 use core_ir as c;
@@ -37,6 +37,7 @@ pub fn lower_unit(
         shared_profile: Some(profile),
         byte_intrinsics,
         owned_text: owned_text::Intrinsics::identify(source)?,
+        vectors: vectors::Intrinsics::identify(source)?,
         promoted_globals,
         ..RecordContext::default()
     };
@@ -90,7 +91,8 @@ pub fn lower_unit(
             for statement in &block.statements {
                 match &statement.kind {
                     l::StatementKind::Call(call) => {
-                        if records.owned_text.validate_from_str_call(call)?
+                        if records.vectors.validate_new_call(call)?
+                            || records.owned_text.validate_from_str_call(call)?
                             || byte_slices::intrinsic(call, &records.byte_intrinsics)?.is_some()
                         {
                             continue;
@@ -127,6 +129,9 @@ pub fn lower_unit(
         records: &mut RecordContext,
         pending: &mut Vec<l::Id>,
     ) -> Result<()> {
+        if let Some(element) = records.vectors.element(t)? {
+            return collect_type(element.get(), types, records, pending);
+        }
         if ty(t).is_ok() || records.owned_text.is_string(t) {
             return Ok(());
         }

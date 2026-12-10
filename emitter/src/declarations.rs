@@ -35,6 +35,7 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
                 return Err("public borrowed string results/record fields are refused".into());
             }
             Type::String => "string".into(),
+            Type::Vector(_) => return Err("public vector declarations are refused".into()),
             Type::Unit => "void".into(),
             Type::RecordRef { .. } => {
                 return Err("public declaration does not support storage references".into());

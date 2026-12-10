@@ -4,6 +4,7 @@ mod cfg;
 pub(crate) mod owned_text;
 pub(crate) mod promoted_str;
 mod switch_plan;
+pub(crate) mod vectors;
 use crate::llbc as l;
 use core_ir as c;
 use std::collections::BTreeMap;
@@ -42,6 +43,7 @@ pub(crate) struct RecordContext<'source> {
     pub layouts: Vec<c::RecordLayout>,
     pub byte_intrinsics: byte_slices::Intrinsics,
     pub owned_text: owned_text::Intrinsics,
+    pub vectors: vectors::Intrinsics,
     pub promoted_globals: BTreeMap<l::Id, &'source l::GlobalDeclaration>,
 }
 impl RecordContext<'_> {
@@ -55,6 +57,16 @@ impl RecordContext<'_> {
             .ok_or_else(|| "unknown LLBC record identity".into())
     }
     pub fn ty(&self, t: &l::Type) -> Result<c::Type> {
+        if let Some(element) = self.vectors.element(t)? {
+            let element = match self.ty(element.get())? {
+                c::Type::Bool => c::VectorElement::Bool,
+                c::Type::UInt(width) => c::VectorElement::UInt(width),
+                c::Type::String => c::VectorElement::String,
+                c::Type::Record(id) => c::VectorElement::Record(id),
+                _ => return Err("unsupported Vec element type".into()),
+            };
+            return Ok(c::Type::Vector(element));
+        }
         if self.owned_text.is_string(t) {
             return Ok(c::Type::String);
         }
@@ -305,6 +317,14 @@ impl Lower<'_> {
         env: &Env,
         out: &mut Vec<c::Instruction>,
     ) -> Result<(c::ValueId, c::Type)> {
+        if self.records.vectors.validate_new_call(call)? {
+            self.check_unwind_storage(call)?;
+            let c::Type::Vector(element) = self.locate(&call.dest)?.2 else {
+                return Err("Vec::new destination type mismatch".into());
+            };
+            let result = self.push(c::Operation::VectorEmpty(element), out);
+            return Ok((result, c::Type::Vector(element)));
+        }
         if self.records.owned_text.validate_from_str_call(call)? {
             self.check_unwind_storage(call)?;
             let [argument] = call.call.args.as_slice() else {
@@ -552,6 +572,9 @@ impl Lower<'_> {
                     // The constructor can produce a return value. Source moves
                     // still require validation against initialization and drops.
                     return Err("owned String operands require source move analysis".into());
+                }
+                if self.records.vectors.element(p.ty.get())?.is_some() {
+                    return Err("owned Vec operands require source move analysis".into());
                 }
                 self.read_place(p, env, out)
             }
@@ -1003,7 +1026,8 @@ fn scan_at(block: &l::Block, depth: usize, records: &RecordContext<'_>) -> Resul
                 byte_slices::reborrow(b)?;
             }
             l::StatementKind::Call(call) => {
-                if !records.owned_text.validate_from_str_call(call)?
+                if !records.vectors.validate_new_call(call)?
+                    && !records.owned_text.validate_from_str_call(call)?
                     && byte_slices::intrinsic(call, intrinsics)?.is_none()
                 {
                     direct_call(call)?;
