@@ -7,7 +7,7 @@ import {spawnSync} from 'node:child_process';
 import {createHash, randomBytes} from 'node:crypto';
 import {requireProcessSuccess, requireKernelFalseClaim} from './lean_rejection.mjs';
 import {requireClosedCompletion} from './aeneas_completion.mjs';
-import {publishScanner} from './scanner_unit_freshness.mjs';
+import {publishScanner, publishedNames, hashFile} from './scanner_unit_freshness.mjs';
 import {mutateProgramCertificate, withoutSourceProofs} from './aeneas_certificate.mjs';
 const [stage, root, llbc, leanSource, namespace, legacy, ...extra] = process.argv.slice(2);
 assert(stage && root && llbc && leanSource && namespace && legacy && extra.length === 0,
@@ -20,7 +20,7 @@ fs.mkdirSync(outputRoot, {recursive:true});
 const out = fs.mkdtempSync(path.join(outputRoot, 'run-'));
 const env = {...process.env, LEAN_PATH: out + ':' + stage + ':' + (process.env.LEAN_PATH ?? '')};
 const flags = ['-j1','-M4096','-DElab.async=false','-DwarningAsError=true'];
-const report = {complete:false, frontend:'aeneas', scope:'Exact scanner source/header certificates and native/Core/Oxc correctness; no benchmark or complete compiler verification', source:sha(path.join(root,'src/scanner.rs')), inputs:{llbc:sha(llbc),lean:sha(leanSource)}, commands:[]};
+const report = {complete:false, frontend:'aeneas', scope:'Exact scanner source/header certificates and native/Core/Oxc correctness; no benchmark or complete compiler verification', source:sha(path.join(root,'src/scanner.rs')), inputs:{llbc:sha(llbc),lean:sha(leanSource),driver:sha(new URL(import.meta.url)),compiledScanner:Object.fromEntries(fs.readdirSync(stage).filter(n=>n.startsWith('Scanner.olean')||n==='Scanner.ir'||n==='Scanner.ir.sig').map(n=>[n,sha(path.join(stage,n))]))}, commands:[]};
 const save = () => fs.writeFileSync(path.join(out,'report.json'), JSON.stringify(report,null,2)+'\n');
 save();
 function invoke(label, command, args, customEnv=env) {
@@ -78,6 +78,8 @@ try {
   report.header=header;report.files=Object.fromEntries(['unit.json','Artifact.lean','manifest.json','scanner.mjs','scanner.d.mts'].map(n=>[n,sha(path.join(out,n))]));
   report.complete=true;save();
   fs.writeFileSync(path.join(outputRoot,'latest-report.json'),JSON.stringify({run:out,...report},null,2)+'\n');
-  publishScanner(outputRoot,accepted.attempt,{...accepted,sourceAcceptance:{run:out,reportSha256:sha(path.join(out,'report.json'))}});
+  const delivery=fs.mkdtempSync(path.join(outputRoot,'delivery-'));
+  for(const name of publishedNames){const from=path.join(accepted.attempt,name),to=path.join(delivery,name);assert.equal(hashFile(from),accepted.publishedFiles[name]);fs.copyFileSync(from,to);assert.equal(hashFile(to),accepted.publishedFiles[name]);}
+  publishScanner(outputRoot,delivery,{...accepted,sourceAcceptance:{run:out,reportSha256:sha(path.join(out,'report.json'))}});
   console.log('AENEAS SCANNER SOURCE/NATIVE/CORE/OXC COMPLETE');
 } catch(error) {report.failure=String(error);save();throw error;}

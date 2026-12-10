@@ -654,7 +654,7 @@ pub(crate) fn lower_program(bytes: &[u8], roots: &[String]) -> Result<crate::com
             ("loop", [_, _, _, body]) => dependencies(body, remaining - 1, found)?,
             ("ret" | "done", [_])
             | ("continue", [_])
-            | ("add" | "sub", [_, _])
+            | ("add" | "sub" | "byte_slice_get", [_, _])
             | ("panic" | "assert_fail", []) => {}
             _ => return Err("unsupported Aeneas result/effect node".into()),
         }

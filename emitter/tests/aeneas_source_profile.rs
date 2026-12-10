@@ -52,3 +52,45 @@ fn incomplete_and_unknown_artifact_fields_refuse() {
         );
     }
 }
+
+// Synthetic interchange controls: discovery must visit the same effect grammar
+// that lowering accepts, including the actual scanner's nested checked read.
+#[test]
+fn byte_slice_read_effect_is_discovered_in_bind_and_loop() {
+    for body in [
+        json!([
+            "bind",
+            "usize",
+            ["ret", ["cast", "usize", ["param", 1]]],
+            ["byte_slice_get", ["param", 0], ["local", 0]]
+        ]),
+        json!([
+            "loop",
+            "u8",
+            ["u32"],
+            [["literal", 0]],
+            [
+                "bind",
+                "usize",
+                ["ret", ["cast", "usize", ["local", 0]]],
+                [
+                    "bind",
+                    "u8",
+                    ["byte_slice_get", ["param", 0], ["local", 1]],
+                    ["done", ["local", 2]]
+                ]
+            ]
+        ]),
+    ] {
+        let doc = serde_json::to_vec(&json!({"version":1,"functions":[{
+            "name":"read","parameters":["byte_slice","u32"],"result":"u8","body":body
+        }]}))
+        .unwrap();
+        // This compatibility API cannot supply source artifacts. Reaching this
+        // precise final guard proves the recognized body was lowered first.
+        assert_eq!(
+            llbc_emit_js::aeneas_core::lower_unit(&doc, &["read".into()]).unwrap_err(),
+            "pointer-aware Aeneas requires validated whole-unit source artifacts"
+        );
+    }
+}
