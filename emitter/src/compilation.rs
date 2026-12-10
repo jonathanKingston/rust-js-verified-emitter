@@ -35,15 +35,27 @@ pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<Compilat
     {
         return Err("duplicate/empty selected root".into());
     }
-    let program = match frontend {
-        "aeneas" => aeneas_core::lower_program(input, &manifest.roots)?,
+    let (program, profile) = match frontend {
+        "aeneas" => (
+            aeneas_core::lower_program(input, &manifest.roots)?,
+            core_ir::PointerWidth::Bits64,
+        ),
         "llbc" => {
             let source: llbc::Source =
                 serde_json::from_slice(input).map_err(|e| format!("LLBC JSON: {e}"))?;
-            if source.charon_version != "0.1.336" || source.translated.preset != "Aeneas" {
+            if source.has_errors
+                || source.charon_version != "0.1.336"
+                || source.translated.preset != "Aeneas"
+            {
                 return Err("unexpected Charon format".into());
             }
-            llbc_unit::lower_unit(&source, &manifest.roots)?
+            {
+                let profile = source.translated.pointer_width()?;
+                (
+                    llbc_unit::lower_unit(&source, &manifest.roots, profile)?,
+                    profile,
+                )
+            }
         }
         _ => return Err("unknown scalar frontend".into()),
     };
@@ -68,7 +80,7 @@ pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<Compilat
             })
             .collect(),
         boundary,
-        core_ir::PointerWidth::Bits64,
+        profile,
         program.records,
     )
     .map_err(|e| e.to_string())
