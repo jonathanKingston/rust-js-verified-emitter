@@ -14,7 +14,10 @@ const declarations = modulePath.replace(/\.mjs$/, '.d.mts');
 const tsc = tscOverride ?? new URL('../node_modules/typescript/bin/tsc', import.meta.url).pathname;
 const runtime = legacyRuntime(legacyPath);
 const sourceInputs = ['../src/scanner.rs', './scanner_native.rs', './scanner_unit.mjs', './scanner_unit_cases.mjs', './scanner_unit_freshness.mjs', './lean_rejection.mjs'].map(relative => new URL(relative, import.meta.url).pathname);
-for (const name of ['scalar.mjs', 'scalar-add.mjs']) sourceInputs.push(new URL('../dist/' + name, import.meta.url).pathname);
+for (const name of ['scalar.mjs', 'scalar-add.mjs']) {
+  const distRuntime = new URL('../dist/' + name, import.meta.url).pathname;
+  if (distRuntime !== runtime) sourceInputs.push(distRuntime);
+}
 const emitter = new URL('../target/emitter/debug/scalar-unit-emit', import.meta.url).pathname;
 const bindings = bindInputs([native, modulePath, declarations, legacyPath, runtime, checker, llbc, manifest, process.execPath, tsc, emitter, ...sourceInputs]);
 assert.equal(hashFile(runtime), hashFile(new URL('../dist/' + path.basename(runtime), import.meta.url)), 'consumed legacy runtime differs from fresh dist runtime');

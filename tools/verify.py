@@ -234,7 +234,10 @@ def verify_scanner(bundle, rust_env, temp):
     unit = temp / "scanner-unit-llbc.mjs"
     manifest = ROOT / "scanner-scalar-unit.json"
     run([ROOT / "target/emitter/debug/scalar-unit-emit", "llbc", llbc, manifest, unit])
-    run_scanner_unit_stage(native, unit, baseline, ROOT / "target/emitter/debug/scalar-unit-check",
+    # Getter observations must match the shipped scanner built with
+    # scanner-bindings.json. The diagnostic baseline above still checks stable inputs.
+    run_scanner_unit_stage(native, unit, ROOT / "dist/scanner.mjs",
+                           ROOT / "target/emitter/debug/scalar-unit-check",
                            llbc, manifest, ROOT / "target/scanner-unit-llbc", run)
     run(["node", "tools/scanner_slice_refusals.mjs", ROOT / "target/emitter/debug/scalar-unit-emit",
          llbc, manifest, temp / "scanner-slice-refusals", ROOT / "src/scanner.rs"])
