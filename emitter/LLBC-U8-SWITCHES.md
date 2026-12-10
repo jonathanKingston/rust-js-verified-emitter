@@ -63,12 +63,16 @@ its copied bridge runtime. Native/Wasm outputs and the actual rustup-resolved
 rustc executable are hashed; both byte and second-u32 step arguments receive
 noncoercive boundary checks.
 
-The durable wiring is **prepared/light-tested only**, not yet run through Cargo,
-actual extraction/native/Wasm/Node/TS/browser or the full gate. Its fixtures and
-adapters are handwritten validation, never compiler output. No new theorem or
-Rust-to-JavaScript preservation claim is made; actual frontend/TypeFact/native
-JavaScript/Oxc bridges remain open. Equality/branch semantics reuse existing Core
-contracts. Final publication-prefix integration and authoritative CI are pending.
+At the original `446c03f` preparation checkpoint, the durable wiring was
+**prepared/light-tested only** and had not yet run through Cargo, actual
+extraction/native/Wasm/Node/TS/browser or the full gate. That describes the
+original preparation state, not the subsequent historical `30b3fc9` acceptance;
+see [Repaired-prefix integration](#repaired-prefix-integration) below for that
+separate controller/binary/browser cohort and the still-pending new-prefix gate.
+Its fixtures and adapters are handwritten validation, never compiler output.
+No new theorem or Rust-to-JavaScript preservation claim is made; actual
+frontend/TypeFact/native JavaScript/Oxc bridges remain open. Equality/branch
+semantics reuse existing Core contracts.
 
 ## Repaired-prefix integration
 
@@ -93,6 +97,12 @@ directory; it passed with isolated-worktree write permission. No new local Cargo
 Charon, Lean, Wasm or browser run is claimed. Historical 2,560 host64 and 2,560
 genuine Wasm32 cohorts, 256-value/profile legacy bridges and mutations above
 remain separately attributed to their original checked compiler/receipt bytes.
+
+Subsequent historical acceptance of `30b3fc9` also covered the durable controller,
+its hash-bound compiler binaries and the correctness-browser cohort. Those
+accepted results retain their original receipt identities; they are not merely
+prepared checks, and they are not a fresh run on this repaired prefix. The
+new-prefix full Linux gate remains pending.
 
 Publication is held on PR95 reaching main and a successful unchanged full Linux
 gate on the actual combined tree. The new-prefix CI is authoritative; matching
