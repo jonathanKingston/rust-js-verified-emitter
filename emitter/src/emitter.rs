@@ -269,6 +269,9 @@ impl Module {
         if !decl.item_meta.is_local {
             return Err("only local structs are supported".into());
         }
+        if decl.generics.values().any(|args| !args.is_empty()) {
+            return Err("only non-generic named records are supported".into());
+        }
         let RecordKind::Struct(fields) = decode(&decl.kind)?;
         fields
             .into_iter()

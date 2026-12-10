@@ -35,3 +35,19 @@ pub fn snapshot(count: u32, enabled: bool) -> Snapshot {
 pub fn empty() -> Empty {
     Empty {}
 }
+
+fn add_two(value: u32) -> u32 {
+    value + 2
+}
+pub fn rewrite(count: u32, enabled: bool, choose: bool) -> Snapshot {
+    let mut state = snapshot(count, enabled);
+    let saved = state.before.count;
+    if choose {
+        state.before.count = add_two(saved);
+        state.alias.enabled = !state.alias.enabled;
+    } else {
+        state.after.count -= 1;
+    }
+    state.observed = state.before.count;
+    state
+}

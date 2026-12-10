@@ -1,0 +1,13 @@
+<!doctype html><meta charset="utf-8"><title>LLBC record source tests</title>
+<p id="result">Running</p>
+<script type="module">
+import * as a from '../target/browser-fixtures/llbc-records.mjs';
+import * as b from '../target/browser-fixtures/llbc-rewrite.mjs';
+import * as keywords from '../target/browser-fixtures/llbc-keywords.mjs';
+const result=document.querySelector('#result');function assert(v,m){if(!v)throw Error(m)}
+function check(call,panic,inspect){if(panic){let caught=false;try{call()}catch(e){caught=true;assert(e.constructor===Error&&e.message==='Rust panic','panic ABI')}assert(caught,'missing panic')}else inspect(call())}
+try{let cases=0;for(const n of [0,1,7,9,0x7fffffff,0x80000000,0xfffffffe,0xffffffff])for(const enabled of [false,true]){
+ check(()=>a.snapshot(n,enabled),n===0xffffffff,r=>{assert(r.before.count===n&&r.after.count===n+1&&r.alias.enabled===enabled,'snapshot');r.before.count=1;assert(r.alias.count===n,'copy isolation')});cases++;
+ for(const choose of [false,true]){check(()=>b.rewrite(n,enabled,choose),n===0xffffffff||(choose&&n===0xfffffffe),r=>{assert(r.before.count===n+(choose?2:0)&&r.after.count===n+(choose?1:0),'nested update');assert(r.observed===r.before.count,'captured/updated field');assert(r.alias.count===n&&r.alias.enabled===(choose?!enabled:enabled),'sibling fields')});cases++}
+}assert(cases===48,'case count');for(const n of [0,1,0xfffffffe,0xffffffff])for(const flag of [false,true])check(()=>keywords.keywords(n,flag),n===0xffffffff,r=>{assert(r.type===n+1&&r.default===flag,'reserved field names')});assert(Object.keys(a.empty()).length===0,'empty');assert(Object.is(b.rewrite(-0,true,false).observed,-0),'signed zero');result.textContent='LLBC RECORDS PASS'}catch(e){result.textContent=`LLBC RECORDS FAIL: ${e.message}`;throw e}
+</script>

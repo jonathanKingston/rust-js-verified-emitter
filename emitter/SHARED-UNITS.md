@@ -263,9 +263,9 @@ Rust/Lean/Oxc; the existing 13 Python tooling scripts remain.
 ## Shared immutable record foundation
 
 Core and Oxc now support nominal layouts, construction, projection and immutable
-field replacement. Source LLBC/Aeneas adapters still admit only scalar/Unit
-signatures and refuse record syntax. Their record/type-environment extraction
-and mutable-reference lowering are the next work; this stage does not compile
+field replacement. The LLBC adapter now lowers the by-value record subset below. The Aeneas adapter
+still admits only scalar/Unit signatures and refuses record syntax. Aeneas record
+extraction and shared mutable-reference lowering are the next work; this stage does not compile
 `&mut` as a value copy or claim reference conformance.
 
 Closed units validate all record layouts, types, arities, field indices and
@@ -287,3 +287,52 @@ with additional empty-record, mutation-isolation, signed-zero, public guard,
 TypeScript and Chromium checks. Diagnostic artifacts stay outside `dist`.
 `CoreRecords.lean` checks small general typed-record laws; actual type-fact,
 source, heap/alias, Oxc and JS representation preservation remain unproved.
+
+
+## LLBC by-value records
+
+Selected normal functions and their private dependencies discover local nongeneric
+named struct definitions by declaration ID. The shared frontend result carries
+raw functions and layouts; the same Core unit validator and Oxc backend consume
+it. Layouts include only u32/Boolean and admitted nested record fields. Duplicate,
+foreign, generic, unknown, cyclic or malformed layouts refuse. A 256-layout budget
+remains an explicit experimental admission limit. Source record copies, aggregate
+variants, public record parameters, uninitialized partial-record writes and
+references remain unsupported.
+
+Every place path is checked against its declared base type, field index and field
+type. Reads become typed `RecordField` operations. A by-value field assignment
+computes its RHS, saves the enclosing record values, replaces the leaf field,
+then rebuilds its parents in reverse path order. Calls retain ordered arguments
+and actual callee result types, including record results. Branch environments
+carry the updated record and captured scalar values together. This does not
+simulate a mutable borrow by updating a copied object.
+
+Local trait methods whose Self type involves an admitted record are rejected,
+except generated drop glue. This preserves the record subset's trait/destructor
+restriction even for a root that simply returns a record and has no explicit
+Drop statement. Actual cleanup effects and mutable-reference sources still
+refuse. The shared decoder retains generic-definition metadata; the legacy field
+reader also checks it consistently with its existing generic-use restriction.
+No supported nongeneric production output changes.
+
+Fresh Rust extraction tests 48 public snapshot/nested-update observations against
+native Rust, Core execution, Oxc output and legacy controls. They cover private
+record calls, nested writes, branch captures, Boolean siblings, empty records,
+overflow, signed zero, guard order and helper privacy. Separate real-source Drop
+and borrow cases reject before output. The new source-generated browser modules
+and declarations stay under ignored target/browser-fixtures, outside dist.
+The diagnostic interpreter prints record results as JSON; this transport format
+is separate from the public JavaScript ABI.
+
+`CoreRecordPaths.lean` proves generic lawful lens composition, outside-observer
+preservation, associativity and lawful typed record-field lenses. These are small
+model laws for the reconstruction design, not a proof of the actual Rust place
+walker, layout discovery, source-to-Core preservation, ownership/heap semantics,
+Oxc conversion or native JS behavior. Existing source/counter certificates are
+retained; no complete compiler-verification claim is made.
+
+Field labels use the legacy ASCII Rust-property spelling rule, rather than the
+export binding rule. Reserved properties such as `type` and `default` are data;
+eight additional native/Core/Oxc/legacy cases and declaration/browser checks
+cover Rust raw field identifiers. The owned-record `__proto__` refusal is retained.

@@ -1,4 +1,4 @@
-//! Fail-closed u32/Boolean/Unit structured LLBC → scalar Core IR.
+//! Fail-closed scalar and by-value record LLBC → typed Core IR.
 use crate::llbc as l;
 use core_ir as c;
 use std::collections::BTreeMap;
@@ -15,6 +15,31 @@ pub(crate) fn ty(t: &l::Type) -> Result<c::Type> {
             Ok(c::Type::UInt(c::UInt::U32))
         }
         _ => Err("scalar Core supports only u32/bool/unit".into()),
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct RecordContext {
+    pub ids: BTreeMap<l::Id, c::RecordId>,
+    pub layouts: Vec<c::RecordLayout>,
+}
+impl RecordContext {
+    pub fn adt(&self, adt: &l::Adt) -> Result<c::RecordId> {
+        if adt.builtin.is_some() || adt.generics.values().any(|v| !v.is_empty()) {
+            return Err("record requires a nongeneric named type".into());
+        }
+        self.ids
+            .get(&adt.id)
+            .copied()
+            .ok_or_else(|| "unknown LLBC record identity".into())
+    }
+    pub fn ty(&self, t: &l::Type) -> Result<c::Type> {
+        if let l::Type::Adt(adt) = t
+            && !unit_adt(adt)
+        {
+            return Ok(c::Type::Record(self.adt(adt)?));
+        }
+        ty(t)
     }
 }
 
@@ -40,7 +65,7 @@ pub(crate) fn direct_call(call: &l::CallStatement) -> Result<l::Id> {
 }
 
 pub fn lower(decl: &l::Declaration) -> Result<c::ValidatedFunction> {
-    lower_raw(decl, &BTreeMap::new())?
+    lower_raw(decl, &BTreeMap::new(), &RecordContext::default())?
         .validate(c::PointerWidth::Bits64)
         .map_err(|e| format!("Core validation: {e}"))
 }
@@ -56,6 +81,7 @@ pub(crate) struct CallSignature {
 pub(crate) fn lower_raw(
     decl: &l::Declaration,
     calls: &BTreeMap<l::Id, CallSignature>,
+    records: &RecordContext,
 ) -> Result<c::Function> {
     if decl.generics.values().any(|v| !v.is_empty()) {
         return Err("scalar Core refuses generics".into());
@@ -72,16 +98,19 @@ pub(crate) fn lower_raw(
     };
     let mut locals = BTreeMap::new();
     for local in &body.locals.locals {
-        if locals.insert(local.index, ty(local.ty.get())?).is_some() {
+        if locals
+            .insert(local.index, records.ty(local.ty.get())?)
+            .is_some()
+        {
             return Err("duplicate LLBC local".into());
         }
     }
     let inputs: Vec<_> = signature
         .inputs
         .iter()
-        .map(|t| ty(t.get()))
+        .map(|t| records.ty(t.get()))
         .collect::<Result<_>>()?;
-    let output = ty(signature.output.get())?;
+    let output = records.ty(signature.output.get())?;
     if body.locals.arg_count != inputs.len() || locals.get(&0) != Some(&output) {
         return Err("LLBC scalar signature/locals mismatch".into());
     }
@@ -91,6 +120,7 @@ pub(crate) fn lower_raw(
         next: 0,
         blocks: vec![],
         calls,
+        records,
     };
     // Reuse the typed synthetic-environment preflight pattern from 74eb8ab,
     // restricted here to calls. Every original call is checked before CPS can
@@ -121,6 +151,7 @@ pub(crate) fn lower_raw(
     Ok(f)
 }
 struct Lower<'a> {
+    records: &'a RecordContext,
     calls: &'a BTreeMap<l::Id, CallSignature>,
     locals: BTreeMap<l::Id, c::Type>,
     next: usize,
@@ -135,7 +166,7 @@ struct DispatchState {
 }
 impl Lower<'_> {
     fn preflight_calls(&mut self, block: &l::Block) -> Result<()> {
-        let environment: Env = self
+        let mut environment: Env = self
             .locals
             .iter()
             .map(|(&id, &ty)| (id, (c::ValueId(id), ty)))
@@ -143,7 +174,9 @@ impl Lower<'_> {
         for statement in &block.statements {
             match &statement.kind {
                 l::StatementKind::Call(call) => {
-                    self.call(call, &environment, &mut vec![])?;
+                    let mut out = vec![];
+                    let (value, result) = self.call(call, &environment, &mut out)?;
+                    self.write_place(&call.dest, value, result, &mut environment, &mut out)?;
                 }
                 l::StatementKind::Switch(switch) => {
                     for branch in &switch.branches {
@@ -163,7 +196,7 @@ impl Lower<'_> {
         call: &l::CallStatement,
         env: &Env,
         out: &mut Vec<c::Instruction>,
-    ) -> Result<(l::Id, c::ValueId, c::Type)> {
+    ) -> Result<(c::ValueId, c::Type)> {
         let source = direct_call(call)?;
         for statement in &call.on_unwind.statements {
             if let l::StatementKind::StorageDead(id) = statement.kind
@@ -176,8 +209,8 @@ impl Lower<'_> {
         let signature = calls
             .get(&source)
             .ok_or("scalar call requires a closed compilation unit")?;
-        let destination = self.place(&call.dest)?;
-        if self.locals[&destination] != signature.result {
+        let (_, _, destination_type) = self.locate(&call.dest)?;
+        if destination_type != signature.result {
             return Err("LLBC call destination/result mismatch".into());
         }
         if call.call.args.len() != signature.parameters.len() {
@@ -203,21 +236,105 @@ impl Lower<'_> {
             },
             out,
         );
-        Ok((destination, value, signature.result))
+        Ok((value, signature.result))
     }
     fn fresh(&mut self) -> c::ValueId {
         let v = c::ValueId(self.next);
         self.next += 1;
         v
     }
-    fn place(&self, p: &l::Place) -> Result<l::Id> {
-        let l::PlaceKind::Local(id) = p.kind else {
-            return Err("scalar Core refuses projections/references".into());
-        };
-        if self.locals.get(&id) != Some(&ty(p.ty.get())?) {
-            return Err("LLBC place type mismatch".into());
+    fn locate(&self, p: &l::Place) -> Result<(l::Id, Vec<usize>, c::Type)> {
+        let expected = self.records.ty(p.ty.get())?;
+        match &p.kind {
+            l::PlaceKind::Local(id) => {
+                if self.locals.get(id) != Some(&expected) {
+                    return Err("LLBC place type mismatch".into());
+                }
+                Ok((*id, vec![], expected))
+            }
+            l::PlaceKind::Projection(base, l::Projection::Field(None, index)) => {
+                let (root, mut path, ty) = self.locate(base)?;
+                let c::Type::Record(record) = ty else {
+                    return Err("field requires a record".into());
+                };
+                let field = self.records.layouts[record.0]
+                    .fields
+                    .get(*index)
+                    .ok_or("unknown LLBC field")?;
+                if field.ty != expected {
+                    return Err("LLBC projected field type mismatch".into());
+                }
+                path.push(*index);
+                Ok((root, path, expected))
+            }
+            _ => Err("record frontend refuses references or unsupported projections".into()),
         }
-        Ok(id)
+    }
+    fn read_place(
+        &mut self,
+        p: &l::Place,
+        env: &Env,
+        out: &mut Vec<c::Instruction>,
+    ) -> Result<(c::ValueId, c::Type)> {
+        let (root, path, ty) = self.locate(p)?;
+        let mut value = env.get(&root).ok_or("uninitialized record/scalar local")?.0;
+        for field in path {
+            value = self.push(
+                c::Operation::RecordField {
+                    record: value,
+                    field,
+                },
+                out,
+            );
+        }
+        Ok((value, ty))
+    }
+    fn write_place(
+        &mut self,
+        p: &l::Place,
+        value: c::ValueId,
+        ty: c::Type,
+        env: &mut Env,
+        out: &mut Vec<c::Instruction>,
+    ) -> Result<()> {
+        let (root, path, expected) = self.locate(p)?;
+        if ty != expected {
+            return Err("LLBC assignment/destination type mismatch".into());
+        }
+        if path.is_empty() {
+            env.insert(root, (value, ty));
+            return Ok(());
+        }
+        let mut current = env
+            .get(&root)
+            .ok_or("partial record initialization requires storage lowering")?
+            .0;
+        let mut parents = vec![];
+        for (position, &field) in path.iter().enumerate() {
+            parents.push((current, field));
+            if position + 1 < path.len() {
+                current = self.push(
+                    c::Operation::RecordField {
+                        record: current,
+                        field,
+                    },
+                    out,
+                );
+            }
+        }
+        let mut replacement = value;
+        for (record, field) in parents.into_iter().rev() {
+            replacement = self.push(
+                c::Operation::RecordUpdate {
+                    record,
+                    field,
+                    value: replacement,
+                },
+                out,
+            );
+        }
+        env.insert(root, (replacement, self.locals[&root]));
+        Ok(())
     }
     fn push(&mut self, op: c::Operation, out: &mut Vec<c::Instruction>) -> c::ValueId {
         let id = self.fresh();
@@ -235,14 +352,16 @@ impl Lower<'_> {
     ) -> Result<(c::ValueId, c::Type)> {
         match o {
             l::Operand::Copy(p, _) | l::Operand::Move(p) => {
-                let id = self.place(p)?;
-                env.get(&id)
-                    .copied()
-                    .ok_or_else(|| format!("uninitialized scalar local {id}"))
+                if matches!(o, l::Operand::Copy(..))
+                    && matches!(self.records.ty(p.ty.get())?, c::Type::Record(_))
+                {
+                    return Err("copies of records are outside the admitted source subset".into());
+                }
+                self.read_place(p, env, out)
             }
             l::Operand::Const(v) => {
                 let v = v.get();
-                let t = ty(v.ty.get())?;
+                let t = self.records.ty(v.ty.get())?;
                 let value = match &v.kind {
                     l::ConstantKind::Bool(b) if t == c::Type::Bool => c::Value::Bool(*b),
                     l::ConstantKind::Integer(l::IntegerConstant::Unsigned(w, n))
@@ -272,6 +391,17 @@ impl Lower<'_> {
                 Ok((
                     self.push(c::Operation::Literal(c::Value::Unit), out),
                     c::Type::Unit,
+                ))
+            }
+            l::Rvalue::Aggregate(l::Aggregate::Adt(adt, None, None), values) => {
+                let record = self.records.adt(adt)?;
+                let fields = values
+                    .iter()
+                    .map(|o| self.operand(o, env, out).map(|v| v.0))
+                    .collect::<Result<Vec<_>>>()?;
+                Ok((
+                    self.push(c::Operation::Record { record, fields }, out),
+                    c::Type::Record(record),
                 ))
             }
             l::Rvalue::Use(o, _) => {
@@ -493,22 +623,15 @@ impl Lower<'_> {
                     env.remove(id);
                 }
                 l::StatementKind::Borrowck(l::Borrowck::FakeRead(place)) => {
-                    let local = self.place(place)?;
-                    if !env.contains_key(&local) {
-                        return Err("uninitialized scalar fake read".into());
-                    }
+                    self.read_place(place, &env, &mut out)?;
                 }
                 l::StatementKind::Assign(place, value) => {
-                    let local = self.place(place)?;
                     let (v, t) = self.rvalue(value, &env, &mut out)?;
-                    if self.locals[&local] != t {
-                        return Err("LLBC scalar assignment type mismatch".into());
-                    }
-                    env.insert(local, (v, t));
+                    self.write_place(place, v, t, &mut env, &mut out)?;
                 }
                 l::StatementKind::Call(call) => {
-                    let (destination, value, result) = self.call(call, &env, &mut out)?;
-                    env.insert(destination, (value, result));
+                    let (value, result) = self.call(call, &env, &mut out)?;
+                    self.write_place(&call.dest, value, result, &mut env, &mut out)?;
                 }
                 l::StatementKind::Switch(switch) => {
                     let l::Scrutinee::Value(scrutinee) = &switch.data.scrutinee else {
@@ -611,6 +734,10 @@ pub(crate) fn scan(block: &l::Block) -> Result<()> {
             ) if unit_adt(adt) && values.is_empty() => {}
             l::StatementKind::Assign(
                 _,
+                l::Rvalue::Aggregate(l::Aggregate::Adt(_, None, None), _),
+            ) => {}
+            l::StatementKind::Assign(
+                _,
                 l::Rvalue::Use(_, _)
                 | l::Rvalue::BinaryOp(
                     l::BinaryOp::Eq
@@ -690,6 +817,7 @@ mod dispatch_tests {
         let env = BTreeMap::from([(1, (p, t))]);
         let mut lower = Lower {
             calls: &BTreeMap::new(),
+            records: &RecordContext::default(),
             locals: BTreeMap::from([(0, t), (1, t)]),
             next: 1,
             blocks: vec![None],

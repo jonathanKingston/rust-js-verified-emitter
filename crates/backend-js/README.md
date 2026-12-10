@@ -164,8 +164,7 @@ policy. Public record parameters, unsupported widths and reference storage refus
 The scalar-only allocation/emission path is unchanged.
 
 The diagnostic record fixture is handbuilt Core, compared with independent native
-Rust and the legacy emitter; it is not record source-frontend lowering. Both new
-source adapters still refuse record syntax. Tests cover private calls, snapshots,
+Rust and the legacy emitter; it is not record source-frontend lowering. The LLBC frontend now lowers the by-value record subset; the Aeneas frontend still refuses record syntax. Tests cover private calls, snapshots,
 copy isolation, empty records, signed zero, overflow, guard order and helper
 privacy. Public declarations use a shared Rust printer with escaped field labels
 and hygienic type aliases; runtime JS remains entirely Oxc built.
