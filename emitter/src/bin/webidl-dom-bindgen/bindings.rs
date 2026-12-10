@@ -83,6 +83,8 @@ pub enum Receiver {
     Element,
     Html,
     Input,
+    /// The live `Element.classList` token list of an element handle.
+    ClassList,
 }
 
 impl Receiver {
@@ -96,6 +98,7 @@ impl Receiver {
             Self::QueryRoot | Self::Element => "Element",
             Self::Html => "HTMLElement",
             Self::Input => "HTMLInputElement",
+            Self::ClassList => "DOMTokenList",
         }
     }
 }

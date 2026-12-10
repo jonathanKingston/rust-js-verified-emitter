@@ -243,6 +243,67 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
             ..DEFAULT
         },
     )?;
+    for (member, abi_name) in [
+        ("hasAttribute", "dom_has_attribute"),
+        ("removeAttribute", "dom_remove_attribute"),
+        ("toggleAttribute", "dom_toggle_attribute"),
+    ] {
+        select(
+            Direct(Element),
+            member,
+            Method,
+            Overrides {
+                abi_name: Some(abi_name),
+                argument_names: &["name"],
+                arity: Some(1),
+                ..DEFAULT
+            },
+        )?;
+    }
+    select(
+        Direct(Element),
+        "toggleAttribute",
+        Method,
+        Overrides {
+            rust_name: Some("toggle_attribute_to"),
+            abi_name: Some("dom_toggle_attribute_to"),
+            argument_names: &["name", "force"],
+            arity: Some(2),
+            ..DEFAULT
+        },
+    )?;
+
+    // Class edits address the element's live `classList` with one token at a time.
+    for (member, rust_name) in [
+        ("add", "add_class"),
+        ("remove", "remove_class"),
+        ("toggle", "toggle_class"),
+        ("contains", "has_class"),
+    ] {
+        select(
+            Direct(ClassList),
+            member,
+            Method,
+            Overrides {
+                rust_name: Some(rust_name),
+                argument_names: &["token"],
+                arity: Some(1),
+                ..DEFAULT
+            },
+        )?;
+    }
+    select(
+        Direct(ClassList),
+        "toggle",
+        Method,
+        Overrides {
+            rust_name: Some("toggle_class_to"),
+            argument_names: &["token", "force"],
+            arity: Some(2),
+            ..DEFAULT
+        },
+    )?;
+
     select(
         Direct(Html),
         "hidden",

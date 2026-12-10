@@ -21,6 +21,15 @@ unsafe extern "Rust" {
     safe fn dom_attribute(node: u32, name: &str, value: &str);
     safe fn dom_id(node: u32, id: u32);
     safe fn dom_get_id(node: u32) -> u32;
+    safe fn dom_has_attribute(node: u32, name: &str) -> bool;
+    safe fn dom_remove_attribute(node: u32, name: &str);
+    safe fn dom_toggle_attribute(node: u32, name: &str) -> bool;
+    safe fn dom_toggle_attribute_to(node: u32, name: &str, force: bool) -> bool;
+    safe fn dom_add_class(node: u32, token: &str);
+    safe fn dom_remove_class(node: u32, token: &str);
+    safe fn dom_toggle_class(node: u32, token: &str) -> bool;
+    safe fn dom_has_class(node: u32, token: &str) -> bool;
+    safe fn dom_toggle_class_to(node: u32, token: &str, force: bool) -> bool;
     safe fn dom_hidden(node: u32, value: bool);
     safe fn dom_checked(node: u32) -> bool;
     safe fn dom_set_checked(node: u32, value: bool);
@@ -126,6 +135,42 @@ impl Element {
 
     pub fn id(&self) -> u32 {
         dom_get_id(self.raw)
+    }
+
+    pub fn has_attribute(&self, name: &str) -> bool {
+        dom_has_attribute(self.raw, name)
+    }
+
+    pub fn remove_attribute(&self, name: &str) {
+        dom_remove_attribute(self.raw, name);
+    }
+
+    pub fn toggle_attribute(&self, name: &str) -> bool {
+        dom_toggle_attribute(self.raw, name)
+    }
+
+    pub fn toggle_attribute_to(&self, name: &str, force: bool) -> bool {
+        dom_toggle_attribute_to(self.raw, name, force)
+    }
+
+    pub fn add_class(&self, token: &str) {
+        dom_add_class(self.raw, token);
+    }
+
+    pub fn remove_class(&self, token: &str) {
+        dom_remove_class(self.raw, token);
+    }
+
+    pub fn toggle_class(&self, token: &str) -> bool {
+        dom_toggle_class(self.raw, token)
+    }
+
+    pub fn has_class(&self, token: &str) -> bool {
+        dom_has_class(self.raw, token)
+    }
+
+    pub fn toggle_class_to(&self, token: &str, force: bool) -> bool {
+        dom_toggle_class_to(self.raw, token, force)
     }
 
     pub fn set_hidden(&self, value: bool) {

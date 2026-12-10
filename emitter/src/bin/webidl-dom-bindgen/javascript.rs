@@ -70,15 +70,30 @@ fn call(caps: &Capabilities, capability: &str, args: Vec<Expr>) -> Expr {
     Expr::call(Expr::local(&caps[capability]), args)
 }
 
-fn receiver(kind: Receiver, params: &[Symbol], caps: &Capabilities) -> Expr {
+fn receiver(
+    idl: &Idl<'_>,
+    kind: Receiver,
+    params: &[Symbol],
+    caps: &Capabilities,
+) -> Result<Expr, String> {
     let name = match kind {
-        Receiver::Document => return call(caps, "documentRoot", vec![]),
+        Receiver::Document => return Ok(call(caps, "documentRoot", vec![])),
         Receiver::QueryRoot => "queryRoot",
         Receiver::Element => "element",
         Receiver::Html => "htmlElement",
         Receiver::Input => "input",
+        Receiver::ClassList => {
+            let list = read(
+                idl,
+                "Element",
+                "classList",
+                &Value::Object(Receiver::ClassList.interface()),
+            )?;
+            let element = call(caps, "element", vec![Expr::local(&params[0])]);
+            return Ok(call(caps, "read", vec![element, Expr::string(list)]));
+        }
     };
-    call(caps, name, vec![Expr::local(&params[0])])
+    Ok(call(caps, name, vec![Expr::local(&params[0])]))
 }
 
 fn argument(arg: Arg, binding: &Binding, params: &[Symbol], caps: &Capabilities) -> Expr {
@@ -129,7 +144,7 @@ fn lower(
             if matches!(kind, Receiver::QueryRoot) {
                 method(idl, Receiver::Document.interface(), name, &inputs, &output)?;
             }
-            let mut arguments = vec![receiver(kind, params, caps), Expr::string(member)];
+            let mut arguments = vec![receiver(idl, kind, params, caps)?, Expr::string(member)];
             arguments.extend(args.iter().map(|&arg| argument(arg, binding, params, caps)));
             let invocation = call(caps, "invoke", arguments);
             match policy {
@@ -146,7 +161,7 @@ fn lower(
                 call(
                     caps,
                     "read",
-                    vec![receiver(kind, params, caps), Expr::string(member)],
+                    vec![receiver(idl, kind, params, caps)?, Expr::string(member)],
                 ),
             )
         }
@@ -166,7 +181,7 @@ fn lower(
                 caps,
                 "write",
                 vec![
-                    receiver(kind, params, caps),
+                    receiver(idl, kind, params, caps)?,
                     Expr::string(member),
                     argument(*source, binding, params, caps),
                 ],

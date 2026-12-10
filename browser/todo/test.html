@@ -275,6 +275,53 @@ try {
     equal(nativeBox.childNodes.length, 0);
     dom.dom_remove_child(root, box);
     equal(fixture.children.length, 2);
+
+    const flag = dom.dom_create("div");
+    dom.dom_append(root, flag);
+    const nativeFlag = fixture.lastElementChild;
+    equal(dom.dom_has_attribute(flag, "data-🦀"), false);
+    dom.dom_attribute(flag, "data-🦀", "雪");
+    equal(dom.dom_has_attribute(flag, "data-🦀"), true);
+    dom.dom_remove_attribute(flag, "data-🦀");
+    equal(nativeFlag.hasAttribute("data-🦀"), false);
+    dom.dom_remove_attribute(flag, "absent");
+    equal(dom.dom_toggle_attribute(flag, "open"), true);
+    equal(nativeFlag.getAttribute("open"), "");
+    equal(dom.dom_toggle_attribute(flag, "open"), false);
+    equal(dom.dom_toggle_attribute_to(flag, "open", true), true);
+    equal(dom.dom_toggle_attribute_to(flag, "open", true), true);
+    equal(dom.dom_toggle_attribute_to(flag, "open", false), false);
+    equal(nativeFlag.hasAttribute("open"), false);
+
+    dom.dom_add_class(flag, "done");
+    dom.dom_add_class(flag, "done");
+    dom.dom_add_class(flag, "雪");
+    equal(nativeFlag.className, "done 雪");
+    equal(dom.dom_has_class(flag, "done"), true);
+    equal(dom.dom_has_class(flag, "Done"), false);
+    dom.dom_remove_class(flag, "done");
+    equal(nativeFlag.className, "雪");
+    equal(dom.dom_toggle_class(flag, "editing"), true);
+    equal(dom.dom_toggle_class(flag, "editing"), false);
+    equal(dom.dom_toggle_class_to(flag, "hidden", false), false);
+    equal(dom.dom_toggle_class_to(flag, "hidden", true), true);
+    equal(dom.dom_toggle_class_to(flag, "hidden", true), true);
+    equal(nativeFlag.className, "雪 hidden");
+    let tokenError = false;
+    try {
+      dom.dom_add_class(flag, "two words");
+    } catch (error) {
+      tokenError = error instanceof DOMException && error.name === "InvalidCharacterError";
+    }
+    equal(tokenError, true);
+    let attributeError = false;
+    try {
+      dom.dom_toggle_attribute(flag, "");
+    } catch (error) {
+      attributeError = error instanceof DOMException && error.name === "InvalidCharacterError";
+    }
+    equal(attributeError, true);
+    dom.dom_remove(flag);
     dom.dom_set_checked(input, true);
     equal(dom.dom_checked(input), true);
     dom.dom_hidden(input, true);
