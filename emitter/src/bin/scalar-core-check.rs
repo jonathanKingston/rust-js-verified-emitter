@@ -9,6 +9,9 @@ fn scalar_output(value: Value) -> Result<String, Box<dyn Error>> {
     match value {
         Value::UInt { value, .. } => Ok(value.to_string()),
         Value::Bool(value) => Ok(value.to_string()),
+        Value::RecordRef(_) => {
+            Err("scalar-core-check supports only u32/bool results; RecordRef result refused".into())
+        }
         Value::Record(_) => {
             Err("scalar-core-check supports only u32/bool results; Record result refused".into())
         }
@@ -87,6 +90,42 @@ mod tests {
                 .unwrap_err()
                 .to_string(),
             "scalar-core-check supports only u32/bool results; Record result refused"
+        );
+    }
+    #[test]
+    fn reference_output_is_an_explicit_refusal() {
+        use core_ir::*;
+        let unit = CompilationUnit::validate_with_records(
+            vec![Function {
+                parameters: vec![],
+                result: Type::Unit,
+                blocks: vec![Block {
+                    parameters: vec![],
+                    instructions: vec![Instruction {
+                        result: ValueId(0),
+                        operation: Operation::Literal(Value::Unit),
+                    }],
+                    terminator: Terminator::Return(ValueId(0)),
+                }],
+            }],
+            vec![Export {
+                name: "noop".into(),
+                function: FunctionId(0),
+            }],
+            Boundary::CheckedRustScalars,
+            PointerWidth::Bits64,
+            vec![RecordLayout { fields: vec![] }],
+        )
+        .unwrap();
+        let mut storage = unit.record_storage();
+        let handle = storage
+            .allocate(RecordId(0), vec![], RecordAccess::ReadWrite)
+            .unwrap();
+        assert_eq!(
+            scalar_output(Value::RecordRef(handle))
+                .unwrap_err()
+                .to_string(),
+            "scalar-core-check supports only u32/bool results; RecordRef result refused"
         );
     }
     #[test]

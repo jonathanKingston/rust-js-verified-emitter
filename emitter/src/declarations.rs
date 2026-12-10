@@ -29,6 +29,9 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
             .into(),
             Type::Bool => "boolean".into(),
             Type::Unit => "void".into(),
+            Type::RecordRef { .. } => {
+                return Err("public declaration does not support storage references".into());
+            }
             Type::Record(id) => aliases
                 .get(id.0)
                 .ok_or("unknown record declaration")?
