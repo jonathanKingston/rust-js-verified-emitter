@@ -71,6 +71,98 @@ impl<'a> BoundsReuse<'a> {
             _ => false,
         }
     }
+    // Functional binds can carry the cast index and observed length through
+    // different blocks before the true comparison edge. Trace all remaining
+    // equality/provenance obligations together; never resolve each operand along
+    // an independently chosen path. Consuming the one selected length read is
+    // the only exception to the pure-instruction rule.
+    fn guard_provenance(
+        &self,
+        mut block: usize,
+        slice: ValueId,
+        index: ValueId,
+        left: ValueId,
+        length: ValueId,
+        downstream_visited: &[bool],
+    ) -> bool {
+        // [get view, get index, compared index, compared length]. A discharged
+        // pair is removed before edge substitution; no stale local IDs survive.
+        let mut values = [Some(slice), Some(index), Some(left), Some(length)];
+        let mut visited = downstream_visited.to_vec();
+        loop {
+            if visited[block] {
+                return false;
+            }
+            visited[block] = true;
+            let current = &self.function.ir().blocks[block];
+            values = values.map(|value| value.map(|value| self.canonical(block, value)));
+            if let (Some(index), Some(left)) = (values[1], values[2])
+                && index == left
+                && self.function.value_type(BlockId(block), index) == Some(Type::UInt(UInt::U32))
+            {
+                values[1] = None;
+                values[2] = None;
+            }
+            let selected_length = values[3]
+                .and_then(|length| current.instructions.iter().position(|i| i.result == length));
+            if let Some(position) = selected_length {
+                let Operation::ByteSliceLength(view) = current.instructions[position].operation
+                else {
+                    return false;
+                };
+                if values[0] != Some(self.canonical(block, view)) {
+                    return false;
+                }
+                values[0] = None;
+                values[3] = None;
+                // If both obligations are now proved, only instructions after
+                // the observation matter. Arbitrary earlier code is not moved.
+                if values.iter().all(Option::is_none) {
+                    return current.instructions[position + 1..]
+                        .iter()
+                        .all(|i| self.pure(block, &i.operation));
+                }
+            }
+            if !current
+                .instructions
+                .iter()
+                .enumerate()
+                .all(|(position, i)| {
+                    Some(position) == selected_length || self.pure(block, &i.operation)
+                })
+            {
+                return false;
+            }
+            if values.iter().all(Option::is_none) {
+                return true;
+            }
+            if block == 0 || self.incoming[block].len() != 1 {
+                return false;
+            }
+            let incoming = &self.incoming[block][0];
+            if visited[incoming.block] {
+                return false;
+            }
+            let substitute = |value| {
+                current
+                    .parameters
+                    .iter()
+                    .position(|(id, _)| *id == value)
+                    .map(|n| incoming.edge.arguments[n])
+            };
+            let mut previous = [None; 4];
+            for (n, value) in values.into_iter().enumerate() {
+                if let Some(value) = value {
+                    let Some(argument) = substitute(value) else {
+                        return false;
+                    };
+                    previous[n] = Some(argument);
+                }
+            }
+            values = previous;
+            block = incoming.block;
+        }
+    }
     pub(crate) fn for_get(
         &self,
         mut block: usize,
@@ -131,23 +223,9 @@ impl<'a> BoundsReuse<'a> {
                     left,
                     right,
                 }) = compare.map(|i| &i.operation)
+                    && self.guard_provenance(block, slice, index, *left, *right, &visited)
                 {
-                    let left = self.canonical(block, *left);
-                    let right = self.canonical(block, *right);
-                    if left == index
-                        && self.function.value_type(BlockId(block), index)
-                            == Some(Type::UInt(UInt::U32))
-                        && let Some(length) =
-                            previous.instructions.iter().position(|i| i.result == right)
-                        && let Operation::ByteSliceLength(view) =
-                            previous.instructions[length].operation
-                        && self.canonical(block, view) == slice
-                        && previous.instructions[length + 1..]
-                            .iter()
-                            .all(|i| self.pure(block, &i.operation))
-                    {
-                        return true;
-                    }
+                    return true;
                 }
             }
             end = previous.instructions.len();
