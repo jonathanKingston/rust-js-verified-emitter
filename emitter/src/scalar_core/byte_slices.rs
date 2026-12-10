@@ -687,9 +687,14 @@ mod tests {
                 {"Ref":{"place":{"kind":{"Local":1},"ty":ty},"kind":"Shared","ptr_metadata":null}}
             ]}}]}))
             .unwrap();
-            for candidates in [&entries, &Intrinsics::new()] {
+            for byte_intrinsics in [entries.clone(), Intrinsics::new()] {
+                let records = RecordContext {
+                    shared_profile: Some(c::PointerWidth::Bits64),
+                    byte_intrinsics,
+                    ..RecordContext::default()
+                };
                 assert_eq!(
-                    scan_with(&block, candidates).unwrap_err(),
+                    scan_with(&block, &records).unwrap_err(),
                     "scalar Core refuses statement/effect"
                 );
             }
