@@ -503,7 +503,7 @@ The Aeneas nominal decoder likewise inspects the complete trait table, including
 implementations with omitted methods and aliases of selected empty records.
 These executable admission checks and their controls do not establish a formal
 Rust/Charon/Aeneas metadata-join or frontend preservation theorem.
-## Cyclic Core foundation (source loop lowering remains pending)
+## Cyclic Core foundation
 
 Core validation now admits backward/self edges without relaxing target, arity,
 block-local SSA, type, record or call checks. The shared Oxc backend emits these
@@ -594,7 +594,8 @@ refuses unary Boolean `Not` in that record function. No timings are collected.
 `CoreInitialization.lean` kernel-checks nine general gen/kill/intersection laws
 with no axioms. These do not prove the actual Rust graph construction, fixed
 point, SSA type-fact preservation or source-to-Core simulation. Existing alias,
-heap, Oxc printing and native JavaScript proof gaps remain. Compositional byte witnesses resolve the earlier focused record-certificate
+heap, Oxc printing and native JavaScript proof gaps remain.
+Compositional byte witnesses resolve the earlier focused record-certificate
 resource failure without increasing kernel budgets. The complete combined
 integration gate remains required; focused checks are not a completed full gate.
 
@@ -603,3 +604,37 @@ A diagnostic extraction with the pinned Aeneas release produces explicit
 and loops without breaks as unsupported, leaving incomplete declarations. The
 shared Aeneas adapter must continue refusing those declarations; tests or a
 handwritten replacement cannot turn them into proved source definitions.
+
+## Combined cyclic/LLBC loop integration checks
+
+The integration retains the existing typed call validator and immutable
+`write_place` reconstruction in both CPS and CFG effects. Original-source
+preflight runs once before graph reachability, including every loop body and
+switch subject/schema. The same `SwitchPlan` drives CPS, CFG and preflight;
+disposable preflight values never enter the real initialized-local environment.
+Schema controls cover live and discarded switches inside loops, dead calls,
+record-field destinations, captures and uninitialized bases. These synthetic
+controls are not extraction-preservation proofs.
+
+The bounded combined check passed 133 Rust test executions (Core27, Oxc32,
+backend17, emitter57) and strict all-target Clippy. Eight fresh kernel modules
+included `CoreScalarJs`, `CoreControl` and `CoreInitialization`, checked at
+4 GB with one worker, asynchronous elaboration disabled and warnings as errors.
+A fresh loop cohort compared 252 native Rust/Core/Oxc/legacy cases, checked
+TypeScript and seven strict malformed-input refusals, and distinguished normal
+reference `StepLimit` from a Rust trap. A separate repeated cohort retains the
+exact process streams and source/binary hashes in
+`tools/fixtures/pr42-43-loop-refusals.json`; the two 252-case runs are not pooled.
+Cyclic Core Node checks remain separate handbuilt backend evidence.
+
+The preserved scalar corpus independently passed twenty generated programs with
+176 inputs each across native Rust, Core and five output modes. Its 24 emitted
+profiles and declarations remained byte-identical to the frozen pre-loop
+compiler on the same LLBC inputs and bindings; hashes are recorded in
+`tools/fixtures/pr42-43-no-loop-bytes.json`. An earlier focused corpus attempt
+omitted its staged runtime and failed during module loading; that setup failure
+is excluded from the successful fresh cohort. Local Rust builds used a dedicated
+external cache, two jobs, no incremental compilation and debug-symbol reductions;
+normal Linux gate flags remain authoritative. The full combined merge gate is
+still required. No browser or performance result is claimed by these bounded
+checks, and the source/Core/Oxc preservation gaps above remain open.

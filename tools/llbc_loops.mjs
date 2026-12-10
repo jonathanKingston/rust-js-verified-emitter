@@ -1,11 +1,20 @@
 // Actual fresh Rust → LLBC → shared Core → Oxc, with native and legacy controls.
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {readFileSync,writeFileSync,mkdirSync,copyFileSync,rmSync} from 'node:fs';
+import {readFileSync,writeFileSync,mkdirSync,copyFileSync,existsSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {createHash} from 'node:crypto';
 import {checkLoops} from './loop_checks.mjs';
+import {requireLoopRefusal,requireReferenceStepLimit} from './loop_rejection_checks.mjs';
+import {requireAbsent} from './record_rejection_checks.mjs';
 const [stage,root,bundle]=process.argv.slice(2).map(x=>resolve(x));
+const hash=file=>createHash('sha256').update(readFileSync(file)).digest('hex');
+const refusals=[];
+function recordRejection(label,args,result,input,outputs=[]){
+ refusals.push({label,args,inputHash:input?hash(input):null,status:result.status,signal:result.signal,error:result.error?String(result.error):null,stdout:result.stdout,stderr:result.stderr,artifacts:outputs.map(path=>({path,exists:existsSync(path)}))});
+ writeFileSync(join(stage,'loop-refusals.json'),JSON.stringify({scope:'Fresh extracted LLBC mutations; reference fuel exhaustion is not a Rust trap or a termination proof.',sourceHash:hash(llbc),emitterHash:hash(emit),checkerHash:hash(checker),cases:refusals},null,2)+'\n');
+}
 function run(command,args,input){const r=spawnSync(command,args,{cwd:root,input,encoding:'utf8'});assert.equal(r.status,0,`${command}: ${r.stderr}`);return r.stdout;}
 const llbc=join(stage,'loops.llbc'),manifest=join(stage,'loops-manifest.json');
 const output=join(stage,'loops.mjs'),legacy=join(stage,'loops-legacy.mjs'),native=join(stage,'loops-native');
@@ -27,7 +36,7 @@ const canonical=value=>value&&typeof value==='object'?JSON.stringify(value,Objec
 const normalize=row=>row==='panic'||row==='unit'?row:canonical(JSON.parse(row));
 assert.deepEqual(referenceRows.map(normalize),nativeRows.map(normalize));
 const bounded=spawnSync(checker,['llbc',llbc,manifest],{cwd:root,input:'7\n',encoding:'utf8'});
-assert.notEqual(bounded.status,0);assert.match(bounded.stderr,/StepLimit/);
+recordRejection('reference-budget',['llbc',llbc,manifest],bounded,llbc);requireReferenceStepLimit(bounded);
 assert.deepEqual(run(native,[],'0 100000 7 9\n0 100001 7 9\n').trim().split('\n'),['7','9']);
 const rows=requests.map((r,i)=>({...r,result:nativeRows[i]}));
 for(const file of [output,legacy])checkLoops(await import(pathToFileURL(file)),rows);
@@ -47,8 +56,11 @@ for(const [name,mutate] of [
  ['uninitialized',data=>{const f=data.translated.fun_decls.find(f=>f&&f.item_meta.name.some(p=>JSON.stringify(p).includes('rotate')));let done=false;walk(f.body,x=>{if(!done&&x.Use&&x.Use[0]?.Move){x.Use[0].Move.kind={Local:0};done=true;}});assert(done)}],
 ]){
  const data=structuredClone(source);mutate(data);const input=join(stage,`${name}.llbc`),out=join(stage,`${name}.mjs`);writeFileSync(input,JSON.stringify(data));
- rmSync(out,{force:true});
- const result=spawnSync(emit,['llbc',input,manifest,out],{cwd:root,encoding:'utf8'});assert.notEqual(result.status,0,name);assert.match(result.stderr,name==='uninitialized'?/uninitialized record\/scalar local/:name.startsWith('bad-')?/loop jump has no target/:/scalar unit refused:/);assert.throws(()=>readFileSync(out));
+ const outputs=[out,out.replace(/\.mjs$/,'.d.mts')];requireAbsent(outputs,name);
+ const args=['llbc',input,manifest,out];const result=spawnSync(emit,args,{cwd:root,encoding:'utf8'});
+ recordRejection(name,args,result,input,outputs);
+ const reasons={'bad-continue':'loop jump has no target','bad-break':'loop jump has no target','duplicate-tag':'duplicate u32 switch tag','missing-fallback':'u32 switch requires fallback','unknown-arm':'unknown or unselected u32 switch branch','wide-tag':'invalid u32 switch tag','uninitialized':'uninitialized record/scalar local'};
+ requireLoopRefusal(result,name,'scalar unit refused: '+reasons[name],outputs);
 }
 writeFileSync(join(stage,'loops-types.mts'),`import * as m from './loops.mjs';
 const n:number=m.rotate(1,2,3);

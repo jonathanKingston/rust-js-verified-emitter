@@ -30,9 +30,16 @@ fn compile(source: &Json) -> Result<core_ir::CompilationUnit, String> {
         include_bytes!("fixtures/switches/manifest.json"),
     )
 }
+fn looped(mut source: Json) -> Json {
+    let body = std::mem::take(statements(&mut source));
+    *statements(&mut source) = vec![json!({"kind":{"Loop":{"statements":body}}})];
+    source
+}
 fn assert_pair(source: Json, expected: &str) {
-    assert_eq!(compile(&source).unwrap_err(), expected, "live source");
-    assert_eq!(compile(&dead(source)).unwrap_err(), expected, "dead source");
+    for input in [source.clone(), dead(source)] {
+        assert_eq!(compile(&input).unwrap_err(), expected, "CPS source");
+        assert_eq!(compile(&looped(input)).unwrap_err(), expected, "CFG source");
+    }
 }
 fn uint(value: u64) -> Value {
     Value::UInt {
@@ -250,4 +257,32 @@ fn original_structural_refusals_still_precede_switch_schema_errors() {
         .unwrap()
         .push(json!({"kind":"Return"}));
     assert_pair(source, "statement after LLBC return");
+}
+
+#[test]
+fn cfg_and_cps_share_switch_results_and_live_initialization() {
+    for kind in ["u32", "bool"] {
+        let source = fixture(kind);
+        let cps = compile(&source).unwrap();
+        let cfg = compile(&looped(source)).unwrap();
+        for n in [0, 7, 8, u64::from(u32::MAX)] {
+            for flag in [false, true] {
+                let args = [uint(n), Value::Bool(flag)];
+                assert_eq!(
+                    cfg.execute(FunctionId(0), &args, 100),
+                    cps.execute(FunctionId(0), &args, 100)
+                );
+            }
+        }
+        let mut killed = fixture(kind);
+        statements(&mut killed).insert(0, json!({"kind":{"StorageDead":1}}));
+        if kind == "bool" {
+            statements(&mut killed)[0] = json!({"kind":{"StorageDead":2}});
+        }
+        assert!(
+            compile(&looped(killed))
+                .unwrap_err()
+                .contains("uninitialized record/scalar local")
+        );
+    }
 }

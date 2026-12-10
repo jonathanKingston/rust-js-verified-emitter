@@ -1,0 +1,198 @@
+{
+  "scope": "Fresh extracted LLBC mutations; reference fuel exhaustion is not a Rust trap or a termination proof.",
+  "sourceHash": "8b03fe0e5e8443b4cd413436a7663cc4e057127e18a340dc243101ac48375712",
+  "emitterHash": "2216cb867ce1ab97c8c655e1f9debcc919be9033a3896f2510c2f37c5dc724ab",
+  "checkerHash": "5262e544ab5a05c567e2d1a80309d951de5610e73db6a85e2faddae22fe9f327",
+  "cases": [
+    {
+      "label": "reference-budget",
+      "args": [
+        "llbc",
+        "/private/tmp/batch42-45-source-02/stage/loops.llbc",
+        "/private/tmp/batch42-45-source-02/stage/loops-manifest.json"
+      ],
+      "inputHash": "8b03fe0e5e8443b4cd413436a7663cc4e057127e18a340dc243101ac48375712",
+      "status": 1,
+      "signal": null,
+      "error": null,
+      "stdout": "",
+      "stderr": "scalar unit check: reference execution: StepLimit\n",
+      "artifacts": []
+    },
+    {
+      "label": "bad-continue",
+      "args": [
+        "llbc",
+        "/private/tmp/batch42-45-source-02/stage/bad-continue.llbc",
+        "/private/tmp/batch42-45-source-02/stage/loops-manifest.json",
+        "/private/tmp/batch42-45-source-02/stage/bad-continue.mjs"
+      ],
+      "inputHash": "637f082732eb2b32591f52f5f3bdd8ea6d65fb41297dda6578082233a9805753",
+      "status": 1,
+      "signal": null,
+      "error": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: loop jump has no target\n",
+      "artifacts": [
+        {
+          "path": "/private/tmp/batch42-45-source-02/stage/bad-continue.mjs",
+          "exists": false
+        },
+        {
+          "path": "/private/tmp/batch42-45-source-02/stage/bad-continue.d.mts",
+          "exists": false
+        }
+      ]
+    },
+    {
+      "label": "bad-break",
+      "args": [
+        "llbc",
+        "/private/tmp/batch42-45-source-02/stage/bad-break.llbc",
+        "/private/tmp/batch42-45-source-02/stage/loops-manifest.json",
+        "/private/tmp/batch42-45-source-02/stage/bad-break.mjs"
+      ],
+      "inputHash": "0bf7b3e56facb4ff2fbc32542e60ebe6f9ac858f7c2851ee9bcedd8f02aa2493",
+      "status": 1,
+      "signal": null,
+      "error": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: loop jump has no target\n",
+      "artifacts": [
+        {
+          "path": "/private/tmp/batch42-45-source-02/stage/bad-break.mjs",
+          "exists": false
+        },
+        {
+          "path": "/private/tmp/batch42-45-source-02/stage/bad-break.d.mts",
+          "exists": false
+        }
+      ]
+    },
+    {
+      "label": "duplicate-tag",
+      "args": [
+        "llbc",
+        "/private/tmp/batch42-45-source-02/stage/duplicate-tag.llbc",
+        "/private/tmp/batch42-45-source-02/stage/loops-manifest.json",
+        "/private/tmp/batch42-45-source-02/stage/duplicate-tag.mjs"
+      ],
+      "inputHash": "a2c1d8264a161d4c8fbcf94d5050316e7b286a170703fe0ee17b645d27ccdece",
+      "status": 1,
+      "signal": null,
+      "error": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: duplicate u32 switch tag\n",
+      "artifacts": [
+        {
+          "path": "/private/tmp/batch42-45-source-02/stage/duplicate-tag.mjs",
+          "exists": false
+        },
+        {
+          "path": "/private/tmp/batch42-45-source-02/stage/duplicate-tag.d.mts",
+          "exists": false
+        }
+      ]
+    },
+    {
+      "label": "missing-fallback",
+      "args": [
+        "llbc",
+        "/private/tmp/batch42-45-source-02/stage/missing-fallback.llbc",
+        "/private/tmp/batch42-45-source-02/stage/loops-manifest.json",
+        "/private/tmp/batch42-45-source-02/stage/missing-fallback.mjs"
+      ],
+      "inputHash": "485d62df86416797c986f4747e74d3588a274c8427fb539df5df906cb67e441e",
+      "status": 1,
+      "signal": null,
+      "error": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: u32 switch requires fallback\n",
+      "artifacts": [
+        {
+          "path": "/private/tmp/batch42-45-source-02/stage/missing-fallback.mjs",
+          "exists": false
+        },
+        {
+          "path": "/private/tmp/batch42-45-source-02/stage/missing-fallback.d.mts",
+          "exists": false
+        }
+      ]
+    },
+    {
+      "label": "unknown-arm",
+      "args": [
+        "llbc",
+        "/private/tmp/batch42-45-source-02/stage/unknown-arm.llbc",
+        "/private/tmp/batch42-45-source-02/stage/loops-manifest.json",
+        "/private/tmp/batch42-45-source-02/stage/unknown-arm.mjs"
+      ],
+      "inputHash": "ff0bf16f5d4f9f2fddbcde8005653f631676e04fc25bde3aaf2a2e09a6da5509",
+      "status": 1,
+      "signal": null,
+      "error": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: unknown or unselected u32 switch branch\n",
+      "artifacts": [
+        {
+          "path": "/private/tmp/batch42-45-source-02/stage/unknown-arm.mjs",
+          "exists": false
+        },
+        {
+          "path": "/private/tmp/batch42-45-source-02/stage/unknown-arm.d.mts",
+          "exists": false
+        }
+      ]
+    },
+    {
+      "label": "wide-tag",
+      "args": [
+        "llbc",
+        "/private/tmp/batch42-45-source-02/stage/wide-tag.llbc",
+        "/private/tmp/batch42-45-source-02/stage/loops-manifest.json",
+        "/private/tmp/batch42-45-source-02/stage/wide-tag.mjs"
+      ],
+      "inputHash": "4399363bfc2f0f14d7b8fb7d9b5e1a655e4ef992e18ee9238d8f21f7fbfae984",
+      "status": 1,
+      "signal": null,
+      "error": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: invalid u32 switch tag\n",
+      "artifacts": [
+        {
+          "path": "/private/tmp/batch42-45-source-02/stage/wide-tag.mjs",
+          "exists": false
+        },
+        {
+          "path": "/private/tmp/batch42-45-source-02/stage/wide-tag.d.mts",
+          "exists": false
+        }
+      ]
+    },
+    {
+      "label": "uninitialized",
+      "args": [
+        "llbc",
+        "/private/tmp/batch42-45-source-02/stage/uninitialized.llbc",
+        "/private/tmp/batch42-45-source-02/stage/loops-manifest.json",
+        "/private/tmp/batch42-45-source-02/stage/uninitialized.mjs"
+      ],
+      "inputHash": "e67d29393f7eaf1e90780ea0e6ce07c6114c97679091d9eb8f92123cfe74a01a",
+      "status": 1,
+      "signal": null,
+      "error": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: uninitialized record/scalar local\n",
+      "artifacts": [
+        {
+          "path": "/private/tmp/batch42-45-source-02/stage/uninitialized.mjs",
+          "exists": false
+        },
+        {
+          "path": "/private/tmp/batch42-45-source-02/stage/uninitialized.d.mts",
+          "exists": false
+        }
+      ]
+    }
+  ]
+}
