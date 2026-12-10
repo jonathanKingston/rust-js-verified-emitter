@@ -1,0 +1,922 @@
+{
+  "scope": "Historical retained850 diagnostic receipts only. Not fresh41 verification, source conformance or proof-performance evidence. Streams hash-verified against original report; full source revision bound by manifest baseline.",
+  "sourceRevision": "850a3d3eb9681aa7de832ca892950929e0070bf0",
+  "reportPath": "/private/tmp/rust-js-studio-proof/serial-audit-06/report.json",
+  "reportSha256": "0d141c0ab9dd8a5f5a2cb9f6e0bccd90d52e59cd98ea88c94e3585a81411a773",
+  "nominalSourceHash": "d7942eaef0371097c88b24b7eddef92bc408862c33fd731f69bf62d7ee072354",
+  "nominalSourceIdenticalAt41": true,
+  "historicalSourceHashes": [
+    {
+      "path": "proof/AeneasNominal.lean",
+      "sha256": "d7942eaef0371097c88b24b7eddef92bc408862c33fd731f69bf62d7ee072354",
+      "bytes": 5161
+    },
+    {
+      "path": "proof/ExportAeneasScalar.lean",
+      "sha256": "02382a2c6d2b601e8b92e1e0067381f8a092b48b0c32ae5386f4ca249b9689ba",
+      "bytes": 64378
+    },
+    {
+      "path": "tools/aeneas_records.mjs",
+      "sha256": "eb0d69ac378f9f2b6f6a6caca7290abee80db4cf7d74b782741a0236590b7af6",
+      "bytes": 7985
+    },
+    {
+      "path": "tools/empty_records.mjs",
+      "sha256": "e1e606aa8289c297b25aa965cacf22a041ed8bb2f8f0ec15e57389438816e4e9",
+      "bytes": 8848
+    }
+  ],
+  "rows": [
+    {
+      "id": "055e90c3-d40f-499f-bc95-b68b158dd2bb",
+      "command": "/private/tmp/rust-js-studio-proof/elan/toolchains/leanprover--lean4---v4.36.0/bin/lean",
+      "argv": [
+        "-DwarningAsError=true",
+        "--run",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/proof/RunAeneasScalar.lean",
+        "EmptySource",
+        "EmptySource.empty",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/refused-1.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/Refused1.lean",
+        "refused-1.json",
+        "--closed-calls",
+        "--nominal-types",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/bad-meta-1.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/bad-source-1.llbc"
+      ],
+      "cwd": "/private/tmp/rust-js-studio-proof/serial-audit-06/source",
+      "status": 1,
+      "signal": null,
+      "failureCategory": "admission/nominal-metadata",
+      "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderrSha256": "b825ef8deeb7e4965569126ad1431fc964a86b671a85b9a55b59b8eeec77dc4f",
+      "streams": {
+        "stdout": "",
+        "stderr": "uncaught exception: nominal metadata version mismatch\n"
+      },
+      "inputs": [
+        {
+          "path": "%SOURCE%/proof/RunAeneasScalar.lean",
+          "role": "lean-code",
+          "sha256": "62cd712bf02d2930d617880d85c44710b2a749ed6f5f4d9a904d0a40ea2bd1cd"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/bad-meta-1.json",
+          "role": "opaque-data",
+          "sha256": "17c58a7c0ed94031b1175ad3303617fc2f015478b193faa98549061b9db853d0"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/bad-source-1.llbc",
+          "role": "llbc-metadata",
+          "sha256": "6f53f4d644710381b27b49e2ce909cdd00d359f37e8320d8cca4cc69beb3b661"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/EmptySource.lean",
+          "role": "lean-code",
+          "sha256": "14e6ab5a3546df8ffe0236b5ee4889d88e61501eb319bc38d665667b4d9acd53"
+        }
+      ],
+      "imports": [
+        {
+          "module": "EmptySource",
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/EmptySource.olean",
+          "sha256": "a5a88970a05e21f288cef44f387a4b13b32f4ef9850fbe80380f04ff107b7364"
+        },
+        {
+          "module": "ExportAeneasScalar",
+          "path": "%STAGE%/ExportAeneasScalar.olean",
+          "sha256": "20417be0c29d6ccae6237fd8d8fb579cb7c06a9a2beacf5eb3d8567bd82862ca"
+        }
+      ]
+    },
+    {
+      "id": "0bcc5185-e298-4f57-a35d-63db02b288cc",
+      "command": "/private/tmp/rust-js-studio-proof/elan/toolchains/leanprover--lean4---v4.36.0/bin/lean",
+      "argv": [
+        "-DwarningAsError=true",
+        "--run",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/proof/RunAeneasScalar.lean",
+        "EmptySource",
+        "EmptySource.empty",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/refused-11.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/Refused11.lean",
+        "refused-11.json",
+        "--closed-calls",
+        "--nominal-types",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/bad-meta-11.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/bad-source-11.llbc"
+      ],
+      "cwd": "/private/tmp/rust-js-studio-proof/serial-audit-06/source",
+      "status": 1,
+      "signal": null,
+      "failureCategory": "admission/nominal-metadata",
+      "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderrSha256": "f6d11b5e740d1a0ae053346a039faf7f4550ecf79d5a9c3410cf3f6a6725cc54",
+      "streams": {
+        "stdout": "",
+        "stderr": "uncaught exception: unsupported or erased nominal functional type: EmptySource.Empty\n"
+      },
+      "inputs": [
+        {
+          "path": "%SOURCE%/proof/RunAeneasScalar.lean",
+          "role": "lean-code",
+          "sha256": "62cd712bf02d2930d617880d85c44710b2a749ed6f5f4d9a904d0a40ea2bd1cd"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/bad-meta-11.json",
+          "role": "opaque-data",
+          "sha256": "17c58a7c0ed94031b1175ad3303617fc2f015478b193faa98549061b9db853d0"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/bad-source-11.llbc",
+          "role": "llbc-metadata",
+          "sha256": "d0b477d460f3f8d2288e4d0bb6961c634655365c0101006735a90905151b7513"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/EmptySource.lean",
+          "role": "lean-code",
+          "sha256": "14e6ab5a3546df8ffe0236b5ee4889d88e61501eb319bc38d665667b4d9acd53"
+        }
+      ],
+      "imports": [
+        {
+          "module": "EmptySource",
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/EmptySource.olean",
+          "sha256": "a5a88970a05e21f288cef44f387a4b13b32f4ef9850fbe80380f04ff107b7364"
+        },
+        {
+          "module": "ExportAeneasScalar",
+          "path": "%STAGE%/ExportAeneasScalar.olean",
+          "sha256": "20417be0c29d6ccae6237fd8d8fb579cb7c06a9a2beacf5eb3d8567bd82862ca"
+        }
+      ]
+    },
+    {
+      "id": "2927235e-d0fd-4abc-a52f-f8ab02ffb0fd",
+      "command": "/private/tmp/rust-js-studio-proof/elan/toolchains/leanprover--lean4---v4.36.0/bin/lean",
+      "argv": [
+        "-DwarningAsError=true",
+        "--run",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/proof/RunAeneasScalar.lean",
+        "EmptySource",
+        "EmptySource.empty",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/refused-3.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/Refused3.lean",
+        "refused-3.json",
+        "--closed-calls",
+        "--nominal-types",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/bad-meta-3.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/bad-source-3.llbc"
+      ],
+      "cwd": "/private/tmp/rust-js-studio-proof/serial-audit-06/source",
+      "status": 1,
+      "signal": null,
+      "failureCategory": "admission/nominal-metadata",
+      "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderrSha256": "4fbe5095207b2f313f022c5d1fd9e70df188cf476d5082b1ad61026e70300b31",
+      "streams": {
+        "stdout": "",
+        "stderr": "uncaught exception: duplicate nominal metadata type\n"
+      },
+      "inputs": [
+        {
+          "path": "%SOURCE%/proof/RunAeneasScalar.lean",
+          "role": "lean-code",
+          "sha256": "62cd712bf02d2930d617880d85c44710b2a749ed6f5f4d9a904d0a40ea2bd1cd"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/bad-meta-3.json",
+          "role": "opaque-data",
+          "sha256": "c40287c9d3d35e1f594449f08c37b73835b8abbeae175c4d430604c73f419d7c"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/bad-source-3.llbc",
+          "role": "llbc-metadata",
+          "sha256": "44c39e75b5b43d0c8636979debc2da0e9cc01277832acc6823c1972d36a6e54e"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/EmptySource.lean",
+          "role": "lean-code",
+          "sha256": "14e6ab5a3546df8ffe0236b5ee4889d88e61501eb319bc38d665667b4d9acd53"
+        }
+      ],
+      "imports": [
+        {
+          "module": "EmptySource",
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/EmptySource.olean",
+          "sha256": "a5a88970a05e21f288cef44f387a4b13b32f4ef9850fbe80380f04ff107b7364"
+        },
+        {
+          "module": "ExportAeneasScalar",
+          "path": "%STAGE%/ExportAeneasScalar.olean",
+          "sha256": "20417be0c29d6ccae6237fd8d8fb579cb7c06a9a2beacf5eb3d8567bd82862ca"
+        }
+      ]
+    },
+    {
+      "id": "42c28c76-5fe3-4ea2-b03c-00ac20998a5a",
+      "command": "/private/tmp/rust-js-studio-proof/elan/toolchains/leanprover--lean4---v4.36.0/bin/lean",
+      "argv": [
+        "-DwarningAsError=true",
+        "--run",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/proof/RunAeneasScalar.lean",
+        "EmptySource",
+        "EmptySource.empty",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/refused-10.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/Refused10.lean",
+        "refused-10.json",
+        "--closed-calls",
+        "--nominal-types",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/bad-meta-10.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/bad-source-10.llbc"
+      ],
+      "cwd": "/private/tmp/rust-js-studio-proof/serial-audit-06/source",
+      "status": 1,
+      "signal": null,
+      "failureCategory": "admission/nominal-metadata",
+      "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderrSha256": "f6d11b5e740d1a0ae053346a039faf7f4550ecf79d5a9c3410cf3f6a6725cc54",
+      "streams": {
+        "stdout": "",
+        "stderr": "uncaught exception: unsupported or erased nominal functional type: EmptySource.Empty\n"
+      },
+      "inputs": [
+        {
+          "path": "%SOURCE%/proof/RunAeneasScalar.lean",
+          "role": "lean-code",
+          "sha256": "62cd712bf02d2930d617880d85c44710b2a749ed6f5f4d9a904d0a40ea2bd1cd"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/bad-meta-10.json",
+          "role": "opaque-data",
+          "sha256": "7782c6e2630a2e039803b9e9d51bdd4bc2239c32ee879d03fb130cf2208fe271"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/bad-source-10.llbc",
+          "role": "llbc-metadata",
+          "sha256": "44c39e75b5b43d0c8636979debc2da0e9cc01277832acc6823c1972d36a6e54e"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/EmptySource.lean",
+          "role": "lean-code",
+          "sha256": "14e6ab5a3546df8ffe0236b5ee4889d88e61501eb319bc38d665667b4d9acd53"
+        }
+      ],
+      "imports": [
+        {
+          "module": "EmptySource",
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/EmptySource.olean",
+          "sha256": "a5a88970a05e21f288cef44f387a4b13b32f4ef9850fbe80380f04ff107b7364"
+        },
+        {
+          "module": "ExportAeneasScalar",
+          "path": "%STAGE%/ExportAeneasScalar.olean",
+          "sha256": "20417be0c29d6ccae6237fd8d8fb579cb7c06a9a2beacf5eb3d8567bd82862ca"
+        }
+      ]
+    },
+    {
+      "id": "4521862d-d307-4c0f-a750-ddfa4cf35f2b",
+      "command": "/private/tmp/rust-js-studio-proof/elan/toolchains/leanprover--lean4---v4.36.0/bin/lean",
+      "argv": [
+        "-DwarningAsError=true",
+        "--run",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/proof/RunAeneasScalar.lean",
+        "EmptySource",
+        "EmptySource.empty",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/refused-6.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/Refused6.lean",
+        "refused-6.json",
+        "--closed-calls",
+        "--nominal-types",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/bad-meta-6.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/bad-source-6.llbc"
+      ],
+      "cwd": "/private/tmp/rust-js-studio-proof/serial-audit-06/source",
+      "status": 1,
+      "signal": null,
+      "failureCategory": "admission/nominal-metadata",
+      "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderrSha256": "f6d11b5e740d1a0ae053346a039faf7f4550ecf79d5a9c3410cf3f6a6725cc54",
+      "streams": {
+        "stdout": "",
+        "stderr": "uncaught exception: unsupported or erased nominal functional type: EmptySource.Empty\n"
+      },
+      "inputs": [
+        {
+          "path": "%SOURCE%/proof/RunAeneasScalar.lean",
+          "role": "lean-code",
+          "sha256": "62cd712bf02d2930d617880d85c44710b2a749ed6f5f4d9a904d0a40ea2bd1cd"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/bad-meta-6.json",
+          "role": "opaque-data",
+          "sha256": "17c58a7c0ed94031b1175ad3303617fc2f015478b193faa98549061b9db853d0"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/bad-source-6.llbc",
+          "role": "llbc-metadata",
+          "sha256": "013ae455b4a8876fd23188e5bd9045dc604dbabb34373b7bc0191b147c7589d4"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/EmptySource.lean",
+          "role": "lean-code",
+          "sha256": "14e6ab5a3546df8ffe0236b5ee4889d88e61501eb319bc38d665667b4d9acd53"
+        }
+      ],
+      "imports": [
+        {
+          "module": "EmptySource",
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/EmptySource.olean",
+          "sha256": "a5a88970a05e21f288cef44f387a4b13b32f4ef9850fbe80380f04ff107b7364"
+        },
+        {
+          "module": "ExportAeneasScalar",
+          "path": "%STAGE%/ExportAeneasScalar.olean",
+          "sha256": "20417be0c29d6ccae6237fd8d8fb579cb7c06a9a2beacf5eb3d8567bd82862ca"
+        }
+      ]
+    },
+    {
+      "id": "4c3a7c14-e278-4cfc-8c7b-dcc9970aac64",
+      "command": "/private/tmp/rust-js-studio-proof/elan/toolchains/leanprover--lean4---v4.36.0/bin/lean",
+      "argv": [
+        "-DwarningAsError=true",
+        "--run",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/proof/RunAeneasScalar.lean",
+        "EmptySource",
+        "EmptySource.empty",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/refused-5.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/Refused5.lean",
+        "refused-5.json",
+        "--closed-calls",
+        "--nominal-types",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/bad-meta-5.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/bad-source-5.llbc"
+      ],
+      "cwd": "/private/tmp/rust-js-studio-proof/serial-audit-06/source",
+      "status": 1,
+      "signal": null,
+      "failureCategory": "admission/nominal-metadata",
+      "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderrSha256": "f6d11b5e740d1a0ae053346a039faf7f4550ecf79d5a9c3410cf3f6a6725cc54",
+      "streams": {
+        "stdout": "",
+        "stderr": "uncaught exception: unsupported or erased nominal functional type: EmptySource.Empty\n"
+      },
+      "inputs": [
+        {
+          "path": "%SOURCE%/proof/RunAeneasScalar.lean",
+          "role": "lean-code",
+          "sha256": "62cd712bf02d2930d617880d85c44710b2a749ed6f5f4d9a904d0a40ea2bd1cd"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/bad-meta-5.json",
+          "role": "opaque-data",
+          "sha256": "17c58a7c0ed94031b1175ad3303617fc2f015478b193faa98549061b9db853d0"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/bad-source-5.llbc",
+          "role": "llbc-metadata",
+          "sha256": "1a21e4f85f06f325b3b214ef41e17cd02e0db800c8a03abaa898e095f059959c"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/EmptySource.lean",
+          "role": "lean-code",
+          "sha256": "14e6ab5a3546df8ffe0236b5ee4889d88e61501eb319bc38d665667b4d9acd53"
+        }
+      ],
+      "imports": [
+        {
+          "module": "EmptySource",
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/EmptySource.olean",
+          "sha256": "a5a88970a05e21f288cef44f387a4b13b32f4ef9850fbe80380f04ff107b7364"
+        },
+        {
+          "module": "ExportAeneasScalar",
+          "path": "%STAGE%/ExportAeneasScalar.olean",
+          "sha256": "20417be0c29d6ccae6237fd8d8fb579cb7c06a9a2beacf5eb3d8567bd82862ca"
+        }
+      ]
+    },
+    {
+      "id": "793706b7-aa63-4325-846e-664ef3b81cd5",
+      "command": "/private/tmp/rust-js-studio-proof/elan/toolchains/leanprover--lean4---v4.36.0/bin/lean",
+      "argv": [
+        "-DwarningAsError=true",
+        "--run",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/proof/RunAeneasScalar.lean",
+        "EmptySource",
+        "EmptySource.empty",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/refused-4.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/Refused4.lean",
+        "refused-4.json",
+        "--closed-calls",
+        "--nominal-types",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/bad-meta-4.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/bad-source-4.llbc"
+      ],
+      "cwd": "/private/tmp/rust-js-studio-proof/serial-audit-06/source",
+      "status": 1,
+      "signal": null,
+      "failureCategory": "admission/nominal-metadata",
+      "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderrSha256": "f6d11b5e740d1a0ae053346a039faf7f4550ecf79d5a9c3410cf3f6a6725cc54",
+      "streams": {
+        "stdout": "",
+        "stderr": "uncaught exception: unsupported or erased nominal functional type: EmptySource.Empty\n"
+      },
+      "inputs": [
+        {
+          "path": "%SOURCE%/proof/RunAeneasScalar.lean",
+          "role": "lean-code",
+          "sha256": "62cd712bf02d2930d617880d85c44710b2a749ed6f5f4d9a904d0a40ea2bd1cd"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/bad-meta-4.json",
+          "role": "opaque-data",
+          "sha256": "17c58a7c0ed94031b1175ad3303617fc2f015478b193faa98549061b9db853d0"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/bad-source-4.llbc",
+          "role": "llbc-metadata",
+          "sha256": "416155a1bd4e382c562ef49b586a84e6b1b036f5a1503a44c11d05925664c62b"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/EmptySource.lean",
+          "role": "lean-code",
+          "sha256": "14e6ab5a3546df8ffe0236b5ee4889d88e61501eb319bc38d665667b4d9acd53"
+        }
+      ],
+      "imports": [
+        {
+          "module": "EmptySource",
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/EmptySource.olean",
+          "sha256": "a5a88970a05e21f288cef44f387a4b13b32f4ef9850fbe80380f04ff107b7364"
+        },
+        {
+          "module": "ExportAeneasScalar",
+          "path": "%STAGE%/ExportAeneasScalar.olean",
+          "sha256": "20417be0c29d6ccae6237fd8d8fb579cb7c06a9a2beacf5eb3d8567bd82862ca"
+        }
+      ]
+    },
+    {
+      "id": "7bad3d15-79b1-45ca-abef-703b51dea1fe",
+      "command": "/private/tmp/rust-js-studio-proof/elan/toolchains/leanprover--lean4---v4.36.0/bin/lean",
+      "argv": [
+        "-DwarningAsError=true",
+        "--run",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/proof/RunAeneasScalar.lean",
+        "EmptySource",
+        "EmptySource.empty",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/refused-0.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/Refused0.lean",
+        "refused-0.json",
+        "--closed-calls",
+        "--nominal-types",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/bad-meta-0.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/bad-source-0.llbc"
+      ],
+      "cwd": "/private/tmp/rust-js-studio-proof/serial-audit-06/source",
+      "status": 1,
+      "signal": null,
+      "failureCategory": "admission/nominal-metadata",
+      "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderrSha256": "b825ef8deeb7e4965569126ad1431fc964a86b671a85b9a55b59b8eeec77dc4f",
+      "streams": {
+        "stdout": "",
+        "stderr": "uncaught exception: nominal metadata version mismatch\n"
+      },
+      "inputs": [
+        {
+          "path": "%SOURCE%/proof/RunAeneasScalar.lean",
+          "role": "lean-code",
+          "sha256": "62cd712bf02d2930d617880d85c44710b2a749ed6f5f4d9a904d0a40ea2bd1cd"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/bad-meta-0.json",
+          "role": "opaque-data",
+          "sha256": "c6c28b2751112695d61f37e4c940f5c9d9ecab61befcb28c1d3c826d2b0e5338"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/bad-source-0.llbc",
+          "role": "llbc-metadata",
+          "sha256": "44c39e75b5b43d0c8636979debc2da0e9cc01277832acc6823c1972d36a6e54e"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/EmptySource.lean",
+          "role": "lean-code",
+          "sha256": "14e6ab5a3546df8ffe0236b5ee4889d88e61501eb319bc38d665667b4d9acd53"
+        }
+      ],
+      "imports": [
+        {
+          "module": "EmptySource",
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/EmptySource.olean",
+          "sha256": "a5a88970a05e21f288cef44f387a4b13b32f4ef9850fbe80380f04ff107b7364"
+        },
+        {
+          "module": "ExportAeneasScalar",
+          "path": "%STAGE%/ExportAeneasScalar.olean",
+          "sha256": "20417be0c29d6ccae6237fd8d8fb579cb7c06a9a2beacf5eb3d8567bd82862ca"
+        }
+      ]
+    },
+    {
+      "id": "7c70fa98-cd40-4924-b5b6-27a0bb5702b4",
+      "command": "/private/tmp/rust-js-studio-proof/elan/toolchains/leanprover--lean4---v4.36.0/bin/lean",
+      "argv": [
+        "-DwarningAsError=true",
+        "--run",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/proof/RunAeneasScalar.lean",
+        "ForeignRecords",
+        "foreignRecord",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/aeneas-records/refused.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/aeneas-records/Refused.lean",
+        "refused.json",
+        "--closed-calls"
+      ],
+      "cwd": "/private/tmp/rust-js-studio-proof/serial-audit-06/source",
+      "status": 1,
+      "signal": null,
+      "failureCategory": "admission/foreign-record",
+      "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderrSha256": "65425d87674f0251ddc8ff000cad8a004925091b407502dae249fb7a32f0cc3a",
+      "streams": {
+        "stdout": "",
+        "stderr": "uncaught exception: record is outside selected source module\n"
+      },
+      "inputs": [
+        {
+          "path": "%SOURCE%/proof/RunAeneasScalar.lean",
+          "role": "lean-code",
+          "sha256": "62cd712bf02d2930d617880d85c44710b2a749ed6f5f4d9a904d0a40ea2bd1cd"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/aeneas-records/ForeignRecords.lean",
+          "role": "lean-code",
+          "sha256": "ac3d41df803be7269a07a05a4e71bde1072bd6fbf9c00e41a25e67fd52fbf59e"
+        }
+      ],
+      "imports": [
+        {
+          "module": "ExportAeneasScalar",
+          "path": "%STAGE%/ExportAeneasScalar.olean",
+          "sha256": "20417be0c29d6ccae6237fd8d8fb579cb7c06a9a2beacf5eb3d8567bd82862ca"
+        },
+        {
+          "module": "ForeignRecords",
+          "path": "%SOURCE%/target/browser-fixtures/aeneas-records/ForeignRecords.olean",
+          "sha256": "5e20a31781696ea6c2e00bf233c9f6fabe7812ca13a221241839fbe4e48b93d5"
+        }
+      ]
+    },
+    {
+      "id": "8f407fa9-6c21-4575-9f90-867fc7a1e160",
+      "command": "/private/tmp/rust-js-studio-proof/elan/toolchains/leanprover--lean4---v4.36.0/bin/lean",
+      "argv": [
+        "-DwarningAsError=true",
+        "--run",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/proof/RunAeneasScalar.lean",
+        "Records",
+        "RecordSource.empty",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/aeneas-records/refused.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/aeneas-records/Refused.lean",
+        "refused.json",
+        "--closed-calls"
+      ],
+      "cwd": "/private/tmp/rust-js-studio-proof/serial-audit-06/source",
+      "status": 1,
+      "signal": null,
+      "failureCategory": "admission/erased-record",
+      "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderrSha256": "7a5de930c3cb196949e4116482851430b6e95ce1ef6e979d434658ea851394e3",
+      "streams": {
+        "stdout": "",
+        "stderr": "uncaught exception: unsupported or erased nominal functional type: RecordSource.Empty\n"
+      },
+      "inputs": [
+        {
+          "path": "%SOURCE%/proof/RunAeneasScalar.lean",
+          "role": "lean-code",
+          "sha256": "62cd712bf02d2930d617880d85c44710b2a749ed6f5f4d9a904d0a40ea2bd1cd"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/aeneas-records/Records.lean",
+          "role": "lean-code",
+          "sha256": "fa46cc2b89feadc4dd72228a2a2f67c1d713c07d7b010abc4f9658428693d674"
+        }
+      ],
+      "imports": [
+        {
+          "module": "ExportAeneasScalar",
+          "path": "%STAGE%/ExportAeneasScalar.olean",
+          "sha256": "20417be0c29d6ccae6237fd8d8fb579cb7c06a9a2beacf5eb3d8567bd82862ca"
+        },
+        {
+          "module": "Records",
+          "path": "%SOURCE%/target/browser-fixtures/aeneas-records/Records.olean",
+          "sha256": "b0b50e4d8fe595301254e549da3cab810b09424704a941f1f01b6a1fda34610a"
+        }
+      ]
+    },
+    {
+      "id": "997ac817-a53a-4e3d-8780-00141b8ef987",
+      "command": "/private/tmp/rust-js-studio-proof/elan/toolchains/leanprover--lean4---v4.36.0/bin/lean",
+      "argv": [
+        "-DwarningAsError=true",
+        "--run",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/proof/RunAeneasScalar.lean",
+        "EmptySource",
+        "EmptySource.empty",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/refused-9.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/Refused9.lean",
+        "refused-9.json",
+        "--closed-calls",
+        "--nominal-types",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/bad-meta-9.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/bad-source-9.llbc"
+      ],
+      "cwd": "/private/tmp/rust-js-studio-proof/serial-audit-06/source",
+      "status": 1,
+      "signal": null,
+      "failureCategory": "admission/nominal-metadata",
+      "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderrSha256": "768cead2da0a01099abab0124da46f36c362740e1844f94e2b2920a3116b8e13",
+      "streams": {
+        "stdout": "",
+        "stderr": "uncaught exception: nominal metadata module/name mismatch\n"
+      },
+      "inputs": [
+        {
+          "path": "%SOURCE%/proof/RunAeneasScalar.lean",
+          "role": "lean-code",
+          "sha256": "62cd712bf02d2930d617880d85c44710b2a749ed6f5f4d9a904d0a40ea2bd1cd"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/bad-meta-9.json",
+          "role": "opaque-data",
+          "sha256": "4f5b919224894d0f4b2f12d958371bc1e30cdb262ed098451afcde5c4738f374"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/bad-source-9.llbc",
+          "role": "llbc-metadata",
+          "sha256": "44c39e75b5b43d0c8636979debc2da0e9cc01277832acc6823c1972d36a6e54e"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/EmptySource.lean",
+          "role": "lean-code",
+          "sha256": "14e6ab5a3546df8ffe0236b5ee4889d88e61501eb319bc38d665667b4d9acd53"
+        }
+      ],
+      "imports": [
+        {
+          "module": "EmptySource",
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/EmptySource.olean",
+          "sha256": "a5a88970a05e21f288cef44f387a4b13b32f4ef9850fbe80380f04ff107b7364"
+        },
+        {
+          "module": "ExportAeneasScalar",
+          "path": "%STAGE%/ExportAeneasScalar.olean",
+          "sha256": "20417be0c29d6ccae6237fd8d8fb579cb7c06a9a2beacf5eb3d8567bd82862ca"
+        }
+      ]
+    },
+    {
+      "id": "9cefdffd-5039-49b0-8581-52db825b35e4",
+      "command": "/private/tmp/rust-js-studio-proof/elan/toolchains/leanprover--lean4---v4.36.0/bin/lean",
+      "argv": [
+        "-DwarningAsError=true",
+        "--run",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/proof/RunAeneasScalar.lean",
+        "EmptySource",
+        "EmptySource.empty",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/refused-2.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/Refused2.lean",
+        "refused-2.json",
+        "--closed-calls",
+        "--nominal-types",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/bad-meta-2.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/bad-source-2.llbc"
+      ],
+      "cwd": "/private/tmp/rust-js-studio-proof/serial-audit-06/source",
+      "status": 1,
+      "signal": null,
+      "failureCategory": "admission/nominal-metadata",
+      "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderrSha256": "2991905c8575169470ee92e5a332026286f6812c655443b6b287705cf1e104b3",
+      "streams": {
+        "stdout": "",
+        "stderr": "uncaught exception: nominal metadata crate/preset mismatch\n"
+      },
+      "inputs": [
+        {
+          "path": "%SOURCE%/proof/RunAeneasScalar.lean",
+          "role": "lean-code",
+          "sha256": "62cd712bf02d2930d617880d85c44710b2a749ed6f5f4d9a904d0a40ea2bd1cd"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/bad-meta-2.json",
+          "role": "opaque-data",
+          "sha256": "cd01e657dd523a0761e9317230b5a59d732fe54eea990a795c6fb23cca050a6a"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/bad-source-2.llbc",
+          "role": "llbc-metadata",
+          "sha256": "44c39e75b5b43d0c8636979debc2da0e9cc01277832acc6823c1972d36a6e54e"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/EmptySource.lean",
+          "role": "lean-code",
+          "sha256": "14e6ab5a3546df8ffe0236b5ee4889d88e61501eb319bc38d665667b4d9acd53"
+        }
+      ],
+      "imports": [
+        {
+          "module": "EmptySource",
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/EmptySource.olean",
+          "sha256": "a5a88970a05e21f288cef44f387a4b13b32f4ef9850fbe80380f04ff107b7364"
+        },
+        {
+          "module": "ExportAeneasScalar",
+          "path": "%STAGE%/ExportAeneasScalar.olean",
+          "sha256": "20417be0c29d6ccae6237fd8d8fb579cb7c06a9a2beacf5eb3d8567bd82862ca"
+        }
+      ]
+    },
+    {
+      "id": "d1156ce7-a9e5-41f0-bc7c-fe264c606f2a",
+      "command": "/private/tmp/rust-js-studio-proof/elan/toolchains/leanprover--lean4---v4.36.0/bin/lean",
+      "argv": [
+        "-DwarningAsError=true",
+        "--run",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/proof/RunAeneasScalar.lean",
+        "EmptySource",
+        "EmptySource.empty",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/refused-7.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/Refused7.lean",
+        "refused-7.json",
+        "--closed-calls",
+        "--nominal-types",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/bad-meta-7.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/bad-source-7.llbc"
+      ],
+      "cwd": "/private/tmp/rust-js-studio-proof/serial-audit-06/source",
+      "status": 1,
+      "signal": null,
+      "failureCategory": "admission/nominal-metadata",
+      "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderrSha256": "1cebc168d5134f9937e9bd201db7d20deb0f71a2d529e9c48b33eac6f70b53d3",
+      "streams": {
+        "stdout": "",
+        "stderr": "uncaught exception: unknown nominal source type ID\n"
+      },
+      "inputs": [
+        {
+          "path": "%SOURCE%/proof/RunAeneasScalar.lean",
+          "role": "lean-code",
+          "sha256": "62cd712bf02d2930d617880d85c44710b2a749ed6f5f4d9a904d0a40ea2bd1cd"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/bad-meta-7.json",
+          "role": "opaque-data",
+          "sha256": "7fb55c7eb8c9595354eff02925fc1eabfa760b97370e51b114e7a733045b93a0"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/bad-source-7.llbc",
+          "role": "llbc-metadata",
+          "sha256": "44c39e75b5b43d0c8636979debc2da0e9cc01277832acc6823c1972d36a6e54e"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/EmptySource.lean",
+          "role": "lean-code",
+          "sha256": "14e6ab5a3546df8ffe0236b5ee4889d88e61501eb319bc38d665667b4d9acd53"
+        }
+      ],
+      "imports": [
+        {
+          "module": "EmptySource",
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/EmptySource.olean",
+          "sha256": "a5a88970a05e21f288cef44f387a4b13b32f4ef9850fbe80380f04ff107b7364"
+        },
+        {
+          "module": "ExportAeneasScalar",
+          "path": "%STAGE%/ExportAeneasScalar.olean",
+          "sha256": "20417be0c29d6ccae6237fd8d8fb579cb7c06a9a2beacf5eb3d8567bd82862ca"
+        }
+      ]
+    },
+    {
+      "id": "e6dfbc75-9058-4b50-8ad0-c4e6aa196ad9",
+      "command": "/private/tmp/rust-js-studio-proof/elan/toolchains/leanprover--lean4---v4.36.0/bin/lean",
+      "argv": [
+        "-DwarningAsError=true",
+        "--run",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/proof/RunAeneasScalar.lean",
+        "EmptySource",
+        "EmptySource.empty",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/refused-8.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/Refused8.lean",
+        "refused-8.json",
+        "--closed-calls",
+        "--nominal-types",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/bad-meta-8.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/browser-fixtures/empty-records/bad-source-8.llbc"
+      ],
+      "cwd": "/private/tmp/rust-js-studio-proof/serial-audit-06/source",
+      "status": 1,
+      "signal": null,
+      "failureCategory": "admission/nominal-metadata",
+      "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderrSha256": "7e4d56dd3cb110a17b424538d27165688c94c9419416aab15b081b85445d6c27",
+      "streams": {
+        "stdout": "",
+        "stderr": "uncaught exception: nominal metadata Rust path mismatch\n"
+      },
+      "inputs": [
+        {
+          "path": "%SOURCE%/proof/RunAeneasScalar.lean",
+          "role": "lean-code",
+          "sha256": "62cd712bf02d2930d617880d85c44710b2a749ed6f5f4d9a904d0a40ea2bd1cd"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/bad-meta-8.json",
+          "role": "opaque-data",
+          "sha256": "0d15ce72ad39483486c2fcef6a777678f965dd73127af7ec9bda9b83e2882a24"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/bad-source-8.llbc",
+          "role": "llbc-metadata",
+          "sha256": "44c39e75b5b43d0c8636979debc2da0e9cc01277832acc6823c1972d36a6e54e"
+        },
+        {
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/EmptySource.lean",
+          "role": "lean-code",
+          "sha256": "14e6ab5a3546df8ffe0236b5ee4889d88e61501eb319bc38d665667b4d9acd53"
+        }
+      ],
+      "imports": [
+        {
+          "module": "EmptySource",
+          "path": "%SOURCE%/target/browser-fixtures/empty-records/EmptySource.olean",
+          "sha256": "a5a88970a05e21f288cef44f387a4b13b32f4ef9850fbe80380f04ff107b7364"
+        },
+        {
+          "module": "ExportAeneasScalar",
+          "path": "%STAGE%/ExportAeneasScalar.olean",
+          "sha256": "20417be0c29d6ccae6237fd8d8fb579cb7c06a9a2beacf5eb3d8567bd82862ca"
+        }
+      ]
+    },
+    {
+      "id": "5eafdd4d-252f-49ff-ba2a-f1edc6cf87f2",
+      "command": "/private/tmp/rust-js-studio-proof/elan/toolchains/leanprover--lean4---v4.36.0/bin/lean",
+      "argv": [
+        "-DwarningAsError=true",
+        "--run",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/proof/RunAeneasScalar.lean",
+        "Counter",
+        "Refusal.wide",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/tmp/original_build/tmp31o57_rx/fixture/refused.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/tmp/original_build/tmp31o57_rx/fixture/refused.lean",
+        "dist/refused.json"
+      ],
+      "cwd": "/private/tmp/rust-js-studio-proof/aeneas-bundle/backends/lean",
+      "status": 1,
+      "signal": null,
+      "failureCategory": "admission/unsupported-width",
+      "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderrSha256": "d99bd457e57bc3b27c2cd626f5bf3fe2053fb7720b7a5b2a8d09ea9cc4154654",
+      "streams": {
+        "stdout": "",
+        "stderr": "uncaught exception: unsupported or erased nominal functional type: Aeneas.Std.U64\n"
+      },
+      "inputs": [
+        {
+          "path": "%SOURCE%/proof/RunAeneasScalar.lean",
+          "role": "lean-code",
+          "sha256": "62cd712bf02d2930d617880d85c44710b2a749ed6f5f4d9a904d0a40ea2bd1cd"
+        },
+        {
+          "path": "%TEMP:verify_compilation_unit.py:0%/fixture/Counter.lean",
+          "role": "lean-code",
+          "sha256": "c8c985e0fca35943b173445e8a1a5dc895d95a0ea4f1d307ab34ea3b6352a0a6"
+        }
+      ],
+      "imports": [
+        {
+          "module": "Counter",
+          "path": "%TEMP:verify_compilation_unit.py:0%/fixture/Counter.olean",
+          "sha256": "84191419732a744957f802a2118ba0500253b9fbfdcfa739a6aa3238e30c966c"
+        },
+        {
+          "module": "ExportAeneasScalar",
+          "path": "%STAGE%/ExportAeneasScalar.olean",
+          "sha256": "20417be0c29d6ccae6237fd8d8fb579cb7c06a9a2beacf5eb3d8567bd82862ca"
+        }
+      ]
+    }
+  ]
+}

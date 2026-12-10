@@ -112,3 +112,26 @@ test('captured PR36 foreign callee refuses only its exact source-owner diagnosti
  for(const message of resourceMessages){assert.throws(()=>requireAeneasExporterRejection({...original,stdout:message},'foreign callee',reason));assert.throws(()=>requireAeneasExporterRejection({...original,stderr:original.stderr+message},'foreign callee',reason));}
  for(const stderr of [original.stderr+'extra','uncaught exception: source declaration has no imported owner\n'])assert.throws(()=>requireAeneasExporterRejection({...original,stderr},'foreign callee',reason));
 });
+
+test('historical captured nominal refusals stay exact, scoped and distinct from old U64',()=>{
+ const receipt=JSON.parse(readFileSync(new URL('./fixtures/pr40-41-exporter-refusals.json',import.meta.url)));
+ const reasons=[{kind:'nominal-metadata',reason:'version'},{kind:'nominal-metadata',reason:'version'},{kind:'nominal-metadata',reason:'crate'},{kind:'nominal-metadata',reason:'duplicate'},...Array.from({length:3},()=>({kind:'erased-nominal',declaration:'EmptySource.Empty'})),{kind:'nominal-metadata',reason:'unknown-id'},{kind:'nominal-metadata',reason:'rust-path'},{kind:'nominal-metadata',reason:'module-name'},{kind:'erased-nominal',declaration:'EmptySource.Empty'},{kind:'erased-nominal',declaration:'EmptySource.Empty'}];
+ assert.equal(receipt.rows.length,15);
+ for(const row of receipt.rows){
+  const at=row.argv.indexOf('--run'),selected=row.argv[at+3];let reason;
+  if(selected==='Refusal.wide')reason={kind:'unsupported-nominal-u64'};
+  else if(selected==='RecordSource.empty')reason={kind:'erased-nominal',declaration:'RecordSource.Empty'};
+  else if(selected==='foreignRecord')reason={kind:'foreign-record'};
+  else {const input=row.argv.find(arg=>/bad-meta-\d+\.json$/.test(arg));const index=Number(input?.match(/bad-meta-(\d+)\.json$/)?.[1]);assert(Number.isInteger(index)&&index>=0&&index<reasons.length);reason=reasons[index];}
+  const result={status:row.status,signal:row.signal,...row.streams};
+  assert.equal(requireAeneasExporterRejection(result,'historical nominal',reason),result.stdout+result.stderr);
+  assert.throws(()=>requireLeanRejection(result));assert.throws(()=>requireKernelFalseClaim(result,'kernel'));
+  for(const status of [0,2,124,125,137,-9,null])assert.throws(()=>requireAeneasExporterRejection({...result,status},'nominal',reason));
+  for(const message of resourceMessages){assert.throws(()=>requireAeneasExporterRejection({...result,stdout:message},'nominal',reason));assert.throws(()=>requireAeneasExporterRejection({...result,stderr:result.stderr+message},'nominal',reason));}
+  assert.throws(()=>requireAeneasExporterRejection({...result,stderr:result.stderr+'extra'},'nominal',reason));
+  if(reason.declaration)assert.throws(()=>requireAeneasExporterRejection(result,'nominal',{...reason,declaration:'Wrong.Type'}));
+  if(reason.kind==='unsupported-nominal-u64')assert.throws(()=>requireAeneasExporterRejection(result,'nominal',{kind:'unsupported-u64'}));
+ }
+ assert.throws(()=>requireAeneasExporterRejection(recorded.cases[1].result,'old U64',{kind:'unsupported-nominal-u64'}));
+ for(const reason of ['constructor','__proto__','unknown'])assert.throws(()=>requireAeneasExporterRejection({status:1,signal:null,stdout:'',stderr:'uncaught exception: nominal metadata version mismatch\n'},'metadata',{kind:'nominal-metadata',reason}));
+});
