@@ -91,3 +91,36 @@ Publication/integration remains held for those shared completion changes and
 root review, then the unchanged complete gate on the final combined head.
 This setup change does not establish general extraction, TypeFact/heap,
 native-JavaScript/Oxc or minifier preservation.
+
+## Prepared reconciliation after85 and86
+
+The27a acceptance and all original receipts above remain historical records;
+they are not acceptance of this newly integrated scope. Private intermediate
+`77e81c06a256da180dd6e9e79cbbc5bd6805390b` merged exact85
+`5f6058f9b785edd78bc09ad66997ca616db77be1`. Five routine conflict files
+(CI documentation, exporter plumbing, loop driver, build wiring and Python unit
+driver) were resolved toward85's focused proof construction, immediate single
+source/JSON prints, complete closed inventories and strict negative timings.
+
+Reuse positives now call the shared requireSingleCompletion or
+requireClosedCompletion directly; closed count comes explicitly from the saved
+JSON functions array. No parallel completion API or fallback marker remains.
+Every individual per-request kernel and strict OS/logical-report distinction,
+public-product/nominal recovery and malformed-batch/output check is retained.
+
+Exact86 `b3878cee15eb450091d0ad67191b8e6e850ff3da` then merged cleanly as
+`f8cff8f2f45f65864f8992c943ecc6b276684d23`. Its only delta from85 is the
+approved three emitter common-prefix files; all55 protected model/reifier/
+completion/control/history inputs were unchanged by that merge. No other
+branch was merged. Original27a/738 checkpoints also have local archive refs.
+
+Preparation audits restore the exporter byte-exactly to86 after removing only
+55 Environment plumbing, including every generated focused proof string and
+both immediate single-root markers. Four strict Python helper ASTs, ten negative
+callsites, four direct Lean kernel expressions and all five shared completion
+CLI call expressions remain.79 Node and50 Python light tests plus syntax/diff
+checks pass. These are preparation results only: no new Lean/Cargo/Studio,
+source extraction, isolated-kernel acceptance, benchmark or full CI was run.
+Root must review/pin this final scope before fresh bounded acceptance and
+publication/full CI. The old35-unprinted-ledger limitation describes27a only;
+this new wiring requires both named single-root claims through the shared API.
