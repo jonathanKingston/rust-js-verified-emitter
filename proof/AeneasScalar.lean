@@ -3,9 +3,16 @@ import AeneasSourceTarget
 set_option Aeneas.customDoElab false
 namespace AeneasScalar
 open Aeneas Aeneas.Std
+-- Only existing fixed scalar and nominal-record element contracts are admitted.
+-- Pointer-width-dependent, nested-vector and reference elements remain refused.
+inductive VectorElement where
+  | u32 | u8 | bool | string | record (id : Nat)
+  deriving Repr, Inhabited, BEq
 inductive Scalar where
   | u32 | u8 | bool | unit | usize | bytes
   | record (id : Nat)
+  | string
+  | vector (element : VectorElement)
   deriving Repr, Inhabited, BEq
 inductive Value where
   | unit (value : Unit)
@@ -15,6 +22,19 @@ inductive Value where
   | record (id : Nat) (fields : List Value)
   | usize (value : Usize)
   | bytes (value : Slice U8)
+  | string (value : String)
+  | vector (element : VectorElement) (values : List Value)
+
+-- Immutable value view only: no pointer/capacity/element-alias information is
+-- erased from an admitted mutation, because no vector mutation is admitted.
+def encodeVector {α : Type} (element : VectorElement) (encode : α → Value)
+    (value : alloc.vec.Vec α) : Value :=
+  .vector element (value.val.map encode)
+
+@[simp] theorem encodeVector_new {α : Type} (element : VectorElement) (encode : α → Value) :
+    encodeVector element encode (alloc.vec.Vec.new α) = .vector element [] := by
+  rfl
+#print axioms encodeVector_new
 inductive ScalarExpr where
   | unit
   | param (index : Nat)
@@ -33,6 +53,7 @@ inductive ScalarExpr where
   | lessEqual (left right : ScalarExpr)
   | greaterEqual (left right : ScalarExpr)
   | byteSliceLength (slice : ScalarExpr)
+  | vectorEmpty (element : VectorElement)
   deriving Repr
 inductive Condition where
   | atom (value : ScalarExpr)
@@ -80,6 +101,7 @@ def castValue : Scalar → Value → Option Value
 
 def evalExpr (params locals : List Value) : ScalarExpr → Option Value
   | .unit => some (.unit ())
+  | .vectorEmpty element => some (.vector element [])
   | .param i => params[i]?
   | .local i => locals[i]?
   | .literal v => some (.uint (U32.ofNatCore v.val v.isLt))
@@ -166,7 +188,15 @@ end
 
 noncomputable def eval (tree : Tree) (params : List Value) : Result Value := evalWith params [] tree
 
-def encodeScalar : Scalar → String | .unit => "\"unit\"" | .u8 => "\"u8\"" | .u32 => "\"u32\"" | .usize => "\"usize\"" | .bytes => "\"byte_slice\"" | .bool => "\"bool\"" | .record id => "{\"record\":" ++ toString id ++ "}"
+def encodeVectorElement : VectorElement → String
+  | .u8 => "\"u8\"" | .u32 => "\"u32\"" | .bool => "\"bool\"" | .string => "\"string\""
+  | .record id => "{\"record\":" ++ toString id ++ "}"
+def encodeScalar : Scalar → String
+  | .unit => "\"unit\"" | .u8 => "\"u8\"" | .u32 => "\"u32\"" | .usize => "\"usize\""
+  | .bytes => "\"byte_slice\"" | .bool => "\"bool\"" | .string => "\"string\""
+  | .record id => "{\"record\":" ++ toString id ++ "}"
+  | .vector element => "{\"vector\":" ++ encodeVectorElement element ++ "}"
+
 
 -- Untrusted executable encoder. The pinned Lean compiler cannot generate native
 -- code for a nested recursor directly. Every emitted artifact is separately
@@ -189,6 +219,7 @@ def encodeExprRuntime : ScalarExpr → String
   | .lessEqual a b => "[\"less_equal\"," ++ encodeExprRuntime a ++ "," ++ encodeExprRuntime b ++ "]"
   | .greaterEqual a b => "[\"greater_equal\"," ++ encodeExprRuntime a ++ "," ++ encodeExprRuntime b ++ "]"
   | .byteSliceLength slice => "[\"byte_slice_len\"," ++ encodeExprRuntime slice ++ "]"
+  | .vectorEmpty element => "[\"vector_empty\"," ++ encodeVectorElement element ++ "]"
 
 -- Use the nested kernel recursor explicitly. Well-founded encoding through
 -- List.map changes definitional reduction and breaks existing rfl byte witnesses.
@@ -212,6 +243,7 @@ def encodeExpr : ScalarExpr → String :=
     (fun _ _ a b => "[\"less_equal\"," ++ a ++ "," ++ b ++ "]")
     (fun _ _ a b => "[\"greater_equal\"," ++ a ++ "," ++ b ++ "]")
     (fun _ slice => "[\"byte_slice_len\"," ++ slice ++ "]")
+    (fun element => "[\"vector_empty\"," ++ encodeVectorElement element ++ "]")
     [] (fun _ _ value rest => value :: rest)
 
 def encodeCondition : Condition → String

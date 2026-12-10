@@ -6,6 +6,9 @@ opaque kernel-checked equalities to avoid repeatedly normalizing a complete
 nested IR while checking document bytes. No executable/native decision oracle. -/
 namespace AeneasScalar
 
+theorem encodeExpr_vectorEmpty_bytes (element : VectorElement) :
+    encodeExpr (.vectorEmpty element) = "[\"vector_empty\"," ++ encodeVectorElement element ++ "]" := rfl
+
 theorem encodeExpr_equal_bytes (a b : ScalarExpr) :
     encodeExpr (.equal a b) = "[\"equal\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
 theorem encodeExpr_different_bytes (a b : ScalarExpr) :

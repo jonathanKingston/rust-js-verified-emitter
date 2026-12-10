@@ -8,7 +8,9 @@ import {requireKernelFalseClaim} from './lean_rejection.mjs';
 const receipt=JSON.parse(readFileSync(new URL('./fixtures/pr46-47-loop-adapter-refusals.json',import.meta.url)));
 const byteVariantText=readFileSync(new URL('./fixtures/pr64-loop-result-adapter-refusals.json',import.meta.url),'utf8');
 const byteVariant=JSON.parse(byteVariantText);
-const current=JSON.parse(readFileSync(new URL('./fixtures/scanner-loop-result-adapter-refusals.json',import.meta.url)));
+const sliceVariantText=readFileSync(new URL('./fixtures/scanner-loop-result-adapter-refusals.json',import.meta.url),'utf8');
+const sliceVariant=JSON.parse(sliceVariantText);
+const current=JSON.parse(readFileSync(new URL('./fixtures/vector-loop-result-adapter-refusals.json',import.meta.url)));
 const hash=text=>createHash('sha256').update(text).digest('hex');
 for(const [kind,row] of Object.entries(receipt.cases))test('exact retained loop adapter case '+kind,()=>{
  const file='/fresh/'+row.argv.at(-1).split('/').at(-1);
@@ -43,7 +45,9 @@ test('prior byte-variant result captures stay immutable and use strict refusal g
  checkResultCapture(byteVariant);
 });
 
-test('slice-aware result captures bind current model and positive source bytes',()=>{
+test('prior slice-aware captures remain immutable and strictly checked',()=>{assert.equal(hash(sliceVariantText),'233515471f28f17c32090448231a2362cdb12f5146ae9316400f0ddae8248ad4');checkResultCapture(sliceVariant);});
+
+test('vector-aware result captures bind current model and positive source bytes',()=>{
  assert.deepEqual(Object.keys(current.models).sort(),['AeneasEncoding','AeneasLoopResult','AeneasLoopState','AeneasScalar','AeneasSourceTarget','AeneasUnsigned']);
  for(const[model,row]of Object.entries(current.models))assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),row.sourceSha256);
  assert.equal(hash(readFileSync(new URL('../proof/AeneasLoopResultTests.lean',import.meta.url),'utf8')),current.positiveSourceSha256);

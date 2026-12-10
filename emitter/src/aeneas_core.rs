@@ -4,7 +4,7 @@ use core_ir as c;
 use serde::Deserialize;
 use serde_json::Value;
 mod source_provenance;
-pub(crate) use source_provenance::{SourceArtifacts, source_profile};
+pub(crate) use source_provenance::{source_profile, SourceArtifacts};
 use std::collections::BTreeMap;
 type Result<T> = std::result::Result<T, String>;
 #[derive(Deserialize, Clone, Copy)]
@@ -17,6 +17,7 @@ enum Primitive {
     #[serde(rename = "byte_slice")]
     ByteSlice,
     Bool,
+    String,
 }
 impl Primitive {
     fn core(self) -> c::Type {
@@ -27,6 +28,32 @@ impl Primitive {
             Self::Usize => c::Type::UInt(c::UInt::Usize),
             Self::ByteSlice => c::Type::ByteSlice,
             Self::Bool => c::Type::Bool,
+            Self::String => c::Type::String,
+        }
+    }
+}
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum ElementPrimitive {
+    U32,
+    U8,
+    Bool,
+    String,
+}
+#[derive(Deserialize, Clone, Copy)]
+#[serde(untagged, deny_unknown_fields)]
+enum Element {
+    Named(ElementPrimitive),
+    Record { record: usize },
+}
+impl Element {
+    fn core(self) -> c::VectorElement {
+        match self {
+            Self::Named(ElementPrimitive::U32) => c::VectorElement::UInt(c::UInt::U32),
+            Self::Named(ElementPrimitive::U8) => c::VectorElement::UInt(c::UInt::U8),
+            Self::Named(ElementPrimitive::Bool) => c::VectorElement::Bool,
+            Self::Named(ElementPrimitive::String) => c::VectorElement::String,
+            Self::Record { record } => c::VectorElement::Record(c::RecordId(record)),
         }
     }
 }
@@ -35,12 +62,14 @@ impl Primitive {
 enum Scalar {
     Named(Primitive),
     Record { record: usize },
+    Vector { vector: Element },
 }
 impl Scalar {
     fn core(self) -> c::Type {
         match self {
             Self::Named(ty) => ty.core(),
             Self::Record { record } => c::Type::Record(c::RecordId(record)),
+            Self::Vector { vector } => c::Type::Vector(vector.core()),
         }
     }
 }
@@ -137,6 +166,15 @@ impl Lower<'_> {
             .checked_sub(1)
             .ok_or("scalar expression budget exceeded")?;
         match parts(v)? {
+            ("vector_empty", [element]) => {
+                let element: Element = serde_json::from_value(element.clone())
+                    .map_err(|_| "unsupported vector element type")?;
+                let element = element.core();
+                Ok((
+                    self.push(out, c::Operation::VectorEmpty(element)),
+                    c::Type::Vector(element),
+                ))
+            }
             ("unit", []) => Ok((
                 self.push(out, c::Operation::Literal(c::Value::Unit)),
                 c::Type::Unit,

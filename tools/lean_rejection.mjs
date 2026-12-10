@@ -49,6 +49,18 @@ export function requireAeneasExporterRejection(result,label,reason) {
   let expected;let exact=false;
   switch(reason.kind){
     case 'unsupported-functional-effect': expected='unsupported functional operation/effect: ';break;
+    case 'functional-vector': {
+      assert.deepEqual(Reflect.ownKeys(reason).sort(),['kind','reason'],label+': invalid vector refusal reason');
+      const diagnostics={parameters:'functional vector parameters require a separate decoder',element:'unsupported functional vector element type',operations:'functional string/vector operations require separate lowering'};
+      assert(Object.hasOwn(diagnostics,reason.reason),label+': unknown vector refusal reason');
+      assert.equal(result?.stdout,'',label+': vector admission capture requires empty stdout');
+      expected=diagnostics[reason.reason];exact=true;break;
+    }
+    case 'source-no-unfolding':
+      assert.deepEqual(Reflect.ownKeys(reason),['kind'],label+': invalid unfolding refusal reason');
+      assert.equal(result?.stdout,'',label+': unfolding admission capture requires empty stdout');
+      expected='source has no unfolding theorem';exact=true;break;
+
     case 'unsupported-u64': expected='unsupported scalar signature: Aeneas.Std.U64';exact=true;break;
     case 'unsupported-nominal-u64': expected='unsupported or erased nominal functional type: Aeneas.Std.U64';exact=true;break;
     case 'foreign-record': expected='record is outside selected source module';exact=true;break;

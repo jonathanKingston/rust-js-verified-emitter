@@ -45,6 +45,7 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
   if ← isDefEq e (mkConst ``Aeneas.Std.U32) then return .u32
   if ← isDefEq e (mkConst ``Aeneas.Std.U8) then return .u8
   if ← isDefEq e (mkConst ``Bool) then return .bool
+  if ← isDefEq e (mkConst ``String) then return .string
   if ← isDefEq e (mkConst ``Aeneas.Std.Usize) then
     unless (← read).sourceTarget.isSome do
       throwError "unsupported or erased nominal functional type: {e}"
@@ -54,6 +55,13 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
       throwError "unsupported byte slice element type"
     unless (← read).sourceTarget.isSome do throwError "byte slice requires source target provenance"
     return .bytes
+  if head e ``Aeneas.Std.alloc.vec.Vec 1 then
+    let element ← scalar e.getAppArgs[0]! (fuel-1)
+    let element ← match element with
+      | .u32 => pure VectorElement.u32 | .u8 => pure .u8
+      | .bool => pure .bool | .string => pure .string | .record id => pure (.record id)
+      | _ => throwError "unsupported functional vector element type"
+    return .vector element
   -- Products are structural intermediate values, distinct from nominal records.
   -- Intern their admitted component types into the same immutable aggregate IR.
   let product ← withTransparency .reducible (whnf e)
@@ -106,7 +114,7 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
   modify (fun records => records.set! id ⟨declName, info.ctors.head!, fields, true, false, false⟩)
   return .record id
 private def isPlace : ScalarExpr → Bool
-  | .unit | .record _ [] | .param _ | .local _ => true
+  | .unit | .record _ [] | .vectorEmpty _ | .param _ | .local _ => true
   | .field _ _ base => isPlace base
   | _ => false
 -- Reconstruct only the types of already reified immutable operands. Unknown
@@ -124,6 +132,7 @@ private def operandType (ctx : List (Option (ScalarExpr × Scalar))) (value : Sc
       | _ => none) | throwError "missing local type fact"
     return ty
   | .record id _ => return .record id
+  | .vectorEmpty element => return .vector element
   | .field id index _ =>
     let some field := (← get)[id]!.fields[index]? | throwError "unknown aggregate field"
     return field.ty
@@ -134,6 +143,13 @@ private def operandType (ctx : List (Option (ScalarExpr × Scalar))) (value : Sc
   | .byteSliceLength _ => return .usize
   | .boolean _ | .equal .. | .different .. | .less .. | .greater .. | .lessEqual .. | .greaterEqual .. | .not _ => return .bool
 
+-- New text/vector types are value/codec groundwork, not an operation policy.
+private def refuseCollectionComparison (ctx : List (Option (ScalarExpr × Scalar)))
+    (left right : ScalarExpr) : ExportM Unit := do
+  for value in [left, right] do
+    match ← operandType ctx value with
+    | .string | .vector _ => throwError "functional string/vector operations require separate lowering"
+    | _ => pure ()
 -- Retain nominal/type reconstruction before admitting the two fixed widths.
 -- This checks only already reified operands, not general source preservation.
 private def matcherScalar (discrType : Expr) : ExportM Scalar := do
@@ -175,6 +191,12 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
     let value ← expression ctx (fuel-1) value (some ty)
     unless isPlace value do throwError "expression let requires an immutable place"
     return ← expression (some (value,ty) :: ctx) (fuel-1) body expected
+  if head e ``Aeneas.Std.alloc.vec.Vec.new 1 then
+    let .vector element ← scalar (← inferType e)
+      | throwError "expected typed Vec::new result"
+    if let some ty := expected then
+      unless ty == .vector element do throwError "Vec::new element type mismatch"
+    return .vectorEmpty element
   if e == mkConst ``Unit.unit then
     if let some (.record id) := expected then
       if (← get)[id]!.erased then return .record id []
@@ -210,8 +232,16 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
     if h : n < 4294967296 then return .literal ⟨n,h⟩ else throwError "u32 literal out of range"
   let a := e.getAppArgs
   if head e ``Bool.not 1 then return .not (← expression ctx (fuel-1) a[0]!)
-  if head e ``BEq.beq 4 then return .equal (← expression ctx (fuel-1) a[2]!) (← expression ctx (fuel-1) a[3]!)
-  if head e ``bne 4 then return .different (← expression ctx (fuel-1) a[2]!) (← expression ctx (fuel-1) a[3]!)
+  if head e ``BEq.beq 4 then
+    let left ← expression ctx (fuel-1) a[2]!
+    let right ← expression ctx (fuel-1) a[3]!
+    refuseCollectionComparison ctx left right
+    return .equal left right
+  if head e ``bne 4 then
+    let left ← expression ctx (fuel-1) a[2]!
+    let right ← expression ctx (fuel-1) a[3]!
+    refuseCollectionComparison ctx left right
+    return .different left right
   if head e ``Decidable.decide 2 then return ← proposition ctx (fuel-1) a[0]!
   if head e ``Prod.mk 4 then
     let .record id ← scalar (mkApp2 (mkConst ``Prod [.zero,.zero]) a[0]! a[1]!)
@@ -263,11 +293,28 @@ private partial def proposition (ctx : List (Option (ScalarExpr × Scalar))) (fu
       return ← expression ctx (fuel-1) a[1]!
     let left ← expression ctx (fuel-1) a[1]!
     let right ← expression ctx (fuel-1) a[2]!
+    refuseCollectionComparison ctx left right
     return if head e ``Eq 3 then .equal left right else .different left right
-  if head e ``LT.lt 4 then return .less (← expression ctx (fuel-1) a[2]!) (← expression ctx (fuel-1) a[3]!)
-  if head e ``GT.gt 4 then return .greater (← expression ctx (fuel-1) a[2]!) (← expression ctx (fuel-1) a[3]!)
-  if head e ``LE.le 4 then return .lessEqual (← expression ctx (fuel-1) a[2]!) (← expression ctx (fuel-1) a[3]!)
-  if head e ``GE.ge 4 then return .greaterEqual (← expression ctx (fuel-1) a[2]!) (← expression ctx (fuel-1) a[3]!)
+  if head e ``LT.lt 4 then
+    let left ← expression ctx (fuel-1) a[2]!
+    let right ← expression ctx (fuel-1) a[3]!
+    refuseCollectionComparison ctx left right
+    return .less left right
+  if head e ``GT.gt 4 then
+    let left ← expression ctx (fuel-1) a[2]!
+    let right ← expression ctx (fuel-1) a[3]!
+    refuseCollectionComparison ctx left right
+    return .greater left right
+  if head e ``LE.le 4 then
+    let left ← expression ctx (fuel-1) a[2]!
+    let right ← expression ctx (fuel-1) a[3]!
+    refuseCollectionComparison ctx left right
+    return .lessEqual left right
+  if head e ``GE.ge 4 then
+    let left ← expression ctx (fuel-1) a[2]!
+    let right ← expression ctx (fuel-1) a[3]!
+    refuseCollectionComparison ctx left right
+    return .greaterEqual left right
   throwError "unsupported scalar proposition: {e}"
 end
 private def condition (ctx : List (Option (ScalarExpr × Scalar))) (fuel : Nat) (e : Expr) : ExportM Condition := do
@@ -275,8 +322,16 @@ private def condition (ctx : List (Option (ScalarExpr × Scalar))) (fuel : Nat) 
   let a := e.getAppArgs
   if head e ``Eq 3 && a[0]! == mkConst ``Bool && a[2]! == mkConst ``Bool.true then
     return .atom (← expression ctx fuel a[1]!)
-  if head e ``LT.lt 4 then return .less (← expression ctx fuel a[2]!) (← expression ctx fuel a[3]!)
-  if head e ``GT.gt 4 then return .greater (← expression ctx fuel a[2]!) (← expression ctx fuel a[3]!)
+  if head e ``LT.lt 4 then
+    let left ← expression ctx fuel a[2]!
+    let right ← expression ctx fuel a[3]!
+    refuseCollectionComparison ctx left right
+    return .less left right
+  if head e ``GT.gt 4 then
+    let left ← expression ctx fuel a[2]!
+    let right ← expression ctx fuel a[3]!
+    refuseCollectionComparison ctx left right
+    return .greater left right
   return .atom (← proposition ctx fuel e)
 -- Aeneas may combine conditional assertions into pure Boolean formulas. Keep
 -- those formulas as control flow: no new scalar operation or eager effectful
@@ -396,9 +451,19 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
       signature := rest.instantiate1 arg
     return .call callee.toString arguments
   throwError "unsupported functional operation/effect: {e}"
-private def typeTerm : Scalar → String | .unit => ".unit" | .u8 => ".u8" | .u32 => ".u32" | .usize => ".usize" | .bytes => ".bytes" | .bool => ".bool" | .record id => s!"(.record {id})"
+private def elementTerm : VectorElement → String
+  | .u32 => ".u32" | .u8 => ".u8" | .bool => ".bool" | .string => ".string"
+  | .record id => s!"(.record {id})"
+private def elementScalar : VectorElement → Scalar
+  | .u32 => .u32 | .u8 => .u8 | .bool => .bool | .string => .string | .record id => .record id
+private def typeTerm : Scalar → String
+  | .unit => ".unit" | .u8 => ".u8" | .u32 => ".u32" | .usize => ".usize" | .bytes => ".bytes"
+  | .bool => ".bool" | .string => ".string" | .record id => s!"(.record {id})"
+  | .vector element => s!"(.vector {elementTerm element})"
+
 private def termExpr : ScalarExpr → String
   | .unit => ".unit"
+  | .vectorEmpty element => s!"(.vectorEmpty {elementTerm element})"
   | .param i => s!"(.param {i})"
   | .local i => s!"(.local {i})"
   | .literal v => s!"(.literal ⟨{v.val}, by decide⟩)"
@@ -445,11 +510,21 @@ end
 
 private partial def typeName (records : Array RecordInfo) : Scalar → String
   | .unit => "Unit" | .u8 => "U8" | .u32 => "U32" | .usize => "Usize" | .bytes => "(Slice U8)" | .bool => "Bool"
+  | .string => "_root_.String"
+  | .vector element => "(Aeneas.Std.alloc.vec.Vec " ++ typeName records (elementScalar element) ++ ")"
   | .record id =>
     let record := records[id]!
     if record.product then "(" ++ typeName records record.fields[0]!.ty ++ " × " ++ typeName records record.fields[1]!.ty ++ ")"
     else "_root_." ++ record.declName.toString
-private def valueCtor : Scalar → String | .unit => "Value.unit" | .u8 => "Value.byte" | .u32 => "Value.uint" | .usize => "Value.usize" | .bytes => "Value.bytes" | .bool => "Value.boolean" | .record id => s!"encodeRecord{id}"
+private def elementValueCtor : VectorElement → String
+  | .u32 => "Value.uint" | .u8 => "Value.byte" | .bool => "Value.boolean" | .string => "Value.string"
+  | .record id => s!"encodeRecord{id}"
+private def valueCtor : Scalar → String
+  | .unit => "Value.unit" | .u8 => "Value.byte" | .u32 => "Value.uint" | .usize => "Value.usize"
+  | .bytes => "Value.bytes" | .bool => "Value.boolean" | .string => "Value.string"
+  | .record id => s!"encodeRecord{id}"
+  | .vector element => "(encodeVector " ++ elementTerm element ++ " " ++ elementValueCtor element ++ ")"
+
 private partial def declaration (e t : Expr) (params : List Scalar := []) (calls := false) : ExportM (List Scalar × Scalar × Tree) := do
   match e.consumeMData, t.consumeMData with
   | .lam _ ty body .default, .forallE _ signatureTy rest .default =>
@@ -708,6 +783,7 @@ private structure ClosedDeclaration where
 private partial def decodePattern (records : Array RecordInfo) (ty : Scalar) (stem : String) (fuel := 256) : IO (String × String) := do
   if fuel == 0 then throw (IO.userError "record codec depth exceeded")
   match ty with
+  | .vector _ => throw (IO.userError "functional vector parameters require a separate decoder")
   | .record id =>
       let record := records[id]!
       let fields ← record.fields.toList.zipIdx |>.mapM (fun (field,index) => decodePattern records field.ty s!"{stem}f{index}" (fuel-1))
@@ -721,7 +797,7 @@ private def codecDefinitions (records : Array RecordInfo) : IO String := do
     let before := emitted.length
     for id in [:records.size] do
       let record := records[id]!
-      let ready := record.fields.all (fun f => match f.ty with | .record nested => emitted.contains nested | _ => true)
+      let ready := record.fields.all (fun f => match f.ty with | .record nested | .vector (.record nested) => emitted.contains nested | _ => true)
       if !emitted.contains id && ready then
         let values := record.fields.toList.map (fun f => valueCtor f.ty ++ " (_root_." ++ f.projection.toString ++ " value)")
         let binder := if record.fields.isEmpty then "_value" else "value"
@@ -737,6 +813,7 @@ private partial def hasProduct (records : Array RecordInfo) (ty : Scalar) (fuel 
   if fuel == 0 then true else
   match ty with
   | .record id => records[id]!.product || records[id]!.fields.any (fun field => hasProduct records field.ty (fuel-1))
+  | .vector (.record id) => hasProduct records (.record id) (fuel-1)
   | _ => false
 
 private partial def needsZeroCases (records : Array RecordInfo) (ty : Scalar) (fuel := 256) : Bool :=
@@ -833,6 +910,7 @@ private def SourceLoopShape.packText (shape : SourceLoopShape) (values : List St
     ("(" ++ a ++ "," ++ b ++ ")", offset)
 private partial def sourceOperand (records : Array RecordInfo) (params locals : List String) : ScalarExpr → String
   | .unit => "()"
+  | .vectorEmpty element => "(Aeneas.Std.alloc.vec.Vec.new " ++ typeName records (elementScalar element) ++ ")"
   | .param i => params[i]!
   | .local i => locals[i]!
   | .literal n => s!"({n.val}#u32)"
