@@ -94,7 +94,9 @@ impl Plan {
                     "conditional Vec drop is not proved vacuous after one record move".into(),
                 );
             };
-            if super::local_place_occurrences(raw, id) != 3 {
+            if super::local_place_occurrences(raw, id)
+                != 3 + super::vectors::length::loan_occurrences(raw, id, records)?
+            {
                 return Err(
                     "conditional Vec drop is not proved vacuous after one record move".into(),
                 );

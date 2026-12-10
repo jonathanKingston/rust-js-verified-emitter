@@ -181,6 +181,8 @@ pub enum Operation {
     },
     EnumDiscriminant(ValueId),
     VectorEmpty(VectorElement),
+    /// Number of elements of an already validated owned vector.
+    VectorLength(ValueId),
     StringFromStr(ValueId),
     StringAsStr(ValueId),
     ByteSliceLength(ValueId),
@@ -311,6 +313,7 @@ pub enum ValidationError {
         discriminant: u32,
     },
     ExpectedEnum(ValueId),
+    ExpectedVector(ValueId),
     CallArity {
         function: FunctionId,
         expected: usize,
@@ -542,6 +545,12 @@ fn operation_type(
                     .ok_or(ValidationError::UnknownRecord(id))?;
             }
             Type::Vector(element)
+        }
+        Operation::VectorLength(vector) => {
+            if !matches!(lookup(local, vector)?, Type::Vector(_)) {
+                return Err(ValidationError::ExpectedVector(vector));
+            }
+            Type::UInt(UInt::Usize)
         }
         Operation::StringFromStr(view) => {
             expect(local, view, Type::Str)?;
@@ -1112,6 +1121,15 @@ fn evaluate(
         | Operation::RecordShare(_) => unreachable!("storage uses explicit context dispatcher"),
         Operation::Call { .. } => unreachable!("calls use the explicit frame dispatcher"),
         Operation::VectorEmpty(element) => Value::vector(element, vec![]),
+        Operation::VectorLength(vector) => {
+            let Value::Vector { elements, .. } = &values[&vector] else {
+                unreachable!("validated vector operand");
+            };
+            Value::UInt {
+                ty: UInt::Usize,
+                value: elements.len() as u64,
+            }
+        }
         Operation::EnumConstruct {
             layout,
             discriminant,

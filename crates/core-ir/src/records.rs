@@ -152,6 +152,9 @@ pub(crate) fn check_value(
                 }
             }
             Value::Vector { element, elements } => {
+                if elements.len() as u128 >= crate::UInt::Usize.modulus(profile) {
+                    return Err(ValueError::Range);
+                }
                 work.extend(elements.iter().map(|value| (value, element.ty())));
             }
             Value::Enum {

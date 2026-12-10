@@ -199,6 +199,7 @@ pub(crate) fn lower_raw(
         return Err("scalar Core requires structured body".into());
     };
     let slice_plan = byte_slices::Plan::build(&body, &decl.body, &records.byte_intrinsics)?;
+    let vector_loans = vectors::length::Plan::build(&body, &decl.body, records)?;
     let mut locals = BTreeMap::new();
     for local in &body.locals.locals {
         if locals
@@ -206,6 +207,11 @@ pub(crate) fn lower_raw(
                 local.index,
                 if slice_plan.locals.contains(&local.index) {
                     c::Type::UInt(c::UInt::U8)
+                } else if vector_loans.locals.contains(&local.index) {
+                    let l::Type::Ref(_, inner, l::Mutability::Shared) = local.ty.get() else {
+                        return Err("planned Vec loan type mismatch".into());
+                    };
+                    records.ty(inner.get())?
                 } else {
                     records.ty(local.ty.get())?
                 },
@@ -233,6 +239,7 @@ pub(crate) fn lower_raw(
     let mut lower = Lower {
         slice_plan,
         moved_vectors,
+        vector_loans,
         locals,
         next: 0,
         blocks: vec![],
@@ -273,6 +280,7 @@ pub(crate) fn lower_raw(
 struct Lower<'a> {
     slice_plan: byte_slices::Plan,
     moved_vectors: moved_vectors::Plan,
+    vector_loans: vectors::length::Plan,
     records: &'a RecordContext<'a>,
     calls: &'a BTreeMap<l::Id, CallSignature>,
     locals: BTreeMap<l::Id, c::Type>,
@@ -342,6 +350,25 @@ impl Lower<'_> {
         env: &Env,
         out: &mut Vec<c::Instruction>,
     ) -> Result<(c::ValueId, c::Type)> {
+        if self.records.vectors.validate_len_call(call)? {
+            let [l::Operand::Move(place)] = call.call.args.as_slice() else {
+                unreachable!()
+            };
+            let l::PlaceKind::Local(id) = place.kind else {
+                return Err("Vec::len requires a planned local loan".into());
+            };
+            if !self.vector_loans.locals.contains(&id) {
+                return Err("unplanned Vec::len loan".into());
+            }
+            let (value, ty) = self.read_place(place, env, out)?;
+            if !matches!(ty, c::Type::Vector(_)) {
+                return Err("Vec::len operand is not a vector".into());
+            }
+            return Ok((
+                self.push(c::Operation::VectorLength(value), out),
+                c::Type::UInt(c::UInt::Usize),
+            ));
+        }
         if self.records.vectors.validate_new_call(call)? {
             self.check_unwind_storage(call)?;
             let c::Type::Vector(element) = self.locate(&call.dest)?.2 else {
@@ -466,6 +493,18 @@ impl Lower<'_> {
             }
             self.locate(base)?;
             return Ok((id, vec![], c::Type::UInt(c::UInt::U8)));
+        }
+        if let l::PlaceKind::Local(id) = p.kind
+            && self.vector_loans.locals.contains(&id)
+        {
+            let l::Type::Ref(_, inner, l::Mutability::Shared) = p.ty.get() else {
+                return Err("planned Vec loan type mismatch".into());
+            };
+            let expected = self.records.ty(inner.get())?;
+            if self.locals.get(&id) != Some(&expected) {
+                return Err("planned Vec loan type mismatch".into());
+            }
+            return Ok((id, vec![], expected));
         }
         let expected = self.records.ty(p.ty.get())?;
         match &p.kind {
@@ -621,6 +660,11 @@ impl Lower<'_> {
     ) -> Result<(c::ValueId, c::Type)> {
         match r {
             l::Rvalue::Ref(b) if self.records.shared_profile.is_some() => {
+                if self.records.vectors.element(b.place.ty.get())?.is_some() {
+                    vectors::length::check_borrow(b, self.records)?;
+                    let (value, ty) = self.read_place(&b.place, env, out)?;
+                    return Ok((self.push(c::Operation::Copy(value), out), ty));
+                }
                 if promoted_str::is_str(b.place.ty.get())
                     && matches!(b.place.kind, l::PlaceKind::Global(_))
                 {
@@ -1093,6 +1137,12 @@ fn scan_at(block: &l::Block, depth: usize, records: &RecordContext<'_>) -> Resul
                 }
             }
             l::StatementKind::Assign(_, l::Rvalue::Ref(b))
+                if records.shared_profile.is_some()
+                    && records.vectors.element(b.place.ty.get())?.is_some() =>
+            {
+                vectors::length::check_borrow(b, records)?;
+            }
+            l::StatementKind::Assign(_, l::Rvalue::Ref(b))
                 if records.shared_profile.is_some() && promoted_str::is_str(b.place.ty.get()) =>
             {
                 if matches!(b.place.kind, l::PlaceKind::Global(_)) {
@@ -1115,7 +1165,8 @@ fn scan_at(block: &l::Block, depth: usize, records: &RecordContext<'_>) -> Resul
                 .vectors
                 .validate_conditional_drop(place, fn_ptr, kind, on_unwind)? => {}
             l::StatementKind::Call(call) => {
-                if !records.vectors.validate_new_call(call)?
+                if !records.vectors.validate_len_call(call)?
+                    && !records.vectors.validate_new_call(call)?
                     && !records.owned_text.validate_from_str_call(call)?
                     && byte_slices::intrinsic(call, intrinsics)?.is_none()
                 {
@@ -1187,6 +1238,7 @@ mod dispatch_tests {
         let env = BTreeMap::from([(1, (p, t))]);
         let mut lower = Lower {
             slice_plan: byte_slices::Plan::default(),
+            vector_loans: Default::default(),
             moved_vectors: moved_vectors::Plan::default(),
             calls: &BTreeMap::new(),
             records: &RecordContext::default(),

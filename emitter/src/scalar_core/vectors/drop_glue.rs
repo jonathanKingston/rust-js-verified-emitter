@@ -69,6 +69,18 @@ impl Intrinsics {
         kind: &Value,
         on_unwind: &Value,
     ) -> Result<bool> {
+        if !self.validate_drop_metadata(place, function, kind)? {
+            return Ok(false);
+        }
+        super::super::moved_vectors::check_unwind(on_unwind)?;
+        Ok(true)
+    }
+    pub(super) fn validate_drop_metadata(
+        &self,
+        place: &l::Place,
+        function: &Value,
+        kind: &Value,
+    ) -> Result<bool> {
         let Some(element) = self.element_json(place.ty.get())? else {
             return Ok(false);
         };
@@ -98,7 +110,6 @@ impl Intrinsics {
         {
             return Err("conditional Vec drop instantiation mismatch".into());
         }
-        super::super::moved_vectors::check_unwind(on_unwind)?;
         Ok(true)
     }
 }
