@@ -5,11 +5,13 @@ import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {requireLeanRejection} from './lean_rejection.mjs';
 const receipt=JSON.parse(readFileSync(new URL('./fixtures/pr46-47-loop-adapter-refusals.json',import.meta.url)));
+const current=JSON.parse(readFileSync(new URL('./fixtures/pr64-loop-result-adapter-refusals.json',import.meta.url)));
 const hash=text=>createHash('sha256').update(text).digest('hex');
 export function requireLoopAdapterRejection(result,kind,file,mutatedSource) {
  assert(Object.hasOwn(receipt.cases,kind),'unknown loop adapter mutation');
- const captured=receipt.cases[kind];
- assert.equal(mutatedSource,captured.mutatedSource,'loop adapter source differs from captured case');
+ const candidates=[receipt.cases[kind],...(Object.hasOwn(current.cases,kind)?[current.cases[kind]]:[])];
+ const captured=candidates.find(row=>row.mutatedSource===mutatedSource);
+ assert(captured,'loop adapter source differs from every exact captured case');
  const input=captured.inputHashes.find(input=>input.path===captured.argv.at(-1));
  assert(input,'missing loop adapter source identity');assert.equal(hash(mutatedSource),input.sha256,'loop adapter source hash mismatch');
  requireLeanRejection(result,'Loop adapter '+kind);

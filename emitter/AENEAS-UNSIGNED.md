@@ -46,11 +46,14 @@ from a completed native run report; certificate-only runs cannot publish them.
 The prepared browser inventory has **17** documents here (including synthetic
 Core unsigned and Aeneas source unsigned); the independent LLBC source port adds
 its own document later. This is inventory only, not a browser/full-gate pass.
-No current port Rust/Lean/native/browser/full verification has run. The combined
-light suite currently detects that the required new rejecting `Value.byte` case
-changes two handwritten loop-result adapter source identities. Historical
-receipts stay unchanged; fresh matching positive checks and exact negative
-captures are required before the current fixture can be updated. The controls
+Focused current capture on prepared `99b58e7` compiled five current models at
+4GB/j1/async=false/warnings and audited all 53 public theorem ledgers with
+standard axioms only. The retained actual f1b loop source was hash-bound and
+recompiled; no fresh extraction is claimed. Each changed loop-result mutation
+has its own fresh complete four-ledger positive and actual normal-exit1 negative
+capture. The current fixture is separate from the unchanged historical receipt.
+This is not full source64/native/browser/full-gate acceptance. The separate
+shared precursor and fresh 13-function/707-observation acceptance remain pending. The controls
 below are historical cohorts with their original source identities and counts.
 The new guard-process/text tests are synthetic controls, not Lean proof evidence.
 
