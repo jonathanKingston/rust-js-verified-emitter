@@ -3,6 +3,8 @@
 use core_ir as c;
 use serde::Deserialize;
 use serde_json::Value;
+mod source_provenance;
+pub(crate) use source_provenance::{SourceArtifacts, source_profile};
 use std::collections::BTreeMap;
 type Result<T> = std::result::Result<T, String>;
 #[derive(Deserialize, Clone, Copy)]
@@ -11,6 +13,9 @@ enum Primitive {
     Unit,
     U32,
     U8,
+    Usize,
+    #[serde(rename = "byte_slice")]
+    ByteSlice,
     Bool,
 }
 impl Primitive {
@@ -19,6 +24,8 @@ impl Primitive {
             Self::Unit => c::Type::Unit,
             Self::U32 => c::Type::UInt(c::UInt::U32),
             Self::U8 => c::Type::UInt(c::UInt::U8),
+            Self::Usize => c::Type::UInt(c::UInt::Usize),
+            Self::ByteSlice => c::Type::ByteSlice,
             Self::Bool => c::Type::Bool,
         }
     }
@@ -64,6 +71,8 @@ struct Document {
     functions: Vec<Declaration>,
     #[serde(default)]
     records: Vec<Record>,
+    #[serde(default)]
+    source_target: Option<source_provenance::SourceTarget>,
 }
 fn parts(v: &Value) -> Result<(&str, &[Value])> {
     let a = v.as_array().ok_or("expected tagged array")?;
@@ -520,6 +529,15 @@ pub fn lower(bytes: &[u8], roots: &[String]) -> Result<Vec<c::ValidatedFunction>
 
 pub fn lower_unit(bytes: &[u8], roots: &[String]) -> Result<Vec<c::Function>> {
     let program = lower_program(bytes, roots)?;
+    if program.functions.iter().any(|function| {
+        function
+            .parameters
+            .iter()
+            .chain(std::iter::once(&function.result))
+            .any(|ty| matches!(ty, c::Type::ByteSlice | c::Type::UInt(c::UInt::Usize)))
+    }) {
+        return Err("pointer-aware Aeneas requires validated whole-unit source artifacts".into());
+    }
     if !program.records.is_empty() {
         return Err("functional record functions require whole-unit layout validation".into());
     }
@@ -629,6 +647,33 @@ pub(crate) fn lower_program(bytes: &[u8], roots: &[String]) -> Result<crate::com
             }
         }
         index += 1;
+    }
+    // Initial pointer-aware slice admission does not expose usize or nested
+    // borrowed slices through public results/records. Direct byte-view inputs
+    // are checked by the shared Core/backend boundary.
+    for root in roots {
+        let declaration = declarations.get(root).ok_or("missing functional root")?;
+        if declaration
+            .parameters
+            .iter()
+            .any(|ty| matches!(ty, Scalar::Named(Primitive::Usize)))
+            || matches!(
+                declaration.result,
+                Scalar::Named(Primitive::Usize | Primitive::ByteSlice)
+            )
+        {
+            return Err("public Aeneas usize/slice results are outside current admission".into());
+        }
+    }
+    if doc.records.iter().any(|record| {
+        record.fields.iter().any(|field| {
+            matches!(
+                field.ty,
+                Scalar::Named(Primitive::Usize | Primitive::ByteSlice)
+            )
+        })
+    }) {
+        return Err("pointer-aware Aeneas aggregate fields are outside current admission".into());
     }
     let calls = order
         .iter()
