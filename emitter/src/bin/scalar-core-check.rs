@@ -9,6 +9,9 @@ fn scalar_output(value: Value) -> Result<String, Box<dyn Error>> {
     match value {
         Value::UInt { value, .. } => Ok(value.to_string()),
         Value::Bool(value) => Ok(value.to_string()),
+        Value::Array(_) => {
+            Err("scalar-core-check supports only u32/bool results; Array result refused".into())
+        }
         Value::RecordRef(_) => {
             Err("scalar-core-check supports only u32/bool results; RecordRef result refused".into())
         }
@@ -126,6 +129,15 @@ mod tests {
                 .unwrap_err()
                 .to_string(),
             "scalar-core-check supports only u32/bool results; RecordRef result refused"
+        );
+    }
+    #[test]
+    fn array_output_is_an_explicit_refusal() {
+        assert_eq!(
+            scalar_output(Value::array(UInt::U8, vec![]))
+                .unwrap_err()
+                .to_string(),
+            "scalar-core-check supports only u32/bool results; Array result refused"
         );
     }
     #[test]

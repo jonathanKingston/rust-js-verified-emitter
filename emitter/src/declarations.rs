@@ -21,6 +21,9 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
         .collect();
     let ty = |ty| -> Result<String, String> {
         Ok(match ty {
+            Type::Array { .. } => {
+                return Err("array declarations require separate backend admission".into());
+            }
             Type::UInt(UInt::U8 | UInt::U32) => "number".into(),
             Type::UInt(UInt::Usize) => match unit.profile() {
                 core_ir::PointerWidth::Bits32 => "number",
@@ -61,6 +64,9 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
             .iter()
             .enumerate()
             .map(|(index, t)| {
+                if matches!(t, Type::Array { .. }) {
+                    return Err("array declarations require separate backend admission".into());
+                }
                 if !matches!(t, Type::UInt(_) | Type::Bool) {
                     return Err("public declaration requires admitted scalar parameters".into());
                 }
