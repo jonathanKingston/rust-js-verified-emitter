@@ -269,7 +269,9 @@ fn booleans_comparisons_copy_and_not_preserve_types() {
             .validate(PointerWidth::Bits64)
             .unwrap();
             let (a, b) = match ty {
-                Type::Record(_) | Type::RecordRef { .. } => unreachable!("scalar-only test table"),
+                Type::ByteSlice | Type::Record(_) | Type::RecordRef { .. } => {
+                    unreachable!("scalar-only test table")
+                }
                 Type::Unit => (Value::Unit, Value::Unit),
                 Type::Bool => (Value::Bool(false), Value::Bool(true)),
                 Type::UInt(ty) => (int(ty, 1), int(ty, 2)),
