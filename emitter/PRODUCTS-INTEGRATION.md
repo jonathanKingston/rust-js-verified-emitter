@@ -92,10 +92,16 @@ captured refusals, using the central mandatory success guard and exact observed
 refusal catalogue. Every stale module/JSON/certificate blocks all processes;
 raw module/kernel/refusal outputs and statuses are retained. A fixture-only
 `fixture_ready : True` ledger makes even its module compilation completion
-explicit. This ledger and durable wiring were added after the frozen run; only
-mocked-process functional tests have run for the wiring, and its fresh kernel
-execution remains for the combined CI gate. The extracted Rust, exporter,
-models and 400-case proof/runtime artifacts remain byte-identical to 9332d91.
+explicit. These additions passed a separate fresh durable-driver run at
+`1a1590c9d1476ad96cd46f8af2dceb4f1ff1f415` (tree
+`c72bbe0bf2dbf220ded3ae9dabb3863a2be8891a`): the axiom-free fixture-ready
+ledger, both full positive certificates (three/five claims), and all three exact
+refusals. All eight Lean invocations and both diagnostic streams were retained;
+70 archived files were fully content-verified. This run is handwritten/synthetic
+alias evidence, not another extracted 400-case cohort. The extracted Rust,
+exporter, models and 400-case proof/runtime artifacts remain byte-identical to
+9332d91. All 57 lightweight rejection/certificate/driver tests also passed.
+The final combined full CI gate remains pending the foundation train.
 
 ## Remaining integration
 
