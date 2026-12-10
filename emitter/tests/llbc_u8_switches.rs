@@ -132,7 +132,7 @@ fn malformed_u8_tags_subjects_and_arms_refuse_in_original_live_dead_and_cfg_sour
                     sw["data"]["branches"][0][0]["Untagged"]["ty"] = ty("U32");
                     "mistyped u8 switch tag"
                 }
-                6 | 7 | 8 => {
+                6..=8 => {
                     sw["data"]["branches"][0][0]["Untagged"]["kind"]["Integer"]["Unsigned"][1] =
                         json!(["256", "-1", "1.5"][case - 6]);
                     "invalid u8 switch tag"
