@@ -55,8 +55,16 @@ end ByteMatchMalformed
 run_meta Lean.logInfo "BYTE MATCH MALFORMED INPUT MODULE COMPLETE"
 `);
  const compiled=invoke('compile-malformed','lean',[...flags,'--root='+out,'-o',join(out,'Malformed.olean'),malformed]);requireLeanSuccess(compiled,'Synthetic malformed input module','BYTE MATCH MALFORMED INPUT MODULE COMPLETE');assert(existsSync(join(out,'Malformed.olean')));
- for(const name of['range','dead_range']){const json=join(out,name+'.json'),cert=join(out,name+'.lean');requireAbsent([json,cert],name+' before');const result=invoke(name,'lean',exportArgs('Malformed','ByteMatchMalformed.'+name,json,cert));requireAbsent([json,cert],name+' after');if(options.includes('--capture-only')){assert.equal(result.error,undefined);assert.equal(result.signal,null);assert.equal(result.status,1);}else requireAeneasExporterRejection(result,name,{kind:'u8-pattern-range'});}
- if(options.includes('--capture-only')){report.captureOnly=true;save();console.log('U8 ADMISSION DIAGNOSTIC CAPTURED '+out);process.exit(0);}
+ // Typed Lean BitVec patterns wrap before reification. These are genuine
+ // kernel-positive controls for synthetic Lean only, not Rust256u8 admission.
+ for(const name of['range','dead_range']){
+  const json=join(out,name+'.json'),cert=join(out,name+'.lean');requireAbsent([json,cert],name+' before');
+  run(name,'lean',exportArgs('Malformed','ByteMatchMalformed.'+name,json,cert));
+  assert(existsSync(json)&&existsSync(cert));const text=readFileSync(json,'utf8');
+  assert(text.includes('["byte_literal",0]'));assert(!text.includes('["byte_literal",256]'));
+  requireClosedCompletion(invoke(name+'-whole','lean',[...flags,cert]),readFileSync(cert,'utf8'),'Synthetic typed wrapped pattern '+name,1);
+ }
+ if(options.includes('--capture-only')){report.captureOnly=true;report.syntheticWrappedSourcePositives=2;save();console.log('U8 NORMALIZED PATTERN CAPTURED '+out);process.exit(0);}
  const doc=join(out,'unit.json'),cert=join(out,'Artifact.lean');run('export','lean',exportArgs('ByteMatches',names.map(n=>'ByteMatchSource.'+n).join(','),doc,cert));
  const json=readFileSync(doc,'utf8'),proof=readFileSync(cert,'utf8'),document=JSON.parse(json);assert.equal(document.functions.length,5);assert.deepEqual(document.functions.map(f=>f.name),names.map(n=>'ByteMatchSource.'+n));
  requireClosedCompletion(invoke('whole','lean',[...flags,cert]),proof,'Whole byte-match source/byte certificate',5);

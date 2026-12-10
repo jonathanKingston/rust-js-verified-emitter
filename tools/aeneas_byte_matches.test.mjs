@@ -52,5 +52,5 @@ test('broader source cohort keeps exhaustive contexts and mandatory causal/refus
  for(const name of names.slice(0,4))for(let byte=0;byte<256;byte++)assert(requests.some(([n,args])=>n===name&&args[0]===byte));
  for(let byte=0;byte<256;byte++)for(const count of[0,1,2,7])assert(requests.some(([n,args])=>n==='looping'&&args[0]===byte&&args[1]===count));
  const harness=read('tools/aeneas_byte_matches.mjs');for(const guard of['requireClosedCompletion','requireKernelFalseClaim','requireAeneasExporterRejection','requireAbsent','runUnsignedRefusal','mutateProgramCertificate','withoutSourceProofs','--capture-only','report.captureOnly=true'])assert(harness.includes(guard),guard);
- assert(harness.indexOf('report.captureOnly=true')<harness.indexOf('report.complete=true'));
+ assert(harness.indexOf('report.captureOnly=true')<harness.indexOf('report.complete=true'));assert(!harness.includes("kind:'u8-pattern-range'"));assert(harness.includes("assert(!text.includes('[\"byte_literal\",256]'))"));
 });
