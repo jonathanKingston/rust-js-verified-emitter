@@ -22,3 +22,7 @@ pub fn zero() -> u32 {
 pub fn empty_filter() -> Filter {
     Filter::All
 }
+
+pub fn accepts_filter(filter: Filter) -> u32 {
+    filter as u32
+}

@@ -40,8 +40,20 @@ assert.equal(module.status(), 7);
 assert.equal(readFileSync(output, 'utf8').match(/const \$s\d+_value = \[\];/g)?.length, 2);
 assert.match(readFileSync(join(directory, 'unit.d.mts'), 'utf8'),
   /^type \$Record0 = \{ "title": string \};\nexport function status\(\): number;\n$/);
-exportsFor('empty_words', 0);
-refuse('public-vector', llbc, 'UnsupportedSignature');
+for (const [name, index, element] of [['empty_words', 0, 'number'], ['empty_tasks', 1, '$Record0']]) {
+  exportsFor(name, index);
+  const out = join(directory, name + '.mjs');
+  const published = compile(llbc, out);
+  assert.equal(published.error, undefined);
+  assert.equal(published.signal, null);
+  assert.equal(published.status, 0, published.stderr);
+  const { [name]: empty } = await import(pathToFileURL(out));
+  const first = empty();
+  assert.deepEqual(first, []);
+  assert.notStrictEqual(first, empty());
+  assert.equal(readFileSync(join(directory, name + '.d.mts'), 'utf8'),
+    'type $Record0 = { "title": string };\nexport function ' + name + '(): Array<' + element + '>;\n');
+}
 exportsFor('status', 2);
 
 const source = JSON.parse(readFileSync(llbc, 'utf8'));
@@ -75,4 +87,4 @@ for (const [label, reason, mutate] of mutations) {
   writeFileSync(input, JSON.stringify(document));
   refuse(label, input, reason);
 }
-console.log('LLBC Vec::new: fresh scalar and record constructors, private ABI and seven exact refusals');
+console.log('LLBC Vec::new: fresh scalar and record constructors, owned returns and six exact refusals');
