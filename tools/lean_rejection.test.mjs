@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {readFileSync} from 'node:fs';
-import {requireLeanRejection,requireAeneasExporterRejection,requireKernelFalseClaim} from './lean_rejection.mjs';
+import {requireLeanRejection,requireAeneasExporterRejection,requireKernelFalseClaim,requireProcessSuccess,requireLeanSuccess} from './lean_rejection.mjs';
 const failure = {status: 1, signal: null, stdout: 'Artifact.lean:1:0: error: Tactic `rfl` failed', stderr: ''};
 const resourceMessages = [
   'maximum number of heartbeats (4000000) has been reached',
@@ -161,4 +161,24 @@ test('captured trait-table refusals bind the repaired checker and remain closed'
   assert.throws(()=>requireAeneasExporterRejection({...result,stderr:result.stderr+'unexpected'},row.label,row.expected));
  }
  for(const reason of ['constructor','__proto__','unknown'])assert.throws(()=>requireAeneasExporterRejection({status:1,signal:null,stdout:'',stderr:'uncaught exception: nominal metadata requires trait implementation table\n'},'trait metadata',{kind:'nominal-trait-metadata',reason}));
+});
+
+
+test('generic process success and proof completion stay distinct',()=>{
+ const command={status:0,signal:null,stdout:'',stderr:''};
+ assert.equal(requireProcessSuccess(command,'silent native command'),'');
+ assert.throws(()=>requireLeanSuccess(command,'proof'));
+ assert.throws(()=>requireLeanSuccess(command,'proof','EXPECTED COMPLETE'));
+ const proof={...command,stdout:'EXPECTED COMPLETE\n'};
+ assert.equal(requireLeanSuccess(proof,'proof','EXPECTED COMPLETE'),proof.stdout);
+ assert.throws(()=>requireLeanSuccess({...proof,stderr:'sorryAx'},'proof','EXPECTED COMPLETE'));
+ for(const result of [{...command,error:new Error('spawn')},{...command,signal:'SIGTERM'},
+     ...[1,2,124,125,137,null].map(status=>({...command,status}))]){
+  assert.throws(()=>requireProcessSuccess(result));
+  assert.throws(()=>requireLeanSuccess({...result,stdout:proof.stdout},'proof','EXPECTED COMPLETE'));
+ }
+ for(const message of resourceMessages)for(const stream of ['stdout','stderr']){
+  assert.throws(()=>requireProcessSuccess({...command,[stream]:message}));
+  assert.throws(()=>requireLeanSuccess({...proof,[stream]:proof[stream]+message},'proof','EXPECTED COMPLETE'));
+ }
 });

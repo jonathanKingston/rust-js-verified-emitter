@@ -3,12 +3,17 @@ use core_ir::{FunctionId, UInt, Value};
 use llbc_emit_js::{compilation, declarations};
 use serde_json::{Value as Json, json};
 fn fixture(kind: &str) -> Json {
-    serde_json::from_str(match kind {
+    let mut source: Json = serde_json::from_str(match kind {
         "u32" => include_str!("fixtures/switches/u32.llbc"),
         "bool" => include_str!("fixtures/switches/bool.llbc"),
         _ => unreachable!(),
     })
-    .unwrap()
+    .unwrap();
+    // Historical handbuilt schema fixtures predate mandatory target metadata.
+    // Preserve the frozen inputs while making this synthetic profile explicit.
+    source["translated"]["target_information"] =
+        json!([{"key":"synthetic64","value":{"target_pointer_size":8}}]);
+    source
 }
 fn statements(source: &mut Json) -> &mut Vec<Json> {
     source["translated"]["fun_decls"][0]["body"]["Structured"]["body"]["statements"]

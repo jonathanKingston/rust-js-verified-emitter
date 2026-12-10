@@ -13,15 +13,26 @@ pub(crate) fn ty(t: &l::Type) -> Result<c::Type> {
     match t {
         l::Type::Adt(adt) if unit_adt(adt) => Ok(c::Type::Unit),
         l::Type::Scalar(l::Scalar::Bool) => Ok(c::Type::Bool),
-        l::Type::Scalar(l::Scalar::Integer(l::IntegerType::Unsigned(w))) if w == "U32" => {
-            Ok(c::Type::UInt(c::UInt::U32))
+        l::Type::Scalar(l::Scalar::Integer(l::IntegerType::Unsigned(w))) => {
+            Ok(c::Type::UInt(unsigned(w)?))
         }
-        _ => Err("scalar Core supports only u32/bool/unit".into()),
+        _ => Err("scalar Core supports only u8/u32/usize/bool/unit".into()),
+    }
+}
+
+fn unsigned(width: &str) -> Result<c::UInt> {
+    match width {
+        "U8" => Ok(c::UInt::U8),
+        "U32" => Ok(c::UInt::U32),
+        "Usize" => Ok(c::UInt::Usize),
+        _ => Err("unsupported unsigned width".into()),
     }
 }
 
 #[derive(Default)]
 pub(crate) struct RecordContext {
+    // None retains the legacy selected-kernel admission, not a public usize ABI.
+    pub shared_profile: Option<c::PointerWidth>,
     pub ids: BTreeMap<l::Id, c::RecordId>,
     pub layouts: Vec<c::RecordLayout>,
 }
@@ -41,7 +52,44 @@ impl RecordContext {
         {
             return Ok(c::Type::Record(self.adt(adt)?));
         }
-        ty(t)
+        let ty = ty(t)?;
+        if self.shared_profile.is_none()
+            && matches!(ty, c::Type::UInt(c::UInt::U8 | c::UInt::Usize))
+        {
+            return Err("legacy scalar Core supports only u32/bool/unit".into());
+        }
+        Ok(ty)
+    }
+    fn constant(&self, value: &l::Constant) -> Result<c::Value> {
+        let ty = self.ty(value.ty.get())?;
+        match &value.kind {
+            l::ConstantKind::Bool(b) if ty == c::Type::Bool => Ok(c::Value::Bool(*b)),
+            l::ConstantKind::Integer(l::IntegerConstant::Unsigned(width, text)) => {
+                let kind = unsigned(width)?;
+                if ty != c::Type::UInt(kind)
+                    || text.is_empty()
+                    || !text.bytes().all(|c| c.is_ascii_digit())
+                {
+                    return Err("mistyped or malformed unsigned literal".into());
+                }
+                let value = text
+                    .parse::<u64>()
+                    .map_err(|_| "invalid unsigned literal")?;
+                let max = match (kind, self.shared_profile) {
+                    (c::UInt::U8, _) => u8::MAX.into(),
+                    (c::UInt::U32, _) | (c::UInt::Usize, Some(c::PointerWidth::Bits32)) => {
+                        u32::MAX.into()
+                    }
+                    (c::UInt::Usize, Some(c::PointerWidth::Bits64)) => u64::MAX,
+                    _ => return Err("usize requires an explicit shared profile".into()),
+                };
+                if value > max {
+                    return Err("unsigned literal exceeds source width".into());
+                }
+                Ok(c::Value::UInt { ty: kind, value })
+            }
+            _ => Err("scalar Core refuses constant".into()),
+        }
     }
 }
 
@@ -387,18 +435,7 @@ impl Lower<'_> {
             l::Operand::Const(v) => {
                 let v = v.get();
                 let t = self.records.ty(v.ty.get())?;
-                let value = match &v.kind {
-                    l::ConstantKind::Bool(b) if t == c::Type::Bool => c::Value::Bool(*b),
-                    l::ConstantKind::Integer(l::IntegerConstant::Unsigned(w, n))
-                        if w == "U32" && t == c::Type::UInt(c::UInt::U32) =>
-                    {
-                        c::Value::UInt {
-                            ty: c::UInt::U32,
-                            value: n.parse::<u32>().map_err(|_| "invalid u32 literal")?.into(),
-                        }
-                    }
-                    _ => return Err("scalar Core refuses constant".into()),
-                };
+                let value = self.records.constant(v)?;
                 Ok((self.push(c::Operation::Literal(value), out), t))
             }
         }
@@ -444,6 +481,21 @@ impl Lower<'_> {
                 let (v, t) = self.operand(o, env, out)?;
                 Ok((self.push(c::Operation::Copy(v), out), t))
             }
+            l::Rvalue::UnaryOp(l::UnaryOp::Cast(target), o)
+                if self.records.shared_profile.is_some() =>
+            {
+                let (value, source) = self.operand(o, env, out)?;
+                let c::Type::UInt(target) = self.records.ty(target)? else {
+                    return Err("unsigned cast requires an unsigned target".into());
+                };
+                if !matches!(source, c::Type::UInt(_)) {
+                    return Err("unsigned cast requires an unsigned source".into());
+                }
+                Ok((
+                    self.push(c::Operation::Cast { value, target }, out),
+                    c::Type::UInt(target),
+                ))
+            }
             l::Rvalue::UnaryOp(l::UnaryOp::Not, o) => {
                 let (v, t) = self.operand(o, env, out)?;
                 if t != c::Type::Bool {
@@ -476,14 +528,26 @@ impl Lower<'_> {
                             at,
                         )
                     }
-                    l::BinaryOp::Eq | l::BinaryOp::Ne | l::BinaryOp::Lt | l::BinaryOp::Gt => {
-                        if !matches!(at, c::Type::Bool | c::Type::UInt(c::UInt::U32)) {
-                            return Err("scalar comparison requires u32 or bool".into());
+                    l::BinaryOp::Eq
+                    | l::BinaryOp::Ne
+                    | l::BinaryOp::Lt
+                    | l::BinaryOp::Gt
+                    | l::BinaryOp::Le
+                    | l::BinaryOp::Ge => {
+                        if !matches!(at, c::Type::Bool | c::Type::UInt(_)) {
+                            return Err("scalar comparison requires unsigned or bool".into());
+                        }
+                        if self.records.shared_profile.is_none()
+                            && matches!(op, l::BinaryOp::Le | l::BinaryOp::Ge)
+                        {
+                            return Err("legacy scalar Core refuses comparison".into());
                         }
                         let op = match op {
                             l::BinaryOp::Eq => c::Comparison::Equal,
                             l::BinaryOp::Ne => c::Comparison::NotEqual,
                             l::BinaryOp::Lt => c::Comparison::Less,
+                            l::BinaryOp::Le => c::Comparison::LessEqual,
+                            l::BinaryOp::Ge => c::Comparison::GreaterEqual,
                             _ => c::Comparison::Greater,
                         };
                         if at == c::Type::Bool
@@ -762,12 +826,14 @@ fn scan_at(block: &l::Block, depth: usize) -> Result<()> {
                     | l::BinaryOp::Ne
                     | l::BinaryOp::Lt
                     | l::BinaryOp::Gt
+                    | l::BinaryOp::Le
+                    | l::BinaryOp::Ge
                     | l::BinaryOp::Add(l::Overflow::Panic)
                     | l::BinaryOp::Sub(l::Overflow::Panic),
                     _,
                     _,
                 )
-                | l::Rvalue::UnaryOp(l::UnaryOp::Not, _),
+                | l::Rvalue::UnaryOp(l::UnaryOp::Not | l::UnaryOp::Cast(_), _),
             ) => {}
             l::StatementKind::Switch(switch) => {
                 for branch in &switch.branches {
