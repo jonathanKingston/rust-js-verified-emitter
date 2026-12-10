@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import uuid
 
 from test_validation import require_rejection
 from validation_timing import TIMINGS, timed
@@ -36,6 +37,7 @@ def verify_browser(chrome, no_sandbox, profile):
             flags = ["--no-sandbox"] if no_sandbox else []
             root = f"http://127.0.0.1:{server.server_port}"
             checks = [
+                ("browser/scanner-unit-llbc-test.html", "SCANNER UNIT LLBC PASS", "Chromium passed the unchanged scanner through LLBC/Core/Oxc against native Rust history results and public boundary controls."),
                 ("browser/llbc-u8-switch-test.html", "LLBC U8 SWITCH PASS", "Chromium passed fresh LLBC typed byte matches, bounded loops and guarded boundaries for genuine host64/Wasm32 source profiles."),
                 ("browser/llbc-unsigned-test.html", "LLBC UNSIGNED PASS", "Chromium passed freshly extracted LLBC unsigned scalars for genuine host64/wasm32 profiles, casts, comparisons, records and guarded boundaries."),
                 ("browser/aeneas-unsigned-test.html", "AENEAS UNSIGNED PASS", "Chromium passed 707 freshly extracted Aeneas byte/cast observations, fixed-width comparisons, private calls, records and guarded boundaries."),
@@ -59,12 +61,33 @@ def verify_browser(chrome, no_sandbox, profile):
                 ("browser/todo/test.html", "TODO BROWSER PASS",
                  "Chromium passed TodoMVC editing, bulk actions, routing, persistence, and DOM listener cleanup."),
             ]
+            subprocess.run(["node", "--test", ROOT / "tools/browser_completion.test.mjs"],
+                           env={**os.environ, "TEST_CHROME": str(chrome),
+                                "TEST_CHROME_NO_SANDBOX": "1" if no_sandbox else "0"},
+                           check=True, timeout=90)
             for path, expected, message in checks:
-                result = subprocess.run(
-                    [chrome, "--headless", "--disable-gpu", f"--user-data-dir={profile}",
-                     "--dump-dom", "--virtual-time-budget=5000", *flags, f"{root}/{path}"],
-                    text=True, capture_output=True, check=True, timeout=30,
-                )
+                if path == "browser/scanner-unit-llbc-test.html":
+                    # Hash/fetch/import work needs real time, not a virtual clock.
+                    profile.mkdir(parents=True, exist_ok=True)
+                    evidence = tempfile.mkdtemp(prefix="scanner-browser-", dir=profile)
+                    command = ["node", ROOT / "tools/browser_completion.mjs", chrome,
+                               f"{root}/{path}", expected,
+                               "Running scanner correctness checks…", evidence, *flags]
+                else:
+                    command = [chrome, "--headless", "--disable-gpu", f"--user-data-dir={profile}",
+                               "--dump-dom", "--virtual-time-budget=5000", *flags, f"{root}/{path}"]
+                try:
+                    result = subprocess.run(command, text=True, capture_output=True,
+                                            check=True, timeout=30)
+                except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+                    if path != "browser/scanner-unit-llbc-test.html":
+                        raise
+                    failure = ("timed out after 30 seconds" if isinstance(error, subprocess.TimeoutExpired)
+                               else f"exited with status {error.returncode}")
+                    raise SystemExit(
+                        f"{path} {failure}; CDP evidence: {evidence}\n"
+                        f"stdout: {error.stdout or ''}\nstderr: {error.stderr or ''}"
+                    ) from error
                 if f'<p id="result">{expected}</p>' not in result.stdout:
                     raise SystemExit(f"{path} did not pass:\n{result.stdout}\n{result.stderr}")
                 print(message)
@@ -168,6 +191,51 @@ def verify_branching(bundle, rust_env, temp):
     run(["node", "tools/branching.mjs", native, output])
 
 
+SCANNER_PUBLISHED = ("scanner.mjs", "scanner.d.mts", "expected.json", "scanner-cases.mjs", "scanner-types.mts", "legacy-scalar.mjs", "legacy.mjs", "scalar.mjs", "scalar-add.mjs")
+
+
+def scanner_unit_inputs(native, unit, baseline, checker, llbc, manifest):
+    matches = re.findall(r"\bfrom\s*(['\"])(\./scalar(?:-add)?\.mjs)\1", baseline.read_text())
+    if len(matches) != 1:
+        raise SystemExit("Scanner baseline must import one known scalar runtime")
+    runtime = baseline.parent / matches[0][1]
+    return [native, unit, unit.with_suffix(".d.mts"), baseline, runtime,
+            checker, llbc, manifest, Path(shutil.which("node")).resolve(),
+            ROOT / "node_modules/typescript/bin/tsc", ROOT / "target/emitter/debug/scalar-unit-emit",
+            *[ROOT / name for name in ("src/scanner.rs", "tools/scanner_native.rs",
+              "tools/scanner_unit.mjs", "tools/scanner_unit_cases.mjs", "tools/scanner_unit_freshness.mjs",
+              "tools/lean_rejection.mjs")], ROOT / "dist/scalar.mjs", ROOT / "dist/scalar-add.mjs"]
+
+
+def run_scanner_unit_stage(native, unit, baseline, checker, llbc, manifest, output, run):
+    request_id = uuid.uuid4().hex
+    inputs = scanner_unit_inputs(native, unit, baseline, checker, llbc, manifest)
+    bindings = {os.path.abspath(file): hashlib.sha256(file.read_bytes()).hexdigest() for file in inputs}
+    run(["node", "tools/scanner_unit.mjs", native, unit, baseline, checker, llbc, manifest,
+         output, ROOT / "node_modules/typescript/bin/tsc", request_id])
+    report_path = output / "report.json"
+    raw = report_path.read_bytes()
+    report = json.loads(raw)
+    if report.get("complete") is not True or report.get("requestId") != request_id:
+        raise SystemExit("Scanner controller did not publish this request's complete receipt")
+    if report.get("bindings") != bindings or any(
+        hashlib.sha256(Path(file).read_bytes()).hexdigest() != digest for file, digest in bindings.items()
+    ):
+        raise SystemExit("Scanner receipt input bindings are stale or incomplete")
+    attempt = Path(report.get("attempt", ""))
+    if attempt.parent != Path(os.path.abspath(output)) or not attempt.name.startswith("run-"):
+        raise SystemExit("Scanner receipt has no owned fresh attempt")
+    if (attempt / "report.json").read_bytes() != raw:
+        raise SystemExit("Scanner accepted receipt differs from retained attempt")
+    published = report.get("publishedFiles", {})
+    if set(published) != set(SCANNER_PUBLISHED):
+        raise SystemExit("Scanner published file inventory is incomplete")
+    for name, digest in published.items():
+        if any(hashlib.sha256((folder / name).read_bytes()).hexdigest() != digest
+               for folder in (output, attempt)):
+            raise SystemExit("Scanner published file differs from accepted attempt")
+
+
 @timed("scanner")
 def verify_scanner(bundle, rust_env, temp):
     llbc = extract_fixture("scanner", bundle, rust_env, temp, ROOT / "src/scanner.rs")
@@ -183,6 +251,17 @@ def verify_scanner(bundle, rust_env, temp):
     run([ROOT / "target/emitter/debug/llbc-emit-js", llbc, shared, shared_bindings])
     run(["node", "tools/scanner.mjs", native, ROOT / "dist/scanner.mjs", baseline,
          ROOT / "dist/scalar.mjs", shared, ROOT / "dist/scalar-add.mjs"])
+    # Additional opt-in workload path; retain every legacy scanner assertion.
+    unit = temp / "scanner-unit-llbc.mjs"
+    manifest = ROOT / "scanner-scalar-unit.json"
+    run([ROOT / "target/emitter/debug/scalar-unit-emit", "llbc", llbc, manifest, unit])
+    # Getter observations must match the shipped scanner built with
+    # scanner-bindings.json. The diagnostic baseline above still checks stable inputs.
+    run_scanner_unit_stage(native, unit, ROOT / "dist/scanner.mjs",
+                           ROOT / "target/emitter/debug/scalar-unit-check",
+                           llbc, manifest, ROOT / "target/scanner-unit-llbc", run)
+    run(["node", "tools/scanner_slice_refusals.mjs", ROOT / "target/emitter/debug/scalar-unit-emit",
+         llbc, manifest, temp / "scanner-slice-refusals", ROOT / "src/scanner.rs"])
     run(["python3", "tools/test_readable_order.py", ROOT / "target/emitter/debug/llbc-emit-js",
          llbc, shared_bindings, temp])
     order_llbc = extract_fixture("guard_order", bundle, rust_env, temp)
