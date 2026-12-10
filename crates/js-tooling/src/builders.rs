@@ -115,6 +115,11 @@ impl Expr {
     pub fn indexed_read(array: &Symbol, index: &NumericIndex) -> Self {
         Self(ExprKind::IndexedRead(array.clone(), index.clone()))
     }
+    /// Read only the fixed `length` property of a caller-admitted byte view.
+    /// View shape, ordinary-property semantics and stability remain caller facts.
+    pub fn byte_slice_length(slice: &Symbol) -> Self {
+        Self(ExprKind::ByteSliceLength(slice.clone()))
+    }
     /// The successfully checked Number value, without exposing its binding.
     /// Read only the fixed `length` property of a caller-admitted byte view.
     /// View shape, ordinary-property semantics and stability remain caller facts.
