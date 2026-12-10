@@ -1,0 +1,43 @@
+name: Proof-worker tooling
+
+on:
+  pull_request:
+    paths:
+      - tools/proof-workers/**
+      - .github/workflows/proof-workers.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  functional:
+    name: Dummy tooling checks (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - name: Check out tooling under review
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: tooling
+          persist-credentials: false
+      - name: Check out exact admitted compiler fixture
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 547b1b9384b70e769ebfe3c2b4043f7696a3184d
+          path: pinned-source
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+      - name: Check scheduler, guards, identities and pinned adapters without proofs
+        working-directory: tooling
+        env:
+          PROOF_WORKERS_TEST_SOURCE: ${{ github.workspace }}/pinned-source
+        run: node --test tools/proof-workers/*.test.mjs

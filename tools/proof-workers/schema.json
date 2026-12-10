@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Studio proof-worker measured run (design; prototype only produces a subset)",
+  "type": "object",
+  "required": ["version", "identity", "host", "condition", "configuration", "coverage", "resources", "timing", "valid"],
+  "properties": {
+    "version": {"const": 1},
+    "identity": {"type": "object", "required": ["revision", "treeHash", "inputs", "toolchains", "preparedDependencies"], "properties": {"revision": {"type": "string"}, "treeHash": {"type": "string"}, "inputs": {"type": "array"}, "toolchains": {"type": "array"}, "preparedDependencies": {"type": "array"}}},
+    "host": {"type": "object", "required": ["studioConfirmed", "model", "chip", "cores", "memoryBytes", "os", "otherJobsBefore", "otherJobsAfter"], "properties": {"studioConfirmed": {"const": true}, "model": {"type": "string"}, "chip": {"type": "string"}, "cores": {"type": "integer"}, "memoryBytes": {"type": "integer"}, "os": {"type": "string"}, "otherJobsBefore": {"type": "array"}, "otherJobsAfter": {"type": "array"}}},
+    "condition": {"type": "object", "required": ["cacheDescription", "repeat", "interleaveOrder", "freshOutputs"], "properties": {"cacheDescription": {"type": "string"}, "repeat": {"type": "integer", "minimum": 1}, "interleaveOrder": {"type": "integer"}, "freshOutputs": {"const": true}}},
+    "configuration": {"type": "object", "required": ["workers", "dagHash", "argvAndBudgetManifestHash", "samplingIntervalMs"], "properties": {"workers": {"enum": [1, 2, 4]}, "dagHash": {"type": "string"}, "argvAndBudgetManifestHash": {"type": "string"}, "samplingIntervalMs": {"type": "integer", "minimum": 1}}},
+    "coverage": {"type": "object", "required": ["serialReference", "invocationMultisetEqual", "allRequiredFamilies", "artifactIdentityEqual", "authoritativeFullGate", "invocations"], "properties": {"serialReference": {"type": "string"}, "invocationMultisetEqual": {"type": "boolean"}, "allRequiredFamilies": {"type": "boolean"}, "artifactIdentityEqual": {"type": "boolean"}, "authoritativeFullGate": {"type": "object"}, "invocations": {"type": "array", "items": {"type": "object", "required": ["checkId", "argv", "inputHashes", "expectedOutcome", "actualOutcome", "diagnostics", "axioms"]}}}},
+    "resources": {"type": "object", "required": ["processTreeSamples", "perCommandTimeRecords", "perWorkerPeaks", "aggregateSampledPeak", "pressureSamples", "swapDelta", "samplerLimitations", "headroomPolicy"], "properties": {"processTreeSamples": {"type": "string"}, "perCommandTimeRecords": {"type": "array"}, "perWorkerPeaks": {"type": "array"}, "aggregateSampledPeak": {"type": "number"}, "pressureSamples": {"type": "string"}, "swapDelta": {"type": ["number", "null"]}, "samplerLimitations": {"type": "array"}, "headroomPolicy": {"type": "string"}}},
+    "timing": {"type": "object", "required": ["prepareSeconds", "poolSeconds", "fullGateSeconds", "cpuAccounting", "samplingOverhead"], "properties": {"prepareSeconds": {"type": "number"}, "poolSeconds": {"type": "number"}, "fullGateSeconds": {"type": ["number", "null"]}, "cpuAccounting": {"type": "object"}, "samplingOverhead": {"type": "object"}}},
+    "valid": {"type": "boolean"},
+    "invalidationReasons": {"type": "array"}
+  }
+}

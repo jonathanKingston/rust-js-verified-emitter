@@ -1,0 +1,111 @@
+{
+  "kind": "compact evidence index; raw archives outside Git",
+  "benchmark": {
+    "revision": "850a3d3eb9681aa7de832ca892950929e0070bf0",
+    "balancedRuns": 9,
+    "checksPerRun": 231,
+    "artifactsPerRun": 147,
+    "selectedStudioWorkers": 2,
+    "genericDefaultWorkers": 1,
+    "completeProofWorkerBuildMedianSeconds": {
+      "1": 808.987579542,
+      "2": 580.004259667,
+      "4": 580.066872666
+    },
+    "scope": "Proof-worker build including per-run preparation; excludes downstream verify.py/browser/native merge gate. No full-gate speedup claim.",
+    "frozenToolingSha256": "589d5d92b5aa1ae89e067360d64d3f3e040df6dcadea448b2f77d5f6db5a8442",
+    "selectedFreshUseAndOriginalFull16GatePassed": true,
+    "guard": "Frozen06 old guard; measured bytes unchanged, separately post-audited under final guard.",
+    "postAudit": {
+      "records": 2772,
+      "positiveExit0": 1512,
+      "negativeExit1": 1260,
+      "streamHashes": 5544,
+      "findings": 0,
+      "sha256": "7190bd45cb4cc57a521145830de60df06c4c48a342eb9a4c212c57d56b43859a"
+    },
+    "archiveManifestSha256": "039b767168aa3af2d05a5040ee7c373323ea2d02783e89de16bb6fd28cf36603",
+    "archiveDirectoryOnStudio": "/Users/jonathankingston/.codex/proof-worker-evidence/850"
+  },
+  "fixedGuard547": {
+    "status": {
+      "kind": "fresh fixed-guard547 validation; not performance cohort",
+      "revision": "547b1b9384b70e769ebfe3c2b4043f7696a3184d",
+      "phase": "complete",
+      "selectedWorkers": 2,
+      "started": "2026-12-10T00:03:10.614Z",
+      "valid": true,
+      "measured850Untouched": true,
+      "reference": {
+        "valid": true,
+        "checks": 242,
+        "artifacts": 157,
+        "reportSha256": "90ddde2140ccee93e7cc8b617324719abec5bb34b53b5e01354eb5306280c2f1"
+      },
+      "selected": {
+        "valid": true,
+        "checks": 242,
+        "artifacts": 157,
+        "reportSha256": "6464e896825ade9475ef49ec27270304ad6fb8411ffdf3e4d5d2c9a450c672f4"
+      },
+      "originalGate": {
+        "command": "python3",
+        "argv": [
+          "tools/verify.py",
+          "--aeneas-dir",
+          "/private/tmp/rust-js-studio-proof/aeneas-bundle",
+          "--chrome",
+          "/private/tmp/rust-js-studio-proof/chrome/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+        ],
+        "cwd": "/private/tmp/rust-js-studio-proof/unsigned-selected-01/source",
+        "outsideLake": true,
+        "sourceSha256": "6e365cde409d7b258a4c19ee19f3dba90cf0bc5d67c2be90ce39be690d0ea55b",
+        "started": "2026-12-10T00:27:21.843Z",
+        "expectedBrowserDocuments": 18,
+        "requiredLlbcWasm32AndTypeScript": true,
+        "outcome": {
+          "code": 0,
+          "signal": null
+        },
+        "valid": true,
+        "ended": "2026-12-10T00:40:50.099Z",
+        "logSha256": "401840a4bb7770ea819972634305fe78484d11261a322f51df12722e1bd985eb"
+      },
+      "ended": "2026-12-10T00:40:50.099Z"
+    },
+    "statusSha256": "8ed09bbc3e121011c26a605be653474c289a0883b07cf8a4e2fd91266e408a42",
+    "comparisonSha256": "9bdae6bd9075f8e2144254e41c82b7169c763dee6759282c6acfe7cdd7c96ea1",
+    "executedToolingArchiveSha256": "af341794bac277376192db6c288bf00d401035fd333c75de9564aadd375c218f",
+    "preparedImportIdentity": "a8f2808276be1604124994938e5c4acebdf76bb99956262b5220b0f15bba2f12",
+    "archiveManifestSha256": "b996464306ab207e831e0af79541800168a67594114c744b5c84d4c22ff02692",
+    "archiveDirectoryOnStudio": "/Users/jonathankingston/.codex/proof-worker-evidence/547",
+    "archives": [
+      {
+        "name": "unsigned-serial-audit-01",
+        "archive": "/Users/jonathankingston/.codex/proof-worker-evidence/547/unsigned-serial-audit-01.tar.gz",
+        "bytes": 256481963,
+        "sha256": "670e2cdb68b62bb55cddf501343a8f99e78e5cc7a6bedbf3420c55f9e4b5c534",
+        "listing": "/Users/jonathankingston/.codex/proof-worker-evidence/547/unsigned-serial-audit-01.contents.txt",
+        "listingSha256": "5593b4ad87956d03442bbe600e37940cb4975f89a20549f7e62abf8533eb0ff9",
+        "tarReadVerification": true
+      },
+      {
+        "name": "unsigned-selected-01",
+        "archive": "/Users/jonathankingston/.codex/proof-worker-evidence/547/unsigned-selected-01.tar.gz",
+        "bytes": 464051938,
+        "sha256": "b6131b96afa431549ecd2a2498a349fbee2e171b8474ff2af1236140b24a2ac5",
+        "listing": "/Users/jonathankingston/.codex/proof-worker-evidence/547/unsigned-selected-01.contents.txt",
+        "listingSha256": "47d5866fce4ab7aba72ecc2d03edcf3cdd51ee8dd8d00870055b7fc3beed609d",
+        "tarReadVerification": true
+      }
+    ],
+    "scope": "Untimed fresh reference/equivalence/full18 validation. No850 timing pooling; original full-gate children are not launcher-ledger traced."
+  },
+  "excluded": [
+    "Current main/restack CoreScalarJs model",
+    "Later arrays/storage/source-metadata compiler changes",
+    "Installation cache changes",
+    "Automatic adoption on unknown revisions",
+    "Completed Rust-to-JavaScript semantic verification"
+  ]
+}

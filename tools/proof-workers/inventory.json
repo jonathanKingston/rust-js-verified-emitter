@@ -1,0 +1,1402 @@
+{
+  "formatVersion": 1,
+  "kind": "source-census-not-observed-check-counts",
+  "baseline": "547b1b9384b70e769ebfe3c2b4043f7696a3184d",
+  "measuredBaseline": "850a3d3eb9681aa7de832ca892950929e0070bf0",
+  "sourceHead": "547b1b9384b70e769ebfe3c2b4043f7696a3184d",
+  "modules": [
+    {
+      "path": "proof/AeneasCalls.lean",
+      "sha256": "c4dfac6c303b4925f72bfecee15a153aceeded696d607d02f2d2c04f4ad6442d",
+      "bytes": 4604,
+      "imports": [
+        "AeneasScalar"
+      ]
+    },
+    {
+      "path": "proof/AeneasCounterValidation.lean",
+      "sha256": "806361110d35781a177f1daee1ce8f42e00777df5aa58b270f7cc5154edc7078",
+      "bytes": 19161,
+      "imports": [
+        "ScalarCounterSyntax"
+      ]
+    },
+    {
+      "path": "proof/AeneasEncoding.lean",
+      "sha256": "03d85b32d6e5af7ee929fe15010f18293222b885af796330bb18e004b5c326de",
+      "bytes": 7046,
+      "imports": [
+        "AeneasScalar",
+        "Lean"
+      ]
+    },
+    {
+      "path": "proof/AeneasFunctionalLoops.lean",
+      "sha256": "edef73558f2cd718f298498eb19be99047d9ee0abd3ae92caa1036172473b1a0",
+      "bytes": 2226,
+      "imports": [
+        "AeneasCalls",
+        "AeneasLoopResult"
+      ]
+    },
+    {
+      "path": "proof/AeneasLoopResult.lean",
+      "sha256": "46388e5b6bd8473eeb4f19e4365cbb04a6b408f70242de685b99302cbdc9fb02",
+      "bytes": 6610,
+      "imports": [
+        "AeneasLoopState"
+      ]
+    },
+    {
+      "path": "proof/AeneasLoopResultTests.lean",
+      "sha256": "bb7a23de0c89e5bf643d0baade2d7ec95f6752a465d5eaf57f52ffcd9608dae0",
+      "bytes": 2325,
+      "imports": [
+        "AeneasLoopResult",
+        "AeneasScalar",
+        "LoopProofSource"
+      ]
+    },
+    {
+      "path": "proof/AeneasLoopState.lean",
+      "sha256": "3bbe6ae9c7b5804855c2469976426348ddc908b2be96076a3fea03711cd647bd",
+      "bytes": 2905,
+      "imports": [
+        "Aeneas"
+      ]
+    },
+    {
+      "path": "proof/AeneasLoopStateTests.lean",
+      "sha256": "cc6be743b8ccf92b536d69e178d9b7a46c23d85a251489e724fd0a9b563f1057",
+      "bytes": 2856,
+      "imports": [
+        "AeneasLoopState",
+        "LoopProofSource"
+      ]
+    },
+    {
+      "path": "proof/AeneasNominal.lean",
+      "sha256": "d7942eaef0371097c88b24b7eddef92bc408862c33fd731f69bf62d7ee072354",
+      "bytes": 5161,
+      "imports": [
+        "Lean"
+      ]
+    },
+    {
+      "path": "proof/AeneasPredicateSourceTests.lean",
+      "sha256": "41c0589c06e43d8d06393d71aa18983b02f5edbfb4cbe11472915cd965cb69af",
+      "bytes": 500,
+      "imports": [
+        "Aeneas"
+      ]
+    },
+    {
+      "path": "proof/AeneasScalar.lean",
+      "sha256": "ad9ce4993f7925892c005be1fe7d7b3c3b78bdc8f22e7cc198b2d5733b128704",
+      "bytes": 16486,
+      "imports": [
+        "Aeneas"
+      ]
+    },
+    {
+      "path": "proof/AeneasScalarTactics.lean",
+      "sha256": "d377fe1f1be6f5e814b6bae5e14ade55e1bf12ed43701d22586a591fd8d52a3e",
+      "bytes": 2980,
+      "imports": [
+        "AeneasScalar",
+        "Lean"
+      ]
+    },
+    {
+      "path": "proof/AeneasUnsigned.lean",
+      "sha256": "e4f6972852058f2a5c37a8d9c3241f7c69713e5c3501843c8e60f88f0464a126",
+      "bytes": 2598,
+      "imports": [
+        "AeneasScalar",
+        "AeneasEncoding"
+      ]
+    },
+    {
+      "path": "proof/Bounded.lean",
+      "sha256": "5b4e329a109fe48af97a8349ad3bb2c707baef4517e65729b23c385cd483c600",
+      "bytes": 993,
+      "imports": [
+        "Counter"
+      ]
+    },
+    {
+      "path": "proof/BrowserBoundary.lean",
+      "sha256": "01eb17f4214b5c7afcab6a25c5acc23beb62408813c2619e8a47dd130fb4a7f4",
+      "bytes": 11230,
+      "imports": [
+        "Lean",
+        "BrowserPlatform"
+      ]
+    },
+    {
+      "path": "proof/BrowserPlatform.lean",
+      "sha256": "34c0b59c599304305b83a7b70755de35250b297a2faf3bd9cf7738fb75ca9fe5",
+      "bytes": 3708,
+      "imports": []
+    },
+    {
+      "path": "proof/CoreAddJs.lean",
+      "sha256": "1a368e247eec63a39b5fad3624a82f06a51b2c431f25adefcfb0808444ad791f",
+      "bytes": 3788,
+      "imports": [
+        "CoreScalar"
+      ]
+    },
+    {
+      "path": "proof/CoreCalls.lean",
+      "sha256": "f538b60213705aaf39c3b3d07f5c6ce2ec17bd0608c621593de5f6509c2b5ddd",
+      "bytes": 3632,
+      "imports": [
+        "CoreScalar"
+      ]
+    },
+    {
+      "path": "proof/CoreControl.lean",
+      "sha256": "08aa5aa2e377a48f40850986affd366b712255386580995545ed15984c6e4fdc",
+      "bytes": 4050,
+      "imports": [
+        "CoreCalls"
+      ]
+    },
+    {
+      "path": "proof/CoreCounterValidation.lean",
+      "sha256": "87d8324b87934b2dd63b48278c91c9d559bf1317289b432240df3eacc40eb6d9",
+      "bytes": 17696,
+      "imports": [
+        "ScalarCounterSyntax"
+      ]
+    },
+    {
+      "path": "proof/CoreInitialization.lean",
+      "sha256": "49788d23a3a3ce0b33af2b3074a755e5296b80c8f4f693a657038262176c25c6",
+      "bytes": 2957,
+      "imports": []
+    },
+    {
+      "path": "proof/CoreRecordPaths.lean",
+      "sha256": "92b4e24cf72bc1513b0ff756fa307b2aee4ca3680239cc91c41006ce55f78bb3",
+      "bytes": 2194,
+      "imports": [
+        "CoreRecords"
+      ]
+    },
+    {
+      "path": "proof/CoreRecords.lean",
+      "sha256": "7d1bbf8691865a497d3dbf166030cc45b1bbf713cb31543283c49dec626962b8",
+      "bytes": 2358,
+      "imports": [
+        "Std"
+      ]
+    },
+    {
+      "path": "proof/CoreScalar.lean",
+      "sha256": "7ee9e2e672d25242ebd33c8a8ec1e5547fb1ddc794bfa601b238e0fc1ddad128",
+      "bytes": 5543,
+      "imports": [
+        "Std"
+      ]
+    },
+    {
+      "path": "proof/CoreUnsignedValues.lean",
+      "sha256": "57d99466d9325e69aaf459a722977f850f7bf0dc138123f54577da664ba5704e",
+      "bytes": 3770,
+      "imports": [
+        "CoreScalar"
+      ]
+    },
+    {
+      "path": "proof/CounterValidation.lean",
+      "sha256": "196fe268d33eddc89257c83eaf3581789ac9dd526f2878b0c313fe192d981d61",
+      "bytes": 15453,
+      "imports": [
+        "Counter",
+        "Bounded"
+      ]
+    },
+    {
+      "path": "proof/ExportAeneasScalar.lean",
+      "sha256": "6dc0337dad3662b564b86950a5003b44a7d6b2e5c3d7fa2b51bf0d9a12275912",
+      "bytes": 67064,
+      "imports": [
+        "AeneasScalarTactics",
+        "AeneasCalls",
+        "AeneasNominal",
+        "Lean",
+        "Lean.Meta.Match.MatcherApp.Basic"
+      ]
+    },
+    {
+      "path": "proof/LlbcCheckedAdd.lean",
+      "sha256": "86384d66bd58b25953bbf753a085d38e4a7277bbb7672df75055f451150e56fe",
+      "bytes": 1102,
+      "imports": [
+        "ScalarEmitter"
+      ]
+    },
+    {
+      "path": "proof/LlbcOption.lean",
+      "sha256": "08911db42ebcd04f28a2de170c75cacd6b3d5989916c5378f6931eae7242f9e0",
+      "bytes": 2593,
+      "imports": []
+    },
+    {
+      "path": "proof/LlbcUnsigned.lean",
+      "sha256": "b25c4ddb63f799f20a0e29f9c978216e67c9ddcba80a78c1253b72dc0c6e5450",
+      "bytes": 3624,
+      "imports": [
+        "CoreUnsignedValues"
+      ]
+    },
+    {
+      "path": "proof/RunAeneasScalar.lean",
+      "sha256": "62cd712bf02d2930d617880d85c44710b2a749ed6f5f4d9a904d0a40ea2bd1cd",
+      "bytes": 184,
+      "imports": [
+        "ExportAeneasScalar"
+      ]
+    },
+    {
+      "path": "proof/ScalarBranching.lean",
+      "sha256": "98392cbf3b14b369b4b1821d3b0dd04b09e8055d40cb4cb7907bbc0fca603223",
+      "bytes": 2873,
+      "imports": []
+    },
+    {
+      "path": "proof/ScalarCallLinking.lean",
+      "sha256": "3680c5eb7d47463bcc66985201e0c8efdeedd939aa6dfefcc5d30ee5037e885c",
+      "bytes": 2081,
+      "imports": [
+        "CoreCalls"
+      ]
+    },
+    {
+      "path": "proof/ScalarCounterSyntax.lean",
+      "sha256": "c47c0eebbc6e72df4d6880344d2b9f236b2dc94c4ea557d7ab9710c576199f76",
+      "bytes": 6952,
+      "imports": [
+        "CounterValidation"
+      ]
+    },
+    {
+      "path": "proof/ScalarEmitMain.lean",
+      "sha256": "6c9149035c328944defa9f2394fd4cee18e7ba349376cc13804141cb1dd525ca",
+      "bytes": 2944,
+      "imports": [
+        "LlbcCheckedAdd",
+        "ScalarBranching"
+      ]
+    },
+    {
+      "path": "proof/ScalarEmitter.lean",
+      "sha256": "117d781845901dac572c9f5a9cc89edec9c88f66f17aaf717634297eee68ce53",
+      "bytes": 8337,
+      "imports": []
+    },
+    {
+      "path": "proof/ScannerBounds.lean",
+      "sha256": "0c9e69ef6bd1be0a1a47ba098bfa2b0fd6ec11d7707e86c6256adf603cd41d35",
+      "bytes": 2294,
+      "imports": [
+        "Scanner"
+      ]
+    },
+    {
+      "path": "proof/ValidateAeneasCounterMain.lean",
+      "sha256": "f056893c71e7db64d7ba4c7df9bd8e68286f21f2b9de69ccc48f7aa6e9677603",
+      "bytes": 2842,
+      "imports": [
+        "AeneasCounterValidation"
+      ]
+    },
+    {
+      "path": "proof/ValidateCoreCounterMain.lean",
+      "sha256": "a3513dd5fc41148fc4743adadc09335455d5b23f6c586f361f8415a97ebcd907",
+      "bytes": 2820,
+      "imports": [
+        "CoreCounterValidation"
+      ]
+    },
+    {
+      "path": "proof/ValidateCounterMain.lean",
+      "sha256": "72b1dee0fbea431dcbe6ea3f551cdbeea3aa63bec0a806dc1ef034b4eac3e984",
+      "bytes": 2734,
+      "imports": [
+        "CounterValidation"
+      ]
+    },
+    {
+      "path": "proof/generated/AeneasCounterArtifact.lean",
+      "sha256": "e408d0022fb9aa0fd379349d2862ba5b4dcbea5f8d3cf51dd19f06fac9d0fa12",
+      "bytes": 16391,
+      "imports": [
+        "AeneasCounterValidation"
+      ]
+    },
+    {
+      "path": "proof/generated/AeneasScalarArtifact.lean",
+      "sha256": "812bb798b39a9e1f052a280f8713d11a7db3aef0c8f866e35ebd9864c0e59211",
+      "bytes": 1120,
+      "imports": [
+        "Counter",
+        "AeneasScalarTactics"
+      ]
+    },
+    {
+      "path": "proof/generated/CoreCounterArtifact.lean",
+      "sha256": "bcde33e2b3440d0f1bfe22d4b94fd80a1d65ad934d12fa025757f7d897fdab8e",
+      "bytes": 19984,
+      "imports": [
+        "CoreCounterValidation"
+      ]
+    },
+    {
+      "path": "proof/generated/Counter.lean",
+      "sha256": "12b202cd3eed02df3a719b7c44e1b44b95512be2d62f37951af8ea97472eee54",
+      "bytes": 1721,
+      "imports": [
+        "Aeneas"
+      ]
+    },
+    {
+      "path": "proof/generated/CounterArtifact.lean",
+      "sha256": "dbe706352918752a1c92595156e185f5b5c7e98374b6ab197bc2b4371709618a",
+      "bytes": 8953,
+      "imports": [
+        "CounterValidation"
+      ]
+    }
+  ],
+  "drivers": [
+    {
+      "path": "tools/aeneas_encoding.mjs",
+      "sha256": "7225c895966a97d3b2ed56538dfd0cfe3af6cb61850c952c866e58ebbf164e40",
+      "bytes": 1736,
+      "sites": [
+        {
+          "line": 5,
+          "text": "import {requireLeanRejection} from './lean_rejection.mjs';"
+        },
+        {
+          "line": 8,
+          "text": "const source=join(directory,'Encoding.lean'),bytes=join(directory,'bytes.txt');"
+        },
+        {
+          "line": 16,
+          "text": "execFileSync('lean',args,{cwd:root,env:process.env,stdio:'inherit'});"
+        },
+        {
+          "line": 19,
+          "text": "requireLeanRejection(spawnSync('lean',args,{cwd:root,env:process.env,encoding:'utf8'}),'Changed exact bytes');"
+        },
+        {
+          "line": 23,
+          "text": "execFileSync('lean',args,{cwd:root,env:process.env,stdio:'inherit'});"
+        }
+      ]
+    },
+    {
+      "path": "tools/aeneas_loop_checks.mjs",
+      "sha256": "599343f2a9428907ab3dce45b2ee3f1250fd4c9dbe7e8e56434cc38281d33c8c",
+      "bytes": 3883,
+      "sites": []
+    },
+    {
+      "path": "tools/aeneas_loop_export.mjs",
+      "sha256": "e4f2850596b2082faa2ab01d2654b447218e7a9b0e47498c8c72b590a08e2c3c",
+      "bytes": 12670,
+      "sites": [
+        {
+          "line": 8,
+          "text": "import {requireLeanRejection} from './lean_rejection.mjs';"
+        },
+        {
+          "line": 20,
+          "text": "const doc=join(out,'unit.json'),certificate=join(out,'Artifact.lean');"
+        },
+        {
+          "line": 21,
+          "text": "run('lean',['-DwarningAsError=true','--run',join(root,'proof/RunAeneasScalar.lean'),'LoopProofSource',loopNames.map(name=>'LoopProof.'+name).join(','),doc,certificate,'unit.json','--closed-calls']);"
+        },
+        {
+          "line": 23,
+          "text": "const check=()=>run('lean',[...proofArgs,certificate]);"
+        },
+        {
+          "line": 28,
+          "text": "function rejected(){requireLeanRejection(spawnSync('lean',[...proofArgs,certificate],{cwd:root,env,encoding:'utf8'}),'Forged automatic loop source/byte certificate');}"
+        },
+        {
+          "line": 71,
+          "text": "const refusedJSON=join(out,'public-product.json'),refusedCert=join(out,'PublicProduct.lean');"
+        },
+        {
+          "line": 72,
+          "text": "const refused=spawnSync('lean',['-DwarningAsError=true','--run',join(root,'proof/RunAeneasScalar.lean'),'LoopProofSource','LoopProof.record_loop',refusedJSON,refusedCert,'public-product.json','--closed-calls'],{cwd:root,env,encoding:'utf8'});"
+        },
+        {
+          "line": 129,
+          "text": "const predicateSource=join(root,'proof/AeneasPredicateSourceTests.lean');"
+        },
+        {
+          "line": 130,
+          "text": "run('lean',[...proofArgs,`--root=${join(root,'proof')}`,'-o',join(out,'AeneasPredicateSourceTests.olean'),predicateSource]);"
+        },
+        {
+          "line": 131,
+          "text": "const predicateJSON=join(out,'predicates.json'),predicateCert=join(out,'PredicateArtifact.lean');"
+        },
+        {
+          "line": 132,
+          "text": "run('lean',['-DwarningAsError=true','--run',join(root,'proof/RunAeneasScalar.lean'),'AeneasPredicateSourceTests','PredicateSource.predicate,PredicateSource.proposition',predicateJSON,predicateCert,'predicates.json','--closed-calls']);"
+        },
+        {
+          "line": 133,
+          "text": "run('lean',[...proofArgs,predicateCert]);"
+        },
+        {
+          "line": 152,
+          "text": "writeFileSync(predicateCert,withoutSourceProofs(forged));run('lean',[...proofArgs,predicateCert]);"
+        },
+        {
+          "line": 154,
+          "text": "requireLeanRejection(spawnSync('lean',[...proofArgs,predicateCert],{cwd:root,env,encoding:'utf8'}),'Forged conjunction-as-disjunction source certificate');"
+        }
+      ]
+    },
+    {
+      "path": "tools/aeneas_loop_state.mjs",
+      "sha256": "08be6ea9c8d0bf2fdb01d5f1be591df6f2157212f684b73472e059f260c5f33e",
+      "bytes": 3129,
+      "sites": [
+        {
+          "line": 6,
+          "text": "import {requireLeanRejection} from './lean_rejection.mjs';"
+        },
+        {
+          "line": 15,
+          "text": "run(join(bundle,'aeneas'),['-backend','lean',llbc,'-dest',out,'-namespace','LoopProof'],nativeEnv);"
+        },
+        {
+          "line": 17,
+          "text": "run('lean',[...proofArgs,`--root=${out}`,'-o',join(out,'LoopProofSource.olean'),join(out,'LoopProofSource.lean')]);"
+        },
+        {
+          "line": 18,
+          "text": "const tests=readFileSync(join(root,'proof/AeneasLoopStateTests.lean'),'utf8'),file=join(out,'Tests.lean');"
+        },
+        {
+          "line": 19,
+          "text": "writeFileSync(file,tests);run('lean',[...proofArgs,file]);"
+        },
+        {
+          "line": 24,
+          "text": "requireLeanRejection(spawnSync('lean',[...proofArgs,file],{cwd:root,env,encoding:'utf8'}),'Forged loop-state source proof');"
+        },
+        {
+          "line": 29,
+          "text": "const resultTests=readFileSync(join(root,'proof/AeneasLoopResultTests.lean'),'utf8');"
+        },
+        {
+          "line": 30,
+          "text": "const resultFile=join(out,'ResultTests.lean');writeFileSync(resultFile,resultTests);"
+        },
+        {
+          "line": 31,
+          "text": "run('lean',[...proofArgs,resultFile]);"
+        },
+        {
+          "line": 34,
+          "text": "requireLeanRejection(spawnSync('lean',[...proofArgs,resultFile],{cwd:root,env,encoding:'utf8'}),'Forged loop result representation proof');"
+        }
+      ]
+    },
+    {
+      "path": "tools/aeneas_records.mjs",
+      "sha256": "eb0d69ac378f9f2b6f6a6caca7290abee80db4cf7d74b782741a0236590b7af6",
+      "bytes": 7985,
+      "sites": [
+        {
+          "line": 7,
+          "text": "import {requireLeanRejection} from './lean_rejection.mjs';"
+        },
+        {
+          "line": 20,
+          "text": "run(join(bundle,'aeneas'),['-backend','lean',llbc,'-dest',out,'-namespace','RecordSource'],rustEnv);"
+        },
+        {
+          "line": 21,
+          "text": "run('lean',['-DwarningAsError=true',`--root=${out}`,'-o',join(out,'Records.olean'),join(out,'Records.lean')],leanEnv);"
+        },
+        {
+          "line": 22,
+          "text": "const doc=join(out,'unit.json'),cert=join(out,'Artifact.lean');"
+        },
+        {
+          "line": 23,
+          "text": "const exporter=join(root,'proof/RunAeneasScalar.lean');"
+        },
+        {
+          "line": 26,
+          "text": "run('lean',exportArgs,leanEnv);"
+        },
+        {
+          "line": 27,
+          "text": "run('lean',[...proofArgs,cert],leanEnv);"
+        },
+        {
+          "line": 30,
+          "text": "const result=spawnSync('lean',[...proofArgs,file],{cwd:root,env:leanEnv,encoding:'utf8'});"
+        },
+        {
+          "line": 31,
+          "text": "requireLeanRejection(result,'Forged record source/byte certificate');"
+        },
+        {
+          "line": 43,
+          "text": "writeFileSync(cert,withoutSourceProofs(forged));run('lean',[...proofArgs,cert],leanEnv);"
+        },
+        {
+          "line": 46,
+          "text": "const refused=join(out,'refused.json'),refusedCert=join(out,'Refused.lean');"
+        },
+        {
+          "line": 48,
+          "text": "const result=spawnSync('lean',['-DwarningAsError=true','--run',exporter,module,roots,refused,refusedCert,'refused.json','--closed-calls'],{cwd:root,env:leanEnv,encoding:'utf8'});"
+        },
+        {
+          "line": 54,
+          "text": "writeFileSync(join(out,'ForeignRecords.lean'),'import Records\\nopen Aeneas Aeneas.Std\\ndef foreignRecord (n : U32) : Result RecordSource.Counter := .ok ⟨n,true⟩\\n');"
+        },
+        {
+          "line": 55,
+          "text": "run('lean',['-DwarningAsError=true',`--root=${out}`,'-o',join(out,'ForeignRecords.olean'),join(out,'ForeignRecords.lean')],leanEnv);"
+        }
+      ]
+    },
+    {
+      "path": "tools/aeneas_unsigned.mjs",
+      "sha256": "ddaa461bf1e90253968b51ddda43684cefccd683c1c692f18fd6ac90f52f7cad",
+      "bytes": 7391,
+      "sites": [
+        {
+          "line": 9,
+          "text": "import{requireLeanRejection}from'./lean_rejection.mjs';"
+        },
+        {
+          "line": 23,
+          "text": "run(join(bundle,'aeneas'),['-backend','lean',llbc,'-dest',out,'-namespace','UnsignedSource'],rustEnv);"
+        },
+        {
+          "line": 24,
+          "text": "run('lean',[...proofArgs,`--root=${out}`,'-o',join(out,'Unsigned.olean'),join(out,'Unsigned.lean')],leanEnv);"
+        },
+        {
+          "line": 25,
+          "text": "const doc=join(out,'unit.json'),cert=join(out,'Artifact.lean'),exporter=join(root,'proof/RunAeneasScalar.lean');"
+        },
+        {
+          "line": 26,
+          "text": "run('lean',['-DwarningAsError=true','--run',exporter,'Unsigned',names.map(n=>'UnsignedSource.'+n).join(','),doc,cert,'unit.json','--closed-calls'],leanEnv);"
+        },
+        {
+          "line": 27,
+          "text": "run('lean',[...proofArgs,cert],leanEnv);"
+        },
+        {
+          "line": 30,
+          "text": "function rejected(file){const result=spawnSync('lean',[...proofArgs,file],{cwd:root,env:leanEnv,encoding:'utf8'});requireLeanRejection(result,'Forged fixed-width source/byte certificate');}"
+        },
+        {
+          "line": 37,
+          "text": "writeFileSync(cert,withoutSourceProofs(forged));run('lean',[...proofArgs,cert],leanEnv);"
+        },
+        {
+          "line": 41,
+          "text": "const refused=join(out,`refused-${name}.json`),refusedCert=join(out,`Refused-${name}.lean`);"
+        },
+        {
+          "line": 42,
+          "text": "const result=spawnSync('lean',['-DwarningAsError=true','--run',exporter,'Unsigned','UnsignedSource.'+name,refused,refusedCert,'refused.json','--closed-calls'],{cwd:root,env:leanEnv,encoding:'utf8'});"
+        },
+        {
+          "line": 62,
+          "text": "for(const name of['Unsigned.llbc','Unsigned.lean','unit.json','Artifact.lean']){const bytes=readFileSync(join(out,name));report.files[name]={bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')};}"
+        }
+      ]
+    },
+    {
+      "path": "tools/build.sh",
+      "sha256": "835d5279463f8a270d053e476ffdb163858ba24b9596daf51b0d4a262bc468b1",
+      "bytes": 12438,
+      "sites": [
+        {
+          "line": 11,
+          "text": "lean_version=$(cat \"$app/lean-toolchain\")"
+        },
+        {
+          "line": 16,
+          "text": "$(cat \"$aeneas/backends/lean/lean-toolchain\") != \"$lean_version\" ]]; then"
+        },
+        {
+          "line": 29,
+          "text": "lean -DwarningAsError=true --root=proof -o \"$staged/CoreScalar.olean\" proof/CoreScalar.lean"
+        },
+        {
+          "line": 31,
+          "text": "lean -DwarningAsError=true --root=proof -o \"$staged/CoreUnsignedValues.olean\" proof/CoreUnsignedValues.lean"
+        },
+        {
+          "line": 33,
+          "text": "lean -DwarningAsError=true --root=proof -o \"$staged/LlbcUnsigned.olean\" proof/LlbcUnsigned.lean"
+        },
+        {
+          "line": 34,
+          "text": "lean -DwarningAsError=true --root=proof -o \"$staged/CoreInitialization.olean\" proof/CoreInitialization.lean"
+        },
+        {
+          "line": 35,
+          "text": "lean -DwarningAsError=true --root=proof -o \"$staged/CoreRecords.olean\" proof/CoreRecords.lean"
+        },
+        {
+          "line": 37,
+          "text": "lean -DwarningAsError=true --root=proof -o \"$staged/CoreRecordPaths.olean\" proof/CoreRecordPaths.lean"
+        },
+        {
+          "line": 39,
+          "text": "lean -DwarningAsError=true --root=proof -o \"$staged/CoreCalls.olean\" proof/CoreCalls.lean"
+        },
+        {
+          "line": 41,
+          "text": "lean -DwarningAsError=true --root=proof -o \"$staged/CoreControl.olean\" proof/CoreControl.lean"
+        },
+        {
+          "line": 43,
+          "text": "lean -DwarningAsError=true --root=proof -o \"$staged/ScalarCallLinking.olean\" proof/ScalarCallLinking.lean"
+        },
+        {
+          "line": 45,
+          "text": "lean -DwarningAsError=true --root=proof proof/CoreAddJs.lean"
+        },
+        {
+          "line": 46,
+          "text": "lean -DwarningAsError=true --root=proof -o \"$staged/ScalarEmitter.olean\" proof/ScalarEmitter.lean"
+        },
+        {
+          "line": 48,
+          "text": "lean -DwarningAsError=true --root=proof -o \"$staged/LlbcCheckedAdd.olean\" proof/LlbcCheckedAdd.lean"
+        },
+        {
+          "line": 49,
+          "text": "lean -DwarningAsError=true --root=proof -o \"$staged/ScalarBranching.olean\" proof/ScalarBranching.lean"
+        },
+        {
+          "line": 50,
+          "text": "lean -DwarningAsError=true --run proof/ScalarEmitMain.lean > \"$staged/scalar.mjs\""
+        },
+        {
+          "line": 51,
+          "text": "lean -DwarningAsError=true --run proof/ScalarEmitMain.lean --add-only > \"$staged/scalar-add.mjs\""
+        },
+        {
+          "line": 52,
+          "text": "lean -DwarningAsError=true --run proof/ScalarEmitMain.lean --rust > \"$staged/scalar_bindings.rs\""
+        },
+        {
+          "line": 57,
+          "text": "python3 tools/test_checked_add_mapping.py proof/LlbcCheckedAdd.lean"
+        },
+        {
+          "line": 58,
+          "text": "lean -DwarningAsError=true --run proof/LlbcOption.lean > \"$staged/option_bindings.rs\""
+        },
+        {
+          "line": 63,
+          "text": "python3 tools/test_option_mapping.py proof/LlbcOption.lean"
+        },
+        {
+          "line": 64,
+          "text": "lean -DwarningAsError=true --root=proof -o \"$staged/BrowserPlatform.olean\" proof/BrowserPlatform.lean"
+        },
+        {
+          "line": 65,
+          "text": "lean -DwarningAsError=true --run proof/BrowserBoundary.lean bindings > \"$staged/dom-bindings.json\""
+        },
+        {
+          "line": 66,
+          "text": "lean -DwarningAsError=true --run proof/BrowserBoundary.lean js > \"$staged/dom-checked.mjs\""
+        },
+        {
+          "line": 67,
+          "text": "lean -DwarningAsError=true --run proof/BrowserBoundary.lean entry > \"$staged/todo-entry.mjs\""
+        },
+        {
+          "line": 113,
+          "text": "\"$aeneas/aeneas\" -backend lean \"$staged/counter.llbc\" -dest \"$staged\" -namespace CounterModel"
+        },
+        {
+          "line": 114,
+          "text": "\"$aeneas/aeneas\" -backend lean \"$staged/scanner.llbc\" -dest \"$staged\" -namespace MarkdownModel"
+        },
+        {
+          "line": 120,
+          "text": "cd \"$aeneas/backends/lean\""
+        },
+        {
+          "line": 124,
+          "text": "lean -DwarningAsError=true --root=\"$1\" -o \"$1/Counter.olean\" \"$1/Counter.lean\""
+        },
+        {
+          "line": 125,
+          "text": "lean -DwarningAsError=true --root=\"$1\" -o \"$1/Scanner.olean\" \"$1/Scanner.lean\""
+        },
+        {
+          "line": 126,
+          "text": "lean -DwarningAsError=true --root=\"$2/proof\" \"$2/proof/ScannerBounds.lean\""
+        },
+        {
+          "line": 127,
+          "text": "lean -DwarningAsError=true --root=\"$2/proof\" -o \"$1/Bounded.olean\" \"$2/proof/Bounded.lean\""
+        },
+        {
+          "line": 128,
+          "text": "lean -DwarningAsError=true --root=\"$2/proof\" -o \"$1/CounterValidation.olean\" \"$2/proof/CounterValidation.lean\""
+        },
+        {
+          "line": 129,
+          "text": "lean -DwarningAsError=true --run \"$2/proof/ValidateCounterMain.lean\" \\"
+        },
+        {
+          "line": 130,
+          "text": "\"$1/dist/counter.mjs\" \"$1/proof/generated/CounterArtifact.lean\""
+        },
+        {
+          "line": 131,
+          "text": "lean -DwarningAsError=true --root=\"$1/proof/generated\" \"$1/proof/generated/CounterArtifact.lean\""
+        },
+        {
+          "line": 132,
+          "text": "python3 \"$2/tools/test_validation.py\" \"$1/dist/counter.mjs\" \"$2/proof/ValidateCounterMain.lean\""
+        },
+        {
+          "line": 133,
+          "text": "lean -DwarningAsError=true --root=\"$2/proof\" -o \"$1/ScalarCounterSyntax.olean\" \"$2/proof/ScalarCounterSyntax.lean\""
+        },
+        {
+          "line": 134,
+          "text": "lean -DwarningAsError=true --root=\"$2/proof\" -o \"$1/CoreCounterValidation.olean\" \"$2/proof/CoreCounterValidation.lean\""
+        },
+        {
+          "line": 135,
+          "text": "lean -DwarningAsError=true --run \"$2/proof/ValidateCoreCounterMain.lean\" \\"
+        },
+        {
+          "line": 136,
+          "text": "\"$1/dist/counter-core.mjs\" \"$1/proof/generated/CoreCounterArtifact.lean\""
+        },
+        {
+          "line": 137,
+          "text": "lean -DwarningAsError=true --root=\"$1/proof/generated\" \"$1/proof/generated/CoreCounterArtifact.lean\""
+        },
+        {
+          "line": 138,
+          "text": "python3 \"$2/tools/test_core_counter_validation.py\" \"$1/dist/counter-core.mjs\" \"$2/proof/ValidateCoreCounterMain.lean\""
+        },
+        {
+          "line": 139,
+          "text": "lean -DwarningAsError=true --root=\"$2/proof\" -o \"$1/AeneasNominal.olean\" \"$2/proof/AeneasNominal.lean\""
+        },
+        {
+          "line": 140,
+          "text": "lean -DwarningAsError=true --root=\"$2/proof\" -o \"$1/AeneasScalar.olean\" \"$2/proof/AeneasScalar.lean\""
+        },
+        {
+          "line": 141,
+          "text": "lean -DwarningAsError=true --root=\"$2/proof\" -o \"$1/AeneasEncoding.olean\" \"$2/proof/AeneasEncoding.lean\""
+        },
+        {
+          "line": 142,
+          "text": "lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root=\"$2/proof\" -o \"$1/AeneasUnsigned.olean\" \"$2/proof/AeneasUnsigned.lean\""
+        },
+        {
+          "line": 144,
+          "text": "lean -DwarningAsError=true --root=\"$2/proof\" -o \"$1/AeneasLoopState.olean\" \"$2/proof/AeneasLoopState.lean\""
+        },
+        {
+          "line": 145,
+          "text": "lean -DwarningAsError=true --root=\"$2/proof\" -o \"$1/AeneasLoopResult.olean\" \"$2/proof/AeneasLoopResult.lean\""
+        },
+        {
+          "line": 147,
+          "text": "lean -DwarningAsError=true --root=\"$2/proof\" -o \"$1/AeneasCalls.olean\" \"$2/proof/AeneasCalls.lean\""
+        },
+        {
+          "line": 148,
+          "text": "lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root=\"$2/proof\" -o \"$1/AeneasFunctionalLoops.olean\" \"$2/proof/AeneasFunctionalLoops.lean\""
+        },
+        {
+          "line": 149,
+          "text": "lean -DwarningAsError=true --root=\"$2/proof\" -o \"$1/AeneasScalarTactics.olean\" \"$2/proof/AeneasScalarTactics.lean\""
+        },
+        {
+          "line": 150,
+          "text": "lean -DwarningAsError=true --root=\"$2/proof\" -o \"$1/ExportAeneasScalar.olean\" \"$2/proof/ExportAeneasScalar.lean\""
+        },
+        {
+          "line": 152,
+          "text": "lean -DwarningAsError=true --run \"$2/proof/RunAeneasScalar.lean\" Counter CounterModel.update_count \\"
+        },
+        {
+          "line": 153,
+          "text": "\"$1/dist/counter-aeneas.json\" \"$1/proof/generated/AeneasScalarArtifact.lean\" ../../dist/counter-aeneas.json"
+        },
+        {
+          "line": 154,
+          "text": "lean -DwarningAsError=true --root=\"$1/proof/generated\" \"$1/proof/generated/AeneasScalarArtifact.lean\""
+        },
+        {
+          "line": 156,
+          "text": "lean -DwarningAsError=true --root=\"$2/proof\" -o \"$1/AeneasCounterValidation.olean\" \"$2/proof/AeneasCounterValidation.lean\""
+        },
+        {
+          "line": 157,
+          "text": "lean -DwarningAsError=true --run \"$2/proof/ValidateAeneasCounterMain.lean\" \\"
+        },
+        {
+          "line": 158,
+          "text": "\"$1/dist/counter-aeneas.mjs\" \"$1/proof/generated/AeneasCounterArtifact.lean\""
+        },
+        {
+          "line": 159,
+          "text": "lean -DwarningAsError=true --root=\"$1/proof/generated\" \"$1/proof/generated/AeneasCounterArtifact.lean\""
+        },
+        {
+          "line": 160,
+          "text": "python3 \"$2/tools/test_aeneas_counter_validation.py\" \"$1/dist/counter-aeneas.mjs\" \"$2/proof/ValidateAeneasCounterMain.lean\""
+        },
+        {
+          "line": 171,
+          "text": "cp \"$staged/Counter.lean\" \"$app/proof/generated/Counter.lean\""
+        },
+        {
+          "line": 172,
+          "text": "cp \"$staged/proof/generated/CounterArtifact.lean\" \"$app/proof/generated/CounterArtifact.lean\""
+        },
+        {
+          "line": 173,
+          "text": "cp \"$staged/proof/generated/CoreCounterArtifact.lean\" \"$app/proof/generated/CoreCounterArtifact.lean\""
+        },
+        {
+          "line": 174,
+          "text": "cp \"$staged/proof/generated/AeneasScalarArtifact.lean\" \"$app/proof/generated/AeneasScalarArtifact.lean\""
+        },
+        {
+          "line": 175,
+          "text": "cp \"$staged/proof/generated/AeneasCounterArtifact.lean\" \"$app/proof/generated/AeneasCounterArtifact.lean\""
+        }
+      ]
+    },
+    {
+      "path": "tools/closed_call_certificate.mjs",
+      "sha256": "dc1667be2768c5ddd5cdcd39dca1df131172e1b0071cad930b3a64c8226ba5de",
+      "bytes": 1280,
+      "sites": [
+        {
+          "line": 6,
+          "text": "import {requireLeanRejection} from './lean_rejection.mjs';"
+        },
+        {
+          "line": 15,
+          "text": "execFileSync('lean',args,{stdio:'inherit'});"
+        },
+        {
+          "line": 17,
+          "text": "requireLeanRejection(spawnSync('lean',args,{encoding:'utf8'}),'Coherent closed-call argument-order forgery');"
+        }
+      ]
+    },
+    {
+      "path": "tools/dom_boundary.mjs",
+      "sha256": "53fc68ab0e4f24a92c4a5c4b045f11d79fec6cb8eeb19083ec73a7ab9bd7bebf",
+      "bytes": 2111,
+      "sites": []
+    },
+    {
+      "path": "tools/empty_records.mjs",
+      "sha256": "e1e606aa8289c297b25aa965cacf22a041ed8bb2f8f0ec15e57389438816e4e9",
+      "bytes": 8848,
+      "sites": [
+        {
+          "line": 7,
+          "text": "import {requireLeanRejection} from './lean_rejection.mjs';"
+        },
+        {
+          "line": 16,
+          "text": "const llbc=join(out,'EmptySource.llbc'),meta=join(out,'translation.json'),doc=join(out,'unit.json'),cert=join(out,'Artifact.lean');"
+        },
+        {
+          "line": 17,
+          "text": "const exporter=join(root,'proof/RunAeneasScalar.lean');"
+        },
+        {
+          "line": 20,
+          "text": "run(join(bundle,'aeneas'),['-backend','lean','-emit-json',llbc,'-dest',out,'-namespace','EmptySource'],rustEnv);"
+        },
+        {
+          "line": 21,
+          "text": "run('lean',['-DwarningAsError=true',`--root=${out}`,'-o',join(out,'EmptySource.olean'),join(out,'EmptySource.lean')]);"
+        },
+        {
+          "line": 23,
+          "text": "run('lean',args(roots.map(n=>'EmptySource.'+n).join(','),doc,cert));run('lean',[...proofArgs,cert]);"
+        },
+        {
+          "line": 37,
+          "text": "writeFileSync(cert,withoutSourceProofs(forged));run('lean',[...proofArgs,cert]);"
+        },
+        {
+          "line": 39,
+          "text": "const r=spawnSync('lean',[...proofArgs,cert],{env,cwd:root,encoding:'utf8'});"
+        },
+        {
+          "line": 40,
+          "text": "requireLeanRejection(r,'Forged nominal-empty-record certificate');"
+        },
+        {
+          "line": 55,
+          "text": "m=>{m.types.find(t=>t.def_id===emptyEntry.def_id).lean_file='Other.lean'},"
+        },
+        {
+          "line": 61,
+          "text": "const mp=join(out,`bad-meta-${i}.json`),sp=join(out,`bad-source-${i}.llbc`),op=join(out,`refused-${i}.json`),cp=join(out,`Refused${i}.lean`);"
+        },
+        {
+          "line": 63,
+          "text": "const r=spawnSync('lean',args('EmptySource.empty',op,cp,mp,sp),{env,cwd:root,encoding:'utf8'});"
+        },
+        {
+          "line": 69,
+          "text": "const primitiveDoc=join(out,'primitive.json'),primitiveCert=join(out,'Primitive.lean');"
+        },
+        {
+          "line": 70,
+          "text": "run('lean',args('EmptySource.unit',primitiveDoc,primitiveCert,noHints));"
+        },
+        {
+          "line": 72,
+          "text": "run('lean',[...proofArgs,primitiveCert]);"
+        }
+      ]
+    },
+    {
+      "path": "tools/exporter_reuse.mjs",
+      "sha256": "ba62f7431c5c292828d34b54f958b6835ca1154a22eb731225e0c2bfeecbaf23",
+      "bytes": 2932,
+      "sites": [
+        {
+          "line": 9,
+          "text": "const driver=join(root,'proof/RunAeneasScalar.lean'),source=join(root,'proof/ExportAeneasScalar.lean');"
+        },
+        {
+          "line": 14,
+          "text": "const requests=names.map((name,i)=>[module,`${prefix}.${name}`,join(out,`${i}.json`),join(out,`${i}.lean`),`${i}.json`,...flags]);"
+        },
+        {
+          "line": 15,
+          "text": "const run=(entry,args)=>execFileSync('lean',['-DwarningAsError=true','--run',entry,...args],{stdio:'inherit'});"
+        },
+        {
+          "line": 28,
+          "text": "execFileSync('lean',['-j1','-M4096','-DElab.async=false','-DwarningAsError=true',requests[i][3]],{stdio:'inherit'});"
+        },
+        {
+          "line": 31,
+          "text": "const probe=[...requests[0]];probe[2]=join(out,'must-not-write.json');probe[3]=join(out,'MustNotWrite.lean');"
+        },
+        {
+          "line": 35,
+          "text": "const result=spawnSync('lean',['-DwarningAsError=true','--run',driver,'--batch',module,input,output],{encoding:'utf8'});"
+        }
+      ]
+    },
+    {
+      "path": "tools/lean_rejection.mjs",
+      "sha256": "6f333060e9a8f4577a638cda68ff7dd14deeaa41012a1fb288c0a4cdcaef5db9",
+      "bytes": 959,
+      "sites": [
+        {
+          "line": 4,
+          "text": "export function requireLeanRejection(result, label='Lean certificate') {"
+        }
+      ]
+    },
+    {
+      "path": "tools/lean_rejection.test.mjs",
+      "sha256": "2ba63b7b721728f8ee7dce8c5031c7199fcd3ad06da9721dc34986b477f09452",
+      "bytes": 1023,
+      "sites": [
+        {
+          "line": 3,
+          "text": "import {requireLeanRejection} from './lean_rejection.mjs';"
+        },
+        {
+          "line": 4,
+          "text": "const failure={status:1,signal:null,stdout:'Artifact.lean:1:0: error: unresolved scalar equivalence',stderr:''};"
+        },
+        {
+          "line": 6,
+          "text": "assert.equal(requireLeanRejection(failure),failure.stdout);"
+        },
+        {
+          "line": 13,
+          "text": "])assert.throws(()=>requireLeanRejection(result));"
+        }
+      ]
+    },
+    {
+      "path": "tools/prepare_proof.py",
+      "sha256": "f6fa7854084e7cbd96978a06207db283df8b0f5e52afa5243e3941ef78200041",
+      "bytes": 1007,
+      "sites": [
+        {
+          "line": 19,
+          "text": "lean = (args.aeneas_dir / \"backends\" / \"lean\").resolve()"
+        },
+        {
+          "line": 20,
+          "text": "sources = [lean / \"Aeneas.lean\", lean / \"AeneasMeta.lean\"]"
+        },
+        {
+          "line": 22,
+          "text": "sources.extend((lean / folder).rglob(\"*.lean\"))"
+        },
+        {
+          "line": 27,
+          "text": "subprocess.run([\"lake\", \"exe\", \"cache\", \"get\", *sorted(modules)], cwd=lean, check=True)"
+        }
+      ]
+    },
+    {
+      "path": "tools/setup_ci.sh",
+      "sha256": "88e2ea4cdbbc5c9177f38da5e35295ba0af8ecfb3ed481c07f805ae43178591c",
+      "bytes": 2854,
+      "sites": [
+        {
+          "line": 57,
+          "text": "elan toolchain install \"$(cat \"$app/lean-toolchain\")\""
+        },
+        {
+          "line": 67,
+          "text": "lean --version"
+        }
+      ]
+    },
+    {
+      "path": "tools/test_aeneas_counter_validation.py",
+      "sha256": "c083d4c94559e1045095474b93f69b9c5e248da447a4f567c0b452b855a60c7d",
+      "bytes": 2973,
+      "sites": [
+        {
+          "line": 35,
+          "text": "inp, out = folder / f\"{name}.mjs\", folder / f\"{name}.lean\""
+        },
+        {
+          "line": 37,
+          "text": "result = subprocess.run([\"lean\", \"-DwarningAsError=true\", \"--run\", driver, inp, out], capture_output=True, text=True, timeout=90)"
+        },
+        {
+          "line": 40,
+          "text": "forged = folder / \"Forged.lean\""
+        },
+        {
+          "line": 46,
+          "text": "result = subprocess.run([\"lean\", forged], capture_output=True, text=True, timeout=240)"
+        }
+      ]
+    },
+    {
+      "path": "tools/test_checked_add_mapping.py",
+      "sha256": "1e72fe4090d99a3e91ac6b8d328863587e235190a84a87aad8507a51274c4d77",
+      "bytes": 1191,
+      "sites": [
+        {
+          "line": 15,
+          "text": "mutated = Path(folder) / \"LlbcCheckedAdd.lean\""
+        },
+        {
+          "line": 18,
+          "text": "[\"lean\", \"-DwarningAsError=true\", mutated],"
+        }
+      ]
+    },
+    {
+      "path": "tools/test_core_counter_validation.py",
+      "sha256": "6d8c4fef5143fe3b7e39972d834f038b291e79b2f9dea61f0e0ceb0d3281a5b4",
+      "bytes": 2925,
+      "sites": [
+        {
+          "line": 35,
+          "text": "inp, out = folder / f\"{name}.mjs\", folder / f\"{name}.lean\""
+        },
+        {
+          "line": 37,
+          "text": "result = subprocess.run([\"lean\", \"-DwarningAsError=true\", \"--run\", driver, inp, out], capture_output=True, text=True, timeout=90)"
+        },
+        {
+          "line": 40,
+          "text": "forged = folder / \"Forged.lean\""
+        },
+        {
+          "line": 46,
+          "text": "result = subprocess.run([\"lean\", forged], capture_output=True, text=True, timeout=240)"
+        }
+      ]
+    },
+    {
+      "path": "tools/test_option_mapping.py",
+      "sha256": "66fea94c2f9b11c6e218f476b5e641a7b6b0c9b4d441496e8f87b7bf07a06f43",
+      "bytes": 860,
+      "sites": [
+        {
+          "line": 13,
+          "text": "mutant = Path(directory) / \"BadOption.lean\""
+        },
+        {
+          "line": 16,
+          "text": "[\"lean\", \"-DwarningAsError=true\", mutant],"
+        }
+      ]
+    },
+    {
+      "path": "tools/test_validation.py",
+      "sha256": "87606c3f9f7c613d70046296f81e50cae4a0cc0b87f1f4b51039905260b20611",
+      "bytes": 3506,
+      "sites": [
+        {
+          "line": 44,
+          "text": "output_path = folder / f\"{name}.lean\""
+        },
+        {
+          "line": 47,
+          "text": "[\"lean\", \"-DwarningAsError=true\", \"--run\", driver, input_path, output_path],"
+        },
+        {
+          "line": 56,
+          "text": "bad_certificate = folder / \"Forged.lean\""
+        },
+        {
+          "line": 64,
+          "text": "forged = subprocess.run([\"lean\", bad_certificate], capture_output=True, text=True, timeout=180)"
+        }
+      ]
+    },
+    {
+      "path": "tools/verify.py",
+      "sha256": "6e365cde409d7b258a4c19ee19f3dba90cf0bc5d67c2be90ce39be690d0ea55b",
+      "bytes": 25954,
+      "sites": []
+    },
+    {
+      "path": "tools/verify_compilation_unit.py",
+      "sha256": "31feb1b5b256c68ff4b61a5a00eb9c764cbbc58da49e4f0671c61d43431b43f5",
+      "bytes": 18392,
+      "sites": [
+        {
+          "line": 13,
+          "text": "exporter = root / \"proof/RunAeneasScalar.lean\""
+        },
+        {
+          "line": 30,
+          "text": "run([\"lean\", \"-DwarningAsError=true\", \"--run\", exporter, \"--batch\", requests[0][0], manifest, report], env=env)"
+        },
+        {
+          "line": 55,
+          "text": "cert = temp / \"proof/generated/Extracted.lean\""
+        },
+        {
+          "line": 56,
+          "text": "original = (stage / \"proof/generated/AeneasScalarArtifact.lean\").read_text()"
+        },
+        {
+          "line": 60,
+          "text": "refuses([\"lean\", \"-DwarningAsError=true\", cert])"
+        },
+        {
+          "line": 64,
+          "text": "refuses([\"lean\", \"-DwarningAsError=true\", cert])"
+        },
+        {
+          "line": 73,
+          "text": "run([bundle / \"aeneas\", \"-backend\", \"lean\", llbc, \"-dest\", fixture, \"-namespace\", \"Fixture\"])"
+        },
+        {
+          "line": 74,
+          "text": "model = fixture / \"Counter.lean\""
+        },
+        {
+          "line": 78,
+          "text": "run([\"lean\", \"-DwarningAsError=true\", f\"--root={fixture}\", \"-o\", fixture / \"Counter.olean\", model], env=env)"
+        },
+        {
+          "line": 81,
+          "text": "fixture / f\"proof/generated/{name}.lean\", f\"../../dist/{name}.json\"]"
+        },
+        {
+          "line": 85,
+          "text": "proof=fixture / f\"proof/generated/{name}.lean\""
+        },
+        {
+          "line": 86,
+          "text": "run([\"lean\", \"-DwarningAsError=true\", proof], env=env)"
+        },
+        {
+          "line": 90,
+          "text": "proof=fixture / \"proof/generated/hygiene.lean\""
+        },
+        {
+          "line": 91,
+          "text": "run([\"lean\", \"-DwarningAsError=true\", \"--run\", exporter, \"Counter\", \"p0\", out, proof, \"../../dist/hygiene.json\"], env=env)"
+        },
+        {
+          "line": 92,
+          "text": "run([\"lean\", \"-DwarningAsError=true\", proof], env=env)"
+        },
+        {
+          "line": 95,
+          "text": "refuses([\"lean\", \"-DwarningAsError=true\", \"--run\", exporter, \"Counter\", name, out, fixture / \"refused.lean\", \"dist/refused.json\"], out, env)"
+        },
+        {
+          "line": 123,
+          "text": "run([bundle / \"aeneas\", \"-backend\", \"lean\", llbc, \"-dest\", sequence, \"-namespace\", \"ScalarConformance\"])"
+        },
+        {
+          "line": 125,
+          "text": "run([\"lean\", \"-DwarningAsError=true\", f\"--root={sequence}\", \"-o\", sequence / \"Counter.olean\", sequence / \"Counter.lean\"], env=env)"
+        },
+        {
+          "line": 129,
+          "text": "sequence / f\"proof/generated/{name}.lean\", f\"../../dist/{name}.json\"]"
+        },
+        {
+          "line": 133,
+          "text": "proof = sequence / f\"proof/generated/{name}.lean\""
+        },
+        {
+          "line": 134,
+          "text": "run([\"lean\", \"-DwarningAsError=true\", proof], env=env)"
+        },
+        {
+          "line": 143,
+          "text": "certificate = (sequence / \"proof/generated/unused_check.lean\").read_text()"
+        },
+        {
+          "line": 144,
+          "text": "dropped = sequence / \"proof/generated/dropped.lean\""
+        },
+        {
+          "line": 147,
+          "text": "refuses([\"lean\", \"-DwarningAsError=true\", dropped], env=env)"
+        },
+        {
+          "line": 151,
+          "text": "argument_proof = sequence / \"proof/generated/unit_argument.lean\""
+        },
+        {
+          "line": 152,
+          "text": "run([\"lean\", \"-DwarningAsError=true\", \"--run\", exporter, \"Counter\", \"ScalarConformance.unit_argument\", argument_json, argument_proof, \"../../dist/unit_argument.json\"], env=env)"
+        },
+        {
+          "line": 153,
+          "text": "run([\"lean\", \"-DwarningAsError=true\", argument_proof], env=env)"
+        },
+        {
+          "line": 209,
+          "text": "run([bundle / \"aeneas\", \"-backend\", \"lean\", llbc, \"-dest\", calls, \"-namespace\", \"SharedCalls\"])"
+        },
+        {
+          "line": 211,
+          "text": "run([\"lean\", \"-DwarningAsError=true\", f\"--root={calls}\", \"-o\", calls / \"Counter.olean\", calls / \"Counter.lean\"], env=env)"
+        },
+        {
+          "line": 212,
+          "text": "doc, certificate = calls / \"calls.json\", calls / \"Artifact.lean\""
+        },
+        {
+          "line": 214,
+          "text": "run([\"lean\", \"-DwarningAsError=true\", \"--run\", exporter, \"Counter\", selected, doc, certificate, \"calls.json\", \"--closed-calls\"], env=env)"
+        },
+        {
+          "line": 215,
+          "text": "proof_args = [\"lean\", \"-j1\", \"-M4096\", \"-DElab.async=false\", \"-DwarningAsError=true\", certificate]"
+        },
+        {
+          "line": 217,
+          "text": "foreign = calls / \"Foreign.lean\""
+        },
+        {
+          "line": 219,
+          "text": "run([\"lean\", \"-DwarningAsError=true\", f\"--root={calls}\", \"-o\", calls / \"Foreign.olean\", foreign], env=env)"
+        },
+        {
+          "line": 221,
+          "text": "refuses([\"lean\", \"-DwarningAsError=true\", \"--run\", exporter, \"Foreign\", \"externalCaller\", refused_doc, calls / \"Refused.lean\", \"refused.json\", \"--closed-calls\"], refused_doc, env=env)"
+        }
+      ]
+    }
+  ],
+  "pins": [
+    {
+      "path": "rust-toolchain.toml",
+      "sha256": "ab2307c255048ca5268d6d3b72e6bc9e51883012dc19a5a744f12bdd2675e377",
+      "bytes": 174
+    },
+    {
+      "path": "lean-toolchain",
+      "sha256": "582a63f8f9c5128067b688778c1051cf1464c3ca9d57b9325025c051c29b774a",
+      "bytes": 25
+    },
+    {
+      "path": "Cargo.lock",
+      "sha256": "6a3d63b25620463a8c25879d82ce63aecbabe7001067736bc05581c9ba8fb218",
+      "bytes": 157
+    },
+    {
+      "path": "package-lock.json",
+      "sha256": "4efec2c9fa67bba58be89a9c43f4bb82b824b1164c7729c53dac8693219b91cd",
+      "bytes": 16490
+    },
+    {
+      "path": "emitter/Cargo.lock",
+      "sha256": "882f16a0d22c2793eaffaffcde180575c6b566431a3314e16f1fa1fc519657eb",
+      "bytes": 23682
+    },
+    {
+      "path": "crates/core-ir/Cargo.lock",
+      "sha256": "b00fa58c3c3d43935dd07abd1145a84c8117751f8911bbe01d79cdb71f95c54b",
+      "bytes": 151
+    },
+    {
+      "path": "crates/backend-js/Cargo.lock",
+      "sha256": "d11d051071caafe56510216304ea504ef660088bcf9c101d9fb85453c31fb8e2",
+      "bytes": 23371
+    },
+    {
+      "path": "crates/js-tooling/Cargo.lock",
+      "sha256": "d5c51e67144ec3c9604ea7a5098ff4ccc18cec67d6360508ea1a7626fd92e02f",
+      "bytes": 23226
+    },
+    {
+      "path": "browser-rust/Cargo.lock",
+      "sha256": "4f1a960337d1558fb77a0ca9ce8ab23d01dbe5c9703c2da6bd1bac1badd63b93",
+      "bytes": 228
+    }
+  ],
+  "limitations": [
+    "Import names and invocation sites are syntactic inventory; dynamically generated certificates and mutation counts require runtime stable-ID ledger.",
+    "No proof compilation or performance measurement performed."
+  ]
+}
