@@ -308,23 +308,33 @@ fn nominal_mismatches_bad_membership_comparison_and_scalar_casts_are_not_admitte
     }
 }
 #[test]
-fn public_enum_parameters_results_and_record_fields_remain_refused() {
+fn enum_outputs_and_fields_convert_while_public_enum_inputs_remain_refused() {
     for profile in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let a = EnumId(0);
-        for f in [construct(a, 7), reader(a)] {
-            let u = unit(
-                vec![f],
-                vec![export("forbidden", 0)],
-                profile,
-                vec![],
-                schemas(),
-            )
-            .unwrap();
-            assert_eq!(
-                backend_js::lower_unit(&u).unwrap_err(),
-                backend_js::LoweringError::UnsupportedSignature
-            );
-        }
+        let returned = unit(
+            vec![construct(a, 7)],
+            vec![export("value", 0)],
+            profile,
+            vec![],
+            schemas(),
+        )
+        .unwrap();
+        node(
+            backend_js::lower_unit(&returned).unwrap().source(),
+            "assert.equal(m.value(),7);",
+        );
+        let input = unit(
+            vec![reader(a)],
+            vec![export("forbidden", 0)],
+            profile,
+            vec![],
+            schemas(),
+        )
+        .unwrap();
+        assert_eq!(
+            backend_js::lower_unit(&input).unwrap_err(),
+            backend_js::LoweringError::UnsupportedSignature
+        );
         let record = RecordLayout {
             fields: vec![RecordField {
                 name: "kind".into(),
@@ -339,9 +349,9 @@ fn public_enum_parameters_results_and_record_fields_remain_refused() {
             schemas(),
         )
         .unwrap();
-        assert_eq!(
-            backend_js::lower_unit(&u).unwrap_err(),
-            backend_js::LoweringError::UnsupportedSignature
+        node(
+            backend_js::lower_unit(&u).unwrap().source(),
+            "assert.equal(m.scalar(),17);",
         );
         let u = unit(
             vec![construct(a, 7)],

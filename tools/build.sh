@@ -44,6 +44,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/CoreOwnedText.lean
     lean -DwarningAsError=true --root=proof proof/CoreVectorEmpty.lean
     lean -DwarningAsError=true --root=proof proof/CoreFieldlessEnum.lean
+    lean -DwarningAsError=true --root=proof proof/CoreOwnedReturn.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreByteSlices.olean" proof/CoreByteSlices.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof -o "$staged/CoreByteBoundsReuse.olean" proof/CoreByteBoundsReuse.lean

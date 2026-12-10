@@ -19,34 +19,7 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
             name
         })
         .collect();
-    let ty = |ty| -> Result<String, String> {
-        Ok(match ty {
-            Type::UInt(UInt::U8 | UInt::U32) => "number".into(),
-            Type::UInt(UInt::Usize) => match unit.profile() {
-                core_ir::PointerWidth::Bits32 => "number",
-                core_ir::PointerWidth::Bits64 => "number | bigint",
-            }
-            .into(),
-            Type::Bool => "boolean".into(),
-            Type::ByteSlice => {
-                return Err("public byte slice results/record fields are refused".into());
-            }
-            Type::Str => {
-                return Err("public borrowed string results/record fields are refused".into());
-            }
-            Type::String => "string".into(),
-            Type::Vector(_) => return Err("public vector declarations are refused".into()),
-            Type::Enum(_) => return Err("public enum declarations are refused".into()),
-            Type::Unit => "void".into(),
-            Type::RecordRef { .. } => {
-                return Err("public declaration does not support storage references".into());
-            }
-            Type::Record(id) => aliases
-                .get(id.0)
-                .ok_or("unknown record declaration")?
-                .clone(),
-        })
-    };
+    let ty = |ty| type_text(ty, &aliases, unit);
     let mut output = String::new();
     for (index, layout) in unit.records().iter().enumerate() {
         let fields = layout
@@ -110,4 +83,41 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
         }
     }
     Ok(output)
+}
+
+fn type_text(ty: Type, aliases: &[String], unit: &CompilationUnit) -> Result<String, String> {
+    Ok(match ty {
+        Type::UInt(UInt::U8 | UInt::U32) => "number".into(),
+        Type::UInt(UInt::Usize) => match unit.profile() {
+            core_ir::PointerWidth::Bits32 => "number",
+            core_ir::PointerWidth::Bits64 => "number | bigint",
+        }
+        .into(),
+        Type::Bool => "boolean".into(),
+        Type::ByteSlice => {
+            return Err("public byte slice results/record fields are refused".into());
+        }
+        Type::Str => {
+            return Err("public borrowed string results/record fields are refused".into());
+        }
+        Type::String => "string".into(),
+        Type::Vector(element) => format!("Array<{}>", type_text(element.ty(), aliases, unit)?),
+        Type::Enum(id) => unit
+            .enums()
+            .get(id.0)
+            .ok_or("unknown enum declaration")?
+            .discriminants
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(" | "),
+        Type::Unit => "void".into(),
+        Type::RecordRef { .. } => {
+            return Err("public declaration does not support storage references".into());
+        }
+        Type::Record(id) => aliases
+            .get(id.0)
+            .ok_or("unknown record declaration")?
+            .clone(),
+    })
 }

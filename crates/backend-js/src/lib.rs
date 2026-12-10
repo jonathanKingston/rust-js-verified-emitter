@@ -562,6 +562,31 @@ fn scalar_into(
     }
 }
 
+// Validated private values only: primitive/enum representations are already
+// canonical. This is output conversion, never public-input admission.
+fn return_expression(
+    ty: Type,
+    value: Expr,
+    records: &[Symbol],
+    vectors: &[(VectorElement, Symbol)],
+) -> Expr {
+    let converter = match ty {
+        Type::Record(id) => Some(&records[id.0]),
+        Type::Vector(element) => Some(
+            &vectors
+                .iter()
+                .find(|(kind, _)| *kind == element)
+                .expect("collected vector return codec")
+                .1,
+        ),
+        _ => None,
+    };
+    match converter {
+        Some(converter) => Expr::call(Expr::local(converter), vec![value]),
+        None => value,
+    }
+}
+
 /// Build an entire scalar ES module in one owned AST/symbol context.
 /// Frontends supply only validated Core functions, exports and boundary policy.
 pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, LoweringError> {
@@ -605,8 +630,11 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
         })
     });
     let accepted = |ty: Type| {
-        matches!(ty, Type::Unit | Type::Bool | Type::UInt(_) | Type::String)
-            || matches!(ty,Type::Record(id) if id.0<unit.records().len())
+        matches!(
+            ty,
+            Type::Unit | Type::Bool | Type::UInt(_) | Type::String | Type::Vector(_)
+        ) || matches!(ty,Type::Record(id) if id.0<unit.records().len())
+            || matches!(ty,Type::Enum(id) if id.0<unit.enums().len())
     };
     if unit
         .records()
@@ -620,6 +648,27 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
         .iter()
         .map(|_| m.symbol("recordObject"))
         .collect::<Result<Vec<_>, _>>()?;
+    let mut vector_types = vec![];
+    for ty in unit
+        .records()
+        .iter()
+        .flat_map(|record| record.fields.iter().map(|field| field.ty))
+        .chain(
+            unit.exports()
+                .iter()
+                .map(|export| unit.functions()[export.function.0].ir().result),
+        )
+    {
+        if let Type::Vector(element) = ty
+            && !vector_types.contains(&element)
+        {
+            vector_types.push(element);
+        }
+    }
+    let vector_codecs = vector_types
+        .into_iter()
+        .map(|element| Ok((element, m.symbol("vectorArray")?)))
+        .collect::<Result<Vec<_>, BuildError>>()?;
     for (index, layout) in unit.records().iter().enumerate() {
         let argument = m.symbol("record")?;
         let fields = layout
@@ -628,11 +677,7 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
             .enumerate()
             .map(|(field, shape)| {
                 let read = Expr::record_field(Expr::local(&argument), field)?;
-                let value = if let Type::Record(id) = shape.ty {
-                    Expr::call(Expr::local(&conversions[id.0]), vec![read])
-                } else {
-                    read
-                };
+                let value = return_expression(shape.ty, read, &conversions, &vector_codecs);
                 Ok((shape.name.clone(), value))
             })
             .collect::<Result<Vec<_>, BuildError>>()?;
@@ -640,6 +685,30 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
             &conversions[index],
             vec![argument],
             vec![Stmt::return_(Expr::object(fields)?)],
+        ));
+    }
+    for (element, converter) in &vector_codecs {
+        let input = m.symbol("vector")?;
+        let output = m.symbol("array")?;
+        let index = m.numeric_index("index")?;
+        let value = return_expression(
+            element.ty(),
+            Expr::indexed_read(&input, &index),
+            &conversions,
+            &vector_codecs,
+        );
+        decls.push(Stmt::function(
+            converter,
+            vec![input.clone()],
+            vec![
+                Stmt::constant(&output, Expr::record(vec![])),
+                Stmt::for_each_index(
+                    &input,
+                    &index,
+                    vec![Stmt::indexed_write(&output, &index, value)],
+                ),
+                Stmt::return_(Expr::local(&output)),
+            ],
         ));
     }
     let entries = if has_calls {
@@ -679,10 +748,7 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
     let mut exports = vec![];
     for export in unit.exports() {
         let ir = unit.functions()[export.function.0].ir();
-        if matches!(
-            ir.result,
-            Type::ByteSlice | Type::Str | Type::Vector(_) | Type::Enum(_)
-        ) {
+        if matches!(ir.result, Type::ByteSlice | Type::Str) {
             return Err(LoweringError::UnsupportedSignature);
         }
         let entry = m.symbol("entry")?;
@@ -724,11 +790,7 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
             params.push(p);
         }
         let result = Expr::call(Expr::local(&entries[export.function.0]), arguments);
-        let result = if let Type::Record(id) = ir.result {
-            Expr::call(Expr::local(&conversions[id.0]), vec![result])
-        } else {
-            result
-        };
+        let result = return_expression(ir.result, result, &conversions, &vector_codecs);
         body.push(Stmt::return_(result));
         decls.push(Stmt::function(&entry, params, body));
         exports.push((export.name.clone(), entry));

@@ -242,37 +242,47 @@ fn scalar_and_record_vector_tags_cross_private_edges_copies_and_closed_calls() {
     }
 }
 #[test]
-fn vectors_remain_private_nonliteral_noncomparable_and_out_of_record_abi() {
+fn vector_outputs_and_fields_convert_while_inputs_literals_and_comparisons_stay_refused() {
     for profile in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let element = VectorElement::Bool;
         let ty = Type::Vector(element);
-        for function in [
-            empty(element),
-            Function {
-                parameters: vec![ty],
-                result: Type::Unit,
-                blocks: vec![block(
-                    vec![(v(0), ty)],
-                    vec![ins(1, Operation::Literal(Value::Unit))],
-                    Terminator::Return(v(1)),
-                )],
-            },
-        ] {
-            let unit = CompilationUnit::validate(
-                vec![function],
-                vec![Export {
-                    name: "forbidden".into(),
-                    function: FunctionId(0),
-                }],
-                Boundary::CheckedRustScalars,
-                profile,
-            )
-            .unwrap();
-            assert_eq!(
-                backend_js::lower_unit(&unit).unwrap_err(),
-                backend_js::LoweringError::UnsupportedSignature
-            );
-        }
+        let returned = CompilationUnit::validate(
+            vec![empty(element)],
+            vec![Export {
+                name: "output".into(),
+                function: FunctionId(0),
+            }],
+            Boundary::CheckedRustScalars,
+            profile,
+        )
+        .unwrap();
+        node(
+            backend_js::lower_unit(&returned).unwrap().source(),
+            "assert.deepEqual(m.output(),[]);assert.notEqual(m.output(),m.output());",
+        );
+        let function = Function {
+            parameters: vec![ty],
+            result: Type::Unit,
+            blocks: vec![block(
+                vec![(v(0), ty)],
+                vec![ins(1, Operation::Literal(Value::Unit))],
+                Terminator::Return(v(1)),
+            )],
+        };
+        let input = CompilationUnit::validate(
+            vec![function],
+            vec![Export {
+                name: "forbidden".into(),
+                function: FunctionId(0),
+            }],
+            Boundary::CheckedRustScalars,
+            profile,
+        )
+        .unwrap();
+        assert_eq!(
+            backend_js::lower_unit(&input).unwrap_err(),
+            backend_js::LoweringError::UnsupportedSignature
+        );
         let records = vec![RecordLayout {
             fields: vec![RecordField {
                 name: "items".into(),
@@ -290,9 +300,9 @@ fn vectors_remain_private_nonliteral_noncomparable_and_out_of_record_abi() {
             records,
         )
         .unwrap();
-        assert_eq!(
-            backend_js::lower_unit(&unit).unwrap_err(),
-            backend_js::LoweringError::UnsupportedSignature
+        node(
+            backend_js::lower_unit(&unit).unwrap().source(),
+            "assert.equal(m.control(),undefined);",
         );
         let compared = Function {
             parameters: vec![],
