@@ -35,9 +35,34 @@ export function requireClosedCompletion(result,certificate,label,count,mode='who
  return diagnostic;
 }
 
+// Single-root output has exactly one source theorem and one byte theorem.
+// A later successful command alone cannot certify either earlier claim.
+export function requireSingleCompletion(result,certificate,label='Single-root certificate') {
+ const final="'AeneasScalarArtifact.json_matches' ";
+ const diagnostic=requireLeanSuccess(result,label,final);
+ const expected=['source_eq','json_matches'];
+ const declarations=[...certificate.matchAll(/^theorem (\w+)\b/gm)].map(m=>m[1]);
+ assert.deepEqual(declarations,expected,label+': incomplete/extra single-root declarations');
+ const actual=[...result.stdout.matchAll(/^'AeneasScalarArtifact\.([^']+)' (?:depends on axioms: \[[^\n]*\]|does not depend on any axioms)$/gm)].map(m=>m[1]);
+ assert.deepEqual(actual,expected,label+': incomplete/extra single-root ledgers');
+ for(const name of expected){
+  const directive='#print axioms '+name;
+  assert.equal(certificate.split(directive+'\n').length,2,label+': missing/duplicate claim print '+name);
+  const lines=certificate.split('\n');
+  const header=lines.findIndex(line=>new RegExp('^theorem '+name+'\\b').test(line));
+  const next=lines.slice(header+1).find(line=>line.length>0&&!/^\s/.test(line));
+  assert.equal(next,directive,label+': claim print must immediately follow proof '+name);
+ }
+ return diagnostic;
+}
+
 if(process.argv[1]===fileURLToPath(import.meta.url)){
- const [json,certificate]=process.argv.slice(2);
+ const args=process.argv.slice(2);
+ const single=args[0]==='--single';
+ if(single)assert.equal(args.length,2,'usage: aeneas_completion.mjs --single CERTIFICATE');
+ const [json,certificate]=single?[undefined,args[1]]:args;
  const result=spawnSync('lean',['-j1','-M4096','-DElab.async=false','-DwarningAsError=true',certificate],{encoding:'utf8'});
- requireClosedCompletion(result,readFileSync(certificate,'utf8'),'Whole closed compilation unit',JSON.parse(readFileSync(json,'utf8')).functions.length);
+ if(single)requireSingleCompletion(result,readFileSync(certificate,'utf8'));
+ else requireClosedCompletion(result,readFileSync(certificate,'utf8'),'Whole closed compilation unit',JSON.parse(readFileSync(json,'utf8')).functions.length);
  process.stdout.write(result.stdout);process.stderr.write(result.stderr);
 }

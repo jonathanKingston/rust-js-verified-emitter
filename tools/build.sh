@@ -158,10 +158,11 @@ time (
         check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasFunctionalLoops.olean" "$2/proof/AeneasFunctionalLoops.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasScalarTactics.olean" "$2/proof/AeneasScalarTactics.lean"
         check node "$2/tools/aeneas_return_checks.mjs" "$1" "$2"
+        check node "$2/tools/aeneas_single_checks.mjs" "$1" "$2"
         check node "$2/tools/aeneas_loop_export.mjs" "$1" "$2"
         check lean -DwarningAsError=true --run "$2/proof/ExportAeneasScalar.lean" Counter CounterModel.update_count \
             "$1/dist/counter-aeneas.json" "$1/proof/generated/AeneasScalarArtifact.lean" ../../dist/counter-aeneas.json
-        check lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/AeneasScalarArtifact.lean"
+        check node "$2/tools/aeneas_completion.mjs" --single "$1/proof/generated/AeneasScalarArtifact.lean"
         "$2/target/emitter/debug/scalar-unit-emit" aeneas "$1/dist/counter-aeneas.json" "$2/aeneas-counter-unit.json" "$1/dist/counter-aeneas.mjs"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasCounterValidation.olean" "$2/proof/AeneasCounterValidation.lean"
         check lean -DwarningAsError=true --run "$2/proof/ValidateAeneasCounterMain.lean" \

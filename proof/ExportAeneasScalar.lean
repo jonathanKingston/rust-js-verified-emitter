@@ -973,10 +973,9 @@ def main (args : List String) : IO UInt32 := do
     "def program : Tree := " ++ term tree ++ "\n" ++
     "theorem source_eq " ++ String.intercalate " " binders ++ " :\n  eval program [" ++ String.intercalate "," values ++ "] =\n" ++
     "    (do return " ++ valueCtor result ++ " (← " ++ source ++ ")) := by\n  " ++
-    simpCode ++ "\n" ++
+    simpCode ++ "\n#print axioms source_eq\n" ++
     "theorem json_matches : document " ++ reprStr rootText ++ " " ++ paramsTerm ++ " " ++ typeTerm result ++
-    " program = include_str " ++ reprStr reference ++ " := by rfl\nend AeneasScalarArtifact\n" ++
-    "#print axioms AeneasScalarArtifact.source_eq\n"
+    " program = include_str " ++ reprStr reference ++ " := by rfl\n#print axioms json_matches\nend AeneasScalarArtifact\n"
   IO.FS.writeFile output (document rootText params result tree)
   IO.FS.writeFile certificate cert
   return 0
