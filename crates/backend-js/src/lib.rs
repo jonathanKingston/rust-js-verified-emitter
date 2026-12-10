@@ -2,11 +2,13 @@
 //! Complete units include checked primitive public boundaries; standalone
 //! private kernels require their caller to supply admission.
 mod byte_bounds;
+mod host_imports;
+pub use host_imports::HostImport;
 mod unsigned;
 
 use core_ir::{
-    Arithmetic, BlockId, EnumLayout, Operation, Overflow, RecordLayout, Terminator, Type, UInt,
-    ValidatedFunction, Value, ValueId, VectorElement,
+    Arithmetic, BlockId, EnumLayout, HostCapabilityId, Operation, Overflow, RecordLayout,
+    Terminator, Type, UInt, ValidatedFunction, Value, ValueId, VectorElement,
 };
 use js_tooling::{Binary, BuildError, Expr, GeneratedModule, ModuleBuilder, Stmt, Symbol};
 use std::{collections::BTreeMap, fmt};
@@ -31,6 +33,8 @@ pub enum LoweringError {
     UnsupportedSignature,
     UnsupportedControlFlow,
     UnsupportedOperation(ValueId),
+    InvalidHostImport(HostCapabilityId),
+    UnsupportedHostSignature(HostCapabilityId),
     Construction(BuildError),
 }
 impl From<BuildError> for LoweringError {
@@ -153,7 +157,15 @@ pub fn lower_scalar_private(
 ) -> Result<PrivateScalarModule, LoweringError> {
     let mut m = ModuleBuilder::new();
     let mut decls = vec![];
-    let entry = scalar_into(&mut m, function, &mut decls, None, &[], &[])?;
+    let entry = scalar_into(
+        &mut m,
+        function,
+        &mut decls,
+        None,
+        &[],
+        &[],
+        &BTreeMap::new(),
+    )?;
     let entry_name = entry.generated_name().to_owned();
     let module = m.finish(decls, vec![])?;
     Ok(PrivateScalarModule { module, entry_name })
@@ -170,6 +182,7 @@ fn scalar_into(
     links: Option<FunctionLinks<'_>>,
     records: &[RecordLayout],
     enums: &[EnumLayout],
+    host_symbols: &BTreeMap<usize, Symbol>,
 ) -> Result<js_tooling::Symbol, LoweringError> {
     use core_ir::{Comparison, Type};
     let ir = function.ir();
@@ -204,6 +217,8 @@ fn scalar_into(
                 Operation::RecordField { .. } | Operation::RecordUpdate { .. }
                     if !records.is_empty() => {}
                 Operation::Call { .. } if links.is_some() => {}
+                Operation::HostCall { capability, .. }
+                    if host_symbols.contains_key(&capability.0) => {}
                 Operation::Literal(Value::Unit)
                 | Operation::Literal(Value::Bool(_))
                 | Operation::Literal(Value::UInt { .. })
@@ -408,6 +423,16 @@ fn scalar_into(
                         arguments.iter().map(|v| Expr::local(&vars[v])).collect(),
                     )
                 }
+                Operation::HostCall {
+                    capability,
+                    ref arguments,
+                } => Expr::call(
+                    Expr::local(&host_symbols[&capability.0]),
+                    arguments
+                        .iter()
+                        .map(|value| Expr::local(&vars[value]))
+                        .collect(),
+                ),
                 Operation::EnumConstruct { discriminant, .. } => {
                     Expr::number(u64::from(discriminant))?
                 }
@@ -585,8 +610,19 @@ fn scalar_into(
 /// Build an entire scalar ES module in one owned AST/symbol context.
 /// Frontends supply only validated Core functions, exports and boundary policy.
 pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, LoweringError> {
+    lower_unit_with_host_imports(unit, &[])
+}
+
+/// Lower primitive calls to authorized ESM exports that already enforce their
+/// declared boundary. Calls occur in Core order and propagate host exceptions.
+/// Structural wire adapters require a separate lowering.
+pub fn lower_unit_with_host_imports(
+    unit: &core_ir::CompilationUnit,
+    imports: &[HostImport<'_>],
+) -> Result<GeneratedModule, LoweringError> {
     let core_ir::Boundary::CheckedRustScalars = unit.boundary();
     let mut m = ModuleBuilder::new();
+    let host_symbols = host_imports::bind(&mut m, unit, imports)?;
     let mut decls = vec![];
     let check_u32 = m.symbol("checkU32")?;
     let u = m.symbol("value")?;
@@ -679,6 +715,7 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
                 }),
                 unit.records(),
                 unit.enums(),
+                &host_symbols,
             )?;
         }
         entries
@@ -692,6 +729,7 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
                 None,
                 unit.records(),
                 unit.enums(),
+                &host_symbols,
             )?);
         }
         entries
