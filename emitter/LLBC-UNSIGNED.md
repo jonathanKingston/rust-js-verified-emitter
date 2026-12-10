@@ -42,9 +42,10 @@ Public record parameters remain outside the admitted boundary.
 ## Preserved refusals
 
 Only existing checked u32 addition/subtraction are admitted. u8/usize arithmetic,
-wrapping operations, other arithmetic, new unsigned literal-switch forms,
-references/storage and unsupported effects refuse. Boolean/u32 switches remain
-available. Arrays, bytes/slices as collections and source U64 are not introduced.
+wrapping operations, other arithmetic, usize literal-switch forms,
+references/storage and unsupported effects refuse. Boolean/u8/u32 switches remain
+available; typed u8 switches are the separate parity slice documented in
+`LLBC-U8-SWITCHES.md`. Arrays, bytes/slices as collections and source U64 are not introduced.
 
 Before CFG reachability filtering, a typed preflight checks original rvalues
 against declared locals. It reuses the ordinary rvalue admissibility checks with
