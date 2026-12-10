@@ -112,3 +112,13 @@ test('captured PR36 foreign callee refuses only its exact source-owner diagnosti
  for(const message of resourceMessages){assert.throws(()=>requireAeneasExporterRejection({...original,stdout:message},'foreign callee',reason));assert.throws(()=>requireAeneasExporterRejection({...original,stderr:original.stderr+message},'foreign callee',reason));}
  for(const stderr of [original.stderr+'extra','uncaught exception: source declaration has no imported owner\n'])assert.throws(()=>requireAeneasExporterRejection({...original,stderr},'foreign callee',reason));
 });
+
+test('kernel false-claim guard recognizes the observed apply unification failure only',()=>{
+ const captured=JSON.parse(readFileSync(new URL('./fixtures/pr31-source-forgery-refusal.json',import.meta.url)));
+ const normal=captured.result;
+ assert.match(normal.stdout,/Tactic `apply` failed: could not unify the conclusion of the term/);
+ assert.equal(requireKernelFalseClaim(normal,'source forgery'),normal.stdout);
+ for(const stdout of ['error: Tactic `apply` failed','error: Tactic `apply` failed: unknown constant','error: unsolved goals'])assert.throws(()=>requireKernelFalseClaim({...normal,stdout},'source forgery'));
+ for(const status of [0,2,124,125,137,null])assert.throws(()=>requireKernelFalseClaim({...normal,status},'source forgery'));
+ for(const message of resourceMessages)for(const stream of ['stdout','stderr'])assert.throws(()=>requireKernelFalseClaim({...normal,[stream]:normal[stream]+'\n'+message},'source forgery'));
+});

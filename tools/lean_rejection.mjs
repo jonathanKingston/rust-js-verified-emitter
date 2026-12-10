@@ -60,6 +60,6 @@ export function requireAeneasExporterRejection(result,label,reason) {
 }
 export function requireKernelFalseClaim(result,label) {
   const diagnostic=requireLeanRejection(result,label);
-  assert.match(diagnostic,/Tactic [\x60'"]rfl[\x60'"] failed|type mismatch/i,label+': no equality/type-checking failure for the false claim');
+  assert.match(diagnostic,/Tactic [\x60'"]rfl[\x60'"] failed|type mismatch|Tactic [\x60'"]apply[\x60'"] failed: could not unify the conclusion of the term/i,label+': no equality/type-checking failure for the false claim');
   return diagnostic;
 }
