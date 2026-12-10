@@ -24,29 +24,32 @@ def run(args, **kwargs):
     return TIMINGS.run(args, check=True, **kwargs)
 
 def kernel_refuses(args, label, env=None):
-    result = subprocess.run(args, capture_output=True, text=True, env=env)
-    require_rejection(result, label, mode="kernel-false-claim")
+    with TIMINGS.stage(f"expected kernel refusal: {label}"):
+        result = subprocess.run(args, capture_output=True, text=True, env=env)
+        require_rejection(result, label, mode="kernel-false-claim")
 
 def exporter_refuses(args, output, certificate, reason, label, env=None):
-    for path in (output, certificate):
-        if path.exists():
-            raise AssertionError(f"{label}: refusal output already exists: {path}")
-    result = subprocess.run(args, capture_output=True, text=True, env=env)
-    require_rejection(result, label, mode="aeneas-exporter-admission", reason=reason)
-    for path in (output, certificate):
-        if path.exists():
-            raise AssertionError(f"{label}: rejected export produced {path}")
+    with TIMINGS.stage(f"expected exporter refusal: {label}"):
+        for path in (output, certificate):
+            if path.exists():
+                raise AssertionError(f"{label}: refusal output already exists: {path}")
+        result = subprocess.run(args, capture_output=True, text=True, env=env)
+        require_rejection(result, label, mode="aeneas-exporter-admission", reason=reason)
+        for path in (output, certificate):
+            if path.exists():
+                raise AssertionError(f"{label}: rejected export produced {path}")
 
 def compiler_refuses(args, output, label, diagnostic, env=None):
-    outputs = (output, output.with_suffix(".d.mts"))
-    for path in outputs:
-        if path.exists():
-            raise AssertionError(f"{label}: refusal output already exists: {path}")
-    result = subprocess.run(args, capture_output=True, text=True, env=env)
-    require_rejection(result, label, diagnostic=diagnostic)
-    for path in outputs:
-        if path.exists():
-            raise AssertionError(f"{label}: rejected compiler produced {path}")
+    with TIMINGS.stage(f"expected compiler refusal: {label}"):
+        outputs = (output, output.with_suffix(".d.mts"))
+        for path in outputs:
+            if path.exists():
+                raise AssertionError(f"{label}: refusal output already exists: {path}")
+        result = subprocess.run(args, capture_output=True, text=True, env=env)
+        require_rejection(result, label, diagnostic=diagnostic)
+        for path in outputs:
+            if path.exists():
+                raise AssertionError(f"{label}: rejected compiler produced {path}")
 
 def manifest(roots, names):
     return {"roots": roots, "exports": [{"name": n, "function": i} for i,n in enumerate(names)], "boundary":"checked_rust_scalars"}
