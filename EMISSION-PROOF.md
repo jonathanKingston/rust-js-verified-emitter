@@ -129,7 +129,10 @@ integer, and `malformed_snapshot_recovers` checks the optional snapshot
 fallback. The platform contract covers arity, `u32`, Boolean, well-formed
 text, unit, and the todo snapshot and its optional form.
 
-Lean emits the checked import manifest, JavaScript host operations and guard wrappers.
+Lean emits the checked import manifest and guard wrappers. The wrappers for
+the 26 `js-dom` calls use Oxc-built dispatch generated from Web IDL and the
+binding policy. The build compares the generated signatures with the Lean
+manifest. TodoMVC's JSON storage uses separate host operations.
 The emitter compares each used import's manifest entry with the actual Charon
 LLBC signature and retains its symbol. The wrapper checks arguments before
 the platform call and checks the returned value before admitting it to compiled

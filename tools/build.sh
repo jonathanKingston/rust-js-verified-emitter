@@ -32,10 +32,16 @@ staged=$(mktemp -d)
 trap 'rm -rf -- "$staged"' EXIT
 artifacts=(counter-aeneas.mjs counter-aeneas.d.mts counter-aeneas.json counter-unit-llbc.mjs counter-unit-llbc.d.mts counter-core.mjs counter-core.d.mts counter.mjs counter.d.mts host.mjs host.d.mts scalar.mjs scalar-add.mjs
     scanner.mjs scanner.d.mts todo.mjs todo.d.mts todo-dom.mjs todo-dom.d.mts
-    dom-checked.mjs todo-entry.mjs todo-app.mjs)
+    dom-checked.mjs dom-idl.mjs todo-entry.mjs todo-app.mjs)
 TIMEFORMAT="[validation] build core models and runtime: %3R s"
 time (
     cd "$app"
+    RUSTUP_TOOLCHAIN="$toolchain" cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter"
+    target/emitter/debug/webidl-dom-bindgen node_modules/@webref/idl "$staged"
+    diff -u browser-rust/js-dom/src/webidl.rs "$staged/webidl.rs"
+    python3 tools/gen_todo_snapshot.py schemas/todo_snapshot.json "$staged"
+    diff -u src/todo_snapshot.rs "$staged/todo_snapshot.rs"
+    diff -u proof/TodoSnapshot.lean "$staged/TodoSnapshot.lean"
     lean -DwarningAsError=true --root=proof -o "$staged/CoreScalar.olean" proof/CoreScalar.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof -o "$staged/CoreUnsignedValues.olean" proof/CoreUnsignedValues.lean
@@ -80,6 +86,8 @@ time (
     fi
     python3 tools/test_option_mapping.py proof/LlbcOption.lean
     lean -DwarningAsError=true --root=proof -o "$staged/BrowserPlatform.olean" proof/BrowserPlatform.lean
+    lean -DwarningAsError=true --root=proof -o "$staged/BrowserWire.olean" proof/BrowserWire.lean
+    lean -DwarningAsError=true --root=proof -o "$staged/TodoSnapshot.olean" proof/TodoSnapshot.lean
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean bindings > "$staged/dom-bindings.json"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean js > "$staged/dom-checked.mjs"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean entry > "$staged/todo-entry.mjs"
@@ -120,7 +128,8 @@ time (
             --dest-file="$staged/todo-dom.llbc" -- --locked --workspace
     )
     "$emitter" "$staged/todo-dom.llbc" "$staged/todo-dom.mjs" "$staged/dom-bindings.json"
-    python3 tools/test_dom_signature.py "$emitter" "$staged/todo-dom.llbc" "$staged/dom-bindings.json"
+    python3 tools/test_dom_signature.py "$emitter" "$staged/todo-dom.llbc" \
+        "$staged/dom-bindings.json" "$staged/dom-idl-signatures.json"
     (
         cd "$staged"
         "$app/node_modules/.bin/esbuild" todo-entry.mjs \
