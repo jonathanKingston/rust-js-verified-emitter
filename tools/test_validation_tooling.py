@@ -264,8 +264,10 @@ class U8SwitchPublicationTests(unittest.TestCase):
                       "llbc_u8_switch_wasm.rs", "llbc_u8_switch_assertions.mjs",
                       "llbc_u8_switch_checks.mjs", "llbc_u8_switch_mutations.mjs",
                       "lean_rejection.mjs", "llbc_unsigned_outputs.mjs")
+            inputs = tuple("tools/" + name for name in inputs) + ("dist/scalar.mjs",)
             for name in inputs:
-                (tools / name).write_text("synthetic input " + name)
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text("synthetic input " + name)
             output = root / "target/llbc-u8-switch-source"
             output.mkdir(parents=True)
             report = output / "report.json"
@@ -278,7 +280,7 @@ class U8SwitchPublicationTests(unittest.TestCase):
                     data = ("synthetic fixture " + name).encode()
                     (output / name).write_bytes(data)
                     published[name] = hashlib.sha256(data).hexdigest()
-                hashes = {"tools/" + name: hashlib.sha256((tools / name).read_bytes()).hexdigest()
+                hashes = {name: hashlib.sha256((root / name).read_bytes()).hexdigest()
                           for name in inputs}
                 if mode == "missing-input":
                     hashes.pop("tools/llbc_u8_switch_fixture.rs")
