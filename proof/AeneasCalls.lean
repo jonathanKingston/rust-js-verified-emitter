@@ -1,0 +1,89 @@
+import AeneasScalar
+set_option Aeneas.customDoElab false
+namespace AeneasScalar
+open Aeneas Aeneas.Std
+
+abbrev CallResolver := String → List Value → Result Value
+
+-- A compositional body semantics. Calls resolve to the actual source functions
+-- in generated certificates; this is not a recursive Core evaluator or a proof
+-- of compiler preservation/termination.
+mutual
+noncomputable def evalCalls (calls : CallResolver) (params locals : List Value) : Tree → Result Value
+  | .ret a => match evalExpr params locals a with | some v => .ok v | none => .fail .undef
+  | .add a b => match evalExpr params locals a, evalExpr params locals b with
+      | some (.uint x), some (.uint y) => do return .uint (← x + y) | _, _ => .fail .undef
+  | .sub a b => match evalExpr params locals a, evalExpr params locals b with
+      | some (.uint x), some (.uint y) => do return .uint (← x - y) | _, _ => .fail .undef
+  | .branch c yes no => match evalCondition params locals c with
+      | some b => if b then evalCalls calls params locals yes else evalCalls calls params locals no
+      | none => .fail .undef
+  | .bind _ value body => do
+      let value ← evalCalls calls params locals value
+      evalCalls calls params (locals ++ [value]) body
+  | .panic => .fail .panic
+  | .assertFail => .fail .assertionFailure
+  | .call callee arguments => match evalArguments params locals arguments with
+      | some values => calls callee values
+      | none => .fail .undef
+  | .byteSliceGet slice index => match evalExpr params locals slice, evalExpr params locals index with
+      | some (.bytes value), some (.usize index) => do return .byte (← Slice.index_usize value index)
+      | _, _ => .fail .undef
+  | .loop _ _ initial body => match evalArguments params locals initial with
+      | some values => Aeneas.Std.loop (fun state => evalStepCalls calls params (locals ++ state) body) values
+      | none => .fail .undef
+noncomputable def evalStepCalls (calls : CallResolver) (params locals : List Value) :
+    LoopStep → Result (ControlFlow (List Value) Value)
+  | .cont values => match evalArguments params locals values with
+      | some values => .ok (.cont values) | none => .fail .undef
+  | .done value => match evalExpr params locals value with
+      | some value => .ok (.done value) | none => .fail .undef
+  | .branch c yes no => match evalCondition params locals c with
+      | some b => if b then evalStepCalls calls params locals yes else evalStepCalls calls params locals no
+      | none => .fail .undef
+  | .bind _ value body => do
+      let value ← evalCalls calls params locals value
+      evalStepCalls calls params (locals ++ [value]) body
+  | .panic => .fail .panic
+  | .assertFail => .fail .assertionFailure
+end
+
+def declarationJSON (entry : String × List Scalar × Scalar × Tree) : String :=
+  let (callee, params, result, body) := entry
+  "{\"name\":\"" ++ callee ++ "\",\"parameters\":[" ++
+  String.intercalate "," (params.map encodeScalar) ++ "],\"result\":" ++ encodeScalar result ++ ",\"body\":" ++ encode body ++ "}"
+def documentMany (entries : List (String × List Scalar × Scalar × Tree)) : String :=
+  "{\"version\":1,\"functions\":[" ++ String.intercalate "," (entries.map declarationJSON) ++ "]}"
+
+-- Layout labels are restricted ASCII source metadata in the untrusted exporter.
+def documentWithRecords (records : List (String × List (String × Scalar)))
+    (entries : List (String × List Scalar × Scalar × Tree)) : String :=
+  if records.isEmpty then documentMany entries else
+  let layouts := records.map (fun (recordName,fields) => "{\"name\":\"" ++ recordName ++ "\",\"fields\":[" ++
+    String.intercalate "," (fields.map (fun (label,ty) => "{\"name\":\"" ++ label ++ "\",\"ty\":" ++ encodeScalar ty ++ "}")) ++ "]}")
+  "{\"version\":1,\"records\":[" ++ String.intercalate "," layouts ++ "],\"functions\":[" ++ String.intercalate "," (entries.map declarationJSON) ++ "]}"
+
+-- Pointer-aware artifacts alone carry this optional operational source context.
+-- The original documentWithRecords function and all fixed-width bytes are kept.
+def documentWithSourceTarget (target : AeneasSourceTarget.Header)
+    (records : List (String × List (String × Scalar)))
+    (entries : List (String × List Scalar × Scalar × Tree)) : String :=
+  let layouts := records.map (fun (recordName,fields) => "{\"name\":\"" ++ recordName ++ "\",\"fields\":[" ++
+    String.intercalate "," (fields.map (fun (label,ty) => "{\"name\":\"" ++ label ++ "\",\"ty\":" ++ encodeScalar ty ++ "}")) ++ "]}")
+  "{\"version\":1,\"source_target\":" ++ AeneasSourceTarget.encode target ++
+    (if records.isEmpty then "" else ",\"records\":[" ++ String.intercalate "," layouts ++ "]") ++
+    ",\"functions\":[" ++ String.intercalate "," (entries.map declarationJSON) ++ "]}"
+
+theorem call_reads_saved_arguments (calls : CallResolver) (params locals : List Value)
+    (callee : String) (arguments : List ScalarExpr) (values : List Value)
+    (read : evalArguments params locals arguments = some values) :
+    evalCalls calls params locals (.call callee arguments) = calls callee values := by simp [evalCalls, read]
+theorem call_failure_skips_continuation (calls : CallResolver) (params locals : List Value)
+    (callee : String) (arguments : List ScalarExpr) (values : List Value)
+    (read : evalArguments params locals arguments = some values)
+    (failed : calls callee values = .fail error) (ty : Scalar) (body : Tree) :
+    evalCalls calls params locals (.bind ty (.call callee arguments) body) = .fail error := by
+  simp [evalCalls, read, failed, bind_tc_eq]
+end AeneasScalar
+#print axioms AeneasScalar.call_reads_saved_arguments
+#print axioms AeneasScalar.call_failure_skips_continuation

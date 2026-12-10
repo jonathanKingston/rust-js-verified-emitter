@@ -330,7 +330,7 @@ fn unsupported_control_and_signatures_are_refused() {
 #[test]
 fn export_injection_is_refused_without_any_raw_source_path() {
     let function = validated(raw());
-    for name in ["run;globalThis.pwned=1", "return", "", "x\n"] {
+    for name in ["run;globalThis.pwned=1", "a-b", "", "x\n"] {
         assert!(matches!(
             lower_checked_u32_add(&function, name),
             Err(LoweringError::Construction(_))
@@ -389,4 +389,393 @@ fn scalar_dag_preserves_branch_transfer_and_native_error_contract() {
     );
     let file = ModuleFile::new(&source);
     assert_eq!(file.run(&format!("{LOAD}console.log(m.run(2,9,true));console.log(m.run(2,9,false));for(const args of [[9,2,true],[4294967295,1,false]]){{try{{m.run(...args);throw 7}}catch(e){{console.log(e instanceof Error);console.log(e.message)}}}}"),""),"7\n11\ntrue\nRust panic\ntrue\nRust panic\n");
+}
+
+#[test]
+fn complete_unit_guards_aliases_multiple_signatures_and_ownership() {
+    let boolean = validated(Function {
+        parameters: vec![Type::Bool, ty()],
+        result: Type::Bool,
+        blocks: vec![Block {
+            parameters: vec![(id(0), Type::Bool), (id(1), ty())],
+            instructions: vec![],
+            terminator: Terminator::Return(id(0)),
+        }],
+    });
+    let constant = validated(Function {
+        parameters: vec![],
+        result: ty(),
+        blocks: vec![Block {
+            parameters: vec![],
+            instructions: vec![instruction(0, Operation::Literal(int(42)))],
+            terminator: Terminator::Return(id(0)),
+        }],
+    });
+    let unit = CompilationUnit::new(
+        vec![validated(raw()), boolean, constant],
+        vec![
+            Export {
+                name: "sum".into(),
+                function: FunctionId(0),
+            },
+            Export {
+                name: "alias".into(),
+                function: FunctionId(0),
+            },
+            Export {
+                name: "flag".into(),
+                function: FunctionId(1),
+            },
+            Export {
+                name: "answer".into(),
+                function: FunctionId(2),
+            },
+        ],
+        Boundary::CheckedRustScalars,
+    )
+    .unwrap();
+    let generated = backend_js::lower_unit(&unit).unwrap();
+    assert_eq!(
+        generated.source(),
+        backend_js::lower_unit(&unit).unwrap().source()
+    );
+    assert_eq!(
+        generated.scopes().unresolved,
+        vec!["Error", "Number", "RangeError", "TypeError"]
+    );
+    let file = ModuleFile::new(generated.source());
+    assert_eq!(file.run(&format!(r#"{LOAD}
+      import assert from 'node:assert/strict';
+      assert.equal(m.sum(2,3),5);assert.equal(m.alias(2,3),5);
+      assert.equal(m.answer(),42);assert.equal(m.answer('ignored'),42);assert.equal(m.sum(2,3,'ignored'),5);assert.throws(()=>m.sum(1),RangeError);assert.throws(()=>m.flag(),TypeError);assert.equal(m.flag(true,4294967295),true);
+      for(const n of [-1,2**32,NaN,Infinity,1.5,1n,'1',null,undefined,{{}}])assert.throws(()=>m.sum(n,1),RangeError);
+      for(const b of [0,1,'true',null,undefined,{{}}])assert.throws(()=>m.flag(b,1),TypeError);
+      let hooks=0;const hostile={{[Symbol.toPrimitive](){{hooks++;return 1}}}};
+      assert.throws(()=>m.sum(hostile,1),RangeError);assert.equal(hooks,0);
+      assert.throws(()=>m.sum(4294967295,1),e=>e instanceof Error&&e.message==='Rust panic');
+      assert.ok(Object.is(m.sum(-0,-0),-0));
+      console.log('unit pass');
+    "#),""),"unit pass\n");
+}
+#[test]
+fn unit_exports_and_target_admission_refuse_invalid_inputs() {
+    assert!(CompilationUnit::new(vec![], vec![], Boundary::CheckedRustScalars).is_err());
+    assert!(
+        CompilationUnit::new(
+            vec![validated(raw())],
+            vec![Export {
+                name: "x".into(),
+                function: FunctionId(9)
+            }],
+            Boundary::CheckedRustScalars
+        )
+        .is_err()
+    );
+    assert!(
+        CompilationUnit::new(
+            vec![validated(raw())],
+            vec![
+                Export {
+                    name: "x".into(),
+                    function: FunctionId(0)
+                },
+                Export {
+                    name: "x".into(),
+                    function: FunctionId(0)
+                }
+            ],
+            Boundary::CheckedRustScalars
+        )
+        .is_err()
+    );
+    let unit = CompilationUnit::new(
+        vec![validated(raw())],
+        vec![Export {
+            name: "x;bad()".into(),
+            function: FunctionId(0),
+        }],
+        Boundary::CheckedRustScalars,
+    )
+    .unwrap();
+    assert!(backend_js::lower_unit(&unit).is_err());
+}
+
+#[test]
+fn unit_result_keeps_public_checks_for_unused_arguments() {
+    let f = validated(Function {
+        parameters: vec![ty()],
+        result: Type::Unit,
+        blocks: vec![Block {
+            parameters: vec![(id(0), ty())],
+            instructions: vec![instruction(1, Operation::Literal(Value::Unit))],
+            terminator: Terminator::Return(id(1)),
+        }],
+    });
+    let mut boolean = f.ir().clone();
+    boolean.parameters[0] = Type::Bool;
+    boolean.blocks[0].parameters[0].1 = Type::Bool;
+    let unit = CompilationUnit::new(
+        vec![f, validated(boolean)],
+        vec![
+            Export {
+                name: "ignore".into(),
+                function: FunctionId(0),
+            },
+            Export {
+                name: "flag".into(),
+                function: FunctionId(1),
+            },
+        ],
+        Boundary::CheckedRustScalars,
+    )
+    .unwrap();
+    let module = backend_js::lower_unit(&unit).unwrap();
+    let file = ModuleFile::new(module.source());
+    let script = "import{pathToFileURL}from'node:url';import assert from'node:assert/strict';const m=await import(pathToFileURL(process.argv[1]));for(const n of [0,-0,1,4294967295])assert.equal(m.ignore(n),undefined);let touched=0;const hostile={valueOf(){touched++;return 1}};for(const v of [undefined,null,true,'1',1n,NaN,Infinity,-1,4294967296,hostile])assert.throws(()=>m.ignore(v),RangeError);assert.equal(touched,0);assert.equal(m.ignore(1,hostile),undefined);for(const b of [false,true])assert.equal(m.flag(b),undefined);for(const v of [0,'true',undefined,null,hostile])assert.throws(()=>m.flag(v),TypeError);assert.equal(touched,0);console.log('unit guards pass');";
+    assert_eq!(file.run(script, ""), "unit guards pass\n");
+}
+
+#[path = "../../core-ir/tests/support/calls.rs"]
+mod call_fixtures;
+fn call_unit(functions: Vec<Function>, exports: &[(&str, usize)]) -> CompilationUnit {
+    CompilationUnit::validate(
+        functions,
+        exports
+            .iter()
+            .map(|(name, id)| Export {
+                name: (*name).into(),
+                function: FunctionId(*id),
+            })
+            .collect(),
+        Boundary::CheckedRustScalars,
+        PointerWidth::Bits64,
+    )
+    .unwrap()
+}
+#[test]
+fn closed_calls_match_native_rust_and_preserve_error_order_and_frames() {
+    let fixtures = [
+        (call_fixtures::chain(), vec![("run", 0)]),
+        (call_fixtures::triangular(), vec![("tri", 0)]),
+        (call_fixtures::parity(), vec![("even", 0), ("odd", 1)]),
+    ];
+    let mut cases = vec![];
+    for a in [0u32, 1, 7, 0x80000000, u32::MAX] {
+        for b in [0u32, 1, 9, 0x80000000, u32::MAX] {
+            cases.push(format!("run {a} {b}"));
+        }
+    }
+    for n in [0u32, 1, 2, 7, 31, 100] {
+        cases.push(format!("tri {n}"));
+    }
+    for n in 0..32 {
+        cases.push(format!("even {n}"));
+        cases.push(format!("odd {n}"));
+    }
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tools/call_frontend_fixture.rs")
+        .canonicalize()
+        .unwrap();
+    let source = format!("#[path={fixture:?}] mod fixture;\n")
+        + r#"use std::io::{self,BufRead};fn main(){std::panic::set_hook(Box::new(|_|{}));for line in io::stdin().lock().lines(){let line=line.unwrap();let p:Vec<_>=line.split_whitespace().collect();let n=p[1].parse().unwrap();let value=std::panic::catch_unwind(||match p[0]{"run"=>fixture::calculate(n,p[2].parse().unwrap()).to_string(),"tri"=>fixture::triangular(n).to_string(),"even"=>fixture::even(n).to_string(),_=>fixture::odd(n).to_string()}).unwrap_or_else(|_|"panic".into());println!("{value}");}}"#;
+
+    let temporary = ModuleFile::new("");
+    let folder = temporary.0.parent().unwrap();
+    let rust = folder.join("native.rs");
+    let binary = folder.join("native");
+    fs::write(&rust, source).unwrap();
+    let result = Command::new("rustc")
+        .args(["--edition=2024", "-C", "overflow-checks=on"])
+        .arg(&rust)
+        .arg("-o")
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let mut native = Command::new(binary)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    native
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(cases.join("\n").as_bytes())
+        .unwrap();
+    let output = native.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let expected = String::from_utf8(output.stdout).unwrap();
+    let rows: Vec<_> = expected.lines().collect();
+    assert_eq!(rows.len(), cases.len());
+    for (functions, exports) in fixtures {
+        let unit = call_unit(functions, &exports);
+        let generated = backend_js::lower_unit(&unit).unwrap();
+        let file = ModuleFile::new(generated.source());
+        let mut input = String::new();
+        for (case, expected) in cases.iter().zip(&rows) {
+            let parts: Vec<_> = case.split_whitespace().collect();
+            let Some((_, index)) = exports.iter().find(|(name, _)| *name == parts[0]) else {
+                continue;
+            };
+            let args: Vec<_> = parts[1..]
+                .iter()
+                .map(|s| Value::UInt {
+                    ty: UInt::U32,
+                    value: s.parse().unwrap(),
+                })
+                .collect();
+            let interpreted = unit.execute(FunctionId(*index), &args, 10000);
+            let observed = match interpreted {
+                Ok(Value::UInt { value, .. }) => value.to_string(),
+                Ok(Value::Bool(b)) => b.to_string(),
+                Err(ExecutionError::Trap(_)) => "panic".into(),
+                other => panic!("unexpected result {other:?}"),
+            };
+            assert_eq!(&observed, expected, "{case}");
+            input.push_str(&format!("{case}|{expected}\n"));
+        }
+        let script = "import{pathToFileURL}from'node:url';import assert from'node:assert/strict';const m=await import(pathToFileURL(process.argv[1]));let input='';for await(const chunk of process.stdin)input+=chunk;for(const row of input.trim().split('\\n')){const[call,expected]=row.split('|');const[name,...args]=call.split(' ');if(expected==='panic'){assert.throws(()=>m[name](...args.map(Number)),e=>e.constructor===Error&&e.message==='Rust panic',row)}else{const v=m[name](...args.map(Number));assert.equal(typeof v,expected==='true'||expected==='false'?'boolean':'number',row);assert.equal(String(v),expected,row)}}console.log('calls pass');";
+        assert_eq!(file.run(script, &input), "calls pass\n");
+        assert!(backend_js::lower_scalar_private(&unit.functions()[0]).is_err());
+        assert!(lower_checked_u32_add(&unit.functions()[0], "run").is_err());
+    }
+}
+#[test]
+fn call_admission_and_copy_boundaries_stay_conservative() {
+    let wide = call_unit(call_fixtures::usize_call(), &[("run", 0)]);
+    let module = backend_js::lower_unit(&wide).unwrap();
+    let file = ModuleFile::new(module.source());
+    assert_eq!(
+        file.run(
+            &format!("{LOAD}console.log(m.run(18446744073709551615n));console.log(m.run(1n));"),
+            ""
+        ),
+        "18446744073709551615n\n1\n"
+    );
+    let infinite = call_unit(call_fixtures::endless(), &[("run", 0)]);
+    let source = backend_js::lower_unit(&infinite).unwrap();
+    assert!(!source.source().contains("StepLimit"));
+    let mut identity = call_fixtures::usize_call();
+    for f in &mut identity {
+        f.parameters[0] = ty();
+        f.result = ty();
+        f.blocks[0].parameters[0].1 = ty();
+    }
+    let unit = call_unit(identity, &[("run", 0)]);
+    let file = ModuleFile::new(backend_js::lower_unit(&unit).unwrap().source());
+    let script = "import{pathToFileURL}from'node:url';import assert from'node:assert/strict';const m=await import(pathToFileURL(process.argv[1]));assert.ok(Object.is(m.run(-0),-0));assert.equal(m.run(4294967295),4294967295);let touched=0;const object={valueOf(){touched++;return 1}};assert.throws(()=>m.run(object),RangeError);assert.equal(touched,0);assert.throws(()=>m.run(1n),RangeError);assert.equal(m.run(2,object),2);assert.equal(touched,0);console.log('boundaries pass');";
+    assert_eq!(file.run(script, ""), "boundaries pass\n");
+}
+
+#[path = "../../core-ir/tests/support/records.rs"]
+mod record_fixtures;
+#[test]
+fn record_values_copy_on_public_return_and_never_mutate_saved_snapshots() {
+    let unit = record_fixtures::unit();
+    let generated = backend_js::lower_unit(&unit).unwrap();
+    let file = ModuleFile::new(generated.source());
+    let script = r#"import assert from'node:assert/strict';import{pathToFileURL}from'node:url';const m=await import(pathToFileURL(process.argv[1]));
+for(const n of [0,1,7,0x80000000,0xfffffffe])for(const enabled of [false,true]){
+ const r=m.snapshot(n,enabled);assert.deepEqual(r,{before:{count:n,enabled},after:{count:n+1,enabled},alias:{count:n,enabled},observed:n+1});
+ assert.notEqual(r.before,r.alias);r.before.count=99;assert.equal(r.alias.count,n);assert.equal(r.after.count,n+1);assert.equal(m.snapshot(n,enabled).before.count,n);
+}
+assert.deepEqual(m.empty(),{});assert.notEqual(m.empty(),m.empty());
+const z=m.snapshot(-0,true);assert(Object.is(z.before.count,-0));assert(Object.is(z.alias.count,-0));assert.equal(z.after.count,1);
+assert.throws(()=>m.snapshot(4294967295,false),e=>e.constructor===Error&&e.message==='Rust panic');
+let touched=0;const hostile={valueOf(){touched++;return 1}};assert.throws(()=>m.snapshot(hostile,true),RangeError);assert.throws(()=>m.snapshot(1,hostile),TypeError);assert.equal(touched,0);assert.deepEqual(Object.keys(m).sort(),['empty','snapshot']);console.log('record snapshots pass');"#;
+    assert_eq!(file.run(script, ""), "record snapshots pass\n");
+    assert!(backend_js::lower_scalar_private(&unit.functions()[0]).is_err());
+    let mut functions = record_fixtures::functions();
+    functions[2].parameters = vec![Type::Record(RecordId(2))];
+    functions[2].blocks[0].parameters = vec![(id(1), Type::Record(RecordId(2)))];
+    let unit = CompilationUnit::validate_with_records(
+        functions,
+        vec![Export {
+            name: "run".into(),
+            function: FunctionId(2),
+        }],
+        Boundary::CheckedRustScalars,
+        PointerWidth::Bits64,
+        record_fixtures::layouts(),
+    )
+    .unwrap();
+    assert!(matches!(
+        backend_js::lower_unit(&unit),
+        Err(LoweringError::UnsupportedSignature)
+    ));
+}
+
+#[test]
+fn record_only_units_convert_without_calls_and_accept_unsigned_layouts() {
+    let empty = record_fixtures::functions().remove(2);
+    let unit = CompilationUnit::validate_with_records(
+        vec![empty.clone()],
+        vec![Export {
+            name: "empty".into(),
+            function: FunctionId(0),
+        }],
+        Boundary::CheckedRustScalars,
+        PointerWidth::Bits64,
+        record_fixtures::layouts(),
+    )
+    .unwrap();
+    let module = backend_js::lower_unit(&unit).unwrap();
+    let file = ModuleFile::new(module.source());
+    assert_eq!(file.run("import{pathToFileURL}from'node:url';const m=await import(pathToFileURL(process.argv[1]));if(JSON.stringify(m.empty())!=='{}')throw Error('empty');console.log('empty pass');",""),"empty pass\n");
+    let mut layouts = record_fixtures::layouts();
+    layouts.push(RecordLayout {
+        fields: vec![RecordField {
+            name: "wide".into(),
+            ty: Type::UInt(UInt::Usize),
+        }],
+    });
+    let unit = CompilationUnit::validate_with_records(
+        vec![empty],
+        vec![Export {
+            name: "empty".into(),
+            function: FunctionId(0),
+        }],
+        Boundary::CheckedRustScalars,
+        PointerWidth::Bits64,
+        layouts,
+    )
+    .unwrap();
+    assert!(backend_js::lower_unit(&unit).is_ok());
+}
+
+#[test]
+fn private_kernel_export_aliases_accept_keywords() {
+    let function = validated(raw());
+    for name in ["return", "default", "class", "await", "eval", "arguments"] {
+        let module = lower_checked_u32_add(&function, name).unwrap();
+        let file = ModuleFile::new(module.source());
+        let script = format!(
+            "{LOAD} if (m[{name:?}](1, 2) !== 3) throw Error('alias result'); if (Object.keys(m).length !== 1) throw Error('private helper leaked');"
+        );
+        file.run(&script, "");
+    }
+}
+
+#[path = "../../core-ir/tests/support/cycles.rs"]
+mod cycle_fixtures;
+#[test]
+fn cyclic_dispatch_is_stack_safe_and_preserves_carried_values_and_boundaries() {
+    let unit = cycle_fixtures::unit();
+    let module = backend_js::lower_unit(&unit).unwrap();
+    assert!(module.source().contains("while (true)"));
+    assert!(!module.source().contains("StepLimit"));
+    let file = ModuleFile::new(module.source());
+    let checks =
+        include_str!("../../../tools/core_cycle_checks.mjs").replace("export function", "function");
+    let script = format!("{LOAD}\n{checks}\ncheckCycles(m); console.log('cycles pass');");
+    assert_eq!(file.run(&script, ""), "cycles pass\n");
+    // Standalone lowering shares exactly the same cyclic construction path.
+    let function = validated(cycle_fixtures::functions().remove(0));
+    let private = backend_js::lower_scalar_private(&function).unwrap();
+    assert!(private.module.source().contains("while (true)"));
 }

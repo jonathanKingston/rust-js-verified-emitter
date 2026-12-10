@@ -2,12 +2,13 @@
 
 `.github/workflows/verify.yml` runs the entire existing suite on pull requests to
 `main`, pushes to `main`, and manual dispatch. It starts from a clean Ubuntu 24.04
-x86-64 checkout without dependency/build caches or pre-generated `dist/` files.
+x86-64 checkout without pre-generated `dist/` files. CI caches dependency downloads,
+not compiler build outputs or successful verification results.
 The workflow uses read-only repository permissions and immutable action SHAs.
 
 Charon LLBC feeds the Rust ES-module emitter and Aeneas Lean model generation.
-An explicit opt-in counter scalar kernel additionally passes through validated
-Core IR and restricted Oxc builders, alongside the default counter path.
+Opt-in scalar units, closed calls and immutable nominal records additionally pass
+through validated Core IR and restricted Oxc builders; default output is unchanged.
 
 ## Pinned inputs
 
@@ -37,7 +38,8 @@ repeatable verification recipe, not a hermetic or bit-reproducible OS image.
   scanner. Clippy treats warnings as errors
   and rejects debug macros, unfinished implementations, and undocumented
   unsafe blocks.
-- The isolated Oxc wrapper tests construct ASTs, generate and reparse modules,
+- The isolated Oxc wrapper requires printed modules to reparse to the same AST,
+  ignoring source locations and redundant parentheses. Tests construct ASTs,
   inspect scope resolution, reject syntax errors, and independently check/execute
   generated JavaScript in Node. The opt-in scalar path uses Oxc through the same restricted builders.
 - The scalar Core IR tests cover validation, exhaustive byte arithmetic, full-width
@@ -55,6 +57,9 @@ repeatable verification recipe, not a hermetic or bit-reproducible OS image.
   for both exports and bounds, with 17 parser/kernel mutation checks; fresh renamed
   LLBC/native/Core/Node parity, full-width counter comparisons, refusal regressions
   and a functional Chromium document exercise the path.
+- A generated scalar corpus compares native Rust, the Core interpreter and five
+  JavaScript output modes. Lean checks generic scalar block/function lowering in
+  the abstract semantics, including instruction order and branch transfers.
 - Checked scalar exports compared with BigInt over 49 operand pairs.
 - Native Rust versus emitted JavaScript over 30 transitions per entry point and
   JavaScript scalar-input rejection.
@@ -63,6 +68,15 @@ repeatable verification recipe, not a hermetic or bit-reproducible OS image.
   the independently checked Lean contract. The browser fixtures cover every
   generated call, including element and window listener teardown, wrong-kind
   and stale handles, attributes and input state, focus, and composed adapters.
+- Todo model regressions against native Rust for the shipped module and all four
+  combinations of readable and compact locals (with owned collections enabled).
+  All four add-only runtime combinations must explicitly refuse Todo's non-add
+  scalar operations. Each admitted profile also runs four fixed seeds
+  of 600 actions against an independent JavaScript behavior model, checking every
+  return value, filtered view, saved snapshot and detached copy after each action.
+- Chromium TodoMVC editing, routing, reload/persistence recovery, single and bulk
+  actions (including empty filtered views), later event-loop callbacks and DOM
+  listener cleanup.
 - Unsupported Rust remainder rejected by the emitter.
 - A real Chromium DOM, npm formatter import, both counter bounds, explicit and
   bounds-check panic paths, and counter clicks after the next event-loop turn.
@@ -101,3 +115,128 @@ The default compiler subset retains the assumptions documented in `README.md`,
 artifact-specific certificates and outstanding general/native-JavaScript proof
 obligations are documented in `emitter/SCALAR-CORE.md`. The fixed helper bytes are
 interpreted using mathematical primitive contracts, not proved ECMAScript semantics.
+
+
+PR 6 also runs complete scalar units from both frontends, fresh renamed Rust →
+Aeneas fixtures with varied signatures, exact functional-source/JSON certificates,
+and the whole Oxc counter artifact certificate and mutation checks. A separate
+Chromium document loads both units and TypeScript checks both declarations.
+See `emitter/SHARED-UNITS.md` for the precise admission and open proof obligations.
+
+
+## Fast development feedback and timings
+
+`tools/verify.py` remains the complete verification entry point, with all existing
+checks enabled. CI still runs strict lints, the complete suite and generated-proof
+reproducibility. Focused commands are development checks, not merge approval.
+
+```sh
+# No Aeneas bundle or browser required:
+python3 tools/validate.py rust                 # all four compiler crate suites
+python3 tools/validate.py rust --crate ast     # restricted builders / Oxc
+python3 tools/validate.py rust --crate core    # validator / interpreter
+python3 tools/validate.py rust --crate js      # Core-to-Oxc lowering
+python3 tools/validate.py rust --crate emitter
+python3 tools/validate.py lean-models          # thirteen fresh Core/model checks
+
+# Each integration command first runs the existing full build, including proofs.
+# This is deliberately slower than unit checks: there is no stale-build bypass.
+python3 tools/validate.py build --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py records --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py calls --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py branching --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py scanner --aeneas-dir "$AENEAS_DIR"
+
+# Unchanged full gate, with optional machine-readable diagnostic timings:
+python3 tools/verify.py --aeneas-dir "$AENEAS_DIR" --chrome "$CHROME" \
+  --timings-json target/validation-timings.json
+python3 -m unittest discover -s tools -p test_validation_tooling.py -v
+```
+
+`lean-models` compiles CoreScalar, CoreUnsignedValues, LlbcUnsigned, CoreInitialization, CoreRecords,
+CoreRecordStorage, CoreStorageEffects, CoreRecordPaths, CoreCalls, CoreControl, ScalarCallLinking, CoreAddJs and CoreScalarJs in
+order into a fresh temporary directory. It does not check Aeneas source/byte
+certificates, extraction or browsers. Each focused success explicitly identifies
+itself as not the full merge gate. Focused checks write only in their own checkout
+and temporary directories; do not run them concurrently with another build in the
+same checkout.
+
+Both entry points print monotonic wall-clock timings and accept `--timings-json`.
+The JSON schema is `{ "schema": 1, "records": [{ "name": "…", "seconds": 0.0,
+"status": "passed" }] }`. Failures and interrupts record `failed` and propagate;
+the report is written in a `finally` block (a forced process kill cannot write it).
+Records can overlap: full-suite, integration and command records are nested and
+must not be summed. `build.sh` additionally prints three phase durations to stderr
+for core models/runtime, extraction/JavaScript and source certificates/fixtures.
+These shell durations remain in the log, not as separate JSON records. CI uploads
+the JSON report beside the verification log even when verification fails.
+Timings describe validation overhead, not generated-program performance.
+
+## Dependency cache boundaries
+
+- setup-node caches npm's package-download store keyed by `package-lock.json`;
+  `npm ci --include=dev` still runs and verifies package integrity.
+- Cargo caches registry indexes, package archives and Git object databases. The
+  exact key includes runner OS/architecture, all Cargo lockfiles and the Rust pin.
+  No broad fallback keys or target directories are restored; locked builds/tests
+  and Clippy still run.
+- The pinned toolchain archive cache includes runner OS/architecture and the setup
+  script/Rust/Lean pins. `setup_ci.sh` checks every restored archive against its
+  hardcoded SHA-256 before extraction. Missing/corrupt entries are downloaded to a
+  partial file, verified and renamed only on success. Every run unpacks afresh and
+  installs/checks the pinned tools. Rust/Lean installations and prepared Mathlib
+  build outputs are not cached by this change.
+- `dist/`, generated proof artifacts, local `.olean` files and test outcomes are
+  never restored from these caches. A cache hit does not skip any merge check.
+
+Cold/warm CI savings have not been benchmarked. The phase measurements should guide
+any later incremental Lean build or bounded parallelism work.
+
+### Per-command diagnostic profiles
+
+The complete Linux gate exports `VALIDATION_PROFILE_JSONL` and preserves the
+append-only schema-1 `certificate-timings.jsonl` with its normal verification log.
+The source-certificate phase wraps each existing top-level Lean/Node/Python
+command without changing its arguments, order, working directory or environment.
+Compilation-unit successful subprocess calls also record durations. Expected
+kernel/exporter/compiler refusals time the entire strict helper, including its
+pre/post artifact-absence checks. A passed refusal row means the intended strict
+rejection and all applicable absence checks completed; resource/process errors,
+wrong diagnostics and artifact violations record failure and propagate. The
+underlying guards and process results are unchanged. Parent/child durations
+overlap and must not be summed. These records are diagnostics and never replace
+a proof, admission check or subprocess result. The wrapper accepts an argument
+array, never a shell expression, and preserves normal failure and signal identity.
+
+This ports only the remaining profiling portion of original PR #51 (`0cdeeb6`);
+its compositional closed-call byte witnesses and coherent-forgery controls already
+landed through the compiler stack, and PR #77 separately landed the PR #48 tooling.
+No new timing comparison or current compiler performance improvement is claimed.
+No compiler/model/runtime source, proof budget or cache policy changes here.
+
+## Fresh compiled Aeneas exporter and bounded batches
+
+The shared-backend stack reuses the exporter setup from PR #52. Each fresh
+`build.sh` stage compiles `ExportAeneasScalar.lean` after its model dependencies;
+`RunAeneasScalar.lean` imports that staged module. Single-declaration, closed-call,
+loop/product, nominal-record and refusal callers use the compiled entry point.
+The direct source entry remains available for equivalence checks. No compiled
+exporter, mutable reification state or proof success is cached across builds.
+
+The three basic signature requests and 26 sequencing requests run as two bounded
+same-module batches. Each request keeps its original output files and separate
+kernel check. A batch admits 1..256 argument lists for one imported immutable
+source environment, starts fresh per-request reification state, and reports an
+explicit exit code/error for each request. Refusal does not skip later requests.
+Malformed, empty, oversized and cross-module manifests fail before processing.
+
+The reuse regression compares source, compiled-single and batch JSON/certificate
+bytes, then independently checks each positive certificate. It also covers
+actual extracted record/product loops: a valid request, a public-product refusal
+that registers aggregate types, then a different valid request. Comparing the
+last result against fresh single exports detects leaked layout or matcher state.
+Invalid batch tests use fresh sentinel output paths to detect early writes.
+All existing mutation, native/Core/Oxc/legacy, declaration and browser checks
+remain. This changes setup and request scheduling, not source/byte proof
+statements or compiler admission. The current integration carries no new timing
+claim. The inherited77 profiling/download-cache implementation remains intact.

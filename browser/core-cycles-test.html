@@ -1,0 +1,10 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Core cyclic control</title>
+<p id="result">RUNNING</p>
+<script type="module">
+import * as m from '../target/browser-fixtures/core-cycles.mjs';
+import {checkCycles} from '../tools/core_cycle_checks.mjs';
+try{checkCycles(m);document.querySelector('#result').textContent='CORE CYCLES PASS';}
+catch(e){document.querySelector('#result').textContent=String(e.stack||e);}
+</script>

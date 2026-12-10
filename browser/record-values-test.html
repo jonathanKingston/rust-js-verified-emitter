@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Core record value tests</title>
+<p id="result">Running</p>
+<script type="module">
+import * as m from '../target/browser-fixtures/records.mjs';
+const result=document.querySelector('#result');
+function assert(value,message){if(!value)throw Error(message)}
+try{
+ let checks=0;
+ for(const n of [0,1,7,9,0x7fffffff,0x80000000,0xfffffffe,0xffffffff])for(const enabled of [false,true]){
+  if(n===0xffffffff){let caught=false;try{m.snapshot(n,enabled)}catch(e){assert(e.constructor===Error&&e.message==='Rust panic','panic');caught=true}assert(caught,'missing panic')}
+  else{const r=m.snapshot(n,enabled);assert(r.before.count===n&&r.alias.count===n&&r.after.count===n+1&&r.observed===n+1,'record values');assert(r.before.enabled===enabled&&r.after.enabled===enabled,'Boolean field');assert(r.before!==r.alias,'aliased public copies');r.before.count=123;assert(r.alias.count===n&&r.after.count===n+1,'mutation leaked')}
+  checks++;
+ }
+ assert(Object.keys(m.empty()).length===0&&m.empty()!==m.empty(),'empty record');
+ assert(Object.is(m.snapshot(-0,true).before.count,-0),'signed zero');
+ let touched=0;try{m.snapshot({valueOf(){touched++;return 1}},true)}catch(e){assert(e.constructor===RangeError,'guard')}
+ assert(touched===0,'coercion');assert(checks===16,'case count');
+ result.textContent='RECORD VALUES PASS';
+}catch(e){result.textContent=`RECORD VALUES FAIL: ${e.message}`;throw e}
+</script>

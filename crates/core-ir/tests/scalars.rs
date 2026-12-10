@@ -226,6 +226,7 @@ fn narrowing_widening_and_same_width_casts_are_exact() {
 #[test]
 fn booleans_comparisons_copy_and_not_preserve_types() {
     for ty in [
+        Type::Unit,
         Type::Bool,
         Type::UInt(UInt::U8),
         Type::UInt(UInt::U32),
@@ -239,7 +240,9 @@ fn booleans_comparisons_copy_and_not_preserve_types() {
             Comparison::Greater,
             Comparison::GreaterEqual,
         ] {
-            if ty == Type::Bool && !matches!(op, Comparison::Equal | Comparison::NotEqual) {
+            if matches!(ty, Type::Unit | Type::Bool)
+                && !matches!(op, Comparison::Equal | Comparison::NotEqual)
+            {
                 continue;
             }
             let function = Function {
@@ -266,13 +269,21 @@ fn booleans_comparisons_copy_and_not_preserve_types() {
             .validate(PointerWidth::Bits64)
             .unwrap();
             let (a, b) = match ty {
+                Type::ByteSlice | Type::Record(_) | Type::RecordRef { .. } => {
+                    unreachable!("scalar-only test table")
+                }
+                Type::Unit => (Value::Unit, Value::Unit),
                 Type::Bool => (Value::Bool(false), Value::Bool(true)),
                 Type::UInt(ty) => (int(ty, 1), int(ty, 2)),
             };
-            let expected = matches!(
-                op,
-                Comparison::Equal | Comparison::Greater | Comparison::GreaterEqual
-            );
+            let expected = if ty == Type::Unit {
+                matches!(op, Comparison::NotEqual)
+            } else {
+                matches!(
+                    op,
+                    Comparison::Equal | Comparison::Greater | Comparison::GreaterEqual
+                )
+            };
             assert_eq!(function.execute(&[a, b]), Ok(Value::Bool(expected)));
         }
     }

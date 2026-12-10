@@ -41,3 +41,35 @@ can precede the full text model. Until their semantics are defined and tested,
 keep general raw pointers, Rust unwinding, threads, and broad `std` support outside
 the accepted subset. Broader trait, async, and standard-library support must be
 justified by a concrete workload.
+
+## Shared Core/Oxc conformance target
+
+The target is the existing emitter at PR 6's base, including its accepted Rust
+constructs, public admission/error behavior, TypeScript declarations and browser
+integrations. It is not all Rust, byte-identical JS text, or completed formal
+verification. Existing deliberate rejections stay rejected unless separately
+approved as language extensions. Fixture parity alone does not prove universal
+compiler preservation.
+
+| Existing-emitter capability | Shared LLBC frontend | Shared Aeneas frontend | Shared Core/Oxc work still required |
+| --- | --- | --- | --- |
+| Primitive u32/Boolean parameters/results, aliases and declarations | Implemented | Implemented | Retain boundary, signed-zero and exception ordering regressions |
+| Checked u32 add/sub and comparisons | Implemented | Implemented, including shared bind continuations | General environment/Core preservation proofs remain open |
+| Boolean equality/not and short-circuit control | Implemented for call-free scalar expressions | Implemented with source certificates | Retain effectful short-circuit and unused-overflow regression tests |
+| Literal u32 matches with evaluated-once subjects | Implemented for call-free scalar subjects | Implemented for literal matchers with an exhaustive fallback | Helper calls require closed-unit mode; borrowed subjects require reference lowering; resource limits remain |
+| Unit values and unit-returning functions | Implemented | Implemented with source certificates | Public Unit arguments stay rejected, matching legacy; general environment/representation proofs remain open |
+| Direct calls and unit-returning helpers | Implemented for local nongeneric scalar helpers, including self/mutual recursion; cleanup effects refuse | Implemented for closed monomorphic scalar declarations, including partial_fixpoint recursion, with compositional body/callee certificates | General recursive module/source-to-Core preservation and resource equivalence remain open |
+| Scalar records, projections and local mutable borrows | By-value nongeneric named/nested records, including nominal empty records, implemented; mutable references refuse | Named/nested immutable record values and private calls implemented with actual-source certificates, including nominal empty records | Public record inputs still refuse; shared mutable storage and alias-preserving reference lowering remain. Public results are fresh snapshots |
+| Fixed arrays, borrowed bytes/slices, u8 and bounded usize uses | Missing | Missing | Types, indexing/bounds, casts, lengths and alias/slice lifetime semantics |
+| Structured loops, break and continue | Structured scalar/record loops, nested break/continue targets and definite initialization implemented | Named scalar/Unit loop headers now exported with automatic whole-source/byte certificates; fresh tests cover swaps, captured unused overflow, Boolean state/results, matches, private calls, conditional panics and nested loops | Cyclic Core dispatch and simultaneous transfers implemented. Product/record-valued Aeneas loop results and reference-backed source cases remain; actual graph/SSA/Core/Oxc preservation remains open |
+| Owned strings/vectors and supported clone/drop operations | Missing | Missing | Text/collection operations and ownership/alias contracts used by TodoMVC |
+| Concrete Option, repr(u32) enums and supported TryFrom results | Missing | Missing | Layouts, payload/absence distinctions, validation and effectful dispatch |
+| Strings, host imports, receivers, callbacks and DOM handles | Missing | Missing | Typed host ABI, whole-module imports, returned-value guards and callback lifetime |
+| Scanner and TodoMVC through the shared backend | Missing | Missing | Replay all existing native/browser fixtures, then opt-in application builds |
+| Production defaults use shared code generation | Not enabled | Not enabled | Full capability/admission/error parity, review and measured performance before switching |
+| Resource/admission limits | Narrower than legacy | Narrower than legacy | Remove demonstration limits or define compatible, tested resource policies |
+
+The compiler implementation is Rust/Lean/Oxc. Python remains in 13 verification,
+proof-preparation, mutation and reporting scripts as of PR 6; the supported full
+build still needs Python. Removing that tooling dependency is separate from
+behavioral compiler conformance and must not be described as already complete.

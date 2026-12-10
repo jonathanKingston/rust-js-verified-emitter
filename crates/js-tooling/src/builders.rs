@@ -1,11 +1,11 @@
 //! Restricted, owned construction language. Oxc types never cross this API.
-use crate::{ScopeReport, analyse_module, generate_module};
+use crate::{ScopeReport, generate_module};
 use oxc::{
     allocator::{Allocator, ArenaVec},
     ast::{ast::*, builder::AstBuilder},
     span::{SPAN, SourceType},
     str::Ident,
-    syntax::operator::BinaryOperator,
+    syntax::operator::{BinaryOperator, UnaryOperator},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -30,6 +30,24 @@ impl Symbol {
         &self.name
     }
 }
+
+/// An opaque module-owned index binding, usable only after `checked_index`.
+/// There is no unchecked constructor or public access to its internal Symbol.
+/// ```compile_fail
+/// use js_tooling::{ModuleBuilder, NumericIndex};
+/// let mut module = ModuleBuilder::new();
+/// let forged = NumericIndex(module.symbol("unchecked").unwrap());
+/// ```
+/// ```compile_fail
+/// use js_tooling::ModuleBuilder;
+/// let mut module = ModuleBuilder::new();
+/// let index = module.numeric_index("index").unwrap();
+/// let escaped_symbol = index.symbol();
+/// ```
+#[derive(Debug, Clone)]
+pub struct NumericIndex(Symbol);
+
+pub const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 #[derive(Debug, Clone, Copy)]
 pub enum Binary {
@@ -56,7 +74,18 @@ pub enum Binary {
 pub struct Expr(ExprKind);
 #[derive(Debug, Clone)]
 enum ExprKind {
+    Record(Vec<Expr>),
+    RecordField(Box<Expr>, u64),
+    IndexedRead(Symbol, NumericIndex),
+    IndexValue(NumericIndex),
+    ByteSliceLength(Symbol),
+    IsInteger(Symbol),
+    Object(Vec<(String, Expr)>),
+    Unit,
     Number(u64),
+    BigInt(u128),
+    IsBigInt(Symbol),
+    NumberFromBigInt(Symbol),
     Bool(bool),
     String(String),
     Local(Symbol),
@@ -64,12 +93,76 @@ enum ExprKind {
     Call(Box<Expr>, Vec<Expr>),
 }
 impl Expr {
-    /// Only exact nonnegative Number integers. BigInt/negative literals are later work.
+    /// Dense private record storage. No holes, spreads or arbitrary member access.
+    pub fn record(fields: Vec<Self>) -> Self {
+        Self(ExprKind::Record(fields))
+    }
+    /// An exact ordinal access, not a caller-selected property expression.
+    pub fn record_field(record: Self, field: usize) -> Result<Self, BuildError> {
+        let index = u64::try_from(field).map_err(|_| BuildError::InexactNumber)?;
+        Self::number(index)?;
+        Ok(Self(ExprKind::RecordField(Box::new(record), index)))
+    }
+    /// Dynamic numeric access requires an owned, already checked index token.
+    /// Target shape and the relationship to its actual length are caller facts.
+    /// ```compile_fail
+    /// use js_tooling::{Expr, ModuleBuilder};
+    /// let mut module = ModuleBuilder::new();
+    /// let array = module.symbol("array").unwrap();
+    /// let unchecked = module.symbol("key").unwrap();
+    /// let read = Expr::indexed_read(&array, &unchecked);
+    /// ```
+    pub fn indexed_read(array: &Symbol, index: &NumericIndex) -> Self {
+        Self(ExprKind::IndexedRead(array.clone(), index.clone()))
+    }
+    /// Read only the fixed `length` property of a caller-admitted byte view.
+    /// View shape, ordinary-property semantics and stability remain caller facts.
+    pub fn byte_slice_length(slice: &Symbol) -> Self {
+        Self(ExprKind::ByteSliceLength(slice.clone()))
+    }
+    /// The successfully checked Number value, without exposing its binding.
+    pub fn index_value(index: &NumericIndex) -> Self {
+        Self(ExprKind::IndexValue(index.clone()))
+    }
+    /// Public record data. Computed string keys prevent __proto__ setter syntax.
+    pub fn object(fields: Vec<(String, Self)>) -> Result<Self, BuildError> {
+        let mut names = BTreeSet::new();
+        for (name, _) in &fields {
+            if !names.insert(name) {
+                return Err(BuildError::DuplicateProperty(name.clone()));
+            }
+        }
+        Ok(Self(ExprKind::Object(fields)))
+    }
+    /// Rust unit as a closed `void 0` AST expression, with no global lookup.
+    pub fn unit() -> Self {
+        Self(ExprKind::Unit)
+    }
+    /// Only exact nonnegative Number integers. Never round or switch to BigInt.
     pub fn number(value: u64) -> Result<Self, BuildError> {
-        if value > 9_007_199_254_740_991 {
+        if value > MAX_SAFE_INTEGER {
             return Err(BuildError::InexactNumber);
         }
         Ok(Self(ExprKind::Number(value)))
+    }
+    /// An exact nonnegative BigInt literal through u128::MAX. The numeric input
+    /// is formatted as canonical decimal data, never caller-supplied source.
+    /// This constructs no global BigInt call and accepts no textual spelling.
+    /// ```compile_fail
+    /// use js_tooling::Expr;
+    /// let injected = Expr::bigint("0n; arbitraryJavaScript()");
+    /// ```
+    pub fn bigint(value: u128) -> Self {
+        Self(ExprKind::BigInt(value))
+    }
+    /// Closed primitive type test on an already bound value.
+    pub fn is_bigint(value: &Symbol) -> Self {
+        Self(ExprKind::IsBigInt(value.clone()))
+    }
+    /// Fixed Number conversion on a visible value. Typed lowering must first
+    /// establish a BigInt input and an exactly representable target range.
+    pub fn number_from_bigint(value: &Symbol) -> Self {
+        Self(ExprKind::NumberFromBigInt(value.clone()))
     }
     pub fn boolean(value: bool) -> Self {
         Self(ExprKind::Bool(value))
@@ -94,7 +187,16 @@ impl Expr {
 pub struct Stmt(StmtKind);
 #[derive(Debug, Clone)]
 enum StmtKind {
+    FunctionGroup(Vec<Stmt>),
     Const(Symbol, Expr),
+    Mutable(Symbol, Expr),
+    Assign(Symbol, Expr),
+    RecordWrite(Symbol, u64, Expr),
+    CheckedIndex(NumericIndex, Expr, u32),
+    CheckedByteIndex(NumericIndex, Symbol, Expr),
+    IndexedWrite(Symbol, NumericIndex, Expr),
+    While(Expr, Vec<Stmt>),
+    Continue,
     Function(Symbol, Vec<Symbol>, Vec<Stmt>),
     Block(Vec<Stmt>),
     If(Expr, Vec<Stmt>, Vec<Stmt>),
@@ -102,11 +204,119 @@ enum StmtKind {
     Throw(Expr),
     Expression(Expr),
     RustPanic,
+    CheckUnsigned(Symbol, NumberAdmission),
+    CheckUsizeBigInt(Symbol),
+    CheckBool(Symbol),
+    CheckByteSlice(Symbol),
+}
+#[derive(Debug, Clone, Copy)]
+enum NumberAdmission {
+    U8,
+    U32,
+    Usize32,
+    SafeUsize64,
+}
+impl NumberAdmission {
+    fn maximum(self) -> u64 {
+        match self {
+            Self::U8 => u64::from(u8::MAX),
+            Self::U32 | Self::Usize32 => u64::from(u32::MAX),
+            Self::SafeUsize64 => MAX_SAFE_INTEGER,
+        }
+    }
+    fn message(self) -> &'static str {
+        match self {
+            Self::U8 => "Expected a Rust u8",
+            Self::U32 => "Expected a Rust u32",
+            Self::Usize32 | Self::SafeUsize64 => "Expected a Rust usize",
+        }
+    }
 }
 impl Stmt {
+    /// A pure group of function declarations, allowing mutual references while
+    /// capturing only values visible before the group. Non-functions refuse.
+    pub fn function_group(functions: Vec<Stmt>) -> Self {
+        Self(StmtKind::FunctionGroup(functions))
+    }
+    /// Closed noncoercing primitive scalar admission intrinsics.
+    pub fn check_u32(value: &Symbol) -> Self {
+        Self(StmtKind::CheckUnsigned(value.clone(), NumberAdmission::U32))
+    }
+    pub fn check_u8(value: &Symbol) -> Self {
+        Self(StmtKind::CheckUnsigned(value.clone(), NumberAdmission::U8))
+    }
+    pub fn check_usize32(value: &Symbol) -> Self {
+        Self(StmtKind::CheckUnsigned(
+            value.clone(),
+            NumberAdmission::Usize32,
+        ))
+    }
+    /// The exact Number lane of a 64-bit usize. Larger values require BigInt.
+    pub fn check_usize_number64(value: &Symbol) -> Self {
+        Self(StmtKind::CheckUnsigned(
+            value.clone(),
+            NumberAdmission::SafeUsize64,
+        ))
+    }
+    /// Full unsigned 64-bit bounds before any Number conversion.
+    pub fn check_usize_bigint64(value: &Symbol) -> Self {
+        Self(StmtKind::CheckUsizeBigInt(value.clone()))
+    }
+    /// Exact production byte-view policy: instanceof Uint8Array and ordinary
+    /// length <= u32::MAX. No copy, native-brand or prototype strengthening.
+    pub fn check_byte_slice(value: &Symbol) -> Self {
+        Self(StmtKind::CheckByteSlice(value.clone()))
+    }
+    pub fn check_bool(value: &Symbol) -> Self {
+        Self(StmtKind::CheckBool(value.clone()))
+    }
     /// Fixed Rust panic intrinsic; no arbitrary global/constructor access.
     pub fn rust_panic() -> Self {
         Self(StmtKind::RustPanic)
+    }
+    /// Evaluate source once, admit a primitive integer Number/BigInt in
+    /// 0..upper_bound using full-width bounds, then normalize BigInt to Number.
+    /// Invalid indices throw the fixed Rust panic without coercion. This binds
+    /// the token in the current lexical scope; it proves no array-shape fact.
+    pub fn checked_index(index: &NumericIndex, source: Expr, upper_bound: u32) -> Self {
+        Self(StmtKind::CheckedIndex(index.clone(), source, upper_bound))
+    }
+    /// Evaluate an index once and check its full primitive Number/BigInt value
+    /// against the admitted view's ordinary length before conversion/read.
+    /// The token is numeric only: the caller must use this same view without
+    /// reassignment between this check and indexed_read, as with checked_index.
+    pub fn checked_byte_index(index: &NumericIndex, slice: &Symbol, source: Expr) -> Self {
+        Self(StmtKind::CheckedByteIndex(
+            index.clone(),
+            slice.clone(),
+            source,
+        ))
+    }
+    /// Write through a checked numeric token. The array binding need not be
+    /// mutable: this changes a property, not the binding or token value.
+    pub fn indexed_write(array: &Symbol, index: &NumericIndex, value: Expr) -> Self {
+        Self(StmtKind::IndexedWrite(array.clone(), index.clone(), value))
+    }
+    /// Lexically scoped mutable binding. Assignment still requires its owned symbol.
+    pub fn mutable(symbol: &Symbol, value: Expr) -> Self {
+        Self(StmtKind::Mutable(symbol.clone(), value))
+    }
+    pub fn assign(symbol: &Symbol, value: Expr) -> Self {
+        Self(StmtKind::Assign(symbol.clone(), value))
+    }
+    /// Write one exact ordinal of a visible local record. This does not rebind
+    /// the local and supplies no heap/type/bounds or public-input admission.
+    /// Target ownership and lexical visibility are checked by finish().
+    pub fn record_write(record: &Symbol, field: usize, value: Expr) -> Result<Self, BuildError> {
+        let index = u64::try_from(field).map_err(|_| BuildError::InexactNumber)?;
+        Expr::number(index)?;
+        Ok(Self(StmtKind::RecordWrite(record.clone(), index, value)))
+    }
+    pub fn while_(test: Expr, body: Vec<Self>) -> Self {
+        Self(StmtKind::While(test, body))
+    }
+    pub fn continue_() -> Self {
+        Self(StmtKind::Continue)
     }
     pub fn constant(symbol: &Symbol, value: Expr) -> Self {
         Self(StmtKind::Const(symbol.clone(), value))
@@ -133,12 +343,16 @@ impl Stmt {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BuildError {
+    DuplicateProperty(String),
+    NonFunctionInGroup,
     InvalidName(String),
     InexactNumber,
     ForeignSymbol,
     DuplicateBinding(String),
     OutOfScope(String),
     ReturnOutsideFunction,
+    ContinueOutsideLoop,
+    ImmutableAssignment(String),
     DuplicateExport(String),
     Tooling(String),
     BindingMismatch,
@@ -166,7 +380,7 @@ impl GeneratedModule {
 }
 
 /// Allocates unique symbols and finishes a closed JavaScript module.
-/// No arbitrary globals, imports, properties, assignments, eval, or raw AST/source
+/// No arbitrary globals, imports, named-property reads, assignments, eval, or raw AST/source
 /// injection are exposed. This is a syntax subset, not a Rust type/effect checker.
 ///
 /// ```
@@ -206,9 +420,13 @@ impl ModuleBuilder {
             name: format!("$s{id}_{hint}"),
         })
     }
+    /// Mint an opaque unbound index token; only checked_index may bind it.
+    pub fn numeric_index(&mut self, hint: &str) -> Result<NumericIndex, BuildError> {
+        Ok(NumericIndex(self.symbol(hint)?))
+    }
     /// Validates lexical use before printing. Declarations are admitted in order;
-    /// function self-recursion is allowed, forward references are conservatively
-    /// refused. Each symbol can bind once, even across disjoint scopes.
+    /// function self-recursion and pure declaration groups are allowed. Other
+    /// forward references are conservatively refused. Each symbol can bind once, even across disjoint scopes.
     pub fn finish(
         self,
         body: Vec<Stmt>,
@@ -218,13 +436,15 @@ impl ModuleBuilder {
             owner: &self.owner,
             bound: BTreeSet::new(),
             expected: BTreeMap::new(),
-            panic_used: false,
+            globals: BTreeSet::new(),
+            mutable: BTreeSet::new(),
+            loop_depth: 0,
         };
         let mut visible = BTreeSet::new();
         validator.statements(&body, &mut visible, false)?;
         let mut names = BTreeSet::new();
         for (name, symbol) in &exports {
-            valid_name(name)?;
+            validate_export_name(name)?;
             if !names.insert(name) {
                 return Err(BuildError::DuplicateExport(name.clone()));
             }
@@ -262,21 +482,14 @@ impl ModuleBuilder {
             statements,
             &ast,
         );
-        let source =
+        let (source, scopes) =
             generate_module(&program).map_err(|error| BuildError::Tooling(error.to_string()))?;
-        let scopes =
-            analyse_module(&source).map_err(|error| BuildError::Tooling(error.to_string()))?;
         let actual: BTreeMap<_, _> = scopes
             .bindings
             .iter()
             .map(|b| (b.name.clone(), b.references.len()))
             .collect();
-        if scopes.unresolved
-            != if validator.panic_used {
-                vec!["Error".to_string()]
-            } else {
-                vec![]
-            }
+        if scopes.unresolved != validator.globals.into_iter().collect::<Vec<_>>()
             || actual.len() != scopes.bindings.len()
             || actual != validator.expected
         {
@@ -286,10 +499,21 @@ impl ModuleBuilder {
     }
 }
 
-fn valid_name(name: &str) -> Result<(), BuildError> {
+/// Validate the restricted ASCII IdentifierName accepted for module export names.
+/// Keywords are legal aliases here; local binding hints retain their stricter policy.
+/// This accepts no quoted names, source fragments, escapes or arbitrary properties.
+pub fn validate_export_name(name: &str) -> Result<(), BuildError> {
     let mut chars = name.chars();
     let start = |c: char| c.is_ascii_alphabetic() || c == '_' || c == '$';
-    let valid = chars.next().is_some_and(start) && chars.all(|c| start(c) || c.is_ascii_digit());
+    if chars.next().is_some_and(start) && chars.all(|c| start(c) || c.is_ascii_digit()) {
+        Ok(())
+    } else {
+        Err(BuildError::InvalidName(name.into()))
+    }
+}
+
+fn valid_name(name: &str) -> Result<(), BuildError> {
+    validate_export_name(name)?;
     let reserved = matches!(
         name,
         "await"
@@ -341,18 +565,101 @@ fn valid_name(name: &str) -> Result<(), BuildError> {
             | "eval"
             | "arguments"
     );
-    if !valid || reserved {
+    if reserved {
         Err(BuildError::InvalidName(name.into()))
     } else {
         Ok(())
     }
 }
 
+fn checked_index_statements(index: &NumericIndex, source: Expr, upper_bound: u32) -> Vec<Stmt> {
+    let value = &index.0;
+    let reject = |test| Stmt::if_else(test, vec![Stmt::rust_panic()], vec![]);
+    let bounds = |bigint: bool| {
+        vec![
+            reject(Expr::binary(
+                Binary::Less,
+                Expr::local(value),
+                if bigint {
+                    Expr::bigint(0)
+                } else {
+                    Expr::number(0).expect("exact zero")
+                },
+            )),
+            reject(Expr::binary(
+                Binary::GreaterEqual,
+                Expr::local(value),
+                if bigint {
+                    Expr::bigint(u128::from(upper_bound))
+                } else {
+                    Expr::number(u64::from(upper_bound)).expect("exact u32 bound")
+                },
+            )),
+        ]
+    };
+    let mut wide = bounds(true);
+    wide.push(Stmt::assign(value, Expr::number_from_bigint(value)));
+    vec![
+        Stmt::mutable(value, source),
+        Stmt::if_else(
+            Expr::is_bigint(value),
+            wide,
+            vec![Stmt::if_else(
+                Expr(ExprKind::IsInteger(value.clone())),
+                bounds(false),
+                vec![Stmt::rust_panic()],
+            )],
+        ),
+    ]
+}
+
+fn checked_byte_index_statements(index: &NumericIndex, slice: &Symbol, source: Expr) -> Vec<Stmt> {
+    let value = &index.0;
+    let reject = |test| Stmt::if_else(test, vec![Stmt::rust_panic()], vec![]);
+    let bounds = |bigint: bool| {
+        vec![
+            reject(Expr::binary(
+                Binary::Less,
+                Expr::local(value),
+                if bigint {
+                    Expr::bigint(0)
+                } else {
+                    Expr::number(0).expect("exact zero")
+                },
+            )),
+            // A guard-admitted ordinary view length is a safe Number <= u32::MAX.
+            // Mixed BigInt/Number relational comparison checks the full integer;
+            // it does not round the BigInt through Number before this bound check.
+            reject(Expr::binary(
+                Binary::GreaterEqual,
+                Expr::local(value),
+                Expr::byte_slice_length(slice),
+            )),
+        ]
+    };
+    let mut wide = bounds(true);
+    wide.push(Stmt::assign(value, Expr::number_from_bigint(value)));
+    vec![
+        Stmt::mutable(value, source),
+        Stmt::if_else(
+            Expr::is_bigint(value),
+            wide,
+            vec![Stmt::if_else(
+                Expr(ExprKind::IsInteger(value.clone())),
+                bounds(false),
+                vec![Stmt::rust_panic()],
+            )],
+        ),
+    ]
+}
+
 struct Validator<'a> {
     owner: &'a Arc<()>,
     bound: BTreeSet<usize>,
     expected: BTreeMap<String, usize>,
-    panic_used: bool,
+    globals: BTreeSet<String>,
+    mutable: BTreeSet<usize>,
+    loop_depth: usize,
 }
 impl Validator<'_> {
     fn owned(&self, symbol: &Symbol) -> Result<(), BuildError> {
@@ -384,7 +691,34 @@ impl Validator<'_> {
     }
     fn expr(&mut self, expr: &Expr, visible: &BTreeSet<usize>) -> Result<(), BuildError> {
         match &expr.0 {
-            ExprKind::Local(symbol) => self.reference(symbol, visible),
+            ExprKind::Record(fields) => {
+                for field in fields {
+                    self.expr(field, visible)?;
+                }
+                Ok(())
+            }
+            ExprKind::Object(fields) => {
+                for (_, value) in fields {
+                    self.expr(value, visible)?;
+                }
+                Ok(())
+            }
+            ExprKind::RecordField(record, _) => self.expr(record, visible),
+            ExprKind::IndexedRead(array, index) => {
+                self.reference(array, visible)?;
+                self.reference(&index.0, visible)
+            }
+            ExprKind::IndexValue(index) => self.reference(&index.0, visible),
+            ExprKind::ByteSliceLength(slice) => self.reference(slice, visible),
+            ExprKind::IsInteger(value) => {
+                self.globals.insert("Number".into());
+                self.reference(value, visible)
+            }
+            ExprKind::Local(symbol) | ExprKind::IsBigInt(symbol) => self.reference(symbol, visible),
+            ExprKind::NumberFromBigInt(symbol) => {
+                self.globals.insert("Number".into());
+                self.reference(symbol, visible)
+            }
             ExprKind::Binary(_, left, right) => {
                 self.expr(left, visible)?;
                 self.expr(right, visible)
@@ -396,7 +730,11 @@ impl Validator<'_> {
                 }
                 Ok(())
             }
-            _ => Ok(()),
+            ExprKind::Unit
+            | ExprKind::Number(_)
+            | ExprKind::BigInt(_)
+            | ExprKind::Bool(_)
+            | ExprKind::String(_) => Ok(()),
         }
     }
     fn statements(
@@ -407,7 +745,99 @@ impl Validator<'_> {
     ) -> Result<(), BuildError> {
         for statement in body {
             match &statement.0 {
-                StmtKind::RustPanic => self.panic_used = true,
+                StmtKind::FunctionGroup(functions) => {
+                    for function in functions {
+                        let StmtKind::Function(symbol, _, _) = &function.0 else {
+                            return Err(BuildError::NonFunctionInGroup);
+                        };
+                        self.bind(symbol, visible)?;
+                    }
+                    for function in functions {
+                        let StmtKind::Function(_, params, body) = &function.0 else {
+                            unreachable!("group checked");
+                        };
+                        let mut inner = visible.clone();
+                        for param in params {
+                            self.bind(param, &mut inner)?;
+                        }
+                        let outer_depth = self.loop_depth;
+                        self.loop_depth = 0;
+                        self.statements(body, &mut inner, true)?;
+                        self.loop_depth = outer_depth;
+                    }
+                }
+                StmtKind::CheckedIndex(index, source, upper_bound) => {
+                    self.statements(
+                        &checked_index_statements(index, source.clone(), *upper_bound),
+                        visible,
+                        in_function,
+                    )?;
+                }
+                StmtKind::CheckedByteIndex(index, slice, source) => {
+                    self.statements(
+                        &checked_byte_index_statements(index, slice, source.clone()),
+                        visible,
+                        in_function,
+                    )?;
+                }
+                StmtKind::IndexedWrite(array, index, value) => {
+                    self.reference(array, visible)?;
+                    self.reference(&index.0, visible)?;
+                    self.expr(value, visible)?;
+                }
+                StmtKind::RustPanic => {
+                    self.globals.insert("Error".into());
+                }
+                StmtKind::CheckUnsigned(value, _) => {
+                    // The intrinsic references its argument in three expressions.
+                    for _ in 0..3 {
+                        self.reference(value, visible)?;
+                    }
+                    self.globals.extend(["Number".into(), "RangeError".into()]);
+                }
+                StmtKind::CheckUsizeBigInt(value) => {
+                    for _ in 0..3 {
+                        self.reference(value, visible)?;
+                    }
+                    self.globals.insert("RangeError".into());
+                }
+                StmtKind::CheckByteSlice(value) => {
+                    self.reference(value, visible)?;
+                    self.reference(value, visible)?;
+                    self.globals
+                        .extend(["Uint8Array".into(), "TypeError".into()]);
+                }
+                StmtKind::CheckBool(value) => {
+                    self.reference(value, visible)?;
+                    self.globals.insert("TypeError".into());
+                }
+                StmtKind::Mutable(symbol, expr) => {
+                    self.expr(expr, visible)?;
+                    self.bind(symbol, visible)?;
+                    self.mutable.insert(symbol.id);
+                }
+                StmtKind::Assign(symbol, expr) => {
+                    self.reference(symbol, visible)?;
+                    if !self.mutable.contains(&symbol.id) {
+                        return Err(BuildError::ImmutableAssignment(symbol.name.clone()));
+                    }
+                    self.expr(expr, visible)?;
+                }
+                StmtKind::RecordWrite(record, _, value) => {
+                    self.reference(record, visible)?;
+                    self.expr(value, visible)?;
+                }
+                StmtKind::While(test, body) => {
+                    self.expr(test, visible)?;
+                    self.loop_depth += 1;
+                    self.statements(body, &mut visible.clone(), in_function)?;
+                    self.loop_depth -= 1;
+                }
+                StmtKind::Continue => {
+                    if self.loop_depth == 0 {
+                        return Err(BuildError::ContinueOutsideLoop);
+                    }
+                }
                 StmtKind::Const(symbol, expr) => {
                     self.expr(expr, visible)?;
                     self.bind(symbol, visible)?;
@@ -418,7 +848,10 @@ impl Validator<'_> {
                     for param in params {
                         self.bind(param, &mut inner)?;
                     }
+                    let outer_depth = self.loop_depth;
+                    self.loop_depth = 0;
                     self.statements(body, &mut inner, true)?;
+                    self.loop_depth = outer_depth;
                 }
                 StmtKind::Block(body) => {
                     self.statements(body, &mut visible.clone(), in_function)?
@@ -443,7 +876,107 @@ impl Validator<'_> {
 
 fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
     match &expr.0 {
+        ExprKind::Record(fields) => Expression::new_array_expression(
+            SPAN,
+            ArenaVec::from_iter_in(
+                fields
+                    .iter()
+                    .map(|field| ArrayExpressionElement::from(lower_expr(field, ast))),
+                ast,
+            ),
+            ast,
+        ),
+        ExprKind::RecordField(record, index) => Expression::new_computed_member_expression(
+            SPAN,
+            lower_expr(record, ast),
+            Expression::new_numeric_literal(SPAN, *index as f64, None, ast),
+            false,
+            ast,
+        ),
+        ExprKind::IndexedRead(array, index) => Expression::new_computed_member_expression(
+            SPAN,
+            lower_expr(&Expr::local(array), ast),
+            lower_expr(&Expr::local(&index.0), ast),
+            false,
+            ast,
+        ),
+        ExprKind::IndexValue(index) => lower_expr(&Expr::local(&index.0), ast),
+        ExprKind::ByteSliceLength(slice) => Expression::new_static_member_expression(
+            SPAN,
+            lower_expr(&Expr::local(slice), ast),
+            IdentifierName::new(SPAN, "length", ast),
+            false,
+            ast,
+        ),
+        ExprKind::IsInteger(value) => Expression::new_call_expression(
+            SPAN,
+            Expression::new_static_member_expression(
+                SPAN,
+                Expression::new_identifier(SPAN, "Number", ast),
+                IdentifierName::new(SPAN, "isInteger", ast),
+                false,
+                ast,
+            ),
+            None,
+            ArenaVec::from_array_in([Argument::from(lower_expr(&Expr::local(value), ast))], ast),
+            false,
+            ast,
+        ),
+        ExprKind::Object(fields) => Expression::new_object_expression(
+            SPAN,
+            ArenaVec::from_iter_in(
+                fields.iter().map(|(name, value)| {
+                    let key = Expression::new_string_literal(
+                        SPAN,
+                        oxc::str::JSStr::from_str_in(name, ast),
+                        None,
+                        ast,
+                    );
+                    ObjectPropertyKind::new_object_property(
+                        SPAN,
+                        PropertyKey::from(key),
+                        lower_expr(value, ast),
+                        false,
+                        ast,
+                    )
+                }),
+                ast,
+            ),
+            ast,
+        ),
+        ExprKind::Unit => Expression::new_unary_expression(
+            SPAN,
+            oxc::syntax::operator::UnaryOperator::Void,
+            Expression::new_numeric_literal(SPAN, 0.0, None, ast),
+            ast,
+        ),
         ExprKind::Number(n) => Expression::new_numeric_literal(SPAN, *n as f64, None, ast),
+        ExprKind::BigInt(n) => Expression::new_big_int_literal(
+            SPAN,
+            oxc::str::Str::from_str_in(&n.to_string(), ast),
+            None,
+            ast,
+        ),
+        ExprKind::IsBigInt(value) => Expression::new_binary_expression(
+            SPAN,
+            Expression::new_unary_expression(
+                SPAN,
+                oxc::syntax::operator::UnaryOperator::Typeof,
+                lower_expr(&Expr::local(value), ast),
+                ast,
+            ),
+            BinaryOperator::StrictEquality,
+            lower_expr(&Expr::string("bigint"), ast),
+            ast,
+        ),
+        ExprKind::NumberFromBigInt(value) => Expression::new_call_expression(
+            SPAN,
+            Expression::new_identifier(SPAN, "Number", ast),
+            None,
+            ArenaVec::from_array_in([Argument::from(lower_expr(&Expr::local(value), ast))], ast),
+            false,
+            ast,
+        ),
         ExprKind::Bool(b) => Expression::new_boolean_literal(SPAN, *b, ast),
         ExprKind::String(s) => {
             Expression::new_string_literal(SPAN, oxc::str::JSStr::from_str_in(s, ast), None, ast)
@@ -484,10 +1017,42 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
     }
 }
 fn lower_statements<'a>(body: &[Stmt], ast: &AstBuilder<'a>) -> ArenaVec<'a, Statement<'a>> {
-    ArenaVec::from_iter_in(body.iter().map(|stmt| lower_statement(stmt, ast)), ast)
+    let mut statements = ArenaVec::new_in(ast);
+    for stmt in body {
+        match &stmt.0 {
+            StmtKind::FunctionGroup(functions) => {
+                for function in functions {
+                    statements.push(lower_statement(function, ast));
+                }
+            }
+            StmtKind::CheckedIndex(index, source, upper_bound) => {
+                statements.extend(lower_statements(
+                    &checked_index_statements(index, source.clone(), *upper_bound),
+                    ast,
+                ));
+            }
+            StmtKind::CheckedByteIndex(index, slice, source) => {
+                statements.extend(lower_statements(
+                    &checked_byte_index_statements(index, slice, source.clone()),
+                    ast,
+                ));
+            }
+            _ => statements.push(lower_statement(stmt, ast)),
+        }
+    }
+    statements
 }
 fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
     match &stmt.0 {
+        StmtKind::FunctionGroup(_)
+        | StmtKind::CheckedIndex(..)
+        | StmtKind::CheckedByteIndex(..) => {
+            unreachable!("statement expansions are flattened before lowering")
+        }
+        StmtKind::CheckUnsigned(value, admission) => lower_check_unsigned(value, *admission, ast),
+        StmtKind::CheckUsizeBigInt(value) => lower_check_usize_bigint(value, ast),
+        StmtKind::CheckBool(value) => lower_check_bool(value, ast),
+        StmtKind::CheckByteSlice(value) => lower_check_byte_slice(value, ast),
         StmtKind::RustPanic => Statement::new_throw_statement(
             SPAN,
             Expression::new_new_expression(
@@ -507,27 +1072,89 @@ fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
             ),
             ast,
         ),
-        StmtKind::Const(symbol, expr) => Statement::new_variable_declaration(
+        StmtKind::Assign(symbol, expr) => Statement::new_expression_statement(
             SPAN,
-            VariableDeclarationKind::Const,
-            ArenaVec::from_array_in(
-                [VariableDeclarator::new(
+            Expression::new_assignment_expression(
+                SPAN,
+                oxc::syntax::operator::AssignmentOperator::Assign,
+                AssignmentTarget::new_assignment_target_identifier(
                     SPAN,
-                    BindingPattern::new_binding_identifier(
-                        SPAN,
-                        Ident::from_str_in(&symbol.name, ast),
-                        ast,
-                    ),
-                    None,
-                    Some(lower_expr(expr, ast)),
-                    false,
+                    Ident::from_str_in(&symbol.name, ast),
                     ast,
-                )],
+                ),
+                lower_expr(expr, ast),
                 ast,
             ),
-            false,
             ast,
         ),
+        StmtKind::IndexedWrite(array, index, value) => Statement::new_expression_statement(
+            SPAN,
+            Expression::new_assignment_expression(
+                SPAN,
+                oxc::syntax::operator::AssignmentOperator::Assign,
+                AssignmentTarget::new_computed_member_expression(
+                    SPAN,
+                    lower_expr(&Expr::local(array), ast),
+                    lower_expr(&Expr::local(&index.0), ast),
+                    false,
+                    ast,
+                ),
+                lower_expr(value, ast),
+                ast,
+            ),
+            ast,
+        ),
+        StmtKind::RecordWrite(record, index, value) => Statement::new_expression_statement(
+            SPAN,
+            Expression::new_assignment_expression(
+                SPAN,
+                oxc::syntax::operator::AssignmentOperator::Assign,
+                AssignmentTarget::new_computed_member_expression(
+                    SPAN,
+                    lower_expr(&Expr::local(record), ast),
+                    Expression::new_numeric_literal(SPAN, *index as f64, None, ast),
+                    false,
+                    ast,
+                ),
+                lower_expr(value, ast),
+                ast,
+            ),
+            ast,
+        ),
+        StmtKind::While(test, body) => Statement::new_while_statement(
+            SPAN,
+            lower_expr(test, ast),
+            Statement::new_block_statement(SPAN, lower_statements(body, ast), ast),
+            ast,
+        ),
+        StmtKind::Continue => Statement::new_continue_statement(SPAN, None, ast),
+        StmtKind::Const(symbol, expr) | StmtKind::Mutable(symbol, expr) => {
+            Statement::new_variable_declaration(
+                SPAN,
+                if matches!(stmt.0, StmtKind::Mutable(..)) {
+                    VariableDeclarationKind::Let
+                } else {
+                    VariableDeclarationKind::Const
+                },
+                ArenaVec::from_array_in(
+                    [VariableDeclarator::new(
+                        SPAN,
+                        BindingPattern::new_binding_identifier(
+                            SPAN,
+                            Ident::from_str_in(&symbol.name, ast),
+                            ast,
+                        ),
+                        None,
+                        Some(lower_expr(expr, ast)),
+                        false,
+                        ast,
+                    )],
+                    ast,
+                ),
+                false,
+                ast,
+            )
+        }
         StmtKind::Function(symbol, params, body) => Statement::new_function_declaration(
             SPAN,
             FunctionType::FunctionDeclaration,
@@ -596,7 +1223,210 @@ fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
         }
         StmtKind::Throw(expr) => Statement::new_throw_statement(SPAN, lower_expr(expr, ast), ast),
         StmtKind::Expression(expr) => {
-            Statement::new_expression_statement(SPAN, lower_expr(expr, ast), ast)
+            let expression = lower_expr(expr, ast);
+            // A bare string at the start of a body reparses as a directive.
+            // The builder represents an expression statement with a discarded result.
+            let expression = if matches!(expression, Expression::StringLiteral(_)) {
+                Expression::new_unary_expression(SPAN, UnaryOperator::Void, expression, ast)
+            } else {
+                expression
+            };
+            Statement::new_expression_statement(SPAN, expression, ast)
         }
     }
+}
+
+// These fixed intrinsics expose no arbitrary property/global/constructor API.
+fn boundary_error<'a>(
+    constructor: &'static str,
+    message: &'static str,
+    ast: &AstBuilder<'a>,
+) -> Statement<'a> {
+    Statement::new_throw_statement(
+        SPAN,
+        Expression::new_new_expression(
+            SPAN,
+            Expression::new_identifier(SPAN, constructor, ast),
+            None,
+            ArenaVec::from_array_in(
+                [Argument::from(Expression::new_string_literal(
+                    SPAN, message, None, ast,
+                ))],
+                ast,
+            ),
+            ast,
+        ),
+        ast,
+    )
+}
+fn lower_check_byte_slice<'a>(value: &Symbol, ast: &AstBuilder<'a>) -> Statement<'a> {
+    let instance = Expression::new_binary_expression(
+        SPAN,
+        lower_expr(&Expr::local(value), ast),
+        BinaryOperator::Instanceof,
+        Expression::new_identifier(SPAN, "Uint8Array", ast),
+        ast,
+    );
+    let invalid = Expression::new_logical_expression(
+        SPAN,
+        Expression::new_unary_expression(SPAN, UnaryOperator::LogicalNot, instance, ast),
+        oxc::syntax::operator::LogicalOperator::Or,
+        Expression::new_binary_expression(
+            SPAN,
+            lower_expr(&Expr::byte_slice_length(value), ast),
+            BinaryOperator::GreaterThan,
+            Expression::new_numeric_literal(SPAN, f64::from(u32::MAX), None, ast),
+            ast,
+        ),
+        ast,
+    );
+    Statement::new_if_statement(
+        SPAN,
+        invalid,
+        Statement::new_block_statement(
+            SPAN,
+            ArenaVec::from_array_in(
+                [boundary_error(
+                    "TypeError",
+                    "Expected a Rust byte slice",
+                    ast,
+                )],
+                ast,
+            ),
+            ast,
+        ),
+        None,
+        ast,
+    )
+}
+fn lower_check_bool<'a>(value: &Symbol, ast: &AstBuilder<'a>) -> Statement<'a> {
+    let condition = Expression::new_binary_expression(
+        SPAN,
+        Expression::new_unary_expression(
+            SPAN,
+            oxc::syntax::operator::UnaryOperator::Typeof,
+            lower_expr(&Expr::local(value), ast),
+            ast,
+        ),
+        BinaryOperator::StrictInequality,
+        lower_expr(&Expr::string("boolean"), ast),
+        ast,
+    );
+    Statement::new_if_statement(
+        SPAN,
+        condition,
+        Statement::new_block_statement(
+            SPAN,
+            ArenaVec::from_array_in(
+                [boundary_error("TypeError", "Expected a Rust bool", ast)],
+                ast,
+            ),
+            ast,
+        ),
+        None,
+        ast,
+    )
+}
+fn lower_check_unsigned<'a>(
+    value: &Symbol,
+    admission: NumberAdmission,
+    ast: &AstBuilder<'a>,
+) -> Statement<'a> {
+    let member = Expression::new_static_member_expression(
+        SPAN,
+        Expression::new_identifier(SPAN, "Number", ast),
+        IdentifierName::new(SPAN, "isInteger", ast),
+        false,
+        ast,
+    );
+    let call = Expression::new_call_expression(
+        SPAN,
+        member,
+        None,
+        ArenaVec::from_array_in([Argument::from(lower_expr(&Expr::local(value), ast))], ast),
+        false,
+        ast,
+    );
+    let range = |op, n| {
+        Statement::new_if_statement(
+            SPAN,
+            lower_expr(
+                &Expr::binary(
+                    op,
+                    Expr::local(value),
+                    Expr::number(n).expect("exact unsigned Number bound"),
+                ),
+                ast,
+            ),
+            Statement::new_block_statement(
+                SPAN,
+                ArenaVec::from_array_in(
+                    [boundary_error("RangeError", admission.message(), ast)],
+                    ast,
+                ),
+                ast,
+            ),
+            None,
+            ast,
+        )
+    };
+    Statement::new_if_statement(
+        SPAN,
+        call,
+        Statement::new_block_statement(
+            SPAN,
+            ArenaVec::from_array_in(
+                [
+                    range(Binary::Less, 0),
+                    range(Binary::Greater, admission.maximum()),
+                ],
+                ast,
+            ),
+            ast,
+        ),
+        Some(Statement::new_block_statement(
+            SPAN,
+            ArenaVec::from_array_in(
+                [boundary_error("RangeError", admission.message(), ast)],
+                ast,
+            ),
+            ast,
+        )),
+        ast,
+    )
+}
+
+fn lower_check_usize_bigint<'a>(value: &Symbol, ast: &AstBuilder<'a>) -> Statement<'a> {
+    let conditions = [
+        Expr::binary(Binary::Equal, Expr::is_bigint(value), Expr::boolean(false)),
+        Expr::binary(Binary::Less, Expr::local(value), Expr::bigint(0)),
+        Expr::binary(
+            Binary::Greater,
+            Expr::local(value),
+            Expr::bigint(u128::from(u64::MAX)),
+        ),
+    ];
+    Statement::new_block_statement(
+        SPAN,
+        ArenaVec::from_iter_in(
+            conditions.iter().map(|condition| {
+                Statement::new_if_statement(
+                    SPAN,
+                    lower_expr(condition, ast),
+                    Statement::new_block_statement(
+                        SPAN,
+                        ArenaVec::from_array_in(
+                            [boundary_error("RangeError", "Expected a Rust usize", ast)],
+                            ast,
+                        ),
+                        ast,
+                    ),
+                    None,
+                    ast,
+                )
+            }),
+            ast,
+        ),
+        ast,
+    )
 }

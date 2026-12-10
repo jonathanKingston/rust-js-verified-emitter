@@ -36,7 +36,8 @@ let result = module.finish(
 
 Supported syntax:
 
-- Exact nonnegative Number integer literals through `2^53−1`, Booleans, strings.
+- Exact nonnegative Number literals through `2^53−1`, unsigned BigInt literals
+  through `2^128−1`, Booleans and strings.
 - Symbol references, calls, arithmetic and strict equality/order comparisons.
 - Const declarations, named ordinary functions, blocks, if/else, return, throw,
   expression statements, and named exports of top-level bindings.
@@ -68,10 +69,11 @@ Typed Core IR and overflow semantics belong to later PRs.
    captured by nested functions.
 5. Return occurs inside a function; exports name visible top-level bindings and
    have unique valid external names.
-6. After lowering to Oxc AST, scope analysis/codegen/reparse must succeed with no
-   unresolved names, except the fixed builtin `Error` when `Stmt::rust_panic()` is
-   used. That closed intrinsic emits `throw new Error("Rust panic")`; it accepts
-   no source, expression or global name. Parsed binding names and per-binding reference counts must
+6. After lowering to Oxc AST, codegen must reparse to the same syntax tree
+   ignoring source locations and redundant parentheses. Scope analysis must find no
+   unresolved names except the fixed builtin globals required by selected closed
+   panic/admission intrinsics. These accept no source or caller-selected global
+   name. Parsed binding names and per-binding reference counts must
    match the validator's expected map, with no duplicate generated binding names.
 
 The name supply is deterministic for the same allocation order; private owner
@@ -104,11 +106,114 @@ forged symbols are unavailable. Test fixture/harness JS is not emitted runtime c
 This PR states invariants and checks them in Rust; it adds **no Lean theorem**.
 The remaining general obligations are name-supply injectivity, validator soundness
 for lexical scope/initialization, and binder/reference-preserving lowering to the
-actual Oxc AST. The parsed name/count comparison is a useful integration check,
-not a per-expression equivalence certificate or proof of evaluation order.
+actual Oxc AST. The syntax-tree check catches changes to operators, literals, and
+statement order that can pass a binding-name or count comparison.
 
 Oxc AST, semantic analysis, printer/parser and native JS execution remain trusted.
 Same-tool printing/reparsing is not an independent proof. Tests exercise Node's
 independent parser/engine but cannot establish universal semantic preservation.
 No existing Lean guarantee is broadened. Host capabilities, Rust type/range/effect
 preservation, checked arithmetic and source/minifier bridges remain separate work.
+
+PR 6 adds closed `Stmt::check_u32` / `Stmt::check_bool` intrinsics. They require a
+visible owned symbol and construct fixed admission ASTs. Scope checking admits
+only the exact builtin globals used by the selected intrinsics (`Number`,
+`RangeError`, `TypeError`, and the existing panic `Error`). They expose no general
+global/member/constructor API. Complete-module tests exercise hostile inputs,
+missing/extra arguments, native exceptions and signed zero.
+
+`Expr::unit()` adds one closed literal form: an Oxc unary `void` applied to the
+numeric zero literal. It admits no caller-selected operator or operand and adds
+no global capability. Parser, scope and native execution tests check its output.
+
+## Pure function-declaration groups
+
+`Stmt::function_group(Vec<Stmt>)` permits only function declarations. Their names
+are bound together before their bodies are checked. Bodies can capture values
+initialized before the group and refer to other group members. A group introduces
+no runtime statements or extra lexical block; Oxc prints flat declarations.
+
+Non-function members, duplicate/foreign symbols, escaping group bindings and
+references to later constants refuse. Ordinary declaration order is unchanged.
+In particular, a constant initializer cannot call a later group whose body would
+read that uninitialized constant. This supplies mutual recursion without broadly
+relaxing the existing initialization checks. Model-to-native scope preservation
+remains an open proof obligation.
+
+
+## Record construction
+
+`Expr::record` builds a dense array with no holes/spreads. `record_field` admits
+only an exact constant ordinal; callers cannot supply a property expression or
+read a constructor/prototype by name. `Expr::object` builds computed string-key
+properties from data labels and rejects duplicates. Oxc handles string escaping;
+`__proto__` remains an own data property rather than prototype-setter syntax.
+All value/base expressions receive the existing owner, scope and initialization
+checks. These are construction forms, not raw-source or arbitrary-global escapes.
+
+
+## Exact unsigned BigInt literals
+
+`Expr::bigint(u128)` constructs an Oxc `BigIntLiteral` from canonical unsigned
+decimal data with no raw spelling. It accepts no source text, introduces no
+global `BigInt` lookup, and preserves all 128 input bits. This covers the 64-bit
+usize maximum and the `2^64` modulus required by the next arithmetic backend
+stage. `Expr::number` still refuses values above `2^53-1`; it never rounds or
+changes representation implicitly. Existing generated modules use no new form.
+
+Tests compare boundary literals through `2^128-1` with independent powers of
+two in Node, check parser/scope/codegen integration and deterministic
+printing, and retain foreign-symbol and raw-source refusals. Existing `Binary`
+operators retain JavaScript semantics: mixed Number/BigInt arithmetic throws;
+this syntax API does not establish Rust widths, overflow or cast behavior.
+
+This foundation does not yet admit usize in the shared backend or either source
+frontend. No new Lean preservation claim is made: the Rust decimal formatter,
+Oxc BigInt AST/printer/parser and native BigInt execution bridge remain open.
+Width-directed lowering and its arithmetic model/representation obligations are
+the following stage; Core's exact unsigned reference semantics already exist.
+
+## Checked numeric-index tokens
+
+`ModuleBuilder::numeric_index(hint)` mints an opaque owned `NumericIndex`. It has
+no unchecked constructor or Symbol getter. `Stmt::checked_index(&token, source,
+upper_bound: u32)` evaluates source once and binds the token in the current scope.
+Primitive BigInts are checked against zero and the exact exclusive BigInt bound
+before Number conversion. Other inputs must pass the closed noncoercing native
+`Number.isInteger` predicate and the same full-value numeric bounds. Invalid
+strings (including constructor/prototype spellings), objects, Symbols, fractions,
+NaN/infinities, negatives and out-of-bounds values throw the fixed Rust panic.
+There is no truncation/modulo normalization that could turn invalid values valid.
+An empty bound rejects every index. Successful Number `-0` is retained; a valid
+BigInt is converted only after its value is known to lie below the u32 bound.
+
+`Expr::indexed_read(&array_symbol, &token)` and
+`Stmt::indexed_write(&array_symbol, &token, value)` accept only that token as a
+dynamic key. `Expr::index_value(&token)` can read its normalized primitive value
+without exposing the binding. Property writes do not rebind const array locals.
+The internal check expansion is shared by lexical validation and AST lowering;
+foreign, unbound, duplicate and escaping-branch tokens refuse. Existing output
+allocates no new symbols/globals or statements when these forms are unused.
+
+This is a restricted syntax/bounds foundation, not array/source admission. The
+caller still supplies target shape, actual-length and Core type/effect facts;
+the token proves a check against its chosen exact constant, not that the target
+has that length. No public array ABI, arbitrary dynamic-expression member key,
+raw-source constructor or arbitrary named-property API is introduced.
+
+Tests cover token privacy/ownership/scopes, native rejection before target
+access/coercion, huge signed/unsigned BigInts before instrumented Number conversion,
+empty/maximum bounds, signed zero, exactly-once source/RHS evaluation, throw order,
+property writes through const bindings and unchanged unused output. The complete
+js-tooling suite passed: five unit tests, 27 existing builder tests, four new index
+test groups with Node execution, one runnable doctest and eight compile-fail
+doctests. Strict all-target clippy with warnings denied also passed. No compiler,
+Core, source frontend or public array ABI was widened by these checks.
+
+Existing `CoreScalar.bounded_success` describes preservation of an admitted Nat
+index and its bound; `CoreScalar.first_error` describes skipping a continuation
+after failure. Those abstract laws apply only after primitive/integer/nonnegative
+admission. They do not prove that this builder's check, native BigInt/Number
+conversion, lexical expansion, Oxc AST/printing or JavaScript effects implement
+the models. Those preservation bridges remain open; passing tests will not
+complete Rust-to-JavaScript verification.

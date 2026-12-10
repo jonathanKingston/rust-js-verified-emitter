@@ -1,0 +1,740 @@
+//! Closed functional interchange from elaborated Aeneas declarations.
+//! Parameters use typed signature positions, never application-specific slots.
+use core_ir as c;
+use serde::Deserialize;
+use serde_json::Value;
+mod source_provenance;
+pub(crate) use source_provenance::{SourceArtifacts, source_profile};
+use std::collections::BTreeMap;
+type Result<T> = std::result::Result<T, String>;
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum Primitive {
+    Unit,
+    U32,
+    U8,
+    Usize,
+    #[serde(rename = "byte_slice")]
+    ByteSlice,
+    Bool,
+}
+impl Primitive {
+    fn core(self) -> c::Type {
+        match self {
+            Self::Unit => c::Type::Unit,
+            Self::U32 => c::Type::UInt(c::UInt::U32),
+            Self::U8 => c::Type::UInt(c::UInt::U8),
+            Self::Usize => c::Type::UInt(c::UInt::Usize),
+            Self::ByteSlice => c::Type::ByteSlice,
+            Self::Bool => c::Type::Bool,
+        }
+    }
+}
+#[derive(Deserialize, Clone, Copy)]
+#[serde(untagged, deny_unknown_fields)]
+enum Scalar {
+    Named(Primitive),
+    Record { record: usize },
+}
+impl Scalar {
+    fn core(self) -> c::Type {
+        match self {
+            Self::Named(ty) => ty.core(),
+            Self::Record { record } => c::Type::Record(c::RecordId(record)),
+        }
+    }
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Field {
+    name: String,
+    ty: Scalar,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    name: String,
+    fields: Vec<Field>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Declaration {
+    name: String,
+    parameters: Vec<Scalar>,
+    result: Scalar,
+    body: Value,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Document {
+    version: u32,
+    functions: Vec<Declaration>,
+    #[serde(default)]
+    records: Vec<Record>,
+    #[serde(default)]
+    source_target: Option<source_provenance::SourceTarget>,
+}
+fn parts(v: &Value) -> Result<(&str, &[Value])> {
+    let a = v.as_array().ok_or("expected tagged array")?;
+    let (tag, args) = a.split_first().ok_or("empty scalar node")?;
+    Ok((tag.as_str().ok_or("expected scalar tag")?, args))
+}
+#[derive(Clone, Copy)]
+enum Exit {
+    Return,
+    Join { slot: usize, captured: usize },
+}
+#[derive(Clone, Copy)]
+enum Mode {
+    Value(Exit),
+    Step(usize),
+}
+struct LoopInfo {
+    header: usize,
+    captured: usize,
+    state_types: Vec<c::Type>,
+    result: c::Type,
+    done: Exit,
+}
+impl Mode {
+    fn value(self) -> Result<Exit> {
+        match self {
+            Self::Value(exit) => Ok(exit),
+            Self::Step(_) => Err("loop step requires done/continue".into()),
+        }
+    }
+}
+struct Lower<'a> {
+    calls: &'a BTreeMap<String, (c::FunctionId, c::Type)>,
+    records: &'a [c::RecordLayout],
+    next: usize,
+    blocks: Vec<Option<c::Block>>,
+    joins: Vec<Vec<usize>>,
+    loops: Vec<LoopInfo>,
+    signature: Vec<c::Type>,
+    budget: usize,
+    expression_budget: usize,
+}
+impl Lower<'_> {
+    fn fresh(&mut self) -> c::ValueId {
+        let v = c::ValueId(self.next);
+        self.next += 1;
+        v
+    }
+    fn push(&mut self, out: &mut Vec<c::Instruction>, operation: c::Operation) -> c::ValueId {
+        let result = self.fresh();
+        out.push(c::Instruction { result, operation });
+        result
+    }
+    fn expression(
+        &mut self,
+        v: &Value,
+        frame: &[(c::ValueId, c::Type)],
+        out: &mut Vec<c::Instruction>,
+    ) -> Result<(c::ValueId, c::Type)> {
+        self.expression_budget = self
+            .expression_budget
+            .checked_sub(1)
+            .ok_or("scalar expression budget exceeded")?;
+        match parts(v)? {
+            ("unit", []) => Ok((
+                self.push(out, c::Operation::Literal(c::Value::Unit)),
+                c::Type::Unit,
+            )),
+            (tag @ ("param" | "local"), [index]) => {
+                let index = usize::try_from(index.as_u64().ok_or("expected value index")?)
+                    .map_err(|_| "value index overflow")?;
+                let index = if tag == "param" {
+                    if index >= self.signature.len() {
+                        return Err("unknown parameter".into());
+                    }
+                    index
+                } else {
+                    self.signature
+                        .len()
+                        .checked_add(index)
+                        .ok_or("local index overflow")?
+                };
+                frame
+                    .get(index)
+                    .copied()
+                    .ok_or_else(|| "out-of-scope scalar value".into())
+            }
+            ("literal", [n]) => {
+                let value = u32::try_from(n.as_u64().ok_or("expected u32 literal")?)
+                    .map_err(|_| "u32 literal out of range")?;
+                Ok((
+                    self.push(
+                        out,
+                        c::Operation::Literal(c::Value::UInt {
+                            ty: c::UInt::U32,
+                            value: value.into(),
+                        }),
+                    ),
+                    c::Type::UInt(c::UInt::U32),
+                ))
+            }
+            ("byte_literal", [n]) => {
+                let value = u8::try_from(n.as_u64().ok_or("expected u8 literal")?)
+                    .map_err(|_| "u8 literal out of range")?;
+                Ok((
+                    self.push(
+                        out,
+                        c::Operation::Literal(c::Value::UInt {
+                            ty: c::UInt::U8,
+                            value: value.into(),
+                        }),
+                    ),
+                    c::Type::UInt(c::UInt::U8),
+                ))
+            }
+            ("byte_slice_len", [slice]) => {
+                let (slice, ty) = self.expression(slice, frame, out)?;
+                if ty != c::Type::ByteSlice {
+                    return Err("byte slice length requires a byte slice".into());
+                }
+                Ok((
+                    self.push(out, c::Operation::ByteSliceLength(slice)),
+                    c::Type::UInt(c::UInt::Usize),
+                ))
+            }
+            ("cast", [target, value]) => {
+                let target = match target.as_str() {
+                    Some("u8") => c::UInt::U8,
+                    Some("u32") => c::UInt::U32,
+                    Some("usize") => c::UInt::Usize,
+                    _ => return Err("unsupported fixed unsigned cast target".into()),
+                };
+                let (value, source) = self.expression(value, frame, out)?;
+                if target == c::UInt::Usize && source != c::Type::UInt(c::UInt::U32) {
+                    return Err("Aeneas usize cast admission requires a u32 source".into());
+                }
+                if !matches!(source, c::Type::UInt(c::UInt::U8 | c::UInt::U32)) {
+                    return Err("unsupported fixed unsigned cast source".into());
+                }
+                Ok((
+                    self.push(out, c::Operation::Cast { value, target }),
+                    c::Type::UInt(target),
+                ))
+            }
+            ("boolean", [b]) => Ok((
+                self.push(
+                    out,
+                    c::Operation::Literal(c::Value::Bool(b.as_bool().ok_or("expected Boolean")?)),
+                ),
+                c::Type::Bool,
+            )),
+            ("record", [id, fields]) => {
+                let id = usize::try_from(id.as_u64().ok_or("expected record ID")?)
+                    .map_err(|_| "record ID overflow")?;
+                let layout = self.records.get(id).ok_or("unknown functional record")?;
+                let fields = fields.as_array().ok_or("expected record fields")?;
+                if fields.len() != layout.fields.len() {
+                    return Err("functional record field count mismatch".into());
+                }
+                let fields = fields
+                    .iter()
+                    .map(|field| self.expression(field, frame, out).map(|v| v.0))
+                    .collect::<Result<Vec<_>>>()?;
+                let record = c::RecordId(id);
+                Ok((
+                    self.push(out, c::Operation::Record { record, fields }),
+                    c::Type::Record(record),
+                ))
+            }
+            ("field", [id, field, base]) => {
+                let id = usize::try_from(id.as_u64().ok_or("expected record ID")?)
+                    .map_err(|_| "record ID overflow")?;
+                let field = usize::try_from(field.as_u64().ok_or("expected field index")?)
+                    .map_err(|_| "field index overflow")?;
+                let ty = self
+                    .records
+                    .get(id)
+                    .and_then(|layout| layout.fields.get(field))
+                    .ok_or("unknown functional record field")?
+                    .ty;
+                let (record, base_type) = self.expression(base, frame, out)?;
+                if base_type != c::Type::Record(c::RecordId(id)) {
+                    return Err("functional projection nominal type mismatch".into());
+                }
+                Ok((
+                    self.push(out, c::Operation::RecordField { record, field }),
+                    ty,
+                ))
+            }
+            ("not", [a]) => {
+                let (value, _) = self.expression(a, frame, out)?;
+                Ok((self.push(out, c::Operation::Not(value)), c::Type::Bool))
+            }
+            (
+                tag @ ("equal" | "different" | "less" | "greater" | "less_equal" | "greater_equal"),
+                [a, b],
+            ) => {
+                let (left, left_type) = self.expression(a, frame, out)?;
+                let (right, _) = self.expression(b, frame, out)?;
+                let op = match tag {
+                    "equal" => c::Comparison::Equal,
+                    "different" => c::Comparison::NotEqual,
+                    "less" => c::Comparison::Less,
+                    "greater" => c::Comparison::Greater,
+                    "less_equal" => c::Comparison::LessEqual,
+                    _ => c::Comparison::GreaterEqual,
+                };
+                let ty = left_type;
+                Ok((
+                    self.push(
+                        out,
+                        c::Operation::Compare {
+                            ty,
+                            op,
+                            left,
+                            right,
+                        },
+                    ),
+                    c::Type::Bool,
+                ))
+            }
+            _ => Err("unsupported scalar expression".into()),
+        }
+    }
+    fn block(&mut self, t: &Value, types: &[c::Type], mode: Mode) -> Result<usize> {
+        self.budget = self
+            .budget
+            .checked_sub(1)
+            .ok_or("functional block budget exceeded")?;
+        let index = self.blocks.len();
+        self.blocks.push(None);
+        let frame: Vec<_> = types.iter().map(|ty| (self.fresh(), *ty)).collect();
+        self.fill(index, t, frame, mode)?;
+        Ok(index)
+    }
+    fn finish_value(
+        &mut self,
+        index: usize,
+        value: c::ValueId,
+        frame: &[(c::ValueId, c::Type)],
+        exit: Exit,
+    ) -> c::Terminator {
+        match exit {
+            Exit::Return => c::Terminator::Return(value),
+            Exit::Join { slot, captured } => {
+                self.joins[slot].push(index);
+                let mut arguments: Vec<_> = frame[..captured].iter().map(|v| v.0).collect();
+                arguments.push(value);
+                c::Terminator::Jump(c::Edge {
+                    target: c::BlockId(usize::MAX),
+                    arguments,
+                })
+            }
+        }
+    }
+    fn fill(
+        &mut self,
+        index: usize,
+        t: &Value,
+        frame: Vec<(c::ValueId, c::Type)>,
+        mode: Mode,
+    ) -> Result<()> {
+        let mut out = vec![];
+        let terminator = match parts(t)? {
+            ("byte_slice_get", [slice, subscript]) => {
+                let exit = mode.value()?;
+                let (slice, slice_type) = self.expression(slice, &frame, &mut out)?;
+                let (index_value, index_type) = self.expression(subscript, &frame, &mut out)?;
+                if slice_type != c::Type::ByteSlice || index_type != c::Type::UInt(c::UInt::Usize) {
+                    return Err("byte slice read requires byte slice and usize index".into());
+                }
+                let value = self.push(
+                    &mut out,
+                    c::Operation::ByteSliceGet {
+                        slice,
+                        index: index_value,
+                    },
+                );
+                self.finish_value(index, value, &frame, exit)
+            }
+            ("ret", [a]) => {
+                let exit = mode.value()?;
+                let (value, _) = self.expression(a, &frame, &mut out)?;
+                self.finish_value(index, value, &frame, exit)
+            }
+            ("done", [a]) => {
+                let Mode::Step(id) = mode else {
+                    return Err("done outside functional loop step".into());
+                };
+                let exit = self.loops[id].done;
+                let expected = self.loops[id].result;
+                let (value, actual) = self.expression(a, &frame, &mut out)?;
+                if actual != expected {
+                    return Err("functional loop result type mismatch".into());
+                }
+                self.finish_value(index, value, &frame, exit)
+            }
+            ("continue", [values]) => {
+                let Mode::Step(id) = mode else {
+                    return Err("continue outside functional loop step".into());
+                };
+                let LoopInfo {
+                    header,
+                    captured,
+                    state_types,
+                    ..
+                } = &self.loops[id];
+                let (header, captured, state_types) = (*header, *captured, state_types.clone());
+                let values = values.as_array().ok_or("expected continuation operands")?;
+                if values.len() != state_types.len() {
+                    return Err("functional continuation arity mismatch".into());
+                }
+                let mut arguments: Vec<_> = frame[..captured].iter().map(|v| v.0).collect();
+                for (value, expected) in values.iter().zip(state_types) {
+                    let (value, actual) = self.expression(value, &frame, &mut out)?;
+                    if actual != expected {
+                        return Err("functional continuation type mismatch".into());
+                    }
+                    arguments.push(value);
+                }
+                c::Terminator::Jump(c::Edge {
+                    target: c::BlockId(header),
+                    arguments,
+                })
+            }
+            (tag @ ("add" | "sub"), [a, b]) => {
+                let exit = mode.value()?;
+                let (left, _) = self.expression(a, &frame, &mut out)?;
+                let (right, _) = self.expression(b, &frame, &mut out)?;
+                let result = self.push(
+                    &mut out,
+                    c::Operation::Binary {
+                        ty: c::UInt::U32,
+                        op: if tag == "add" {
+                            c::Arithmetic::Add
+                        } else {
+                            c::Arithmetic::Sub
+                        },
+                        overflow: c::Overflow::Checked,
+                        left,
+                        right,
+                    },
+                );
+                self.finish_value(index, result, &frame, exit)
+            }
+            ("call", [name, arguments]) => {
+                let exit = mode.value()?;
+                let name = name.as_str().ok_or("expected functional callee name")?;
+                let &(function, _) = self.calls.get(name).ok_or("unknown functional callee")?;
+                let arguments = arguments
+                    .as_array()
+                    .ok_or("expected call operands")?
+                    .iter()
+                    .map(|argument| self.expression(argument, &frame, &mut out).map(|v| v.0))
+                    .collect::<Result<Vec<_>>>()?;
+                let result = self.push(
+                    &mut out,
+                    c::Operation::Call {
+                        function,
+                        arguments,
+                    },
+                );
+                self.finish_value(index, result, &frame, exit)
+            }
+            ("panic" | "assert_fail", []) => c::Terminator::Trap(c::Trap::Explicit),
+            ("branch", [condition, y, n]) => {
+                let (condition, _) = self.expression(condition, &frame, &mut out)?;
+                let types: Vec<_> = frame.iter().map(|v| v.1).collect();
+                let arguments: Vec<_> = frame.iter().map(|v| v.0).collect();
+                let yes = c::Edge {
+                    target: c::BlockId(self.block(y, &types, mode)?),
+                    arguments: arguments.clone(),
+                };
+                let no = c::Edge {
+                    target: c::BlockId(self.block(n, &types, mode)?),
+                    arguments,
+                };
+                c::Terminator::Branch { condition, yes, no }
+            }
+            ("bind", [ty, value, body]) => {
+                let ty: Scalar =
+                    serde_json::from_value(ty.clone()).map_err(|_| "unsupported bind type")?;
+                let slot = self.joins.len();
+                self.joins.push(vec![]);
+                let captured = frame.len();
+                let mut types: Vec<_> = frame.iter().map(|v| v.1).collect();
+                types.push(ty.core());
+                self.fill(
+                    index,
+                    value,
+                    frame,
+                    Mode::Value(Exit::Join { slot, captured }),
+                )?;
+                let target = self.block(body, &types, mode)?;
+                for block in self.joins[slot].clone() {
+                    let c::Terminator::Jump(edge) = &mut self.blocks[block]
+                        .as_mut()
+                        .ok_or("unfinished bind predecessor")?
+                        .terminator
+                    else {
+                        return Err("invalid bind predecessor".into());
+                    };
+                    edge.target = c::BlockId(target);
+                }
+                return Ok(());
+            }
+            ("loop", [result, state_types, initial, body]) => {
+                let exit = mode.value()?;
+                let result: Scalar = serde_json::from_value(result.clone())
+                    .map_err(|_| "unsupported functional loop result type")?;
+                let result = result.core();
+                if matches!(result, c::Type::Record(id) if id.0 >= self.records.len()) {
+                    return Err("unknown functional loop result record".into());
+                }
+                let state_types: Vec<Scalar> = serde_json::from_value(state_types.clone())
+                    .map_err(|_| "unsupported functional loop state types")?;
+                let state_types: Vec<_> = state_types.into_iter().map(Scalar::core).collect();
+                let initial = initial
+                    .as_array()
+                    .ok_or("expected functional loop initial operands")?;
+                if initial.len() != state_types.len() {
+                    return Err("functional loop initial arity mismatch".into());
+                }
+                let mut arguments: Vec<_> = frame.iter().map(|v| v.0).collect();
+                for (value, expected) in initial.iter().zip(&state_types) {
+                    let (value, actual) = self.expression(value, &frame, &mut out)?;
+                    if actual != *expected {
+                        return Err("functional loop initial type mismatch".into());
+                    }
+                    arguments.push(value);
+                }
+                self.budget = self
+                    .budget
+                    .checked_sub(1)
+                    .ok_or("functional block budget exceeded")?;
+                let header = self.blocks.len();
+                self.blocks.push(None);
+                let header_types: Vec<_> = frame
+                    .iter()
+                    .map(|v| v.1)
+                    .chain(state_types.iter().copied())
+                    .collect();
+                let header_frame = header_types
+                    .into_iter()
+                    .map(|ty| (self.fresh(), ty))
+                    .collect();
+                let id = self.loops.len();
+                self.loops.push(LoopInfo {
+                    header,
+                    captured: frame.len(),
+                    state_types,
+                    result,
+                    done: exit,
+                });
+                self.fill(header, body, header_frame, Mode::Step(id))?;
+                c::Terminator::Jump(c::Edge {
+                    target: c::BlockId(header),
+                    arguments,
+                })
+            }
+            _ => return Err("unsupported Aeneas result/effect node".into()),
+        };
+        self.blocks[index] = Some(c::Block {
+            parameters: frame,
+            instructions: out,
+            terminator,
+        });
+        Ok(())
+    }
+}
+
+// Closed-table validation is required for calls; this compatibility API keeps
+// returning independently valid handles only for call-free programs.
+pub fn lower(bytes: &[u8], roots: &[String]) -> Result<Vec<c::ValidatedFunction>> {
+    lower_unit(bytes, roots)?
+        .into_iter()
+        .map(|function| {
+            function
+                .validate(c::PointerWidth::Bits64)
+                .map_err(|e| format!("Core validation: {e}"))
+        })
+        .collect()
+}
+
+pub fn lower_unit(bytes: &[u8], roots: &[String]) -> Result<Vec<c::Function>> {
+    let program = lower_program(bytes, roots)?;
+    if program.functions.iter().any(|function| {
+        function
+            .parameters
+            .iter()
+            .chain(std::iter::once(&function.result))
+            .any(|ty| matches!(ty, c::Type::ByteSlice | c::Type::UInt(c::UInt::Usize)))
+    }) {
+        return Err("pointer-aware Aeneas requires validated whole-unit source artifacts".into());
+    }
+    if !program.records.is_empty() {
+        return Err("functional record functions require whole-unit layout validation".into());
+    }
+    Ok(program.functions)
+}
+
+pub(crate) fn lower_program(bytes: &[u8], roots: &[String]) -> Result<crate::compilation::Program> {
+    let doc: Document =
+        serde_json::from_slice(bytes).map_err(|e| format!("Aeneas scalar JSON: {e}"))?;
+    if doc.version != 1 {
+        return Err("unsupported Aeneas scalar version".into());
+    }
+    if doc.records.len() > 256 {
+        return Err("functional record budget exceeded".into());
+    }
+    let mut names = std::collections::BTreeSet::new();
+    let records = doc
+        .records
+        .iter()
+        .map(|record| {
+            if record.name.is_empty() || !names.insert(&record.name) {
+                return Err("duplicate/empty functional record name".to_owned());
+            }
+            let fields = record
+                .fields
+                .iter()
+                .map(|field| {
+                    let mut chars = field.name.chars();
+                    if field.name == "__proto__"
+                        || !chars
+                            .next()
+                            .is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
+                        || !chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
+                        || matches!(field.ty.core(), c::Type::Unit)
+                    {
+                        return Err("unsupported functional record field".to_owned());
+                    }
+                    Ok(c::RecordField {
+                        name: field.name.clone(),
+                        ty: field.ty.core(),
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Ok(c::RecordLayout { fields })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut declarations = BTreeMap::new();
+    for declaration in &doc.functions {
+        if declaration.name.is_empty()
+            || declarations
+                .insert(declaration.name.clone(), declaration)
+                .is_some()
+        {
+            return Err("duplicate/empty functional declaration".into());
+        }
+    }
+    let mut order = roots.to_vec();
+    let mut ids: BTreeMap<_, _> = roots
+        .iter()
+        .enumerate()
+        .map(|(i, name)| (name.clone(), c::FunctionId(i)))
+        .collect();
+    if ids.len() != roots.len() {
+        return Err("duplicate functional root".into());
+    }
+    fn dependencies(tree: &Value, remaining: usize, found: &mut Vec<String>) -> Result<()> {
+        if remaining == 0 {
+            return Err("functional call discovery depth exceeded".into());
+        }
+        match parts(tree)? {
+            ("call", [name, arguments]) if arguments.is_array() => found.push(
+                name.as_str()
+                    .ok_or("expected functional callee name")?
+                    .into(),
+            ),
+            ("branch", [_, yes, no]) => {
+                dependencies(yes, remaining - 1, found)?;
+                dependencies(no, remaining - 1, found)?;
+            }
+            ("bind", [_, value, body]) => {
+                dependencies(value, remaining - 1, found)?;
+                dependencies(body, remaining - 1, found)?;
+            }
+            ("loop", [_, _, _, body]) => dependencies(body, remaining - 1, found)?,
+            ("ret" | "done", [_])
+            | ("continue", [_])
+            | ("add" | "sub" | "byte_slice_get", [_, _])
+            | ("panic" | "assert_fail", []) => {}
+            _ => return Err("unsupported Aeneas result/effect node".into()),
+        }
+        Ok(())
+    }
+    let mut index = 0;
+    while index < order.len() {
+        if order.len() > 256 {
+            return Err("functional function budget exceeded".into());
+        }
+        let declaration = declarations
+            .get(&order[index])
+            .ok_or("missing functional root/callee")?;
+        let mut found = vec![];
+        dependencies(&declaration.body, 128, &mut found)?;
+        for name in found {
+            if let std::collections::btree_map::Entry::Vacant(entry) = ids.entry(name.clone()) {
+                entry.insert(c::FunctionId(order.len()));
+                order.push(name);
+            }
+        }
+        index += 1;
+    }
+    // Initial pointer-aware slice admission does not expose usize or nested
+    // borrowed slices through public results/records. Direct byte-view inputs
+    // are checked by the shared Core/backend boundary.
+    for root in roots {
+        let declaration = declarations.get(root).ok_or("missing functional root")?;
+        if declaration
+            .parameters
+            .iter()
+            .any(|ty| matches!(ty, Scalar::Named(Primitive::Usize)))
+            || matches!(
+                declaration.result,
+                Scalar::Named(Primitive::Usize | Primitive::ByteSlice)
+            )
+        {
+            return Err("public Aeneas usize/slice results are outside current admission".into());
+        }
+    }
+    if doc.records.iter().any(|record| {
+        record.fields.iter().any(|field| {
+            matches!(
+                field.ty,
+                Scalar::Named(Primitive::Usize | Primitive::ByteSlice)
+            )
+        })
+    }) {
+        return Err("pointer-aware Aeneas aggregate fields are outside current admission".into());
+    }
+    let calls = order
+        .iter()
+        .map(|name| {
+            let declaration = declarations.get(name).ok_or("missing functional callee")?;
+            Ok((name.clone(), (ids[name], declaration.result.core())))
+        })
+        .collect::<Result<BTreeMap<_, _>>>()?;
+    let functions = order
+        .iter()
+        .map(|name| {
+            let d = declarations[name];
+            let signature = d.parameters.iter().map(|t| t.core()).collect();
+            let mut lower = Lower {
+                calls: &calls,
+                records: &records,
+                next: 0,
+                blocks: vec![],
+                signature,
+                budget: 127,
+                expression_budget: 4096,
+                joins: vec![],
+                loops: vec![],
+            };
+            lower.block(&d.body, &lower.signature.clone(), Mode::Value(Exit::Return))?;
+            Ok(c::Function {
+                parameters: lower.signature,
+                result: d.result.core(),
+                blocks: lower.blocks.into_iter().map(Option::unwrap).collect(),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(crate::compilation::Program { functions, records })
+}

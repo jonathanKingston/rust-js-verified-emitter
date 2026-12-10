@@ -40,6 +40,19 @@ including hostile inputs and SameValue zero checks. A real Chromium document
 checks the opt-in module. Backend tests separately cover branch arguments,
 simultaneous transfer, overflow/underflow and panic representation.
 
+The shared scalar corpus generates Rust functions that combine typed
+comparisons, short-circuit branches, local updates and checked arithmetic whose
+result is discarded. Native Rust and the Core interpreter provide reference
+results and traps for the four legacy local-output configurations and the
+opt-in Core/Oxc path. Every Oxc-built module must also reparse to the constructed
+syntax tree before the builder returns it.
+
+`proof/CoreScalarJs.lean` proves model-level lowering for arbitrary lists of
+scalar blocks. It covers instruction order, the first panic, branch selection,
+and evaluating block arguments before installing the callee's locals. The
+theorem uses normalized identifiers and modeled Number operations. Connecting
+those models to the Rust adapter and concrete JavaScript AST remains open.
+
 `CoreCounterValidation.lean` parses the complete mixed counter artifact into the
 existing counter interpreter. Its fixed preamble checks the exact guard and
 AST-built arithmetic-helper bytes; all remaining functions, branches, calls,

@@ -1,0 +1,571 @@
+{
+  "scope": "Actual current-checker exact admission diagnostics for18 synthetic mutations of retained pinned original41 EmptySource metadata/LLBC. Not a Rust-to-JS proof or new native/source conformance cohort. Positive original41 full certificate resource-failed separately and is not rejection evidence.",
+  "baseRevision": "2a188ec6de83d1db361fa92f4813fc95f245c024",
+  "checkerHash": "60f5ead49ab7b3b12c2caa0a8ced9c2b02a643361259fb7432af8f4a241f5905",
+  "sourceHash": "b27f2b48b6da0acc4c61062fd88c3aaa749fddf109348a3ec2d5508452b71fef",
+  "originalLLBCHash": "44c39e75b5b43d0c8636979debc2da0e9cc01277832acc6823c1972d36a6e54e",
+  "originalMetadataHash": "11159c93af48999dd53d36f4be28282cda81f8cd74e8dd4d6699bb82e75ffb9c",
+  "leanToolchain": "leanprover/lean4:v4.36.0",
+  "exporterRuntimeCapMiB": 8192,
+  "kernelCapMiB": 4096,
+  "receipts": [
+    {
+      "label": "missing-table",
+      "expected": {
+        "kind": "nominal-trait-metadata",
+        "reason": "missing-table"
+      },
+      "command": [
+        "-j1",
+        "-M8192",
+        "-DElab.async=false",
+        "-DwarningAsError=true",
+        "--run",
+        "/Users/jonathankingston/.codex/worktrees/aeneas-nominal-traits/rust-js-verified-emitter/proof/ExportAeneasScalar.lean",
+        "EmptySource",
+        "EmptySource.empty",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-refused-missing-table.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/TraitRefusedmissingtable.lean",
+        "trait-refused-missing-table.json",
+        "--closed-calls",
+        "--nominal-types",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-missing-table.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-missing-table.llbc"
+      ],
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "uncaught exception: nominal metadata requires trait implementation table\n",
+      "inputSha256": "d8f8d6f9d1a2b63b2074fcb030e0ca68aedbc88ecb355ea4e47a8a6a4b41bcb1",
+      "jsonExists": false,
+      "certificateExists": false
+    },
+    {
+      "label": "null-table",
+      "expected": {
+        "kind": "nominal-trait-metadata",
+        "reason": "missing-table"
+      },
+      "command": [
+        "-j1",
+        "-M8192",
+        "-DElab.async=false",
+        "-DwarningAsError=true",
+        "--run",
+        "/Users/jonathankingston/.codex/worktrees/aeneas-nominal-traits/rust-js-verified-emitter/proof/ExportAeneasScalar.lean",
+        "EmptySource",
+        "EmptySource.empty",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-refused-null-table.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/TraitRefusednulltable.lean",
+        "trait-refused-null-table.json",
+        "--closed-calls",
+        "--nominal-types",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-null-table.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-null-table.llbc"
+      ],
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "uncaught exception: nominal metadata requires trait implementation table\n",
+      "inputSha256": "e5fc111dbaf0c50a3a8f6bb6fbcb961ab7777cab60e02becba0afbe5cc8843f2",
+      "jsonExists": false,
+      "certificateExists": false
+    },
+    {
+      "label": "omitted-method",
+      "expected": {
+        "kind": "erased-nominal",
+        "declaration": "EmptySource.Empty"
+      },
+      "command": [
+        "-j1",
+        "-M8192",
+        "-DElab.async=false",
+        "-DwarningAsError=true",
+        "--run",
+        "/Users/jonathankingston/.codex/worktrees/aeneas-nominal-traits/rust-js-verified-emitter/proof/ExportAeneasScalar.lean",
+        "EmptySource",
+        "EmptySource.empty",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-refused-omitted-method.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/TraitRefusedomittedmethod.lean",
+        "trait-refused-omitted-method.json",
+        "--closed-calls",
+        "--nominal-types",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-omitted-method.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-omitted-method.llbc"
+      ],
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "uncaught exception: unsupported or erased nominal functional type: EmptySource.Empty\n",
+      "inputSha256": "5aee4f615c30e077da4a70a2021d973a245c73ff36dd3e254ec0cc85bbfa383e",
+      "jsonExists": false,
+      "certificateExists": false
+    },
+    {
+      "label": "opaque-method",
+      "expected": {
+        "kind": "erased-nominal",
+        "declaration": "EmptySource.Empty"
+      },
+      "command": [
+        "-j1",
+        "-M8192",
+        "-DElab.async=false",
+        "-DwarningAsError=true",
+        "--run",
+        "/Users/jonathankingston/.codex/worktrees/aeneas-nominal-traits/rust-js-verified-emitter/proof/ExportAeneasScalar.lean",
+        "EmptySource",
+        "EmptySource.empty",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-refused-opaque-method.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/TraitRefusedopaquemethod.lean",
+        "trait-refused-opaque-method.json",
+        "--closed-calls",
+        "--nominal-types",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-opaque-method.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-opaque-method.llbc"
+      ],
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "uncaught exception: unsupported or erased nominal functional type: EmptySource.Empty\n",
+      "inputSha256": "39c9c5cdde21ece966343c07e0c4301f9a0b177ead989a09ae9b24883425402e",
+      "jsonExists": false,
+      "certificateExists": false
+    },
+    {
+      "label": "drop-glue-method",
+      "expected": {
+        "kind": "erased-nominal",
+        "declaration": "EmptySource.Empty"
+      },
+      "command": [
+        "-j1",
+        "-M8192",
+        "-DElab.async=false",
+        "-DwarningAsError=true",
+        "--run",
+        "/Users/jonathankingston/.codex/worktrees/aeneas-nominal-traits/rust-js-verified-emitter/proof/ExportAeneasScalar.lean",
+        "EmptySource",
+        "EmptySource.empty",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-refused-drop-glue-method.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/TraitRefuseddropgluemethod.lean",
+        "trait-refused-drop-glue-method.json",
+        "--closed-calls",
+        "--nominal-types",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-drop-glue-method.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-drop-glue-method.llbc"
+      ],
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "uncaught exception: unsupported or erased nominal functional type: EmptySource.Empty\n",
+      "inputSha256": "5c1cc04cbcc10ec92e9518afb991da9ab0ba7fb2b4468abccfba285eaa42264d",
+      "jsonExists": false,
+      "certificateExists": false
+    },
+    {
+      "label": "alias-self",
+      "expected": {
+        "kind": "erased-nominal",
+        "declaration": "EmptySource.Empty"
+      },
+      "command": [
+        "-j1",
+        "-M8192",
+        "-DElab.async=false",
+        "-DwarningAsError=true",
+        "--run",
+        "/Users/jonathankingston/.codex/worktrees/aeneas-nominal-traits/rust-js-verified-emitter/proof/ExportAeneasScalar.lean",
+        "EmptySource",
+        "EmptySource.empty",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-refused-alias-self.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/TraitRefusedaliasself.lean",
+        "trait-refused-alias-self.json",
+        "--closed-calls",
+        "--nominal-types",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-alias-self.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-alias-self.llbc"
+      ],
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "uncaught exception: unsupported or erased nominal functional type: EmptySource.Empty\n",
+      "inputSha256": "73bfe4e6a25ef15909d3564386e8d2782faf30ef79f10cb036c31aaa0681458b",
+      "jsonExists": false,
+      "certificateExists": false
+    },
+    {
+      "label": "unknown-self",
+      "expected": {
+        "kind": "nominal-trait-metadata",
+        "reason": "unknown-self"
+      },
+      "command": [
+        "-j1",
+        "-M8192",
+        "-DElab.async=false",
+        "-DwarningAsError=true",
+        "--run",
+        "/Users/jonathankingston/.codex/worktrees/aeneas-nominal-traits/rust-js-verified-emitter/proof/ExportAeneasScalar.lean",
+        "EmptySource",
+        "EmptySource.empty",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-refused-unknown-self.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/TraitRefusedunknownself.lean",
+        "trait-refused-unknown-self.json",
+        "--closed-calls",
+        "--nominal-types",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-unknown-self.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-unknown-self.llbc"
+      ],
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "uncaught exception: nominal metadata unknown trait type identity\n",
+      "inputSha256": "9e2d93d22895c659317a196b6abe16b99320b26f7c1ac52abfdd6e6150bf47ab",
+      "jsonExists": false,
+      "certificateExists": false
+    },
+    {
+      "label": "tagged-self-id",
+      "expected": {
+        "kind": "nominal-trait-metadata",
+        "reason": "malformed-self-id"
+      },
+      "command": [
+        "-j1",
+        "-M8192",
+        "-DElab.async=false",
+        "-DwarningAsError=true",
+        "--run",
+        "/Users/jonathankingston/.codex/worktrees/aeneas-nominal-traits/rust-js-verified-emitter/proof/ExportAeneasScalar.lean",
+        "EmptySource",
+        "EmptySource.empty",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-refused-tagged-self-id.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/TraitRefusedtaggedselfid.lean",
+        "trait-refused-tagged-self-id.json",
+        "--closed-calls",
+        "--nominal-types",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-tagged-self-id.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-tagged-self-id.llbc"
+      ],
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "uncaught exception: nominal metadata malformed nominal trait identity\n",
+      "inputSha256": "bac351e19e21e81e33fe7bacad19cf187644523d702e1c81848cafe4d6e0b2d4",
+      "jsonExists": false,
+      "certificateExists": false
+    },
+    {
+      "label": "opaque-self",
+      "expected": {
+        "kind": "nominal-trait-metadata",
+        "reason": "opaque-self"
+      },
+      "command": [
+        "-j1",
+        "-M8192",
+        "-DElab.async=false",
+        "-DwarningAsError=true",
+        "--run",
+        "/Users/jonathankingston/.codex/worktrees/aeneas-nominal-traits/rust-js-verified-emitter/proof/ExportAeneasScalar.lean",
+        "EmptySource",
+        "EmptySource.empty",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-refused-opaque-self.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/TraitRefusedopaqueself.lean",
+        "trait-refused-opaque-self.json",
+        "--closed-calls",
+        "--nominal-types",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-opaque-self.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-opaque-self.llbc"
+      ],
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "uncaught exception: nominal metadata opaque trait Self may cover selected record\n",
+      "inputSha256": "f37ea1103234d21c93eb25707713efd4ed49aaaab125e561ed5febcd3fcdef2c",
+      "jsonExists": false,
+      "certificateExists": false
+    },
+    {
+      "label": "generic-alias",
+      "expected": {
+        "kind": "nominal-trait-metadata",
+        "reason": "generic-alias"
+      },
+      "command": [
+        "-j1",
+        "-M8192",
+        "-DElab.async=false",
+        "-DwarningAsError=true",
+        "--run",
+        "/Users/jonathankingston/.codex/worktrees/aeneas-nominal-traits/rust-js-verified-emitter/proof/ExportAeneasScalar.lean",
+        "EmptySource",
+        "EmptySource.empty",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-refused-generic-alias.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/TraitRefusedgenericalias.lean",
+        "trait-refused-generic-alias.json",
+        "--closed-calls",
+        "--nominal-types",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-generic-alias.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-generic-alias.llbc"
+      ],
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "uncaught exception: nominal metadata generic trait alias may cover selected record\n",
+      "inputSha256": "0e34c708f305157344274e49df05e5c20d5ba6998f29e5e12e5357e033aff5ab",
+      "jsonExists": false,
+      "certificateExists": false
+    },
+    {
+      "label": "generic-local",
+      "expected": {
+        "kind": "nominal-trait-metadata",
+        "reason": "generic-local"
+      },
+      "command": [
+        "-j1",
+        "-M8192",
+        "-DElab.async=false",
+        "-DwarningAsError=true",
+        "--run",
+        "/Users/jonathankingston/.codex/worktrees/aeneas-nominal-traits/rust-js-verified-emitter/proof/ExportAeneasScalar.lean",
+        "EmptySource",
+        "EmptySource.empty",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-refused-generic-local.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/TraitRefusedgenericlocal.lean",
+        "trait-refused-generic-local.json",
+        "--closed-calls",
+        "--nominal-types",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-generic-local.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-generic-local.llbc"
+      ],
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "uncaught exception: nominal metadata generic local trait may cover selected record\n",
+      "inputSha256": "da535dd93a647eecf5a43894566a4be4af7fbd059c8af3dcbe1199d9e727c36c",
+      "jsonExists": false,
+      "certificateExists": false
+    },
+    {
+      "label": "unknown-trait",
+      "expected": {
+        "kind": "nominal-trait-metadata",
+        "reason": "unknown-trait"
+      },
+      "command": [
+        "-j1",
+        "-M8192",
+        "-DElab.async=false",
+        "-DwarningAsError=true",
+        "--run",
+        "/Users/jonathankingston/.codex/worktrees/aeneas-nominal-traits/rust-js-verified-emitter/proof/ExportAeneasScalar.lean",
+        "EmptySource",
+        "EmptySource.empty",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-refused-unknown-trait.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/TraitRefusedunknowntrait.lean",
+        "trait-refused-unknown-trait.json",
+        "--closed-calls",
+        "--nominal-types",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-unknown-trait.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-unknown-trait.llbc"
+      ],
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "uncaught exception: nominal metadata unknown implemented trait identity\n",
+      "inputSha256": "d5194995093d15a1f88d4c066db5e9ddaba6375aeb1ff19041b0b88ae15dda2d",
+      "jsonExists": false,
+      "certificateExists": false
+    },
+    {
+      "label": "duplicate-impl",
+      "expected": {
+        "kind": "nominal-trait-metadata",
+        "reason": "duplicate-impl"
+      },
+      "command": [
+        "-j1",
+        "-M8192",
+        "-DElab.async=false",
+        "-DwarningAsError=true",
+        "--run",
+        "/Users/jonathankingston/.codex/worktrees/aeneas-nominal-traits/rust-js-verified-emitter/proof/ExportAeneasScalar.lean",
+        "EmptySource",
+        "EmptySource.empty",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-refused-duplicate-impl.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/TraitRefusedduplicateimpl.lean",
+        "trait-refused-duplicate-impl.json",
+        "--closed-calls",
+        "--nominal-types",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-duplicate-impl.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-duplicate-impl.llbc"
+      ],
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "uncaught exception: nominal metadata duplicate trait implementation identity\n",
+      "inputSha256": "8f98529a4db8a4e3bcdf870aa98912c6f75defc776a5f98af885bc0521850efc",
+      "jsonExists": false,
+      "certificateExists": false
+    },
+    {
+      "label": "mixed-kind",
+      "expected": {
+        "kind": "nominal-trait-metadata",
+        "reason": "mixed-kind"
+      },
+      "command": [
+        "-j1",
+        "-M8192",
+        "-DElab.async=false",
+        "-DwarningAsError=true",
+        "--run",
+        "/Users/jonathankingston/.codex/worktrees/aeneas-nominal-traits/rust-js-verified-emitter/proof/ExportAeneasScalar.lean",
+        "EmptySource",
+        "EmptySource.empty",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-refused-mixed-kind.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/TraitRefusedmixedkind.lean",
+        "trait-refused-mixed-kind.json",
+        "--closed-calls",
+        "--nominal-types",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-mixed-kind.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-mixed-kind.llbc"
+      ],
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "uncaught exception: nominal metadata trait type must have one tag\n",
+      "inputSha256": "9cba40e6613a831200bb26a2952b7720d1661ef8297a107499ab3679a0746a4a",
+      "jsonExists": false,
+      "certificateExists": false
+    },
+    {
+      "label": "mixed-selected-kind",
+      "expected": {
+        "kind": "nominal-trait-metadata",
+        "reason": "mixed-kind"
+      },
+      "command": [
+        "-j1",
+        "-M8192",
+        "-DElab.async=false",
+        "-DwarningAsError=true",
+        "--run",
+        "/Users/jonathankingston/.codex/worktrees/aeneas-nominal-traits/rust-js-verified-emitter/proof/ExportAeneasScalar.lean",
+        "EmptySource",
+        "EmptySource.empty",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-refused-mixed-selected-kind.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/TraitRefusedmixedselectedkind.lean",
+        "trait-refused-mixed-selected-kind.json",
+        "--closed-calls",
+        "--nominal-types",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-mixed-selected-kind.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-mixed-selected-kind.llbc"
+      ],
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "uncaught exception: nominal metadata trait type must have one tag\n",
+      "inputSha256": "06a2bd45b24358ee8d7838ae85a55961651fe927ff696a5ba75831aeecc6e449",
+      "jsonExists": false,
+      "certificateExists": false
+    },
+    {
+      "label": "duplicate-source-id",
+      "expected": {
+        "kind": "nominal-trait-metadata",
+        "reason": "duplicate-source-id"
+      },
+      "command": [
+        "-j1",
+        "-M8192",
+        "-DElab.async=false",
+        "-DwarningAsError=true",
+        "--run",
+        "/Users/jonathankingston/.codex/worktrees/aeneas-nominal-traits/rust-js-verified-emitter/proof/ExportAeneasScalar.lean",
+        "EmptySource",
+        "EmptySource.empty",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-refused-duplicate-source-id.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/TraitRefusedduplicatesourceid.lean",
+        "trait-refused-duplicate-source-id.json",
+        "--closed-calls",
+        "--nominal-types",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-duplicate-source-id.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-duplicate-source-id.llbc"
+      ],
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "uncaught exception: duplicate nominal source type ID\n",
+      "inputSha256": "0e1451f23717c87d2a186de02f86659e91e4576b193ca84a0e253b7024073b42",
+      "jsonExists": false,
+      "certificateExists": false
+    },
+    {
+      "label": "alias-cycle",
+      "expected": {
+        "kind": "nominal-trait-metadata",
+        "reason": "depth"
+      },
+      "command": [
+        "-j1",
+        "-M8192",
+        "-DElab.async=false",
+        "-DwarningAsError=true",
+        "--run",
+        "/Users/jonathankingston/.codex/worktrees/aeneas-nominal-traits/rust-js-verified-emitter/proof/ExportAeneasScalar.lean",
+        "EmptySource",
+        "EmptySource.empty",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-refused-alias-cycle.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/TraitRefusedaliascycle.lean",
+        "trait-refused-alias-cycle.json",
+        "--closed-calls",
+        "--nominal-types",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-alias-cycle.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-alias-cycle.llbc"
+      ],
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "uncaught exception: nominal metadata trait type depth exceeded\n",
+      "inputSha256": "26279eb73ed5f605208cc50ba0fb38b843070e8646975dd5b3a0c5c1d2abf240",
+      "jsonExists": false,
+      "certificateExists": false
+    },
+    {
+      "label": "builtin-identity",
+      "expected": {
+        "kind": "nominal-trait-metadata",
+        "reason": "builtin"
+      },
+      "command": [
+        "-j1",
+        "-M8192",
+        "-DElab.async=false",
+        "-DwarningAsError=true",
+        "--run",
+        "/Users/jonathankingston/.codex/worktrees/aeneas-nominal-traits/rust-js-verified-emitter/proof/ExportAeneasScalar.lean",
+        "EmptySource",
+        "EmptySource.empty",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-refused-builtin-identity.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/TraitRefusedbuiltinidentity.lean",
+        "trait-refused-builtin-identity.json",
+        "--closed-calls",
+        "--nominal-types",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-builtin-identity.json",
+        "/private/tmp/aeneas-nominal-traits-01/retained/trait-builtin-identity.llbc"
+      ],
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "uncaught exception: nominal metadata unknown builtin trait type\n",
+      "inputSha256": "4de52ecd5a7afaa7cc5fb56dea15e0b2413af6c6955cfef1df4ecc834c65faf4",
+      "jsonExists": false,
+      "certificateExists": false
+    }
+  ]
+}

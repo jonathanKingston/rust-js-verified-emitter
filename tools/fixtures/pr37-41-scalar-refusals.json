@@ -1,0 +1,198 @@
+{
+  "provenance": "Fresh pinned scalar diagnostic controls on the record/call integration including conservative Rust trait-alias refusal. Aeneas nominal admission repair remains separately pending; no native/Core/JS parity or source-certificate cohort.",
+  "gitHead": "46b87d603df6081e474abee7b027075234cdb859",
+  "trackedDiffHash": "499940444e57b95958d659ee331ab9a6f0175e2f6bed29bbd70b3ccf8476bab4",
+  "sourceHashes": {
+    "emitter/src/llbc_unit/record_traits.rs": "f9b86e352d27f466f629f4290d075d978e775cca2b1533c8ae1e2b4d4962f4da",
+    "emitter/src/llbc.rs": "aff1d3fe50240271070845b8303d3d53f3681eea07dd4e9eb4bdf6db464102e0",
+    "emitter/src/bin/scalar-core-check.rs": "eba21e753c31aee66b94009704013d7234fb2a42b4f7207b305c9108d1fe0ea0",
+    "emitter/src/scalar_core.rs": "bd7a2bbd9381b04af189527682628d1600775d6069f3fe2dc5f7d62306a77f04",
+    "emitter/src/llbc_unit.rs": "a3f30df823ef27ee0f64e594eec49daf91853e47afcd92d1d2e9465b82167396",
+    "emitter/src/compilation.rs": "bb36b9559234684718da2023d8b9103bb777058c2cd5cc54eaad764255867eee",
+    "emitter/src/emitter.rs": "734d2c57af05d2a0a6a7916af861f98436dff52c1c80f432463f1ca0ea51f221",
+    "emitter/src/main.rs": "72de1f7c3f37d64b19f2603ddad01ecdb65579a0cff74cdab18c1a3d53224752",
+    "crates/core-ir/src/lib.rs": "da2963de0ed05796062c9659816d583b819a519ddf41b833f5c21a0a4b107902",
+    "crates/core-ir/src/unit.rs": "3a36183a69313c38c0b15566246c5613337e216287bf8f92bd2da5fff569ac2d",
+    "emitter/tests/scalar_core_fixture.rs": "e7d7d70bd440f55e12f092343e80f7050a2743588594029c3cacaad48162f549",
+    "src/update.rs": "d73e9a80fbdf44e16c928991f152636ac227bff12019e422cbf8a279653fcbb3",
+    "tools/call_frontend_fixture.rs": "80b9dd77e66eb326307a23fcea5e5dca6cb6d93c5ec769bfa3f71cf01c7387ae"
+  },
+  "binaryHashes": {
+    "llbc-emit-js": "9046998f9ebfe6410dbd3e0f3a43ceaef52247e9dd81d30a08b4a47114e1d36a",
+    "scalar-unit-emit": "82629745942eaccb2dec6cb6335bd633805d4adf66e059697a320026d8e14e1a"
+  },
+  "llbcHashes": {
+    "scalar": "26524eebfb4a778ed72924695ac35c65eb9ef9d828c69c99ae71273748d4316c",
+    "counter": "9d44bf1d53182644f2498a1d2e1fba78ba0ffd225e51a44ca2da2a90dfa0b3b5",
+    "calls": "474271121b5242c53c8f4fb2115a0518e04672c37978fe5d17b0fcc9e6d6ecda"
+  },
+  "localBuild": {
+    "jobs": 2,
+    "incremental": false,
+    "devDebugSymbols": 0,
+    "testDebugSymbols": 0
+  },
+  "cases": [
+    {
+      "name": "unknown-statement",
+      "command": [
+        "/Volumes/RemoteWork/codex-rust-js-builds/2026-12-09/restack-shared-units-37-41/nightly-2026-11-25/target/debug/llbc-emit-js",
+        "/private/tmp/batch37-41-scalar-cli-01/unknown-statement.llbc",
+        "/private/tmp/batch37-41-scalar-cli-01/unknown-statement.mjs",
+        "/private/tmp/batch37-41-scalar-cli-01/bindings.json"
+      ],
+      "result": {
+        "status": 1,
+        "signal": null,
+        "stdout": "",
+        "stderr": "LLBC emission failed: adjust: unsupported LLBC shape: unknown variant `UnknownCoreStatement`, expected one of `StorageLive`, `StorageDead`, `PlaceMention`, `Borrowck`, `Assign`, `Drop`, `Call`, `Switch`, `Loop`, `Break`, `Continue`, `Return`, `Panic`, `UnwindResume`, `UnwindTerminate`, `UndefinedBehavior`\n"
+      },
+      "jsExists": false,
+      "typesExists": false
+    },
+    {
+      "name": "malformed-call",
+      "command": [
+        "/Volumes/RemoteWork/codex-rust-js-builds/2026-12-09/restack-shared-units-37-41/nightly-2026-11-25/target/debug/llbc-emit-js",
+        "/private/tmp/batch37-41-scalar-cli-01/malformed-call.llbc",
+        "/private/tmp/batch37-41-scalar-cli-01/malformed-call.mjs",
+        "/private/tmp/batch37-41-scalar-cli-01/bindings.json"
+      ],
+      "result": {
+        "status": 1,
+        "signal": null,
+        "stdout": "",
+        "stderr": "LLBC emission failed: adjust: unsupported LLBC shape: missing field `call`\n"
+      },
+      "jsExists": false,
+      "typesExists": false
+    },
+    {
+      "name": "dead-loop",
+      "command": [
+        "/Volumes/RemoteWork/codex-rust-js-builds/2026-12-09/restack-shared-units-37-41/nightly-2026-11-25/target/debug/llbc-emit-js",
+        "/private/tmp/batch37-41-scalar-cli-01/dead-loop.llbc",
+        "/private/tmp/batch37-41-scalar-cli-01/dead-loop.mjs",
+        "/private/tmp/batch37-41-scalar-cli-01/bindings.json"
+      ],
+      "result": {
+        "status": 1,
+        "signal": null,
+        "stdout": "",
+        "stderr": "LLBC emission failed: adjust: statement after LLBC return\n"
+      },
+      "jsExists": false,
+      "typesExists": false
+    },
+    {
+      "name": "uninitialized-fake-read",
+      "command": [
+        "/Volumes/RemoteWork/codex-rust-js-builds/2026-12-09/restack-shared-units-37-41/nightly-2026-11-25/target/debug/llbc-emit-js",
+        "/private/tmp/batch37-41-scalar-cli-01/fake-read.llbc",
+        "/private/tmp/batch37-41-scalar-cli-01/fake-read.mjs",
+        "/private/tmp/batch37-41-scalar-cli-01/bindings.json"
+      ],
+      "result": {
+        "status": 1,
+        "signal": null,
+        "stdout": "",
+        "stderr": "LLBC emission failed: adjust: uninitialized record/scalar local\n"
+      },
+      "jsExists": false,
+      "typesExists": false
+    },
+    {
+      "name": "missing-root",
+      "command": [
+        "/Volumes/RemoteWork/codex-rust-js-builds/2026-12-09/restack-shared-units-37-41/nightly-2026-11-25/target/debug/llbc-emit-js",
+        "/private/tmp/batch37-41-scalar-cli-01/scalar.llbc",
+        "/private/tmp/batch37-41-scalar-cli-01/missing.mjs",
+        "/private/tmp/batch37-41-scalar-cli-01/bindings.json"
+      ],
+      "result": {
+        "status": 1,
+        "signal": null,
+        "stdout": "",
+        "stderr": "LLBC emission failed: scalar Core root must resolve uniquely\n"
+      },
+      "jsExists": false,
+      "typesExists": false
+    },
+    {
+      "name": "reference-root",
+      "command": [
+        "/Volumes/RemoteWork/codex-rust-js-builds/2026-12-09/restack-shared-units-37-41/nightly-2026-11-25/target/debug/llbc-emit-js",
+        "/private/tmp/batch37-41-scalar-cli-01/counter.llbc",
+        "/private/tmp/batch37-41-scalar-cli-01/reference.mjs",
+        "/private/tmp/batch37-41-scalar-cli-01/bindings.json"
+      ],
+      "result": {
+        "status": 1,
+        "signal": null,
+        "stdout": "",
+        "stderr": "LLBC emission failed: update_mut: unknown LLBC record identity\n"
+      },
+      "jsExists": false,
+      "typesExists": false
+    },
+    {
+      "name": "dead-call-after-return",
+      "command": [
+        "/Volumes/RemoteWork/codex-rust-js-builds/2026-12-09/restack-shared-units-37-41/nightly-2026-11-25/target/debug/scalar-unit-emit",
+        "llbc",
+        "/private/tmp/batch37-41-scalar-cli-01/dead-call-arity.llbc",
+        "/private/tmp/batch37-41-scalar-cli-01/calls.json",
+        "/private/tmp/batch37-41-scalar-cli-01/dead-call-arity.mjs"
+      ],
+      "result": {
+        "status": 1,
+        "signal": null,
+        "stdout": "",
+        "stderr": "scalar unit refused: statement after LLBC return\n"
+      },
+      "jsExists": false,
+      "typesExists": false
+    },
+    {
+      "name": "dead-cps-call-arity",
+      "provenance": "Synthetic both-returning Switch and suffix mutation in a freshly extracted LLBC module; not an extracted Rust control-flow claim.",
+      "command": [
+        "/Volumes/RemoteWork/codex-rust-js-builds/2026-12-09/restack-shared-units-37-41/nightly-2026-11-25/target/debug/scalar-unit-emit",
+        "llbc",
+        "/private/tmp/batch37-41-scalar-cli-01/dead-cps-call-arity.llbc",
+        "/private/tmp/batch37-41-scalar-cli-01/dead-cps-manifest.json",
+        "/private/tmp/batch37-41-scalar-cli-01/dead-cps-call-arity.mjs"
+      ],
+      "result": {
+        "status": 1,
+        "signal": null,
+        "stdout": "",
+        "stderr": "scalar unit refused: LLBC call argument arity mismatch\n"
+      },
+      "jsExists": false,
+      "typesExists": false
+    }
+  ],
+  "positiveControls": [
+    {
+      "name": "valid-dead-cps-call",
+      "provenance": "Synthetic both-returning Switch and suffix mutation in a freshly extracted LLBC module; not an extracted Rust control-flow claim.",
+      "command": [
+        "/Volumes/RemoteWork/codex-rust-js-builds/2026-12-09/restack-shared-units-37-41/nightly-2026-11-25/target/debug/scalar-unit-emit",
+        "llbc",
+        "/private/tmp/batch37-41-scalar-cli-01/valid-dead-cps-call.llbc",
+        "/private/tmp/batch37-41-scalar-cli-01/dead-cps-manifest.json",
+        "/private/tmp/batch37-41-scalar-cli-01/valid-dead-cps-call.mjs"
+      ],
+      "result": {
+        "status": 0,
+        "signal": null,
+        "stdout": "",
+        "stderr": ""
+      },
+      "jsExists": true,
+      "typesExists": true,
+      "moduleHash": "3f09b910c778b221490e3ae2f1d685c557a5803de16ba5306e553f9e6508a198"
+    }
+  ]
+}

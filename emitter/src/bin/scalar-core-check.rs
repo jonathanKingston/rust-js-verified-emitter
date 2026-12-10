@@ -1,10 +1,28 @@
-//! Verification driver for freshly extracted two-argument u32/bool fixtures.
-use core_ir::{Type, UInt, Value};
+//! Verification driver for freshly extracted scalar programs.
+use core_ir::{ExecutionError, Trap, Type, UInt, Value};
 use llbc_emit_js::{llbc, scalar_core};
 use std::{
     error::Error,
     io::{self, BufRead},
 };
+fn scalar_output(value: Value) -> Result<String, Box<dyn Error>> {
+    match value {
+        Value::UInt { value, .. } => Ok(value.to_string()),
+        Value::Bool(value) => Ok(value.to_string()),
+        Value::ByteSlice(_) => {
+            Err("scalar-core-check supports only u32/bool results; ByteSlice result refused".into())
+        }
+        Value::RecordRef(_) => {
+            Err("scalar-core-check supports only u32/bool results; RecordRef result refused".into())
+        }
+        Value::Record(_) => {
+            Err("scalar-core-check supports only u32/bool results; Record result refused".into())
+        }
+        Value::Unit => {
+            Err("scalar-core-check supports only u32/bool results; Unit result refused".into())
+        }
+    }
+}
 fn run() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.len() != 2 {
@@ -30,30 +48,31 @@ fn run() -> Result<(), Box<dyn Error>> {
         return Err("root must resolve uniquely".into());
     }
     let function = scalar_core::lower(roots[0])?;
-    if function.ir().parameters != [Type::UInt(UInt::U32), Type::Bool] {
-        return Err("fixture driver expects u32/bool arguments".into());
-    }
     for line in io::stdin().lock().lines() {
         let line = line?;
         let fields: Vec<_> = line.split_whitespace().collect();
-        if fields.len() != 2 {
-            return Err("expected count and bool".into());
+        if fields.len() != function.ir().parameters.len() {
+            return Err("input arity disagrees with the scalar signature".into());
         }
-        let value = function.execute(&[
-            Value::UInt {
-                ty: UInt::U32,
-                value: u64::from(fields[0].parse::<u32>()?),
-            },
-            Value::Bool(fields[1].parse()?),
-        ])?;
-        let Value::UInt {
-            ty: UInt::U32,
-            value,
-        } = value
-        else {
-            return Err("expected u32 result".into());
-        };
-        println!("{value}");
+        let arguments = fields
+            .iter()
+            .zip(&function.ir().parameters)
+            .map(|(text, ty)| -> Result<_, Box<dyn Error>> {
+                match ty {
+                    Type::Bool => Ok(Value::Bool(text.parse()?)),
+                    Type::UInt(UInt::U32) => Ok(Value::UInt {
+                        ty: UInt::U32,
+                        value: u64::from(text.parse::<u32>()?),
+                    }),
+                    _ => Err("expected a scalar u32 or bool argument".into()),
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        match function.execute(&arguments) {
+            Ok(value) => println!("{}", scalar_output(value)?),
+            Err(ExecutionError::Trap(Trap::Overflow | Trap::Underflow)) => println!("panic"),
+            Err(error) => return Err(error.into()),
+        }
     }
     Ok(())
 }
@@ -61,5 +80,71 @@ fn main() {
     if let Err(error) = run() {
         eprintln!("{error}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn record_output_is_an_explicit_refusal() {
+        assert_eq!(
+            scalar_output(Value::record(core_ir::RecordId(0), vec![]))
+                .unwrap_err()
+                .to_string(),
+            "scalar-core-check supports only u32/bool results; Record result refused"
+        );
+    }
+    #[test]
+    fn reference_output_is_an_explicit_refusal() {
+        use core_ir::*;
+        let unit = CompilationUnit::validate_with_records(
+            vec![Function {
+                parameters: vec![],
+                result: Type::Unit,
+                blocks: vec![Block {
+                    parameters: vec![],
+                    instructions: vec![Instruction {
+                        result: ValueId(0),
+                        operation: Operation::Literal(Value::Unit),
+                    }],
+                    terminator: Terminator::Return(ValueId(0)),
+                }],
+            }],
+            vec![Export {
+                name: "noop".into(),
+                function: FunctionId(0),
+            }],
+            Boundary::CheckedRustScalars,
+            PointerWidth::Bits64,
+            vec![RecordLayout { fields: vec![] }],
+        )
+        .unwrap();
+        let mut storage = unit.record_storage();
+        let handle = storage
+            .allocate(RecordId(0), vec![], RecordAccess::ReadWrite)
+            .unwrap();
+        assert_eq!(
+            scalar_output(Value::RecordRef(handle))
+                .unwrap_err()
+                .to_string(),
+            "scalar-core-check supports only u32/bool results; RecordRef result refused"
+        );
+    }
+    #[test]
+    fn unit_output_is_an_explicit_refusal() {
+        assert_eq!(
+            scalar_output(Value::Unit).unwrap_err().to_string(),
+            "scalar-core-check supports only u32/bool results; Unit result refused"
+        );
+        assert_eq!(scalar_output(Value::Bool(false)).unwrap(), "false");
+        assert_eq!(
+            scalar_output(Value::UInt {
+                ty: UInt::U32,
+                value: u64::from(u32::MAX)
+            })
+            .unwrap(),
+            "4294967295"
+        );
     }
 }

@@ -1,0 +1,337 @@
+{
+  "label": "retained850 source-bound historical checking evidence; not a fresh current cohort",
+  "sourceRevision": "850a3d3eb9681aa7de832ca892950929e0070bf0",
+  "reportSha256": "0d141c0ab9dd8a5f5a2cb9f6e0bccd90d52e59cd98ea88c94e3585a81411a773",
+  "cases": {
+    "result": {
+      "id": "318c66e7-2da6-4182-914a-eb53df76fc15",
+      "argv": [
+        "-j1",
+        "-M4096",
+        "-DElab.async=false",
+        "-DwarningAsError=true",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/aeneas-loop-proof/ResultTests.lean"
+      ],
+      "cwd": "/private/tmp/rust-js-studio-proof/serial-audit-06/source",
+      "status": 1,
+      "signal": null,
+      "stdoutSha256": "4db12830c677dccc6501991463338c888914113ac441d821911dd399f8aec809",
+      "stderrSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "rawStreams": {
+        "stdout": "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/aeneas-loop-proof/ResultTests.lean:45:2: error: unsolved goals\ncase neg\nn a b : U32\nh : \u00acn > 0#u32\n\u22a2 b = a\n'AeneasLoopResultTests.codec_roundtrip' depends on axioms: [propext]\n'AeneasLoopResultTests.codec_sound' depends on axioms: [propext]\n'AeneasLoopResultTests.encoded_step' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]\n'AeneasLoopResultTests.encoded_source' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]\n",
+        "stderr": ""
+      },
+      "inputHashes": [
+        {
+          "role": "lean-code",
+          "path": "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/aeneas-loop-proof/LoopProofSource.lean",
+          "logicalPath": "%SOURCE%/target/aeneas-loop-proof/LoopProofSource.lean",
+          "bytes": 12451,
+          "sha256": "73317b664a5bcc1199a790d906f8132b3522df4b1c24dccb5756aa664c6fdcc4",
+          "canonicalSha256": "73317b664a5bcc1199a790d906f8132b3522df4b1c24dccb5756aa664c6fdcc4",
+          "normalizationEdits": [],
+          "blob": "/private/tmp/rust-js-studio-proof/serial-audit-06/execution/input-blobs/73317b664a5bcc1199a790d906f8132b3522df4b1c24dccb5756aa664c6fdcc4"
+        },
+        {
+          "role": "lean-code",
+          "path": "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/aeneas-loop-proof/ResultTests.lean",
+          "logicalPath": "%SOURCE%/target/aeneas-loop-proof/ResultTests.lean",
+          "bytes": 2297,
+          "sha256": "3ad4579ec013a4abc41a72b70c1c0233b42dc196671d6ebd49f99852f9d5ee4e",
+          "canonicalSha256": "3ad4579ec013a4abc41a72b70c1c0233b42dc196671d6ebd49f99852f9d5ee4e",
+          "normalizationEdits": [],
+          "blob": "/private/tmp/rust-js-studio-proof/serial-audit-06/execution/input-blobs/3ad4579ec013a4abc41a72b70c1c0233b42dc196671d6ebd49f99852f9d5ee4e"
+        }
+      ],
+      "identity": {
+        "namespace": "aeneas_loop_state.mjs",
+        "role": "kernel",
+        "cwd": "%SOURCE%",
+        "argv": [
+          "-j1",
+          "-M4096",
+          "-DElab.async=false",
+          "-DwarningAsError=true",
+          "%SOURCE%/target/aeneas-loop-proof/ResultTests.lean"
+        ],
+        "inputs": [
+          {
+            "path": "%SOURCE%/target/aeneas-loop-proof/LoopProofSource.lean",
+            "role": "lean-code",
+            "sha256": "73317b664a5bcc1199a790d906f8132b3522df4b1c24dccb5756aa664c6fdcc4"
+          },
+          {
+            "path": "%SOURCE%/target/aeneas-loop-proof/ResultTests.lean",
+            "role": "lean-code",
+            "sha256": "3ad4579ec013a4abc41a72b70c1c0233b42dc196671d6ebd49f99852f9d5ee4e"
+          }
+        ],
+        "imports": [
+          {
+            "module": "AeneasLoopResult",
+            "path": "%STAGE%/AeneasLoopResult.olean",
+            "sha256": "2a897a6c28e90c78c3dbd778858615672641f4d92f3a01e120e17c045609d5f3"
+          },
+          {
+            "module": "AeneasScalar",
+            "path": "%STAGE%/AeneasScalar.olean",
+            "sha256": "b89facbdcba32f2a408823a85508f17205c587350af5e20c36bdf7fbe4368718"
+          },
+          {
+            "module": "LoopProofSource",
+            "path": "%SOURCE%/target/aeneas-loop-proof/LoopProofSource.olean",
+            "sha256": "e89f80be2245ca065a48d2358b73ba15e737e763a1ef50ccf318cf157158fb8c"
+          }
+        ],
+        "preparedImports": "544f5b6d017711b1fe5b49ec91c18859d8017590b18b54fbafc33bfb4d3859f9",
+        "sourceTree": "ac4e88fc721ca01ef24a34bc10e854658e9aa3a3c91ad8a6bddf42588b75411c"
+      },
+      "mutatedSource": "import AeneasLoopResult\nimport AeneasScalar\nimport LoopProofSource\n\n/- Handwritten proof adapters against freshly extracted source, not compiler\noutput. This exercises the actual functional-IR Value return representation. -/\nset_option Aeneas.customDoElab false\nnamespace AeneasLoopResultTests\nopen Aeneas Aeneas.Std AeneasScalar\n\ndef decodeU32 : Value \u2192 Option U32\n  | .uint value => some value\n  | _ => none\n\ntheorem codec_roundtrip (value : U32) : decodeU32 (.uint value) = some value := rfl\n\ntheorem codec_sound (value : Value) (source : U32)\n    (decoded : decodeU32 value = some source) : Value.uint source = value := by\n  cases value with\n  | uint number =>\n    simp only [decodeU32, Option.some.injEq] at decoded\n    cases decoded\n    rfl\n  | unit _ => cases decoded\n  | boolean _ => cases decoded\n  | record _ _ => cases decoded\n\ndef packState : U32 \u00d7 U32 \u00d7 U32 \u2192 List Value\n  | (n, a, b) => [.uint n, .uint a, .uint b]\ndef encodedStep : List Value \u2192 Result (ControlFlow (List Value) Value)\n  | [.uint n, .uint a, .uint b] => do\n      if n > 0#u32 then\n        let n1 \u2190 n - 1#u32\n        .ok (.cont [.uint n1, .uint b, .uint a])\n      else .ok (.done (.uint b))\n  | _ => .fail .undef\n\ntheorem encoded_step : \u2200 state, encodedStep (packState state) = Aeneas.Std.bind\n    ((fun (n, a, b) => LoopProof.rotate_loop.body n a b) state)\n    (fun outcome => .ok (AeneasLoopResult.mapControl packState Value.uint outcome)) := by\n  rintro \u27e8n, a, b\u27e9\n  by_cases h : n > 0#u32\n  \u00b7 simp [AeneasLoopResult.mapControl, packState, encodedStep, LoopProof.rotate_loop.body,\n      h, bind_tc_eq, Aeneas.Std.bind_assoc]\n  \u00b7 simp [AeneasLoopResult.mapControl, packState, encodedStep, LoopProof.rotate_loop.body, h]\n\ntheorem encoded_source (n a b : U32) :\n    loop encodedStep [.uint n, .uint a, .uint b] =\n      AeneasLoopResult.mapResult Value.uint (LoopProof.rotate n a b) := by\n  simpa only [packState, LoopProof.rotate, LoopProof.rotate_loop] using\n    AeneasLoopResult.state_result_encoding packState Value.uint decodeU32\n      codec_roundtrip codec_sound (fun (n, a, b) => LoopProof.rotate_loop.body n a b)\n      encodedStep encoded_step (n, a, b)\n\n#print axioms codec_roundtrip\n#print axioms codec_sound\n#print axioms encoded_step\n#print axioms encoded_source\nend AeneasLoopResultTests\n"
+    },
+    "swap": {
+      "id": "5590e0b9-847e-4028-a9fe-481b47bdd261",
+      "argv": [
+        "-j1",
+        "-M4096",
+        "-DElab.async=false",
+        "-DwarningAsError=true",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/aeneas-loop-proof/Tests.lean"
+      ],
+      "cwd": "/private/tmp/rust-js-studio-proof/serial-audit-06/source",
+      "status": 1,
+      "signal": null,
+      "stdoutSha256": "064a2f9393999a81438ee318a74d914abcce0d41612481f4d9ddccbd433baf86",
+      "stderrSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "rawStreams": {
+        "stdout": "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/aeneas-loop-proof/Tests.lean:25:2: error: unsolved goals\ncase pos\nn a b : U32\nh : n > 0#u32\n\u22a2 (Std.bind (n - 1#u32) fun n1 => Result.ok (ControlFlow.cont [n1, a, b])) =\n    Std.bind (n - 1#u32) fun x => Result.ok (ControlFlow.cont [x, b, a])\n'AeneasLoopStateTests.rotate_step' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]\n'AeneasLoopStateTests.rotate_source' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]\n'AeneasLoopStateTests.captured_step' depends on axioms: [propext, Classical.choice, Quot.sound]\n'AeneasLoopStateTests.captured_source' depends on axioms: [propext, Classical.choice, Quot.sound]\n'AeneasLoopStateTests.invalid_state' depends on axioms: [propext, Classical.choice, Quot.sound]\n",
+        "stderr": ""
+      },
+      "inputHashes": [
+        {
+          "role": "lean-code",
+          "path": "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/aeneas-loop-proof/LoopProofSource.lean",
+          "logicalPath": "%SOURCE%/target/aeneas-loop-proof/LoopProofSource.lean",
+          "bytes": 12451,
+          "sha256": "73317b664a5bcc1199a790d906f8132b3522df4b1c24dccb5756aa664c6fdcc4",
+          "canonicalSha256": "73317b664a5bcc1199a790d906f8132b3522df4b1c24dccb5756aa664c6fdcc4",
+          "normalizationEdits": [],
+          "blob": "/private/tmp/rust-js-studio-proof/serial-audit-06/execution/input-blobs/73317b664a5bcc1199a790d906f8132b3522df4b1c24dccb5756aa664c6fdcc4"
+        },
+        {
+          "role": "lean-code",
+          "path": "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/aeneas-loop-proof/Tests.lean",
+          "logicalPath": "%SOURCE%/target/aeneas-loop-proof/Tests.lean",
+          "bytes": 2856,
+          "sha256": "a91a9e6170f8c5c2fcaf14f73e2f009cb4d5291f4b772962fd402bb0b3a37659",
+          "canonicalSha256": "a91a9e6170f8c5c2fcaf14f73e2f009cb4d5291f4b772962fd402bb0b3a37659",
+          "normalizationEdits": [],
+          "blob": "/private/tmp/rust-js-studio-proof/serial-audit-06/execution/input-blobs/a91a9e6170f8c5c2fcaf14f73e2f009cb4d5291f4b772962fd402bb0b3a37659"
+        }
+      ],
+      "identity": {
+        "namespace": "aeneas_loop_state.mjs",
+        "role": "kernel",
+        "cwd": "%SOURCE%",
+        "argv": [
+          "-j1",
+          "-M4096",
+          "-DElab.async=false",
+          "-DwarningAsError=true",
+          "%SOURCE%/target/aeneas-loop-proof/Tests.lean"
+        ],
+        "inputs": [
+          {
+            "path": "%SOURCE%/target/aeneas-loop-proof/LoopProofSource.lean",
+            "role": "lean-code",
+            "sha256": "73317b664a5bcc1199a790d906f8132b3522df4b1c24dccb5756aa664c6fdcc4"
+          },
+          {
+            "path": "%SOURCE%/target/aeneas-loop-proof/Tests.lean",
+            "role": "lean-code",
+            "sha256": "a91a9e6170f8c5c2fcaf14f73e2f009cb4d5291f4b772962fd402bb0b3a37659"
+          }
+        ],
+        "imports": [
+          {
+            "module": "AeneasLoopState",
+            "path": "%STAGE%/AeneasLoopState.olean",
+            "sha256": "06b7c1fc156880ead0ca31b95e55ba7388310dec087697014013f0296853f913"
+          },
+          {
+            "module": "LoopProofSource",
+            "path": "%SOURCE%/target/aeneas-loop-proof/LoopProofSource.olean",
+            "sha256": "e89f80be2245ca065a48d2358b73ba15e737e763a1ef50ccf318cf157158fb8c"
+          }
+        ],
+        "preparedImports": "544f5b6d017711b1fe5b49ec91c18859d8017590b18b54fbafc33bfb4d3859f9",
+        "sourceTree": "ac4e88fc721ca01ef24a34bc10e854658e9aa3a3c91ad8a6bddf42588b75411c"
+      },
+      "mutatedSource": "import AeneasLoopState\nimport LoopProofSource\n\n/- These are explicitly handwritten test adapters against freshly extracted\nRust bodies, not generated compiler output or a source-to-Core proof. -/\nset_option Aeneas.customDoElab false\nnamespace AeneasLoopStateTests\nopen Aeneas Aeneas.Std\n\ndef packRotate : U32 \u00d7 U32 \u00d7 U32 \u2192 List U32\n  | (n, a, b) => [n, a, b]\ndef rotateStep : List U32 \u2192 Result (ControlFlow (List U32) U32)\n  | [n, a, b] => do\n      if n > 0#u32 then\n        let n1 \u2190 n - 1#u32\n        .ok (.cont [n1, a, b])\n      else .ok (.done a)\n  | _ => .fail .undef\n\ntheorem rotate_step : \u2200 state, rotateStep (packRotate state) = Aeneas.Std.bind\n    ((fun (n, a, b) => LoopProof.rotate_loop.body n a b) state)\n    (fun outcome => .ok (AeneasLoopState.mapState packRotate outcome)) := by\n  rintro \u27e8n, a, b\u27e9\n  by_cases h : n > 0#u32\n  \u00b7 simp [AeneasLoopState.mapState, packRotate, rotateStep, LoopProof.rotate_loop.body, h,\n      bind_tc_eq, Aeneas.Std.bind_assoc]\n  \u00b7 simp [AeneasLoopState.mapState, packRotate, rotateStep, LoopProof.rotate_loop.body, h]\n\ntheorem rotate_source (n a b : U32) :\n    loop rotateStep [n, a, b] = LoopProof.rotate n a b := by\n  simpa only [packRotate, LoopProof.rotate, LoopProof.rotate_loop] using\n    AeneasLoopState.state_encoding packRotate\n      (fun (n, a, b) => LoopProof.rotate_loop.body n a b) rotateStep (fun state => by simpa only using rotate_step state) (n, a, b)\n\ndef capturedStep (value : U32) : List U32 \u2192 Result (ControlFlow (List U32) Unit)\n  | [n] => do\n      if n > 0#u32 then\n        let _unused \u2190 value + 1#u32\n        let n1 \u2190 n - 1#u32\n        .ok (.cont [n1])\n      else .ok (.done ())\n  | _ => .fail .undef\n\ntheorem captured_step (value : U32) : \u2200 n, capturedStep value [n] = Aeneas.Std.bind\n    (LoopProof.captured_loop.body value n)\n    (fun outcome => .ok (AeneasLoopState.mapState (fun n => [n]) outcome)) := by\n  intro n\n  by_cases h : n > 0#u32\n  \u00b7 simp [AeneasLoopState.mapState, capturedStep, LoopProof.captured_loop.body, h,\n      bind_tc_eq, Aeneas.Std.bind_assoc]\n  \u00b7 simp [AeneasLoopState.mapState, capturedStep, LoopProof.captured_loop.body, h]\n\ntheorem captured_source (n value : U32) :\n    loop (capturedStep value) [n] = LoopProof.captured n value := by\n  simpa only [LoopProof.captured, LoopProof.captured_loop] using\n    AeneasLoopState.state_encoding (fun n => [n])\n      (LoopProof.captured_loop.body value) (capturedStep value) (fun state => by simpa only using captured_step value state) n\n\n-- Invalid target states are outside the encoding image; they are not arbitrary\n-- foreign values silently admitted by this proof.\ntheorem invalid_state : rotateStep [] = .fail .undef := rfl\n\n#print axioms rotate_step\n#print axioms rotate_source\n#print axioms captured_step\n#print axioms captured_source\n#print axioms invalid_state\nend AeneasLoopStateTests\n"
+    },
+    "decoder": {
+      "id": "8638e3b8-0f5a-41e1-9af0-f0bd24c330e6",
+      "argv": [
+        "-j1",
+        "-M4096",
+        "-DElab.async=false",
+        "-DwarningAsError=true",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/aeneas-loop-proof/ResultTests.lean"
+      ],
+      "cwd": "/private/tmp/rust-js-studio-proof/serial-audit-06/source",
+      "status": 1,
+      "signal": null,
+      "stdoutSha256": "5583cda8616533b57d68f03cfe9e6a398da2956c595b5cecba7fcb478f5122e8",
+      "stderrSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "rawStreams": {
+        "stdout": "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/aeneas-loop-proof/ResultTests.lean:15:80: error: Type mismatch\n  rfl\nhas type\n  ?m.4 = ?m.4\nbut is expected to have type\n  decodeU32 (Value.uint value) = some value\n/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/aeneas-loop-proof/ResultTests.lean:15:8: error: Not a definitional equality: the left-hand side\n  decodeU32 (Value.uint value)\nis not definitionally equal to the right-hand side\n  some value\n/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/aeneas-loop-proof/ResultTests.lean:23:4: error: Tactic `rfl` failed: The left-hand side\n  Value.uint 0#u32\nis not definitionally equal to the right-hand side\n  Value.uint number\n\ncase uint.refl\nnumber : U32\n\u22a2 Value.uint 0#u32 = Value.uint number\n'AeneasLoopResultTests.codec_roundtrip' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]\n'AeneasLoopResultTests.codec_sound' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]\n'AeneasLoopResultTests.encoded_step' depends on axioms: [propext, Classical.choice, Quot.sound]\n'AeneasLoopResultTests.encoded_source' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]\n",
+        "stderr": ""
+      },
+      "inputHashes": [
+        {
+          "role": "lean-code",
+          "path": "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/aeneas-loop-proof/LoopProofSource.lean",
+          "logicalPath": "%SOURCE%/target/aeneas-loop-proof/LoopProofSource.lean",
+          "bytes": 12451,
+          "sha256": "73317b664a5bcc1199a790d906f8132b3522df4b1c24dccb5756aa664c6fdcc4",
+          "canonicalSha256": "73317b664a5bcc1199a790d906f8132b3522df4b1c24dccb5756aa664c6fdcc4",
+          "normalizationEdits": [],
+          "blob": "/private/tmp/rust-js-studio-proof/serial-audit-06/execution/input-blobs/73317b664a5bcc1199a790d906f8132b3522df4b1c24dccb5756aa664c6fdcc4"
+        },
+        {
+          "role": "lean-code",
+          "path": "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/aeneas-loop-proof/ResultTests.lean",
+          "logicalPath": "%SOURCE%/target/aeneas-loop-proof/ResultTests.lean",
+          "bytes": 2297,
+          "sha256": "058205e66908f1b446ea0c6aba839389e43eae902a650abdeae70e43d78c525d",
+          "canonicalSha256": "058205e66908f1b446ea0c6aba839389e43eae902a650abdeae70e43d78c525d",
+          "normalizationEdits": [],
+          "blob": "/private/tmp/rust-js-studio-proof/serial-audit-06/execution/input-blobs/058205e66908f1b446ea0c6aba839389e43eae902a650abdeae70e43d78c525d"
+        }
+      ],
+      "identity": {
+        "namespace": "aeneas_loop_state.mjs",
+        "role": "kernel",
+        "cwd": "%SOURCE%",
+        "argv": [
+          "-j1",
+          "-M4096",
+          "-DElab.async=false",
+          "-DwarningAsError=true",
+          "%SOURCE%/target/aeneas-loop-proof/ResultTests.lean"
+        ],
+        "inputs": [
+          {
+            "path": "%SOURCE%/target/aeneas-loop-proof/LoopProofSource.lean",
+            "role": "lean-code",
+            "sha256": "73317b664a5bcc1199a790d906f8132b3522df4b1c24dccb5756aa664c6fdcc4"
+          },
+          {
+            "path": "%SOURCE%/target/aeneas-loop-proof/ResultTests.lean",
+            "role": "lean-code",
+            "sha256": "058205e66908f1b446ea0c6aba839389e43eae902a650abdeae70e43d78c525d"
+          }
+        ],
+        "imports": [
+          {
+            "module": "AeneasLoopResult",
+            "path": "%STAGE%/AeneasLoopResult.olean",
+            "sha256": "2a897a6c28e90c78c3dbd778858615672641f4d92f3a01e120e17c045609d5f3"
+          },
+          {
+            "module": "AeneasScalar",
+            "path": "%STAGE%/AeneasScalar.olean",
+            "sha256": "b89facbdcba32f2a408823a85508f17205c587350af5e20c36bdf7fbe4368718"
+          },
+          {
+            "module": "LoopProofSource",
+            "path": "%SOURCE%/target/aeneas-loop-proof/LoopProofSource.olean",
+            "sha256": "e89f80be2245ca065a48d2358b73ba15e737e763a1ef50ccf318cf157158fb8c"
+          }
+        ],
+        "preparedImports": "544f5b6d017711b1fe5b49ec91c18859d8017590b18b54fbafc33bfb4d3859f9",
+        "sourceTree": "ac4e88fc721ca01ef24a34bc10e854658e9aa3a3c91ad8a6bddf42588b75411c"
+      },
+      "mutatedSource": "import AeneasLoopResult\nimport AeneasScalar\nimport LoopProofSource\n\n/- Handwritten proof adapters against freshly extracted source, not compiler\noutput. This exercises the actual functional-IR Value return representation. -/\nset_option Aeneas.customDoElab false\nnamespace AeneasLoopResultTests\nopen Aeneas Aeneas.Std AeneasScalar\n\ndef decodeU32 : Value \u2192 Option U32\n  | .uint value => some 0#u32\n  | _ => none\n\ntheorem codec_roundtrip (value : U32) : decodeU32 (.uint value) = some value := rfl\n\ntheorem codec_sound (value : Value) (source : U32)\n    (decoded : decodeU32 value = some source) : Value.uint source = value := by\n  cases value with\n  | uint number =>\n    simp only [decodeU32, Option.some.injEq] at decoded\n    cases decoded\n    rfl\n  | unit _ => cases decoded\n  | boolean _ => cases decoded\n  | record _ _ => cases decoded\n\ndef packState : U32 \u00d7 U32 \u00d7 U32 \u2192 List Value\n  | (n, a, b) => [.uint n, .uint a, .uint b]\ndef encodedStep : List Value \u2192 Result (ControlFlow (List Value) Value)\n  | [.uint n, .uint a, .uint b] => do\n      if n > 0#u32 then\n        let n1 \u2190 n - 1#u32\n        .ok (.cont [.uint n1, .uint b, .uint a])\n      else .ok (.done (.uint a))\n  | _ => .fail .undef\n\ntheorem encoded_step : \u2200 state, encodedStep (packState state) = Aeneas.Std.bind\n    ((fun (n, a, b) => LoopProof.rotate_loop.body n a b) state)\n    (fun outcome => .ok (AeneasLoopResult.mapControl packState Value.uint outcome)) := by\n  rintro \u27e8n, a, b\u27e9\n  by_cases h : n > 0#u32\n  \u00b7 simp [AeneasLoopResult.mapControl, packState, encodedStep, LoopProof.rotate_loop.body,\n      h, bind_tc_eq, Aeneas.Std.bind_assoc]\n  \u00b7 simp [AeneasLoopResult.mapControl, packState, encodedStep, LoopProof.rotate_loop.body, h]\n\ntheorem encoded_source (n a b : U32) :\n    loop encodedStep [.uint n, .uint a, .uint b] =\n      AeneasLoopResult.mapResult Value.uint (LoopProof.rotate n a b) := by\n  simpa only [packState, LoopProof.rotate, LoopProof.rotate_loop] using\n    AeneasLoopResult.state_result_encoding packState Value.uint decodeU32\n      codec_roundtrip codec_sound (fun (n, a, b) => LoopProof.rotate_loop.body n a b)\n      encodedStep encoded_step (n, a, b)\n\n#print axioms codec_roundtrip\n#print axioms codec_sound\n#print axioms encoded_step\n#print axioms encoded_source\nend AeneasLoopResultTests\n"
+    },
+    "unused-effect": {
+      "id": "eaa26742-0755-48f4-bfff-1e90657d92e7",
+      "argv": [
+        "-j1",
+        "-M4096",
+        "-DElab.async=false",
+        "-DwarningAsError=true",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/aeneas-loop-proof/Tests.lean"
+      ],
+      "cwd": "/private/tmp/rust-js-studio-proof/serial-audit-06/source",
+      "status": 1,
+      "signal": null,
+      "stdoutSha256": "86391f0e6e39f2d4b4b0856e9d06e3f3e46416d520f0ed13dcba54d22ba2a015",
+      "stderrSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "rawStreams": {
+        "stdout": "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/aeneas-loop-proof/Tests.lean:49:2: error: unsolved goals\ncase pos\nvalue n : U32\nh : n > 0#u32\n\u22a2 (Std.bind (n - 1#u32) fun n1 => Result.ok (ControlFlow.cont [n1])) =\n    Std.bind (value + 1#u32) fun x => Std.bind (n - 1#u32) fun n1 => Result.ok (ControlFlow.cont [n1])\n'AeneasLoopStateTests.rotate_step' depends on axioms: [propext, Classical.choice, Quot.sound]\n'AeneasLoopStateTests.rotate_source' depends on axioms: [propext, Classical.choice, Quot.sound]\n'AeneasLoopStateTests.captured_step' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]\n'AeneasLoopStateTests.captured_source' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]\n'AeneasLoopStateTests.invalid_state' depends on axioms: [propext, Classical.choice, Quot.sound]\n",
+        "stderr": ""
+      },
+      "inputHashes": [
+        {
+          "role": "lean-code",
+          "path": "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/aeneas-loop-proof/LoopProofSource.lean",
+          "logicalPath": "%SOURCE%/target/aeneas-loop-proof/LoopProofSource.lean",
+          "bytes": 12451,
+          "sha256": "73317b664a5bcc1199a790d906f8132b3522df4b1c24dccb5756aa664c6fdcc4",
+          "canonicalSha256": "73317b664a5bcc1199a790d906f8132b3522df4b1c24dccb5756aa664c6fdcc4",
+          "normalizationEdits": [],
+          "blob": "/private/tmp/rust-js-studio-proof/serial-audit-06/execution/input-blobs/73317b664a5bcc1199a790d906f8132b3522df4b1c24dccb5756aa664c6fdcc4"
+        },
+        {
+          "role": "lean-code",
+          "path": "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/aeneas-loop-proof/Tests.lean",
+          "logicalPath": "%SOURCE%/target/aeneas-loop-proof/Tests.lean",
+          "bytes": 2847,
+          "sha256": "f7a4ff42dc0943626263f7242e86f9e12e40f9d6b3acb9329ea97c02d28d7f78",
+          "canonicalSha256": "f7a4ff42dc0943626263f7242e86f9e12e40f9d6b3acb9329ea97c02d28d7f78",
+          "normalizationEdits": [],
+          "blob": "/private/tmp/rust-js-studio-proof/serial-audit-06/execution/input-blobs/f7a4ff42dc0943626263f7242e86f9e12e40f9d6b3acb9329ea97c02d28d7f78"
+        }
+      ],
+      "identity": {
+        "namespace": "aeneas_loop_state.mjs",
+        "role": "kernel",
+        "cwd": "%SOURCE%",
+        "argv": [
+          "-j1",
+          "-M4096",
+          "-DElab.async=false",
+          "-DwarningAsError=true",
+          "%SOURCE%/target/aeneas-loop-proof/Tests.lean"
+        ],
+        "inputs": [
+          {
+            "path": "%SOURCE%/target/aeneas-loop-proof/LoopProofSource.lean",
+            "role": "lean-code",
+            "sha256": "73317b664a5bcc1199a790d906f8132b3522df4b1c24dccb5756aa664c6fdcc4"
+          },
+          {
+            "path": "%SOURCE%/target/aeneas-loop-proof/Tests.lean",
+            "role": "lean-code",
+            "sha256": "f7a4ff42dc0943626263f7242e86f9e12e40f9d6b3acb9329ea97c02d28d7f78"
+          }
+        ],
+        "imports": [
+          {
+            "module": "AeneasLoopState",
+            "path": "%STAGE%/AeneasLoopState.olean",
+            "sha256": "06b7c1fc156880ead0ca31b95e55ba7388310dec087697014013f0296853f913"
+          },
+          {
+            "module": "LoopProofSource",
+            "path": "%SOURCE%/target/aeneas-loop-proof/LoopProofSource.olean",
+            "sha256": "e89f80be2245ca065a48d2358b73ba15e737e763a1ef50ccf318cf157158fb8c"
+          }
+        ],
+        "preparedImports": "544f5b6d017711b1fe5b49ec91c18859d8017590b18b54fbafc33bfb4d3859f9",
+        "sourceTree": "ac4e88fc721ca01ef24a34bc10e854658e9aa3a3c91ad8a6bddf42588b75411c"
+      },
+      "mutatedSource": "import AeneasLoopState\nimport LoopProofSource\n\n/- These are explicitly handwritten test adapters against freshly extracted\nRust bodies, not generated compiler output or a source-to-Core proof. -/\nset_option Aeneas.customDoElab false\nnamespace AeneasLoopStateTests\nopen Aeneas Aeneas.Std\n\ndef packRotate : U32 \u00d7 U32 \u00d7 U32 \u2192 List U32\n  | (n, a, b) => [n, a, b]\ndef rotateStep : List U32 \u2192 Result (ControlFlow (List U32) U32)\n  | [n, a, b] => do\n      if n > 0#u32 then\n        let n1 \u2190 n - 1#u32\n        .ok (.cont [n1, b, a])\n      else .ok (.done a)\n  | _ => .fail .undef\n\ntheorem rotate_step : \u2200 state, rotateStep (packRotate state) = Aeneas.Std.bind\n    ((fun (n, a, b) => LoopProof.rotate_loop.body n a b) state)\n    (fun outcome => .ok (AeneasLoopState.mapState packRotate outcome)) := by\n  rintro \u27e8n, a, b\u27e9\n  by_cases h : n > 0#u32\n  \u00b7 simp [AeneasLoopState.mapState, packRotate, rotateStep, LoopProof.rotate_loop.body, h,\n      bind_tc_eq, Aeneas.Std.bind_assoc]\n  \u00b7 simp [AeneasLoopState.mapState, packRotate, rotateStep, LoopProof.rotate_loop.body, h]\n\ntheorem rotate_source (n a b : U32) :\n    loop rotateStep [n, a, b] = LoopProof.rotate n a b := by\n  simpa only [packRotate, LoopProof.rotate, LoopProof.rotate_loop] using\n    AeneasLoopState.state_encoding packRotate\n      (fun (n, a, b) => LoopProof.rotate_loop.body n a b) rotateStep (fun state => by simpa only using rotate_step state) (n, a, b)\n\ndef capturedStep (value : U32) : List U32 \u2192 Result (ControlFlow (List U32) Unit)\n  | [n] => do\n      if n > 0#u32 then\n        let _unused := value\n        let n1 \u2190 n - 1#u32\n        .ok (.cont [n1])\n      else .ok (.done ())\n  | _ => .fail .undef\n\ntheorem captured_step (value : U32) : \u2200 n, capturedStep value [n] = Aeneas.Std.bind\n    (LoopProof.captured_loop.body value n)\n    (fun outcome => .ok (AeneasLoopState.mapState (fun n => [n]) outcome)) := by\n  intro n\n  by_cases h : n > 0#u32\n  \u00b7 simp [AeneasLoopState.mapState, capturedStep, LoopProof.captured_loop.body, h,\n      bind_tc_eq, Aeneas.Std.bind_assoc]\n  \u00b7 simp [AeneasLoopState.mapState, capturedStep, LoopProof.captured_loop.body, h]\n\ntheorem captured_source (n value : U32) :\n    loop (capturedStep value) [n] = LoopProof.captured n value := by\n  simpa only [LoopProof.captured, LoopProof.captured_loop] using\n    AeneasLoopState.state_encoding (fun n => [n])\n      (LoopProof.captured_loop.body value) (capturedStep value) (fun state => by simpa only using captured_step value state) n\n\n-- Invalid target states are outside the encoding image; they are not arbitrary\n-- foreign values silently admitted by this proof.\ntheorem invalid_state : rotateStep [] = .fail .undef := rfl\n\n#print axioms rotate_step\n#print axioms rotate_source\n#print axioms captured_step\n#print axioms captured_source\n#print axioms invalid_state\nend AeneasLoopStateTests\n"
+    }
+  }
+}

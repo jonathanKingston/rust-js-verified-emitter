@@ -1,11 +1,27 @@
-//! Initial Core IR → restricted builders → Oxc backend. Not used by production.
-//! Generated exports have a private typed ABI: callers supply the exact arity of
-//! canonical u32 Numbers. This crate does not implement hostile-input admission.
+//! Typed Core → restricted builders → Oxc backend, still opt-in.
+//! Complete units include checked primitive public boundaries; standalone
+//! private kernels require their caller to supply admission.
+mod byte_bounds;
+mod unsigned;
+
 use core_ir::{
-    Arithmetic, Operation, Overflow, Terminator, Type, UInt, ValidatedFunction, Value, ValueId,
+    Arithmetic, BlockId, Operation, Overflow, RecordLayout, Terminator, Type, UInt,
+    ValidatedFunction, Value, ValueId,
 };
 use js_tooling::{Binary, BuildError, Expr, GeneratedModule, ModuleBuilder, Stmt, Symbol};
 use std::{collections::BTreeMap, fmt};
+
+/// The same closed ASCII module-export policy used by Oxc builders and declarations.
+pub fn validate_export_name(name: &str) -> Result<(), LoweringError> {
+    js_tooling::validate_export_name(name)?;
+    Ok(())
+}
+
+/// Whether a public name can also be emitted as a strict-mode local declaration.
+/// Declaration generation uses this only after `validate_export_name` succeeds.
+pub fn is_binding_name(name: &str) -> bool {
+    ModuleBuilder::new().symbol(name).is_ok()
+}
 
 /// Private generated-core overflow token; not the production public panic ABI.
 pub const OVERFLOW_TRAP: &str = "CoreIR.Overflow";
@@ -131,26 +147,67 @@ pub struct PrivateScalarModule {
     pub module: GeneratedModule,
     pub entry_name: String,
 }
-/// u32/Boolean acyclic scalar control. Public admission remains in the LLBC shim.
+/// Unsigned/Boolean/Unit control; callers supply the canonical private boundary.
 pub fn lower_scalar_private(
     function: &ValidatedFunction,
 ) -> Result<PrivateScalarModule, LoweringError> {
+    let mut m = ModuleBuilder::new();
+    let mut decls = vec![];
+    let entry = scalar_into(&mut m, function, &mut decls, None, &[])?;
+    let entry_name = entry.generated_name().to_owned();
+    let module = m.finish(decls, vec![])?;
+    Ok(PrivateScalarModule { module, entry_name })
+}
+#[derive(Clone, Copy)]
+struct FunctionLinks<'a> {
+    entries: &'a [Symbol],
+    entry: &'a Symbol,
+}
+fn scalar_into(
+    m: &mut ModuleBuilder,
+    function: &ValidatedFunction,
+    decls: &mut Vec<Stmt>,
+    links: Option<FunctionLinks<'_>>,
+    records: &[RecordLayout],
+) -> Result<js_tooling::Symbol, LoweringError> {
     use core_ir::{Comparison, Type};
     let ir = function.ir();
-    let accepted = |t: Type| matches!(t, Type::Bool | Type::UInt(UInt::U32));
+    let accepted = |t: Type| {
+        matches!(t, Type::Unit | Type::Bool | Type::UInt(_) | Type::ByteSlice)
+            || matches!(t, Type::Record(id) if id.0 < records.len())
+    };
     if !accepted(ir.result) || ir.parameters.iter().any(|t| !accepted(*t)) {
         return Err(LoweringError::UnsupportedSignature);
     }
     let mut add = false;
     let mut sub = false;
-    for b in &ir.blocks {
+    let mut casts = std::collections::BTreeSet::new();
+    for (index, b) in ir.blocks.iter().enumerate() {
+        if b.parameters.iter().any(|(_, ty)| !accepted(*ty)) {
+            return Err(LoweringError::UnsupportedSignature);
+        }
         for i in &b.instructions {
             match i.operation {
-                Operation::Literal(Value::Bool(_))
-                | Operation::Literal(Value::UInt { ty: UInt::U32, .. })
+                Operation::Record { record, .. } if record.0 < records.len() => {}
+                Operation::RecordField { .. } | Operation::RecordUpdate { .. }
+                    if !records.is_empty() => {}
+                Operation::Call { .. } if links.is_some() => {}
+                Operation::Literal(Value::Unit)
+                | Operation::Literal(Value::Bool(_))
+                | Operation::Literal(Value::UInt { .. })
                 | Operation::Copy(_)
                 | Operation::Not(_) => {}
-                Operation::Compare { ty, .. } if accepted(ty) => {}
+                Operation::ByteSliceLength(_) | Operation::ByteSliceGet { .. } => {}
+                Operation::Compare { ty, .. } if accepted(ty) && ty != Type::ByteSlice => {}
+                Operation::Cast { value, target } => {
+                    let Some(Type::UInt(source)) = function.value_type(BlockId(index), value)
+                    else {
+                        unreachable!("validated unsigned cast fact");
+                    };
+                    if let Some(kind) = unsigned::cast_kind(source, target, function.profile()) {
+                        casts.insert(kind);
+                    }
+                }
                 Operation::Binary {
                     ty: UInt::U32,
                     op: Arithmetic::Add,
@@ -166,12 +223,11 @@ pub fn lower_scalar_private(
                 _ => return Err(LoweringError::UnsupportedOperation(i.result)),
             }
         }
-        if matches!(b.terminator, Terminator::Trap(_)) {
+        if matches!(b.terminator, Terminator::Trap(trap) if trap != core_ir::Trap::Explicit) {
             return Err(LoweringError::UnsupportedControlFlow);
         }
     }
-    let mut m = ModuleBuilder::new();
-    let mut decls = vec![];
+
     let mut helpers = BTreeMap::new();
     for (needed, subtract) in [(add, false), (sub, true)] {
         if needed {
@@ -214,23 +270,147 @@ pub fn lower_scalar_private(
             helpers.insert(subtract, f);
         }
     }
+    let mut cast_helpers = BTreeMap::new();
+    for kind in casts {
+        let symbol = m.symbol("unsignedCast")?;
+        decls.push(unsigned::cast_helper(m, &symbol, kind)?);
+        cast_helpers.insert(kind, symbol);
+    }
+    // Keep the established forward-only output byte stable. Functions with a
+    // backward edge use a local dispatch loop, never recursive block calls.
+    let cyclic = ir.blocks.iter().enumerate().any(|(index, block)| {
+        let backward = |edge: &core_ir::Edge| edge.target.0 <= index;
+        match &block.terminator {
+            Terminator::Jump(edge) => backward(edge),
+            Terminator::Branch { yes, no, .. } => backward(yes) || backward(no),
+            _ => false,
+        }
+    });
+    let dispatch = if cyclic {
+        let entry = match links {
+            Some(links) => links.entry.clone(),
+            None => m.symbol("kernel")?,
+        };
+        let parameters = ir
+            .parameters
+            .iter()
+            .map(|_| m.symbol("argument"))
+            .collect::<Result<Vec<_>, _>>()?;
+        Some((entry, parameters, m.symbol("state")?, m.symbol("incoming")?))
+    } else {
+        None
+    };
+    let mut dispatch_body = vec![];
     let mut blocks = BTreeMap::new();
+    let byte_bounds = byte_bounds::BoundsReuse::new(function);
+
     for index in (0..ir.blocks.len()).rev() {
         let block = &ir.blocks[index];
-        let name = m.symbol("block")?;
+        let name = match (index, links) {
+            (0, Some(links)) => links.entry.clone(),
+            _ => m.symbol("block")?,
+        };
         let mut vars = BTreeMap::new();
         let mut params = vec![];
         let mut body = vec![];
-        for &(v, _) in &block.parameters {
+        for (ordinal, &(v, _)) in block.parameters.iter().enumerate() {
             let p = m.symbol("argument")?;
             vars.insert(v, p.clone());
-            params.push(p);
+            if let Some((_, _, _, incoming)) = &dispatch {
+                body.push(Stmt::constant(
+                    &p,
+                    Expr::record_field(Expr::local(incoming), ordinal)?,
+                ));
+            } else {
+                params.push(p);
+            }
         }
-        for i in &block.instructions {
+        for (instruction_index, i) in block.instructions.iter().enumerate() {
+            let record_layout = |value| {
+                let Some(Type::Record(id)) = function.value_type(BlockId(index), value) else {
+                    unreachable!("validated record fact");
+                };
+                &records[id.0]
+            };
             let expr = match i.operation {
-                Operation::Literal(Value::UInt { value, .. }) => Expr::number(value)?,
+                Operation::Record { ref fields, .. } => {
+                    Expr::record(fields.iter().map(|v| Expr::local(&vars[v])).collect())
+                }
+                Operation::RecordField { record, field } => {
+                    Expr::record_field(Expr::local(&vars[&record]), field)?
+                }
+                Operation::RecordUpdate {
+                    record,
+                    field,
+                    value,
+                } => Expr::record(
+                    record_layout(record)
+                        .fields
+                        .iter()
+                        .enumerate()
+                        .map(|(index, _)| {
+                            if index == field {
+                                Ok(Expr::local(&vars[&value]))
+                            } else {
+                                Expr::record_field(Expr::local(&vars[&record]), index)
+                            }
+                        })
+                        .collect::<Result<Vec<_>, BuildError>>()?,
+                ),
+                Operation::Call {
+                    function,
+                    ref arguments,
+                } => {
+                    let links = links.expect("calls admitted only in a closed unit");
+                    Expr::call(
+                        Expr::local(&links.entries[function.0]),
+                        arguments.iter().map(|v| Expr::local(&vars[v])).collect(),
+                    )
+                }
+                Operation::Literal(Value::Unit) => Expr::unit(),
+                Operation::Literal(Value::UInt { value, .. }) => unsigned::literal(value)?,
                 Operation::Literal(Value::Bool(b)) => Expr::boolean(b),
                 Operation::Copy(v) => Expr::local(&vars[&v]),
+                Operation::ByteSliceLength(slice) => Expr::byte_slice_length(&vars[&slice]),
+                Operation::ByteSliceGet {
+                    slice,
+                    index: byte_index,
+                } => {
+                    let checked = m.numeric_index("byteIndex")?;
+                    // SSA symbols are not rebound between this full-width check
+                    // and its adjacent read. NumericIndex proves no view shape.
+                    if byte_bounds.for_get(index, instruction_index, slice, byte_index) {
+                        // Proven true index<len, len<=u32::MAX. The existing
+                        // opaque token still checks the full input before any
+                        // BigInt conversion. No additional .length observation.
+                        body.push(Stmt::checked_index(
+                            &checked,
+                            Expr::local(&vars[&byte_index]),
+                            u32::MAX,
+                        ));
+                    } else {
+                        body.push(Stmt::checked_byte_index(
+                            &checked,
+                            &vars[&slice],
+                            Expr::local(&vars[&byte_index]),
+                        ));
+                    }
+                    Expr::indexed_read(&vars[&slice], &checked)
+                }
+
+                Operation::Cast { value, target } => {
+                    let Some(Type::UInt(source)) = function.value_type(BlockId(index), value)
+                    else {
+                        unreachable!("validated unsigned cast fact");
+                    };
+                    match unsigned::cast_kind(source, target, function.profile()) {
+                        None => Expr::local(&vars[&value]),
+                        Some(kind) => Expr::call(
+                            Expr::local(&cast_helpers[&kind]),
+                            vec![Expr::local(&vars[&value])],
+                        ),
+                    }
+                }
                 Operation::Not(v) => {
                     Expr::binary(Binary::Equal, Expr::local(&vars[&v]), Expr::boolean(false))
                 }
@@ -266,6 +446,46 @@ pub fn lower_scalar_private(
                 e.arguments.iter().map(|v| Expr::local(&vars[v])).collect(),
             )
         };
+        if let Some((_, _, state, incoming)) = &dispatch {
+            // Snapshot all operands before replacing the incoming environment.
+            // Local block constants remain immutable throughout this transfer.
+            let transfer = |edge: &core_ir::Edge| -> Result<Vec<Stmt>, BuildError> {
+                Ok(vec![
+                    Stmt::assign(
+                        incoming,
+                        Expr::record(
+                            edge.arguments
+                                .iter()
+                                .map(|v| Expr::local(&vars[v]))
+                                .collect(),
+                        ),
+                    ),
+                    Stmt::assign(state, Expr::number(edge.target.0 as u64)?),
+                    Stmt::continue_(),
+                ])
+            };
+            match &block.terminator {
+                Terminator::Return(value) => body.push(Stmt::return_(Expr::local(&vars[value]))),
+                Terminator::Jump(edge) => body.extend(transfer(edge)?),
+                Terminator::Branch { condition, yes, no } => body.push(Stmt::if_else(
+                    Expr::local(&vars[condition]),
+                    transfer(yes)?,
+                    transfer(no)?,
+                )),
+                Terminator::Trap(core_ir::Trap::Explicit) => body.push(Stmt::rust_panic()),
+                _ => unreachable!("unsupported trap refused"),
+            }
+            dispatch_body.push(Stmt::if_else(
+                Expr::binary(
+                    Binary::Equal,
+                    Expr::local(state),
+                    Expr::number(index as u64)?,
+                ),
+                body,
+                vec![],
+            ));
+            continue;
+        }
         body.push(match &block.terminator {
             Terminator::Return(v) => Stmt::return_(Expr::local(&vars[v])),
             Terminator::Jump(e) => Stmt::return_(edge(e)),
@@ -274,12 +494,197 @@ pub fn lower_scalar_private(
                 vec![Stmt::return_(edge(yes))],
                 vec![Stmt::return_(edge(no))],
             ),
-            _ => unreachable!("trap refused"),
+            Terminator::Trap(core_ir::Trap::Explicit) => Stmt::rust_panic(),
+            _ => unreachable!("unsupported trap refused"),
         });
         decls.push(Stmt::function(&name, params, body));
         blocks.insert(index, name);
     }
-    let entry_name = blocks[&0].generated_name().to_owned();
-    let module = m.finish(decls, vec![])?;
-    Ok(PrivateScalarModule { module, entry_name })
+    if let Some((entry, parameters, state, incoming)) = dispatch {
+        dispatch_body.push(Stmt::rust_panic());
+        let initial = Expr::record(parameters.iter().map(Expr::local).collect());
+        decls.push(Stmt::function(
+            &entry,
+            parameters,
+            vec![
+                Stmt::mutable(&state, Expr::number(0)?),
+                Stmt::mutable(&incoming, initial),
+                Stmt::while_(Expr::boolean(true), dispatch_body),
+            ],
+        ));
+        Ok(entry)
+    } else {
+        Ok(blocks.remove(&0).expect("validated entry block"))
+    }
+}
+
+/// Build an entire scalar ES module in one owned AST/symbol context.
+/// Frontends supply only validated Core functions, exports and boundary policy.
+pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, LoweringError> {
+    let core_ir::Boundary::CheckedRustScalars = unit.boundary();
+    let mut m = ModuleBuilder::new();
+    let mut decls = vec![];
+    let check_u32 = m.symbol("checkU32")?;
+    let u = m.symbol("value")?;
+    decls.push(Stmt::function(
+        &check_u32,
+        vec![u.clone()],
+        vec![Stmt::check_u32(&u)],
+    ));
+    let check_bool = m.symbol("checkBool")?;
+    let b = m.symbol("value")?;
+    decls.push(Stmt::function(
+        &check_bool,
+        vec![b.clone()],
+        vec![Stmt::check_bool(&b)],
+    ));
+    let mut unsigned_guards = BTreeMap::new();
+    for export in unit.exports() {
+        let function = &unit.functions()[export.function.0];
+        for ty in &function.ir().parameters {
+            let Type::UInt(ty @ (UInt::U8 | UInt::Usize)) = *ty else {
+                continue;
+            };
+            let kind = unsigned::guard_kind(ty, unit.profile());
+            if let std::collections::btree_map::Entry::Vacant(entry) = unsigned_guards.entry(kind) {
+                let symbol = m.symbol("checkUnsigned")?;
+                decls.push(unsigned::guard_helper(&mut m, &symbol, kind)?);
+                entry.insert(symbol);
+            }
+        }
+    }
+    let has_calls = unit.functions().iter().any(|f| {
+        f.ir().blocks.iter().any(|b| {
+            b.instructions
+                .iter()
+                .any(|i| matches!(i.operation, Operation::Call { .. }))
+        })
+    });
+    let accepted = |ty: Type| {
+        matches!(ty, Type::Unit | Type::Bool | Type::UInt(_))
+            || matches!(ty,Type::Record(id) if id.0<unit.records().len())
+    };
+    if unit
+        .records()
+        .iter()
+        .any(|record| record.fields.iter().any(|field| !accepted(field.ty)))
+    {
+        return Err(LoweringError::UnsupportedSignature);
+    }
+    let conversions = unit
+        .records()
+        .iter()
+        .map(|_| m.symbol("recordObject"))
+        .collect::<Result<Vec<_>, _>>()?;
+    for (index, layout) in unit.records().iter().enumerate() {
+        let argument = m.symbol("record")?;
+        let fields = layout
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(field, shape)| {
+                let read = Expr::record_field(Expr::local(&argument), field)?;
+                let value = if let Type::Record(id) = shape.ty {
+                    Expr::call(Expr::local(&conversions[id.0]), vec![read])
+                } else {
+                    read
+                };
+                Ok((shape.name.clone(), value))
+            })
+            .collect::<Result<Vec<_>, BuildError>>()?;
+        decls.push(Stmt::function(
+            &conversions[index],
+            vec![argument],
+            vec![Stmt::return_(Expr::object(fields)?)],
+        ));
+    }
+    let entries = if has_calls {
+        let entries = unit
+            .functions()
+            .iter()
+            .map(|_| m.symbol("kernel"))
+            .collect::<Result<Vec<_>, _>>()?;
+        for (index, function) in unit.functions().iter().enumerate() {
+            scalar_into(
+                &mut m,
+                function,
+                &mut decls,
+                Some(FunctionLinks {
+                    entries: &entries,
+                    entry: &entries[index],
+                }),
+                unit.records(),
+            )?;
+        }
+        entries
+    } else {
+        let mut entries = vec![];
+        for function in unit.functions() {
+            entries.push(scalar_into(
+                &mut m,
+                function,
+                &mut decls,
+                None,
+                unit.records(),
+            )?);
+        }
+        entries
+    };
+    let mut exports = vec![];
+    for export in unit.exports() {
+        let ir = unit.functions()[export.function.0].ir();
+        if ir.result == Type::ByteSlice {
+            return Err(LoweringError::UnsupportedSignature);
+        }
+        let entry = m.symbol("entry")?;
+        let mut params = vec![];
+        let mut body = vec![];
+        let mut arguments = vec![];
+        for ty in &ir.parameters {
+            let p = m.symbol("argument")?;
+            let guard = match ty {
+                core_ir::Type::UInt(UInt::U32) => &check_u32,
+                core_ir::Type::Bool => &check_bool,
+                core_ir::Type::ByteSlice => {
+                    body.push(Stmt::check_byte_slice(&p));
+                    arguments.push(Expr::local(&p));
+                    params.push(p);
+                    continue;
+                }
+                core_ir::Type::UInt(ty @ (UInt::U8 | UInt::Usize)) => {
+                    let kind = unsigned::guard_kind(*ty, unit.profile());
+                    let normalized = m.symbol("normalized")?;
+                    body.push(Stmt::constant(
+                        &normalized,
+                        Expr::call(Expr::local(&unsigned_guards[&kind]), vec![Expr::local(&p)]),
+                    ));
+                    arguments.push(Expr::local(&normalized));
+                    params.push(p);
+                    continue;
+                }
+                _ => return Err(LoweringError::UnsupportedSignature),
+            };
+            body.push(Stmt::expression(Expr::call(
+                Expr::local(guard),
+                vec![Expr::local(&p)],
+            )));
+            arguments.push(Expr::local(&p));
+            params.push(p);
+        }
+        let result = Expr::call(Expr::local(&entries[export.function.0]), arguments);
+        let result = if let Type::Record(id) = ir.result {
+            Expr::call(Expr::local(&conversions[id.0]), vec![result])
+        } else {
+            result
+        };
+        body.push(Stmt::return_(result));
+        decls.push(Stmt::function(&entry, params, body));
+        exports.push((export.name.clone(), entry));
+    }
+    let body = if has_calls || !unit.records().is_empty() {
+        vec![Stmt::function_group(decls)]
+    } else {
+        decls
+    };
+    Ok(m.finish(body, exports)?)
 }

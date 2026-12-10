@@ -1,16 +1,23 @@
+import hashlib
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from itertools import product
 from pathlib import Path
 import argparse
+import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
 import threading
+import uuid
 
+from test_validation import require_rejection
+from validation_timing import TIMINGS, timed
 from test_typed_host import verify_typed_host
-from verify_scalar_core import verify as verify_scalar_core
+from verify_generated_scalars import verify as verify_generated_scalars
+from verify_scalar_core import verify as verify_scalar_core, verify_calls
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -20,6 +27,7 @@ class QuietHandler(SimpleHTTPRequestHandler):
         pass
 
 
+@timed("browser")
 def verify_browser(chrome, no_sandbox, profile):
     handler = partial(QuietHandler, directory=ROOT)
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
@@ -29,24 +37,112 @@ def verify_browser(chrome, no_sandbox, profile):
             flags = ["--no-sandbox"] if no_sandbox else []
             root = f"http://127.0.0.1:{server.server_port}"
             checks = [
+                ("browser/scanner-unit-llbc-test.html", "SCANNER UNIT LLBC PASS", "Chromium passed the unchanged scanner through LLBC/Core/Oxc against native Rust history results and public boundary controls."),
+                ("browser/scanner-unit-llbc-test.html?frontend=aeneas", "SCANNER UNIT AENEAS PASS", "Chromium passed the unchanged scanner through Aeneas/Core/Oxc against native Rust history results and public boundary controls."),
+                ("browser/llbc-u8-switch-test.html", "LLBC U8 SWITCH PASS", "Chromium passed fresh LLBC typed byte matches, bounded loops and guarded boundaries for genuine host64/Wasm32 source profiles."),
+                ("browser/llbc-unsigned-test.html", "LLBC UNSIGNED PASS", "Chromium passed freshly extracted LLBC unsigned scalars for genuine host64/wasm32 profiles, casts, comparisons, records and guarded boundaries."),
+                ("browser/aeneas-unsigned-test.html", "AENEAS UNSIGNED PASS", "Chromium passed 707 freshly extracted Aeneas byte/cast observations, fixed-width comparisons, private calls, records and guarded boundaries."),
+                ("browser/aeneas-byte-matches-test.html", "AENEAS BYTE MATCHES PASS", "Chromium passed 2054 actual Rust byte-match observations across boundary, grouped/default, local, early-return and loop contexts with guarded boundaries."),
+                ("browser/core-unsigned-test.html", "CORE UNSIGNED PASS", "Chromium passed synthetic Core unsigned ABI for explicit 32/64 profiles, canonical scalars, casts, noncoercion and bounds-before-conversion."),
+                ("browser/aeneas-loops-test.html", "AENEAS LOOPS PASS", "Chromium passed actual Aeneas source loops, simultaneous swaps, captured overflow and public boundaries."),
+                ("browser/llbc-loops-test.html", "LLBC LOOPS PASS", "Chromium passed freshly extracted LLBC loops, nested jumps, initialization, calls and records."),
+                ("browser/core-cycles-test.html", "CORE CYCLES PASS", "Chromium passed stack-safe cyclic Core control, simultaneous transfers, private calls and boundary checks."),
+                ("browser/empty-records-test.html", "EMPTY RECORDS PASS", "Chromium passed nominal empty records, true Unit, nested values and preserved checks."),
+                ("browser/aeneas-records-test.html", "AENEAS RECORDS PASS", "Chromium passed freshly extracted Aeneas records, nested updates and private calls."),
+                ("browser/export-names-test.html", "EXPORT NAMES PASS", "Chromium passed reserved module exports for both shared frontends."),
+                ("browser/llbc-records-test.html", "LLBC RECORDS PASS", "Chromium passed 48 freshly extracted LLBC record/nested-update cases."),
+                ("browser/record-values-test.html", "RECORD VALUES PASS", "Chromium passed immutable record snapshots, private calls, copy isolation and panic boundaries."),
+                ("browser/aeneas-calls-test.html", "CORE CALLS PASS", "Chromium passed 95 freshly extracted Aeneas call cases and boundary checks."),
+                ("browser/llbc-calls-test.html", "CORE CALLS PASS", "Chromium passed 95 freshly extracted LLBC call cases and boundary checks."),
+                ("browser/core-calls-test.html", "CORE CALLS PASS", "Chromium passed 95 typed-call, recursive-frame and private Unit-argument cases."),
+                ("browser/unit-counter-test.html", "UNIT COUNTER PASS", "Chromium passed both frontend-independent scalar units."),
                 ("browser/core-counter-test.html", "CORE COUNTER PASS", "Chromium passed the Core/Oxc counter and admission checks."),
                 ("browser/test.html", "BROWSER PASS",
                  "Chromium passed counter bounds, npm interop, and recovery from both Rust panics."),
                 ("browser/todo/test.html", "TODO BROWSER PASS",
                  "Chromium passed TodoMVC editing, bulk actions, routing, persistence, and DOM listener cleanup."),
             ]
+            subprocess.run(["node", "--test", ROOT / "tools/browser_completion.test.mjs"],
+                           env={**os.environ, "TEST_CHROME": str(chrome),
+                                "TEST_CHROME_NO_SANDBOX": "1" if no_sandbox else "0"},
+                           check=True, timeout=90)
             for path, expected, message in checks:
-                result = subprocess.run(
-                    [chrome, "--headless", "--disable-gpu", f"--user-data-dir={profile}",
-                     "--dump-dom", "--virtual-time-budget=5000", *flags, f"{root}/{path}"],
-                    text=True, capture_output=True, check=True, timeout=30,
-                )
+                scanner_document = path.partition("?")[0] == "browser/scanner-unit-llbc-test.html"
+                if scanner_document:
+                    # Hash/fetch/import work needs real time, not a virtual clock.
+                    profile.mkdir(parents=True, exist_ok=True)
+                    evidence = tempfile.mkdtemp(prefix="scanner-browser-", dir=profile)
+                    command = ["node", ROOT / "tools/browser_completion.mjs", chrome,
+                               f"{root}/{path}", expected,
+                               "Running scanner correctness checks…", evidence, *flags]
+                else:
+                    command = [chrome, "--headless", "--disable-gpu", f"--user-data-dir={profile}",
+                               "--dump-dom", "--virtual-time-budget=5000", *flags, f"{root}/{path}"]
+                try:
+                    result = subprocess.run(command, text=True, capture_output=True,
+                                            check=True, timeout=30)
+                except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+                    if not scanner_document:
+                        raise
+                    failure = ("timed out after 30 seconds" if isinstance(error, subprocess.TimeoutExpired)
+                               else f"exited with status {error.returncode}")
+                    raise SystemExit(
+                        f"{path} {failure}; CDP evidence: {evidence}\n"
+                        f"stdout: {error.stdout or ''}\nstderr: {error.stderr or ''}"
+                    ) from error
                 if f'<p id="result">{expected}</p>' not in result.stdout:
                     raise SystemExit(f"{path} did not pass:\n{result.stdout}\n{result.stderr}")
                 print(message)
         finally:
             server.shutdown()
             thread.join()
+
+
+def run_llbc_source_stage(bundle, native_env, script, directory, extra=(), inputs=()):
+    output = ROOT / directory
+    report = output / "report.json"
+    previous = report.read_bytes() if report.exists() else None
+    TIMINGS.run(["node", script, bundle,
+                 "--target-dir", ROOT / "target/lint", "--output-dir", output,
+                 *extra], env=native_env, cwd=ROOT, check=True)
+    current = report.read_bytes()
+    if current == previous:
+        raise SystemExit("LLBC unsigned source command did not publish a fresh completed report")
+    checked = json.loads(current)
+    source_hash = hashlib.sha256((ROOT / script).read_bytes()).hexdigest()
+    if checked.get("complete") is not True or checked.get("harnessSourceSha256") != source_hash:
+        raise SystemExit("LLBC unsigned source report is incomplete or belongs to different harness bytes")
+    files = checked.get("publishedFiles", {})
+    if set(files) != {"host.mjs", "host.d.mts", "wasm32.mjs", "wasm32.d.mts"}:
+        raise SystemExit("LLBC unsigned source report omitted profile fixtures")
+    for name, expected in files.items():
+        if hashlib.sha256((output / name).read_bytes()).hexdigest() != expected:
+            raise SystemExit("LLBC unsigned published fixture differs from completed report")
+    if inputs:
+        hashes = checked.get("sourceInputHashes", {})
+        if set(hashes) != set(inputs) or any(
+            hashlib.sha256((ROOT / name).read_bytes()).hexdigest() != value
+            for name, value in hashes.items()
+        ):
+            raise SystemExit("LLBC source input hashes are stale or incomplete")
+
+
+def verify_llbc_unsigned(bundle, native_env):
+    run_llbc_source_stage(bundle, native_env, "tools/verify_llbc_unsigned.mjs",
+                          "target/llbc-unsigned-source", ("--require-wasm32",))
+    TIMINGS.run(["node", "node_modules/typescript/bin/tsc", "--noEmit", "--strict", "--module", "NodeNext",
+                 "tools/llbc_unsigned_types.mts"], cwd=ROOT, check=True)
+
+
+def verify_llbc_u8_switches(bundle, native_env):
+    inputs = ("tools/verify_llbc_u8_switches.mjs", "tools/llbc_u8_switch_fixture.rs",
+              "tools/llbc_u8_switch_bridge.rs", "tools/llbc_u8_switch_native.rs",
+              "tools/llbc_u8_switch_wasm.rs", "tools/llbc_u8_switch_assertions.mjs",
+              "tools/llbc_u8_switch_checks.mjs", "tools/llbc_u8_switch_mutations.mjs",
+              "tools/lean_rejection.mjs", "tools/llbc_unsigned_outputs.mjs", "dist/scalar.mjs")
+    run_llbc_source_stage(bundle, native_env, inputs[0], "target/llbc-u8-switch-source",
+                          inputs=inputs)
+
 
 
 def extract_fixture(name, bundle, rust_env, temp, source=None):
@@ -61,16 +157,21 @@ def extract_fixture(name, bundle, rust_env, temp, source=None):
     return llbc
 
 
+def require_no_emitter_outputs(output, label):
+    if output.exists() or output.with_suffix(".d.mts").exists():
+        raise SystemExit(f"{label}: refused compilation left a module or declaration output")
+
+
 def verify_rejection(name, diagnostic, bundle, rust_env, temp, bindings="bindings.json", source=None):
     llbc = extract_fixture(name, bundle, rust_env, temp, source)
     output = temp / f"{name}.mjs"
+    require_no_emitter_outputs(output, name)
     result = subprocess.run(
         [ROOT / "target/emitter/debug/llbc-emit-js", llbc, output, ROOT / bindings],
         text=True, capture_output=True,
     )
-    if (result.returncode == 0 or output.exists()
-            or diagnostic not in result.stderr):
-        raise SystemExit(f"{name} was not rejected as expected:\n{result.stderr}")
+    require_rejection(result, f"Emitter refusal {name}", diagnostic=diagnostic)
+    require_no_emitter_outputs(output, name)
     print(f"Emitter rejected {diagnostic}.")
 
 
@@ -82,6 +183,7 @@ def emit_fixture(name, bundle, rust_env, temp):
     return output
 
 
+@timed("branching")
 def verify_branching(bundle, rust_env, temp):
     output = emit_fixture("branching", bundle, rust_env, temp)
     native = temp / "branching-native"
@@ -91,6 +193,53 @@ def verify_branching(bundle, rust_env, temp):
     run(["node", "tools/branching.mjs", native, output])
 
 
+SCANNER_PUBLISHED = ("scanner.mjs", "scanner.d.mts", "expected.json", "scanner-cases.mjs", "scanner-types.mts", "legacy-scalar.mjs", "legacy.mjs", "scalar.mjs", "scalar-add.mjs")
+
+
+def scanner_unit_inputs(native, unit, baseline, checker, llbc, manifest):
+    matches = re.findall(r"\bfrom\s*(['\"])(\./scalar(?:-add)?\.mjs)\1", baseline.read_text())
+    if len(matches) != 1:
+        raise SystemExit("Scanner baseline must import one known scalar runtime")
+    runtime = baseline.parent / matches[0][1]
+    return [native, unit, unit.with_suffix(".d.mts"), baseline, runtime,
+            checker, llbc, manifest, Path(shutil.which("node")).resolve(),
+            ROOT / "node_modules/typescript/bin/tsc", ROOT / "target/emitter/debug/scalar-unit-emit",
+            *[ROOT / name for name in ("src/scanner.rs", "tools/scanner_native.rs",
+              "tools/scanner_unit.mjs", "tools/scanner_unit_cases.mjs", "tools/scanner_unit_freshness.mjs",
+              "tools/lean_rejection.mjs")], ROOT / "dist/scalar.mjs", ROOT / "dist/scalar-add.mjs"]
+
+
+def run_scanner_unit_stage(native, unit, baseline, checker, llbc, manifest, output, run):
+    request_id = uuid.uuid4().hex
+    inputs = scanner_unit_inputs(native, unit, baseline, checker, llbc, manifest)
+    bindings = {os.path.abspath(file): hashlib.sha256(file.read_bytes()).hexdigest() for file in inputs}
+    run(["node", "tools/scanner_unit.mjs", native, unit, baseline, checker, llbc, manifest,
+         output, ROOT / "node_modules/typescript/bin/tsc", request_id])
+    report_path = output / "report.json"
+    raw = report_path.read_bytes()
+    report = json.loads(raw)
+    if (report.get("complete") is not True or report.get("requestId") != request_id
+            or report.get("frontend") != "llbc"):
+        raise SystemExit("Scanner controller did not publish this request's complete receipt")
+    if report.get("bindings") != bindings or any(
+        hashlib.sha256(Path(file).read_bytes()).hexdigest() != digest for file, digest in bindings.items()
+    ):
+        raise SystemExit("Scanner receipt input bindings are stale or incomplete")
+    attempt = Path(report.get("attempt", ""))
+    if attempt.parent != Path(os.path.abspath(output)) or not attempt.name.startswith("run-"):
+        raise SystemExit("Scanner receipt has no owned fresh attempt")
+    if (attempt / "report.json").read_bytes() != raw:
+        raise SystemExit("Scanner accepted receipt differs from retained attempt")
+    published = report.get("publishedFiles", {})
+    if set(published) != set(SCANNER_PUBLISHED):
+        raise SystemExit("Scanner published file inventory is incomplete")
+    for name, digest in published.items():
+        if any(hashlib.sha256((folder / name).read_bytes()).hexdigest() != digest
+               for folder in (output, attempt)):
+            raise SystemExit("Scanner published file differs from accepted attempt")
+
+
+@timed("scanner")
 def verify_scanner(bundle, rust_env, temp):
     llbc = extract_fixture("scanner", bundle, rust_env, temp, ROOT / "src/scanner.rs")
     baseline = temp / "scanner-baseline.mjs"
@@ -105,6 +254,17 @@ def verify_scanner(bundle, rust_env, temp):
     run([ROOT / "target/emitter/debug/llbc-emit-js", llbc, shared, shared_bindings])
     run(["node", "tools/scanner.mjs", native, ROOT / "dist/scanner.mjs", baseline,
          ROOT / "dist/scalar.mjs", shared, ROOT / "dist/scalar-add.mjs"])
+    # Additional opt-in workload path; retain every legacy scanner assertion.
+    unit = temp / "scanner-unit-llbc.mjs"
+    manifest = ROOT / "scanner-scalar-unit.json"
+    run([ROOT / "target/emitter/debug/scalar-unit-emit", "llbc", llbc, manifest, unit])
+    # Getter observations must match the shipped scanner built with
+    # scanner-bindings.json. The diagnostic baseline above still checks stable inputs.
+    run_scanner_unit_stage(native, unit, ROOT / "dist/scanner.mjs",
+                           ROOT / "target/emitter/debug/scalar-unit-check",
+                           llbc, manifest, ROOT / "target/scanner-unit-llbc", run)
+    run(["node", "tools/scanner_slice_refusals.mjs", ROOT / "target/emitter/debug/scalar-unit-emit",
+         llbc, manifest, temp / "scanner-slice-refusals", ROOT / "src/scanner.rs"])
     run(["python3", "tools/test_readable_order.py", ROOT / "target/emitter/debug/llbc-emit-js",
          llbc, shared_bindings, temp])
     order_llbc = extract_fixture("guard_order", bundle, rust_env, temp)
@@ -131,6 +291,7 @@ def verify_scanner(bundle, rust_env, temp):
     """, index_fixture])
 
 
+@timed("numeric_enum")
 def verify_numeric_enum(bundle, rust_env, temp):
     llbc = extract_fixture("numeric_enum", bundle, rust_env, temp)
     run = partial(subprocess.run, cwd=ROOT, check=True)
@@ -184,6 +345,7 @@ def verify_numeric_enum(bundle, rust_env, temp):
     print("Enum dispatch uses one switch for matching tags and preserves remapping and panic order.")
 
 
+@timed("try_from_enum")
 def verify_try_from_enum(bundle, rust_env, temp):
     llbc = extract_fixture("try_from_enum", bundle, rust_env, temp)
     run = partial(subprocess.run, cwd=ROOT, check=True)
@@ -227,16 +389,140 @@ def verify_try_from_enum(bundle, rust_env, temp):
     print("TryFrom enum dispatch preserves zero, sparse tags, rejection, and effectful remaps.")
 
 
+@timed("dom_rust_types")
 def verify_dom_rust_types(rust_env, temp):
     output = temp / "dom-wrong-handle.rmeta"
+    if output.exists():
+        raise SystemExit("Rust wrong-DOM-type control output already exists")
     result = subprocess.run(
         ["rustc", "--edition=2024", "--crate-type=lib", "--emit=metadata",
          "tools/dom_wrong_handle.rs", "-o", output],
         cwd=ROOT, text=True, capture_output=True, env=rust_env,
     )
-    if result.returncode == 0 or output.exists() or "no method named `set_text`" not in result.stderr:
-        raise SystemExit(f"Rust accepted an event as a DOM element:\n{result.stderr}")
+    require_rejection(result, "Rust wrong-DOM-type control",
+                      diagnostic="no method named `set_text`")
+    if output.exists():
+        raise SystemExit("Rust wrong-DOM-type control unexpectedly produced metadata")
     print("Rust rejected using an Event where an Element operation is required.")
+
+
+@timed("todo")
+def verify_todo(bundle, rust_env, temp):
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    for runtime in ["scalar.mjs", "scalar-add.mjs"]:
+        shutil.copyfile(ROOT / "dist" / runtime, temp / runtime)
+    native = temp / "todo-native"
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/todo_native.rs", "-o", native], env=rust_env)
+    llbc = extract_fixture("todo", bundle, rust_env, temp, ROOT / "src/todo.rs")
+    # All currently supported local-output modes, plus the actual shipped module.
+    # New output modes should extend this matrix when they land.
+    modules = [("shipped", ROOT / "dist/todo.mjs")]
+    flags = ["readable_locals", "compact_locals", "checked_add_only"]
+    for values in product([False, True], repeat=len(flags)):
+        options = dict(zip(flags, values))
+        name = "-".join(flag for flag, enabled in options.items() if enabled) or "default"
+        bindings = temp / f"todo-{name}.json"
+        bindings.write_text(json.dumps({"owned_collections": True, **options}))
+        module = temp / f"todo-{name}.mjs"
+        command = [ROOT / "target/emitter/debug/llbc-emit-js", llbc, module, bindings]
+        if options["checked_add_only"]:
+            # Todo also uses non-add scalar operations. This restricted runtime
+            # must refuse them rather than silently emit incorrect helpers.
+            require_no_emitter_outputs(module, name)
+            result = subprocess.run(command, text=True, capture_output=True)
+            require_rejection(result, f"Todo add-only refusal {name}",
+                              diagnostic="add-only runtime requested for a non-add scalar operation")
+            require_no_emitter_outputs(module, name)
+            print(f"Emitter rejected unsupported todo output profile: {name}", flush=True)
+            continue
+        run(command)
+        modules.append((name, module))
+    for name, module in modules:
+        print(f"Checking todo output profile: {name}", flush=True)
+        run(["node", "tools/todo.mjs", native, module])
+        run(["node", "tools/todo_sequences.mjs", native, module])
+
+
+@timed("records")
+def verify_records(bundle, native_env, temp):
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    call_fixtures = ROOT / "target/browser-fixtures"
+    call_fixtures.mkdir(parents=True, exist_ok=True)
+    records = call_fixtures / "records.mjs"
+    run(["cargo", "run", "--quiet", "--locked", "--manifest-path", "emitter/Cargo.toml", "--target-dir", ROOT / "target/lint", "--example", "record-fixture", "--", records])
+    llbc = extract_fixture("record_value_fixture", bundle, native_env, temp)
+    bindings = temp / "record-bindings.json"
+    bindings.write_text('{"owned_collections":true,"export_only":["snapshot","empty"]}')
+    legacy = temp / "record-legacy.mjs"
+    run([ROOT / "target/emitter/debug/llbc-emit-js", llbc, legacy, bindings])
+    driver = temp / "record-native.rs"
+    driver.write_text('#[path=' + json.dumps(str(ROOT / "tools/record_value_fixture.rs")) + '] mod fixture;\n' + r'''use std::io::{self,BufRead};fn main(){std::panic::set_hook(Box::new(|_|{}));let _=fixture::empty();let _=fixture::rewrite as fn(u32,bool,bool)->fixture::Snapshot;for line in io::stdin().lock().lines(){let line=line.unwrap();let args:Vec<_>=line.split_whitespace().collect();let result=std::panic::catch_unwind(||fixture::snapshot(args[0].parse().unwrap(),args[1].parse().unwrap()));match result{Ok(v)=>println!("{} {} {} {} {} {} {}",v.before.count,v.after.count,v.alias.count,v.observed,v.before.enabled,v.after.enabled,v.alias.enabled),Err(_)=>println!("panic")}}}''')
+    native = temp / "record-native"
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on", driver, "-o", native], env=native_env)
+    run(["node", "tools/record_values.mjs", native, records, legacy])
+    source_records = call_fixtures / "llbc-records.mjs"
+    source_rewrite = call_fixtures / "llbc-rewrite.mjs"
+    manifest = temp / "llbc-records.json"
+    manifest.write_text(json.dumps({"roots":["snapshot","empty"],"exports":[{"name":"snapshot","function":0},{"name":"empty","function":1}],"boundary":"checked_rust_scalars"}))
+    run([ROOT / "target/emitter/debug/scalar-unit-emit", "llbc", llbc, manifest, source_records])
+    run(["node", "tools/record_values.mjs", native, source_records])
+    rewrite_manifest = temp / "llbc-rewrite.json"
+    rewrite_manifest.write_text(json.dumps({"roots":["rewrite"],"exports":[{"name":"rewrite","function":0}],"boundary":"checked_rust_scalars"}))
+    run([ROOT / "target/emitter/debug/scalar-unit-emit", "llbc", llbc, rewrite_manifest, source_rewrite])
+    rewrite_bindings = temp / "rewrite-bindings.json"
+    rewrite_bindings.write_text('{"owned_collections":true,"export_only":["rewrite"]}')
+    legacy_rewrite = temp / "legacy-rewrite.mjs"
+    run([ROOT / "target/emitter/debug/llbc-emit-js", llbc, legacy_rewrite, rewrite_bindings])
+    rewrite_driver = temp / "rewrite-native.rs"
+    rewrite_driver.write_text(driver.read_text().replace('fixture::snapshot(args[0].parse().unwrap(),args[1].parse().unwrap())','fixture::rewrite(args[0].parse().unwrap(),args[1].parse().unwrap(),args[2].parse().unwrap())'))
+    native_rewrite = temp / "rewrite-native"
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on", rewrite_driver, "-o", native_rewrite], env=native_env)
+    keyword_source = temp / "record-keyword.rs"
+    keyword_source.write_text('pub struct Keyword {pub r#type:u32,pub r#default:bool} pub fn keywords(value:u32,flag:bool)->Keyword{let mut state=Keyword{r#type:value,r#default:flag};state.r#type+=1;state}')
+    keyword_llbc = extract_fixture("record_keyword", bundle, native_env, temp, keyword_source)
+    keyword_manifest = temp / "record-keyword.json"
+    keyword_manifest.write_text('{"roots":["keywords"],"exports":[{"name":"keywords","function":0}],"boundary":"checked_rust_scalars"}')
+    keyword_module = call_fixtures / "llbc-keywords.mjs"
+    run([ROOT / "target/emitter/debug/scalar-unit-emit", "llbc", keyword_llbc, keyword_manifest, keyword_module])
+    keyword_bindings = temp / "keyword-bindings.json"
+    keyword_bindings.write_text('{"owned_collections":true,"export_only":["keywords"]}')
+    keyword_legacy = temp / "keyword-legacy.mjs"
+    run([ROOT / "target/emitter/debug/llbc-emit-js", keyword_llbc, keyword_legacy, keyword_bindings])
+    keyword_driver = temp / "keyword-native.rs"
+    keyword_driver.write_text('#[path=' + json.dumps(str(keyword_source)) + '] mod fixture;\n' + r'''use std::io::{self,BufRead};fn main(){std::panic::set_hook(Box::new(|_|{}));for line in io::stdin().lock().lines(){let line=line.unwrap();let args:Vec<_>=line.split_whitespace().collect();let result=std::panic::catch_unwind(||fixture::keywords(args[0].parse().unwrap(),args[1].parse().unwrap()));match result{Ok(v)=>println!("{} {}",v.r#type,v.r#default),Err(_)=>println!("panic")}}}''')
+    keyword_native = temp / "keyword-native"
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on", keyword_driver, "-o", keyword_native], env=native_env)
+    config = temp / "record-source-config.json"
+    config.write_text(json.dumps({k:str(v) for k,v in {"snapshot":source_records,"rewrite":source_rewrite,"legacy":legacy_rewrite,"native_snapshot":native,"native_rewrite":native_rewrite,"checker":ROOT / "target/emitter/debug/scalar-unit-check","llbc":llbc,"snapshot_manifest":manifest,"rewrite_manifest":rewrite_manifest,"keyword":keyword_module,"keyword_legacy":keyword_legacy,"keyword_native":keyword_native,"keyword_llbc":keyword_llbc,"keyword_manifest":keyword_manifest}.items()}))
+    run(["node", "tools/llbc_records.mjs", config])
+    # Exact fresh diagnostic controls captured with the narrow record admission fix.
+    for name,diagnostic,source_text in [
+        ("record_drop", "trait/destructor implementations on admitted records require separate lowering", 'pub struct Guard { pub count: u32 } impl Drop for Guard {fn drop(&mut self) {}} pub fn make(count:u32)->Guard{Guard{count}}'),
+        ("record_borrow", "scalar Core refuses statement/effect", 'pub struct Guard { pub count: u32 } pub fn make(count:u32)->Guard{let mut value=Guard{count};let reference=&mut value;reference.count+=1;value}'),
+    ]:
+        verify_record_refusal(name, diagnostic, source_text, bundle, native_env, temp)
+    print("Fresh record destructor and mutable-borrow source cases refused before output.", flush=True)
+
+    run(["node", "node_modules/typescript/bin/tsc", "--noEmit", "--strict", "--module", "NodeNext", "tools/llbc_record_types.mts"])
+
+    run(["node", "node_modules/typescript/bin/tsc", "--noEmit", "--strict", "--module", "NodeNext", "tools/record_types.mts"])
+
+
+def verify_record_refusal(name, diagnostic, source_text, bundle, native_env, temp):
+    source = temp / f"{name}.rs"
+    source.write_text(source_text)
+    refused_llbc = extract_fixture(name, bundle, native_env, temp, source)
+    refused_manifest = temp / f"{name}.json"
+    refused_manifest.write_text('{"roots":["make"],"exports":[{"name":"make","function":0}],"boundary":"checked_rust_scalars"}')
+    refused_output = temp / f"{name}.mjs"
+    outputs = [refused_output, refused_output.with_suffix(".d.mts")]
+    if any(output.exists() for output in outputs):
+        raise SystemExit(f"{name}: stale compiler output")
+    result = subprocess.run([ROOT / "target/emitter/debug/scalar-unit-emit", "llbc", refused_llbc, refused_manifest, refused_output], cwd=ROOT, text=True, capture_output=True)
+    require_rejection(result, f"record source refusal {name}", diagnostic=diagnostic)
+    if any(output.exists() for output in outputs):
+        raise SystemExit(f"{name}: refused source left compiler output")
 
 
 def main():
@@ -244,8 +530,17 @@ def main():
     parser.add_argument("--aeneas-dir", type=Path, required=True, help="unpacked pinned Aeneas release")
     parser.add_argument("--chrome", required=True)
     parser.add_argument("--chrome-no-sandbox", action="store_true")
+    parser.add_argument("--timings-json", type=Path, help="write wall-clock diagnostics, including on failure")
     args = parser.parse_args()
-    run = partial(subprocess.run, cwd=ROOT, check=True)
+    try:
+        with TIMINGS.stage("full verification"):
+            verify_all(args)
+    finally:
+        TIMINGS.write(args.timings_json)
+
+
+def verify_all(args):
+    run = partial(TIMINGS.run, cwd=ROOT, check=True)
     run(["cargo", "test", "--locked", "--manifest-path", "crates/js-tooling/Cargo.toml",
          "--target-dir", ROOT / "target/lint"])
     run(["cargo", "test", "--locked", "--manifest-path", "crates/core-ir/Cargo.toml",
@@ -261,8 +556,10 @@ def main():
     run(["python3", "tools/todo_size.py"])
     toolchain = re.search(r'^channel = "([^"]+)"$', (ROOT / "rust-toolchain.toml").read_text(), re.M)[1]
     native_env = dict(os.environ, RUSTUP_TOOLCHAIN=toolchain)
+    verify_llbc_unsigned(args.aeneas_dir.resolve(), native_env)
+    verify_llbc_u8_switches(args.aeneas_dir.resolve(), native_env)
     run(["node", "node_modules/typescript/bin/tsc", "--noEmit", "--strict",
-         "--module", "NodeNext", "tools/types.mts"])
+         "--module", "NodeNext", "tools/types.mts", "tools/unit_types.mts"])
     print("TypeScript accepted the generated declarations.", flush=True)
     with tempfile.TemporaryDirectory() as temp:
         temp = Path(temp)
@@ -272,25 +569,34 @@ def main():
         bundle = args.aeneas_dir.resolve()
         shutil.copyfile(ROOT / "dist/scalar.mjs", temp / "scalar.mjs")
         shutil.copyfile(ROOT / "dist/scalar-add.mjs", temp / "scalar-add.mjs")
+        verify_generated_scalars(ROOT, bundle, native_env, temp)
         run(["node", "tools/checked_add.mjs", emit_fixture("checked_add", bundle, native_env, temp)])
-        verify_scalar_core(ROOT, bundle, native_env, temp)
+        with TIMINGS.stage("scalar Core integration"):
+            verify_scalar_core(ROOT, bundle, native_env, temp)
+        with TIMINGS.stage("call integration"):
+            verify_calls(ROOT, bundle, native_env, temp)
         verify_branching(bundle, native_env, temp)
         verify_scanner(bundle, native_env, temp)
         typed_host = extract_fixture("typed_host", bundle, native_env, temp)
-        verify_typed_host(ROOT / "target/emitter/debug/llbc-emit-js", typed_host, temp)
+        with TIMINGS.stage("typed host integration"):
+            verify_typed_host(ROOT / "target/emitter/debug/llbc-emit-js", typed_host, temp)
         verify_numeric_enum(bundle, native_env, temp)
         verify_try_from_enum(bundle, native_env, temp)
         verify_dom_rust_types(native_env, temp)
-        todo_native = temp / "todo-native"
-        run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
-             "tools/todo_native.rs", "-o", todo_native], env=native_env)
-        run(["node", "tools/todo.mjs", todo_native])
+        verify_todo(bundle, native_env, temp)
         verify_rejection("unsupported", "remainder: unsupported rvalue: BinaryOp",
                          bundle, native_env, temp)
         verify_rejection("unsupported_match", "signed_match: unsupported LLBC shape: unknown variant `Signed`",
                          bundle, native_env, temp)
         verify_rejection("owned_drop", "trait implementations are outside the owned collection subset",
                          bundle, native_env, temp, "todo-bindings.json")
+        # Generate diagnostic call modules outside dist and production packaging.
+        call_fixtures = ROOT / "target/browser-fixtures"
+        call_fixtures.mkdir(parents=True, exist_ok=True)
+        for case in ["chain", "triangular", "parity"]:
+            with (call_fixtures / f"calls-{case}.mjs").open("w") as output:
+                run(["cargo", "run", "--quiet", "--locked", "--manifest-path", "crates/backend-js/Cargo.toml", "--target-dir", ROOT / "target/lint", "--example", "call-fixtures", "--", case], stdout=output)
+        verify_records(bundle, native_env, temp)
         verify_browser(args.chrome, args.chrome_no_sandbox, temp / "profile")
 
 

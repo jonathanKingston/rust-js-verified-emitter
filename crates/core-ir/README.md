@@ -1,18 +1,20 @@
-# Typed scalar Core IR (shared backend PR 3)
+# Typed Core IR
 
-A standalone, dependency-free Rust crate for shared scalar semantics. Neither
-frontend nor the production emitter consumes it yet. It does not depend on Oxc;
-JavaScript lowering is a subsequent PR. The isolated Oxc crate is unchanged.
+A standalone, dependency-free Rust crate for shared scalar and immutable record semantics. The opt-in LLBC and Aeneas paths consume it through a frontend-independent
+compilation unit. It does not depend on Oxc; JavaScript construction belongs to
+the separate backend. Production defaults remain on the existing emitter.
 
 ## Types and operations
 
-`Type` is Boolean or unsigned u8/u32/usize. Every validated function has an explicit
+`Type` is Unit, Boolean, unsigned u8/u32/usize, or a nominal `RecordId`. Every validated function has an explicit
 `PointerWidth::Bits32` or `Bits64` profile; usize is never inferred from the machine
 running the interpreter. Signatures, block parameters and values carry types.
 
 Instructions are ordered SSA definitions: literals, copies, Boolean not,
 width-directed binary arithmetic, comparisons, and unsigned casts. Comparison
-results are Boolean. Booleans admit only equality/inequality, not ordering.
+results are Boolean. Booleans and Unit admit only equality/inequality, not ordering. Unit is a typed
+singleton value; it is neither a number nor a Boolean and cannot be cast to an
+unsigned width.
 Arithmetic explicitly selects checked or wrapping overflow behaviour:
 
 | Operation | Checked | Wrapping |
@@ -27,7 +29,9 @@ u64 payloads and u128 intermediates. Every admitted operand is below `2^64`, so
 addition and multiplication fit u128; subtraction uses explicit underflow handling.
 Results are bounded before conversion to u64. This is an exact Rust reference,
 not a JavaScript arithmetic implementation. Floating point, signed arithmetic,
-calls, heap/reference operations, loops and source adapters are not admitted.
+heap/reference operations are not admitted. Cyclic intraprocedural edges are supported. Calls
+require closed-unit validation; standalone function validation refuses them. Source adapters
+live outside this crate.
 
 ## Control flow and validation
 
@@ -37,7 +41,7 @@ jump, Boolean branch or trap terminator. Jumps carry argument ValueIds, not AST
 expressions. They transfer all saved values into a fresh block environment.
 
 `Function::validate(profile)` consumes raw IR and returns an immutable
-`ValidatedFunction` with private fields. Only that type exposes `execute`.
+`ValidatedFunction` with private fields. Only validated handles expose execution.
 Validation checks **all blocks**, including unreachable blocks:
 
 - Entry block parameters agree with the function signature.
@@ -47,12 +51,15 @@ Validation checks **all blocks**, including unreachable blocks:
   branch conditions and return types agree.
 - Literals satisfy their width/profile bounds.
 - Edge targets exist and argument counts/types match target block parameters.
-- Every edge moves to a strictly later block. Loops are deliberately refused,
-  giving this initial interpreter a finite execution bound without a fuel policy.
+- Edges may target any validated block, including entry and the current block.
+  The same argument arity/type checks apply to backward edges. There is no
+  termination guarantee; cycles and closed-unit recursion may diverge.
 
 The interpreter authenticates argument count, types and ranges before entering
 any block, runs instructions in order, preserves the first trap, and executes
-only the selected branch. A `Value::UInt` may be constructed with an invalid raw
+only the selected branch. Standalone `execute` is unbounded and can diverge;
+`execute_with_fuel(arguments, fuel)` provides explicit bounded execution with
+`StepLimit`, matching the closed-unit budget semantics. A `Value::UInt` may be constructed with an invalid raw
 payload, but validation and runtime argument admission reject it before arithmetic.
 Expected traps and invalid foreign arguments are distinct error variants.
 
@@ -104,7 +111,8 @@ explicit `Except` errors. General lemmas establish successful checked result
 bounds; add/multiply overflow and subtract underflow; zero-divisor errors;
 division/remainder result bounds; modular range preservation; widening identity;
 checked/wrapping agreement on successful checked values; and first-error/lazy
-branch identities. It uses Std only, with warnings as errors and printed axiom
+branch identities. Unit-discard lemmas establish that checked errors survive a
+Unit result and that discard commutes with lazy branch selection. It uses Std only, with warnings as errors and printed axiom
 ledgers. No custom axioms, admissions or sorry statements are introduced.
 
 These are model proofs, **not** proofs that this Rust crate implements them.
@@ -113,3 +121,120 @@ argument transfer, interpreter progress/preservation, u128/native arithmetic
 refinement, and the connection from actual Rust definitions to the Lean model.
 There is no frontend correctness, JS lowering or end-to-end Rust-to-JS/Wasm claim.
 Physical resource failure behaviour is outside the scalar model.
+
+## Compilation units
+
+PR 6 adds a frontend-independent `CompilationUnit` of validated functions, checked
+export references and an explicit scalar boundary policy. It exposes immutable
+views and keeps target admission in the backend. Named roots and frontend decoding
+are outside Core; heap values and intra-function loops remain unsupported.
+
+## Closed typed calls
+
+`Operation::Call { function: FunctionId, arguments: Vec<ValueId> }` names a member
+of the same immutable unit. Its result type comes from that actual callee's
+signature; a caller cannot supply a separate result assertion. Arguments must
+already be visible, typed SSA values and match the callee's arity and parameter
+order. Every member and every block is validated, even if unexported/unreachable.
+
+Use `CompilationUnit::validate(raw_functions, exports, boundary, profile)` for a
+call graph. It derives signatures from these exact functions and validates all
+members under one pointer-width profile. The older `CompilationUnit::new` accepts
+only call-free handles; contextual handles cannot be repackaged under another
+function table. `ValidatedFunction::ir()` still returns immutable data, and a raw
+clone must be validated again.
+
+`unit.execute(function_id, arguments, fuel)` uses an explicit stack of caller
+frames. Calls snapshot arguments into a new environment, retain the caller's
+instruction cursor and values, and install only the result on return. A trap
+unwinds the entire pending computation. The reference budget counts each
+instruction and terminator and returns `ExecutionError::StepLimit`; it is not a
+JavaScript limit or a Rust panic. Self/mutual recursion are admitted. Calling a
+contextual member through standalone `function.execute` requires a unit context
+when its call instruction executes; call-free execution keeps its previous API.
+
+`proof/CoreCalls.lean` adds typed-signature lookup, bounded abstract u32 results,
+saved-operand transfer, result-slot restoration and error-unwinding model facts.
+They do not prove the Rust signature/validator implementation, explicit-stack
+step simulation, recursive termination, source resolution or any native JS/Oxc
+bridge. Tests include independent native Rust controls and invalid contexts.
+
+
+## Immutable nominal records and validation facts
+
+`CompilationUnit::validate_with_records` consumes raw functions and an ordered
+record-layout table. Field types may refer to any table index; iterative graph
+validation rejects missing IDs and by-value cycles without assuming declaration
+order. Labels must be unique within a layout. IDs are nominal: equal field shapes
+do not make two record types interchangeable.
+
+`Operation::Record`, `RecordField` and `RecordUpdate` construct, project and
+functionally replace one field. Arity, field bounds and field types are checked,
+including unused operations and unreachable blocks. Record comparison and raw
+aggregate literals refuse. `Copy`, calls and edge transfer retain immutable value
+semantics; an update never writes through an earlier value or saved alias.
+Mutable borrows/storage are not represented by these operations.
+
+`Value` is Clone rather than Copy. Record payloads share opaque immutable storage;
+public accessors expose only read-only fields and the nominal ID. The interpreter
+validates argument shape, nested nominal types and all integer ranges iteratively,
+using the function's explicit pointer profile. Scalar consumers can borrow input
+slices; there is no host-width fallback or JavaScript representation in Core.
+
+The validator retains block-local type maps behind `value_type(block,value)`.
+Backends consume these facts rather than guessing a projection's record layout.
+Facts belong to the immutable validated function and are recomputed when a raw
+clone is validated. Standalone validation has no record table; contextual handles
+cannot be repackaged through the call-free constructor under another layout.
+
+`CoreRecords.lean` proves typed construct/project/update, untouched-field,
+last-write and saved-copy laws in a small dependent-record model. Its extensionality
+lemma and laws are kernel checked without custom axioms or sorry. Actual Rust
+layout validation, type-fact soundness, SSA/alias preservation, reference storage,
+source-to-Core and native target representation remain open proof obligations.
+
+## Cyclic control model
+
+`proof/CoreControl.lean` kernel-checks soundness and completeness of a bounded
+block-transition evaluator relative to finite terminating traces, simultaneous
+operand transfer, and a representation simulation conditional on commuting
+transitions. This model counts blocks; the Rust interpreter counts instructions
+and terminators. The actual Rust validator/type-fact preservation, interpreter
+simulation, Oxc lowering and native JavaScript bridge remain open. No general
+loop termination or complete source-to-JavaScript verification is claimed.
+
+
+### Unit pointer profile
+
+Both raw closed-unit validation and assembly from independently validated,
+call-free functions require one pointer profile for the entire unit.
+`CompilationUnit::profile()` exposes that checked target contract. Mixed
+32/64-bit units refuse before reaching a backend, even when a particular member
+currently uses only u32. This prevents usize signatures, literals, guards and
+casts from acquiring different widths across members. Existing export-error
+precedence remains unchanged. Tests enforce the constructor invariant; actual
+Rust validator/type-fact preservation is still an open general proof obligation.
+
+
+### Record storage and ordered Core effects
+
+`CompilationUnit::record_storage()` creates a context-bound record heap with
+opaque read-only/read-write handles. Handles retain identity across reborrows;
+permissions assert no source uniqueness. Nested projections capture the current
+child node. Explicit snapshots create immutable values; linking an existing
+node and storing a by-value payload are distinct operations. Validation precedes
+mutation, and foreign handles/profile-invalid payloads refuse.
+
+`Type::RecordRef` and explicit allocate/project/read/write/link/share/snapshot
+opcodes validate against nominal layouts and access capabilities. Reference
+literals and reference-valued record fields refuse. Calls and simultaneous edge
+transfers preserve handles; a caller-owned `execute_in_storage` context retains
+prior writes after traps or budget exhaustion. Foreign unit/store/handle contexts
+refuse. `execute` creates a fresh context for local allocation.
+
+Oxc and both source frontends still refuse storage: this stage establishes
+reference execution, not mutable Rust or JavaScript admission. The staged
+contract and remaining bridges are documented in
+[`STORAGE-CONTRACT.md`](../../emitter/STORAGE-CONTRACT.md). Tests and the small
+`CoreRecordStorage.lean` alias/error-state and `CoreStorageEffects.lean` typed-heap/action models require their own verification;
+they do not establish Rust borrow validity or native JavaScript heap semantics.

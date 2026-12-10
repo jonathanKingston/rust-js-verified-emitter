@@ -1,0 +1,46 @@
+{
+  "provenance": "Actual pinned PR36 exporter diagnostic. Synthetic foreign-owner wrapper imports retained actual Rust/Aeneas extracted Counter module. Diagnostic control only, not a fresh Rust extraction or source/parity cohort.",
+  "leanToolchain": "leanprover/lean4:v4.36.0",
+  "leanExecutable": "/private/tmp/rust-js-verified-test/elan/bin/lean",
+  "leanExecutableHash": "e93763d08d9e401de7c11176e6c27714773cee19aca7e4e02bada771fbb98cbe",
+  "inputs": {
+    "proof/AeneasScalar.lean": "e2393330fc3b1aef36d522c07940b1e8672f4b871acf65e353f408d9d9940a65",
+    "proof/AeneasScalarTactics.lean": "0980785da101e7e421300c96cb16232b53494d51d97a54fa738662768ce12dee",
+    "proof/AeneasCalls.lean": "d03754883041b0ceae6a894ee640b3e262da18843fdda3ea84221f1955d2d4c5",
+    "proof/ExportAeneasScalar.lean": "6bc2ee06215ca0f1d519654b81da98162d3e976a5d798fa2a029ed11b36cda4a",
+    "lean-toolchain": "582a63f8f9c5128067b688778c1051cf1464c3ca9d57b9325025c051c29b774a"
+  },
+  "retainedExtraction": {
+    "rustSourceHash": "1ccc43e0d7390e8b0bad30009017eb962c5e8eefeab26a116bd35f61bf004bd9",
+    "llbcHash": "bd5223a3bea9979152c2cb82f45d16ca49f78bd4618c684b2c4d1c11e63183f3",
+    "leanHash": "b00db222f551420dee622f6b9e867f4e0d1a65fc9400216e841c13e2c7f57ef4"
+  },
+  "foreignSource": "import Counter\nopen Aeneas Aeneas.Std\ndef externalCaller (n : U32) : Result U32 := SharedCalls.subtract n n\n",
+  "foreignSourceHash": "aefc30589cc843e8a6eea15e481b24efe3c2d9fe705a48bcd42ceea142c35734",
+  "command": [
+    "/private/tmp/rust-js-verified-test/elan/bin/lean",
+    "-DwarningAsError=true",
+    "--run",
+    "/Users/jonathankingston/.codex/worktrees/restack-shared-units-34-35-36/rust-js-verified-emitter/proof/ExportAeneasScalar.lean",
+    "Foreign",
+    "externalCaller",
+    "/private/tmp/batch34-35-36-foreign-01/refused.json",
+    "/private/tmp/batch34-35-36-foreign-01/Refused.lean",
+    "refused.json",
+    "--closed-calls"
+  ],
+  "result": {
+    "status": 1,
+    "signal": null,
+    "stdout": "",
+    "stderr": "uncaught exception: callee is outside selected source module: SharedCalls.subtract\n"
+  },
+  "jsonExists": false,
+  "certificateExists": false,
+  "resolvedLeanIdentity": {
+    "provenance": "Post-capture identity of the unchanged pinned toolchain executable selected by the recorded elan invocation.",
+    "path": "/private/tmp/rust-js-verified-test/elan/toolchains/leanprover--lean4---v4.36.0/bin/lean",
+    "sha256": "a4c5d3dfc1672faf014e59bd17724035259ff0d22a4ffbdf5a75e142f564817e",
+    "version": "Lean (version 4.36.0, arm64-apple-darwin24.6.0, commit 611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9, Release)"
+  }
+}

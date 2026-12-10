@@ -1,0 +1,20 @@
+{
+  "scope": "Actual generated pre-fix output for handbuilt synthetic LLBC fixtures, not extracted Rust.",
+  "compilerCheckpoint": "9b11b82510d7e37701b598f86a23f17d5eb515cf",
+  "binary": "/Volumes/RemoteWork/codex-rust-js-builds/2026-12-09/restack-shared-units-37-41/nightly-2026-11-25/target/debug/scalar-unit-emit",
+  "binaryHash": "17a7aa6b45af95ff1da21d4810fd54c14b9877902f3915f0421c4124f9d77abf",
+  "rows": [
+    {
+      "name": "u32",
+      "inputHash": "f872e0af624fcae7ad9711c132182444a933d2ccb4e708a2802fa36e7b675319",
+      "jsHash": "00948358f3f17487fa9cd2f275ef6e2f628e7315f58c45667a984245efb0a4c6",
+      "declarationHash": "624878483275257f136930bc16652a8bf685e1f23d5d11afb40c70c85bae9335"
+    },
+    {
+      "name": "bool",
+      "inputHash": "4d07d932ddff966aaa39ff7eac7371f0191480cd2917d4db725e8721e7cef4a4",
+      "jsHash": "c3b8632b14584fa7dd0ee37f2d86fc017253bb3c52254863186dbcd3546f2db8",
+      "declarationHash": "624878483275257f136930bc16652a8bf685e1f23d5d11afb40c70c85bae9335"
+    }
+  ]
+}

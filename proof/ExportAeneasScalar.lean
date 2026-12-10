@@ -1,0 +1,1106 @@
+import AeneasScalarTactics
+import AeneasCalls
+import AeneasNominal
+import AeneasScalarMatcher
+import Lean
+import Lean.Meta.Match.MatcherApp.Basic
+/- Untrusted elaborated-expression reification. A separate kernel invocation
+checks source equivalence and exact interchange bytes before backend admission. -/
+set_option Aeneas.customDoElab false
+open Lean Lean.Meta AeneasScalar
+private def head (e : Expr) (declName : Name) (arity : Nat) : Bool := e.isAppOfArity declName arity
+private structure RecordField where
+  label : String
+  projection : Name
+  ty : Scalar
+  deriving Inhabited
+private structure RecordInfo where
+  declName : Name
+  ctor : Name
+  fields : Array RecordField := #[]
+  complete : Bool := false
+  erased : Bool := false
+  product : Bool := false
+  deriving Inhabited
+private structure ExportContext where
+  nominals : Array Name := #[]
+  sourceTarget : Option AeneasSourceTarget.Header := none
+private abbrev ExportM := ReaderT ExportContext (StateT (Array RecordInfo) MetaM)
+private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
+  if fuel == 0 then throwError "functional type depth exceeded"
+  let e := e.consumeMData
+  -- Registered identities must be checked before primitive equality or
+  -- structural product normalization can erase their nominal metadata link.
+  if let .const declName [] := e then
+    if (← read).nominals.contains declName then
+      let info ← getConstInfo declName
+      unless info.levelParams.isEmpty && info.type == mkSort (.succ .zero) && info.value? == some (mkConst ``Unit) do
+        throwError "nominal metadata does not describe a monomorphic Unit alias"
+      let records ← get
+      if let some id := records.findIdx? (·.declName == declName) then return .record id
+      unless records.size < 256 do throwError "functional record budget exceeded"
+      modify (·.push ⟨declName, ``Unit.unit, #[], true, true, false⟩)
+      return .record records.size
+  if e == mkConst ``Unit then return .unit
+  if ← isDefEq e (mkConst ``Aeneas.Std.U32) then return .u32
+  if ← isDefEq e (mkConst ``Aeneas.Std.U8) then return .u8
+  if ← isDefEq e (mkConst ``Bool) then return .bool
+  if ← isDefEq e (mkConst ``Aeneas.Std.Usize) then
+    unless (← read).sourceTarget.isSome do
+      throwError "unsupported or erased nominal functional type: {e}"
+    return .usize
+  if head e ``Aeneas.Std.Slice 1 then
+    unless ← isDefEq e.getAppArgs[0]! (mkConst ``Aeneas.Std.U8) do
+      throwError "unsupported byte slice element type"
+    unless (← read).sourceTarget.isSome do throwError "byte slice requires source target provenance"
+    return .bytes
+  -- Products are structural intermediate values, distinct from nominal records.
+  -- Intern their admitted component types into the same immutable aggregate IR.
+  let product ← withTransparency .reducible (whnf e)
+  if head product ``Prod 2 then
+    let left ← scalar product.getAppArgs[0]! (fuel-1)
+    let right ← scalar product.getAppArgs[1]! (fuel-1)
+    if let .unit := left then throwError "unsupported unit product component"
+    if let .unit := right then throwError "unsupported unit product component"
+    let records ← get
+    if let some id := records.findIdx? (fun r => r.product && r.fields.size == 2 &&
+        encodeScalar r.fields[0]!.ty == encodeScalar left &&
+        encodeScalar r.fields[1]!.ty == encodeScalar right) then return .record id
+    unless records.size < 256 do throwError "functional record budget exceeded"
+    let env ← getEnv
+    let mut next := records.size
+    let mut label := ("_product" ++ toString next).toName
+    while env.contains label || records.any (·.declName == label) do
+      next := next+1
+      label := ("_product" ++ toString next).toName
+    modify (·.push ⟨label, ``Prod.mk,
+      #[⟨"fst", ``Prod.fst, left⟩, ⟨"snd", ``Prod.snd, right⟩], true, false, true⟩)
+    return .record records.size
+  let .const declName [] := e | throwError "unsupported functional type: {e}"
+  let env ← getEnv
+  let some structureInfo := getStructureInfo? env declName
+    | throwError "unsupported or erased nominal functional type: {e}"
+  let .inductInfo info ← getConstInfo declName | throwError "expected structure type"
+  unless info.numParams == 0 && info.numIndices == 0 && info.levelParams.isEmpty &&
+      info.ctors.length == 1 && structureInfo.parentInfo.isEmpty do
+    throwError "unsupported generic, inherited functional record: {e}"
+  let records ← get
+  if let some id := records.findIdx? (·.declName == declName) then
+    unless records[id]!.complete do throwError "recursive functional record"
+    return .record id
+  unless records.size < 256 do throwError "functional record budget exceeded"
+  let id := records.size
+  modify (·.push ⟨declName, info.ctors.head!, #[], false, false, false⟩)
+  let mut fields := #[]
+  for index in [:structureInfo.fieldNames.size] do
+    let some projection := structureInfo.getProjFn? index | throwError "missing field projection"
+    let .forallE _ domain ty .default := (← getConstInfo projection).type
+      | throwError "unsupported dependent functional field"
+    unless domain == e && !ty.hasLooseBVars do throwError "dependent functional field"
+    let label := structureInfo.fieldNames[index]!.getString!
+    unless label != "__proto__" && !label.isEmpty && label.toList.all (fun c => c.isAscii && (c.isAlphanum || c == '_')) && !label.toList.head!.isDigit do
+      throwError "unsupported functional field declName"
+    let fieldType ← scalar ty (fuel-1)
+    if let .unit := fieldType then throwError "unsupported unit functional field"
+    fields := fields.push ⟨label, projection, fieldType⟩
+  modify (fun records => records.set! id ⟨declName, info.ctors.head!, fields, true, false, false⟩)
+  return .record id
+private def isPlace : ScalarExpr → Bool
+  | .unit | .record _ [] | .param _ | .local _ => true
+  | .field _ _ base => isPlace base
+  | _ => false
+-- Reconstruct only the types of already reified immutable operands. Unknown
+-- places refuse; this is not a source-level type-preservation proof.
+private def operandType (ctx : List (Option (ScalarExpr × Scalar))) (value : ScalarExpr) : ExportM Scalar := do
+  match value with
+  | .param index =>
+    let some ty := ctx.findSome? (fun entry => match entry with
+      | some (.param actual, ty) => if actual == index then some ty else none
+      | _ => none) | throwError "missing parameter type fact"
+    return ty
+  | .local index =>
+    let some ty := ctx.findSome? (fun entry => match entry with
+      | some (.local actual, ty) => if actual == index then some ty else none
+      | _ => none) | throwError "missing local type fact"
+    return ty
+  | .record id _ => return .record id
+  | .field id index _ =>
+    let some field := (← get)[id]!.fields[index]? | throwError "unknown aggregate field"
+    return field.ty
+  | .unit => return .unit
+  | .literal _ => return .u32
+  | .byteLiteral _ => return .u8
+  | .cast target _ => return target
+  | .byteSliceLength _ => return .usize
+  | .boolean _ | .equal .. | .different .. | .less .. | .greater .. | .lessEqual .. | .greaterEqual .. | .not _ => return .bool
+
+-- Retain nominal/type reconstruction before admitting the two fixed widths.
+-- This checks only already reified operands, not general source preservation.
+private def matcherScalar (discrType : Expr) : ExportM Scalar := do
+  let ty ← scalar discrType
+  match ty with
+  | .u8 | .u32 => return ty
+  | _ => throwError "expected u8/u32 matcher"
+private def checkMatcherSubject (ctx : List (Option (ScalarExpr × Scalar)))
+    (subject : ScalarExpr) (ty : Scalar) : ExportM Unit := do
+  AeneasScalarMatcher.requireSubject (← operandType ctx subject) ty
+
+-- Eta expansion preserves the sequencing of bind. Tuple destructuring is then
+-- normalized by the explicit, pure Aeneas uncurry rule below.
+private def continuationLambda (alpha continuation : Expr) : Expr :=
+  let continuation := continuation.consumeMData.headBeta
+  if continuation.isLambda then continuation
+  else .lam `_bound alpha
+    (mkApp (continuation.liftLooseBVars 0 1) (.bvar 0)) .default
+private def uncurryApplication (e : Expr) : Option Expr :=
+  if head e ``Aeneas.Std.uncurry 5 then
+    let args := e.getAppArgs
+    some (mkApp2 args[3]! (mkProj ``Prod 0 args[4]!) (mkProj ``Prod 1 args[4]!)).headBeta
+  else none
+
+mutual
+private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fuel : Nat) (e : Expr) (expected : Option Scalar := none) : ExportM ScalarExpr := do
+  if fuel == 0 then throwError "scalar expression depth exceeded"
+  let e := e.consumeMData
+  if let .bvar i := e then
+    let some (some value) := ctx[i]? | throwError "out-of-scope or unsupported scalar value"
+    if let some (.record id) := expected then
+      if let .record actual := value.2 then
+        unless actual == id do throwError "nominal expression type mismatch"
+      if let .unit := value.2 then
+        if (← get)[id]!.erased then return .record id []
+    return value.1
+  if let .letE _ ty value body _ := e then
+    let ty ← scalar ty
+    let value ← expression ctx (fuel-1) value (some ty)
+    unless isPlace value do throwError "expression let requires an immutable place"
+    return ← expression (some (value,ty) :: ctx) (fuel-1) body expected
+  if e == mkConst ``Unit.unit then
+    if let some (.record id) := expected then
+      if (← get)[id]!.erased then return .record id []
+    return .unit
+  if e == mkConst ``Bool.true then return .boolean true
+  if e == mkConst ``Bool.false then return .boolean false
+  if head e ``Aeneas.Std.U8.ofNat 2 then
+    let n := e.getAppArgs[0]!
+    let n := if head n ``OfNat.ofNat 3 then n.getAppArgs[1]! else n
+    let .lit (.natVal n) := n | throwError "expected u8 literal"
+    if h : n < 256 then return .byteLiteral ⟨n,h⟩ else throwError "u8 literal out of range"
+  if head e ``Aeneas.Std.Slice.len 2 then
+    unless (← scalar e.getAppArgs[0]!) == .u8 do throwError "expected Slice U8 length element"
+    let slice ← expression ctx (fuel-1) e.getAppArgs[1]! (some .bytes)
+    unless (← operandType ctx slice) == .bytes do throwError "expected Slice U8 length operand"
+    return .byteSliceLength slice
+  if head e ``Aeneas.Std.UScalar.cast 3 then
+    let args := e.getAppArgs
+    unless args[0]! == mkConst ``Aeneas.Std.UScalarTy.U8 || args[0]! == mkConst ``Aeneas.Std.UScalarTy.U32 do
+      throwError "unsupported fixed unsigned cast source"
+    let target ← if args[1]! == mkConst ``Aeneas.Std.UScalarTy.U8 then pure Scalar.u8
+      else if args[1]! == mkConst ``Aeneas.Std.UScalarTy.U32 then pure Scalar.u32
+      else if args[1]! == mkConst ``Aeneas.Std.UScalarTy.Usize then do
+        unless args[0]! == mkConst ``Aeneas.Std.UScalarTy.U32 && (← read).sourceTarget.isSome do
+          throwError "usize cast requires source provenance and u32 input"
+        pure Scalar.usize
+      else throwError "unsupported fixed unsigned cast target"
+    return .cast target (← expression ctx (fuel-1) args[2]!)
+  if head e ``Aeneas.Std.U32.ofNat 2 then
+    let n := e.getAppArgs[0]!
+    let n := if head n ``OfNat.ofNat 3 then n.getAppArgs[1]! else n
+    let .lit (.natVal n) := n | throwError "expected u32 literal"
+    if h : n < 4294967296 then return .literal ⟨n,h⟩ else throwError "u32 literal out of range"
+  let a := e.getAppArgs
+  if head e ``Bool.not 1 then return .not (← expression ctx (fuel-1) a[0]!)
+  if head e ``BEq.beq 4 then return .equal (← expression ctx (fuel-1) a[2]!) (← expression ctx (fuel-1) a[3]!)
+  if head e ``bne 4 then return .different (← expression ctx (fuel-1) a[2]!) (← expression ctx (fuel-1) a[3]!)
+  if head e ``Decidable.decide 2 then return ← proposition ctx (fuel-1) a[0]!
+  if head e ``Prod.mk 4 then
+    let .record id ← scalar (mkApp2 (mkConst ``Prod [.zero,.zero]) a[0]! a[1]!)
+      | throwError "expected product constructor type"
+    let fields := (← get)[id]!.fields
+    return .record id [← expression ctx (fuel-1) a[2]! (some fields[0]!.ty),
+      ← expression ctx (fuel-1) a[3]! (some fields[1]!.ty)]
+  if head e ``Prod.fst 3 || head e ``Prod.snd 3 then
+    let .record id ← scalar (mkApp2 (mkConst ``Prod [.zero,.zero]) a[0]! a[1]!)
+      | throwError "expected product projection type"
+    return .field id (if head e ``Prod.fst 3 then 0 else 1)
+      (← expression ctx (fuel-1) a[2]! (some (.record id)))
+  if let .proj structureName index base := e then
+    if structureName == ``Prod then
+      let operand ← expression ctx (fuel-1) base
+      let .record id ← operandType ctx operand | throwError "expected product place"
+      let layout := (← get)[id]!
+      unless layout.product && index < 2 do throwError "invalid product projection"
+      return .field id index operand
+    let .record id ← scalar (mkConst structureName) | throwError "expected nominal projection"
+    return .field id index (← expression ctx (fuel-1) base (some (.record id)))
+  if let .const declName [] := e.getAppFn then
+    let env ← getEnv
+    if let some projection := env.getProjectionFnInfo? declName then
+      unless projection.numParams == 0 && !projection.fromClass && a.size == 1 do
+        throwError "unsupported parameterized projection {declName}, params={projection.numParams}, class={projection.fromClass}, arity={a.size}"
+      let .ctorInfo ctor ← getConstInfo projection.ctorName | throwError "expected ctor"
+      let .record id ← scalar (mkConst ctor.induct) | throwError "expected record"
+      return .field id projection.i (← expression ctx (fuel-1) a[0]! (some (.record id)))
+    if let .ctorInfo ctor ← getConstInfo declName then
+      let .record id ← scalar (mkConst ctor.induct) | throwError "expected record ctor"
+      unless a.size == ctor.numFields do throwError "functional ctor field count"
+      let layout := (← get)[id]!
+      return .record id (← a.toList.zipIdx.mapM (fun (arg,index) => expression ctx (fuel-1) arg (some layout.fields[index]!.ty)))
+  throwError "unsupported scalar expression: {repr e}"
+private partial def proposition (ctx : List (Option (ScalarExpr × Scalar))) (fuel : Nat) (e : Expr) : ExportM ScalarExpr := do
+  if fuel == 0 then throwError "scalar proposition depth exceeded"
+  let e := e.consumeMData
+  let a := e.getAppArgs
+  if e == mkConst ``True then return .boolean true
+  if e == mkConst ``False then return .boolean false
+  if head e ``Not 1 then return .not (← proposition ctx (fuel-1) a[0]!)
+  if head e ``Eq 3 || head e ``Ne 3 then
+    if a[0]! == mkSort .zero then
+      let left ← proposition ctx (fuel-1) a[1]!
+      let right ← proposition ctx (fuel-1) a[2]!
+      return if head e ``Eq 3 then .equal left right else .different left right
+    if head e ``Eq 3 && a[0]! == mkConst ``Bool && a[2]! == mkConst ``Bool.true then
+      return ← expression ctx (fuel-1) a[1]!
+    let left ← expression ctx (fuel-1) a[1]!
+    let right ← expression ctx (fuel-1) a[2]!
+    return if head e ``Eq 3 then .equal left right else .different left right
+  if head e ``LT.lt 4 then return .less (← expression ctx (fuel-1) a[2]!) (← expression ctx (fuel-1) a[3]!)
+  if head e ``GT.gt 4 then return .greater (← expression ctx (fuel-1) a[2]!) (← expression ctx (fuel-1) a[3]!)
+  if head e ``LE.le 4 then return .lessEqual (← expression ctx (fuel-1) a[2]!) (← expression ctx (fuel-1) a[3]!)
+  if head e ``GE.ge 4 then return .greaterEqual (← expression ctx (fuel-1) a[2]!) (← expression ctx (fuel-1) a[3]!)
+  throwError "unsupported scalar proposition: {e}"
+end
+private def condition (ctx : List (Option (ScalarExpr × Scalar))) (fuel : Nat) (e : Expr) : ExportM Condition := do
+  let e := e.consumeMData
+  let a := e.getAppArgs
+  if head e ``Eq 3 && a[0]! == mkConst ``Bool && a[2]! == mkConst ``Bool.true then
+    return .atom (← expression ctx fuel a[1]!)
+  if head e ``LT.lt 4 then return .less (← expression ctx fuel a[2]!) (← expression ctx fuel a[3]!)
+  if head e ``GT.gt 4 then return .greater (← expression ctx fuel a[2]!) (← expression ctx fuel a[3]!)
+  return .atom (← proposition ctx fuel e)
+-- Aeneas may combine conditional assertions into pure Boolean formulas. Keep
+-- those formulas as control flow: no new scalar operation or eager effectful
+-- evaluation is introduced. Atomic predicates keep their existing encoding.
+private partial def compoundPredicate (e : Expr) (fuel := 64) : Bool :=
+  if fuel == 0 then false else
+  let e := e.consumeMData
+  if head e ``Or 2 || head e ``And 2 || head e ``Bool.or 2 || head e ``Bool.and 2 then true
+  else if head e ``Not 1 || head e ``Bool.not 1 || head e ``Decidable.decide 2 then
+    compoundPredicate e.getAppArgs[0]! (fuel-1)
+  else if head e ``Eq 3 && e.getAppArgs[0]! == mkConst ``Bool &&
+      e.getAppArgs[2]! == mkConst ``Bool.true then compoundPredicate e.getAppArgs[1]! (fuel-1)
+  else false
+private partial def branchPredicate {α : Type} (branch : Condition → α → α → α)
+    (ctx : List (Option (ScalarExpr × Scalar))) (fuel : Nat) (e : Expr) (yes no : α)
+    (assertion := false) (boolean := false) : ExportM α := do
+  if fuel == 0 then throwError "functional predicate depth exceeded"
+  let e := e.consumeMData
+  let a := e.getAppArgs
+  if !compoundPredicate e fuel then
+    let leaf ← if boolean then pure (.atom (← expression ctx fuel e))
+      else if assertion then pure (.atom (← proposition ctx fuel e))
+      else condition ctx fuel e
+    return branch leaf yes no
+  if (boolean && head e ``Bool.or 2) || (!boolean && head e ``Or 2) then
+    let rest ← branchPredicate branch ctx (fuel-1) a[1]! yes no assertion boolean
+    return ← branchPredicate branch ctx (fuel-1) a[0]! yes rest assertion boolean
+  if (boolean && head e ``Bool.and 2) || (!boolean && head e ``And 2) then
+    let rest ← branchPredicate branch ctx (fuel-1) a[1]! yes no assertion boolean
+    return ← branchPredicate branch ctx (fuel-1) a[0]! rest no assertion boolean
+  if (boolean && head e ``Bool.not 1) || (!boolean && head e ``Not 1) then
+    return ← branchPredicate branch ctx (fuel-1) a[0]! no yes assertion boolean
+  if boolean && head e ``Decidable.decide 2 then
+    return ← branchPredicate branch ctx (fuel-1) a[0]! yes no assertion false
+  if !boolean && head e ``Eq 3 && a[0]! == mkConst ``Bool && a[2]! == mkConst ``Bool.true then
+    return ← branchPredicate branch ctx (fuel-1) a[1]! yes no assertion true
+  throwError "unsupported compound functional predicate: {e}"
+
+private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals fuel : Nat) (e : Expr) (returning := false) (calls := false) (expected : Option Scalar := none) : ExportM Tree := do
+  if fuel == 0 then throwError "functional tree depth exceeded"
+  let e := e.consumeMData
+  let a := e.getAppArgs
+  if head e ``Aeneas.Std.Slice.index_usize 3 then
+    unless (← scalar a[0]!) == .u8 do throwError "expected Slice U8 index element"
+    let slice ← expression ctx (fuel-1) a[1]! (some .bytes)
+    let index ← expression ctx (fuel-1) a[2]! (some .usize)
+    unless (← operandType ctx slice) == .bytes && (← operandType ctx index) == .usize do
+      throwError "slice index operand type mismatch"
+    return .byteSliceGet slice index
+  if let some body := uncurryApplication e then
+    return ← reify ctx locals (fuel-1) body returning calls expected
+  if let .letE _ ty value body _ := e then
+    let ty ← scalar ty
+    return .bind ty (.ret (← expression ctx fuel value (some ty))) (← reify (some (.local locals,ty) :: ctx) (locals+1) (fuel-1) body returning calls expected)
+  if head e ``ite 5 then
+    return ← branchPredicate Tree.branch ctx fuel a[1]!
+      (← reify ctx locals (fuel-1) a[3]! returning calls expected)
+      (← reify ctx locals (fuel-1) a[4]! returning calls expected)
+  if let some matcher ← matchMatcherApp? e then
+    AeneasScalarMatcher.requireShape matcher.numParams matcher.numDiscrs matcher.remaining.size matcher.alts.size false
+    let info ← getConstInfo matcher.matcherName
+    let .forallE _ _ rest _ := info.type | throwError "expected matcher motive"
+    let .forallE _ discrType rest _ := rest | throwError "expected matcher discriminant"
+    let ty ← matcherScalar discrType
+    let subject ← expression ctx fuel matcher.discrs[0]! (some ty)
+    checkMatcherSubject ctx subject ty
+    let mut rest := rest
+    let mut cases : List (ScalarExpr × Tree) := []
+    let mut fallback : Option Tree := none
+    for i in [:matcher.alts.size] do
+      let .forallE _ altType next _ := rest | throwError "missing matcher alternative type"
+      let .forallE _ binderType patternType _ := altType | throwError "unsupported matcher alternative"
+      let .lam _ _ body .default := matcher.alts[i]! | throwError "expected explicit matcher alternative"
+      unless patternType.getAppFn == .bvar (i+2) && patternType.getAppNumArgs == 1 do
+        throwError "unsupported dependent matcher pattern"
+      let pattern := patternType.getAppArgs[0]!
+      if i+1 == matcher.alts.size then
+        unless (← isDefEq binderType discrType) do throwError "expected scalar fallback binder"
+        unless pattern == .bvar 0 do throwError "expected exhaustive scalar fallback"
+        fallback := some (← reify (some (subject,ty) :: ctx) locals (fuel-1) body returning calls expected)
+      else
+        unless ← isDefEq binderType (mkConst ``Unit) do throwError "expected unit-thunk literal alternative"
+        cases := cases ++ [(← AeneasScalarMatcher.patternLiteral ty pattern, ← reify (none :: ctx) locals (fuel-1) body returning calls expected)]
+      rest := next
+    let some result := fallback | throwError "missing scalar fallback"
+    return cases.foldr (fun (tag, arm) next => .branch (.atom (.equal subject tag)) arm next) result
+  if returning then return .ret (← expression ctx fuel e expected)
+  if head e ``Aeneas.Std.lift 2 then return ← reify ctx locals (fuel-1) a[1]! true calls (expected.or (some (← scalar a[0]!)))
+  if head e ``Aeneas.Std.Result.ok 2 then return ← reify ctx locals (fuel-1) a[1]! true calls (expected.or (some (← scalar a[0]!)))
+  if head e ``Bind.bind 6 || head e ``Aeneas.Std.bind 4 then
+    let value := if head e ``Bind.bind 6 then a[4]! else a[2]!
+    let continuation := if head e ``Bind.bind 6 then a[5]! else a[3]!
+    let alpha := if head e ``Bind.bind 6 then a[2]! else a[0]!
+    let .lam _ binderType body .default := continuationLambda alpha continuation | throwError "expected explicit scalar bind continuation"
+    if head value ``Aeneas.Std.massert 2 then
+      unless ← isDefEq binderType (mkConst ``Unit) do throwError "expected assertion unit continuation"
+      return .bind .unit
+        (← branchPredicate Tree.branch ctx fuel value.getAppArgs[0]! (.ret .unit) .assertFail true)
+        (← reify (some (.local locals,.unit) :: ctx) (locals+1) (fuel-1) body false calls expected)
+    unless ← isDefEq alpha binderType do throwError "functional bind signature mismatch"
+    let ty ← scalar alpha
+    return .bind ty (← reify ctx locals (fuel-1) value false calls (some ty)) (← reify (some (.local locals,ty) :: ctx) (locals+1) (fuel-1) body false calls expected)
+  if head e ``HAdd.hAdd 6 || head e ``HSub.hSub 6 then
+    unless (← isDefEq a[0]! (mkConst ``Aeneas.Std.U32)) && (← isDefEq a[1]! (mkConst ``Aeneas.Std.U32)) do
+      throwError "checked arithmetic is currently limited to u32"
+    let left ← expression ctx fuel a[4]!
+    let right ← expression ctx fuel a[5]!
+    return if head e ``HAdd.hAdd 6 then .add left right else .sub left right
+  if head e ``Aeneas.Std.Result.fail 2 && a[1]! == mkConst ``Aeneas.Std.Error.panic then return .panic
+  if calls then
+    let .const callee [] := e.getAppFn | throwError "expected monomorphic direct functional call"
+    let mut signature := (← getConstInfo callee).type
+    let mut arguments := []
+    for arg in a do
+      let .forallE _ ty rest .default := signature | throwError "functional call signature mismatch"
+      arguments := arguments ++ [← expression ctx fuel arg (some (← scalar ty))]
+      signature := rest.instantiate1 arg
+    return .call callee.toString arguments
+  throwError "unsupported functional operation/effect: {e}"
+private def typeTerm : Scalar → String | .unit => ".unit" | .u8 => ".u8" | .u32 => ".u32" | .usize => ".usize" | .bytes => ".bytes" | .bool => ".bool" | .record id => s!"(.record {id})"
+private def termExpr : ScalarExpr → String
+  | .unit => ".unit"
+  | .param i => s!"(.param {i})"
+  | .local i => s!"(.local {i})"
+  | .literal v => s!"(.literal ⟨{v.val}, by decide⟩)"
+  | .byteLiteral v => s!"(.byteLiteral ⟨{v.val}, by decide⟩)"
+  | .cast target value => s!"(.cast {typeTerm target} {termExpr value})"
+  | .byteSliceLength slice => s!"(.byteSliceLength {termExpr slice})"
+  | .boolean b => s!"(.boolean {b})"
+  | .equal a b => s!"(.equal {termExpr a} {termExpr b})"
+  | .different a b => s!"(.different {termExpr a} {termExpr b})"
+  | .less a b => s!"(.less {termExpr a} {termExpr b})"
+  | .greater a b => s!"(.greater {termExpr a} {termExpr b})"
+  | .lessEqual a b => s!"(.lessEqual {termExpr a} {termExpr b})"
+  | .greaterEqual a b => s!"(.greaterEqual {termExpr a} {termExpr b})"
+  | .not a => s!"(.not {termExpr a})"
+  | .record id fields => s!"(.record {id} [" ++ String.intercalate "," (fields.map termExpr) ++ "])"
+  | .field id index base => s!"(.field {id} {index} {termExpr base})"
+private def termCondition : Condition → String
+  | .atom a => s!"(.atom {termExpr a})"
+  | .less a b => s!"(.less {termExpr a} {termExpr b})"
+  | .greater a b => s!"(.greater {termExpr a} {termExpr b})"
+
+mutual
+private def term : Tree → String
+  | .ret a => s!"(.ret {termExpr a})"
+  | .add a b => s!"(.add {termExpr a} {termExpr b})"
+  | .sub a b => s!"(.sub {termExpr a} {termExpr b})"
+  | .byteSliceGet slice index => s!"(.byteSliceGet {termExpr slice} {termExpr index})"
+  | .branch c y n => s!"(.branch {termCondition c} {term y} {term n})"
+  | .bind ty value body => s!"(.bind {typeTerm ty} {term value} {term body})"
+  | .panic => ".panic"
+  | .assertFail => ".assertFail"
+  | .call callee arguments => s!"(.call {reprStr callee} [" ++ String.intercalate "," (arguments.map termExpr) ++ "])"
+  | .loop result states initial body => s!"(.loop {typeTerm result} [" ++
+      String.intercalate "," (states.map typeTerm) ++ "] [" ++
+      String.intercalate "," (initial.map termExpr) ++ "] " ++ termStep body ++ ")"
+private def termStep : LoopStep → String
+  | .cont values => "(.cont [" ++ String.intercalate "," (values.map termExpr) ++ "])"
+  | .done value => "(.done " ++ termExpr value ++ ")"
+  | .branch c yes no => s!"(.branch {termCondition c} {termStep yes} {termStep no})"
+  | .bind ty value body => s!"(.bind {typeTerm ty} {term value} {termStep body})"
+  | .panic => ".panic"
+  | .assertFail => ".assertFail"
+end
+
+private partial def typeName (records : Array RecordInfo) : Scalar → String
+  | .unit => "Unit" | .u8 => "U8" | .u32 => "U32" | .usize => "Usize" | .bytes => "(Slice U8)" | .bool => "Bool"
+  | .record id =>
+    let record := records[id]!
+    if record.product then "(" ++ typeName records record.fields[0]!.ty ++ " × " ++ typeName records record.fields[1]!.ty ++ ")"
+    else "_root_." ++ record.declName.toString
+private def valueCtor : Scalar → String | .unit => "Value.unit" | .u8 => "Value.byte" | .u32 => "Value.uint" | .usize => "Value.usize" | .bytes => "Value.bytes" | .bool => "Value.boolean" | .record id => s!"encodeRecord{id}"
+private partial def declaration (e t : Expr) (params : List Scalar := []) (calls := false) : ExportM (List Scalar × Scalar × Tree) := do
+  match e.consumeMData, t.consumeMData with
+  | .lam _ ty body .default, .forallE _ signatureTy rest .default =>
+      unless ← isDefEq ty signatureTy do throwError "source parameter signature mismatch"
+      declaration body rest (params ++ [← scalar signatureTy]) calls
+  | body, result =>
+      unless head result ``Aeneas.Std.Result 1 do throwError "expected Result scalar"
+      let resultType ← scalar result.getAppArgs[0]!
+      return (params, resultType, ← reify ((params.zipIdx).map (fun (ty,i) => some (ScalarExpr.param i,ty))).reverse 0 64 body false calls (some resultType))
+private def validName (s : String) : Bool :=
+  s.splitOn "." |>.all (fun p => !p.isEmpty && p.toList.all (fun c => c.isAscii && (c.isAlphanum || c == '_')) && !p.toList.head!.isDigit)
+mutual
+private def callees : Tree → List String
+  | .call callee _ => [callee]
+  | .branch _ yes no => callees yes ++ callees no
+  | .bind _ value body => callees value ++ callees body
+  | .loop _ _ _ body => stepCallees body
+  | _ => []
+
+private def stepCallees : LoopStep → List String
+  | .branch _ yes no => stepCallees yes ++ stepCallees no
+  | .bind _ value body => callees value ++ stepCallees body
+  | _ => []
+end
+
+private def hasLoop : Tree → Bool
+  | .loop .. => true
+  | .branch _ yes no => hasLoop yes || hasLoop no
+  | .bind _ value body => hasLoop value || hasLoop body
+  | _ => false
+
+-- Read an actual kernel theorem's right-hand side; validate that its left-hand
+-- side is this declaration applied to all binders in signature order.
+private partial def equationBody (callee : Name) (type : Expr) (depth := 0) : MetaM Expr := do
+  match type.consumeMData with
+  | .forallE binder ty rest info => return .lam binder ty (← equationBody callee rest (depth+1)) info
+  | eq =>
+      unless head eq ``Eq 3 do throwError "expected source unfolding equality"
+      let lhs := eq.getAppArgs[1]!
+      unless lhs.getAppFn == mkConst callee && lhs.getAppArgs.toList == (List.range depth).reverse.map Expr.bvar do
+        throwError "unfolding equation does not preserve source signature positions"
+      return eq.getAppArgs[2]!
+
+private inductive SourceLoopShape where
+  | leaf (sourceType : Expr) (irType : Scalar)
+  | pair (sourceType : Expr) (left right : SourceLoopShape)
+private def SourceLoopShape.sourceType : SourceLoopShape → Expr
+  | .leaf ty _ | .pair ty _ _ => ty
+private def SourceLoopShape.types : SourceLoopShape → List Scalar
+  | .leaf _ ty => [ty]
+  | .pair _ left right => left.types ++ right.types
+private partial def sourceLoopShape (ty : Expr) (fuel := 64) : ExportM SourceLoopShape := do
+  if fuel == 0 then throwError "functional loop state depth exceeded"
+  let unfolded ← withTransparency .reducible (whnf ty)
+  if head unfolded ``Prod 2 then
+    return .pair ty (← sourceLoopShape unfolded.getAppArgs[0]! (fuel-1))
+      (← sourceLoopShape unfolded.getAppArgs[1]! (fuel-1))
+  return .leaf ty (← scalar ty)
+private def SourceLoopShape.build (shape : SourceLoopShape) (offset total : Nat) : Expr × Nat :=
+  match shape with
+  | .leaf _ _ => (.bvar (total-offset-1), offset+1)
+  | .pair _ left right =>
+    let (a, offset) := left.build offset total
+    let (b, offset) := right.build offset total
+    (mkApp4 (mkConst ``Prod.mk [.zero,.zero]) left.sourceType right.sourceType a b, offset)
+-- Reduce tuple projections without delta-reducing scalar literals/operators
+-- into their implementation representations before the scalar reifier sees them.
+private partial def loopProjection (e : Expr) : Expr :=
+  let e := e.consumeMData.headBeta
+  match e with
+  | .proj ``Prod index base =>
+    let base := loopProjection base
+    if head base ``Prod.mk 4 then loopProjection base.getAppArgs[index+2]!
+    else mkProj ``Prod index base
+  | _ =>
+    if head e ``Prod.fst 3 then loopProjection (mkProj ``Prod 0 e.getAppArgs[2]!)
+    else if head e ``Prod.snd 3 then loopProjection (mkProj ``Prod 1 e.getAppArgs[2]!)
+    else e
+private partial def flattenLoopValue (shape : SourceLoopShape)
+    (ctx : List (Option (ScalarExpr × Scalar))) (fuel : Nat) (value : Expr) : ExportM (List ScalarExpr) := do
+  match shape with
+  | .leaf _ ty =>
+    return [← expression ctx fuel (loopProjection value) (some ty)]
+  | .pair _ left right =>
+    return (← flattenLoopValue left ctx fuel (mkProj ``Prod 0 value)) ++
+      (← flattenLoopValue right ctx fuel (mkProj ``Prod 1 value))
+
+private partial def reifyLoopStep (shape : SourceLoopShape) (result : Scalar)
+    (ctx : List (Option (ScalarExpr × Scalar))) (locals fuel : Nat) (e : Expr) : ExportM LoopStep := do
+  if fuel == 0 then throwError "functional loop step depth exceeded"
+  let e := e.consumeMData.headBeta
+  let a := e.getAppArgs
+  if let some body := uncurryApplication e then
+    return ← reifyLoopStep shape result ctx locals (fuel-1) body
+  if let .letE _ ty value body _ := e then
+    let unfolded ← withTransparency .reducible (whnf ty)
+    if head unfolded ``Prod 2 then
+      return ← reifyLoopStep shape result ctx locals (fuel-1) (body.instantiate1 value)
+    let ty ← scalar ty
+    return .bind ty (.ret (← expression ctx fuel value (some ty)))
+      (← reifyLoopStep shape result (some (.local locals,ty) :: ctx) (locals+1) (fuel-1) body)
+  if head e ``ite 5 then
+    return ← branchPredicate LoopStep.branch ctx fuel a[1]!
+      (← reifyLoopStep shape result ctx locals (fuel-1) a[3]!)
+      (← reifyLoopStep shape result ctx locals (fuel-1) a[4]!)
+  if let some matcher ← matchMatcherApp? e then
+    AeneasScalarMatcher.requireShape matcher.numParams matcher.numDiscrs matcher.remaining.size matcher.alts.size true
+    let info ← getConstInfo matcher.matcherName
+    let .forallE _ _ rest _ := info.type | throwError "expected loop matcher motive"
+    let .forallE _ discrType rest _ := rest | throwError "expected loop matcher discriminant"
+    let ty ← matcherScalar discrType
+    let subject ← expression ctx fuel matcher.discrs[0]! (some ty)
+    checkMatcherSubject ctx subject ty
+    let mut rest := rest
+    let mut cases : List (ScalarExpr × LoopStep) := []
+    let mut fallback : Option LoopStep := none
+    for i in [:matcher.alts.size] do
+      let .forallE _ altType next _ := rest | throwError "missing loop matcher alternative type"
+      let .forallE _ binderType patternType _ := altType | throwError "unsupported loop matcher alternative"
+      let .lam _ _ body .default := matcher.alts[i]! | throwError "expected explicit loop matcher alternative"
+      unless patternType.getAppFn == .bvar (i+2) && patternType.getAppNumArgs == 1 do
+        throwError "unsupported dependent loop pattern"
+      let pattern := patternType.getAppArgs[0]!
+      if i+1 == matcher.alts.size then
+        unless ← isDefEq binderType discrType do throwError "expected loop scalar fallback"
+        unless pattern == .bvar 0 do throwError "expected exhaustive loop fallback"
+        fallback := some (← reifyLoopStep shape result (some (subject,ty) :: ctx) locals (fuel-1) body)
+      else
+        unless ← isDefEq binderType (mkConst ``Unit) do throwError "expected unit-thunk loop alternative"
+        cases := cases ++ [(← AeneasScalarMatcher.patternLiteral ty pattern,
+          ← reifyLoopStep shape result (none :: ctx) locals (fuel-1) body)]
+      rest := next
+    let some otherwise := fallback | throwError "missing loop scalar fallback"
+    return cases.foldr (fun (tag,arm) next => .branch (.atom (.equal subject tag)) arm next) otherwise
+  if head e ``Aeneas.Std.Result.ok 2 then
+    let value := a[1]!.consumeMData.headBeta
+    if head value ``Aeneas.Std.ControlFlow.cont 3 then
+      return .cont (← flattenLoopValue shape ctx fuel value.getAppArgs[2]!)
+    if head value ``Aeneas.Std.ControlFlow.done 3 then
+      return .done (← expression ctx fuel value.getAppArgs[2]! (some result))
+    throwError "expected explicit loop continuation/completion"
+  if head e ``Bind.bind 6 || head e ``Aeneas.Std.bind 4 then
+    let value := if head e ``Bind.bind 6 then a[4]! else a[2]!
+    let continuation := if head e ``Bind.bind 6 then a[5]! else a[3]!
+    let alpha := if head e ``Bind.bind 6 then a[2]! else a[0]!
+    let .lam _ binderType body .default := continuationLambda alpha continuation | throwError "expected explicit loop bind continuation"
+    if head value ``Aeneas.Std.massert 2 then
+      unless ← isDefEq binderType (mkConst ``Unit) do throwError "expected assertion unit continuation in loop"
+      return .bind .unit
+        (← branchPredicate Tree.branch ctx fuel value.getAppArgs[0]! (.ret .unit) .assertFail true)
+        (← reifyLoopStep shape result (some (.local locals,.unit) :: ctx) (locals+1) (fuel-1) body)
+    unless ← isDefEq alpha binderType do throwError "loop bind signature mismatch"
+    let ty ← scalar alpha
+    return .bind ty (← reify ctx locals (fuel-1) value false true (some ty))
+      (← reifyLoopStep shape result (some (.local locals,ty) :: ctx) (locals+1) (fuel-1) body)
+  if head e ``Aeneas.Std.Result.fail 2 && a[1]! == mkConst ``Aeneas.Std.Error.panic then return .panic
+  throwError "unsupported functional loop operation/effect: {e}"
+
+private structure SourceLoopProof where
+  shape : SourceLoopShape
+  helper : Name
+  equation : Name
+  arguments : List ScalarExpr
+  result : Scalar
+  initial : List ScalarExpr
+  step : LoopStep
+  matchers : List Name
+
+-- Pinned Aeneas emits one named local body helper per loop header. Discover it
+-- from the elaborated callback and its Result/ControlFlow type, never from a
+-- benchmark name or a fixed number/order of state and captured parameters.
+private def reifyLoopHeader (moduleName : Name) (parameters : List Scalar)
+    (result : Scalar) (e : Expr) : ExportM (Tree × SourceLoopProof) := do
+  unless head e ``Aeneas.Std.loop 4 do throwError "expected Aeneas loop header"
+  let args := e.getAppArgs
+  let shape ← sourceLoopShape args[0]!
+  let env ← getEnv
+  let mut candidates : List Name := []
+  for used in args[2]!.getUsedConstants do
+    if let some owner := env.getModuleIdxFor? used then
+      if env.header.moduleNames[owner.toNat]? == some moduleName then
+        let info ← getConstInfo used
+        if info.levelParams.isEmpty then
+          let mut resultType := info.type
+          while let .forallE _ _ body _ := resultType do resultType := body
+          if head resultType ``Aeneas.Std.Result 1 &&
+              head resultType.getAppArgs[0]! ``Aeneas.Std.ControlFlow 2 then
+            candidates := candidates ++ [used]
+  let [helper] := candidates | throwError "expected one local monomorphic loop body helper"
+  let count := shape.types.length
+  unless count ≤ 256 do throwError "functional loop state budget exceeded"
+  let packed := (shape.build 0 count).1
+  let mut applied := (mkApp (args[2]!.liftLooseBVars 0 count) packed).headBeta
+  for _ in [:32] do
+    if applied.getAppFn == mkConst helper then break
+    if let some unfolded ← unfoldDefinition? applied (ignoreTransparency := true) then
+      applied := unfolded.consumeMData.headBeta
+    else
+      let reduced ← withTransparency .reducible (whnf applied)
+      if reduced == applied then throwError "unsupported loop callback normalization"
+      applied := reduced
+  unless applied.getAppFn == mkConst helper do throwError "unsupported loop callback application"
+  let outer := ((parameters.zipIdx).map (fun (ty,i) => some (ScalarExpr.param i,ty))).reverse
+  let ctx := ((shape.types.zipIdx).map (fun (ty,i) => some (ScalarExpr.local i,ty))).reverse ++ outer
+  let mut signature := (← getConstInfo helper).type
+  let mut operands := []
+  let mut normalized := #[]
+  for arg in applied.getAppArgs do
+    let .forallE _ ty rest .default := signature | throwError "loop body helper signature mismatch"
+    let arg := loopProjection arg
+    operands := operands ++ [← expression ctx 64 arg (some (← scalar ty))]
+    normalized := normalized.push arg
+    signature := rest.instantiate1 arg
+  let expected := mkApp (mkConst ``Aeneas.Std.Result [.zero])
+    (mkApp2 (mkConst ``Aeneas.Std.ControlFlow [.zero,.zero]) args[0]! args[1]!)
+  unless ← isDefEq signature expected do throwError "loop body state/result signature mismatch"
+  let some equation ← getUnfoldEqnFor? helper (nonRec := true) | throwError "loop body has no unfolding theorem"
+  let body ← equationBody helper (← getConstInfo equation).type
+  let mut matchers := []
+  for used in body.getUsedConstants do
+    if (← getMatcherInfo? used).isSome then matchers := matchers ++ [used]
+  let step ← reifyLoopStep shape result ctx count 64 (mkAppN body normalized).headBeta
+  let initial ← flattenLoopValue shape outer 64 args[3]!
+  return (.loop result shape.types initial step,
+    ⟨shape, helper, equation, operands, result, initial, step, matchers⟩)
+
+-- Keep ordinary scalar export unchanged. Closed units may additionally admit
+-- pinned Aeneas named loop headers, with proof metadata retained for the
+-- independent source-certificate producer. This is not an unchecked export path.
+private partial def declarationWithLoops (moduleName : Name) (e t : Expr)
+    (params : List Scalar := []) : ExportM (List Scalar × Scalar × Tree × Option SourceLoopProof) := do
+  match e.consumeMData, t.consumeMData with
+  | .lam _ ty body .default, .forallE _ signatureTy rest .default =>
+      unless ← isDefEq ty signatureTy do throwError "source parameter signature mismatch"
+      declarationWithLoops moduleName body rest (params ++ [← scalar signatureTy])
+  | body, result =>
+      unless head result ``Aeneas.Std.Result 1 do throwError "expected Result scalar"
+      let resultType ← scalar result.getAppArgs[0]!
+      if head body ``Aeneas.Std.loop 4 then
+        let (tree, proof) ← reifyLoopHeader moduleName params resultType body
+        return (params, resultType, tree, some proof)
+      let tree ← reify ((params.zipIdx).map (fun (ty,i) => some (ScalarExpr.param i,ty))).reverse
+        0 64 body false true (some resultType)
+      return (params, resultType, tree, none)
+
+private structure ClosedDeclaration where
+  callee : String
+  parameters : List Scalar
+  result : Scalar
+  tree : Tree
+  equation : Name
+  matchers : List Name
+  loopInfo : Option SourceLoopProof
+
+-- Decode only exact aggregate layouts when resolving actual source calls.
+private partial def decodePattern (records : Array RecordInfo) (ty : Scalar) (stem : String) (fuel := 256) : IO (String × String) := do
+  if fuel == 0 then throw (IO.userError "record codec depth exceeded")
+  match ty with
+  | .record id =>
+      let record := records[id]!
+      let fields ← record.fields.toList.zipIdx |>.mapM (fun (field,index) => decodePattern records field.ty s!"{stem}f{index}" (fuel-1))
+      return (s!"(Value.record {id} [" ++ String.intercalate "," (fields.map Prod.fst) ++ "])",
+        "(_root_." ++ record.ctor.toString ++ " " ++ String.intercalate " " (fields.map Prod.snd) ++ ")")
+  | _ => return (s!"({valueCtor ty} {stem})", stem)
+private def codecDefinitions (records : Array RecordInfo) : IO String := do
+  let mut emitted : List Nat := []
+  let mut code := ""
+  while emitted.length < records.size do
+    let before := emitted.length
+    for id in [:records.size] do
+      let record := records[id]!
+      let ready := record.fields.all (fun f => match f.ty with | .record nested => emitted.contains nested | _ => true)
+      if !emitted.contains id && ready then
+        let values := record.fields.toList.map (fun f => valueCtor f.ty ++ " (_root_." ++ f.projection.toString ++ " value)")
+        let binder := if record.fields.isEmpty then "_value" else "value"
+        code := code ++ s!"def encodeRecord{id} ({binder} : {typeName records (.record id)}) : Value := Value.record {id} [" ++ String.intercalate "," values ++ "]\n"
+        emitted := emitted ++ [id]
+    if emitted.length == before then throw (IO.userError "cyclic record codecs")
+  return code
+private def layoutTerms (records : Array RecordInfo) : String :=
+  "[" ++ String.intercalate "," (records.toList.map (fun r => "(" ++ reprStr r.declName.toString ++ ",[" ++
+    String.intercalate "," (r.fields.toList.map (fun f => "(" ++ reprStr f.label ++ "," ++ typeTerm f.ty ++ ")")) ++ "])")) ++ "]"
+
+private partial def hasProduct (records : Array RecordInfo) (ty : Scalar) (fuel := 257) : Bool :=
+  if fuel == 0 then true else
+  match ty with
+  | .record id => records[id]!.product || records[id]!.fields.any (fun field => hasProduct records field.ty (fuel-1))
+  | _ => false
+
+private partial def needsZeroCases (records : Array RecordInfo) (ty : Scalar) (fuel := 256) : Bool :=
+  if fuel == 0 then false else match ty with
+  | .record id => records[id]!.fields.isEmpty || records[id]!.fields.any (fun f => needsZeroCases records f.ty (fuel-1))
+  | _ => false
+private partial def calleeProof (records : Array RecordInfo) (bindings : List (Scalar × String)) (indent := 2) : String :=
+  let pad := String.ofList (List.replicate indent ' ')
+  match bindings with
+  | [] => pad ++ "rfl\n"
+  | (ty,stem) :: rest =>
+    if !needsZeroCases records ty then calleeProof records rest indent else
+    match ty with
+    | .record id =>
+      let record := records[id]!
+      if record.fields.isEmpty then pad ++ "cases " ++ stem ++ "\n" ++ calleeProof records rest indent else
+      let fields := record.fields.toList.zipIdx.map (fun (field,index) => (field.ty,s!"{stem}f{index}"))
+      pad ++ "cases " ++ stem ++ " with\n" ++ pad ++ "| " ++ record.ctor.getString! ++ " " ++
+        String.intercalate " " (fields.map Prod.snd) ++ " =>\n" ++ calleeProof records (fields ++ rest) (indent+2)
+    | _ => calleeProof records rest indent
+
+-- Each encoder application is checked against its literal bytes once. Parent
+-- witnesses rewrite child equalities instead of normalizing their IR again.
+private structure EncodingState where
+  next : Nat := 0
+  code : String := ""
+private def stringTerm (value : String) : String :=
+  "(String.ofList [" ++ String.intercalate "," (value.toList.map (fun c => s!"Char.ofNat {c.toNat}")) ++ "])"
+private def byteWitness (lhs bytes rule : String) (children : List String) : StateM EncodingState String := do
+  let currentState : EncodingState ← get
+  let witnessName := s!"bytes_chunk{currentState.next}"
+  let proofText := if rule.isEmpty then "by rfl\n" else
+    "by\n  byte_node " ++ rule ++ " [" ++ String.intercalate "," children ++ "]\n"
+  set ({ next := currentState.next+1, code := currentState.code ++ s!"theorem {witnessName} : {lhs} = {stringTerm bytes} := {proofText}" } : EncodingState)
+  return witnessName
+private partial def bytesExpr (e : ScalarExpr) : StateM EncodingState String := do
+  let (rule, children) ← match e with
+    | .equal a b => pure ("encodeExpr_equal_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .different a b => pure ("encodeExpr_different_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .less a b => pure ("encodeExpr_less_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .greater a b => pure ("encodeExpr_greater_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .lessEqual a b => pure ("encodeExpr_lessEqual_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .greaterEqual a b => pure ("encodeExpr_greaterEqual_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .cast _ value => pure ("encodeExpr_cast_bytes", [← bytesExpr value])
+    | .byteSliceLength slice => pure ("encodeExpr_byteSliceLength_bytes", [← bytesExpr slice])
+    | .not a => pure ("encodeExpr_not_bytes", [← bytesExpr a])
+    | .field _ _ base => pure ("encodeExpr_field_bytes", [← bytesExpr base])
+    | .record _ fields => pure ("encodeExpr_record_bytes", ← fields.mapM bytesExpr)
+    | _ => pure ("", [])
+  byteWitness ("encodeExpr " ++ termExpr e) (encodeExpr e) rule children
+private def bytesCondition (condition : Condition) : StateM EncodingState String := do
+  let (rule,children) ← match condition with
+    | .atom e => pure ("encodeCondition_atom_bytes", [← bytesExpr e])
+    | .less a b => pure ("encodeCondition_less_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .greater a b => pure ("encodeCondition_greater_bytes", [← bytesExpr a, ← bytesExpr b])
+  byteWitness ("encodeCondition " ++ termCondition condition) (encodeCondition condition) rule children
+mutual
+private partial def bytesTree (tree : Tree) : StateM EncodingState String := do
+  let (rule,children) ← match tree with
+    | .ret e => pure ("encode_ret_bytes", [← bytesExpr e])
+    | .add a b => pure ("encode_add_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .sub a b => pure ("encode_sub_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .byteSliceGet slice index => pure ("encode_byteSliceGet_bytes", [← bytesExpr slice, ← bytesExpr index])
+    | .branch condition yes no => pure ("encode_branch_bytes", [← bytesCondition condition, ← bytesTree yes, ← bytesTree no])
+    | .bind _ value body => pure ("encode_bind_bytes", [← bytesTree value, ← bytesTree body])
+    | .call _ arguments => pure ("encode_call_bytes", ← arguments.mapM bytesExpr)
+    | .loop _ _ initial body => pure ("encode_loop_bytes", (← initial.mapM bytesExpr) ++ [← bytesStep body])
+    | _ => pure ("", [])
+  byteWitness ("encode " ++ term tree) (encode tree) rule children
+
+private partial def bytesStep (step : LoopStep) : StateM EncodingState String := do
+  let (rule,children) ← match step with
+    | .cont values => pure ("encodeStep_cont_bytes", ← values.mapM bytesExpr)
+    | .done value => pure ("encodeStep_done_bytes", [← bytesExpr value])
+    | .branch condition yes no => pure ("encodeStep_branch_bytes", [← bytesCondition condition, ← bytesStep yes, ← bytesStep no])
+    | .bind _ value body => pure ("encodeStep_bind_bytes", [← bytesTree value, ← bytesStep body])
+    | _ => pure ("", [])
+  byteWitness ("encodeStep " ++ termStep step) (encodeStep step) rule children
+end
+
+-- These strings are untrusted proof proposals. Only the separately checked
+-- certificate admits a document; reification or successful printing is not a
+-- source-equivalence argument.
+private def SourceLoopShape.typeText (records : Array RecordInfo) : SourceLoopShape → String
+  | .leaf _ ty => typeName records ty
+  | .pair _ left right => "(" ++ left.typeText records ++ " × " ++ right.typeText records ++ ")"
+private def SourceLoopShape.packText (shape : SourceLoopShape) (values : List String)
+    (offset := 0) : String × Nat :=
+  match shape with
+  | .leaf _ _ => (values[offset]!, offset+1)
+  | .pair _ left right =>
+    let (a, offset) := left.packText values offset
+    let (b, offset) := right.packText values offset
+    ("(" ++ a ++ "," ++ b ++ ")", offset)
+private partial def sourceOperand (records : Array RecordInfo) (params locals : List String) : ScalarExpr → String
+  | .unit => "()"
+  | .param i => params[i]!
+  | .local i => locals[i]!
+  | .literal n => s!"({n.val}#u32)"
+  | .byteLiteral n => s!"({n.val}#u8)"
+  | .byteSliceLength slice => "(Aeneas.Std.Slice.len " ++ sourceOperand records params locals slice ++ ")"
+  | .cast target value => "(Aeneas.Std.UScalar.cast " ++ (match target with | .u8 => ".U8" | .u32 => ".U32" | .usize => ".Usize" | _ => "unsupported") ++ " " ++ sourceOperand records params locals value ++ ")"
+  | .boolean b => if b then "true" else "false"
+  | .equal a b => "(" ++ sourceOperand records params locals a ++ " == " ++ sourceOperand records params locals b ++ ")"
+  | .different a b => "(" ++ sourceOperand records params locals a ++ " != " ++ sourceOperand records params locals b ++ ")"
+  | .less a b => "(decide (" ++ sourceOperand records params locals a ++ " < " ++ sourceOperand records params locals b ++ "))"
+  | .greater a b => "(decide (" ++ sourceOperand records params locals a ++ " > " ++ sourceOperand records params locals b ++ "))"
+  | .lessEqual a b => "(decide (" ++ sourceOperand records params locals a ++ " ≤ " ++ sourceOperand records params locals b ++ "))"
+  | .greaterEqual a b => "(decide (" ++ sourceOperand records params locals a ++ " ≥ " ++ sourceOperand records params locals b ++ "))"
+  | .not value => "(!" ++ sourceOperand records params locals value ++ ")"
+  | .record id fields => "(_root_." ++ records[id]!.ctor.toString ++ " " ++
+      String.intercalate " " (fields.map (sourceOperand records params locals)) ++ ")"
+  | .field id index base => "(_root_." ++ records[id]!.fields[index]!.projection.toString ++ " " ++ sourceOperand records params locals base ++ ")"
+
+private def loopProofText (records : Array RecordInfo) (index : Nat) (parameters : List Scalar)
+    (program source equation : String) (loopInfo : SourceLoopProof) (simps : List String) : IO String := do
+  let suffix := toString index
+  let stateName := "loopState" ++ suffix
+  let sourceName := "loopSource" ++ suffix
+  let decoder := "loopDecode" ++ suffix
+  let names := parameters.zipIdx.map (fun (_,i) => s!"p{i}")
+  let binders := parameters.zip names |>.map (fun (ty,stem) => s!"({stem} : {typeName records ty})")
+  let binderText := String.intercalate " " binders
+  let values := parameters.zip names |>.map (fun (ty,stem) => valueCtor ty ++ " " ++ stem)
+  let params := "[" ++ String.intercalate "," values ++ "]"
+  let locals := loopInfo.shape.types.zipIdx.map (fun (_,i) => s!"s{i}")
+  let pattern := (loopInfo.shape.packText locals).1
+  let stateType := loopInfo.shape.typeText records
+  let packed := "[" ++ String.intercalate "," (loopInfo.shape.types.zip locals |>.map (fun (ty,stem) => valueCtor ty ++ " " ++ stem)) ++ "]"
+  let sourceNames := names.map ("_" ++ ·)
+  let sourceBinders := parameters.zip sourceNames |>.map (fun (ty,stem) => s!"({stem} : {typeName records ty})")
+  let args := loopInfo.arguments.map (sourceOperand records sourceNames locals)
+  let callback := sourceName ++ " " ++ String.intercalate " " names
+  let initial := (loopInfo.shape.packText (loopInfo.initial.map (sourceOperand records names []))).1
+  let encode := valueCtor loopInfo.result
+  let (decodePattern, decoded) ← decodePattern records loopInfo.result "result"
+  let step := termStep loopInfo.step
+  let definitions :=
+    s!"def {stateName} (state : {stateType}) : List Value :=\n  match state with | {pattern} => {packed}\n" ++
+    s!"noncomputable def {sourceName} " ++ String.intercalate " " sourceBinders ++ s!" : {stateType} → Result (ControlFlow {stateType} {typeName records loopInfo.result}) :=\n  fun {pattern} => _root_.{loopInfo.helper} " ++ String.intercalate " " args ++ "\n" ++
+    s!"def {decoder} : Value → Option {typeName records loopInfo.result}\n  | {decodePattern} => some {decoded}\n  | _ => none\n" ++
+    s!"theorem {decoder}_roundtrip (value : {typeName records loopInfo.result}) : {decoder} ({encode} value) = some value := by\n" ++
+      calleeProof records [(loopInfo.result,"value")] ++
+    s!"theorem {decoder}_sound (value : Value) (result : {typeName records loopInfo.result}) (decoded : {decoder} value = some result) : {encode} result = value := by\n" ++
+      (match loopInfo.result with
+      | .record _ => "  scalar_decoder_sound value decoded " ++ decoder ++ "\n"
+      | _ => "  cases value <;> simp_all [" ++ decoder ++ "]\n")
+  let matcherCode := if loopInfo.matchers.isEmpty then "" else
+    "  simp only [" ++ sourceName ++ "]\n  scalar_expand_matchers _root_." ++ loopInfo.helper.toString ++ "\n"
+  let stepProof := s!"theorem loopStep_eq{index} {binderText} : ∀ current,\n" ++
+    s!"  evalStepCalls calls {params} ([] ++ {stateName} current) {step} =\n" ++
+    s!"    Aeneas.Std.bind ({callback} current) (fun outcome => .ok (AeneasLoopResult.mapControl {stateName} {encode} outcome)) := by\n" ++
+    "  rintro " ++ (pattern.replace "(" "⟨" |>.replace ")" "⟩") ++ "\n" ++ matcherCode ++ "  scalar_finish [" ++
+      String.intercalate "," ([stateName,sourceName,"_root_." ++ loopInfo.equation.toString,"evalStepCalls",
+        "AeneasLoopResult.mapControl","Aeneas.Std.bind_assoc"] ++ simps) ++ "]\n"
+  let proof := s!"theorem source_eq{index} {binderText} :\n  evalCalls calls {params} [] {program} =\n" ++
+    s!"    (do return {encode} (← {source})) := by\n" ++
+    "  conv_rhs => rw [_root_." ++ equation ++ "]\n" ++
+    s!"  change evalCalls calls {params} [] {term (.loop loopInfo.result loopInfo.shape.types loopInfo.initial loopInfo.step)} = AeneasLoopResult.mapResult {encode} (Aeneas.Std.loop ({callback}) {initial})\n" ++
+    s!"  exact AeneasFunctionalLoops.loop_source calls {params} [] {typeTerm loopInfo.result} [" ++
+      String.intercalate "," (loopInfo.shape.types.map typeTerm) ++ "] [" ++ String.intercalate "," (loopInfo.initial.map termExpr) ++ "] " ++ step ++
+    s!" {stateName} {encode} {decoder} {decoder}_roundtrip {decoder}_sound ({callback}) {initial} (by simp [evalArguments, evalExpr, {stateName}]) (loopStep_eq{index} " ++ String.intercalate " " names ++ ")\n" ++
+    s!"#print axioms source_eq{index}\n"
+  return definitions ++ stepProof ++ proof
+
+-- Proof construction only; unclosed goals restore state before the original fallback.
+private def sourceProofTactic (tree : Tree) (program : String) (simps : List String) : String :=
+  let fallback := "  scalar_finish [" ++ String.intercalate "," simps ++ "]\n"
+  match tree with
+  | .ret _ => "  scalar_return_finish [" ++ program ++ "] [" ++ String.intercalate "," simps ++ "]\n"
+  | _ => fallback
+
+private def exportClosed (moduleText rootsText output certificate reference : String) (nominals : Array Name := #[]) (sourceEnv : Option Environment := none)
+    (sourceTarget : Option AeneasSourceTarget.Header := none) : IO UInt32 := do
+  let roots := rootsText.splitOn ","
+  unless validName moduleText && !roots.isEmpty && roots.all validName && roots.eraseDups.length == roots.length do
+    throw (IO.userError "invalid/duplicate closed scalar roots")
+  unsafe enableInitializersExecution
+  let env ← match sourceEnv with
+    | some environment => pure environment
+    | none => importModules #[{module := moduleText.toName}] {} 0 (loadExts := true)
+  let ((entries,records),_,_) ← ((do
+    let mut pending := roots
+    let mut entries : List ClosedDeclaration := []
+    let mut index := 0
+    while index < pending.length do
+      if pending.length > 256 then throwError "functional function budget exceeded"
+      let callee := pending[index]!.toName
+      let environment ← getEnv
+      let some owner := environment.getModuleIdxFor? callee | throwError "source declaration has no imported owner"
+      unless environment.header.moduleNames[owner.toNat]? == some moduleText.toName do
+        throwError "callee is outside selected source module: {callee}"
+      let info ← getConstInfo callee
+      unless info.levelParams.isEmpty do throwError "polymorphic source declaration"
+      let some eqn ← getUnfoldEqnFor? callee (nonRec := true) | throwError "source has no unfolding theorem"
+      let body ← equationBody callee (← getConstInfo eqn).type
+      unless ← isDefEq (← inferType body) info.type do throwError "source unfolding signature mismatch"
+      let (params,result,tree,loopInfo) ← declarationWithLoops moduleText.toName body info.type
+      let mut matchers := []
+      for used in body.getUsedConstants do
+        if (← getMatcherInfo? used).isSome then matchers := matchers ++ [used]
+      entries := entries ++ [⟨callee.toString, params, result, tree, eqn, matchers, loopInfo⟩]
+      for dependency in callees tree do
+        unless validName dependency do throwError "invalid functional callee callee"
+        unless pending.contains dependency do pending := pending ++ [dependency]
+      index := index+1
+    return entries : ExportM (List ClosedDeclaration)).run ⟨nominals,sourceTarget⟩ |>.run #[]).toIO
+      {fileName := "closed functional scalar export",fileMap := default} {env := env}
+  for entry in entries.take roots.length do
+    if hasProduct records entry.result || entry.parameters.any (hasProduct records) then
+      throw (IO.userError "public product signatures are outside current admission")
+  for entry in entries.take roots.length do
+    if entry.parameters.contains .usize || entry.result == .usize || entry.result == .bytes then
+      throw (IO.userError "public Aeneas usize/slice results are outside current admission")
+  for record in records do
+    if record.fields.any (fun field => field.ty == .usize || field.ty == .bytes) then
+      throw (IO.userError "pointer-aware Aeneas aggregate fields are outside current admission")
+  for record in records do
+    unless validName record.declName.toString do throw (IO.userError "unsupported functional record name")
+    if record.product then continue
+    let some owner := env.getModuleIdxFor? record.declName | throw (IO.userError "record has no source owner")
+    unless env.header.moduleNames[owner.toNat]? == some moduleText.toName do
+      throw (IO.userError "record is outside selected source module")
+  let codecs ← codecDefinitions records
+  let codecNames := (List.range records.size).map (fun id => s!"encodeRecord{id}")
+  let layouts := layoutTerms records
+  let mut programs := ""
+  let loops := entries.any (fun entry => hasLoop entry.tree)
+  let mut resolver := (if loops then "noncomputable def" else "def") ++ " calls : CallResolver\n"
+  let mut proofs := ""
+  let mut documents := []
+  let mut byteProofs := ""
+  let mut encodingState : EncodingState := {}
+  let mut byteLemmas : List String := []
+  for (entry,i) in entries.zipIdx do
+    let program := s!"program{i}"
+    programs := programs ++ s!"def {program} : Tree := {term entry.tree}\n"
+    let names := entry.parameters.zipIdx |>.map (fun (_,j) => s!"p{j}")
+    let binders := entry.parameters.zip names |>.map (fun (ty,p) => s!"({p} : {typeName records ty})")
+    let values := entry.parameters.zip names |>.map (fun (ty,p) => s!"{valueCtor ty} {p}")
+    let source := "_root_." ++ entry.callee ++ " " ++ String.intercalate " " names
+    let patterns ← entry.parameters.zip names |>.mapM (fun (ty,p) => decodePattern records ty p)
+    let decodedSource := "_root_." ++ entry.callee ++ " " ++ String.intercalate " " (patterns.map Prod.snd)
+    resolver := resolver ++ "  | " ++ reprStr entry.callee ++ ", [" ++ String.intercalate "," (patterns.map Prod.fst) ++
+      "] => do return " ++ valueCtor entry.result ++ " (← " ++ decodedSource ++ ")\n"
+    let simps := [program,"calls","evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue",
+      "Aeneas.Std.lift","massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.u8_cases","AeneasScalar.unit_eta"] ++
+      codecNames ++
+      (if records.any (·.product) then ["Aeneas.Std.uncurry"] else []) ++ ["List.mapM", "List.mapM.loop"]
+    proofs := proofs ++ "theorem callee_eq" ++ toString i ++ " " ++ String.intercalate " " binders ++
+      " : calls " ++ reprStr entry.callee ++ " [" ++ String.intercalate "," values ++
+      "] = (do return " ++ valueCtor entry.result ++ " (← " ++ source ++ ")) := by\n" ++ calleeProof records (entry.parameters.zip names) ++
+      "#print axioms callee_eq" ++ toString i ++ "\n"
+    if let some loopInfo := entry.loopInfo then
+      proofs := proofs ++ (← loopProofText records i entry.parameters program source entry.equation.toString loopInfo simps)
+    else
+      -- Use metadata-based delta expansion, avoiding unstable auxiliary names
+      -- in generated simp syntax. Every resulting proof is kernel checked.
+      let unfold := if entry.matchers.isEmpty then
+          "  conv_rhs => rw [_root_." ++ entry.equation.toString ++ "]\n"
+        else "  scalar_expand_matchers _root_." ++ entry.callee ++ "\n"
+      proofs := proofs ++ "theorem source_eq" ++ toString i ++ " " ++ String.intercalate " " binders ++
+        " :\n  evalCalls calls [" ++ String.intercalate "," values ++ "] [] " ++ program ++
+        " = (do return " ++ valueCtor entry.result ++ " (← " ++ source ++ ")) := by\n" ++
+        unfold ++ sourceProofTactic entry.tree program simps ++
+        "#print axioms source_eq" ++ toString i ++ "\n"
+    -- Scalar closed units need the same compositional byte witnesses as records
+    -- and loops: whole-document rfl repeatedly normalizes nested encoders.
+    let lemmaName := s!"program_bytes{i}"
+    let (bodyLemma, nextState) := (bytesTree entry.tree).run encodingState
+    encodingState := nextState
+    byteProofs := byteProofs ++ s!"theorem {lemmaName} : encode {program} = {stringTerm (encode entry.tree)} := by simpa only [{program}] using {bodyLemma}\n"
+    byteLemmas := byteLemmas ++ [lemmaName]
+    documents := documents ++ ["(" ++ reprStr entry.callee ++ ",[" ++ String.intercalate "," (entry.parameters.map typeTerm) ++
+      "]," ++ typeTerm entry.result ++ "," ++ program ++ ")"]
+  resolver := resolver ++ "  | _, _ => .fail .undef\n"
+  let documentCode := (match sourceTarget with
+    | none => "documentWithRecords " ++ layouts
+    | some target => "documentWithSourceTarget " ++ AeneasSourceTarget.term target ++ " " ++ layouts) ++
+    " [" ++ String.intercalate "," documents ++ "]"
+  let targetProof := match sourceTarget with
+    | none => ""
+    | some target => "theorem source_target_bytes : AeneasSourceTarget.encode " ++ AeneasSourceTarget.term target ++
+      " = " ++ stringTerm (AeneasSourceTarget.encode target) ++ " := by rfl\n"
+  let documentRules := if sourceTarget.isSome then "documentWithSourceTarget,source_target_bytes," else ""
+  let cert := "import " ++ moduleText ++ "\nimport AeneasScalarTactics\nimport AeneasScalarMatcher\nimport AeneasCalls\nimport AeneasEncoding\n" ++ (if loops then "import AeneasFunctionalLoops\n" else "") ++
+    "set_option Aeneas.customDoElab false\nset_option maxRecDepth 32768\nset_option maxHeartbeats 4000000\n" ++
+    "open Aeneas Aeneas.Std AeneasScalar\nnamespace AeneasCallsArtifact\n" ++ codecs ++ programs ++ resolver ++ proofs ++ encodingState.code ++ byteProofs ++ targetProof ++
+    "theorem json_matches : " ++ documentCode ++ " = include_str " ++ reprStr reference ++
+    (" := by\n  byte_string_prepare\n  (conv_lhs => simp only [" ++ documentRules ++ "documentWithRecords, documentMany, declarationJSON, List.map, List.isEmpty, encodeScalar," ++ String.intercalate "," byteLemmas ++ "])\n  byte_string_finish\n") ++ "end AeneasCallsArtifact\n" ++ "#print axioms AeneasCallsArtifact.json_matches\n"
+  let layoutValues := records.toList.map (fun r => (r.declName.toString,r.fields.toList.map (fun f => (f.label,f.ty))))
+  let declarationValues := entries.map (fun e => (e.callee,e.parameters,e.result,e.tree))
+  IO.FS.writeFile output (match sourceTarget with
+    | none => documentWithRecords layoutValues declarationValues
+    | some target => documentWithSourceTarget target layoutValues declarationValues)
+  IO.FS.writeFile certificate cert
+  return 0
+
+private def exportOne (args : List String) (sourceEnv : Option Environment := none) : IO UInt32 := do
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--source-target64", header, source, leanModule] := args then
+    let target ← AeneasSourceTarget.load moduleText header source leanModule
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--nominal-types", translation, source] := args then
+    return ← exportClosed moduleText roots output certificate reference (← AeneasNominal.load moduleText translation source) sourceEnv
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls"] := args then
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv
+  let [moduleText, rootText, output, certificate, reference] := args
+    | throw (IO.userError "usage: ExportAeneasScalar.lean MODULE ROOT OUTPUT.json CERTIFICATE.lean BYTE_REFERENCE")
+  unless validName moduleText && validName rootText do throw (IO.userError "invalid module/declaration callee")
+  -- Driver-only initialization: matcher metadata is read from the pinned Lean module.
+  -- This IO action supplies no theorem or kernel axiom.
+  unsafe enableInitializersExecution
+  let env ← match sourceEnv with
+    | some environment => pure environment
+    | none => importModules #[{module := moduleText.toName}] {} 0 (loadExts := true)
+  let (((params,result,tree,matchers),records),_,_) ← ((do
+    let info ← getConstInfo rootText.toName
+    let some value := info.value? | throwError "expected definition"
+    let (params,result,tree) ← declaration value info.type
+    let mut matchers := []
+    for declName in value.getUsedConstants do
+      if (← getMatcherInfo? declName).isSome then matchers := matchers ++ [declName]
+    return (params,result,tree,matchers) : ExportM (List Scalar × Scalar × Tree × List Name)).run ⟨#[],none⟩ |>.run #[]).toIO
+      {fileName := "functional scalar export",fileMap := default} {env := env}
+  unless records.isEmpty do throw (IO.userError "record exports require --closed-calls whole-unit certificates")
+  let names := params.zipIdx |>.map (fun (_,i) => s!"p{i}")
+  let binders := params.zip names |>.map (fun (ty,p) => s!"({p} : {typeName records ty})")
+  let values := params.zip names |>.map (fun (ty,p) => s!"{valueCtor ty} {p}")
+  let source := "_root_." ++ rootText ++ " " ++ String.intercalate " " names
+  let paramsTerm := "[" ++ String.intercalate "," (params.map typeTerm) ++ "]"
+  let matcherCode := if matchers.isEmpty then "" else "scalar_expand_matchers _root_." ++ rootText ++ "\n  "
+  let simpCode := matcherCode ++ "scalar_finish [program, eval, evalWith, evalExpr, equalValues, evalCondition, massert, bne, Bool.beq_eq_decide_eq, _root_." ++ rootText ++ ", pure_tc_eq, bind_tc_eq, UScalar.eq_equiv_bv_eq, AeneasScalar.u32_cases, AeneasScalar.u8_cases" ++ "]"
+  let cert := "import " ++ moduleText ++ "\nimport AeneasScalarTactics\nimport AeneasScalarMatcher\nset_option Aeneas.customDoElab false\n" ++
+    "set_option maxRecDepth 32768\nset_option maxHeartbeats 4000000\nopen Aeneas Aeneas.Std AeneasScalar\nnamespace AeneasScalarArtifact\n" ++
+    "def program : Tree := " ++ term tree ++ "\n" ++
+    "theorem source_eq " ++ String.intercalate " " binders ++ " :\n  eval program [" ++ String.intercalate "," values ++ "] =\n" ++
+    "    (do return " ++ valueCtor result ++ " (← " ++ source ++ ")) := by\n  " ++
+    simpCode ++ "\n#print axioms source_eq\n" ++
+    "theorem json_matches : document " ++ reprStr rootText ++ " " ++ paramsTerm ++ " " ++ typeTerm result ++
+    " program = include_str " ++ reprStr reference ++ " := by rfl\n#print axioms json_matches\nend AeneasScalarArtifact\n"
+  IO.FS.writeFile output (document rootText params result tree)
+  IO.FS.writeFile certificate cert
+  return 0
+
+/- Batching reuses only the imported immutable source environment. It produces the
+same individual certificates; no source theorem or byte check is cached here. -/
+def main (args : List String) : IO UInt32 := do
+  if let ["--batch", moduleText, requestsPath, reportPath] := args then
+    unless validName moduleText do throw (IO.userError "invalid batch source module")
+    let requests ← match Json.parse (← IO.FS.readFile requestsPath) >>= fromJson? (α := List (List String)) with
+      | .ok requests => pure requests
+      | .error message => throw (IO.userError message)
+    unless !requests.isEmpty && requests.length ≤ 256 && requests.all (fun request => request.head? == some moduleText) do
+      throw (IO.userError "batch requires 1..256 requests for one source module")
+    unsafe enableInitializersExecution
+    let environment ← importModules #[{module := moduleText.toName}] {} 0 (loadExts := true)
+    let mut results := #[]
+    for request in requests do
+      let result ← try
+        let code ← exportOne request (some environment)
+        pure (Json.mkObj [("exit_code", toJson code.toNat), ("error", toJson "")])
+      catch error =>
+        pure (Json.mkObj [("exit_code", toJson (1 : Nat)), ("error", toJson (toString error))])
+      results := results.push result
+    IO.FS.writeFile reportPath (Json.compress (.arr results))
+    return 0
+  exportOne args

@@ -95,11 +95,155 @@ are model proofs and execution evidence, not a verified Rust-to-JavaScript path.
 
 ## PR 5 private scalar DAG API
 
-`lower_scalar_private` accepts validated acyclic u32/Boolean Core functions with
+`lower_scalar_private` accepts validated u32/Boolean/Unit Core functions with
 literals/copies/not, comparisons, checked add/sub, branches/jumps and returns.
 It returns an unexported module and its generated entry name for composition
-inside an existing checked wrapper. Unsupported operations and trap terminators
+inside an existing checked wrapper. Unsupported operations and trap kinds other than explicit panic
 refuse. Reverse declaration order satisfies conservative lexical admission;
 explicit function arguments carry block values simultaneously. Native Rust-panic
 Error helpers are AST-built and differ deliberately from PR 4's private token ABI.
 See the emitter scalar-path document for integration tests and proof boundaries.
+
+## PR 6 complete scalar modules
+
+`lower_unit(&CompilationUnit)` consumes a frontend-independent collection of
+validated functions, export references and an explicit boundary policy. All
+helpers, wrappers, declarations and exports share one Oxc construction context;
+no legacy source fragments are concatenated. The private PR 5 API reuses the same
+internal lowering. See [shared units](../../emitter/SHARED-UNITS.md) for admission,
+execution tests, proof limits and the future Wasm boundary.
+
+## Typed Unit support
+
+Private kernels also admit Unit literals, copies, block arguments, equality and
+unit-returning control flow. `Expr::unit()` builds Oxc's `void 0` node without a
+global `undefined` reference. Complete modules preserve primitive argument guards
+on unit-returning exports, even when the kernel ignores the argument. Public Unit
+arguments remain rejected, matching the existing emitter; private typed Unit
+parameters are available for later call lowering. Declarations use `void` results.
+Unit results do not remove preceding checked effects. Native tests and functional
+source certificates cover this contract; the native JavaScript/printing bridge
+and general Core-to-AST preservation proof remain open.
+
+## Closed call graphs
+
+Complete modules admit validated `Operation::Call` instructions through one
+hygienic symbol per function entry. Private Unit parameters/results are preserved.
+Call operands reference already evaluated SSA values; no argument expression is
+recomputed. Source identity is absent from this backend. All member signatures
+and operations must be supported, including unexported members.
+
+A pure function-declaration group permits forward/mutual references and preserves
+ordinary constant initialization restrictions. The existing call-free allocation
+and emission path stays unchanged. Calls use native JS invocation and exception
+propagation; interpreter fuel is never emitted. Physical stack/resource behavior
+and general Core-to-AST correctness remain open. The two standalone private APIs
+continue refusing calls because they have no closed module context.
+
+The example `call-fixtures` and `browser/core-calls-test.html` are diagnostic
+harnesses, not compiler frontend adapters or application packaging. The full
+verifier emits their modules under ignored `target/browser-fixtures`, then checks
+95 call/recursion cases in Chromium in addition to Node/native Rust controls.
+Both source frontends now admit their supported closed monomorphic helper calls through this API.
+
+
+## Immutable record values
+
+Whole-unit lowering admits validated nominal records with u32/Boolean/Unit or
+nested record fields. Private representations are dense arrays with statically
+validated ordinal accesses. Updates construct a fresh array; they do not mutate
+saved values. Validation-derived block type facts select each update's layout.
+There is no arbitrary property-read or source-snippet API.
+
+Public record results are converted to fresh named objects by one AST-built
+helper per layout. Helpers support forward layout references through pure
+function groups and create independent nested public values even when internal
+immutable storage is shared. Computed string keys keep labels as data, including
+prototype-sensitive spellings; source frontends still apply their own admission
+policy. Public record parameters, unsupported widths and reference storage refuse.
+The scalar-only allocation/emission path is unchanged.
+
+The diagnostic record fixture is handbuilt Core, compared with independent native
+Rust and the legacy emitter; it is not record source-frontend lowering. The LLBC frontend now lowers the by-value record subset; the Aeneas frontend also admits its supported by-value record subset. Tests cover private calls, snapshots,
+copy isolation, empty records, signed zero, overflow, guard order and helper
+privacy. Public declarations use a shared Rust printer with escaped field labels
+and hygienic type aliases; runtime JS remains entirely Oxc built.
+
+`CoreRecords.lean` supplies initial immutable-value model laws. Actual Core type
+facts, array/object conversion, alias/heap/source mapping and printer/native-JS
+bridges remain unproved. No record benchmark or new performance claim is made.
+
+## Cyclic intraprocedural control
+
+`lower_unit` and `lower_scalar_private` admit typed backward/self edges. Functions
+with any backward edge use one AST-built dispatch loop, with fresh immutable
+locals per selected block. An edge first snapshots the ordered operands into a
+new argument array, then sets the numeric block selector and continues. Returns
+and traps leave that invocation normally. No recursion or interpreter fuel is
+introduced for block transfers. Calls inside a cyclic block remain native JS
+calls; stack safety for source recursion remains open.
+
+Forward-only functions retain their prior allocation and generated bytes. There
+is no performance claim: the initial dispatch is a linear sequence of selector
+tests and deliberately favors auditable control semantics. Tests and the browser
+fixture use handbuilt Core, clearly separate from frontend extraction. The LLBC frontend
+now lowers its supported scalar and by-value record loops to this control;
+shared Aeneas `loop`/`ControlFlow` admission remains open. See `proof/CoreControl.lean` for
+initial conditional simulation laws and the remaining proof gaps.
+
+## Typed unsigned values (backend-only admission)
+
+The general `lower_scalar_private` / `lower_unit` APIs now admit existing Core
+`u8`, `u32`, and explicitly profiled `usize` literals, copies, comparisons and
+unsigned casts, including closed calls, cyclic transfers and immutable record
+fields/results. This change leaves both source frontends' admission unchanged.
+The dedicated `lower_checked_u32_add` API retains its narrow admission and output.
+Existing u32 checked add/sub lowering is unchanged. Other arithmetic still
+refuses, including unused operations and operations in unreachable blocks.
+
+Core has no separate `UInt::U64` variant. This stage adds no u64/u128 Core type
+or corresponding shared-frontend admission. Only `usize` under the explicit
+64-bit profile uses the wide lane below; the u128 AST literal constructor is
+syntax capability, not another admitted Core integer type.
+
+The representation contract is:
+
+- u8, u32 and usize32 use bounded primitive Numbers.
+- usize64 uses Number through 9007199254740991 and BigInt above that threshold.
+- Public handbuilt-Core usize64 arguments admit nonnegative safe Numbers or
+  unsigned full-width BigInts. BigInt bounds are checked **before** conversion;
+  only small admitted BigInts convert to Number. Objects and coercible strings
+  refuse without calling user conversion hooks. u8/u32/usize32 reject BigInts.
+- Private callers must provide canonical values; this makes strict equality
+  valid without mixed-lane conversion. Relational operators also compare exact
+  canonical unsigned values across Number and BigInt lanes.
+- Identity and widening casts are copies, preserving Number `-0`. Narrowing is
+  modulo 256 or 2^32. Wide inputs branch on primitive BigInt, take the BigInt
+  remainder first, then convert that bounded result to Number. Number inputs
+  use exact unsigned remainder by a power of two. Number remainder retains `-0`.
+
+New guard helpers are emitted only when an exported parameter needs one. Cast
+helpers are deduplicated per function. Existing u32-only paths allocate no new
+symbols/helpers and retain their emitted bytes. Existing legacy private usize
+lowering uses bounded Numbers; this does not establish a legacy public usize ABI.
+No array/byte/slice primitives or additional arithmetic are claimed by this stage.
+
+`tests/unsigned.rs` contains explicitly handbuilt-Core fixtures, differential
+native Rust/Core/Node checks for both pointer profiles, all cast and comparison
+forms, boundary/seeded full-width samples, closed calls, cycles and immutable
+records, hostile inputs, signed zero and instrumented conversion ordering.
+They are behavioral checks, not extracted-Rust conformance certificates.
+`proof/CoreUnsignedValues.lean` models canonical encoding injectivity, ranges,
+strict equality and exact-domain narrowing using `CoreScalar.cast`. Its Nat
+model excludes signed zero. Actual validator/TypeFacts preservation, native
+JavaScript arithmetic/conversion and Oxc printing bridges remain open; these
+small model laws do not prove Rust-to-JavaScript compilation correctness.
+
+The small `unsigned-values` diagnostic example takes an explicit `32` or `64`
+pointer profile and emits synthetic validated Core through the backend. Its
+shared `tools/core_unsigned_checks.mjs` adapter checks canonical representations,
+full-width bounds before Number conversion, casts, hostile admission and signed
+zero in Node and `browser/core-unsigned-test.html`. The browser document imports
+`target/browser-fixtures/core-unsigned32.mjs` and `core-unsigned64.mjs`. These are
+handbuilt Core ABI checks, not extracted Rust or generated TypeScript; declaration
+frontend admission has not been widened by this work.

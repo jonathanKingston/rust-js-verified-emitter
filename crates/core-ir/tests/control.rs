@@ -121,7 +121,7 @@ fn validator_checks_both_edges_and_every_unreachable_block() {
     assert_eq!(invalid(f), ValidationError::UnknownBlock(BlockId(9)));
     let mut f = base();
     f.blocks[0].terminator = Terminator::Jump(edge(0, vec![]));
-    assert!(matches!(invalid(f), ValidationError::NonForwardEdge { .. }));
+    assert!(f.validate(PointerWidth::Bits64).is_ok());
     let mut f = base();
     f.blocks.push(Block {
         parameters: vec![(v(1), t())],
@@ -328,4 +328,79 @@ fn interpreter_checks_foreign_arguments_before_any_execution() {
         }]),
         Err(ExecutionError::Trap(Trap::Explicit))
     );
+}
+
+#[path = "support/cycles.rs"]
+mod cycles;
+#[test]
+fn cyclic_edges_keep_types_parallel_values_calls_and_first_traps() {
+    let unit = cycles::unit();
+    let int = |value| Value::UInt {
+        ty: UInt::U32,
+        value,
+    };
+    for n in [0, 1, 2, 3, 16, 33] {
+        let input = [int(n), int(7), int(9)];
+        assert_eq!(
+            unit.execute(FunctionId(0), &input, 1000),
+            Ok(int(if n % 2 == 0 { 7 } else { 9 }))
+        );
+        for function in [1, 2] {
+            assert_eq!(
+                unit.execute(FunctionId(function), &input, 1000),
+                Ok(int(7 + n * 9))
+            );
+        }
+        assert_eq!(unit.execute(FunctionId(3), &input, 1000), Ok(Value::Unit));
+        assert_eq!(
+            unit.execute(FunctionId(4), &input, 1000),
+            Ok(Value::Bool(n % 2 == 0))
+        );
+    }
+    for function in [1, 2, 3] {
+        assert_eq!(
+            unit.execute(
+                FunctionId(function),
+                &[int(1), int(u32::MAX.into()), int(1)],
+                100
+            ),
+            Err(ExecutionError::Trap(Trap::Overflow))
+        );
+        assert!(
+            unit.execute(
+                FunctionId(function),
+                &[int(0), int(u32::MAX.into()), int(1)],
+                100
+            )
+            .is_ok()
+        );
+    }
+    let mut endless = base();
+    endless.blocks[0].instructions.clear();
+    endless.blocks[0].terminator = Terminator::Jump(Edge {
+        target: BlockId(0),
+        arguments: vec![],
+    });
+    let endless = endless.validate(PointerWidth::Bits64).unwrap();
+    assert_eq!(
+        endless.execute_with_fuel(&[], 100),
+        Err(ExecutionError::StepLimit)
+    );
+    assert_eq!(
+        unit.execute(FunctionId(0), &[int(1), int(2), int(3)], 0),
+        Err(ExecutionError::StepLimit)
+    );
+    // Removing the old forward-edge restriction must not remove edge checking.
+    let mut invalid_loop = cycles::functions().remove(0);
+    let Terminator::Jump(edge) = &mut invalid_loop.blocks[2].terminator else {
+        unreachable!()
+    };
+    edge.arguments.pop();
+    assert_eq!(invalid(invalid_loop), ValidationError::EdgeArity);
+    let mut invalid_loop = cycles::functions().remove(0);
+    invalid_loop.blocks[2].parameters[1].1 = Type::Bool;
+    assert!(matches!(
+        invalid(invalid_loop),
+        ValidationError::TypeMismatch { .. }
+    ));
 }

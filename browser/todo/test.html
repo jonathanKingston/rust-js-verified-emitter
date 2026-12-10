@@ -119,6 +119,19 @@ try {
   $(".toggle-all").click();
   equal(rows(), "Edited 🦀|Saved on blur");
   equal($(".toggle-all").checked, true);
+  // Bulk operations affect hidden tasks too, and survive empty filtered views.
+  $(".toggle-all").click();
+  equal(rows(), "");
+  equal($(".todo-count").textContent, "2 items left");
+  equal($("#main").hidden, false);
+  equal($(".toggle-all").checked, false);
+  await route("#/active");
+  equal(rows(), "Edited 🦀|Saved on blur");
+  $(".toggle-all").click();
+  equal(rows(), "");
+  equal($(".todo-count").textContent, "0 items left");
+  await route("#/completed");
+  equal(rows(), "Edited 🦀|Saved on blur");
   $(".clear-completed").click();
   equal($("#main").hidden, true);
   equal($("#footer").hidden, true);
@@ -148,6 +161,18 @@ try {
     throw new Error("Storage unavailable");
   };
   add("Still works");
+  equal(rows(), "Still works");
+  // Exercise callbacks after their initial scoped DOM handles have expired.
+  await new Promise(resolve => setTimeout(resolve, 0));
+  add("Later turn");
+  equal(rows(), "Still works|Later turn");
+  field = edit(2);
+  field.value = "Later edit";
+  key(field, "Enter");
+  equal(rows(), "Still works|Later edit");
+  $('li[data-id="2"] .toggle').click();
+  equal($(".todo-count").textContent, "1 item left");
+  $(".clear-completed").click();
   equal(rows(), "Still works");
 
   localStorage.removeItem(storageKey);

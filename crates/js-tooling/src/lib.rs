@@ -12,14 +12,17 @@ use oxc::allocator;
 use oxc::{ast, span, syntax};
 
 mod builders;
-pub use builders::{Binary, BuildError, Expr, GeneratedModule, ModuleBuilder, Stmt, Symbol};
+pub use builders::{
+    Binary, BuildError, Expr, GeneratedModule, MAX_SAFE_INTEGER, ModuleBuilder, NumericIndex, Stmt,
+    Symbol, validate_export_name,
+};
 use oxc::{
     allocator::Allocator,
     ast::ast::Program,
     codegen::Codegen,
-    parser::Parser,
+    parser::{ParseOptions, Parser},
     semantic::SemanticBuilder,
-    span::{GetSpan, SourceType},
+    span::{ContentEq, GetSpan, SourceType},
 };
 
 /// The exact direct dependency release; transitive versions live in Cargo.lock.
@@ -30,6 +33,7 @@ pub enum Phase {
     Parse,
     Scope,
     SourceType,
+    RoundTrip,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,26 +128,42 @@ pub(crate) fn analyse_program<'a>(program: &'a Program<'a>) -> Result<ScopeRepor
 /// Parse an ES module and reject *all* parser diagnostics, including recovered
 /// errors, before running scope analysis with semantic syntax checks enabled.
 pub fn analyse_module(source: &str) -> Result<ScopeReport, Error> {
+    analyse_source(source, None)
+}
+
+fn analyse_source(source: &str, expected: Option<&Program<'_>>) -> Result<ScopeReport, Error> {
     let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, source, SourceType::mjs()).parse();
+    let parsed = Parser::new(&allocator, source, SourceType::mjs())
+        .with_options(ParseOptions {
+            preserve_parens: expected.is_none(),
+            ..ParseOptions::default()
+        })
+        .parse();
     if parsed.fatal_error || !parsed.diagnostics.is_empty() {
         return Err(Error {
             phase: Phase::Parse,
             diagnostics: parsed.diagnostics.iter().map(ToString::to_string).collect(),
         });
     }
+    if expected.is_some_and(|program| !program.content_eq(&parsed.program)) {
+        return Err(Error {
+            phase: Phase::RoundTrip,
+            diagnostics: vec!["printed JavaScript changed the constructed syntax tree".into()],
+        });
+    }
     analyse_program(&parsed.program)
 }
 
 /// Print a module after scope/syntax analysis. No minifier or transformer runs.
-/// The emitted bytes are parsed and analysed too, so codegen cannot silently
-/// publish output rejected by this wrapper's own module checks.
-/// This is an integration check, not a proof or an independent parser check.
-pub(crate) fn generate_module<'a>(program: &'a Program<'a>) -> Result<String, Error> {
+/// Reparse the emitted bytes, compare syntax trees without spans or redundant
+/// parentheses, and independently analyse the parsed bindings.
+pub(crate) fn generate_module<'a>(
+    program: &'a Program<'a>,
+) -> Result<(String, ScopeReport), Error> {
     analyse_program(program)?;
     let source = Codegen::new().build(program).code;
-    analyse_module(&source)?;
-    Ok(source)
+    let scopes = analyse_source(&source, Some(program))?;
+    Ok((source, scopes))
 }
 
 #[cfg(test)]

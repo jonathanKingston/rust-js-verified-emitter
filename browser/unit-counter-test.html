@@ -1,0 +1,16 @@
+<!doctype html><meta charset="utf-8"><p id="result">RUNNING</p><script type="module">
+import * as aeneas from '../dist/counter-aeneas.mjs';
+import * as llbc from '../dist/counter-unit-llbc.mjs';
+try {
+  for (const module of [aeneas,llbc]) for(const name of ['update','update_mut']) {
+    for(const n of [0,-0,1,9,10,11,2147483648,4294967295]) for(const b of [false,true]) {
+      const expected=b?(n<10?n+1:n):(n>0?n-1:n);
+      if(!Object.is(module[name](n,b),expected))throw Error('value');
+    }
+    let hooks=0;const hostile={[Symbol.toPrimitive](){hooks++;return 1}};
+    let caught=false;try{module[name](hostile,true)}catch(e){caught=e instanceof RangeError}
+    if(!caught||hooks)throw Error('noncoercing admission');
+  }
+  document.getElementById('result').textContent='UNIT COUNTER PASS';
+}catch(e){document.getElementById('result').textContent=String(e);throw e}
+</script>

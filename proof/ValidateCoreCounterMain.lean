@@ -21,7 +21,7 @@ def main (args : List String) : IO UInt32 := do
     "theorem bytes_match : javascript = include_str \"../../dist/counter-core.mjs\" := by rfl\n\n" ++
     "theorem parses : parseModule javascript = some expected := by\n" ++
     "  rw [← characters_match]\n" ++
-    "  simp only [parseModule, String.toList_ofList]\n" ++
+    "  simp only [parseModule, ScalarCounterSyntax.parseModule, String.toList_ofList]\n" ++
     "  rfl\n\n" ++
     "theorem update_implements_model (count : U32) (increment : Bool) :\n" ++
     "    execute javascript false count increment =\n" ++

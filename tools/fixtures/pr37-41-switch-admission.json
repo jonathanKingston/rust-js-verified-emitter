@@ -1,0 +1,403 @@
+{
+  "scope": "Actual CLI diagnostic controls on handbuilt LLBC schemas, not extracted Rust/source proof/native conformance. All negative processes exactexit1/nosignal/strictbothstreamfatalguard/pairedoutputabsence.",
+  "head": "4631c4aee289c39d0b38fc1d0ecfb52a52c00440",
+  "patchHash": "4d471f3e4d214a1cdf1d646e62d0df414c7194154558825fb2c7bf4efa7768bb",
+  "binary": "/Volumes/RemoteWork/codex-rust-js-builds/2026-12-09/restack-shared-units-37-41/nightly-2026-11-25/target/debug/scalar-unit-emit",
+  "binaryHash": "b848fdfca2d6e1c55e9dd277f37c551e08987042a2d18b16a0db0b2b7c29db0c",
+  "sourceHashes": {
+    "scalarCore": "2387c9ef05d6380a29d02513b8868d82214475d4cfc27827f1c83c3ad91a7ceb",
+    "switchPlan": "d2016b1d45f762bdddffcef21b97bb9bff45caa3888ce926b33c42b79c36c383"
+  },
+  "rows": [
+    {
+      "label": "duplicate-tag-live",
+      "args": [
+        "llbc",
+        "/private/tmp/dead-switch-review/duplicate-tag-live.llbc",
+        "/private/tmp/dead-switch-review/manifest.json",
+        "/private/tmp/batch37-41-switch-v2-integrated/duplicate-tag-live.mjs"
+      ],
+      "inputHash": "60ceee2e8a08cdc9764b4fe8cdee54b302af6a2870b29350b58522e2433a3b9d",
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: duplicate u32 switch tag\n"
+    },
+    {
+      "label": "duplicate-tag-dead",
+      "args": [
+        "llbc",
+        "/private/tmp/dead-switch-review/duplicate-tag-dead.llbc",
+        "/private/tmp/dead-switch-review/manifest.json",
+        "/private/tmp/batch37-41-switch-v2-integrated/duplicate-tag-dead.mjs"
+      ],
+      "inputHash": "08bab0f1471afcd705895245d97f10781871c73765a81ad8af9c19295f614968",
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: duplicate u32 switch tag\n"
+    },
+    {
+      "label": "missing-fallback-live",
+      "args": [
+        "llbc",
+        "/private/tmp/dead-switch-review/missing-fallback-live.llbc",
+        "/private/tmp/dead-switch-review/manifest.json",
+        "/private/tmp/batch37-41-switch-v2-integrated/missing-fallback-live.mjs"
+      ],
+      "inputHash": "9e171565bb0e9601458317335f26aa6a0df5c4563fb2e53b74935eacc018d848",
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: u32 switch requires fallback\n"
+    },
+    {
+      "label": "missing-fallback-dead",
+      "args": [
+        "llbc",
+        "/private/tmp/dead-switch-review/missing-fallback-dead.llbc",
+        "/private/tmp/dead-switch-review/manifest.json",
+        "/private/tmp/batch37-41-switch-v2-integrated/missing-fallback-dead.mjs"
+      ],
+      "inputHash": "0b668d38be519d3c95075ef44ea77c393a34b6787d6742bbec3689e91ad302c9",
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: u32 switch requires fallback\n"
+    },
+    {
+      "label": "unknown-arm-live",
+      "args": [
+        "llbc",
+        "/private/tmp/dead-switch-review/unknown-arm-live.llbc",
+        "/private/tmp/dead-switch-review/manifest.json",
+        "/private/tmp/batch37-41-switch-v2-integrated/unknown-arm-live.mjs"
+      ],
+      "inputHash": "c7e5858aaf3248046a28455b88ea3cb837cc2cc9270a2c305b889444ab60a282",
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: unknown or unselected u32 switch branch\n"
+    },
+    {
+      "label": "unknown-arm-dead",
+      "args": [
+        "llbc",
+        "/private/tmp/dead-switch-review/unknown-arm-dead.llbc",
+        "/private/tmp/dead-switch-review/manifest.json",
+        "/private/tmp/batch37-41-switch-v2-integrated/unknown-arm-dead.mjs"
+      ],
+      "inputHash": "b602b9360c9696b33d79a85c466ee085484abb32f0a0f9899c4e32e7879af4e1",
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: unknown or unselected u32 switch branch\n"
+    },
+    {
+      "label": "mistyped-tag-live",
+      "args": [
+        "llbc",
+        "/private/tmp/dead-switch-review/mistyped-tag-live.llbc",
+        "/private/tmp/dead-switch-review/manifest.json",
+        "/private/tmp/batch37-41-switch-v2-integrated/mistyped-tag-live.mjs"
+      ],
+      "inputHash": "55d858ee01c216cb5d2dcce33219409192664cd92fa700c25f54c4481b899a1d",
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: mistyped u32 switch tag\n"
+    },
+    {
+      "label": "mistyped-tag-dead",
+      "args": [
+        "llbc",
+        "/private/tmp/dead-switch-review/mistyped-tag-dead.llbc",
+        "/private/tmp/dead-switch-review/manifest.json",
+        "/private/tmp/batch37-41-switch-v2-integrated/mistyped-tag-dead.mjs"
+      ],
+      "inputHash": "99424a3079232c150f6f5082a5a3322892bb1ac8a09dada4a4b064859dec24e9",
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: mistyped u32 switch tag\n"
+    },
+    {
+      "label": "unknown-subject-live",
+      "args": [
+        "llbc",
+        "/private/tmp/dead-switch-review/unknown-subject-live.llbc",
+        "/private/tmp/dead-switch-review/manifest.json",
+        "/private/tmp/batch37-41-switch-v2-integrated/unknown-subject-live.mjs"
+      ],
+      "inputHash": "fcff31d3e30debd165ff9e23553fe9c201ee6638a4ade2a33885d5d872a765b8",
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: LLBC place type mismatch\n"
+    },
+    {
+      "label": "unknown-subject-dead",
+      "args": [
+        "llbc",
+        "/private/tmp/dead-switch-review/unknown-subject-dead.llbc",
+        "/private/tmp/dead-switch-review/manifest.json",
+        "/private/tmp/batch37-41-switch-v2-integrated/unknown-subject-dead.mjs"
+      ],
+      "inputHash": "b3953a3a2e1b170a1c06aa5d87351de81924b658f6d449b16c326cd2b3eabb5b",
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: LLBC place type mismatch\n"
+    },
+    {
+      "label": "bool-complete-invalid-fallback-live",
+      "args": [
+        "llbc",
+        "/private/tmp/llbc-switch-admission-cli-v2/bool-complete-invalid-fallback-live.llbc",
+        "/Users/jonathankingston/.codex/worktrees/llbc-switch-admission/rust-js-verified-emitter/emitter/tests/fixtures/switches/manifest.json",
+        "/private/tmp/batch37-41-switch-v2-integrated/bool-complete-invalid-fallback-live.mjs"
+      ],
+      "inputHash": "0f42ca9f58b5fe313458d0f35249b1bf5af791a1d2c48dd3347a833d7ee7751b",
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: unknown bool branch\n"
+    },
+    {
+      "label": "bool-complete-invalid-fallback-dead",
+      "args": [
+        "llbc",
+        "/private/tmp/llbc-switch-admission-cli-v2/bool-complete-invalid-fallback-dead.llbc",
+        "/Users/jonathankingston/.codex/worktrees/llbc-switch-admission/rust-js-verified-emitter/emitter/tests/fixtures/switches/manifest.json",
+        "/private/tmp/batch37-41-switch-v2-integrated/bool-complete-invalid-fallback-dead.mjs"
+      ],
+      "inputHash": "829e8328f40ca94b2f14707bf08ee776c8cc65f4689e6a39b691102651118742",
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: unknown bool branch\n"
+    },
+    {
+      "label": "bool-duplicate-live",
+      "args": [
+        "llbc",
+        "/private/tmp/llbc-switch-admission-cli-v2/bool-duplicate-live.llbc",
+        "/Users/jonathankingston/.codex/worktrees/llbc-switch-admission/rust-js-verified-emitter/emitter/tests/fixtures/switches/manifest.json",
+        "/private/tmp/batch37-41-switch-v2-integrated/bool-duplicate-live.mjs"
+      ],
+      "inputHash": "027253f3672eb10030018513324f651798d36c5ccfe54020e4f2428109ccc9d5",
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: duplicate/mistyped bool tag\n"
+    },
+    {
+      "label": "bool-duplicate-dead",
+      "args": [
+        "llbc",
+        "/private/tmp/llbc-switch-admission-cli-v2/bool-duplicate-dead.llbc",
+        "/Users/jonathankingston/.codex/worktrees/llbc-switch-admission/rust-js-verified-emitter/emitter/tests/fixtures/switches/manifest.json",
+        "/private/tmp/batch37-41-switch-v2-integrated/bool-duplicate-dead.mjs"
+      ],
+      "inputHash": "e09b7cf1bbba9bccfb4d4bce80c694ddd5b468932653d3df83acee3c4387ad2f",
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: duplicate/mistyped bool tag\n"
+    },
+    {
+      "label": "bool-mistyped-live",
+      "args": [
+        "llbc",
+        "/private/tmp/llbc-switch-admission-cli-v2/bool-mistyped-live.llbc",
+        "/Users/jonathankingston/.codex/worktrees/llbc-switch-admission/rust-js-verified-emitter/emitter/tests/fixtures/switches/manifest.json",
+        "/private/tmp/batch37-41-switch-v2-integrated/bool-mistyped-live.mjs"
+      ],
+      "inputHash": "0591b0e27be1018f68261ce1626973c12d50416f8f791a532414de3adeb8b9ed",
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: duplicate/mistyped bool tag\n"
+    },
+    {
+      "label": "bool-mistyped-dead",
+      "args": [
+        "llbc",
+        "/private/tmp/llbc-switch-admission-cli-v2/bool-mistyped-dead.llbc",
+        "/Users/jonathankingston/.codex/worktrees/llbc-switch-admission/rust-js-verified-emitter/emitter/tests/fixtures/switches/manifest.json",
+        "/private/tmp/batch37-41-switch-v2-integrated/bool-mistyped-dead.mjs"
+      ],
+      "inputHash": "3a3384958af322f8e522e19e2d492304470ad9a289efa58a26edf13d3723c7a2",
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: duplicate/mistyped bool tag\n"
+    },
+    {
+      "label": "bool-missing-live",
+      "args": [
+        "llbc",
+        "/private/tmp/llbc-switch-admission-cli-v2/bool-missing-live.llbc",
+        "/Users/jonathankingston/.codex/worktrees/llbc-switch-admission/rust-js-verified-emitter/emitter/tests/fixtures/switches/manifest.json",
+        "/private/tmp/batch37-41-switch-v2-integrated/bool-missing-live.mjs"
+      ],
+      "inputHash": "6715201a7583c3b2872d28a106faa6209f1b81a1ab3dc44a37e751859f7b62e8",
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: missing bool arm\n"
+    },
+    {
+      "label": "bool-missing-dead",
+      "args": [
+        "llbc",
+        "/private/tmp/llbc-switch-admission-cli-v2/bool-missing-dead.llbc",
+        "/Users/jonathankingston/.codex/worktrees/llbc-switch-admission/rust-js-verified-emitter/emitter/tests/fixtures/switches/manifest.json",
+        "/private/tmp/batch37-41-switch-v2-integrated/bool-missing-dead.mjs"
+      ],
+      "inputHash": "348edc264deec6882bf742ce0f6aee9d37d088d6183af5f9a33a44226e456297",
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: missing bool arm\n"
+    },
+    {
+      "label": "bool-unknown-live",
+      "args": [
+        "llbc",
+        "/private/tmp/llbc-switch-admission-cli-v2/bool-unknown-live.llbc",
+        "/Users/jonathankingston/.codex/worktrees/llbc-switch-admission/rust-js-verified-emitter/emitter/tests/fixtures/switches/manifest.json",
+        "/private/tmp/batch37-41-switch-v2-integrated/bool-unknown-live.mjs"
+      ],
+      "inputHash": "c3aa232c5043c8b0d498e9c0869294ba1f2ddb60d1ca49dec0064d9e8ea34016",
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: unknown bool branch\n"
+    },
+    {
+      "label": "bool-unknown-dead",
+      "args": [
+        "llbc",
+        "/private/tmp/llbc-switch-admission-cli-v2/bool-unknown-dead.llbc",
+        "/Users/jonathankingston/.codex/worktrees/llbc-switch-admission/rust-js-verified-emitter/emitter/tests/fixtures/switches/manifest.json",
+        "/private/tmp/batch37-41-switch-v2-integrated/bool-unknown-dead.mjs"
+      ],
+      "inputHash": "51e0d467d49ca7f3f2eb2a1e5109b349bf3f81cbf96073db311a32c9c236dac7",
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: unknown bool branch\n"
+    },
+    {
+      "label": "bool-unselected-live",
+      "args": [
+        "llbc",
+        "/private/tmp/llbc-switch-admission-cli-v2/bool-unselected-live.llbc",
+        "/Users/jonathankingston/.codex/worktrees/llbc-switch-admission/rust-js-verified-emitter/emitter/tests/fixtures/switches/manifest.json",
+        "/private/tmp/batch37-41-switch-v2-integrated/bool-unselected-live.mjs"
+      ],
+      "inputHash": "f76905997134ea2ef646fa95f46b57ff1920c06e3c483ad5d7e4da05b036fd2c",
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: unselected LLBC branch\n"
+    },
+    {
+      "label": "bool-unselected-dead",
+      "args": [
+        "llbc",
+        "/private/tmp/llbc-switch-admission-cli-v2/bool-unselected-dead.llbc",
+        "/Users/jonathankingston/.codex/worktrees/llbc-switch-admission/rust-js-verified-emitter/emitter/tests/fixtures/switches/manifest.json",
+        "/private/tmp/batch37-41-switch-v2-integrated/bool-unselected-dead.mjs"
+      ],
+      "inputHash": "9bdce9144aca538339fc9f801d7b54a51c0f3843051f5327d4a97ead3144b16f",
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: unselected LLBC branch\n"
+    },
+    {
+      "label": "bool-discriminant-live",
+      "args": [
+        "llbc",
+        "/private/tmp/llbc-switch-admission-cli-v2/bool-discriminant-live.llbc",
+        "/Users/jonathankingston/.codex/worktrees/llbc-switch-admission/rust-js-verified-emitter/emitter/tests/fixtures/switches/manifest.json",
+        "/private/tmp/batch37-41-switch-v2-integrated/bool-discriminant-live.mjs"
+      ],
+      "inputHash": "d8336b3d814c5167dea0d8b4d993dcf2c91b0eb7ad984da03a262a4f010d50ed",
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: scalar Core refuses discriminant switch\n"
+    },
+    {
+      "label": "bool-discriminant-dead",
+      "args": [
+        "llbc",
+        "/private/tmp/llbc-switch-admission-cli-v2/bool-discriminant-dead.llbc",
+        "/Users/jonathankingston/.codex/worktrees/llbc-switch-admission/rust-js-verified-emitter/emitter/tests/fixtures/switches/manifest.json",
+        "/private/tmp/batch37-41-switch-v2-integrated/bool-discriminant-dead.mjs"
+      ],
+      "inputHash": "df3c883edd5baf30d1f6308c689525923ad99f567994898d6235d1ca04a0f21b",
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "scalar unit refused: scalar Core refuses discriminant switch\n"
+    }
+  ],
+  "positive": [
+    {
+      "label": "u32",
+      "input": "/Users/jonathankingston/.codex/worktrees/restack-shared-units-37-41/rust-js-verified-emitter/emitter/tests/fixtures/switches/u32.llbc",
+      "inputHash": "f872e0af624fcae7ad9711c132182444a933d2ccb4e708a2802fa36e7b675319",
+      "manifest": "/Users/jonathankingston/.codex/worktrees/restack-shared-units-37-41/rust-js-verified-emitter/emitter/tests/fixtures/switches/manifest.json",
+      "manifestHash": "c3cfa2e2d335f4eff17650ca0d43fd200bf4d13b2f2716b768405bc837ab6826",
+      "status": 0,
+      "signal": null,
+      "stdout": "",
+      "stderr": "",
+      "jsHash": "00948358f3f17487fa9cd2f275ef6e2f628e7315f58c45667a984245efb0a4c6",
+      "declarationHash": "624878483275257f136930bc16652a8bf685e1f23d5d11afb40c70c85bae9335"
+    },
+    {
+      "label": "bool",
+      "input": "/Users/jonathankingston/.codex/worktrees/restack-shared-units-37-41/rust-js-verified-emitter/emitter/tests/fixtures/switches/bool.llbc",
+      "inputHash": "4d07d932ddff966aaa39ff7eac7371f0191480cd2917d4db725e8721e7cef4a4",
+      "manifest": "/Users/jonathankingston/.codex/worktrees/restack-shared-units-37-41/rust-js-verified-emitter/emitter/tests/fixtures/switches/manifest.json",
+      "manifestHash": "c3cfa2e2d335f4eff17650ca0d43fd200bf4d13b2f2716b768405bc837ab6826",
+      "status": 0,
+      "signal": null,
+      "stdout": "",
+      "stderr": "",
+      "jsHash": "c3b8632b14584fa7dd0ee37f2d86fc017253bb3c52254863186dbcd3546f2db8",
+      "declarationHash": "624878483275257f136930bc16652a8bf685e1f23d5d11afb40c70c85bae9335"
+    },
+    {
+      "label": "records",
+      "input": "/Users/jonathankingston/.codex/worktrees/restack-shared-units-37-41/rust-js-verified-emitter/target/browser-fixtures/aeneas-records/Records.llbc",
+      "inputHash": "c000600fb6aec0e2b44316e3f4e5c01dd1bf5a8eaa4dd16833b7c323f704e5d3",
+      "manifest": "/Users/jonathankingston/.codex/worktrees/restack-shared-units-37-41/rust-js-verified-emitter/target/browser-fixtures/aeneas-records/llbc.json",
+      "manifestHash": "d3a55a6f16f0427a32509dc2ab4f0a88761b240779bbf4e7e31aba61f0e6dc86",
+      "status": 0,
+      "signal": null,
+      "stdout": "",
+      "stderr": "",
+      "jsHash": "284fc377c6b31e8da90e20e38b384e9986328866d861b4233d51a46b014525ed",
+      "declarationHash": "6370907218ef97f6185df3925131e3ff7c47eb5e453f93531114269c11b67d72"
+    },
+    {
+      "label": "empty",
+      "input": "/Users/jonathankingston/.codex/worktrees/restack-shared-units-37-41/rust-js-verified-emitter/target/browser-fixtures/empty-records/EmptySource.llbc",
+      "inputHash": "44c39e75b5b43d0c8636979debc2da0e9cc01277832acc6823c1972d36a6e54e",
+      "manifest": "/Users/jonathankingston/.codex/worktrees/restack-shared-units-37-41/rust-js-verified-emitter/target/browser-fixtures/empty-records/llbc.json",
+      "manifestHash": "0a670fa1db2ce97aae5f42d12c0560c6b633760ad99db3953b6c658d6e50592a",
+      "status": 0,
+      "signal": null,
+      "stdout": "",
+      "stderr": "",
+      "jsHash": "908d8066cd060a1bf0137e0f6342818d1092b8f72227a399251b95f0b315deec",
+      "declarationHash": "d51d2124f6c2b3b4596c62533d833f7c6ec2054b0d44af0ba9a6c63885ac835a"
+    }
+  ]
+}

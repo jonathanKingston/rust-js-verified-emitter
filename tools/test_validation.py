@@ -5,9 +5,35 @@ LEAN_PATH. Each mutation must fail without producing a certificate.
 """
 
 from pathlib import Path
+import json
 import subprocess
 import sys
 import tempfile
+
+
+def require_rejection(result, label, diagnostic=None, *, mode=None, reason=None):
+    """Require normal exit1 and intended failure via the shared Node guard.
+
+    Explicit diagnostics retain the original stderr-only compiler/driver check.
+    The default requires a Lean checking error. PR28 additionally selects either
+    a kernel false-claim check or a narrow, recorded exporter-admission reason.
+    Neither changes the ordinary fatal/uncaught-exception policy.
+    Startup/timeouts from the
+    original subprocess raise normally; signals/nonchecking exits fail here.
+    """
+    request = {
+        "result": {"status": result.returncode,
+                   "signal": f"signal {-result.returncode}" if result.returncode < 0 else None,
+                   "stdout": result.stdout, "stderr": result.stderr},
+        "label": label, "diagnostic": diagnostic, "mode": mode, "reason": reason,
+    }
+    checked = subprocess.run(
+        ["node", Path(__file__).resolve().with_name("lean_rejection_cli.mjs")],
+        input=json.dumps(request), capture_output=True, text=True,
+    )
+    if checked.returncode != 0:
+        raise AssertionError(f"{label}: not a semantic rejection\noriginal exit={result.returncode}\noriginal stdout:\n{result.stdout}\noriginal stderr:\n{result.stderr}\nbridge stdout:\n{checked.stdout}\nbridge stderr:\n{checked.stderr}")
+    return json.loads(checked.stdout)
 
 
 def main():
@@ -47,8 +73,8 @@ def main():
                 ["lean", "-DwarningAsError=true", "--run", driver, input_path, output_path],
                 capture_output=True, text=True, timeout=60,
             )
-            if (result.returncode == 0 or output_path.exists()
-                    or "translation validation rejected" not in result.stderr):
+            require_rejection(result, f"validator mutation {name}", "translation validation rejected")
+            if output_path.exists():
                 raise SystemExit(f"Mutation {name} was not rejected correctly:\n"
                                  f"{result.stdout}\n{result.stderr}")
         # Bypass the IO driver's preflight check: the kernel must independently
@@ -62,9 +88,7 @@ def main():
             'some CounterValidation.expected := by rfl\n'
         )
         forged = subprocess.run(["lean", bad_certificate], capture_output=True, text=True, timeout=180)
-        if (forged.returncode == 0 or "error:" not in forged.stdout
-                or "maximum" in forged.stdout):
-            raise SystemExit(f"Kernel did not reject the forged certificate:\n{forged.stdout}\n{forged.stderr}")
+        require_rejection(forged, "forged counter certificate")
     print(f"Lean validator rejected {len(mutations)} mutations; kernel rejected a forged certificate.", flush=True)
 
 
