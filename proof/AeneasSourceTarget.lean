@@ -28,8 +28,8 @@ def term (h : Header) : String :=
   "," ++ toString h.pointerBytes ++ "," ++ toString h.leanPointerBits ++ "," ++ reprStr h.llbcSha256 ++
   "," ++ toString h.llbcBytes ++ "," ++ reprStr h.leanSha256 ++ "," ++ toString h.leanBytes ++
   "⟩ : AeneasSourceTarget.Header)"
-private def text (j : Json) (field : String) : Except String String := (← j.getObjVal? field).getStr?
-private def number (j : Json) (field : String) : Except String Nat := (← j.getObjVal? field).getNat?
+private def text (j : Json) (field : String) : Except String String := do (← j.getObjVal? field).getStr?
+private def number (j : Json) (field : String) : Except String Nat := do (← j.getObjVal? field).getNat?
 private def safeModule (name : String) : Bool :=
   !name.isEmpty && (name.splitOn ".").all (fun part => !part.isEmpty &&
     (part.toList.head! == '_' || part.toList.head!.isAlpha) &&
