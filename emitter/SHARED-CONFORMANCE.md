@@ -1,0 +1,45 @@
+# Shared-backend workload and conformance inventory
+
+Production continues to use the existing emitter. Shared paths are opt-in.
+Workload success, complete admission/boundary conformance, Python-tooling removal,
+and general formal preservation are separate milestones.
+
+| Workload | Observed status | Next actual blocker / acceptance |
+| --- | --- | --- |
+| Unchanged `src/scanner.rs`, LLBC/Core/Oxc | Compiles; separate 300-case and 4,247-history cohorts pass, including native/Core/legacy/JS comparisons, TS and one fresh browser document | A changing own `Uint8Array.length` getter exposes an extra-read compatibility gap. Generic dominating-bound reuse is being implemented; rerun complete acceptance and the combined merge gate before landing. |
+| Same scanner, Aeneas/Core/Oxc | Fresh extraction and Lean source typecheck pass | Actual exporter first refused `Slice U8`. Slice primitives plus explicit source/Lean usize-width binding are under implementation; not yet a successful source compilation. |
+| Unchanged `src/todo.rs`, LLBC/Core/Oxc | Exact retained source artifact probed; all eight roots strictly refuse | Aggregate/new_model first needs `Vec::<Task>::new` at line90. Other first refusals involve mutable Model/Vec and string/field borrows. Prepared flat private record storage does not cover these. |
+| Full browser-rust TodoMVC, LLBC/Core/Oxc | Historical merged artifacts excluded when embedded current source hashes differ | A fresh merged-workspace diagnostic is pending. Core-Todo source probes are not full TodoMVC evidence. |
+| TodoMVC, Aeneas/Core/Oxc | Not completed | Follow actual unchanged scanner acceptance, then diagnose unchanged complete application. |
+
+The real observed scanner exotic-input counterexample uses a view `[35,32]`
+with an own length getter yielding `[2,2,0]` and repeating the last value.
+The existing optimized scanner returns `{phase:1,headings:0}` after three reads;
+the initial shared output throws `Rust panic`. A second `[2,2,2,0]` sequence also
+produces differing results. These are retained failures, not waived admissions.
+The fix must be generic and retain the existing public policy and failure order.
+
+Remaining existing-emitter coverage includes owned vectors/composite recursive
+values; Unicode strings/str; Option/Result data; numeric enums/TryFrom; public
+mutable references; nested borrowing, movement, aliasing and failure-state
+semantics; host DOM imports and callback lifetimes; and untested admission,
+budget, declaration and boundary cases. Fixed private arrays do not establish
+Vec, public slice or source-write support. Accepted P production semantics must
+stay distinct from the broader G experimental LLBC policies.
+
+Aeneas success projections alone do not establish heap state after a failing
+mutation. Effect/state provenance or an error carrying the preceding state is
+needed before those mutable operations can be admitted. Target-dependent usize
+must come from actual source metadata and an explicitly compatible Lean model,
+never the compiler host's width.
+
+There is no shared Core-to-Wasm backend yet. Existing native-Rust Wasm controls
+are independent reference controls. Compiler implementation uses Rust/Lean/Oxc;
+Python validation/orchestration tooling remains. Small checked model facts,
+source/byte certificates and passing tests do not close actual frontend,
+TypeFact/alias/heap, JS representation, Oxc printing or minifier proof bridges.
+
+Ready foundations are merged only after their dependency-ready combined tree
+passes the full gate. Prepared arrays/storage/reference work stays draft until
+its actual consumer and acceptance are demonstrated. Production default changes
+also require complete conformance, review and scoped performance evidence.
