@@ -2,7 +2,7 @@
 set -euo pipefail
 
 app=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-node --test "$app/tools/lean_rejection.test.mjs" "$app/tools/record_rejection_checks.test.mjs" "$app/tools/aeneas_certificate.test.mjs"
+node --test "$app/tools/lean_rejection.test.mjs" "$app/tools/record_rejection_checks.test.mjs" "$app/tools/aeneas_certificate.test.mjs" "$app/tools/loop_rejection_checks.test.mjs"
 python3 "$app/tools/test_verify_refusals.py"
 python3 "$app/tools/test_pr28_rejections.py"
 python3 "$app/tools/test_ready_batch_rejections.py"
@@ -32,11 +32,14 @@ artifacts=(counter-aeneas.mjs counter-aeneas.d.mts counter-aeneas.json counter-u
 (
     cd "$app"
     lean -DwarningAsError=true --root=proof -o "$staged/CoreScalar.olean" proof/CoreScalar.lean
+    lean -DwarningAsError=true --root=proof -o "$staged/CoreInitialization.olean" proof/CoreInitialization.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreRecords.olean" proof/CoreRecords.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof -o "$staged/CoreRecordPaths.olean" proof/CoreRecordPaths.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof -o "$staged/CoreCalls.olean" proof/CoreCalls.lean
+    LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
+        lean -DwarningAsError=true --root=proof -o "$staged/CoreControl.olean" proof/CoreControl.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof -o "$staged/ScalarCallLinking.olean" proof/ScalarCallLinking.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
@@ -78,6 +81,9 @@ artifacts=(counter-aeneas.mjs counter-aeneas.d.mts counter-aeneas.json counter-u
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/todo.llbc" \
         -- --crate-name=todo --crate-type=lib --edition=2024 -C overflow-checks=on src/todo.rs
     cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter"
+    mkdir -p "$app/target/browser-fixtures"
+    cargo run --quiet --locked --manifest-path crates/backend-js/Cargo.toml \
+        --target-dir "$app/target/lint" --example cycles > "$app/target/browser-fixtures/core-cycles.mjs"
     emitter="$app/target/emitter/debug/llbc-emit-js"
     "$emitter" "$staged/counter.llbc" "$staged/counter.mjs" bindings.json
     "$emitter" "$staged/counter.llbc" "$staged/counter-core.mjs" core-counter-bindings.json
@@ -147,6 +153,7 @@ done
         node "$2/tools/export_names.mjs" "$1" "$2"
         node "$2/tools/aeneas_records.mjs" "$1" "$2" "$3"
         node "$2/tools/empty_records.mjs" "$1" "$2" "$3"
+        node "$2/tools/llbc_loops.mjs" "$1" "$2" "$3"
 
     ' _ "$staged" "$app" "$aeneas"
 )

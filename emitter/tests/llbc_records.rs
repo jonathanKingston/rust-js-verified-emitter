@@ -530,6 +530,12 @@ fn dead_field_call_paths_and_arity_are_checked_before_cps() {
             compile(&source).is_err(),
             "dead field-call mutation {mutation}"
         );
+        let body = std::mem::take(statements(&mut source));
+        *statements(&mut source) = vec![stmt(json!({"Loop":{"statements":body}}))];
+        assert!(
+            compile(&source).is_err(),
+            "CFG-dead field-call mutation {mutation}"
+        );
     }
 }
 #[test]
@@ -579,4 +585,46 @@ fn selected_record_kind_rejects_mixed_constructor_metadata() {
     let mut source = fixture();
     source["translated"]["type_decls"][1]["kind"]["Alias"] = a(5);
     assert!(compile(&source).unwrap_err().contains("record shape"));
+}
+
+#[test]
+fn cfg_field_calls_reuse_typed_calls_and_immutable_destination_writes() {
+    let source = record_field_call_fixture();
+    let expected = compile(&source).unwrap();
+    let wrap = |mut input: Json| {
+        let body = std::mem::take(statements(&mut input));
+        *statements(&mut input) = vec![stmt(json!({"Loop":{"statements":body}}))];
+        input
+    };
+    let unit = compile(&wrap(source.clone())).unwrap();
+    for n in [7, u64::from(u32::MAX)] {
+        let args = [
+            Value::UInt {
+                ty: UInt::U32,
+                value: n,
+            },
+            Value::Bool(true),
+        ];
+        assert_eq!(
+            unit.execute(FunctionId(0), &args, 1000),
+            expected.execute(FunctionId(0), &args, 1000)
+        );
+    }
+    for mutation in 0..3 {
+        let mut invalid = source.clone();
+        match mutation {
+            0 => statements(&mut invalid)[4]["kind"]["Call"]["call"]["args"] = json!([]),
+            1 => {
+                statements(&mut invalid)[4]["kind"]["Call"]["dest"]["kind"]["Projection"][1]["Field"]
+                    [1] = json!(99)
+            }
+            _ => {
+                statements(&mut invalid).remove(1);
+            }
+        }
+        assert!(
+            compile(&wrap(invalid)).is_err(),
+            "CFG field-call mutation {mutation}"
+        );
+    }
 }

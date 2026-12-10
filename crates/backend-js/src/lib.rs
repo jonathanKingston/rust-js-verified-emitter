@@ -144,7 +144,7 @@ pub struct PrivateScalarModule {
     pub module: GeneratedModule,
     pub entry_name: String,
 }
-/// u32/Boolean/Unit acyclic control; callers supply the public boundary.
+/// u32/Boolean/Unit control; callers supply the public boundary.
 pub fn lower_scalar_private(
     function: &ValidatedFunction,
 ) -> Result<PrivateScalarModule, LoweringError> {
@@ -256,7 +256,33 @@ fn scalar_into(
             helpers.insert(subtract, f);
         }
     }
+    // Keep the established forward-only output byte stable. Functions with a
+    // backward edge use a local dispatch loop, never recursive block calls.
+    let cyclic = ir.blocks.iter().enumerate().any(|(index, block)| {
+        let backward = |edge: &core_ir::Edge| edge.target.0 <= index;
+        match &block.terminator {
+            Terminator::Jump(edge) => backward(edge),
+            Terminator::Branch { yes, no, .. } => backward(yes) || backward(no),
+            _ => false,
+        }
+    });
+    let dispatch = if cyclic {
+        let entry = match links {
+            Some(links) => links.entry.clone(),
+            None => m.symbol("kernel")?,
+        };
+        let parameters = ir
+            .parameters
+            .iter()
+            .map(|_| m.symbol("argument"))
+            .collect::<Result<Vec<_>, _>>()?;
+        Some((entry, parameters, m.symbol("state")?, m.symbol("incoming")?))
+    } else {
+        None
+    };
+    let mut dispatch_body = vec![];
     let mut blocks = BTreeMap::new();
+
     for index in (0..ir.blocks.len()).rev() {
         let block = &ir.blocks[index];
         let name = match (index, links) {
@@ -266,10 +292,17 @@ fn scalar_into(
         let mut vars = BTreeMap::new();
         let mut params = vec![];
         let mut body = vec![];
-        for &(v, _) in &block.parameters {
+        for (ordinal, &(v, _)) in block.parameters.iter().enumerate() {
             let p = m.symbol("argument")?;
             vars.insert(v, p.clone());
-            params.push(p);
+            if let Some((_, _, _, incoming)) = &dispatch {
+                body.push(Stmt::constant(
+                    &p,
+                    Expr::record_field(Expr::local(incoming), ordinal)?,
+                ));
+            } else {
+                params.push(p);
+            }
         }
         for i in &block.instructions {
             let record_layout = |value| {
@@ -352,6 +385,46 @@ fn scalar_into(
                 e.arguments.iter().map(|v| Expr::local(&vars[v])).collect(),
             )
         };
+        if let Some((_, _, state, incoming)) = &dispatch {
+            // Snapshot all operands before replacing the incoming environment.
+            // Local block constants remain immutable throughout this transfer.
+            let transfer = |edge: &core_ir::Edge| -> Result<Vec<Stmt>, BuildError> {
+                Ok(vec![
+                    Stmt::assign(
+                        incoming,
+                        Expr::record(
+                            edge.arguments
+                                .iter()
+                                .map(|v| Expr::local(&vars[v]))
+                                .collect(),
+                        ),
+                    ),
+                    Stmt::assign(state, Expr::number(edge.target.0 as u64)?),
+                    Stmt::continue_(),
+                ])
+            };
+            match &block.terminator {
+                Terminator::Return(value) => body.push(Stmt::return_(Expr::local(&vars[value]))),
+                Terminator::Jump(edge) => body.extend(transfer(edge)?),
+                Terminator::Branch { condition, yes, no } => body.push(Stmt::if_else(
+                    Expr::local(&vars[condition]),
+                    transfer(yes)?,
+                    transfer(no)?,
+                )),
+                Terminator::Trap(core_ir::Trap::Explicit) => body.push(Stmt::rust_panic()),
+                _ => unreachable!("unsupported trap refused"),
+            }
+            dispatch_body.push(Stmt::if_else(
+                Expr::binary(
+                    Binary::Equal,
+                    Expr::local(state),
+                    Expr::number(index as u64)?,
+                ),
+                body,
+                vec![],
+            ));
+            continue;
+        }
         body.push(match &block.terminator {
             Terminator::Return(v) => Stmt::return_(Expr::local(&vars[v])),
             Terminator::Jump(e) => Stmt::return_(edge(e)),
@@ -366,7 +439,22 @@ fn scalar_into(
         decls.push(Stmt::function(&name, params, body));
         blocks.insert(index, name);
     }
-    Ok(blocks.remove(&0).expect("validated entry block"))
+    if let Some((entry, parameters, state, incoming)) = dispatch {
+        dispatch_body.push(Stmt::rust_panic());
+        let initial = Expr::record(parameters.iter().map(Expr::local).collect());
+        decls.push(Stmt::function(
+            &entry,
+            parameters,
+            vec![
+                Stmt::mutable(&state, Expr::number(0)?),
+                Stmt::mutable(&incoming, initial),
+                Stmt::while_(Expr::boolean(true), dispatch_body),
+            ],
+        ));
+        Ok(entry)
+    } else {
+        Ok(blocks.remove(&0).expect("validated entry block"))
+    }
 }
 
 /// Build an entire scalar ES module in one owned AST/symbol context.

@@ -74,6 +74,7 @@ pub fn lower_unit(source: &l::Source, roots: &[String]) -> Result<crate::compila
                             order.push(id);
                         }
                     }
+                    l::StatementKind::Loop(body) => discover(body, order, ids)?,
                     l::StatementKind::Switch(switch) => {
                         for branch in &switch.branches {
                             discover(branch, order, ids)?;
