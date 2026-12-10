@@ -48,6 +48,18 @@ impl Symbol {
 #[derive(Debug, Clone)]
 pub struct NumericIndex(Symbol);
 
+/// A literal schema label explicitly admitted by this module's caller.
+/// This token checks builder ownership, not schema validity or object shape.
+/// ```compile_fail
+/// use js_tooling::SchemaField;
+/// let forged = SchemaField { name: "value".into() };
+/// ```
+#[derive(Debug, Clone)]
+pub struct SchemaField {
+    owner: Arc<()>,
+    name: String,
+}
+
 pub const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 #[derive(Debug, Clone, Copy)]
@@ -77,12 +89,14 @@ pub struct Expr(ExprKind);
 enum ExprKind {
     Record(Vec<Expr>),
     RecordField(Box<Expr>, u64),
+    SchemaFieldRead(Symbol, SchemaField),
     IndexedRead(Symbol, NumericIndex),
     IndexValue(NumericIndex),
     ByteSliceLength(Symbol),
     IsInteger(Symbol),
     Object(Vec<(String, Expr)>),
     Unit,
+    Null,
     Number(u64),
     BigInt(u128),
     IsBigInt(Symbol),
@@ -134,6 +148,21 @@ impl Expr {
             }
         }
         Ok(Self(ExprKind::Object(fields)))
+    }
+    /// One ordinary property observation using an owned, literal schema label.
+    /// There is no optional chaining, own-property guard, coercion, copying or
+    /// hidden reread. Getters/proxies/prototypes and exceptions remain observable.
+    /// The caller supplies schema admission and all type/alias/effect facts.
+    pub fn schema_field_read(object: &Symbol, field: &SchemaField) -> Self {
+        Self(ExprKind::SchemaFieldRead(object.clone(), field.clone()))
+    }
+    /// A closed null literal, distinct from Rust Unit (`void 0`).
+    pub fn null() -> Self {
+        Self(ExprKind::Null)
+    }
+    /// Strict equality to null; undefined and null-like coercions do not match.
+    pub fn is_null(value: &Symbol) -> Self {
+        Self::binary(Binary::Equal, Self::local(value), Self::null())
     }
     /// Rust unit as a closed `void 0` AST expression, with no global lookup.
     pub fn unit() -> Self {
@@ -358,6 +387,7 @@ pub enum BuildError {
     InvalidName(String),
     InexactNumber,
     ForeignSymbol,
+    ForeignSchemaField,
     DuplicateBinding(String),
     OutOfScope(String),
     ReturnOutsideFunction,
@@ -398,7 +428,8 @@ struct NamedImport {
 
 /// Allocates unique symbols and finishes a restricted JavaScript module.
 /// Only explicit named imports are exposed; no arbitrary globals, namespace or
-/// dynamic imports, named-property access, eval, or raw AST/source injection.
+/// dynamic imports, dynamic property keys, eval, or raw AST/source injection.
+/// Literal schema-field reads require explicit caller admission.
 /// This is a syntax subset, not a Rust type/effect or capability checker.
 ///
 /// ```
@@ -428,6 +459,15 @@ pub struct ModuleBuilder {
 impl ModuleBuilder {
     pub fn new() -> Self {
         Self::default()
+    }
+    /// Register an already-admitted schema label as literal data. This does
+    /// not validate a host schema or authorize a read; the trusted caller does.
+    /// Labels need not be JavaScript identifiers and never become source text.
+    pub fn admit_schema_field(&self, label: impl Into<String>) -> SchemaField {
+        SchemaField {
+            owner: self.owner.clone(),
+            name: label.into(),
+        }
     }
     pub fn symbol(&mut self, hint: &str) -> Result<Symbol, BuildError> {
         valid_name(hint)?;
@@ -789,6 +829,12 @@ impl Validator<'_> {
                 Ok(())
             }
             ExprKind::RecordField(record, _) => self.expr(record, visible),
+            ExprKind::SchemaFieldRead(object, field) => {
+                if !Arc::ptr_eq(self.owner, &field.owner) {
+                    return Err(BuildError::ForeignSchemaField);
+                }
+                self.reference(object, visible)
+            }
             ExprKind::IndexedRead(array, index) => {
                 self.reference(array, visible)?;
                 self.reference(&index.0, visible)
@@ -816,6 +862,7 @@ impl Validator<'_> {
                 Ok(())
             }
             ExprKind::Unit
+            | ExprKind::Null
             | ExprKind::Number(_)
             | ExprKind::BigInt(_)
             | ExprKind::Bool(_)
@@ -997,6 +1044,18 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
             false,
             ast,
         ),
+        ExprKind::SchemaFieldRead(object, field) => Expression::new_computed_member_expression(
+            SPAN,
+            lower_expr(&Expr::local(object), ast),
+            Expression::new_string_literal(
+                SPAN,
+                oxc::str::JSStr::from_str_in(&field.name, ast),
+                None,
+                ast,
+            ),
+            false,
+            ast,
+        ),
         ExprKind::IndexedRead(array, index) => Expression::new_computed_member_expression(
             SPAN,
             lower_expr(&Expr::local(array), ast),
@@ -1048,6 +1107,7 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
             ),
             ast,
         ),
+        ExprKind::Null => Expression::new_null_literal(SPAN, ast),
         ExprKind::Unit => Expression::new_unary_expression(
             SPAN,
             oxc::syntax::operator::UnaryOperator::Void,
