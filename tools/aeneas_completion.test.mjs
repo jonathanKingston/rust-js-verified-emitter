@@ -41,3 +41,25 @@ test('one excluded source is explicit, bounded and preserves all other declarati
  assert.throws(()=>requireClosedCompletion(good,kept,'selected',1,{kind:'source-excluded',index:0}));
  assert.throws(()=>requireClosedCompletion(output,certificate,'selected',1,{kind:'source-excluded',index:0}));
 });
+
+// Synthetic process/text controls only; fresh real Lean checks are separate.
+import {requireSingleCompletion} from './aeneas_completion.mjs';
+const singleCertificate='namespace AeneasScalarArtifact\ntheorem source_eq : True := by\n  trivial\n#print axioms source_eq\ntheorem json_matches : True := by trivial\n#print axioms json_matches\nend AeneasScalarArtifact\n';
+const singleStdout="'AeneasScalarArtifact.source_eq' depends on axioms: [propext]\n'AeneasScalarArtifact.json_matches' does not depend on any axioms\n";
+const singleGood={status:0,signal:null,stdout:singleStdout,stderr:''};
+test('single-root requires both actual source and byte completion, including axiom-free byte proofs',()=>{
+ requireSingleCompletion(singleGood,singleCertificate);
+ for(const name of ['source_eq','json_matches']){
+  const lines=singleStdout.split('\n').filter(line=>!line.startsWith("'AeneasScalarArtifact."+name+"'"));
+  assert.throws(()=>requireSingleCompletion({...singleGood,stdout:lines.join('\n')},singleCertificate));
+ }
+ for(const patch of [{stdout:''},{stdout:singleStdout.replaceAll('AeneasScalarArtifact','Other')},{stdout:singleStdout+singleStdout},{stdout:singleStdout.replace(/.*json_matches.*\n/,'') ,stderr:singleStdout},{status:1},{signal:'SIGINT'},{error:new Error('spawn failed')},{stdout:singleStdout+'sorryAx'},{stderr:'maximum recursion depth has been reached'}])assert.throws(()=>requireSingleCompletion({...singleGood,...patch},singleCertificate));
+});
+test('single-root requires exactly the two named declarations and their immediate print commands',()=>{
+ for(const name of ['source_eq','json_matches']){
+  const directive='#print axioms '+name+'\n';
+  for(const source of [singleCertificate.replace(directive,''),singleCertificate.replace(directive,'#check Nat\n'+directive),singleCertificate.replace(directive,directive+directive),singleCertificate.replace('theorem '+name,'theorem wrong_'+name)])assert.throws(()=>requireSingleCompletion(singleGood,source));
+ }
+ assert.throws(()=>requireSingleCompletion(singleGood,singleCertificate+'theorem unexpected : True := by trivial\n'));
+ assert.throws(()=>requireSingleCompletion({...singleGood,stdout:singleStdout+"'AeneasScalarArtifact.extra' does not depend on any axioms\n"},singleCertificate));
+});

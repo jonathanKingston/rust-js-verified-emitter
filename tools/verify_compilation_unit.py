@@ -89,13 +89,13 @@ with tempfile.TemporaryDirectory() as folder:
         out=fixture / f"dist/{name}.json"
         proof=fixture / f"proof/generated/{name}.lean"
         run(["lean", "-DwarningAsError=true", "--run", exporter, "Counter", f"Fixture.{name}", out, proof, f"../../dist/{name}.json"], env=env)
-        run(["lean", "-DwarningAsError=true", proof], env=env)
+        run(["node", root / "tools/aeneas_completion.mjs", "--single", proof], env=env)
         declarations += json.loads(out.read_text())["functions"]
     # Root names cannot be captured by generated proof parameter binders.
     out=fixture / "dist/hygiene.json"
     proof=fixture / "proof/generated/hygiene.lean"
     run(["lean", "-DwarningAsError=true", "--run", exporter, "Counter", "p0", out, proof, "../../dist/hygiene.json"], env=env)
-    run(["lean", "-DwarningAsError=true", proof], env=env)
+    run(["node", root / "tools/aeneas_completion.mjs", "--single", proof], env=env)
     rejected_exports = [
         ("Refusal.bound", {"kind": "unsupported-functional-effect"}),
         ("Refusal.wide", {"kind": "unsupported-nominal-u64"}),
@@ -144,7 +144,7 @@ with tempfile.TemporaryDirectory() as folder:
         out = sequence / f"dist/{name}.json"
         proof = sequence / f"proof/generated/{name}.lean"
         run(["lean", "-DwarningAsError=true", "--run", exporter, "Counter", f"ScalarConformance.{name}", out, proof, f"../../dist/{name}.json"], env=env)
-        run(["lean", "-DwarningAsError=true", proof], env=env)
+        run(["node", root / "tools/aeneas_completion.mjs", "--single", proof], env=env)
         declarations += json.loads(out.read_text())["functions"]
     # Matching changed JSON is insufficient if an unused checked effect is dropped.
     unused = sequence / "dist/unused_check.json"
@@ -162,7 +162,7 @@ with tempfile.TemporaryDirectory() as folder:
     argument_json = sequence / "dist/unit_argument.json"
     argument_proof = sequence / "proof/generated/unit_argument.lean"
     run(["lean", "-DwarningAsError=true", "--run", exporter, "Counter", "ScalarConformance.unit_argument", argument_json, argument_proof, "../../dist/unit_argument.json"], env=env)
-    run(["lean", "-DwarningAsError=true", argument_proof], env=env)
+    run(["node", root / "tools/aeneas_completion.mjs", "--single", argument_proof], env=env)
     for frontend, source_input, root_name in [("llbc", llbc, "unit_argument"), ("aeneas", argument_json, "ScalarConformance.unit_argument")]:
         config = sequence / f"{frontend}-unit-argument.json"
         config.write_text(json.dumps(manifest([root_name], ["unit_argument"])))
