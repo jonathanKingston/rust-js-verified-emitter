@@ -1,4 +1,4 @@
-# Compiled exporter reuse integration — preparation only
+# Current compiled exporter reuse integration
 
 Base: published product integration #80, commit
 `90660e312d84a71537f21efb607bcf7b4b2d5f8a`. This ports only unique #55 commit
@@ -48,16 +48,46 @@ AST checks preserve all four strict helper bodies, all10 negative callsites and
 all8 syntactic individual kernel-call expressions (loops still check every
 request;8 is not the number of runtime proofs).
 
-No Cargo, Lean, Rust/Charon/Aeneas extraction, Studio, browser, full gate or
-benchmark was run for this preparation. No current byte-equivalence, kernel
-acceptance or speedup is claimed. The central mandatory positive guard is reused;
-closed positives require their final JSON ledger, while current single-root
-certificates emit source_eq after json_matches. The separate completion work
-owns any stronger common claim API and proof-ledger changes.
+## Fresh bounded current acceptance
 
-Before adoption, schedule a fresh compiled exporter/model build, current
-source/compiled-single/batch exact-byte parity, complete positive/negative
-kernel and batch isolation controls, product400/49/48 plus all retained bridge
-and refusal checks, then the unchanged complete gate on the final combined
-head. This setup change does not establish general extraction, TypeFact/heap,
+Executed source `27a128e37ad5127d712af0c820504b8f9396c2ca` (tree
+`ba924ff6912e1878f476402f4b125abba62824a3`) passed fresh local acceptance:
+20 dependency models, one staged exporter compilation, fresh Rust/Charon/Aeneas
+fixtures, every separate source/byte kernel, 400 product rows/24 definitions with
+49/48 required top-level ledgers, signature3/sequencing26, seven closed bodies
+with95 native observations, record48, empty29, predicate8 and alias5 controls.
+These are distinct cohorts; do not pool their counts or reuse historical55 data.
+
+Source/compiled-single/batch exact bytes passed for scalar, product, non-product
+closed and nominal-metadata contexts. Six accepted batch reports contain41
+logical requests. Registered-good/registered-bad/unregistered-good verifies
+Reader/layout reset; Unit/missing-owner/u32 verifies closed recovery. Every
+kernel used4GiB/j1/asyncfalse/warnings; exporter execution budgets were unchanged.
+No browser/full gate, new benchmark, default switch or general preservation
+claim follows from this run.
+
+The archive retains196 Lean invocations:192 accepted checks and four invocations
+from three invalid temporary harness probes. Those probes incorrectly expected
+records:[] instead of an omitted key, copied an .olean without its required
+.server companion, and expected the scalar diagnostic instead of the stronger
+closed-owner preflight message. Strict guards stopped them; their raw artifacts
+remain, and fresh corrected probes passed. No compiler/proof source or budget
+changed. These are not semantic rejections or observed compiler regressions.
+
+The compact `EXPORTER-REUSE-ACCEPTANCE.json` binds current source/model/driver/
+binary hashes and a fully content-verified1704-file archive separately from the
+unchanged historical fixture. The main capture saved transient source/main
+.olean files but not every .server/.private companion; persistent stage outputs
+retain companions and later closed recovery captures/rebuilds them. We do not
+claim complete transient import-closure archival.
+
+Current single-root files completed normal0 and printed source_eq after
+json_matches, but35 named json_matches ledgers are not emitted. No quiet
+interruption was observed. Closed-only#82/f1b does not fix this; Root's separate
+single-root two-claim helper/print follow-up is pending. This port reuses the
+existing guard and changes no proof strings or completion API independently.
+
+Publication/integration remains held for those shared completion changes and
+root review, then the unchanged complete gate on the final combined head.
+This setup change does not establish general extraction, TypeFact/heap,
 native-JavaScript/Oxc or minifier preservation.
