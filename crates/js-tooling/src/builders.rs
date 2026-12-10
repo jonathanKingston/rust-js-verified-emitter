@@ -78,6 +78,7 @@ enum ExprKind {
     RecordField(Box<Expr>, u64),
     IndexedRead(Symbol, NumericIndex),
     IndexValue(NumericIndex),
+    ByteSliceLength(Symbol),
     IsInteger(Symbol),
     Object(Vec<(String, Expr)>),
     Unit,
@@ -115,6 +116,11 @@ impl Expr {
         Self(ExprKind::IndexedRead(array.clone(), index.clone()))
     }
     /// The successfully checked Number value, without exposing its binding.
+    /// Read only the fixed `length` property of a caller-admitted byte view.
+    /// View shape, ordinary-property semantics and stability remain caller facts.
+    pub fn byte_slice_length(slice: &Symbol) -> Self {
+        Self(ExprKind::ByteSliceLength(slice.clone()))
+    }
     pub fn index_value(index: &NumericIndex) -> Self {
         Self(ExprKind::IndexValue(index.clone()))
     }
@@ -187,6 +193,7 @@ enum StmtKind {
     Assign(Symbol, Expr),
     RecordWrite(Symbol, u64, Expr),
     CheckedIndex(NumericIndex, Expr, u32),
+    CheckedByteIndex(NumericIndex, Symbol, Expr),
     IndexedWrite(Symbol, NumericIndex, Expr),
     While(Expr, Vec<Stmt>),
     Continue,
@@ -200,6 +207,7 @@ enum StmtKind {
     CheckUnsigned(Symbol, NumberAdmission),
     CheckUsizeBigInt(Symbol),
     CheckBool(Symbol),
+    CheckByteSlice(Symbol),
 }
 #[derive(Debug, Clone, Copy)]
 enum NumberAdmission {
@@ -254,6 +262,11 @@ impl Stmt {
     pub fn check_usize_bigint64(value: &Symbol) -> Self {
         Self(StmtKind::CheckUsizeBigInt(value.clone()))
     }
+    /// Exact production byte-view policy: instanceof Uint8Array and ordinary
+    /// length <= u32::MAX. No copy, native-brand or prototype strengthening.
+    pub fn check_byte_slice(value: &Symbol) -> Self {
+        Self(StmtKind::CheckByteSlice(value.clone()))
+    }
     pub fn check_bool(value: &Symbol) -> Self {
         Self(StmtKind::CheckBool(value.clone()))
     }
@@ -267,6 +280,17 @@ impl Stmt {
     /// the token in the current lexical scope; it proves no array-shape fact.
     pub fn checked_index(index: &NumericIndex, source: Expr, upper_bound: u32) -> Self {
         Self(StmtKind::CheckedIndex(index.clone(), source, upper_bound))
+    }
+    /// Evaluate an index once and check its full primitive Number/BigInt value
+    /// against the admitted view's ordinary length before conversion/read.
+    /// The token is numeric only: the caller must use this same view without
+    /// reassignment between this check and indexed_read, as with checked_index.
+    pub fn checked_byte_index(index: &NumericIndex, slice: &Symbol, source: Expr) -> Self {
+        Self(StmtKind::CheckedByteIndex(
+            index.clone(),
+            slice.clone(),
+            source,
+        ))
     }
     /// Write through a checked numeric token. The array binding need not be
     /// mutable: this changes a property, not the binding or token value.
@@ -589,6 +613,46 @@ fn checked_index_statements(index: &NumericIndex, source: Expr, upper_bound: u32
     ]
 }
 
+fn checked_byte_index_statements(index: &NumericIndex, slice: &Symbol, source: Expr) -> Vec<Stmt> {
+    let value = &index.0;
+    let reject = |test| Stmt::if_else(test, vec![Stmt::rust_panic()], vec![]);
+    let bounds = |bigint: bool| {
+        vec![
+            reject(Expr::binary(
+                Binary::Less,
+                Expr::local(value),
+                if bigint {
+                    Expr::bigint(0)
+                } else {
+                    Expr::number(0).expect("exact zero")
+                },
+            )),
+            // A guard-admitted ordinary view length is a safe Number <= u32::MAX.
+            // Mixed BigInt/Number relational comparison checks the full integer;
+            // it does not round the BigInt through Number before this bound check.
+            reject(Expr::binary(
+                Binary::GreaterEqual,
+                Expr::local(value),
+                Expr::byte_slice_length(slice),
+            )),
+        ]
+    };
+    let mut wide = bounds(true);
+    wide.push(Stmt::assign(value, Expr::number_from_bigint(value)));
+    vec![
+        Stmt::mutable(value, source),
+        Stmt::if_else(
+            Expr::is_bigint(value),
+            wide,
+            vec![Stmt::if_else(
+                Expr(ExprKind::IsInteger(value.clone())),
+                bounds(false),
+                vec![Stmt::rust_panic()],
+            )],
+        ),
+    ]
+}
+
 struct Validator<'a> {
     owner: &'a Arc<()>,
     bound: BTreeSet<usize>,
@@ -645,6 +709,7 @@ impl Validator<'_> {
                 self.reference(&index.0, visible)
             }
             ExprKind::IndexValue(index) => self.reference(&index.0, visible),
+            ExprKind::ByteSliceLength(slice) => self.reference(slice, visible),
             ExprKind::IsInteger(value) => {
                 self.globals.insert("Number".into());
                 self.reference(value, visible)
@@ -708,6 +773,13 @@ impl Validator<'_> {
                         in_function,
                     )?;
                 }
+                StmtKind::CheckedByteIndex(index, slice, source) => {
+                    self.statements(
+                        &checked_byte_index_statements(index, slice, source.clone()),
+                        visible,
+                        in_function,
+                    )?;
+                }
                 StmtKind::IndexedWrite(array, index, value) => {
                     self.reference(array, visible)?;
                     self.reference(&index.0, visible)?;
@@ -728,6 +800,12 @@ impl Validator<'_> {
                         self.reference(value, visible)?;
                     }
                     self.globals.insert("RangeError".into());
+                }
+                StmtKind::CheckByteSlice(value) => {
+                    self.reference(value, visible)?;
+                    self.reference(value, visible)?;
+                    self.globals
+                        .extend(["Uint8Array".into(), "TypeError".into()]);
                 }
                 StmtKind::CheckBool(value) => {
                     self.reference(value, visible)?;
@@ -823,6 +901,13 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
             ast,
         ),
         ExprKind::IndexValue(index) => lower_expr(&Expr::local(&index.0), ast),
+        ExprKind::ByteSliceLength(slice) => Expression::new_static_member_expression(
+            SPAN,
+            lower_expr(&Expr::local(slice), ast),
+            IdentifierName::new(SPAN, "length", ast),
+            false,
+            ast,
+        ),
         ExprKind::IsInteger(value) => Expression::new_call_expression(
             SPAN,
             Expression::new_static_member_expression(
@@ -946,6 +1031,12 @@ fn lower_statements<'a>(body: &[Stmt], ast: &AstBuilder<'a>) -> ArenaVec<'a, Sta
                     ast,
                 ));
             }
+            StmtKind::CheckedByteIndex(index, slice, source) => {
+                statements.extend(lower_statements(
+                    &checked_byte_index_statements(index, slice, source.clone()),
+                    ast,
+                ));
+            }
             _ => statements.push(lower_statement(stmt, ast)),
         }
     }
@@ -953,12 +1044,15 @@ fn lower_statements<'a>(body: &[Stmt], ast: &AstBuilder<'a>) -> ArenaVec<'a, Sta
 }
 fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
     match &stmt.0 {
-        StmtKind::FunctionGroup(_) | StmtKind::CheckedIndex(..) => {
+        StmtKind::FunctionGroup(_)
+        | StmtKind::CheckedIndex(..)
+        | StmtKind::CheckedByteIndex(..) => {
             unreachable!("statement expansions are flattened before lowering")
         }
         StmtKind::CheckUnsigned(value, admission) => lower_check_unsigned(value, *admission, ast),
         StmtKind::CheckUsizeBigInt(value) => lower_check_usize_bigint(value, ast),
         StmtKind::CheckBool(value) => lower_check_bool(value, ast),
+        StmtKind::CheckByteSlice(value) => lower_check_byte_slice(value, ast),
         StmtKind::RustPanic => Statement::new_throw_statement(
             SPAN,
             Expression::new_new_expression(
@@ -1162,6 +1256,46 @@ fn boundary_error<'a>(
             ),
             ast,
         ),
+        ast,
+    )
+}
+fn lower_check_byte_slice<'a>(value: &Symbol, ast: &AstBuilder<'a>) -> Statement<'a> {
+    let instance = Expression::new_binary_expression(
+        SPAN,
+        lower_expr(&Expr::local(value), ast),
+        BinaryOperator::Instanceof,
+        Expression::new_identifier(SPAN, "Uint8Array", ast),
+        ast,
+    );
+    let invalid = Expression::new_logical_expression(
+        SPAN,
+        Expression::new_unary_expression(SPAN, UnaryOperator::LogicalNot, instance, ast),
+        oxc::syntax::operator::LogicalOperator::Or,
+        Expression::new_binary_expression(
+            SPAN,
+            lower_expr(&Expr::byte_slice_length(value), ast),
+            BinaryOperator::GreaterThan,
+            Expression::new_numeric_literal(SPAN, f64::from(u32::MAX), None, ast),
+            ast,
+        ),
+        ast,
+    );
+    Statement::new_if_statement(
+        SPAN,
+        invalid,
+        Statement::new_block_statement(
+            SPAN,
+            ArenaVec::from_array_in(
+                [boundary_error(
+                    "TypeError",
+                    "Expected a Rust byte slice",
+                    ast,
+                )],
+                ast,
+            ),
+            ast,
+        ),
+        None,
         ast,
     )
 }
