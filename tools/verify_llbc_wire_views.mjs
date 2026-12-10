@@ -88,7 +88,9 @@ const caseView = doc => {
     const moved = statements.find(s => s.kind.Assign?.[1]?.Use).kind.Assign[1].Use[0].Move;
     const checked = statements.find(s => s.kind.Assign?.[1]?.Use?.[0]?.Copy).kind.Assign;
     assert.equal(borrows.length, 2);
-    return {borrows, moved, checked};
+    const ownerMove = statements.find(s => s.kind.Assign?.[1]?.Use);
+    const owner = ownerMove.kind.Assign[0].kind.Local;
+    return {borrows, moved, checked, statements, owner};
 };
 const controls = [
     ['mutable-borrow', 'checked wire records require a shared borrow', ({borrows}) => {
@@ -105,9 +107,28 @@ const controls = [
             id: 1000000, generics: {regions: [], types: [], const_generics: [], trait_refs: []},
         }};
     }],
-    ['forged-payload', 'Some arm requires an immediate move of its nominal record payload', ({moved}) => {
+    ['forged-payload', 'wire owner requires the checked Some payload move', ({moved}) => {
         moved.kind.Projection[1].Field[0] = 0;
     }],
+    ['dead-owner-observation', 'wire use requires a live owner or shared loan',
+        ({statements, owner, checked}) => {
+            const dead = statements.findIndex(s => s.kind.StorageDead === owner);
+            const observe = statements.findIndex(s => s.kind.Assign === checked);
+            assert(dead > observe);
+            statements.splice(observe, 0, statements.splice(dead, 1)[0]);
+        }],
+    ['dead-owner-reborrow', 'wire use requires a live owner or shared loan',
+        ({statements, owner, borrows}) => {
+            const dead = statements.findIndex(s => s.kind.StorageDead === owner);
+            const reborrow = statements.findIndex(s => s.kind.Assign === borrows[1]);
+            assert(dead > reborrow);
+            statements.splice(reborrow, 0, statements.splice(dead, 1)[0]);
+        }],
+    ['storage-live-does-not-revive-loan', 'wire use requires a live owner or shared loan',
+        ({statements, owner, checked}) => {
+            const observe = statements.findIndex(s => s.kind.Assign === checked);
+            statements.splice(observe, 0, {kind: {StorageDead: owner}}, {kind: {StorageLive: owner}});
+        }],
     ['wire-write', 'writes through checked wire records are refused', ({checked}) => {
         checked[0] = structuredClone(checked[1].Use[0].Copy[0]);
     }],

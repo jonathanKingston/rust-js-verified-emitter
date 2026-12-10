@@ -19,6 +19,18 @@ theorem version_skipped_when_disabled
   simp only [readVersion, alias, h]
   rfl
 
+def retire (owner : Nat) (loan : Option Nat) : Option Nat :=
+  if loan = some owner then none else loan
+
+theorem retire_reborrow (owner : Nat) : retire owner (some (alias (alias owner))) = none := by
+  simp [retire, alias]
+
+theorem retire_preserves_other_loan (owner other : Nat) (h : other ≠ owner) :
+    retire owner (some other) = some other := by
+  simp [retire, h]
+
+#print axioms retire_reborrow
+#print axioms retire_preserves_other_loan
 #print axioms shared_reborrow_identity
 #print axioms version_skipped_when_disabled
 
