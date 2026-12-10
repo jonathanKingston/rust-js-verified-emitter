@@ -240,6 +240,11 @@ pub enum Operation {
         function: FunctionId,
         arguments: Vec<ValueId>,
     },
+    /// Calls execute in instruction order and may fail before resuming.
+    HostCall {
+        capability: HostCapabilityId,
+        arguments: Vec<ValueId>,
+    },
     Literal(Value),
     Copy(ValueId),
     Not(ValueId),
@@ -322,6 +327,12 @@ pub enum ValidationError {
         field: usize,
     },
     UnknownFunction(FunctionId),
+    UnknownHostCapability(HostCapabilityId),
+    HostArity {
+        capability: HostCapabilityId,
+        expected: usize,
+        actual: usize,
+    },
     UnknownEnum(EnumId),
     UnknownEnumDiscriminant {
         layout: EnumId,
@@ -380,7 +391,7 @@ impl Function {
     /// Cyclic edges preserve typed transfers but do not establish termination.
     /// Reference execution uses an explicit budget; calls require closed-unit validation.
     pub fn validate(self, profile: PointerWidth) -> Result<ValidatedFunction, ValidationError> {
-        self.validate_in(profile, &[], &Arc::from([]), &Arc::from([]))
+        self.validate_in(profile, &[], &Arc::from([]), &Arc::from([]), &[])
     }
     fn validate_in(
         self,
@@ -388,24 +399,9 @@ impl Function {
         signatures: &[Signature],
         records: &Arc<[RecordLayout]>,
         enums: &Arc<[EnumLayout]>,
+        capabilities: &[HostCapability],
     ) -> Result<ValidatedFunction, ValidationError> {
-        let check_type = |ty: Type| -> Result<(), ValidationError> {
-            if let Type::Record(id)
-            | Type::RecordRef { record: id, .. }
-            | Type::OptionalRecord(id)
-            | Type::Vector(VectorElement::Record(id)) = ty
-            {
-                records
-                    .get(id.0)
-                    .ok_or(ValidationError::UnknownRecord(id))?;
-            }
-            if let Type::Enum(layout) = ty
-                && layout.0 >= enums.len()
-            {
-                return Err(ValidationError::UnknownEnum(layout));
-            }
-            Ok(())
-        };
+        let check_type = |ty| check_type(ty, records, enums);
         check_type(self.result)?;
         for ty in &self.parameters {
             check_type(*ty)?;
@@ -436,6 +432,7 @@ impl Function {
                     signatures,
                     records,
                     enums,
+                    capabilities,
                 )?;
                 check_type(ty)?;
                 bind(&mut defined, &mut local, instruction.result, ty)?;
@@ -494,6 +491,29 @@ impl Function {
         })
     }
 }
+
+fn check_type(
+    ty: Type,
+    records: &[RecordLayout],
+    enums: &[EnumLayout],
+) -> Result<(), ValidationError> {
+    if let Type::Record(id)
+    | Type::RecordRef { record: id, .. }
+    | Type::OptionalRecord(id)
+    | Type::Vector(VectorElement::Record(id)) = ty
+    {
+        records
+            .get(id.0)
+            .ok_or(ValidationError::UnknownRecord(id))?;
+    }
+    if let Type::Enum(layout) = ty
+        && layout.0 >= enums.len()
+    {
+        return Err(ValidationError::UnknownEnum(layout));
+    }
+    Ok(())
+}
+
 fn bind(
     defined: &mut BTreeSet<ValueId>,
     local: &mut BTreeMap<ValueId, Type>,
@@ -556,6 +576,7 @@ fn operation_type(
     signatures: &[Signature],
     records: &[RecordLayout],
     enums: &[EnumLayout],
+    capabilities: &[HostCapability],
 ) -> Result<Type, ValidationError> {
     Ok(match *op {
         Operation::EnumConstruct {
@@ -744,6 +765,25 @@ fn operation_type(
             }
             signature.result
         }
+        Operation::HostCall {
+            capability,
+            ref arguments,
+        } => {
+            let entry = capabilities
+                .get(capability.0)
+                .ok_or(ValidationError::UnknownHostCapability(capability))?;
+            if arguments.len() != entry.parameters.len() {
+                return Err(ValidationError::HostArity {
+                    capability,
+                    expected: entry.parameters.len(),
+                    actual: arguments.len(),
+                });
+            }
+            for (&argument, &ty) in arguments.iter().zip(&entry.parameters) {
+                expect(local, argument, ty)?;
+            }
+            entry.result
+        }
         Operation::Literal(ref value) => {
             if !value.in_range(profile) {
                 return Err(ValidationError::LiteralOutOfRange);
@@ -806,6 +846,13 @@ pub enum ExecutionError {
     Storage(StorageError),
     UnknownFunction(FunctionId),
     CallContextRequired(FunctionId),
+    HostContextRequired(HostCapabilityId),
+    HostFailure {
+        capability: HostCapabilityId,
+        error: HostFailure,
+    },
+    HostResultShape(HostCapabilityId),
+    HostResultOutOfRange(HostCapabilityId),
     StepLimit,
     ArgumentCount,
     ArgumentShape {
@@ -845,7 +892,7 @@ impl ValidatedFunction {
         self.profile
     }
     pub fn execute(&self, arguments: &[Value]) -> Result<Value, ExecutionError> {
-        self.execute_in(arguments, None, None, None)
+        self.execute_in(arguments, None, None, None, None)
     }
     /// Bounded reference execution, including cyclic control. A step is one instruction or terminator.
     pub fn execute_with_fuel(
@@ -853,7 +900,7 @@ impl ValidatedFunction {
         arguments: &[Value],
         fuel: usize,
     ) -> Result<Value, ExecutionError> {
-        self.execute_in(arguments, None, Some(fuel), None)
+        self.execute_in(arguments, None, Some(fuel), None, None)
     }
     fn execute_in<'a>(
         &'a self,
@@ -861,6 +908,7 @@ impl ValidatedFunction {
         functions: Option<&'a [ValidatedFunction]>,
         mut fuel: Option<usize>,
         mut storage: Option<&mut RecordStorage>,
+        mut host: Option<host::HostContext<'_>>,
     ) -> Result<Value, ExecutionError> {
         let mut stack = vec![Frame::new(self, arguments, None, storage.as_deref())?];
         loop {
@@ -895,6 +943,26 @@ impl ValidatedFunction {
                         Some(return_to),
                         storage.as_deref(),
                     )?);
+                } else if let Operation::HostCall {
+                    capability,
+                    arguments,
+                } = &instruction.operation
+                {
+                    let host = host
+                        .as_mut()
+                        .ok_or(ExecutionError::HostContextRequired(*capability))?;
+                    let arguments: Vec<_> = arguments
+                        .iter()
+                        .map(|id| frame.values[id].clone())
+                        .collect();
+                    let value = host.invoke(
+                        *capability,
+                        &arguments,
+                        &frame.function.records,
+                        &frame.function.enums,
+                        frame.function.profile,
+                    )?;
+                    frame.values.insert(instruction.result, value);
                 } else {
                     let value = if let Some(result) = evaluate_storage(
                         &instruction.operation,
@@ -1173,7 +1241,9 @@ fn evaluate(
         | Operation::RecordLink { .. }
         | Operation::RecordSnapshot(_)
         | Operation::RecordShare(_) => unreachable!("storage uses explicit context dispatcher"),
-        Operation::Call { .. } => unreachable!("calls use the explicit frame dispatcher"),
+        Operation::Call { .. } | Operation::HostCall { .. } => {
+            unreachable!("calls use the ordered dispatcher")
+        }
         Operation::VectorEmpty(element) => Value::vector(element, vec![]),
         Operation::OptionalRecordNone(record) => Value::OptionalRecord {
             record,
@@ -1336,3 +1406,6 @@ pub use records::{RecordError, RecordField, RecordId, RecordLayout, RecordValue}
 
 mod storage;
 pub use storage::{RecordAccess, RecordHandle, RecordStorage, StorageError};
+
+mod host;
+pub use host::{Host, HostCapability, HostCapabilityError, HostCapabilityId, HostFailure};
