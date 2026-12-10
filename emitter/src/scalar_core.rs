@@ -695,17 +695,22 @@ impl Lower<'_> {
     }
     // Reserve all tests before their targets so every Core edge stays forward.
     // A grouped arm is compiled once; each test transfers the current environment.
-    fn u32_switch(
+    fn integer_switch(
         &mut self,
         switch: &l::Switch,
         plan: switch_plan::SwitchPlan,
         suffix: &[&l::Statement],
         first: DispatchState,
     ) -> Result<()> {
-        let unsigned = c::Type::UInt(c::UInt::U32);
-        let switch_plan::SwitchPlan::U32 { cases, fallback } = plan else {
-            unreachable!("u32 lowering requires a validated u32 switch plan")
+        let switch_plan::SwitchPlan::Unsigned {
+            kind,
+            cases,
+            fallback,
+        } = plan
+        else {
+            unreachable!("integer lowering requires a validated unsigned switch plan")
         };
+        let unsigned = c::Type::UInt(kind);
         let initial_env = first.env.clone();
         let mut tests = vec![first];
         for _ in 1..cases.len() {
@@ -750,7 +755,7 @@ impl Lower<'_> {
             let terminator = if let Some(&(tag, arm)) = cases.get(i) {
                 let literal = self.push(
                     c::Operation::Literal(c::Value::UInt {
-                        ty: c::UInt::U32,
+                        ty: kind,
                         value: tag.into(),
                     }),
                     &mut test.instructions,
@@ -839,8 +844,8 @@ impl Lower<'_> {
                     };
                     let (condition, t) = self.operand(scrutinee, &env, &mut out)?;
                     let arms = match switch_plan::validate(switch, t)? {
-                        plan @ switch_plan::SwitchPlan::U32 { .. } => {
-                            return self.u32_switch(
+                        plan @ switch_plan::SwitchPlan::Unsigned { .. } => {
+                            return self.integer_switch(
                                 switch,
                                 plan,
                                 &sequence[position + 1..],
@@ -1044,7 +1049,7 @@ mod dispatch_tests {
         } else {
             p
         };
-        lower.u32_switch(
+        lower.integer_switch(
             switch,
             switch_plan::validate(switch, t)?,
             &[],
