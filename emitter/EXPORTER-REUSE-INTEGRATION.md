@@ -124,3 +124,59 @@ source extraction, isolated-kernel acceptance, benchmark or full CI was run.
 Root must review/pin this final scope before fresh bounded acceptance and
 publication/full CI. The old35-unprinted-ledger limitation describes27a only;
 this new wiring requires both named single-root claims through the shared API.
+
+
+## Fresh combined-prefix acceptance at b158
+
+The reviewed source `b1581ed9882deedc20f9035e7b6acd0f0f124d11`, tree
+`8440aac7c3d9846ac7a24a3250a3e8398a442b80`, passed fresh Studio acceptance.
+This supersedes the preparation-only status above; the older 27a receipt and
+its unprinted-single-ledger/import-companion limitations remain historical.
+`EXPORTER-REUSE-CURRENT-ACCEPTANCE.json` binds this separate cohort and archive.
+
+Fresh current compiler binaries, all 21 models (including CoreScalarJs and
+CoreUnsignedValues), and one staged exporter compilation passed. Every genuine
+single-root certificate used the shared two-claim guard: all 35 printed both
+source_eq and json_matches. The product cohort retained 400 total cases across
+24 definitions, its 49 top-level claim ledgers, and the selective wrong-decoder
+control's 48 retained ledgers. Separate signatures (3), sequencing (26), closed
+calls (7 definitions/95 native observations), records (48), empty/Unit (29),
+predicates (8), and five handwritten alias controls passed their current source,
+byte, native/Core/Oxc/legacy, TypeScript and boundary checks as applicable.
+These cohort counts describe distinct existing fixtures, not pooled timings.
+
+Source, compiled-single and same-module batch JSON/certificate bytes matched.
+Fourteen batch processes included six complete normal OS0 reports with 41
+logical requests. Nominal Reader/layout reset and closed Unit/missing/u32
+recovery preserved the distinction between logical request code1 and process
+exit1. Malformed manifests/reports, output absence and exact refusal controls
+remained strict. The generated 32/64 unsigned ABI controls are handbuilt Core
+checks, not extracted unsigned Rust frontend admission.
+
+The 207 actual Lean invocations include 96 successful kernel/module commands,
+20 strict false-claim kernel refusals, 35 successful untrusted setup/export
+commands and 49 untrusted admission/protocol refusals. Five intentional resource
+propagation units and two interruption observations are separate operational
+controls: they are neither proof successes nor semantic false-claim negatives.
+Every kernel retained 4GiB/j1/asyncfalse/warnings; untrusted execution budgets
+were unchanged. No acceptance proof was changed or rerun to repair a failure, and no guard was weakened. A read-only finalizer
+assertion initially included exit1 controls' printed placeholder ledgers in its
+positive inventory; that attempt is retained, and the corrected summary filters
+actual successful process status.
+
+The archive preserves raw streams, per-invocation inputs, all owned imported
+module companions, generated artifacts and current CLI binaries. It hash-binds
+18,561 immutable prepared import/companion files separately. All recorded
+source/capture hashes passed audit. Studio remained at 94% free memory and zero
+swap. Durations/RSS are diagnostics, not a new benchmark or full-gate speed claim.
+
+Root reviewed this acceptance and authorized draft publication. The authoritative
+complete Linux gate and actual combined main-tree equality are still required,
+held on 86 and its prerequisites. No browser timing, default-policy switch, 61/64 frontend
+ancestry, or completed Rust-to-JavaScript/TypeFact/native-JS preservation claim
+follows from this acceptance.
+
+A physical external backup under
+`/Volumes/RemoteWork/codex-rust-js-builds/2026-12-09/exporter-reuse-55/current-b158-acceptance-02`
+passed independent SHA, all 1,638 regular-file contents, embedded manifest and
+symlink checks. Both Studio originals and its persistent archive remain.
