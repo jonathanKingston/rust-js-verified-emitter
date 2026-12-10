@@ -37,6 +37,14 @@ def declarationJSON (entry : String × List Scalar × Scalar × Tree) : String :
 def documentMany (entries : List (String × List Scalar × Scalar × Tree)) : String :=
   "{\"version\":1,\"functions\":[" ++ String.intercalate "," (entries.map declarationJSON) ++ "]}"
 
+-- Layout labels are restricted ASCII source metadata in the untrusted exporter.
+def documentWithRecords (records : List (String × List (String × Scalar)))
+    (entries : List (String × List Scalar × Scalar × Tree)) : String :=
+  if records.isEmpty then documentMany entries else
+  let layouts := records.map (fun (recordName,fields) => "{\"name\":\"" ++ recordName ++ "\",\"fields\":[" ++
+    String.intercalate "," (fields.map (fun (label,ty) => "{\"name\":\"" ++ label ++ "\",\"ty\":" ++ encodeScalar ty ++ "}")) ++ "]}")
+  "{\"version\":1,\"records\":[" ++ String.intercalate "," layouts ++ "],\"functions\":[" ++ String.intercalate "," (entries.map declarationJSON) ++ "]}"
+
 theorem call_reads_saved_arguments (calls : CallResolver) (params locals : List Value)
     (callee : String) (arguments : List ScalarExpr) (values : List Value)
     (read : evalArguments params locals arguments = some values) :

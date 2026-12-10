@@ -368,3 +368,70 @@ No Core operation or arithmetic proof changes here. Parser/scope checks and runt
 comparisons are evidence for syntax, hygiene and behavior, not a formal proof of
 Oxc printing, JavaScript module linking or TypeScript declaration correctness.
 Those bridges remain open alongside the existing source-to-Core proof gaps.
+
+## Aeneas nominal record units
+
+The functional exporter discovers monomorphic, nonempty named structures from
+Lean's constructor and projection metadata. A registry assigns nominal layout
+IDs and follows nested field types. It accepts u32/Boolean fields and other
+admitted records; generic, inherited, recursive, foreign-module, unit-field and
+otherwise unsupported types refuse. Discovery follows the selected roots and
+closed private call graph. Unrelated source structures do not enter the unit.
+The existing 256-function/256-layout and expression/tree depth limits remain
+explicit experimental admission policies.
+
+The version-1 interchange has an optional `records` table. A record type is
+`{"record": id}`. Pure expressions include `["record", id, fields]` and
+`["field", id, ordinal, base]`. Existing scalar-only document bytes retain their
+previous shape. Rust decodes this table and lowers constructors, field reads,
+record binds and private calls into the same Core operations and whole-unit
+validator used by LLBC. Duplicate labels, cycles, unknown nominal IDs, mismatched
+field counts/types, wrong-tag projections and malformed nodes refuse. The older
+standalone function APIs reject record contexts instead of discarding layouts.
+No new JavaScript emitter or runtime representation is introduced.
+
+Aeneas expands nested record updates into constructors/projections with local
+aliases. Expression aliases are substituted only when their value is an immutable
+parameter, saved local or field path. Calls, checks and allocations are not
+substituted through this rule; outer functional lets/binds retain explicit
+sequencing. Private arrays remain immutable, and the existing Oxc converter
+returns fresh named nested objects at public boundaries. Public record arguments
+remain unsupported; private record parameters are admitted with whole-unit types.
+
+Generated certificates define one actual-source-value encoder per layout and
+resolver patterns that reconstruct actual source constructors from exact nominal
+field sequences. For each selected function and private callee, the kernel checks
+the resolver link and body equivalence against its real unfolding equation.
+The exact-byte theorem also covers the complete layout and body document.
+The expression encoder uses the nested kernel recursor directly, preserving
+`rfl` byte witnesses for scalar and record documents. The pinned Lean native
+compiler uses a separate executable encoder (`implemented_by`); its bytes are
+checked against the kernel definition in a separate certificate invocation.
+This executable printer is outside the trusted proof boundary. There is no native-decide
+shortcut, custom axiom or admitted theorem. General
+model lemmas cover constructed-field reads, nominal tag rejection and the refusal
+of record equality. Standard Lean axioms are reported by the checks.
+
+`tools/aeneas_records.mjs` freshly extracts the record fixture, checks the four
+source bodies/callee links and exact bytes, rejects changed layout labels and a
+matching forged field projection/tree witness, and compares 48 snapshot/nested
+update cases with native Rust, both Core interpreters, both Oxc frontend paths
+and the existing emitter. TypeScript and a separate Chromium document cover the
+public record shape, private helper isolation, copy isolation, signed zero and
+boundary behavior. The checked artifacts stay under ignored target directories.
+These are functional tests, not browser timing measurements.
+
+An empty Rust struct is currently extracted as a named reducible Unit alias.
+The exporter refuses that erased nominal type instead of silently returning a
+public unit value. Preserving its `{}` boundary shape needs nominal source
+metadata through the Aeneas extraction boundary. This remains an explicit
+conformance gap; ordinary primitive Unit functions remain supported. References,
+arrays/collections and the production default switch are also still outstanding.
+
+The new source certificates relate the functional evaluator to the actual Lean
+functions under explicit encodings. They do not prove the Rust decoder or Core
+validator/alias/type-fact implementation, source field-label reconstruction,
+Rust-to-Aeneas extraction, Core-to-Oxc printing, native JavaScript representation
+or module/front-end bridges. Passing these checks is not complete compiler
+verification. Compiler implementation remains Rust/Lean; the 13 existing Python
+tooling scripts remain separate, with no new Python script.

@@ -4,11 +4,13 @@ namespace AeneasScalar
 open Aeneas Aeneas.Std
 inductive Scalar where
   | u32 | bool | unit
-  deriving Repr
+  | record (id : Nat)
+  deriving Repr, Inhabited
 inductive Value where
   | unit (value : Unit)
   | uint (value : U32)
   | boolean (value : Bool)
+  | record (id : Nat) (fields : List Value)
 inductive ScalarExpr where
   | unit
   | param (index : Nat)
@@ -20,6 +22,8 @@ inductive ScalarExpr where
   | less (left right : ScalarExpr)
   | greater (left right : ScalarExpr)
   | not (value : ScalarExpr)
+  | record (id : Nat) (fields : List ScalarExpr)
+  | field (id index : Nat) (base : ScalarExpr)
   deriving Repr
 inductive Condition where
   | atom (value : ScalarExpr)
@@ -56,6 +60,10 @@ def evalExpr (params locals : List Value) : ScalarExpr → Option Value
   | .greater a b => match evalExpr params locals a, evalExpr params locals b with
       | some (.uint x), some (.uint y) => some (.boolean (decide (x > y))) | _, _ => none
   | .not a => match evalExpr params locals a with | some (.boolean b) => some (.boolean (!b)) | _ => none
+  | .record id fields => do return .record id (← fields.mapM (evalExpr params locals))
+  | .field id index base => match evalExpr params locals base with
+      | some (.record tag fields) => if tag = id then fields[index]? else none
+      | _ => none
 
 def evalCondition (params locals : List Value) : Condition → Option Bool
   | .atom a => match evalExpr params locals a with | some (.boolean b) => some b | _ => none
@@ -82,22 +90,47 @@ def evalWith (params locals : List Value) : Tree → Result Value
 
 def eval (tree : Tree) (params : List Value) : Result Value := evalWith params [] tree
 
-def encodeExpr : ScalarExpr → String
+-- Untrusted executable encoder. The pinned Lean compiler cannot generate native
+-- code for a nested recursor directly. Every emitted artifact is separately
+-- checked against encodeExpr's kernel definition, not this implementation.
+def encodeExprRuntime : ScalarExpr → String
   | .unit => "[\"unit\"]"
   | .param i => "[\"param\"," ++ toString i ++ "]"
   | .local i => "[\"local\"," ++ toString i ++ "]"
   | .literal v => "[\"literal\"," ++ toString v.val ++ "]"
   | .boolean b => "[\"boolean\"," ++ (if b then "true" else "false") ++ "]"
-  | .equal a b => "[\"equal\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
-  | .different a b => "[\"different\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
-  | .less a b => "[\"less\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
-  | .greater a b => "[\"greater\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
-  | .not a => "[\"not\"," ++ encodeExpr a ++ "]"
+  | .equal a b => "[\"equal\"," ++ encodeExprRuntime a ++ "," ++ encodeExprRuntime b ++ "]"
+  | .different a b => "[\"different\"," ++ encodeExprRuntime a ++ "," ++ encodeExprRuntime b ++ "]"
+  | .less a b => "[\"less\"," ++ encodeExprRuntime a ++ "," ++ encodeExprRuntime b ++ "]"
+  | .greater a b => "[\"greater\"," ++ encodeExprRuntime a ++ "," ++ encodeExprRuntime b ++ "]"
+  | .not a => "[\"not\"," ++ encodeExprRuntime a ++ "]"
+  | .record id fields => "[\"record\"," ++ toString id ++ ",[" ++ String.intercalate "," (fields.map encodeExprRuntime) ++ "]]"
+  | .field id index base => "[\"field\"," ++ toString id ++ "," ++ toString index ++ "," ++ encodeExprRuntime base ++ "]"
+
+-- Use the nested kernel recursor explicitly. Well-founded encoding through
+-- List.map changes definitional reduction and breaks existing rfl byte witnesses.
+@[implemented_by encodeExprRuntime]
+def encodeExpr : ScalarExpr → String :=
+  ScalarExpr.rec (motive_1 := fun _ => String) (motive_2 := fun _ => List String)
+    "[\"unit\"]"
+    (fun i => "[\"param\"," ++ toString i ++ "]")
+    (fun i => "[\"local\"," ++ toString i ++ "]")
+    (fun v => "[\"literal\"," ++ toString v.val ++ "]")
+    (fun b => "[\"boolean\"," ++ (if b then "true" else "false") ++ "]")
+    (fun _ _ a b => "[\"equal\"," ++ a ++ "," ++ b ++ "]")
+    (fun _ _ a b => "[\"different\"," ++ a ++ "," ++ b ++ "]")
+    (fun _ _ a b => "[\"less\"," ++ a ++ "," ++ b ++ "]")
+    (fun _ _ a b => "[\"greater\"," ++ a ++ "," ++ b ++ "]")
+    (fun _ a => "[\"not\"," ++ a ++ "]")
+    (fun id _ fields => "[\"record\"," ++ toString id ++ ",[" ++ String.intercalate "," fields ++ "]]")
+    (fun id index _ base => "[\"field\"," ++ toString id ++ "," ++ toString index ++ "," ++ base ++ "]")
+    [] (fun _ _ value rest => value :: rest)
+
 def encodeCondition : Condition → String
   | .atom a => encodeExpr a
   | .less a b => "[\"less\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .greater a b => "[\"greater\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
-def encodeScalar : Scalar → String | .unit => "\"unit\"" | .u32 => "\"u32\"" | .bool => "\"bool\""
+def encodeScalar : Scalar → String | .unit => "\"unit\"" | .u32 => "\"u32\"" | .bool => "\"bool\"" | .record id => "{\"record\":" ++ toString id ++ "}"
 def encode : Tree → String
   | .ret a => "[\"ret\"," ++ encodeExpr a ++ "]"
   | .add a b => "[\"add\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
@@ -138,11 +171,25 @@ theorem dispatch_uint (params locals : List Value) (s tag : ScalarExpr)
       if x = y then evalWith params locals yes else evalWith params locals no := by
   simp [evalWith, evalCondition, evalExpr, equalValues, hs, ht, Bool.beq_eq_decide_eq]
 theorem return_unit (params locals : List Value) :
-    evalWith params locals (.ret .unit) = .ok (.unit ()) := rfl
+    evalWith params locals (.ret .unit) = .ok (.unit ()) := by simp [evalWith, evalExpr]
 theorem unit_bind_preserves_failure (params locals : List Value) (body : Tree) :
     evalWith params locals (.bind .unit .assertFail body) = .fail .assertionFailure := by
   simp [evalWith, bind_tc_eq]
 theorem unit_equality (x y : Unit) : equalValues (.unit x) (.unit y) = some true := rfl
+-- Nominal record evaluator laws; source/callee certificates are separate.
+theorem constructed_field (params locals : List Value) (id index : Nat)
+    (fields : List ScalarExpr) (values : List Value)
+    (evaluated : fields.mapM (evalExpr params locals) = some values) :
+    evalExpr params locals (.field id index (.record id fields)) = values[index]? := by
+  simp [evalExpr, evaluated]
+theorem projection_rejects_wrong_tag (params locals : List Value) (id tag index : Nat)
+    (base : ScalarExpr) (values : List Value)
+    (evaluated : evalExpr params locals base = some (.record tag values)) (different : tag ≠ id) :
+    evalExpr params locals (.field id index base) = none := by
+  simp [evalExpr, evaluated, different]
+theorem record_equality_is_not_admitted (id other : Nat) (fields others : List Value) :
+    equalValues (.record id fields) (.record other others) = none := rfl
+
 end AeneasScalar
 #print axioms AeneasScalar.return_param
 #print axioms AeneasScalar.select_true
@@ -157,3 +204,7 @@ end AeneasScalar
 #print axioms AeneasScalar.return_unit
 #print axioms AeneasScalar.unit_bind_preserves_failure
 #print axioms AeneasScalar.unit_equality
+
+#print axioms AeneasScalar.constructed_field
+#print axioms AeneasScalar.projection_rejects_wrong_tag
+#print axioms AeneasScalar.record_equality_is_not_admitted

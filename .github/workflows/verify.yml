@@ -18,7 +18,8 @@ jobs:
   verify:
     name: Pinned Linux verification
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    # The preceding full gate used ~43 minutes before Aeneas record source certificates.
+    timeout-minutes: 75
     env:
       CI: "true"
     steps:
