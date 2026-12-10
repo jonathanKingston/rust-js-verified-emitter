@@ -32,7 +32,7 @@ def require_rejection(result, label, diagnostic=None, *, mode=None, reason=None)
         input=json.dumps(request), capture_output=True, text=True,
     )
     if checked.returncode != 0:
-        raise AssertionError(f"{label}: not a semantic rejection\n{checked.stdout}\n{checked.stderr}")
+        raise AssertionError(f"{label}: not a semantic rejection\noriginal exit={result.returncode}\noriginal stdout:\n{result.stdout}\noriginal stderr:\n{result.stderr}\nbridge stdout:\n{checked.stdout}\nbridge stderr:\n{checked.stderr}")
     return json.loads(checked.stdout)
 
 
