@@ -43,6 +43,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/CorePromotedStr.lean
     lean -DwarningAsError=true --root=proof proof/CoreOwnedText.lean
     lean -DwarningAsError=true --root=proof proof/CoreVectorEmpty.lean
+    lean -DwarningAsError=true --root=proof proof/CoreVectorLength.lean
     lean -DwarningAsError=true --root=proof proof/CoreFieldlessEnum.lean
     lean -DwarningAsError=true --root=proof proof/CoreMovedVector.lean
     lean -DwarningAsError=true --root=proof proof/CoreOwnedReturn.lean
@@ -114,7 +115,20 @@ time (
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/moved-vector.llbc" \
         -- --crate-name=moved_vector_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_moved_vector_fixture.rs
     rustc --edition=2024 tools/llbc_moved_vector_native.rs -o "$staged/moved-vector-native"
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/vector-length-host.llbc" \
+        -- --crate-name=vector_length_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_vector_length_fixture.rs
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/vector-length-wasm.llbc" \
+        -- --crate-name=vector_length_fixture --crate-type=lib --edition=2024 --target wasm32-unknown-unknown \
+        -C overflow-checks=on tools/llbc_vector_length_fixture.rs
+    rustc --edition=2024 tools/llbc_vector_length_native.rs -o "$staged/vector-length-native"
+    rustc --edition=2024 --crate-type cdylib --target wasm32-unknown-unknown \
+        tools/llbc_vector_length_wasm.rs -o "$staged/vector-length-control.wasm"
     cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter"
+    node tools/verify_llbc_vector_length.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/scalar-unit-check" "$staged/vector-length-host.llbc" "$staged/vector-length-native" "$staged"
+    node tools/verify_llbc_vector_length.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/scalar-unit-check" "$staged/vector-length-wasm.llbc" "$staged/vector-length-native" \
+        "$staged" "$staged/vector-length-control.wasm"
     node tools/verify_llbc_moved_vector.mjs "$app/target/emitter/debug/scalar-unit-check" \
         "$staged/moved-vector.llbc" "$staged/todo.llbc" "$staged/moved-vector-native" "$staged"
     node tools/verify_llbc_promoted_str.mjs "$app/target/emitter/debug/scalar-unit-emit" "$staged/promoted-str.llbc" "$staged"

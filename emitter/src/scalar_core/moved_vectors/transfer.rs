@@ -48,59 +48,112 @@ pub(super) fn build(
     let mut drops = BTreeMap::new();
     let mut construct = None;
     let mut record_move = None;
-    for (index, (s, r)) in body.body.statements.iter().zip(raw_statements).enumerate() {
+    for (index, (statement, raw_statement)) in
+        body.body.statements.iter().zip(raw_statements).enumerate()
+    {
         if matches!(
-            s.kind,
+            statement.kind,
             l::StatementKind::Loop(_) | l::StatementKind::Switch(_)
         ) {
             return Err("owned Vec transfer requires straight-line ownership".into());
         }
         let mut allowed = [0, 0];
-        match &s.kind {
-            l::StatementKind::StorageLive(id) if ids.contains(id)=>{
-                if live.insert(*id,index).is_some(){return Err("owned Vec transfer repeats StorageLive".into());}
+        match &statement.kind {
+            l::StatementKind::StorageLive(id) if ids.contains(id) => {
+                if live.insert(*id, index).is_some() {
+                    return Err("owned Vec transfer repeats StorageLive".into());
+                }
             }
-            l::StatementKind::StorageDead(id) if ids.contains(id)=>{
-                if dead.insert(*id,index).is_some(){return Err("owned Vec transfer repeats StorageDead".into());}
+            l::StatementKind::StorageDead(id) if ids.contains(id) => {
+                if dead.insert(*id, index).is_some() {
+                    return Err("owned Vec transfer repeats StorageDead".into());
+                }
             }
-            l::StatementKind::Call(call) if records.vectors.validate_new_call(call)? && matches!(call.dest.kind,l::PlaceKind::Local(id) if id==*from)=>{
-                if construct.replace(index).is_some(){return Err("owned Vec transfer repeats construction".into());}allowed[0]=1;
+            l::StatementKind::Call(call)
+                if records.vectors.validate_new_call(call)?
+                    && matches!(call.dest.kind, l::PlaceKind::Local(id) if id == *from) =>
+            {
+                if construct.replace(index).is_some() {
+                    return Err("owned Vec transfer repeats construction".into());
+                }
+                allowed[0] = 1;
             }
-            l::StatementKind::Assign(_,l::Rvalue::Use(l::Operand::Move(_),_)) if index==*transfer=>{allowed=[1,1];}
-            l::StatementKind::Assign(destination,l::Rvalue::Aggregate(l::Aggregate::Adt(adt,None,None),fields)) if fields.iter().any(|v|matches!(v,l::Operand::Move(p) if matches!(p.kind,l::PlaceKind::Local(id) if id==*to)))=>{
-                let l::PlaceKind::Local(destination_id)=destination.kind else{return Err("owned Vec transfer needs fresh record result".into())};
-                let record=records.adt(adt)?;
-                if ids.contains(&destination_id) || (destination_id!=0 && destination_id<=body.locals.arg_count)
-                    || records.ty(destination.ty.get())?!=c::Type::Record(record)
-                    || raw_statements[..index].iter().any(|s|super::super::local_place_occurrences(s,destination_id)!=0)
-                    || record_move.replace(index).is_some() {
+            l::StatementKind::Assign(_, l::Rvalue::Use(l::Operand::Move(_), _))
+                if index == *transfer =>
+            {
+                allowed = [1, 1];
+            }
+            l::StatementKind::Assign(
+                destination,
+                l::Rvalue::Aggregate(l::Aggregate::Adt(adt, None, None), fields),
+            ) if fields.iter().any(|field| {
+                matches!(field, l::Operand::Move(p) if matches!(p.kind, l::PlaceKind::Local(id) if id == *to))
+            }) =>
+            {
+                let l::PlaceKind::Local(destination_id) = destination.kind else {
+                    return Err("owned Vec transfer needs fresh record result".into());
+                };
+                let record = records.adt(adt)?;
+                if ids.contains(&destination_id)
+                    || (destination_id != 0 && destination_id <= body.locals.arg_count)
+                    || records.ty(destination.ty.get())? != c::Type::Record(record)
+                    || raw_statements[..index].iter().any(|previous| {
+                        super::super::local_place_occurrences(previous, destination_id) != 0
+                    })
+                    || record_move.replace(index).is_some()
+                {
                     return Err("owned Vec transfer needs one fresh record result".into());
                 }
-                allowed[1]=1;
+                allowed[1] = 1;
             }
-            l::StatementKind::Assign(_,l::Rvalue::Ref(b)) if records.vectors.element(b.place.ty.get())?.is_some()=>{
+            l::StatementKind::Assign(_, l::Rvalue::Ref(borrow))
+                if records.vectors.element(borrow.place.ty.get())?.is_some() =>
+            {
                 // Full adjacent-loan planning runs before this ownership proof.
-                for (slot,id) in ids.iter().enumerate(){allowed[slot]=super::super::local_place_occurrences(&r["kind"]["Assign"][1]["Ref"]["place"],*id);}
-                if index>=*transfer && allowed[0]!=0{return Err("owned Vec loan reads moved source".into());}
-                if allowed[1]!=0 {return Err("owned Vec transfer temporary cannot be borrowed".into());}
+                let place = &raw_statement["kind"]["Assign"][1]["Ref"]["place"];
+                for (slot, id) in ids.iter().enumerate() {
+                    allowed[slot] = super::super::local_place_occurrences(place, *id);
+                }
+                if index >= *transfer && allowed[0] != 0 {
+                    return Err("owned Vec loan reads moved source".into());
+                }
+                if allowed[1] != 0 {
+                    return Err("owned Vec transfer temporary cannot be borrowed".into());
+                }
             }
-            l::StatementKind::Borrowck(l::Borrowck::FakeRead(p)) if matches!(p.kind,l::PlaceKind::Local(id) if id==*from)=>{
-                if index>=*transfer{return Err("owned Vec reads moved source".into());}allowed[0]=1;
+            l::StatementKind::Borrowck(l::Borrowck::FakeRead(place))
+                if matches!(place.kind, l::PlaceKind::Local(id) if id == *from) =>
+            {
+                if index >= *transfer {
+                    return Err("owned Vec reads moved source".into());
+                }
+                allowed[0] = 1;
             }
-            l::StatementKind::Call(call) if records.vectors.validate_len_call(call)?=>{
-                for (slot,id) in ids.iter().enumerate(){allowed[slot]=super::super::local_place_occurrences(&r["kind"]["Call"]["on_unwind"],*id);}
+            l::StatementKind::Call(call) if records.vectors.validate_len_call(call)? => {
+                let cleanup = &raw_statement["kind"]["Call"]["on_unwind"];
+                for (slot, id) in ids.iter().enumerate() {
+                    allowed[slot] = super::super::local_place_occurrences(cleanup, *id);
+                }
             }
-            l::StatementKind::Drop{place,fn_ptr,kind,on_unwind} if matches!(place.kind,l::PlaceKind::Local(id) if ids.contains(&id))=>{
-                let l::PlaceKind::Local(id)=place.kind else{unreachable!()};
-                if !records.vectors.validate_drop_metadata(place,fn_ptr,kind)? || drops.insert(id,index).is_some(){return Err("owned Vec transfer repeats a drop".into());}
-                check_region(fn_ptr,count)?;
-                check_cleanup(on_unwind,&ids,body,count,records)?;
-                for (slot,id) in ids.iter().enumerate(){allowed[slot]=super::super::local_place_occurrences(r,*id);}
+            l::StatementKind::Drop { place, fn_ptr, kind, on_unwind }
+                if matches!(place.kind, l::PlaceKind::Local(id) if ids.contains(&id)) =>
+            {
+                let l::PlaceKind::Local(id) = place.kind else { unreachable!() };
+                if !records.vectors.validate_drop_metadata(place, fn_ptr, kind)?
+                    || drops.insert(id, index).is_some()
+                {
+                    return Err("owned Vec transfer repeats a drop".into());
+                }
+                check_region(fn_ptr, count)?;
+                check_cleanup(on_unwind, &ids, body, count, records)?;
+                for (slot, id) in ids.iter().enumerate() {
+                    allowed[slot] = super::super::local_place_occurrences(raw_statement, *id);
+                }
             }
-            _=>{}
+            _ => {}
         }
         for (slot, id) in ids.iter().enumerate() {
-            if super::super::local_place_occurrences(r, *id) != allowed[slot] {
+            if super::super::local_place_occurrences(raw_statement, *id) != allowed[slot] {
                 return Err("owned Vec transfer has an extra use or alias".into());
             }
         }
