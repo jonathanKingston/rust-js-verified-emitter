@@ -38,9 +38,11 @@ export function checkSingleCompletionUnits(stage,root){
   const guardedSource=header+proof('source_eq')+'#print axioms source_eq\n'+interrupt+'#print axioms json_matches\nend AeneasScalarArtifact\n';
   const guarded=invoke('InterruptedGuarded',guardedSource);
   assert.equal(guarded.result.status,1);assert.equal(guarded.result.stderr,'');assert(!existsSync(guarded.compiled));
-  assert(guarded.result.stdout.startsWith(sourceLedger));
-  assert.match(guarded.result.stdout,/error\(lean\.unknownIdentifier\): Unknown constant/);
-  assert(!guarded.result.stdout.includes("'AeneasScalarArtifact.json_matches' "));
+  const lines=guarded.result.stdout.trimEnd().split('\n');
+  const printLine=guardedSource.split('\n').indexOf('#print axioms json_matches')+1;
+  const printColumn='#print axioms '.length; // Lean diagnostic columns are zero based.
+  assert.deepEqual(lines,[sourceLedger.trimEnd(),guarded.file+':'+printLine+':'+printColumn+': error(lean.unknownIdentifier): Unknown constant '+String.fromCharCode(96)+'json_matches'+String.fromCharCode(96)]);
+  for(const artifact of [guarded.compiled+'.server',guarded.compiled+'.private'])assert(!existsSync(artifact));
   assert.throws(()=>requireSingleCompletion(guarded.result,guardedSource));
   assert.throws(()=>requireKernelFalseClaim(guarded.result,'Named interruption is not a semantic negative'));
   report.complete=true;save();
