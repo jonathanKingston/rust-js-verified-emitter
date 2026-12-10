@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 from test_validation import require_rejection
+from validation_timing import TIMINGS
 
 stage, root, bundle = map(Path, sys.argv[1:])
 emitter = root / "target/emitter/debug/scalar-unit-emit"
@@ -20,7 +21,7 @@ for key in ["DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH", "LD_LIBRARY_PATH"
 def run(args, **kwargs):
     if Path(args[0]).name in {"rustc", "charon", "aeneas"}:
         kwargs.setdefault("env", rust_env)
-    return subprocess.run(args, check=True, **kwargs)
+    return TIMINGS.run(args, check=True, **kwargs)
 
 def kernel_refuses(args, label, env=None):
     result = subprocess.run(args, capture_output=True, text=True, env=env)
