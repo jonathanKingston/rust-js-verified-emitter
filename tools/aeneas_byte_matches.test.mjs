@@ -46,3 +46,11 @@ test('focused Lean driver requires actual completion ledgers and fresh outputs',
  for(const needle of ["requireLeanSuccess(result,name,marker)","assert(existsSync(olean)","AENEAS FIXED MATCHER ADMISSION UNITS COMPLETE","'AeneasScalar.u8_cases'","rmSync(olean+suffix", "report.complete=true"])assert(driver.includes(needle),needle);
  const build=read('tools/build.sh');assert(build.includes('check node "$2/tools/aeneas_matcher_checks.mjs" "$1" "$2"'));assert(!build.includes('check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasScalarMatcherChecks.olean"'));
 });
+
+test('broader source cohort keeps exhaustive contexts and mandatory causal/refusal guards',async()=>{
+ const {names,requests}=await import('./aeneas_byte_matches_checks.mjs');assert.deepEqual(names,['boundary','grouped','local','returning','looping']);assert.equal(requests.length,2054);
+ for(const name of names.slice(0,4))for(let byte=0;byte<256;byte++)assert(requests.some(([n,args])=>n===name&&args[0]===byte));
+ for(let byte=0;byte<256;byte++)for(const count of[0,1,2,7])assert(requests.some(([n,args])=>n==='looping'&&args[0]===byte&&args[1]===count));
+ const harness=read('tools/aeneas_byte_matches.mjs');for(const guard of['requireClosedCompletion','requireKernelFalseClaim','requireAeneasExporterRejection','requireAbsent','runUnsignedRefusal','mutateProgramCertificate','withoutSourceProofs','--capture-only','report.captureOnly=true'])assert(harness.includes(guard),guard);
+ assert(harness.indexOf('report.captureOnly=true')<harness.indexOf('report.complete=true'));
+});
