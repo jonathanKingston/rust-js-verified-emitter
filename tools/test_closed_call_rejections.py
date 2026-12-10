@@ -53,6 +53,15 @@ class CallMutationSentinels(TestCase):
 
 
 class ClosedCallRefusals(TestCase):
+    def test_current_record_compiler_has_the_captured_panic_refusal(self):
+        record = json.loads(Path(__file__).with_name("fixtures").joinpath("pr37-41-panic-format-refusal.json").read_text())
+        result = record["result"]
+        require_rejection(CompletedProcess([], result["status"], result["stdout"], result["stderr"]),
+                          "current explicit panic formatting", diagnostic="scalar unit refused: scalar Core refuses statement/effect")
+        self.assertIsNone(result["signal"])
+        self.assertFalse(record["jsExists"])
+        self.assertFalse(record["typesExists"])
+
     def test_recorded_scalar_controls_have_intended_normal_diagnostics(self):
         record = json.loads(Path(__file__).with_name("fixtures").joinpath("pr35-scalar-refusals.json").read_text())
         self.assertEqual(len(record["cases"]), 8)
