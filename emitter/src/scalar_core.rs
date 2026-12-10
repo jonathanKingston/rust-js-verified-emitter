@@ -2,6 +2,7 @@
 pub(crate) mod byte_slices;
 mod cfg;
 pub(crate) mod fieldless_enums;
+pub(crate) mod host_calls;
 mod moved_vectors;
 mod optional_records;
 pub(crate) mod owned_text;
@@ -49,6 +50,8 @@ pub(crate) struct RecordContext<'source> {
     pub vectors: vectors::Intrinsics,
     pub enums: fieldless_enums::Enums,
     pub option_declaration: Option<&'source l::TypeDeclaration>,
+    pub host_regions: BTreeMap<l::Id, usize>,
+    pub host_signatures: BTreeMap<l::Id, host_calls::HostSignature>,
     pub promoted_globals: BTreeMap<l::Id, &'source l::GlobalDeclaration>,
 }
 impl RecordContext<'_> {
@@ -243,6 +246,9 @@ pub(crate) fn lower_raw(
         blocks: vec![],
         calls,
         records,
+        body_regions: decl.body["Structured"]["bound_body_regions"]
+            .as_u64()
+            .unwrap_or(0),
     };
     // Validate every original expression/place/call before CPS can discard a
     // suffix. Disposable typed values/instructions never initialize live source.
@@ -276,6 +282,7 @@ pub(crate) fn lower_raw(
     Ok(f)
 }
 struct Lower<'a> {
+    body_regions: u64,
     slice_plan: byte_slices::Plan,
     moved_vectors: moved_vectors::Plan,
     records: &'a RecordContext<'a>,
@@ -350,6 +357,9 @@ impl Lower<'_> {
         env: &Env,
         out: &mut Vec<c::Instruction>,
     ) -> Result<(c::ValueId, c::Type)> {
+        if let Some(target) = host_calls::target(call, self.records)? {
+            return self.host_call(call, target, env, out);
+        }
         if self.records.vectors.validate_new_call(call)? {
             self.check_unwind_storage(call)?;
             let c::Type::Vector(element) = self.locate(&call.dest)?.2 else {
@@ -577,6 +587,50 @@ impl Lower<'_> {
             operation: op,
         });
         id
+    }
+    fn host_call(
+        &mut self,
+        call: &l::CallStatement,
+        target: l::Id,
+        env: &Env,
+        out: &mut Vec<c::Instruction>,
+    ) -> Result<(c::ValueId, c::Type)> {
+        let signature = self
+            .records
+            .host_signatures
+            .get(&target)
+            .ok_or("unresolved host call")?;
+        host_calls::check_regions(call, self.body_regions)?;
+        self.check_unwind_storage(call)?;
+        if call.call.args.len() != signature.parameters.len()
+            || self.locate(&call.dest)?.2 != signature.result
+        {
+            return Err("host call operand arity or destination type mismatch".into());
+        }
+        let arguments = call
+            .call
+            .args
+            .iter()
+            .zip(&signature.parameters)
+            .map(|(operand, &expected)| {
+                if expected == c::Type::Str {
+                    host_calls::check_text_operand(operand, self.body_regions)?;
+                }
+                let (value, actual) = self.operand(operand, env, out)?;
+                if actual != expected {
+                    return Err("host call operand type mismatch".into());
+                }
+                Ok(value)
+            })
+            .collect::<Result<_>>()?;
+        let value = self.push(
+            c::Operation::HostCall {
+                capability: signature.capability,
+                arguments,
+            },
+            out,
+        );
+        Ok((value, signature.result))
     }
     fn check_unwind_storage(&self, call: &l::CallStatement) -> Result<()> {
         for statement in &call.on_unwind.statements {
@@ -1190,6 +1244,7 @@ fn scan_at(block: &l::Block, depth: usize, records: &RecordContext<'_>) -> Resul
                 if !records.vectors.validate_new_call(call)?
                     && !records.owned_text.validate_from_str_call(call)?
                     && byte_slices::intrinsic(call, intrinsics)?.is_none()
+                    && host_calls::target(call, records)?.is_none()
                 {
                     direct_call(call)?;
                 }
@@ -1258,6 +1313,7 @@ mod dispatch_tests {
         let p = c::ValueId(0);
         let env = BTreeMap::from([(1, (p, t))]);
         let mut lower = Lower {
+            body_regions: 0,
             slice_plan: byte_slices::Plan::default(),
             moved_vectors: moved_vectors::Plan::default(),
             calls: &BTreeMap::new(),

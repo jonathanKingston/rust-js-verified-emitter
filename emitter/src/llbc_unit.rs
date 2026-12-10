@@ -1,14 +1,16 @@
 //! Closed LLBC dependency discovery; the legacy single-function CLI stays separate.
 mod record_traits;
 use crate::{
+    compilation::{HostMapping, Program},
     llbc as l,
+    llbc_host_capabilities::ResolvedCapability,
     scalar_core::{
-        CallSignature, RecordContext, byte_slices, direct_call, fieldless_enums, lower_raw,
-        owned_text, scan_with, ty, vectors,
+        CallSignature, RecordContext, byte_slices, direct_call, fieldless_enums, host_calls,
+        lower_raw, owned_text, scan_with, ty, vectors,
     },
 };
 use core_ir as c;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, String>;
 /// Selected roots retain their manifest indices. Reachable dependencies are
 /// appended once by declaration ID, including back-edges for recursive groups.
@@ -16,7 +18,16 @@ pub fn lower_unit(
     source: &l::Source,
     roots: &[String],
     profile: c::PointerWidth,
-) -> Result<crate::compilation::Program> {
+) -> Result<Program> {
+    Ok(lower_hosted(source, roots, profile, &[])?.0)
+}
+
+pub(crate) fn lower_hosted(
+    source: &l::Source,
+    roots: &[String],
+    profile: c::PointerWidth,
+    witnesses: &[ResolvedCapability],
+) -> Result<(Program, Vec<c::HostCapability>, Vec<HostMapping>)> {
     let mut declarations = BTreeMap::new();
     for declaration in source.translated.fun_decls.iter().flatten() {
         if declarations
@@ -40,7 +51,15 @@ pub fn lower_unit(
         .iter()
         .flatten()
         .find(|declaration| Some(declaration.def_id) == option);
+    let hosts: BTreeMap<_, _> = witnesses
+        .iter()
+        .map(|witness| (witness.declaration, witness))
+        .collect();
     let mut records = RecordContext {
+        host_regions: witnesses
+            .iter()
+            .map(|witness| (witness.declaration, witness.readonly_regions))
+            .collect(),
         shared_profile: Some(profile),
         byte_intrinsics,
         owned_text: owned_text::Intrinsics::identify(source)?,
@@ -71,6 +90,7 @@ pub fn lower_unit(
         .enumerate()
         .map(|(index, id)| (*id, c::FunctionId(index)))
         .collect();
+    let mut used_hosts = BTreeSet::new();
     let mut index = 0;
     while index < order.len() {
         if order.len() > 256 {
@@ -96,10 +116,15 @@ pub fn lower_unit(
             order: &mut Vec<l::Id>,
             ids: &mut BTreeMap<l::Id, c::FunctionId>,
             records: &RecordContext<'_>,
+            used_hosts: &mut BTreeSet<l::Id>,
         ) -> Result<()> {
             for statement in &block.statements {
                 match &statement.kind {
                     l::StatementKind::Call(call) => {
+                        if let Some(id) = host_calls::target(call, records)? {
+                            used_hosts.insert(id);
+                            continue;
+                        }
                         if records.vectors.validate_new_call(call)?
                             || records.owned_text.validate_from_str_call(call)?
                             || byte_slices::intrinsic(call, &records.byte_intrinsics)?.is_some()
@@ -112,10 +137,12 @@ pub fn lower_unit(
                             order.push(id);
                         }
                     }
-                    l::StatementKind::Loop(body) => discover(body, order, ids, records)?,
+                    l::StatementKind::Loop(body) => {
+                        discover(body, order, ids, records, used_hosts)?
+                    }
                     l::StatementKind::Switch(switch) => {
                         for branch in &switch.branches {
-                            discover(branch, order, ids, records)?;
+                            discover(branch, order, ids, records, used_hosts)?;
                         }
                     }
                     _ => {}
@@ -123,7 +150,7 @@ pub fn lower_unit(
             }
             Ok(())
         }
-        discover(&body.body, &mut order, &mut ids, &records)?;
+        discover(&body.body, &mut order, &mut ids, &records, &mut used_hosts)?;
         index += 1;
     }
     let mut types = BTreeMap::new();
@@ -190,6 +217,17 @@ pub fn lower_unit(
                 continue;
             }
             collect_type(local.ty.get(), &types, &mut records, &mut pending)?;
+        }
+    }
+    for id in &used_hosts {
+        let signature: l::Signature = serde_json::from_value(declarations[id].signature.clone())
+            .map_err(|error| error.to_string())?;
+        for ty in signature
+            .inputs
+            .iter()
+            .chain(std::iter::once(&signature.output))
+        {
+            collect_type(ty.get(), &types, &mut records, &mut pending)?;
         }
     }
     let mut index = 0;
@@ -309,13 +347,46 @@ pub fn lower_unit(
             ))
         })
         .collect::<Result<BTreeMap<_, _>>>()?;
+    let mut capabilities = vec![];
+    let mut imports = vec![];
+    for id in used_hosts {
+        let witness = hosts[&id];
+        let source: l::Signature = serde_json::from_value(declarations[&id].signature.clone())
+            .map_err(|error| error.to_string())?;
+        let parameters = source
+            .inputs
+            .iter()
+            .map(|ty| records.ty(ty.get()))
+            .collect::<Result<Vec<_>>>()?;
+        let result = records.ty(source.output.get())?;
+        let capability = c::HostCapabilityId(capabilities.len());
+        records.host_signatures.insert(
+            id,
+            host_calls::HostSignature {
+                capability,
+                parameters: parameters.clone(),
+                result,
+            },
+        );
+        capabilities.push(c::HostCapability {
+            name: witness.symbol.clone(),
+            parameters,
+            result,
+        });
+        imports.push(HostMapping {
+            capability,
+            specifier: witness.target_module.clone(),
+            exported_name: witness.target_export.clone(),
+        });
+    }
     let functions = order
         .iter()
         .map(|id| lower_raw(declarations[id], &calls, &records))
         .collect::<Result<Vec<_>>>()?;
-    Ok(crate::compilation::Program {
+    let program = Program {
         functions,
         records: records.layouts,
         enums: records.enums.layouts,
-    })
+    };
+    Ok((program, capabilities, imports))
 }

@@ -1,6 +1,6 @@
 //! Frontend selection and manifest admission; no JS generation or legacy shim.
 use crate::{aeneas_core, llbc, llbc_unit};
-use core_ir::{Boundary, CompilationUnit, Export, FunctionId};
+use core_ir::{Boundary, CompilationUnit, Export, FunctionId, HostCapability, HostCapabilityId};
 use serde::Deserialize;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,14 +20,57 @@ struct Manifest {
     exports: Vec<ExportSpec>,
     boundary: BoundarySpec,
 }
+pub struct HostMapping {
+    pub capability: HostCapabilityId,
+    pub specifier: String,
+    pub exported_name: String,
+}
+
 pub(crate) struct Program {
     pub functions: Vec<core_ir::Function>,
     pub records: Vec<core_ir::RecordLayout>,
     pub enums: Vec<core_ir::EnumLayout>,
 }
 pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
+    let manifest = checked_manifest(manifest)?;
+    let (program, profile) = match frontend {
+        "aeneas" => (
+            aeneas_core::lower_program(input, &manifest.roots)?,
+            core_ir::PointerWidth::Bits64,
+        ),
+        "llbc" => {
+            let (source, profile) = checked_llbc(input)?;
+            (
+                llbc_unit::lower_unit(&source, &manifest.roots, profile)?,
+                profile,
+            )
+        }
+        _ => return Err("unknown scalar frontend".into()),
+    };
+    close_program(program, profile, manifest, vec![])
+}
+
+/// Compile against the caller's authorized, generated host boundary table.
+/// Target import identities accompany the validated Core unit as separate data.
+pub fn compile_hosted_llbc(
+    input: &[u8],
+    manifest: &[u8],
+    authorized: &[u8],
+) -> Result<(CompilationUnit, Vec<HostMapping>), String> {
+    let manifest = checked_manifest(manifest)?;
+    let (source, profile) = checked_llbc(input)?;
+    let resolved = crate::llbc_host_capabilities::resolve(&source, authorized)?;
+    let (program, capabilities, imports) =
+        llbc_unit::lower_hosted(&source, &manifest.roots, profile, &resolved)?;
+    Ok((
+        close_program(program, profile, manifest, capabilities)?,
+        imports,
+    ))
+}
+
+fn checked_manifest(bytes: &[u8]) -> Result<Manifest, String> {
     let manifest: Manifest =
-        serde_json::from_slice(manifest).map_err(|e| format!("unit manifest: {e}"))?;
+        serde_json::from_slice(bytes).map_err(|e| format!("unit manifest: {e}"))?;
     let mut names = std::collections::BTreeSet::new();
     if manifest
         .roots
@@ -36,30 +79,28 @@ pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<Compilat
     {
         return Err("duplicate/empty selected root".into());
     }
-    let (program, profile) = match frontend {
-        "aeneas" => (
-            aeneas_core::lower_program(input, &manifest.roots)?,
-            core_ir::PointerWidth::Bits64,
-        ),
-        "llbc" => {
-            let source: llbc::Source =
-                serde_json::from_slice(input).map_err(|e| format!("LLBC JSON: {e}"))?;
-            if source.has_errors
-                || source.charon_version != "0.1.336"
-                || source.translated.preset != "Aeneas"
-            {
-                return Err("unexpected Charon format".into());
-            }
-            {
-                let profile = source.translated.pointer_width()?;
-                (
-                    llbc_unit::lower_unit(&source, &manifest.roots, profile)?,
-                    profile,
-                )
-            }
-        }
-        _ => return Err("unknown scalar frontend".into()),
-    };
+    Ok(manifest)
+}
+
+fn checked_llbc(input: &[u8]) -> Result<(llbc::Source, core_ir::PointerWidth), String> {
+    let source: llbc::Source =
+        serde_json::from_slice(input).map_err(|e| format!("LLBC JSON: {e}"))?;
+    if source.has_errors
+        || source.charon_version != "0.1.336"
+        || source.translated.preset != "Aeneas"
+    {
+        return Err("unexpected Charon format".into());
+    }
+    let profile = source.translated.pointer_width()?;
+    Ok((source, profile))
+}
+
+fn close_program(
+    program: Program,
+    profile: core_ir::PointerWidth,
+    manifest: Manifest,
+    capabilities: Vec<HostCapability>,
+) -> Result<CompilationUnit, String> {
     let boundary = match manifest.boundary {
         BoundarySpec::CheckedRustScalars => Boundary::CheckedRustScalars,
     };
@@ -70,7 +111,7 @@ pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<Compilat
     {
         return Err("export must refer to a selected root".into());
     }
-    CompilationUnit::validate_with_layouts(
+    CompilationUnit::validate_with_hosts(
         program.functions,
         manifest
             .exports
@@ -84,6 +125,7 @@ pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<Compilat
         profile,
         program.records,
         program.enums,
+        capabilities,
     )
     .map_err(|e| e.to_string())
 }
