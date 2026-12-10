@@ -1,27 +1,81 @@
-# Prepared Aeneas fixed-width byte matches
+# Aeneas fixed-width byte matches
 
-## Current-prefix preparation
+The ordinary and loop matcher paths now admit typed U8 matches alongside U32,
+using existing byte values, Core widths, branch/comparison semantics and public
+Number validation. Arithmetic remains U32-only; usize, slices and references
+remain refused. This is an actual scanner dependency, not scanner admission.
 
-A new isolated daughter reconciles frozen `e22f9a5` onto published PR94 head
-`82442bcadc292009dfade4184188953ff3f80a84`. The original daughter and all focused
-and failed-attempt receipts remain unchanged. The build test list is a union;
-the new source harness uses the parent's compiled `RunAeneasScalar.lean` and
-shared `requireProcessSuccess` for generic subprocesses. Proof positives retain
-mandatory explicit completion and separate semantic refusal guards.
+## Current-prefix acceptance
 
-The previously reviewed generic matcher proof-template candidate is included
-for review: matcher-bearing nonloop claims expand the source through
-`scalar_expand_matchers` before simplification, instead of naming generated
-auxiliary matcher declarations. No theorem proposition, IR, budget, arithmetic,
-Core/backend or public usize policy changes. This candidate has only the earlier
-focused diagnostic proof receipt, **not full current-prefix acceptance**.
+The source checkpoint is `1c05beffd54d36f96e987dbbba33d0e338d1bb2a`, tree
+`8ee30e0f12364e33168a45ffd1649efa9832ad51`, based on PR94 plus exact PR89 AST
+prerequisite. The generic nonloop matcher proof template expands metadata-based
+matchers before simplification, avoiding unstable auxiliary declaration names.
+Theorem propositions, Core/JS semantics, proof budgets and completion guards are
+unchanged. All affected old source certificates were freshly checked below.
 
-Current-prefix light checks pass99 Node tests,52 Python tests and syntax checks.
-No extraction, Lean/model compilation, native/Core/Oxc cohort, browser or full CI
-has run for this daughter. All affected old source certificates require fresh
-named-kernel checking before publication, plus the full byte-match cohort.
-The parent PR94 full Linux gate remains independent and authoritative.
+Bounded attempt03 passed2,054 actual native Rust/Core/Oxc/TypeScript observations
+across all256 byte values in boundary, grouped/default, local/cast, early-return
+and loop contexts. Five public roots close over one extracted private loop helper:
+six exact functions require13 whole ledgers and7 coherent-byte ledgers. The
+source/IR/byte forgeries and refusal checks passed. A semantic decoder control
+keeps its U8 binder and decodes the argument as typed zero; identical mutated
+definitions first compile with a fresh object and completion marker, then the
+unchanged callee equality fails at the intended `rfl` proof. No parser/type error
+is counted as that semantic negative.
 
+Attempt03 explicitly hash-reuses26 unchanged model modules and all actual compiled
+companions checked in attempt02, and its190 Rust test executions plus strict
+all-target Clippy in four crates. It freshly audits183 loaded named model ledgers,
+reruns helper/17 Meta controls, compiles the exporter and all affected source
+certificates. Fresh source regressions passed signatures3/sequencing26/closed7
+with15 ledgers;35 actual single source/JSON pairs; unsigned707/27/14; products400
+with49 whole/48 selected-decoder/25 callee-only controls, aliases/readiness and
+predicates; records48/empty29 and18 metadata refusals. LLBC host64/820 and genuine
+Wasm32/718 plus56 CLI refusals passed. Eight old-input byte profiles actually ran;
+21 source JSON/JS/declaration files and9 applicable counter setup files matched.
+
+The230 actual Lean commands comprise143 kernel commands and87 unchanged-argument
+untrusted runs. Kernel command roles are110 normal0 compilation/check commands,
+26 normal1 strict semantic false-claim controls and7 operational interruption/
+resource controls (6 normal1,1 deliberate quiet0 rejected as proof completion).
+These are not143 proof successes. All signals were null.379 raw objects were
+hash-verified and71 output companion paths bound. One fresh-profile Chrome158
+correctness document passed all2,054 cases; no timings.101 Node and52 Python tests
+and syntax checks passed.
+
+The [durable scoped receipt](AENEAS-U8-MATCHES-SCOPED-ACCEPTANCE.json) binds the
+exact source, reused/fresh phases, actual streams and prior output comparisons.
+Invalid attempt01 (expected5 instead of actual6 closed functions) and incomplete
+attempt02 (wrong textual decoder-fixture spelling before mutation) remain separate,
+with no whole-suite success claim. The withdrawn `Value.uint` binder mutation
+would be ill typed and is excluded. Two positive wrapped `256#uscalar` cases are
+synthetic elaborated Lean only, not Rust256u8 admission; raw Expr256 refusal is
+separately covered by Meta units.
+
+Publication remains held on PR94 landing, actual combined main/tree review and
+the unchanged original full Linux gate. The scoped run does not retry or cap the
+legacy CounterValidation/normalizer; those remain mandatory in the original full
+gate with original flags. Small model and functional source/byte checks do not
+complete Rust/Charon/Aeneas/Core/Oxc/JavaScript preservation.
+
+## Mandatory full-gate routing
+
+The publication head additionally routes the exact accepted byte-source harness
+through the existing Lake build block after the unsigned source command. All
+previous commands and flags remain. The harness invalidates any previous latest
+receipt at entry, uses a new unique run directory, records native observations,
+and publishes the stable browser receipt only after full completion. Capture-only
+or failed runs cannot publish a fresh completed receipt. A static browser fixture
+reuses the accepted requests/boundary adapter and actual native rows; it is the
+19th mandatory fresh-profile correctness document in `tools/verify.py`.
+
+These are verification/output-routing changes after source checkpoint `1c05bef`;
+its accepted receipt is not relabelled as a full check of the publication head.
+The automatic original Linux gate must execute the new command and document on
+the combined tree, alongside every legacy check with original flags/budgets.
+
+## Historical focused preparation and attempts
 
 Preparation on exact `4e0751b2387de854396035ee9794c4c4e0e8a3d8`; focused helper/Meta
 checks and genuine extraction now passed, but no full source acceptance, browser

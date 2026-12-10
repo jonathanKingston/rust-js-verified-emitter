@@ -76,3 +76,14 @@ test('byte decoder semantic forgery pins one typed resolver body and preserves s
  assert.throws(()=>forge(original,'Missing.f'));assert.throws(()=>forge(original,'bad"name'));
  const harness=read('tools/aeneas_byte_matches.mjs');assert(harness.includes('BYTE DECODER DEFINITIONS TYPECHECKED'));assert(harness.includes("assert(existsSync(definitionObject))"));assert(harness.indexOf("invoke('wrong-decoder-typechecked'")<harness.indexOf("invoke('wrong-decoder'"));
 });
+
+test('full gate requires actual byte-source suite and publishes only a completed fresh browser receipt',()=>{
+ const build=read('tools/build.sh'),harness=read('tools/aeneas_byte_matches.mjs');
+ assert(build.includes('check node "$2/tools/aeneas_byte_matches.mjs" "$1" "$2" "$3"'));
+ assert(build.indexOf('check node "$2/tools/aeneas_unsigned.mjs"')<build.indexOf('check node "$2/tools/aeneas_byte_matches.mjs"'));
+ assert(harness.includes("rmSync(join(outputRoot,'latest-report.json'),{force:true})"));
+ assert(harness.indexOf('report.complete=true')<harness.indexOf("copyFileSync(join(out,'report.json'),join(outputRoot,'latest-report.json'))"));
+ assert(harness.indexOf('report.captureOnly=true')<harness.indexOf('report.complete=true'));
+ const html=read('browser/aeneas-byte-matches-test.html');for(const needle of ['report.complete&&!report.captureOnly','report.sourceFunctions,6','report.publicFunctions,5','report.cases,requests.length','native-results.json','checkBoundary(module,assert)','AENEAS BYTE MATCHES PASS'])assert(html.includes(needle),needle);
+ assert(read('tools/verify.py').includes('("browser/aeneas-byte-matches-test.html", "AENEAS BYTE MATCHES PASS"'));
+});

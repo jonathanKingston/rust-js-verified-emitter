@@ -179,6 +179,7 @@ time (
         check python3 "$2/tools/test_aeneas_counter_validation.py" "$1/dist/counter-aeneas.mjs" "$2/proof/ValidateAeneasCounterMain.lean"
         check python3 "$2/tools/verify_compilation_unit.py" "$1" "$2" "$3"
         check node "$2/tools/aeneas_unsigned.mjs" "$1" "$2" "$3"
+        check node "$2/tools/aeneas_byte_matches.mjs" "$1" "$2" "$3"
         check node "$2/tools/export_names.mjs" "$1" "$2"
         check node "$2/tools/aeneas_records.mjs" "$1" "$2" "$3"
         check node "$2/tools/empty_records.mjs" "$1" "$2" "$3"

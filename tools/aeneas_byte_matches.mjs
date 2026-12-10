@@ -1,7 +1,7 @@
 // Actual extracted U8-match cohort; no scanner/slice/performance claim.
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {readFileSync,writeFileSync,mkdirSync,mkdtempSync,existsSync} from 'node:fs';
+import {readFileSync,writeFileSync,mkdirSync,mkdtempSync,existsSync,rmSync,copyFileSync} from 'node:fs';
 import {join,basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
@@ -12,9 +12,9 @@ import {requireAbsent} from './record_rejection_checks.mjs';
 import {runUnsignedRefusal} from './aeneas_unsigned_controls.mjs';
 import {names,requests,checkBoundary,wrongByteArgumentDecoder} from './aeneas_byte_matches_checks.mjs';
 const [stage,root,bundle,...options]=process.argv.slice(2);assert(stage&&root&&bundle);assert(options.every(x=>x==='--capture-only'));
-const outputRoot=join(root,'target/aeneas-byte-matches');mkdirSync(outputRoot,{recursive:true});const out=mkdtempSync(join(outputRoot,'run-'));mkdirSync(join(out,'processes'));
+const outputRoot=join(root,'target/aeneas-byte-matches');mkdirSync(outputRoot,{recursive:true});rmSync(join(outputRoot,'latest-report.json'),{force:true});const out=mkdtempSync(join(outputRoot,'run-'));mkdirSync(join(out,'processes'));
 const h=p=>createHash('sha256').update(readFileSync(p)).digest('hex');
-const report={scope:'Fresh U8-match source cohort; not productionU8-public-ABI parity, scanner support or timing',complete:false,sourceFunctions:6,publicFunctions:5,wholeLedgers:13,coherentLedgers:7,cases:0,commands:[],sourceHashes:{}};
+const report={scope:'Fresh U8-match source cohort; not productionU8-public-ABI parity, scanner support or timing',complete:false,runDirectory:basename(out),sourceFunctions:6,publicFunctions:5,wholeLedgers:13,coherentLedgers:7,cases:0,commands:[],sourceHashes:{}};
 for(const file of['proof/ExportAeneasScalar.lean','proof/RunAeneasScalar.lean','proof/AeneasScalarMatcher.lean','tools/aeneas_byte_matches_fixture.rs','tools/aeneas_byte_matches_native.rs','tools/aeneas_byte_matches_checks.mjs'])report.sourceHashes[file]=h(join(root,file));
 const save=()=>writeFileSync(join(out,'report.json'),JSON.stringify(report,null,2)+'\n');save();
 const flags=['-j1','-M4096','-DElab.async=false','-DwarningAsError=true'];
@@ -94,8 +94,8 @@ run_meta Lean.logInfo "BYTE MATCH MALFORMED INPUT MODULE COMPLETE"
  run('emit',emitter,['aeneas',doc,manifest,moduleFile]);const module=await import(pathToFileURL(moduleFile));const native=join(out,'native');run('compile-native','rustc',['--edition=2024','-C','overflow-checks=on',join(root,'tools/aeneas_byte_matches_native.rs'),'-o',native],rustEnv);
  const nativeRows=run('native',native,[],rustEnv,requests.map(([n,a])=>n+' '+a.join(' ')).join('\n')+'\n').stdout.trim().split('\n');
  const coreRows=run('core',checker,['aeneas',doc,manifest],env,requests.map(([n,a])=>names.indexOf(n)+' '+a.join(' ')).join('\n')+'\n').stdout.trim().split('\n');assert.equal(nativeRows.length,requests.length);assert.equal(coreRows.length,requests.length);
- requests.forEach(([n,a],i)=>{const expected=JSON.parse(nativeRows[i]);assert.deepEqual(JSON.parse(coreRows[i]),expected);assert.deepEqual(module[n](...a),expected);});checkBoundary(module,assert);report.cases=requests.length;
+ requests.forEach(([n,a],i)=>{const expected=JSON.parse(nativeRows[i]);assert.deepEqual(JSON.parse(coreRows[i]),expected);assert.deepEqual(module[n](...a),expected);});checkBoundary(module,assert);report.cases=requests.length;writeFileSync(join(out,'native-results.json'),JSON.stringify(nativeRows.map(x=>JSON.parse(x))));
  writeFileSync(join(out,'types.mts'),`import * as m from './aeneas.mjs'; const n:number=m.boundary(255);const b:number=m.grouped(0);const c:number=m.looping(255,7);void n;void b;void c;\n// @ts-expect-error U8 inputs are Number values.\nm.boundary(1n);\n// @ts-expect-error loop counts are u32 Numbers.\nm.looping(0,'7');\n// @ts-expect-error refused functions remain private.\nm.unsupported_add(0,1);\n`);
  run('typescript','node',[join(root,'node_modules/typescript/bin/tsc'),'--noEmit','--strict','--module','NodeNext',join(out,'types.mts')]);
- report.files=Object.fromEntries(['ByteMatches.llbc','ByteMatches.lean','Malformed.lean','unit.json','Artifact.lean','aeneas.mjs','aeneas.d.mts','manifest.json'].map(name=>[name,{bytes:readFileSync(join(out,name)).length,sha256:h(join(out,name))}]));report.complete=true;save();console.log('AENEAS BYTE MATCHES COMPLETE '+out);
+ report.files=Object.fromEntries(['ByteMatches.llbc','ByteMatches.lean','Malformed.lean','unit.json','Artifact.lean','aeneas.mjs','aeneas.d.mts','manifest.json','native-results.json'].map(name=>[name,{bytes:readFileSync(join(out,name)).length,sha256:h(join(out,name))}]));report.complete=true;save();copyFileSync(join(out,'report.json'),join(outputRoot,'latest-report.json'));console.log('AENEAS BYTE MATCHES COMPLETE '+out);
 }catch(error){report.failure=String(error);save();throw error;}
