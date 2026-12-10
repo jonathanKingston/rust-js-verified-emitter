@@ -95,7 +95,7 @@ parameters; both closed-call frontends preserve those values through the shared 
 The LLBC frontend admits typed u32 literal switches with an explicit fallback.
 It evaluates the subject once and carries that value through a sequence of Core
 comparisons. Grouped tags point to one compiled arm. All dispatch tests precede
-their targets, preserving Core's forward-edge invariant. Duplicate/mistyped or
+their targets, retaining the existing forward-only layout for loop-free functions. Duplicate/mistyped or
 out-of-range tags, missing fallback, unknown targets and unselected branches
 refuse. Existing Boolean lowering keeps its output unchanged.
 
@@ -520,9 +520,9 @@ snippet, arbitrary property mutation or parser escape hatch is introduced.
 100,000 iterations, swap/captured operands, checked direct/private-call additions,
 unused traps, Unit/Boolean/record results, signed zero and boundary rejection.
 These are backend checks, not evidence of Rust `Loop`/`Break`/`Continue` admission.
-The LLBC source adapter still refuses those forms. Aeneas recursive extraction
-continues to use its existing closed-call path. Source loop admission and its
-translation-validation work are the next stage.
+The LLBC source adapter now admits the subset described below. Aeneas explicit
+`loop`/`ControlFlow` admission remains separate work; ordinary closed recursive
+calls retain their existing path.
 
 `CoreControl.lean` proves small general transition/transfer laws with no custom
 axioms or `sorry`; its simulation theorem has an explicit commuting-transition
@@ -558,3 +558,48 @@ identity. Matching forged trees update every affected byte witness; a control
 with source proofs removed must pass before the complete forged certificate is
 required to fail. Resource exhaustion or process termination never counts as a
 successful negative-proof check.
+## LLBC loops and initialization
+
+The LLBC adapter admits `Loop`, `Break` and `Continue` for its existing typed
+u32/Boolean/Unit and immutable by-value record subset. Jumps resolve through the
+actual structured loop stack, including exits and continues to an outer loop.
+Calls in loop bodies participate in the same closed dependency discovery as
+calls outside loops. Loop-free functions keep their prior lowering path.
+
+Loop functions first become a graph whose basic blocks still name source
+locals. A descending definite-initialization fixed point intersects predecessor
+outputs; whole-local assignments generate initialization and storage lifetime
+changes kill it. Only definitely initialized locals become typed Core block
+parameters. This handles both per-iteration temporaries and locals assigned on
+all loop exits without inventing an uninitialized Core value. A synthetic entry
+keeps the original function ABI independent of loop-header parameters.
+
+Boolean and u32 switches evaluate their subject once, share grouped literal
+arms and transfer captured values into the selected target. A fallback-only
+switch retains earlier effects, including an unused overflowing addition.
+Source syntax is admitted before unreachable graph nodes are discarded.
+Malformed targets/tags, unknown storage, uninitialized reads, unsupported effects,
+reference storage and unsupported widths refuse. The existing 128-block budget
+remains an explicit admission limitation. This is not a liveness optimization.
+
+`tools/loop_fixture.rs` is freshly extracted for 252 native Rust/Core/Oxc/legacy
+comparisons, strict declaration checks and seven malformed-input refusals.
+Two additional 100,000/100,001-iteration swap cases check native-controlled
+results and stack-safe Node/Chromium execution; the bounded Core diagnostic is
+not used for those large cases. A separately compiled divergent function is
+checked for interpreter `StepLimit` without invoking its unbounded JS export.
+The fixture uses conditional Boolean assignment because the legacy emitter
+refuses unary Boolean `Not` in that record function. No timings are collected.
+
+`CoreInitialization.lean` kernel-checks nine general gen/kill/intersection laws
+with no axioms. These do not prove the actual Rust graph construction, fixed
+point, SSA type-fact preservation or source-to-Core simulation. Existing alias,
+heap, Oxc printing and native JavaScript proof gaps remain. Compositional byte witnesses resolve the earlier focused record-certificate
+resource failure without increasing kernel budgets. The complete combined
+integration gate remains required; focused checks are not a completed full gate.
+
+A diagnostic extraction with the pinned Aeneas release produces explicit
+`loop`/`ControlFlow.cont/done` for ordinary loops. It reports outer-loop breaks
+and loops without breaks as unsupported, leaving incomplete declarations. The
+shared Aeneas adapter must continue refusing those declarations; tests or a
+handwritten replacement cannot turn them into proved source definitions.
