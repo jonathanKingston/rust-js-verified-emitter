@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {wrongScannerDecoder,wrongScannerHeader} from './aeneas_scanner_certificate.mjs';
+import {wrongScannerDecoder,wrongScannerHeader,requireScannerSourceForgery} from './aeneas_scanner_certificate.mjs';
 const row='do return encodeRecord0 (← _root_.Actual.scan p0 p1 p2)';
 const cert='namespace AeneasCallsArtifact\nnoncomputable def calls :=\n  | "Actual.scan", [] => '+row+'\ntheorem callee_eq0 : True := by trivial\n';
 test('typed decoder mutation changes only one selected source application',()=>{
@@ -21,4 +21,13 @@ test('header mutation updates both constructors and byte witness, leaving siblin
  const source=term+'\nprotected sibling\n(String.ofList ['+chars+'])\n'+term;
  const changed=wrongScannerHeader(source,json);assert.equal(JSON.parse(changed.json).source_target.pointer_bytes,4);assert(changed.certificate.includes('protected sibling'));assert.equal(changed.certificate.split('(⟨1,"Scanner","actual",4,64,').length,3);
  for(const malformed of [source+term,source.replace(term,'missing')])assert.throws(()=>wrongScannerHeader(malformed,json));
+});
+
+test('scanner change failure is confined to one proof region and excludes operational failures',()=>{
+ const file='/absolute/Artifact.lean',source='theorem source_eq1 : False := by\n  first\n  change False\n#print axioms source_eq1\n';
+ const good={status:1,signal:null,stdout:file+":3:2: error: 'change' tactic failed, pattern\n  old\nis not definitionally equal to target\n  new\n",stderr:''};
+ requireScannerSourceForgery(good,source,file);
+ for(const override of[{status:0},{status:2},{status:124},{signal:'SIGABRT'},{error:new Error('spawn')},{stderr:'out-of-memory'},{stdout:good.stdout+'failed to allocate'},{stdout:good.stdout+'\n/other.lean:1:1: error: syntax error'},{stdout:good.stdout.replace(':3:2:',':1:2:')},{stdout:good.stdout.replace(file,'/other.lean')},{stdout:good.stdout.replace("'change' tactic failed, pattern",'unexpected syntax')},{stdout:good.stdout.replace('is not definitionally equal to target','unknown constant')}])assert.throws(()=>requireScannerSourceForgery({...good,...override},source,file));
+ for(const fatal of['out-of-memory','panicked at native Lean','uncaught exception','internal compiler error','maximum recursion depth'])for(const stream of['stdout','stderr'])assert.throws(()=>requireScannerSourceForgery({...good,[stream]:good[stream]+'\n'+fatal},source,file));
+ assert.throws(()=>requireScannerSourceForgery(good,source+source,file));
 });

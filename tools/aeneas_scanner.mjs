@@ -6,7 +6,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {createHash, randomBytes} from 'node:crypto';
 import {requireProcessSuccess, requireLeanSuccess, requireLeanRejection, requireKernelFalseClaim} from './lean_rejection.mjs';
-import {wrongScannerDecoder,wrongScannerHeader} from './aeneas_scanner_certificate.mjs';
+import {wrongScannerDecoder,wrongScannerHeader,requireScannerSourceForgery} from './aeneas_scanner_certificate.mjs';
 import {checkProfileRefusals} from './aeneas_scanner_controls.mjs';
 import {requireClosedCompletion} from './aeneas_completion.mjs';
 import {publishScanner, publishedNames, hashFile} from './scanner_unit_freshness.mjs';
@@ -76,7 +76,7 @@ try {
     const bytesOnly=withoutSourceProofs(forged);fs.writeFileSync(cert,bytesOnly);
     requireClosedCompletion(invoke('coherent-bytes-positive','lean',[...flags,cert]),bytesOnly,'Scanner coherent bytes',2,'callee-only');
     fs.writeFileSync(cert,forged);
-    requireKernelFalseClaim(invoke('coherent-source-negative','lean',[...flags,cert]),'Scanner changed newline source semantics');
+    requireScannerSourceForgery(invoke('coherent-source-negative','lean',[...flags,cert]),forged,cert);
   } finally {fs.writeFileSync(doc,originalJSON);fs.writeFileSync(cert,originalCert);}
   try {
     const decoder=wrongScannerDecoder(originalCert,namespace);
