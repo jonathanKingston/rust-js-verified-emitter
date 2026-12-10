@@ -22,6 +22,7 @@ theorem codec_sound (value : Value) (source : U32)
     cases decoded
     rfl
   | unit _ => cases decoded
+  | byte _ => cases decoded
   | boolean _ => cases decoded
   | record _ _ => cases decoded
 

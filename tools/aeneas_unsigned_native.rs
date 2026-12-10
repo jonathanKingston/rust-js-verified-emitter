@@ -1,0 +1,6 @@
+#[path="aeneas_unsigned_fixture.rs"] mod source;
+use std::io::{self,BufRead};
+fn main(){for line in io::stdin().lock().lines(){let line=line.unwrap();let mut p=line.split_whitespace();let name=p.next().unwrap();let args:Vec<u32>=p.map(|v|v.parse().unwrap()).collect();match name{
+"byte_identity"=>println!("{}",source::byte_identity(args[0] as u8)),"byte_constant"=>println!("{}",source::byte_constant()),"widen"=>println!("{}",source::widen(args[0] as u8)),"narrow"=>println!("{}",source::narrow(args[0])),"call_narrow"=>println!("{}",source::call_narrow(args[0])),
+"byte_equal"=>println!("{}",source::byte_equal(args[0] as u8,args[1] as u8)),"byte_different"=>println!("{}",source::byte_different(args[0] as u8,args[1] as u8)),"byte_less"=>println!("{}",source::byte_less(args[0] as u8,args[1] as u8)),"byte_less_equal"=>println!("{}",source::byte_less_equal(args[0] as u8,args[1] as u8)),"byte_greater"=>println!("{}",source::byte_greater(args[0] as u8,args[1] as u8)),"byte_greater_equal"=>println!("{}",source::byte_greater_equal(args[0] as u8,args[1] as u8)),
+"snapshot"=>{let v=source::snapshot(args[0] as u8);println!("{{\"small\":{},\"wide\":{}}}",v.small,v.wide)},_=>panic!("unknown request")}}}

@@ -39,6 +39,7 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
       return .record records.size
   if e == mkConst ``Unit then return .unit
   if ← isDefEq e (mkConst ``Aeneas.Std.U32) then return .u32
+  if ← isDefEq e (mkConst ``Aeneas.Std.U8) then return .u8
   if ← isDefEq e (mkConst ``Bool) then return .bool
   -- Products are structural intermediate values, distinct from nominal records.
   -- Intern their admitted component types into the same immutable aggregate IR.
@@ -127,7 +128,9 @@ private def operandType (ctx : List (Option (ScalarExpr × Scalar))) (value : Sc
     return field.ty
   | .unit => return .unit
   | .literal _ => return .u32
-  | .boolean _ | .equal .. | .different .. | .less .. | .greater .. | .not _ => return .bool
+  | .byteLiteral _ => return .u8
+  | .cast target _ => return target
+  | .boolean _ | .equal .. | .different .. | .less .. | .greater .. | .lessEqual .. | .greaterEqual .. | .not _ => return .bool
 
 -- Eta expansion preserves the sequencing of bind. Tuple destructuring is then
 -- normalized by the explicit, pure Aeneas uncurry rule below.
@@ -165,6 +168,19 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
     return .unit
   if e == mkConst ``Bool.true then return .boolean true
   if e == mkConst ``Bool.false then return .boolean false
+  if head e ``Aeneas.Std.U8.ofNat 2 then
+    let n := e.getAppArgs[0]!
+    let n := if head n ``OfNat.ofNat 3 then n.getAppArgs[1]! else n
+    let .lit (.natVal n) := n | throwError "expected u8 literal"
+    if h : n < 256 then return .byteLiteral ⟨n,h⟩ else throwError "u8 literal out of range"
+  if head e ``Aeneas.Std.UScalar.cast 3 then
+    let args := e.getAppArgs
+    unless args[0]! == mkConst ``Aeneas.Std.UScalarTy.U8 || args[0]! == mkConst ``Aeneas.Std.UScalarTy.U32 do
+      throwError "unsupported fixed unsigned cast source"
+    let target ← if args[1]! == mkConst ``Aeneas.Std.UScalarTy.U8 then pure Scalar.u8
+      else if args[1]! == mkConst ``Aeneas.Std.UScalarTy.U32 then pure Scalar.u32
+      else throwError "unsupported fixed unsigned cast target"
+    return .cast target (← expression ctx (fuel-1) args[2]!)
   if head e ``Aeneas.Std.U32.ofNat 2 then
     let n := e.getAppArgs[0]!
     let n := if head n ``OfNat.ofNat 3 then n.getAppArgs[1]! else n
@@ -228,6 +244,8 @@ private partial def proposition (ctx : List (Option (ScalarExpr × Scalar))) (fu
     return if head e ``Eq 3 then .equal left right else .different left right
   if head e ``LT.lt 4 then return .less (← expression ctx (fuel-1) a[2]!) (← expression ctx (fuel-1) a[3]!)
   if head e ``GT.gt 4 then return .greater (← expression ctx (fuel-1) a[2]!) (← expression ctx (fuel-1) a[3]!)
+  if head e ``LE.le 4 then return .lessEqual (← expression ctx (fuel-1) a[2]!) (← expression ctx (fuel-1) a[3]!)
+  if head e ``GE.ge 4 then return .greaterEqual (← expression ctx (fuel-1) a[2]!) (← expression ctx (fuel-1) a[3]!)
   throwError "unsupported scalar proposition: {e}"
 end
 private def condition (ctx : List (Option (ScalarExpr × Scalar))) (fuel : Nat) (e : Expr) : ExportM Condition := do
@@ -317,6 +335,7 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     let some result := fallback | throwError "missing scalar fallback"
     return cases.foldr (fun (tag, arm) next => .branch (.atom (.equal subject tag)) arm next) result
   if returning then return .ret (← expression ctx fuel e expected)
+  if head e ``Aeneas.Std.lift 2 then return ← reify ctx locals (fuel-1) a[1]! true calls (expected.or (some (← scalar a[0]!)))
   if head e ``Aeneas.Std.Result.ok 2 then return ← reify ctx locals (fuel-1) a[1]! true calls (expected.or (some (← scalar a[0]!)))
   if head e ``Bind.bind 6 || head e ``Aeneas.Std.bind 4 then
     let value := if head e ``Bind.bind 6 then a[4]! else a[2]!
@@ -331,8 +350,12 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     unless ← isDefEq alpha binderType do throwError "functional bind signature mismatch"
     let ty ← scalar alpha
     return .bind ty (← reify ctx locals (fuel-1) value false calls (some ty)) (← reify (some (.local locals,ty) :: ctx) (locals+1) (fuel-1) body false calls expected)
-  if head e ``HAdd.hAdd 6 then return .add (← expression ctx fuel a[4]!) (← expression ctx fuel a[5]!)
-  if head e ``HSub.hSub 6 then return .sub (← expression ctx fuel a[4]!) (← expression ctx fuel a[5]!)
+  if head e ``HAdd.hAdd 6 || head e ``HSub.hSub 6 then
+    unless (← isDefEq a[0]! (mkConst ``Aeneas.Std.U32)) && (← isDefEq a[1]! (mkConst ``Aeneas.Std.U32)) do
+      throwError "checked arithmetic is currently limited to u32"
+    let left ← expression ctx fuel a[4]!
+    let right ← expression ctx fuel a[5]!
+    return if head e ``HAdd.hAdd 6 then .add left right else .sub left right
   if head e ``Aeneas.Std.Result.fail 2 && a[1]! == mkConst ``Aeneas.Std.Error.panic then return .panic
   if calls then
     let .const callee [] := e.getAppFn | throwError "expected monomorphic direct functional call"
@@ -344,16 +367,21 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
       signature := rest.instantiate1 arg
     return .call callee.toString arguments
   throwError "unsupported functional operation/effect: {e}"
+private def typeTerm : Scalar → String | .unit => ".unit" | .u8 => ".u8" | .u32 => ".u32" | .bool => ".bool" | .record id => s!"(.record {id})"
 private def termExpr : ScalarExpr → String
   | .unit => ".unit"
   | .param i => s!"(.param {i})"
   | .local i => s!"(.local {i})"
   | .literal v => s!"(.literal ⟨{v.val}, by decide⟩)"
+  | .byteLiteral v => s!"(.byteLiteral ⟨{v.val}, by decide⟩)"
+  | .cast target value => s!"(.cast {typeTerm target} {termExpr value})"
   | .boolean b => s!"(.boolean {b})"
   | .equal a b => s!"(.equal {termExpr a} {termExpr b})"
   | .different a b => s!"(.different {termExpr a} {termExpr b})"
   | .less a b => s!"(.less {termExpr a} {termExpr b})"
   | .greater a b => s!"(.greater {termExpr a} {termExpr b})"
+  | .lessEqual a b => s!"(.lessEqual {termExpr a} {termExpr b})"
+  | .greaterEqual a b => s!"(.greaterEqual {termExpr a} {termExpr b})"
   | .not a => s!"(.not {termExpr a})"
   | .record id fields => s!"(.record {id} [" ++ String.intercalate "," (fields.map termExpr) ++ "])"
   | .field id index base => s!"(.field {id} {index} {termExpr base})"
@@ -361,7 +389,7 @@ private def termCondition : Condition → String
   | .atom a => s!"(.atom {termExpr a})"
   | .less a b => s!"(.less {termExpr a} {termExpr b})"
   | .greater a b => s!"(.greater {termExpr a} {termExpr b})"
-private def typeTerm : Scalar → String | .unit => ".unit" | .u32 => ".u32" | .bool => ".bool" | .record id => s!"(.record {id})"
+
 mutual
 private def term : Tree → String
   | .ret a => s!"(.ret {termExpr a})"
@@ -385,12 +413,12 @@ private def termStep : LoopStep → String
 end
 
 private partial def typeName (records : Array RecordInfo) : Scalar → String
-  | .unit => "Unit" | .u32 => "U32" | .bool => "Bool"
+  | .unit => "Unit" | .u8 => "U8" | .u32 => "U32" | .bool => "Bool"
   | .record id =>
     let record := records[id]!
     if record.product then "(" ++ typeName records record.fields[0]!.ty ++ " × " ++ typeName records record.fields[1]!.ty ++ ")"
     else "_root_." ++ record.declName.toString
-private def valueCtor : Scalar → String | .unit => "Value.unit" | .u32 => "Value.uint" | .bool => "Value.boolean" | .record id => s!"encodeRecord{id}"
+private def valueCtor : Scalar → String | .unit => "Value.unit" | .u8 => "Value.byte" | .u32 => "Value.uint" | .bool => "Value.boolean" | .record id => s!"encodeRecord{id}"
 private partial def declaration (e t : Expr) (params : List Scalar := []) (calls := false) : ExportM (List Scalar × Scalar × Tree) := do
   match e.consumeMData, t.consumeMData with
   | .lam _ ty body .default, .forallE _ signatureTy rest .default =>
@@ -719,6 +747,9 @@ private partial def bytesExpr (e : ScalarExpr) : StateM EncodingState String := 
     | .different a b => pure ("encodeExpr_different_bytes", [← bytesExpr a, ← bytesExpr b])
     | .less a b => pure ("encodeExpr_less_bytes", [← bytesExpr a, ← bytesExpr b])
     | .greater a b => pure ("encodeExpr_greater_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .lessEqual a b => pure ("encodeExpr_lessEqual_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .greaterEqual a b => pure ("encodeExpr_greaterEqual_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .cast _ value => pure ("encodeExpr_cast_bytes", [← bytesExpr value])
     | .not a => pure ("encodeExpr_not_bytes", [← bytesExpr a])
     | .field _ _ base => pure ("encodeExpr_field_bytes", [← bytesExpr base])
     | .record _ fields => pure ("encodeExpr_record_bytes", ← fields.mapM bytesExpr)
@@ -772,11 +803,15 @@ private partial def sourceOperand (records : Array RecordInfo) (params locals : 
   | .param i => params[i]!
   | .local i => locals[i]!
   | .literal n => s!"({n.val}#u32)"
+  | .byteLiteral n => s!"({n.val}#u8)"
+  | .cast target value => "(Aeneas.Std.UScalar.cast " ++ (match target with | .u8 => ".U8" | .u32 => ".U32" | _ => "unsupported") ++ " " ++ sourceOperand records params locals value ++ ")"
   | .boolean b => if b then "true" else "false"
   | .equal a b => "(" ++ sourceOperand records params locals a ++ " == " ++ sourceOperand records params locals b ++ ")"
   | .different a b => "(" ++ sourceOperand records params locals a ++ " != " ++ sourceOperand records params locals b ++ ")"
   | .less a b => "(decide (" ++ sourceOperand records params locals a ++ " < " ++ sourceOperand records params locals b ++ "))"
   | .greater a b => "(decide (" ++ sourceOperand records params locals a ++ " > " ++ sourceOperand records params locals b ++ "))"
+  | .lessEqual a b => "(decide (" ++ sourceOperand records params locals a ++ " ≤ " ++ sourceOperand records params locals b ++ "))"
+  | .greaterEqual a b => "(decide (" ++ sourceOperand records params locals a ++ " ≥ " ++ sourceOperand records params locals b ++ "))"
   | .not value => "(!" ++ sourceOperand records params locals value ++ ")"
   | .record id fields => "(_root_." ++ records[id]!.ctor.toString ++ " " ++
       String.intercalate " " (fields.map (sourceOperand records params locals)) ++ ")"
@@ -906,8 +941,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     let decodedSource := "_root_." ++ entry.callee ++ " " ++ String.intercalate " " (patterns.map Prod.snd)
     resolver := resolver ++ "  | " ++ reprStr entry.callee ++ ", [" ++ String.intercalate "," (patterns.map Prod.fst) ++
       "] => do return " ++ valueCtor entry.result ++ " (← " ++ decodedSource ++ ")\n"
-    let simps := [program,"calls","evalCalls","evalArguments","evalExpr","equalValues","evalCondition",
-      "massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.unit_eta"] ++
+    let simps := [program,"calls","evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue",
+      "Aeneas.Std.lift","massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.unit_eta"] ++
       (if entry.loopInfo.isSome then [] else entry.matchers.map (fun n => "_root_." ++ n.toString)) ++ codecNames ++
       (if records.any (·.product) then ["Aeneas.Std.uncurry"] else []) ++ ["List.mapM", "List.mapM.loop"]
     proofs := proofs ++ "theorem callee_eq" ++ toString i ++ " " ++ String.intercalate " " binders ++
