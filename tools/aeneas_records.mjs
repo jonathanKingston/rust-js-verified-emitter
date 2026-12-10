@@ -22,7 +22,7 @@ run(join(bundle,'charon'),['rustc','--preset=aeneas','--sysroot=default','--no-d
 run(join(bundle,'aeneas'),['-backend','lean',llbc,'-dest',out,'-namespace','RecordSource'],rustEnv);
 run('lean',['-DwarningAsError=true',`--root=${out}`,'-o',join(out,'Records.olean'),join(out,'Records.lean')],leanEnv);
 const doc=join(out,'unit.json'),cert=join(out,'Artifact.lean');
-const exporter=join(root,'proof/ExportAeneasScalar.lean');
+const exporter=join(root,'proof/RunAeneasScalar.lean');
 const proofArgs=['-j1','-M4096','-DElab.async=false','-DwarningAsError=true'];
 const exportArgs=['-DwarningAsError=true','--run',exporter,'Records','RecordSource.snapshot,RecordSource.rewrite',doc,cert,'unit.json','--closed-calls'];
 run('lean',exportArgs,leanEnv);
