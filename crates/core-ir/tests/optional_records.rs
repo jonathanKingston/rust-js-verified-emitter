@@ -176,3 +176,32 @@ fn validation_refuses_wrong_subject_arity_and_same_shape_payload_type() {
         },
     );
 }
+
+#[test]
+fn optional_records_do_not_enter_scalar_comparison() {
+    let ty = Type::OptionalRecord(RECORD);
+    let function = Function {
+        parameters: vec![ty],
+        result: Type::Bool,
+        blocks: vec![Block {
+            parameters: vec![(ValueId(0), ty)],
+            instructions: vec![Instruction {
+                result: ValueId(1),
+                operation: Operation::Compare {
+                    ty,
+                    op: Comparison::Equal,
+                    left: ValueId(0),
+                    right: ValueId(0),
+                },
+            }],
+            terminator: Terminator::Return(ValueId(1)),
+        }],
+    };
+    assert_eq!(
+        unit(function).unwrap_err(),
+        UnitError::Function {
+            function: FunctionId(0),
+            error: ValidationError::InvalidComparison
+        },
+    );
+}

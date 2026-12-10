@@ -774,6 +774,7 @@ fn operation_type(
                     | Type::Str
                     | Type::String
                     | Type::Vector(_)
+                    | Type::OptionalRecord(_)
                     | Type::Enum(_)
                     | Type::Record(_)
                     | Type::RecordRef { .. }
