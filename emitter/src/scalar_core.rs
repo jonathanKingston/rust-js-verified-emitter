@@ -1,4 +1,5 @@
 //! Fail-closed scalar and by-value record LLBC → typed Core IR.
+mod switch_plan;
 use crate::llbc as l;
 use core_ir as c;
 use std::collections::BTreeMap;
@@ -191,10 +192,18 @@ impl Lower<'_> {
                     self.write_place(&call.dest, value, result, &mut environment, &mut out)?;
                 }
                 l::StatementKind::Switch(switch) => {
+                    let l::Scrutinee::Value(subject) = &switch.data.scrutinee else {
+                        return Err("scalar Core refuses discriminant switch".into());
+                    };
+                    let (_, ty) = self.operand(subject, &environment, &mut vec![])?;
+                    switch_plan::validate(switch, ty)?;
                     for branch in &switch.branches {
                         self.preflight(branch)?;
                     }
                 }
+                // This stage's structural scan still refuses loops. Retain full
+                // original-source traversal when CFG loop admission is added.
+                l::StatementKind::Loop(body) => self.preflight(body)?,
                 _ => {}
             }
         }
@@ -521,33 +530,14 @@ impl Lower<'_> {
     fn u32_switch(
         &mut self,
         switch: &l::Switch,
+        plan: switch_plan::SwitchPlan,
         suffix: &[&l::Statement],
         first: DispatchState,
     ) -> Result<()> {
         let unsigned = c::Type::UInt(c::UInt::U32);
-        let fallback = switch.data.fallback.ok_or("u32 switch requires fallback")?;
-        let mut used = std::collections::BTreeSet::from([fallback]);
-        let mut tags = std::collections::BTreeSet::new();
-        let mut cases = vec![];
-        for (tag, arm) in &switch.data.branches {
-            let l::ConstantKind::Integer(l::IntegerConstant::Unsigned(width, text)) =
-                &tag.get().kind
-            else {
-                return Err("u32 switch requires unsigned tags".into());
-            };
-            if width != "U32" || ty(tag.get().ty.get())? != unsigned {
-                return Err("mistyped u32 switch tag".into());
-            }
-            let value = text.parse::<u32>().map_err(|_| "invalid u32 switch tag")?;
-            if !tags.insert(value) {
-                return Err("duplicate u32 switch tag".into());
-            }
-            used.insert(*arm);
-            cases.push((value, *arm));
-        }
-        if used.iter().any(|i| *i >= switch.branches.len()) || used.len() != switch.branches.len() {
-            return Err("unknown or unselected u32 switch branch".into());
-        }
+        let switch_plan::SwitchPlan::U32 { cases, fallback } = plan else {
+            unreachable!("u32 lowering requires a validated u32 switch plan")
+        };
         let initial_env = first.env.clone();
         let mut tests = vec![first];
         for _ in 1..cases.len() {
@@ -664,53 +654,32 @@ impl Lower<'_> {
                         return Err("scalar Core refuses discriminant switch".into());
                     };
                     let (condition, t) = self.operand(scrutinee, &env, &mut out)?;
-                    if t == c::Type::UInt(c::UInt::U32) {
-                        return self.u32_switch(
-                            switch,
-                            &sequence[position + 1..],
-                            DispatchState {
-                                index,
-                                env,
-                                parameters,
-                                instructions: out,
-                                subject: condition,
-                            },
-                        );
-                    }
-                    if t != c::Type::Bool {
-                        return Err("scalar Core requires Boolean/u32 switch".into());
-                    }
-                    let mut arms = [None, None];
-                    let mut used = std::collections::BTreeSet::new();
-                    for (tag, arm) in &switch.data.branches {
-                        let l::ConstantKind::Bool(b) = tag.get().kind else {
-                            return Err("scalar Core requires bool tags".into());
-                        };
-                        if ty(tag.get().ty.get())? != c::Type::Bool
-                            || arms[usize::from(b)].replace(*arm).is_some()
-                        {
-                            return Err("duplicate/mistyped bool tag".into());
+                    let arms = match switch_plan::validate(switch, t)? {
+                        plan @ switch_plan::SwitchPlan::U32 { .. } => {
+                            return self.u32_switch(
+                                switch,
+                                plan,
+                                &sequence[position + 1..],
+                                DispatchState {
+                                    index,
+                                    env,
+                                    parameters,
+                                    instructions: out,
+                                    subject: condition,
+                                },
+                            );
                         }
-                    }
-                    for arm in &mut arms {
-                        if arm.is_none() {
-                            *arm = switch.data.fallback;
-                        }
-                    }
+                        switch_plan::SwitchPlan::Bool(arms) => arms,
+                    };
                     let mut edges = vec![];
                     for arm in arms {
-                        let arm = arm.ok_or("missing bool arm")?;
-                        used.insert(arm);
-                        let branch = switch.branches.get(arm).ok_or("unknown bool branch")?;
+                        let branch = &switch.branches[arm];
                         let next = branch
                             .statements
                             .iter()
                             .chain(sequence[position + 1..].iter().copied())
                             .collect();
                         edges.push(self.child(next, &env)?);
-                    }
-                    if used.len() != switch.branches.len() {
-                        return Err("unselected LLBC branch".into());
                     }
                     let no = edges.remove(0);
                     let yes = edges.remove(0);
@@ -872,6 +841,7 @@ mod dispatch_tests {
         };
         lower.u32_switch(
             switch,
+            switch_plan::validate(switch, t)?,
             &[],
             DispatchState {
                 index: 0,
