@@ -5,14 +5,11 @@ open Aeneas Aeneas.Std
 
 abbrev CallResolver := String → List Value → Result Value
 
-def evalArguments (params locals : List Value) : List ScalarExpr → Option (List Value)
-  | [] => some []
-  | value :: rest => do return (← evalExpr params locals value) :: (← evalArguments params locals rest)
-
 -- A compositional body semantics. Calls resolve to the actual source functions
 -- in generated certificates; this is not a recursive Core evaluator or a proof
 -- of compiler preservation/termination.
-def evalCalls (calls : CallResolver) (params locals : List Value) : Tree → Result Value
+mutual
+noncomputable def evalCalls (calls : CallResolver) (params locals : List Value) : Tree → Result Value
   | .ret a => match evalExpr params locals a with | some v => .ok v | none => .fail .undef
   | .add a b => match evalExpr params locals a, evalExpr params locals b with
       | some (.uint x), some (.uint y) => do return .uint (← x + y) | _, _ => .fail .undef
@@ -29,6 +26,24 @@ def evalCalls (calls : CallResolver) (params locals : List Value) : Tree → Res
   | .call callee arguments => match evalArguments params locals arguments with
       | some values => calls callee values
       | none => .fail .undef
+  | .loop _ _ initial body => match evalArguments params locals initial with
+      | some values => Aeneas.Std.loop (fun state => evalStepCalls calls params (locals ++ state) body) values
+      | none => .fail .undef
+noncomputable def evalStepCalls (calls : CallResolver) (params locals : List Value) :
+    LoopStep → Result (ControlFlow (List Value) Value)
+  | .cont values => match evalArguments params locals values with
+      | some values => .ok (.cont values) | none => .fail .undef
+  | .done value => match evalExpr params locals value with
+      | some value => .ok (.done value) | none => .fail .undef
+  | .branch c yes no => match evalCondition params locals c with
+      | some b => if b then evalStepCalls calls params locals yes else evalStepCalls calls params locals no
+      | none => .fail .undef
+  | .bind _ value body => do
+      let value ← evalCalls calls params locals value
+      evalStepCalls calls params (locals ++ [value]) body
+  | .panic => .fail .panic
+  | .assertFail => .fail .assertionFailure
+end
 
 def declarationJSON (entry : String × List Scalar × Scalar × Tree) : String :=
   let (callee, params, result, body) := entry

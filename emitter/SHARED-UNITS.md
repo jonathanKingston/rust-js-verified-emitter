@@ -710,3 +710,42 @@ handwritten proof adapters. Automatic production of the step/codec witnesses and
 the connection to the printed loop interchange are still required. Printed
 axioms contain only the standard Lean ledger; actual Core/Oxc/ECMAScript
 preservation is not established by this theorem.
+
+## Automatic Aeneas source-loop certificates
+
+Closed-unit export now also recognizes pinned Aeneas named loop headers. It
+identifies the callback's local monomorphic body helper from the elaborated
+term and its `Result (ControlFlow state result)` type, not a benchmark name or
+fixed parameter ordering. Nested product state is flattened into typed slots;
+outer arguments stay captured. Only tuple projections are reduced during this
+normalization, preserving scalar operators and literals for scalar reification.
+State depth/slot budgets and existing expression/function/Core budgets apply.
+Unknown callback shapes, unsupported effects/types and foreign dependencies
+refuse rather than falling through to raw code.
+
+The canonical `Tree`/`LoopStep` model evaluates with the actual pinned
+`Aeneas.Std.loop`. `AeneasFunctionalLoops.loop_source` connects it to the
+state/result representation theorem. The untrusted exporter proposes explicit
+state encoders, partial result decoders, roundtrip/soundness proofs, initial-read
+proofs and commuting-step proofs against the actual helper's unfolding theorem.
+A separate kernel invocation checks these obligations, whole-source equalities
+and compositional exact-byte witnesses. Proof semantics are noncomputable
+because they include Aeneas's partial fixed point; executable code generation
+and the reference interpreter remain in Rust. Loop-free certificate output is
+intended to remain byte-for-byte unchanged.
+
+The current fresh positive fixtures cover a three-slot simultaneous swap and a
+Unit-returning loop with a captured value and unused checked addition. Their
+80 native/Core/Oxc comparisons are supplemented by Node/Chromium stack-safety,
+noncoercion, signed-zero, panic and TypeScript checks. Tests first kernel-check
+coherent forged IR/byte pairs with source proofs removed, then require actual
+source proof rejection for a broken swap and deleted checked addition. Resource
+failures do not count. Broader result/state layouts, nested source loops and
+additional effects still need actual-source admission coverage; the synthetic
+IR tests in the preceding section do not establish that coverage.
+
+This closes the automatic-source-certificate gap for these admitted loop
+shapes. It does not prove actual TypeFacts, Rust extraction, Core/Oxc lowering,
+JavaScript printing, native arithmetic, heap behavior or minifier preservation.
+The production emitter remains the default. No compiler Python is introduced;
+the existing Python build/verification tooling remains separate.
