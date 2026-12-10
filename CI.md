@@ -193,8 +193,12 @@ The complete Linux gate exports `VALIDATION_PROFILE_JSONL` and preserves the
 append-only schema-1 `certificate-timings.jsonl` with its normal verification log.
 The source-certificate phase wraps each existing top-level Lean/Node/Python
 command without changing its arguments, order, working directory or environment.
-Compilation-unit successful subprocess calls also record durations. Individual
-negative-proof admission/error guards remain unchanged. Parent/child durations
+Compilation-unit successful subprocess calls also record durations. Expected
+kernel/exporter/compiler refusals time the entire strict helper, including its
+pre/post artifact-absence checks. A passed refusal row means the intended strict
+rejection and all applicable absence checks completed; resource/process errors,
+wrong diagnostics and artifact violations record failure and propagate. The
+underlying guards and process results are unchanged. Parent/child durations
 overlap and must not be summed. These records are diagnostics and never replace
 a proof, admission check or subprocess result. The wrapper accepts an argument
 array, never a shell expression, and preserves normal failure and signal identity.

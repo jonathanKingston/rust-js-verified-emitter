@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase, main
 from test_validation import require_rejection
+from validation_timing import Timings
 
 
 def helpers(run):
@@ -14,7 +15,7 @@ def helpers(run):
     functions = [node for node in ast.parse(source).body
                  if isinstance(node, ast.FunctionDef)
                  and node.name in {"kernel_refuses", "exporter_refuses"}]
-    namespace = {"subprocess": SimpleNamespace(run=run), "require_rejection": require_rejection}
+    namespace = {"subprocess": SimpleNamespace(run=run), "require_rejection": require_rejection, "TIMINGS": Timings()}
     exec(compile(ast.Module(body=functions, type_ignores=[]), "actual PR28 helpers", "exec"), namespace)
     return namespace
 
