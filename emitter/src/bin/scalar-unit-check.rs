@@ -31,6 +31,23 @@ fn record_json(
         }
     })
 }
+// Preserve the legacy u32 parser. Newly admitted widths retain their exact
+// unsigned value for Core range checks under the explicit pointer profile.
+fn parse_argument(ty: &Type, text: &str) -> Result<Value, Box<dyn std::error::Error>> {
+    Ok(match ty {
+        Type::UInt(UInt::U32) => Value::UInt {
+            ty: UInt::U32,
+            value: text.parse::<u32>()?.into(),
+        },
+        Type::UInt(ty) => Value::UInt {
+            ty: *ty,
+            value: text.parse::<u64>()?,
+        },
+        Type::Bool => Value::Bool(text.parse()?),
+        Type::Unit if text == "unit" => Value::Unit,
+        _ => return Err("unsupported diagnostic argument".into()),
+    })
+}
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let [frontend, input, manifest]: [String; 3] = env::args()
         .skip(1)
@@ -56,17 +73,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .parameters
             .iter()
             .zip(fields)
-            .map(|(ty, text)| -> Result<_, Box<dyn std::error::Error>> {
-                Ok(match ty {
-                    Type::UInt(UInt::U32) => Value::UInt {
-                        ty: UInt::U32,
-                        value: text.parse::<u32>()?.into(),
-                    },
-                    Type::Bool => Value::Bool(text.parse()?),
-                    Type::Unit if text == "unit" => Value::Unit,
-                    _ => return Err("unsupported diagnostic argument".into()),
-                })
-            })
+            .map(|(ty, text)| parse_argument(ty, text))
             .collect::<Result<Vec<_>, _>>()?;
         match unit.execute(FunctionId(id), &arguments, 100_000) {
             Ok(Value::UInt { value, .. }) => println!("{value}"),
@@ -83,5 +90,81 @@ fn main() {
     if let Err(error) = run() {
         eprintln!("scalar unit check: {error}");
         std::process::exit(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_ir::*;
+
+    fn identity(ty: Type, profile: PointerWidth) -> CompilationUnit {
+        CompilationUnit::validate(
+            vec![Function {
+                parameters: vec![ty],
+                result: ty,
+                blocks: vec![Block {
+                    parameters: vec![(ValueId(0), ty)],
+                    instructions: vec![],
+                    terminator: Terminator::Return(ValueId(0)),
+                }],
+            }],
+            vec![Export {
+                name: "identity".into(),
+                function: FunctionId(0),
+            }],
+            Boundary::CheckedRustScalars,
+            profile,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn handbuilt_unsigned_arguments_keep_full_width_and_core_enforces_range() {
+        for (ty, profile, maximum) in [
+            (UInt::U8, PointerWidth::Bits32, 255),
+            (UInt::U8, PointerWidth::Bits64, 255),
+            (UInt::U32, PointerWidth::Bits32, u64::from(u32::MAX)),
+            (UInt::U32, PointerWidth::Bits64, u64::from(u32::MAX)),
+            (UInt::Usize, PointerWidth::Bits32, u64::from(u32::MAX)),
+            (UInt::Usize, PointerWidth::Bits64, u64::MAX),
+        ] {
+            let unit = identity(Type::UInt(ty), profile);
+            for value in [0, maximum] {
+                let argument = parse_argument(&Type::UInt(ty), &value.to_string()).unwrap();
+                assert_eq!(
+                    unit.execute(FunctionId(0), std::slice::from_ref(&argument), 10),
+                    Ok(argument)
+                );
+            }
+            if let Some(overflow) = maximum.checked_add(1) {
+                if ty == UInt::U32 {
+                    let error = parse_argument(&Type::UInt(ty), &overflow.to_string()).unwrap_err();
+                    let old_error = overflow.to_string().parse::<u32>().unwrap_err();
+                    assert_eq!(error.to_string(), old_error.to_string());
+                } else {
+                    let argument = parse_argument(&Type::UInt(ty), &overflow.to_string()).unwrap();
+                    assert_eq!(
+                        unit.execute(FunctionId(0), &[argument], 10),
+                        Err(ExecutionError::ArgumentOutOfRange { index: 0 })
+                    );
+                }
+            }
+            for text in ["-1", "1.5", "18446744073709551616", "bigint", ""] {
+                assert!(parse_argument(&Type::UInt(ty), text).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn existing_bool_unit_and_record_argument_contract_is_preserved() {
+        assert_eq!(
+            parse_argument(&Type::Bool, "true").unwrap(),
+            Value::Bool(true)
+        );
+        assert!(parse_argument(&Type::Bool, "1").is_err());
+        assert_eq!(parse_argument(&Type::Unit, "unit").unwrap(), Value::Unit);
+        assert!(parse_argument(&Type::Unit, "0").is_err());
+        assert!(parse_argument(&Type::Record(RecordId(0)), "{}").is_err());
     }
 }
