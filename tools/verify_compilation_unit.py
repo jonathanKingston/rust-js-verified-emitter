@@ -97,7 +97,7 @@ with tempfile.TemporaryDirectory() as folder:
     run(["lean", "-DwarningAsError=true", proof], env=env)
     rejected_exports = [
         ("Refusal.bound", {"kind": "unsupported-functional-effect"}),
-        ("Refusal.wide", {"kind": "unsupported-u64"}),
+        ("Refusal.wide", {"kind": "unsupported-nominal-u64"}),
         ("Refusal.paired", {"kind": "unsupported-matcher-shape"}),
         ("Fixture.missing", {"kind": "unknown-constant", "declaration": "Fixture.missing"}),
     ]
@@ -190,7 +190,7 @@ with tempfile.TemporaryDirectory() as folder:
     # LLBC scalar admission still refuses panic formatting temporaries/calls.
     config = sequence / "panic.json"
     config.write_text(json.dumps(manifest(["explicit_trap"], ["explicit_trap"])))
-    compiler_refuses([emitter, "llbc", llbc, config, sequence / "refused.mjs"], sequence / "refused.mjs", "panic formatting temporaries", diagnostic="scalar unit refused: scalar Core supports only u32/bool/unit")
+    compiler_refuses([emitter, "llbc", llbc, config, sequence / "refused.mjs"], sequence / "refused.mjs", "panic formatting temporaries", diagnostic="scalar unit refused: scalar Core refuses statement/effect")
     driver = sequence / "native.rs"
     signatures = [["x","y"],["x","y","b"],["x"],["b","x"],["b","x"],["x","y"],["x","y"],["b","c"],["b","c"],["b"],["x","b"],["x","b"],["x"],["x"],["x","y"],["x"],["x","y"],["x"],["x","y","b"],[],["x"],["x","y","b"],["x"],[],["x","b"],["x"]]
     assert len(names) == len(signatures)
@@ -209,3 +209,43 @@ with tempfile.TemporaryDirectory() as folder:
     types.write_text("import * as a from './aeneas.mjs'; import * as b from './llbc.mjs'; import * as c from './legacy.mjs';\nfor (const m of [a,b,c]) {const n:number=m.classify(7);const flag:boolean=m.match_bool(n);const selected:number=m.match_result(n,2);void flag;void selected;const unit:void=m.noop();const discarded:void=m.checked_discard(n);void unit;void discarded;\n// @ts-expect-error Unit results are not Numbers.\nconst wrongUnit:number=m.noop();void wrongUnit;\n// @ts-expect-error Literal dispatch requires a u32 Number.\nm.classify(true);\n// @ts-expect-error Boolean match results are not Numbers.\nconst wrong:number=m.match_bool(7);void wrong;\n}\n")
     run(["node", root / "node_modules/typescript/bin/tsc", "--noEmit", "--strict", "--module", "NodeNext", types])
     print("Fresh sequencing, shared joins, comparisons, short-circuit and unused-overflow native parity passed; all 26 Aeneas source certificates and the rejected public-unit-argument source certificate checked, with the existing emitter as an additional control.", flush=True)
+
+    # Closed-call body certificates use source-function resolvers and real
+    # partial_fixpoint unfolding equations; they do not prove Core recursion.
+    from verify_scalar_core import verify_calls
+    calls = temp / "closed-calls"
+    calls.mkdir()
+    llbc = calls / "counter.llbc"
+    run([bundle / "charon", "rustc", "--preset=aeneas", "--sysroot=default", "--no-dedup-serialized-ast", f"--dest-file={llbc}", "--", "--crate-name=counter", "--crate-type=lib", "--edition=2024", "-C", "overflow-checks=on", root / "tools/call_frontend_fixture.rs"])
+    run([bundle / "aeneas", "-backend", "lean", llbc, "-dest", calls, "-namespace", "SharedCalls"])
+    env = dict(os.environ, LEAN_PATH=str(calls) + os.pathsep + os.environ["LEAN_PATH"])
+    run(["lean", "-DwarningAsError=true", f"--root={calls}", "-o", calls / "Counter.olean", calls / "Counter.lean"], env=env)
+    doc, certificate = calls / "calls.json", calls / "Artifact.lean"
+    selected = "SharedCalls.calculate,SharedCalls.triangular,SharedCalls.even,SharedCalls.odd"
+    run(["lean", "-DwarningAsError=true", "--run", exporter, "Counter", selected, doc, certificate, "calls.json", "--closed-calls"], env=env)
+    run(["lean", "-DwarningAsError=true", certificate], env=env)
+    foreign = calls / "Foreign.lean"
+    foreign.write_text('import Counter\nopen Aeneas Aeneas.Std\ndef externalCaller (n : U32) : Result U32 := SharedCalls.subtract n n\n')
+    run(["lean", "-DwarningAsError=true", f"--root={calls}", "-o", calls / "Foreign.olean", foreign], env=env)
+    refused_doc = calls / "refused.json"
+    refused_certificate = calls / "Refused.lean"
+    exporter_refuses(["lean", "-DwarningAsError=true", "--run", exporter, "Foreign", "externalCaller", refused_doc, refused_certificate, "refused.json", "--closed-calls"],
+                     refused_doc, refused_certificate, {"kind": "foreign-source-callee", "declaration": "SharedCalls.subtract"}, "foreign source callee", env=env)
+    original_json, original_certificate = doc.read_text(), certificate.read_text()
+    original_certificate_bytes = certificate.read_bytes()
+    # Fail before testing rejection if the intended certificate mutation drifted.
+    certificate_pattern = '[(.param 1),(.param 0)]'
+    assert original_certificate.count(certificate_pattern) == 1, "argument-forgery certificate pattern missing or ambiguous"
+    changed_certificate = original_certificate.replace(certificate_pattern, '[(.param 0),(.param 1)]', 1)
+    assert changed_certificate != original_certificate, "argument-forgery certificate was not changed"
+    # Independently reject changed bytes, and a matching forged tree/byte witness.
+    assert '["param",1],["param",0]' in original_json
+    doc.write_text(original_json.replace('["param",1],["param",0]', '["param",0],["param",1]', 1))
+    kernel_refuses(["lean", "-DwarningAsError=true", certificate], "call argument byte mutation", env=env)
+    certificate.write_text(changed_certificate)
+    assert certificate.read_bytes() != original_certificate_bytes, "argument-forgery certificate bytes were not changed"
+    kernel_refuses(["lean", "-DwarningAsError=true", certificate], "call argument coherent source forgery", env=env)
+    doc.write_text(original_json)
+    certificate.write_text(original_certificate)
+    verify_calls(root, bundle, rust_env, calls, aeneas=(doc,"SharedCalls"), runtime=stage / "dist/scalar.mjs")
+    print("Seven Aeneas closed-call source bodies and callee links kernel checked, with exact bytes and argument-order mutation rejection.", flush=True)

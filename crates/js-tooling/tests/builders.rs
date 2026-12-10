@@ -485,3 +485,186 @@ fn unit_literal_is_a_closed_ast_value_with_no_global_lookup() {
         "undefined\n"
     );
 }
+
+#[test]
+fn pure_function_groups_allow_mutual_calls_and_prior_captures() {
+    let mut m = ModuleBuilder::new();
+    let x = m.symbol("captured").unwrap();
+    let f = m.symbol("f").unwrap();
+    let g = m.symbol("f").unwrap();
+    let p = m.symbol("n").unwrap();
+    let q = m.symbol("n").unwrap();
+    let member =
+        |name: &js_tooling::Symbol, param: &js_tooling::Symbol, other: &js_tooling::Symbol| {
+            Stmt::function(
+                name,
+                vec![param.clone()],
+                vec![Stmt::if_else(
+                    Expr::binary(Binary::Equal, reference(param), num(0)),
+                    vec![Stmt::return_(reference(&x))],
+                    vec![Stmt::return_(Expr::call(
+                        reference(other),
+                        vec![Expr::binary(Binary::Sub, reference(param), num(1))],
+                    ))],
+                )],
+            )
+        };
+    let functions = vec![member(&f, &p, &g), member(&g, &q, &f)];
+    let generated = m
+        .finish(
+            vec![Stmt::constant(&x, num(42)), Stmt::function_group(functions)],
+            vec![("run".into(), f)],
+        )
+        .unwrap();
+    assert!(generated.scopes().unresolved.is_empty());
+    assert_eq!(
+        run_module(generated.source(), "console.log(m.run(9));"),
+        "42\n"
+    );
+}
+#[test]
+fn function_groups_preserve_initialization_scope_and_declaration_restrictions() {
+    for mode in 0..5 {
+        let mut m = ModuleBuilder::new();
+        let x = m.symbol("x").unwrap();
+        let f = m.symbol("f").unwrap();
+        let function = Stmt::function(&f, vec![], vec![Stmt::return_(reference(&x))]);
+        let body = match mode {
+            0 => vec![
+                Stmt::constant(&x, Expr::call(reference(&f), vec![])),
+                Stmt::function_group(vec![function]),
+            ],
+            1 => vec![
+                Stmt::function_group(vec![function]),
+                Stmt::constant(&x, num(1)),
+            ],
+            2 => vec![Stmt::function_group(vec![Stmt::constant(&x, num(1))])],
+            3 => vec![
+                Stmt::constant(&x, num(1)),
+                Stmt::function_group(vec![function.clone(), function]),
+            ],
+            _ => vec![
+                Stmt::constant(&x, num(1)),
+                Stmt::block(vec![Stmt::function_group(vec![function])]),
+                Stmt::expression(reference(&f)),
+            ],
+        };
+        assert!(m.finish(body, vec![]).is_err(), "mode {mode}");
+    }
+}
+
+#[test]
+fn dense_records_computed_data_keys_and_scope_validation() {
+    let mut module = ModuleBuilder::new();
+    let run = module.symbol("run").unwrap();
+    let input = module.symbol("input").unwrap();
+    let values = module.symbol("record").unwrap();
+    let keys = ["__proto__", "constructor", "a\"\nline", "normal"];
+    let object = Expr::object(
+        keys.iter()
+            .map(|key| {
+                (
+                    key.to_string(),
+                    Expr::record_field(reference(&values), 0).unwrap(),
+                )
+            })
+            .collect(),
+    )
+    .unwrap();
+    let generated = module
+        .finish(
+            vec![Stmt::function(
+                &run,
+                vec![input.clone()],
+                vec![
+                    Stmt::constant(&values, Expr::record(vec![reference(&input)])),
+                    Stmt::return_(object),
+                ],
+            )],
+            vec![("run".into(), run)],
+        )
+        .unwrap();
+    let result = run_module(
+        generated.source(),
+        "const o=m.run(7);if(Object.getPrototypeOf(o)!==Object.prototype||o.__proto__!==7||o.constructor!==7||o['a\"\\nline']!==7||Object.keys(o).length!==4)throw Error('data key semantics');console.log('records pass');",
+    );
+    assert_eq!(result, "records pass\n");
+    assert!(matches!(
+        Expr::object(vec![("x".into(), num(1)), ("x".into(), num(2))]),
+        Err(BuildError::DuplicateProperty(_))
+    ));
+    let mut module = ModuleBuilder::new();
+    let hidden = module.symbol("hidden").unwrap();
+    assert!(matches!(
+        module.finish(
+            vec![Stmt::expression(Expr::record(vec![reference(&hidden)]))],
+            vec![]
+        ),
+        Err(BuildError::OutOfScope(_))
+    ));
+    let mut module = ModuleBuilder::new();
+    let hidden = module.symbol("hidden").unwrap();
+    assert!(matches!(
+        module.finish(
+            vec![Stmt::expression(
+                Expr::object(vec![("safe".into(), reference(&hidden))]).unwrap()
+            )],
+            vec![]
+        ),
+        Err(BuildError::OutOfScope(_))
+    ));
+    assert!(matches!(
+        Expr::record_field(num(0), usize::MAX),
+        Err(BuildError::InexactNumber)
+    ));
+}
+
+#[test]
+fn module_export_keywords_do_not_relax_local_bindings() {
+    let mut module = ModuleBuilder::new();
+    let value = module.symbol("value").unwrap();
+    let keywords = [
+        "default",
+        "class",
+        "await",
+        "yield",
+        "eval",
+        "arguments",
+        "null",
+        "true",
+        "false",
+        "let",
+        "static",
+        "implements",
+        "interface",
+        "private",
+    ];
+    for keyword in keywords {
+        assert!(module.symbol(keyword).is_err());
+    }
+    let output = module
+        .finish(
+            vec![Stmt::constant(&value, num(7))],
+            keywords
+                .into_iter()
+                .map(|name| (name.into(), value.clone()))
+                .collect(),
+        )
+        .unwrap();
+    assert!(output.scopes().unresolved.is_empty());
+    assert_eq!(output.scopes().bindings.len(), 1);
+    assert_eq!(output.scopes().bindings[0].references.len(), keywords.len());
+    assert!(output.source().contains("as default"));
+    for name in [
+        "",
+        "a-b",
+        "1x",
+        "x;evil()",
+        "x\\u0061",
+        "x\n",
+        "\"default\"",
+        "λ",
+    ] {
+        assert!(js_tooling::validate_export_name(name).is_err(), "{name:?}");
+    }
+}

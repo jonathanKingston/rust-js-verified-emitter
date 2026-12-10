@@ -1,12 +1,12 @@
-# Typed scalar Core IR
+# Typed Core IR
 
-A standalone, dependency-free Rust crate for shared scalar semantics. The opt-in LLBC and Aeneas paths consume it through a frontend-independent
+A standalone, dependency-free Rust crate for shared scalar and immutable record semantics. The opt-in LLBC and Aeneas paths consume it through a frontend-independent
 compilation unit. It does not depend on Oxc; JavaScript construction belongs to
 the separate backend. Production defaults remain on the existing emitter.
 
 ## Types and operations
 
-`Type` is Unit, Boolean or unsigned u8/u32/usize. Every validated function has an explicit
+`Type` is Unit, Boolean, unsigned u8/u32/usize, or a nominal `RecordId`. Every validated function has an explicit
 `PointerWidth::Bits32` or `Bits64` profile; usize is never inferred from the machine
 running the interpreter. Signatures, block parameters and values carry types.
 
@@ -29,7 +29,8 @@ u64 payloads and u128 intermediates. Every admitted operand is below `2^64`, so
 addition and multiplication fit u128; subtraction uses explicit underflow handling.
 Results are bounded before conversion to u64. This is an exact Rust reference,
 not a JavaScript arithmetic implementation. Floating point, signed arithmetic,
-calls, heap/reference operations and loops are not admitted. Source adapters
+heap/reference operations and intra-function loops are not admitted. Calls
+require closed-unit validation; standalone function validation refuses them. Source adapters
 live outside this crate.
 
 ## Control flow and validation
@@ -40,7 +41,7 @@ jump, Boolean branch or trap terminator. Jumps carry argument ValueIds, not AST
 expressions. They transfer all saved values into a fresh block environment.
 
 `Function::validate(profile)` consumes raw IR and returns an immutable
-`ValidatedFunction` with private fields. Only that type exposes `execute`.
+`ValidatedFunction` with private fields. Only validated handles expose execution.
 Validation checks **all blocks**, including unreachable blocks:
 
 - Entry block parameters agree with the function signature.
@@ -51,7 +52,8 @@ Validation checks **all blocks**, including unreachable blocks:
 - Literals satisfy their width/profile bounds.
 - Edge targets exist and argument counts/types match target block parameters.
 - Every edge moves to a strictly later block. Loops are deliberately refused,
-  giving this initial interpreter a finite execution bound without a fuel policy.
+  giving each call-free function a finite execution bound. Closed-unit calls may
+  recurse and use an explicit interpreter budget.
 
 The interpreter authenticates argument count, types and ranges before entering
 any block, runs instructions in order, preserves the first trap, and executes
@@ -123,4 +125,68 @@ Physical resource failure behaviour is outside the scalar model.
 PR 6 adds a frontend-independent `CompilationUnit` of validated functions, checked
 export references and an explicit scalar boundary policy. It exposes immutable
 views and keeps target admission in the backend. Named roots and frontend decoding
-are outside Core; intra-unit calls, heap values and loops remain unsupported.
+are outside Core; heap values and intra-function loops remain unsupported.
+
+## Closed typed calls
+
+`Operation::Call { function: FunctionId, arguments: Vec<ValueId> }` names a member
+of the same immutable unit. Its result type comes from that actual callee's
+signature; a caller cannot supply a separate result assertion. Arguments must
+already be visible, typed SSA values and match the callee's arity and parameter
+order. Every member and every block is validated, even if unexported/unreachable.
+
+Use `CompilationUnit::validate(raw_functions, exports, boundary, profile)` for a
+call graph. It derives signatures from these exact functions and validates all
+members under one pointer-width profile. The older `CompilationUnit::new` accepts
+only call-free handles; contextual handles cannot be repackaged under another
+function table. `ValidatedFunction::ir()` still returns immutable data, and a raw
+clone must be validated again.
+
+`unit.execute(function_id, arguments, fuel)` uses an explicit stack of caller
+frames. Calls snapshot arguments into a new environment, retain the caller's
+instruction cursor and values, and install only the result on return. A trap
+unwinds the entire pending computation. The reference budget counts each
+instruction and terminator and returns `ExecutionError::StepLimit`; it is not a
+JavaScript limit or a Rust panic. Self/mutual recursion are admitted. Calling a
+contextual member through standalone `function.execute` requires a unit context
+when its call instruction executes; call-free execution keeps its previous API.
+
+`proof/CoreCalls.lean` adds typed-signature lookup, bounded abstract u32 results,
+saved-operand transfer, result-slot restoration and error-unwinding model facts.
+They do not prove the Rust signature/validator implementation, explicit-stack
+step simulation, recursive termination, source resolution or any native JS/Oxc
+bridge. Tests include independent native Rust controls and invalid contexts.
+
+
+## Immutable nominal records and validation facts
+
+`CompilationUnit::validate_with_records` consumes raw functions and an ordered
+record-layout table. Field types may refer to any table index; iterative graph
+validation rejects missing IDs and by-value cycles without assuming declaration
+order. Labels must be unique within a layout. IDs are nominal: equal field shapes
+do not make two record types interchangeable.
+
+`Operation::Record`, `RecordField` and `RecordUpdate` construct, project and
+functionally replace one field. Arity, field bounds and field types are checked,
+including unused operations and unreachable blocks. Record comparison and raw
+aggregate literals refuse. `Copy`, calls and edge transfer retain immutable value
+semantics; an update never writes through an earlier value or saved alias.
+Mutable borrows/storage are not represented by these operations.
+
+`Value` is Clone rather than Copy. Record payloads share opaque immutable storage;
+public accessors expose only read-only fields and the nominal ID. The interpreter
+validates argument shape, nested nominal types and all integer ranges iteratively,
+using the function's explicit pointer profile. Scalar consumers can borrow input
+slices; there is no host-width fallback or JavaScript representation in Core.
+
+The validator retains block-local type maps behind `value_type(block,value)`.
+Backends consume these facts rather than guessing a projection's record layout.
+Facts belong to the immutable validated function and are recomputed when a raw
+clone is validated. Standalone validation has no record table; contextual handles
+cannot be repackaged through the call-free constructor under another layout.
+
+`CoreRecords.lean` proves typed construct/project/update, untouched-field,
+last-write and saved-copy laws in a small dependent-record model. Its extensionality
+lemma and laws are kernel checked without custom axioms or sorry. Actual Rust
+layout validation, type-fact soundness, SSA/alias preservation, reference storage,
+source-to-Core and native target representation remain open proof obligations.

@@ -44,10 +44,27 @@ export function requireAeneasExporterRejection(result,label,reason) {
   switch(reason.kind){
     case 'unsupported-functional-effect': expected='unsupported functional operation/effect: ';break;
     case 'unsupported-u64': expected='unsupported scalar signature: Aeneas.Std.U64';exact=true;break;
+    case 'unsupported-nominal-u64': expected='unsupported or erased nominal functional type: Aeneas.Std.U64';exact=true;break;
+    case 'foreign-record': expected='record is outside selected source module';exact=true;break;
+    case 'nominal-trait-metadata': {
+      const diagnostics={'missing-table':'nominal metadata requires trait implementation table','unknown-self':'nominal metadata unknown trait type identity','malformed-self-id':'nominal metadata malformed nominal trait identity','opaque-self':'nominal metadata opaque trait Self may cover selected record','generic-alias':'nominal metadata generic trait alias may cover selected record','generic-local':'nominal metadata generic local trait may cover selected record','unknown-trait':'nominal metadata unknown implemented trait identity','duplicate-impl':'nominal metadata duplicate trait implementation identity','mixed-kind':'nominal metadata trait type must have one tag','duplicate-source-id':'duplicate nominal source type ID',depth:'nominal metadata trait type depth exceeded',builtin:'nominal metadata unknown builtin trait type'};
+      assert(Object.hasOwn(diagnostics,reason.reason),label+': unknown nominal trait metadata reason');
+      expected=diagnostics[reason.reason];exact=true;break;
+    }
+    case 'nominal-metadata': {
+      const diagnostics={version:'nominal metadata version mismatch',crate:'nominal metadata crate/preset mismatch',duplicate:'duplicate nominal metadata type','unknown-id':'unknown nominal source type ID','rust-path':'nominal metadata Rust path mismatch','module-name':'nominal metadata module/name mismatch'};
+      assert(Object.hasOwn(diagnostics,reason.reason),label+': unknown nominal metadata reason');
+      expected=diagnostics[reason.reason];exact=true;break;
+    }
     case 'unsupported-matcher-shape': expected='unsupported scalar matcher shape';exact=true;break;
+    case 'erased-nominal':
+    case 'foreign-source-callee':
     case 'unknown-constant':
       assert(typeof reason.declaration==='string'&&/^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(reason.declaration),label+': invalid expected declaration');
-      expected='Unknown constant '+String.fromCharCode(96)+reason.declaration+String.fromCharCode(96);exact=true;break;
+      if(reason.kind==='foreign-source-callee')expected='callee is outside selected source module: '+reason.declaration;
+      else if(reason.kind==='erased-nominal')expected='unsupported or erased nominal functional type: '+reason.declaration;
+      else expected='Unknown constant '+String.fromCharCode(96)+reason.declaration+String.fromCharCode(96);
+      exact=true;break;
     default: assert.fail(label+': unknown exporter admission reason');
   }
   assert(result&&typeof result.stderr==='string',label+': exporter stderr must be captured text');

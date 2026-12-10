@@ -1,11 +1,24 @@
-//! Initial Core IR → restricted builders → Oxc backend. Not used by production.
-//! Generated exports have a private typed ABI: callers supply the exact arity of
-//! canonical u32 Numbers. This crate does not implement hostile-input admission.
+//! Typed Core → restricted builders → Oxc backend, still opt-in.
+//! Complete units include checked primitive public boundaries; standalone
+//! private kernels require their caller to supply admission.
 use core_ir::{
-    Arithmetic, Operation, Overflow, Terminator, Type, UInt, ValidatedFunction, Value, ValueId,
+    Arithmetic, BlockId, Operation, Overflow, RecordLayout, Terminator, Type, UInt,
+    ValidatedFunction, Value, ValueId,
 };
 use js_tooling::{Binary, BuildError, Expr, GeneratedModule, ModuleBuilder, Stmt, Symbol};
 use std::{collections::BTreeMap, fmt};
+
+/// The same closed ASCII module-export policy used by Oxc builders and declarations.
+pub fn validate_export_name(name: &str) -> Result<(), LoweringError> {
+    js_tooling::validate_export_name(name)?;
+    Ok(())
+}
+
+/// Whether a public name can also be emitted as a strict-mode local declaration.
+/// Declaration generation uses this only after `validate_export_name` succeeds.
+pub fn is_binding_name(name: &str) -> bool {
+    ModuleBuilder::new().symbol(name).is_ok()
+}
 
 /// Private generated-core overflow token; not the production public panic ABI.
 pub const OVERFLOW_TRAP: &str = "CoreIR.Overflow";
@@ -137,19 +150,29 @@ pub fn lower_scalar_private(
 ) -> Result<PrivateScalarModule, LoweringError> {
     let mut m = ModuleBuilder::new();
     let mut decls = vec![];
-    let entry = scalar_into(&mut m, function, &mut decls)?;
+    let entry = scalar_into(&mut m, function, &mut decls, None, &[])?;
     let entry_name = entry.generated_name().to_owned();
     let module = m.finish(decls, vec![])?;
     Ok(PrivateScalarModule { module, entry_name })
+}
+#[derive(Clone, Copy)]
+struct FunctionLinks<'a> {
+    entries: &'a [Symbol],
+    entry: &'a Symbol,
 }
 fn scalar_into(
     m: &mut ModuleBuilder,
     function: &ValidatedFunction,
     decls: &mut Vec<Stmt>,
+    links: Option<FunctionLinks<'_>>,
+    records: &[RecordLayout],
 ) -> Result<js_tooling::Symbol, LoweringError> {
     use core_ir::{Comparison, Type};
     let ir = function.ir();
-    let accepted = |t: Type| matches!(t, Type::Unit | Type::Bool | Type::UInt(UInt::U32));
+    let accepted = |t: Type| {
+        matches!(t, Type::Unit | Type::Bool | Type::UInt(UInt::U32))
+            || matches!(t, Type::Record(id) if id.0 < records.len())
+    };
     if !accepted(ir.result) || ir.parameters.iter().any(|t| !accepted(*t)) {
         return Err(LoweringError::UnsupportedSignature);
     }
@@ -161,6 +184,10 @@ fn scalar_into(
         }
         for i in &b.instructions {
             match i.operation {
+                Operation::Record { record, .. } if record.0 < records.len() => {}
+                Operation::RecordField { .. } | Operation::RecordUpdate { .. }
+                    if !records.is_empty() => {}
+                Operation::Call { .. } if links.is_some() => {}
                 Operation::Literal(Value::Unit)
                 | Operation::Literal(Value::Bool(_))
                 | Operation::Literal(Value::UInt { ty: UInt::U32, .. })
@@ -232,7 +259,10 @@ fn scalar_into(
     let mut blocks = BTreeMap::new();
     for index in (0..ir.blocks.len()).rev() {
         let block = &ir.blocks[index];
-        let name = m.symbol("block")?;
+        let name = match (index, links) {
+            (0, Some(links)) => links.entry.clone(),
+            _ => m.symbol("block")?,
+        };
         let mut vars = BTreeMap::new();
         let mut params = vec![];
         let mut body = vec![];
@@ -242,7 +272,47 @@ fn scalar_into(
             params.push(p);
         }
         for i in &block.instructions {
+            let record_layout = |value| {
+                let Some(Type::Record(id)) = function.value_type(BlockId(index), value) else {
+                    unreachable!("validated record fact");
+                };
+                &records[id.0]
+            };
             let expr = match i.operation {
+                Operation::Record { ref fields, .. } => {
+                    Expr::record(fields.iter().map(|v| Expr::local(&vars[v])).collect())
+                }
+                Operation::RecordField { record, field } => {
+                    Expr::record_field(Expr::local(&vars[&record]), field)?
+                }
+                Operation::RecordUpdate {
+                    record,
+                    field,
+                    value,
+                } => Expr::record(
+                    record_layout(record)
+                        .fields
+                        .iter()
+                        .enumerate()
+                        .map(|(index, _)| {
+                            if index == field {
+                                Ok(Expr::local(&vars[&value]))
+                            } else {
+                                Expr::record_field(Expr::local(&vars[&record]), index)
+                            }
+                        })
+                        .collect::<Result<Vec<_>, BuildError>>()?,
+                ),
+                Operation::Call {
+                    function,
+                    ref arguments,
+                } => {
+                    let links = links.expect("calls admitted only in a closed unit");
+                    Expr::call(
+                        Expr::local(&links.entries[function.0]),
+                        arguments.iter().map(|v| Expr::local(&vars[v])).collect(),
+                    )
+                }
                 Operation::Literal(Value::Unit) => Expr::unit(),
                 Operation::Literal(Value::UInt { value, .. }) => Expr::number(value)?,
                 Operation::Literal(Value::Bool(b)) => Expr::boolean(b),
@@ -319,10 +389,83 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
         vec![b.clone()],
         vec![Stmt::check_bool(&b)],
     ));
-    let mut entries = vec![];
-    for function in unit.functions() {
-        entries.push(scalar_into(&mut m, function, &mut decls)?);
+    let has_calls = unit.functions().iter().any(|f| {
+        f.ir().blocks.iter().any(|b| {
+            b.instructions
+                .iter()
+                .any(|i| matches!(i.operation, Operation::Call { .. }))
+        })
+    });
+    let accepted = |ty: Type| {
+        matches!(ty, Type::Unit | Type::Bool | Type::UInt(UInt::U32))
+            || matches!(ty,Type::Record(id) if id.0<unit.records().len())
+    };
+    if unit
+        .records()
+        .iter()
+        .any(|record| record.fields.iter().any(|field| !accepted(field.ty)))
+    {
+        return Err(LoweringError::UnsupportedSignature);
     }
+    let conversions = unit
+        .records()
+        .iter()
+        .map(|_| m.symbol("recordObject"))
+        .collect::<Result<Vec<_>, _>>()?;
+    for (index, layout) in unit.records().iter().enumerate() {
+        let argument = m.symbol("record")?;
+        let fields = layout
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(field, shape)| {
+                let read = Expr::record_field(Expr::local(&argument), field)?;
+                let value = if let Type::Record(id) = shape.ty {
+                    Expr::call(Expr::local(&conversions[id.0]), vec![read])
+                } else {
+                    read
+                };
+                Ok((shape.name.clone(), value))
+            })
+            .collect::<Result<Vec<_>, BuildError>>()?;
+        decls.push(Stmt::function(
+            &conversions[index],
+            vec![argument],
+            vec![Stmt::return_(Expr::object(fields)?)],
+        ));
+    }
+    let entries = if has_calls {
+        let entries = unit
+            .functions()
+            .iter()
+            .map(|_| m.symbol("kernel"))
+            .collect::<Result<Vec<_>, _>>()?;
+        for (index, function) in unit.functions().iter().enumerate() {
+            scalar_into(
+                &mut m,
+                function,
+                &mut decls,
+                Some(FunctionLinks {
+                    entries: &entries,
+                    entry: &entries[index],
+                }),
+                unit.records(),
+            )?;
+        }
+        entries
+    } else {
+        let mut entries = vec![];
+        for function in unit.functions() {
+            entries.push(scalar_into(
+                &mut m,
+                function,
+                &mut decls,
+                None,
+                unit.records(),
+            )?);
+        }
+        entries
+    };
     let mut exports = vec![];
     for export in unit.exports() {
         let ir = unit.functions()[export.function.0].ir();
@@ -342,12 +485,23 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
             )));
             params.push(p);
         }
-        body.push(Stmt::return_(Expr::call(
+        let result = Expr::call(
             Expr::local(&entries[export.function.0]),
             params.iter().map(Expr::local).collect(),
-        )));
+        );
+        let result = if let Type::Record(id) = ir.result {
+            Expr::call(Expr::local(&conversions[id.0]), vec![result])
+        } else {
+            result
+        };
+        body.push(Stmt::return_(result));
         decls.push(Stmt::function(&entry, params, body));
         exports.push((export.name.clone(), entry));
     }
-    Ok(m.finish(decls, exports)?)
+    let body = if has_calls || !unit.records().is_empty() {
+        vec![Stmt::function_group(decls)]
+    } else {
+        decls
+    };
+    Ok(m.finish(body, exports)?)
 }

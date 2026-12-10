@@ -1,0 +1,43 @@
+{
+  "provenance": "Fresh pinned Charon source plus exact compiler from the reviewed PR34\u201336 source; compiler source unchanged between bounded build and current ancestry-only restack. This is a focused refusal control, not native parity or proof acceptance.",
+  "sourceHead": "2ce5f316fbcd36c472bf0a6431cb502066395961",
+  "command": [
+    "/Volumes/RemoteWork/codex-rust-js-builds/2026-12-09/restack-shared-units-34-35-36/nightly-2026-11-25/target/debug/scalar-unit-emit",
+    "llbc",
+    "/private/tmp/pr73-panic-format-01/counter.llbc",
+    "/private/tmp/pr73-panic-format-01/manifest.json",
+    "/private/tmp/pr73-panic-format-01/refused.mjs"
+  ],
+  "extractionCommand": [
+    "/private/tmp/rust-js-verified-test/aeneas-bundle/charon",
+    "rustc",
+    "--preset=aeneas",
+    "--sysroot=default",
+    "--no-dedup-serialized-ast",
+    "--dest-file=/private/tmp/pr73-panic-format-01/counter.llbc",
+    "--",
+    "--crate-name=counter",
+    "--crate-type=lib",
+    "--edition=2024",
+    "-C",
+    "overflow-checks=on",
+    "/Users/jonathankingston/.codex/worktrees/restack-shared-units-34-35-36/rust-js-verified-emitter/tools/scalar_conformance.rs"
+  ],
+  "result": {
+    "status": 1,
+    "signal": null,
+    "stdout": "",
+    "stderr": "scalar unit refused: scalar Core refuses statement/effect\n"
+  },
+  "jsExists": false,
+  "typesExists": false,
+  "inputs": {
+    "/Volumes/RemoteWork/codex-rust-js-builds/2026-12-09/restack-shared-units-34-35-36/nightly-2026-11-25/target/debug/scalar-unit-emit": "aa00b2456938abadd0753b57f0284069d2d92ad08c73795557ddb3017fceb92b",
+    "/private/tmp/rust-js-verified-test/aeneas-bundle/charon": "57f186433b9b4c87f1ee35206ed0b0bc09e02ab4ca2e7b1ad36c78e7f546c090",
+    "/Users/jonathankingston/.codex/worktrees/restack-shared-units-34-35-36/rust-js-verified-emitter/tools/scalar_conformance.rs": "1d79415b9cdce0d23615c8730632d193a9c32b1a6bf86cd26e63d503dfd5d123",
+    "/private/tmp/pr73-panic-format-01/counter.llbc": "c1b48cee69450d7ecc970ade42220e91adb43631ad525a2508240db006d6a895",
+    "/private/tmp/pr73-panic-format-01/manifest.json": "89c0fa19e5d418b1936647ba930632444b6e9d183f257aab755ac5d865fe05bc",
+    "/Users/jonathankingston/.codex/worktrees/restack-shared-units-34-35-36/rust-js-verified-emitter/emitter/src/llbc_unit.rs": "fce9a5452bb1e1a6b0910b621b50246a1240f2df5b8fbbbdc046ebd6fec8b373",
+    "/Users/jonathankingston/.codex/worktrees/restack-shared-units-34-35-36/rust-js-verified-emitter/emitter/src/scalar_core.rs": "e36b6a296cd140e0cbc1f0c1481bea680c86667a1d95ce86b5e72eab0d154c58"
+  }
+}

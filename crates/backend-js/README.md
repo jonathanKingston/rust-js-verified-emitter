@@ -124,3 +124,51 @@ parameters are available for later call lowering. Declarations use `void` result
 Unit results do not remove preceding checked effects. Native tests and functional
 source certificates cover this contract; the native JavaScript/printing bridge
 and general Core-to-AST preservation proof remain open.
+
+## Closed call graphs
+
+Complete modules admit validated `Operation::Call` instructions through one
+hygienic symbol per function entry. Private Unit parameters/results are preserved.
+Call operands reference already evaluated SSA values; no argument expression is
+recomputed. Source identity is absent from this backend. All member signatures
+and operations must be supported, including unexported members.
+
+A pure function-declaration group permits forward/mutual references and preserves
+ordinary constant initialization restrictions. The existing call-free allocation
+and emission path stays unchanged. Calls use native JS invocation and exception
+propagation; interpreter fuel is never emitted. Physical stack/resource behavior
+and general Core-to-AST correctness remain open. The two standalone private APIs
+continue refusing calls because they have no closed module context.
+
+The example `call-fixtures` and `browser/core-calls-test.html` are diagnostic
+harnesses, not compiler frontend adapters or application packaging. The full
+verifier emits their modules under ignored `target/browser-fixtures`, then checks
+95 call/recursion cases in Chromium in addition to Node/native Rust controls.
+Neither source frontend admits Rust helper calls through this API yet.
+
+
+## Immutable record values
+
+Whole-unit lowering admits validated nominal records with u32/Boolean/Unit or
+nested record fields. Private representations are dense arrays with statically
+validated ordinal accesses. Updates construct a fresh array; they do not mutate
+saved values. Validation-derived block type facts select each update's layout.
+There is no arbitrary property-read or source-snippet API.
+
+Public record results are converted to fresh named objects by one AST-built
+helper per layout. Helpers support forward layout references through pure
+function groups and create independent nested public values even when internal
+immutable storage is shared. Computed string keys keep labels as data, including
+prototype-sensitive spellings; source frontends still apply their own admission
+policy. Public record parameters, unsupported widths and reference storage refuse.
+The scalar-only allocation/emission path is unchanged.
+
+The diagnostic record fixture is handbuilt Core, compared with independent native
+Rust and the legacy emitter; it is not record source-frontend lowering. The LLBC frontend now lowers the by-value record subset; the Aeneas frontend still refuses record syntax. Tests cover private calls, snapshots,
+copy isolation, empty records, signed zero, overflow, guard order and helper
+privacy. Public declarations use a shared Rust printer with escaped field labels
+and hygienic type aliases; runtime JS remains entirely Oxc built.
+
+`CoreRecords.lean` supplies initial immutable-value model laws. Actual Core type
+facts, array/object conversion, alias/heap/source mapping and printer/native-JS
+bridges remain unproved. No record benchmark or new performance claim is made.

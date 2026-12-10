@@ -100,6 +100,42 @@ test('captured PR31 paired matcher shape admits only the exact exporter refusal'
  for(const stderr of [original.stderr+'extra',original.stderr.replace('matcher shape','matcher alternative'),'uncaught exception: expected u32 matcher\n'])assert.throws(()=>requireAeneasExporterRejection({...original,stderr},'paired matcher',reason));
 });
 
+test('captured PR36 foreign callee refuses only its exact source-owner diagnostic',()=>{
+ const record=JSON.parse(readFileSync(new URL('./fixtures/pr36-foreign-callee-refusal.json',import.meta.url)));
+ const reason={kind:'foreign-source-callee',declaration:'SharedCalls.subtract'},original=record.result;
+ assert.equal(record.jsonExists,false);assert.equal(record.certificateExists,false);
+ assert.equal(requireAeneasExporterRejection(original,'foreign callee',reason),original.stderr);
+ assert.throws(()=>requireLeanRejection(original));assert.throws(()=>requireKernelFalseClaim(original,'kernel'));
+ for(const declaration of ['Other.subtract','SharedCalls.subtract;evil',''])assert.throws(()=>requireAeneasExporterRejection(original,'foreign callee',{...reason,declaration}));
+ for(const status of [0,2,124,125,137,-9,null])assert.throws(()=>requireAeneasExporterRejection({...original,status},'foreign callee',reason));
+ assert.throws(()=>requireAeneasExporterRejection({...original,signal:'SIGTERM'},'foreign callee',reason));
+ for(const message of resourceMessages){assert.throws(()=>requireAeneasExporterRejection({...original,stdout:message},'foreign callee',reason));assert.throws(()=>requireAeneasExporterRejection({...original,stderr:original.stderr+message},'foreign callee',reason));}
+ for(const stderr of [original.stderr+'extra','uncaught exception: source declaration has no imported owner\n'])assert.throws(()=>requireAeneasExporterRejection({...original,stderr},'foreign callee',reason));
+});
+
+test('historical captured nominal refusals stay exact, scoped and distinct from old U64',()=>{
+ const receipt=JSON.parse(readFileSync(new URL('./fixtures/pr40-41-exporter-refusals.json',import.meta.url)));
+ const reasons=[{kind:'nominal-metadata',reason:'version'},{kind:'nominal-metadata',reason:'version'},{kind:'nominal-metadata',reason:'crate'},{kind:'nominal-metadata',reason:'duplicate'},...Array.from({length:3},()=>({kind:'erased-nominal',declaration:'EmptySource.Empty'})),{kind:'nominal-metadata',reason:'unknown-id'},{kind:'nominal-metadata',reason:'rust-path'},{kind:'nominal-metadata',reason:'module-name'},{kind:'erased-nominal',declaration:'EmptySource.Empty'},{kind:'erased-nominal',declaration:'EmptySource.Empty'}];
+ assert.equal(receipt.rows.length,15);
+ for(const row of receipt.rows){
+  const at=row.argv.indexOf('--run'),selected=row.argv[at+3];let reason;
+  if(selected==='Refusal.wide')reason={kind:'unsupported-nominal-u64'};
+  else if(selected==='RecordSource.empty')reason={kind:'erased-nominal',declaration:'RecordSource.Empty'};
+  else if(selected==='foreignRecord')reason={kind:'foreign-record'};
+  else {const input=row.argv.find(arg=>/bad-meta-\d+\.json$/.test(arg));const index=Number(input?.match(/bad-meta-(\d+)\.json$/)?.[1]);assert(Number.isInteger(index)&&index>=0&&index<reasons.length);reason=reasons[index];}
+  const result={status:row.status,signal:row.signal,...row.streams};
+  assert.equal(requireAeneasExporterRejection(result,'historical nominal',reason),result.stdout+result.stderr);
+  assert.throws(()=>requireLeanRejection(result));assert.throws(()=>requireKernelFalseClaim(result,'kernel'));
+  for(const status of [0,2,124,125,137,-9,null])assert.throws(()=>requireAeneasExporterRejection({...result,status},'nominal',reason));
+  for(const message of resourceMessages){assert.throws(()=>requireAeneasExporterRejection({...result,stdout:message},'nominal',reason));assert.throws(()=>requireAeneasExporterRejection({...result,stderr:result.stderr+message},'nominal',reason));}
+  assert.throws(()=>requireAeneasExporterRejection({...result,stderr:result.stderr+'extra'},'nominal',reason));
+  if(reason.declaration)assert.throws(()=>requireAeneasExporterRejection(result,'nominal',{...reason,declaration:'Wrong.Type'}));
+  if(reason.kind==='unsupported-nominal-u64')assert.throws(()=>requireAeneasExporterRejection(result,'nominal',{kind:'unsupported-u64'}));
+ }
+ assert.throws(()=>requireAeneasExporterRejection(recorded.cases[1].result,'old U64',{kind:'unsupported-nominal-u64'}));
+ for(const reason of ['constructor','__proto__','unknown'])assert.throws(()=>requireAeneasExporterRejection({status:1,signal:null,stdout:'',stderr:'uncaught exception: nominal metadata version mismatch\n'},'metadata',{kind:'nominal-metadata',reason}));
+});
+
 test('kernel false-claim guard recognizes the observed apply unification failure only',()=>{
  const captured=JSON.parse(readFileSync(new URL('./fixtures/pr31-source-forgery-refusal.json',import.meta.url)));
  const normal=captured.result;
@@ -108,4 +144,21 @@ test('kernel false-claim guard recognizes the observed apply unification failure
  for(const stdout of ['error: Tactic `apply` failed','error: Tactic `apply` failed: unknown constant','error: unsolved goals'])assert.throws(()=>requireKernelFalseClaim({...normal,stdout},'source forgery'));
  for(const status of [0,2,124,125,137,null])assert.throws(()=>requireKernelFalseClaim({...normal,status},'source forgery'));
  for(const message of resourceMessages)for(const stream of ['stdout','stderr'])assert.throws(()=>requireKernelFalseClaim({...normal,[stream]:normal[stream]+'\n'+message},'source forgery'));
+});
+
+test('captured trait-table refusals bind the repaired checker and remain closed',async()=>{
+ const {createHash}=await import('node:crypto');
+ const receipt=JSON.parse(readFileSync(new URL('./fixtures/pr41-nominal-trait-refusals.json',import.meta.url)));
+ assert.equal(receipt.checkerHash,createHash('sha256').update(readFileSync(new URL('../proof/AeneasNominal.lean',import.meta.url))).digest('hex'));
+ assert.equal(receipt.receipts.length,18);
+ for(const row of receipt.receipts){
+  const result={status:row.status,signal:row.signal,stdout:row.stdout,stderr:row.stderr};
+  assert.equal(row.jsonExists,false);assert.equal(row.certificateExists,false);
+  assert.equal(requireAeneasExporterRejection(result,row.label,row.expected),row.stdout+row.stderr);
+  assert.throws(()=>requireLeanRejection(result));assert.throws(()=>requireKernelFalseClaim(result,'kernel'));
+  for(const status of [0,2,124,125,137,-9,null])assert.throws(()=>requireAeneasExporterRejection({...result,status},row.label,row.expected));
+  for(const message of resourceMessages)for(const stream of ['stdout','stderr'])assert.throws(()=>requireAeneasExporterRejection({...result,[stream]:result[stream]+message},row.label,row.expected));
+  assert.throws(()=>requireAeneasExporterRejection({...result,stderr:result.stderr+'unexpected'},row.label,row.expected));
+ }
+ for(const reason of ['constructor','__proto__','unknown'])assert.throws(()=>requireAeneasExporterRejection({status:1,signal:null,stdout:'',stderr:'uncaught exception: nominal metadata requires trait implementation table\n'},'trait metadata',{kind:'nominal-trait-metadata',reason}));
 });

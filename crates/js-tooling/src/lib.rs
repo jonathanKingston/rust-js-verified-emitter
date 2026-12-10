@@ -12,7 +12,9 @@ use oxc::allocator;
 use oxc::{ast, span, syntax};
 
 mod builders;
-pub use builders::{Binary, BuildError, Expr, GeneratedModule, ModuleBuilder, Stmt, Symbol};
+pub use builders::{
+    Binary, BuildError, Expr, GeneratedModule, ModuleBuilder, Stmt, Symbol, validate_export_name,
+};
 use oxc::{
     allocator::Allocator,
     ast::ast::Program,

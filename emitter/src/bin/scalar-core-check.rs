@@ -9,6 +9,9 @@ fn scalar_output(value: Value) -> Result<String, Box<dyn Error>> {
     match value {
         Value::UInt { value, .. } => Ok(value.to_string()),
         Value::Bool(value) => Ok(value.to_string()),
+        Value::Record(_) => {
+            Err("scalar-core-check supports only u32/bool results; Record result refused".into())
+        }
         Value::Unit => {
             Err("scalar-core-check supports only u32/bool results; Unit result refused".into())
         }
@@ -77,6 +80,15 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn record_output_is_an_explicit_refusal() {
+        assert_eq!(
+            scalar_output(Value::record(core_ir::RecordId(0), vec![]))
+                .unwrap_err()
+                .to_string(),
+            "scalar-core-check supports only u32/bool results; Record result refused"
+        );
+    }
     #[test]
     fn unit_output_is_an_explicit_refusal() {
         assert_eq!(

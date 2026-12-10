@@ -56,6 +56,9 @@ pub enum Binary {
 pub struct Expr(ExprKind);
 #[derive(Debug, Clone)]
 enum ExprKind {
+    Record(Vec<Expr>),
+    RecordField(Box<Expr>, u64),
+    Object(Vec<(String, Expr)>),
     Unit,
     Number(u64),
     Bool(bool),
@@ -65,6 +68,26 @@ enum ExprKind {
     Call(Box<Expr>, Vec<Expr>),
 }
 impl Expr {
+    /// Dense private record storage. No holes, spreads or arbitrary member access.
+    pub fn record(fields: Vec<Self>) -> Self {
+        Self(ExprKind::Record(fields))
+    }
+    /// An exact ordinal access, not a caller-selected property expression.
+    pub fn record_field(record: Self, field: usize) -> Result<Self, BuildError> {
+        let index = u64::try_from(field).map_err(|_| BuildError::InexactNumber)?;
+        Self::number(index)?;
+        Ok(Self(ExprKind::RecordField(Box::new(record), index)))
+    }
+    /// Public record data. Computed string keys prevent __proto__ setter syntax.
+    pub fn object(fields: Vec<(String, Self)>) -> Result<Self, BuildError> {
+        let mut names = BTreeSet::new();
+        for (name, _) in &fields {
+            if !names.insert(name) {
+                return Err(BuildError::DuplicateProperty(name.clone()));
+            }
+        }
+        Ok(Self(ExprKind::Object(fields)))
+    }
     /// Rust unit as a closed `void 0` AST expression, with no global lookup.
     pub fn unit() -> Self {
         Self(ExprKind::Unit)
@@ -99,6 +122,7 @@ impl Expr {
 pub struct Stmt(StmtKind);
 #[derive(Debug, Clone)]
 enum StmtKind {
+    FunctionGroup(Vec<Stmt>),
     Const(Symbol, Expr),
     Function(Symbol, Vec<Symbol>, Vec<Stmt>),
     Block(Vec<Stmt>),
@@ -111,6 +135,11 @@ enum StmtKind {
     CheckBool(Symbol),
 }
 impl Stmt {
+    /// A pure group of function declarations, allowing mutual references while
+    /// capturing only values visible before the group. Non-functions refuse.
+    pub fn function_group(functions: Vec<Stmt>) -> Self {
+        Self(StmtKind::FunctionGroup(functions))
+    }
     /// Closed noncoercing primitive scalar admission intrinsics.
     pub fn check_u32(value: &Symbol) -> Self {
         Self(StmtKind::CheckU32(value.clone()))
@@ -147,6 +176,8 @@ impl Stmt {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BuildError {
+    DuplicateProperty(String),
+    NonFunctionInGroup,
     InvalidName(String),
     InexactNumber,
     ForeignSymbol,
@@ -180,7 +211,7 @@ impl GeneratedModule {
 }
 
 /// Allocates unique symbols and finishes a closed JavaScript module.
-/// No arbitrary globals, imports, properties, assignments, eval, or raw AST/source
+/// No arbitrary globals, imports, named-property reads, assignments, eval, or raw AST/source
 /// injection are exposed. This is a syntax subset, not a Rust type/effect checker.
 ///
 /// ```
@@ -221,8 +252,8 @@ impl ModuleBuilder {
         })
     }
     /// Validates lexical use before printing. Declarations are admitted in order;
-    /// function self-recursion is allowed, forward references are conservatively
-    /// refused. Each symbol can bind once, even across disjoint scopes.
+    /// function self-recursion and pure declaration groups are allowed. Other
+    /// forward references are conservatively refused. Each symbol can bind once, even across disjoint scopes.
     pub fn finish(
         self,
         body: Vec<Stmt>,
@@ -238,7 +269,7 @@ impl ModuleBuilder {
         validator.statements(&body, &mut visible, false)?;
         let mut names = BTreeSet::new();
         for (name, symbol) in &exports {
-            valid_name(name)?;
+            validate_export_name(name)?;
             if !names.insert(name) {
                 return Err(BuildError::DuplicateExport(name.clone()));
             }
@@ -293,10 +324,21 @@ impl ModuleBuilder {
     }
 }
 
-fn valid_name(name: &str) -> Result<(), BuildError> {
+/// Validate the restricted ASCII IdentifierName accepted for module export names.
+/// Keywords are legal aliases here; local binding hints retain their stricter policy.
+/// This accepts no quoted names, source fragments, escapes or arbitrary properties.
+pub fn validate_export_name(name: &str) -> Result<(), BuildError> {
     let mut chars = name.chars();
     let start = |c: char| c.is_ascii_alphabetic() || c == '_' || c == '$';
-    let valid = chars.next().is_some_and(start) && chars.all(|c| start(c) || c.is_ascii_digit());
+    if chars.next().is_some_and(start) && chars.all(|c| start(c) || c.is_ascii_digit()) {
+        Ok(())
+    } else {
+        Err(BuildError::InvalidName(name.into()))
+    }
+}
+
+fn valid_name(name: &str) -> Result<(), BuildError> {
+    validate_export_name(name)?;
     let reserved = matches!(
         name,
         "await"
@@ -348,7 +390,7 @@ fn valid_name(name: &str) -> Result<(), BuildError> {
             | "eval"
             | "arguments"
     );
-    if !valid || reserved {
+    if reserved {
         Err(BuildError::InvalidName(name.into()))
     } else {
         Ok(())
@@ -391,6 +433,19 @@ impl Validator<'_> {
     }
     fn expr(&mut self, expr: &Expr, visible: &BTreeSet<usize>) -> Result<(), BuildError> {
         match &expr.0 {
+            ExprKind::Record(fields) => {
+                for field in fields {
+                    self.expr(field, visible)?;
+                }
+                Ok(())
+            }
+            ExprKind::Object(fields) => {
+                for (_, value) in fields {
+                    self.expr(value, visible)?;
+                }
+                Ok(())
+            }
+            ExprKind::RecordField(record, _) => self.expr(record, visible),
             ExprKind::Local(symbol) => self.reference(symbol, visible),
             ExprKind::Binary(_, left, right) => {
                 self.expr(left, visible)?;
@@ -414,6 +469,24 @@ impl Validator<'_> {
     ) -> Result<(), BuildError> {
         for statement in body {
             match &statement.0 {
+                StmtKind::FunctionGroup(functions) => {
+                    for function in functions {
+                        let StmtKind::Function(symbol, _, _) = &function.0 else {
+                            return Err(BuildError::NonFunctionInGroup);
+                        };
+                        self.bind(symbol, visible)?;
+                    }
+                    for function in functions {
+                        let StmtKind::Function(_, params, body) = &function.0 else {
+                            unreachable!("group checked");
+                        };
+                        let mut inner = visible.clone();
+                        for param in params {
+                            self.bind(param, &mut inner)?;
+                        }
+                        self.statements(body, &mut inner, true)?;
+                    }
+                }
                 StmtKind::RustPanic => {
                     self.globals.insert("Error".into());
                 }
@@ -463,6 +536,45 @@ impl Validator<'_> {
 
 fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
     match &expr.0 {
+        ExprKind::Record(fields) => Expression::new_array_expression(
+            SPAN,
+            ArenaVec::from_iter_in(
+                fields
+                    .iter()
+                    .map(|field| ArrayExpressionElement::from(lower_expr(field, ast))),
+                ast,
+            ),
+            ast,
+        ),
+        ExprKind::RecordField(record, index) => Expression::new_computed_member_expression(
+            SPAN,
+            lower_expr(record, ast),
+            Expression::new_numeric_literal(SPAN, *index as f64, None, ast),
+            false,
+            ast,
+        ),
+        ExprKind::Object(fields) => Expression::new_object_expression(
+            SPAN,
+            ArenaVec::from_iter_in(
+                fields.iter().map(|(name, value)| {
+                    let key = Expression::new_string_literal(
+                        SPAN,
+                        oxc::str::JSStr::from_str_in(name, ast),
+                        None,
+                        ast,
+                    );
+                    ObjectPropertyKind::new_object_property(
+                        SPAN,
+                        PropertyKey::from(key),
+                        lower_expr(value, ast),
+                        false,
+                        ast,
+                    )
+                }),
+                ast,
+            ),
+            ast,
+        ),
         ExprKind::Unit => Expression::new_unary_expression(
             SPAN,
             oxc::syntax::operator::UnaryOperator::Void,
@@ -510,10 +622,21 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
     }
 }
 fn lower_statements<'a>(body: &[Stmt], ast: &AstBuilder<'a>) -> ArenaVec<'a, Statement<'a>> {
-    ArenaVec::from_iter_in(body.iter().map(|stmt| lower_statement(stmt, ast)), ast)
+    let mut statements = ArenaVec::new_in(ast);
+    for stmt in body {
+        if let StmtKind::FunctionGroup(functions) = &stmt.0 {
+            for function in functions {
+                statements.push(lower_statement(function, ast));
+            }
+        } else {
+            statements.push(lower_statement(stmt, ast));
+        }
+    }
+    statements
 }
 fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
     match &stmt.0 {
+        StmtKind::FunctionGroup(_) => unreachable!("function groups are flattened before lowering"),
         StmtKind::CheckU32(value) => lower_check_u32(value, ast),
         StmtKind::CheckBool(value) => lower_check_bool(value, ast),
         StmtKind::RustPanic => Statement::new_throw_statement(

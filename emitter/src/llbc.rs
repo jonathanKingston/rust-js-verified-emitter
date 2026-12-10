@@ -16,6 +16,9 @@ pub struct Source {
 
 #[derive(Deserialize)]
 pub struct Translated {
+    #[serde(default)]
+    #[allow(dead_code)] // Shared record admission distinguishes absent from empty.
+    pub trait_impls: Option<Vec<Value>>,
     pub preset: String,
     pub fun_decls: Vec<Option<Declaration>>,
     pub type_decls: Vec<Option<TypeDeclaration>>,
@@ -102,6 +105,8 @@ pub struct Signature {
 
 #[derive(Deserialize)]
 pub struct TypeDeclaration {
+    #[serde(default)]
+    pub generics: Generics,
     pub def_id: Id,
     pub item_meta: ItemMeta,
     pub kind: Value,
@@ -167,6 +172,9 @@ impl<T> Untagged<T> {
 
 #[derive(Deserialize)]
 pub enum Type {
+    /// Metadata only: normal source values still refuse type variables.
+    #[allow(clippy::enum_variant_names)] // Exact Charon wire tag.
+    TypeVar(#[allow(dead_code)] Value),
     Scalar(Scalar),
     Adt(Adt),
     Ref(IgnoredAny, Box<Untagged<Type>>, Mutability),

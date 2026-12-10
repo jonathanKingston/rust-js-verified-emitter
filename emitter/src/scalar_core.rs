@@ -1,4 +1,5 @@
-//! Fail-closed u32/Boolean/Unit structured LLBC → acyclic scalar Core IR.
+//! Fail-closed scalar and by-value record LLBC → typed Core IR.
+mod switch_plan;
 use crate::llbc as l;
 use core_ir as c;
 use std::collections::BTreeMap;
@@ -7,7 +8,7 @@ type Env = BTreeMap<l::Id, (c::ValueId, c::Type)>;
 fn unit_adt(adt: &l::Adt) -> bool {
     adt.builtin.as_deref() == Some("Tuple") && adt.generics.values().all(Vec::is_empty)
 }
-fn ty(t: &l::Type) -> Result<c::Type> {
+pub(crate) fn ty(t: &l::Type) -> Result<c::Type> {
     match t {
         l::Type::Adt(adt) if unit_adt(adt) => Ok(c::Type::Unit),
         l::Type::Scalar(l::Scalar::Bool) => Ok(c::Type::Bool),
@@ -18,7 +19,71 @@ fn ty(t: &l::Type) -> Result<c::Type> {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct RecordContext {
+    pub ids: BTreeMap<l::Id, c::RecordId>,
+    pub layouts: Vec<c::RecordLayout>,
+}
+impl RecordContext {
+    pub fn adt(&self, adt: &l::Adt) -> Result<c::RecordId> {
+        if adt.builtin.is_some() || adt.generics.values().any(|v| !v.is_empty()) {
+            return Err("record requires a nongeneric named type".into());
+        }
+        self.ids
+            .get(&adt.id)
+            .copied()
+            .ok_or_else(|| "unknown LLBC record identity".into())
+    }
+    pub fn ty(&self, t: &l::Type) -> Result<c::Type> {
+        if let l::Type::Adt(adt) = t
+            && !unit_adt(adt)
+        {
+            return Ok(c::Type::Record(self.adt(adt)?));
+        }
+        ty(t)
+    }
+}
+
+// Cleanup-free scalar calls propagate the original panic. Do not discard
+// observable unwind effects or treat an arbitrary cleanup body as a resume.
+pub(crate) fn direct_call(call: &l::CallStatement) -> Result<l::Id> {
+    let l::Function::Regular(reference) = &call.call.func;
+    if reference.generics.values().any(|v| !v.is_empty()) {
+        return Err("scalar Core refuses generic calls".into());
+    }
+    let Some((last, prefix)) = call.on_unwind.statements.split_last() else {
+        return Err("scalar call requires explicit unwind resume".into());
+    };
+    if !matches!(last.kind, l::StatementKind::UnwindResume)
+        || prefix
+            .iter()
+            .any(|s| !matches!(s.kind, l::StatementKind::StorageDead(_)))
+    {
+        return Err("scalar Core refuses call unwind effects".into());
+    }
+    let l::FunctionKind::Fun(id) = reference.kind;
+    Ok(id)
+}
+
 pub fn lower(decl: &l::Declaration) -> Result<c::ValidatedFunction> {
+    lower_raw(decl, &BTreeMap::new(), &RecordContext::default())?
+        .validate(c::PointerWidth::Bits64)
+        .map_err(|e| format!("Core validation: {e}"))
+}
+
+/// Source signatures come from the same declarations as the closed raw unit.
+/// No independently validated Core handle or caller-asserted result type is used.
+pub(crate) struct CallSignature {
+    pub function: c::FunctionId,
+    pub parameters: Vec<c::Type>,
+    pub result: c::Type,
+}
+
+pub(crate) fn lower_raw(
+    decl: &l::Declaration,
+    calls: &BTreeMap<l::Id, CallSignature>,
+    records: &RecordContext,
+) -> Result<c::Function> {
     if decl.generics.values().any(|v| !v.is_empty()) {
         return Err("scalar Core refuses generics".into());
     }
@@ -34,16 +99,19 @@ pub fn lower(decl: &l::Declaration) -> Result<c::ValidatedFunction> {
     };
     let mut locals = BTreeMap::new();
     for local in &body.locals.locals {
-        if locals.insert(local.index, ty(local.ty.get())?).is_some() {
+        if locals
+            .insert(local.index, records.ty(local.ty.get())?)
+            .is_some()
+        {
             return Err("duplicate LLBC local".into());
         }
     }
     let inputs: Vec<_> = signature
         .inputs
         .iter()
-        .map(|t| ty(t.get()))
+        .map(|t| records.ty(t.get()))
         .collect::<Result<_>>()?;
-    let output = ty(signature.output.get())?;
+    let output = records.ty(signature.output.get())?;
     if body.locals.arg_count != inputs.len() || locals.get(&0) != Some(&output) {
         return Err("LLBC scalar signature/locals mismatch".into());
     }
@@ -52,7 +120,13 @@ pub fn lower(decl: &l::Declaration) -> Result<c::ValidatedFunction> {
         locals,
         next: 0,
         blocks: vec![],
+        calls,
+        records,
     };
+    // Validate every original expression/place/call before CPS can discard a
+    // suffix. Disposable typed values/instructions never initialize live source.
+    lower.preflight(&body.body)?;
+    lower.next = 0;
     let mut env = Env::new();
     let mut params = vec![];
     for (i, t) in inputs.iter().enumerate() {
@@ -74,10 +148,11 @@ pub fn lower(decl: &l::Declaration) -> Result<c::ValidatedFunction> {
             .collect::<Option<Vec<_>>>()
             .ok_or("unfinished scalar blocks")?,
     };
-    f.validate(c::PointerWidth::Bits64)
-        .map_err(|e| format!("Core validation: {e}"))
+    Ok(f)
 }
-struct Lower {
+struct Lower<'a> {
+    records: &'a RecordContext,
+    calls: &'a BTreeMap<l::Id, CallSignature>,
     locals: BTreeMap<l::Id, c::Type>,
     next: usize,
     blocks: Vec<Option<c::Block>>,
@@ -89,20 +164,198 @@ struct DispatchState {
     instructions: Vec<c::Instruction>,
     subject: c::ValueId,
 }
-impl Lower {
+impl Lower<'_> {
+    fn preflight(&mut self, block: &l::Block) -> Result<()> {
+        let mut environment: Env = self
+            .locals
+            .iter()
+            .map(|(&id, &ty)| (id, (c::ValueId(id), ty)))
+            .collect();
+        for statement in &block.statements {
+            match &statement.kind {
+                l::StatementKind::Assign(place, value) => {
+                    let mut discarded = vec![];
+                    let (value, ty) = self.rvalue(value, &environment, &mut discarded)?;
+                    self.write_place(place, value, ty, &mut environment, &mut discarded)?;
+                }
+                l::StatementKind::Borrowck(l::Borrowck::FakeRead(place)) => {
+                    self.read_place(place, &environment, &mut vec![])?;
+                }
+                l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id) => {
+                    if !self.locals.contains_key(id) {
+                        return Err("unknown storage local".into());
+                    }
+                }
+                l::StatementKind::Call(call) => {
+                    let mut out = vec![];
+                    let (value, result) = self.call(call, &environment, &mut out)?;
+                    self.write_place(&call.dest, value, result, &mut environment, &mut out)?;
+                }
+                l::StatementKind::Switch(switch) => {
+                    let l::Scrutinee::Value(subject) = &switch.data.scrutinee else {
+                        return Err("scalar Core refuses discriminant switch".into());
+                    };
+                    let (_, ty) = self.operand(subject, &environment, &mut vec![])?;
+                    switch_plan::validate(switch, ty)?;
+                    for branch in &switch.branches {
+                        self.preflight(branch)?;
+                    }
+                }
+                // This stage's structural scan still refuses loops. Retain full
+                // original-source traversal when CFG loop admission is added.
+                l::StatementKind::Loop(body) => self.preflight(body)?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    // The original-source preflight and actual lowering share these exact
+    // signature/place/constant/unwind checks. Actual operand reads still use
+    // the live environment and can reject uninitialized values.
+    fn call(
+        &mut self,
+        call: &l::CallStatement,
+        env: &Env,
+        out: &mut Vec<c::Instruction>,
+    ) -> Result<(c::ValueId, c::Type)> {
+        let source = direct_call(call)?;
+        for statement in &call.on_unwind.statements {
+            if let l::StatementKind::StorageDead(id) = statement.kind
+                && !self.locals.contains_key(&id)
+            {
+                return Err("unknown unwind storage local".into());
+            }
+        }
+        let calls = self.calls;
+        let signature = calls
+            .get(&source)
+            .ok_or("scalar call requires a closed compilation unit")?;
+        let (_, _, destination_type) = self.locate(&call.dest)?;
+        if destination_type != signature.result {
+            return Err("LLBC call destination/result mismatch".into());
+        }
+        if call.call.args.len() != signature.parameters.len() {
+            return Err("LLBC call argument arity mismatch".into());
+        }
+        let arguments = call
+            .call
+            .args
+            .iter()
+            .zip(&signature.parameters)
+            .map(|(argument, expected)| {
+                let (value, actual) = self.operand(argument, env, out)?;
+                if actual != *expected {
+                    return Err("LLBC call argument type mismatch".into());
+                }
+                Ok(value)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let value = self.push(
+            c::Operation::Call {
+                function: signature.function,
+                arguments,
+            },
+            out,
+        );
+        Ok((value, signature.result))
+    }
     fn fresh(&mut self) -> c::ValueId {
         let v = c::ValueId(self.next);
         self.next += 1;
         v
     }
-    fn place(&self, p: &l::Place) -> Result<l::Id> {
-        let l::PlaceKind::Local(id) = p.kind else {
-            return Err("scalar Core refuses projections/references".into());
-        };
-        if self.locals.get(&id) != Some(&ty(p.ty.get())?) {
-            return Err("LLBC place type mismatch".into());
+    fn locate(&self, p: &l::Place) -> Result<(l::Id, Vec<usize>, c::Type)> {
+        let expected = self.records.ty(p.ty.get())?;
+        match &p.kind {
+            l::PlaceKind::Local(id) => {
+                if self.locals.get(id) != Some(&expected) {
+                    return Err("LLBC place type mismatch".into());
+                }
+                Ok((*id, vec![], expected))
+            }
+            l::PlaceKind::Projection(base, l::Projection::Field(None, index)) => {
+                let (root, mut path, ty) = self.locate(base)?;
+                let c::Type::Record(record) = ty else {
+                    return Err("field requires a record".into());
+                };
+                let field = self.records.layouts[record.0]
+                    .fields
+                    .get(*index)
+                    .ok_or("unknown LLBC field")?;
+                if field.ty != expected {
+                    return Err("LLBC projected field type mismatch".into());
+                }
+                path.push(*index);
+                Ok((root, path, expected))
+            }
+            _ => Err("record frontend refuses references or unsupported projections".into()),
         }
-        Ok(id)
+    }
+    fn read_place(
+        &mut self,
+        p: &l::Place,
+        env: &Env,
+        out: &mut Vec<c::Instruction>,
+    ) -> Result<(c::ValueId, c::Type)> {
+        let (root, path, ty) = self.locate(p)?;
+        let mut value = env.get(&root).ok_or("uninitialized record/scalar local")?.0;
+        for field in path {
+            value = self.push(
+                c::Operation::RecordField {
+                    record: value,
+                    field,
+                },
+                out,
+            );
+        }
+        Ok((value, ty))
+    }
+    fn write_place(
+        &mut self,
+        p: &l::Place,
+        value: c::ValueId,
+        ty: c::Type,
+        env: &mut Env,
+        out: &mut Vec<c::Instruction>,
+    ) -> Result<()> {
+        let (root, path, expected) = self.locate(p)?;
+        if ty != expected {
+            return Err("LLBC assignment/destination type mismatch".into());
+        }
+        if path.is_empty() {
+            env.insert(root, (value, ty));
+            return Ok(());
+        }
+        let mut current = env
+            .get(&root)
+            .ok_or("partial record initialization requires storage lowering")?
+            .0;
+        let mut parents = vec![];
+        for (position, &field) in path.iter().enumerate() {
+            parents.push((current, field));
+            if position + 1 < path.len() {
+                current = self.push(
+                    c::Operation::RecordField {
+                        record: current,
+                        field,
+                    },
+                    out,
+                );
+            }
+        }
+        let mut replacement = value;
+        for (record, field) in parents.into_iter().rev() {
+            replacement = self.push(
+                c::Operation::RecordUpdate {
+                    record,
+                    field,
+                    value: replacement,
+                },
+                out,
+            );
+        }
+        env.insert(root, (replacement, self.locals[&root]));
+        Ok(())
     }
     fn push(&mut self, op: c::Operation, out: &mut Vec<c::Instruction>) -> c::ValueId {
         let id = self.fresh();
@@ -120,14 +373,16 @@ impl Lower {
     ) -> Result<(c::ValueId, c::Type)> {
         match o {
             l::Operand::Copy(p, _) | l::Operand::Move(p) => {
-                let id = self.place(p)?;
-                env.get(&id)
-                    .copied()
-                    .ok_or_else(|| format!("uninitialized scalar local {id}"))
+                if matches!(o, l::Operand::Copy(..))
+                    && matches!(self.records.ty(p.ty.get())?, c::Type::Record(_))
+                {
+                    return Err("copies of records are outside the admitted source subset".into());
+                }
+                self.read_place(p, env, out)
             }
             l::Operand::Const(v) => {
                 let v = v.get();
-                let t = ty(v.ty.get())?;
+                let t = self.records.ty(v.ty.get())?;
                 let value = match &v.kind {
                     l::ConstantKind::Bool(b) if t == c::Type::Bool => c::Value::Bool(*b),
                     l::ConstantKind::Integer(l::IntegerConstant::Unsigned(w, n))
@@ -157,6 +412,28 @@ impl Lower {
                 Ok((
                     self.push(c::Operation::Literal(c::Value::Unit), out),
                     c::Type::Unit,
+                ))
+            }
+            l::Rvalue::Aggregate(l::Aggregate::Adt(adt, None, None), values) => {
+                let record = self.records.adt(adt)?;
+                let fields = &self.records.layouts[record.0].fields;
+                if values.len() != fields.len() {
+                    return Err("LLBC record aggregate field count mismatch".into());
+                }
+                let fields = values
+                    .iter()
+                    .zip(fields)
+                    .map(|(operand, field)| {
+                        let (value, ty) = self.operand(operand, env, out)?;
+                        if ty != field.ty {
+                            return Err("LLBC record aggregate field type mismatch".into());
+                        }
+                        Ok(value)
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                Ok((
+                    self.push(c::Operation::Record { record, fields }, out),
+                    c::Type::Record(record),
                 ))
             }
             l::Rvalue::Use(o, _) => {
@@ -196,6 +473,9 @@ impl Lower {
                         )
                     }
                     l::BinaryOp::Eq | l::BinaryOp::Ne | l::BinaryOp::Lt | l::BinaryOp::Gt => {
+                        if !matches!(at, c::Type::Bool | c::Type::UInt(c::UInt::U32)) {
+                            return Err("scalar comparison requires u32 or bool".into());
+                        }
                         let op = match op {
                             l::BinaryOp::Eq => c::Comparison::Equal,
                             l::BinaryOp::Ne => c::Comparison::NotEqual,
@@ -250,33 +530,14 @@ impl Lower {
     fn u32_switch(
         &mut self,
         switch: &l::Switch,
+        plan: switch_plan::SwitchPlan,
         suffix: &[&l::Statement],
         first: DispatchState,
     ) -> Result<()> {
         let unsigned = c::Type::UInt(c::UInt::U32);
-        let fallback = switch.data.fallback.ok_or("u32 switch requires fallback")?;
-        let mut used = std::collections::BTreeSet::from([fallback]);
-        let mut tags = std::collections::BTreeSet::new();
-        let mut cases = vec![];
-        for (tag, arm) in &switch.data.branches {
-            let l::ConstantKind::Integer(l::IntegerConstant::Unsigned(width, text)) =
-                &tag.get().kind
-            else {
-                return Err("u32 switch requires unsigned tags".into());
-            };
-            if width != "U32" || ty(tag.get().ty.get())? != unsigned {
-                return Err("mistyped u32 switch tag".into());
-            }
-            let value = text.parse::<u32>().map_err(|_| "invalid u32 switch tag")?;
-            if !tags.insert(value) {
-                return Err("duplicate u32 switch tag".into());
-            }
-            used.insert(*arm);
-            cases.push((value, *arm));
-        }
-        if used.iter().any(|i| *i >= switch.branches.len()) || used.len() != switch.branches.len() {
-            return Err("unknown or unselected u32 switch branch".into());
-        }
+        let switch_plan::SwitchPlan::U32 { cases, fallback } = plan else {
+            unreachable!("u32 lowering requires a validated u32 switch plan")
+        };
         let initial_env = first.env.clone();
         let mut tests = vec![first];
         for _ in 1..cases.len() {
@@ -378,71 +639,47 @@ impl Lower {
                     env.remove(id);
                 }
                 l::StatementKind::Borrowck(l::Borrowck::FakeRead(place)) => {
-                    let local = self.place(place)?;
-                    if !env.contains_key(&local) {
-                        return Err("uninitialized scalar fake read".into());
-                    }
+                    self.read_place(place, &env, &mut out)?;
                 }
                 l::StatementKind::Assign(place, value) => {
-                    let local = self.place(place)?;
                     let (v, t) = self.rvalue(value, &env, &mut out)?;
-                    if self.locals[&local] != t {
-                        return Err("LLBC scalar assignment type mismatch".into());
-                    }
-                    env.insert(local, (v, t));
+                    self.write_place(place, v, t, &mut env, &mut out)?;
+                }
+                l::StatementKind::Call(call) => {
+                    let (value, result) = self.call(call, &env, &mut out)?;
+                    self.write_place(&call.dest, value, result, &mut env, &mut out)?;
                 }
                 l::StatementKind::Switch(switch) => {
                     let l::Scrutinee::Value(scrutinee) = &switch.data.scrutinee else {
                         return Err("scalar Core refuses discriminant switch".into());
                     };
                     let (condition, t) = self.operand(scrutinee, &env, &mut out)?;
-                    if t == c::Type::UInt(c::UInt::U32) {
-                        return self.u32_switch(
-                            switch,
-                            &sequence[position + 1..],
-                            DispatchState {
-                                index,
-                                env,
-                                parameters,
-                                instructions: out,
-                                subject: condition,
-                            },
-                        );
-                    }
-                    if t != c::Type::Bool {
-                        return Err("scalar Core requires Boolean/u32 switch".into());
-                    }
-                    let mut arms = [None, None];
-                    let mut used = std::collections::BTreeSet::new();
-                    for (tag, arm) in &switch.data.branches {
-                        let l::ConstantKind::Bool(b) = tag.get().kind else {
-                            return Err("scalar Core requires bool tags".into());
-                        };
-                        if ty(tag.get().ty.get())? != c::Type::Bool
-                            || arms[usize::from(b)].replace(*arm).is_some()
-                        {
-                            return Err("duplicate/mistyped bool tag".into());
+                    let arms = match switch_plan::validate(switch, t)? {
+                        plan @ switch_plan::SwitchPlan::U32 { .. } => {
+                            return self.u32_switch(
+                                switch,
+                                plan,
+                                &sequence[position + 1..],
+                                DispatchState {
+                                    index,
+                                    env,
+                                    parameters,
+                                    instructions: out,
+                                    subject: condition,
+                                },
+                            );
                         }
-                    }
-                    for arm in &mut arms {
-                        if arm.is_none() {
-                            *arm = switch.data.fallback;
-                        }
-                    }
+                        switch_plan::SwitchPlan::Bool(arms) => arms,
+                    };
                     let mut edges = vec![];
                     for arm in arms {
-                        let arm = arm.ok_or("missing bool arm")?;
-                        used.insert(arm);
-                        let branch = switch.branches.get(arm).ok_or("unknown bool branch")?;
+                        let branch = &switch.branches[arm];
                         let next = branch
                             .statements
                             .iter()
                             .chain(sequence[position + 1..].iter().copied())
                             .collect();
                         edges.push(self.child(next, &env)?);
-                    }
-                    if used.len() != switch.branches.len() {
-                        return Err("unselected LLBC branch".into());
                     }
                     let no = edges.remove(0);
                     let yes = edges.remove(0);
@@ -471,7 +708,7 @@ impl Lower {
 
 // Validate the original structure too: CPS suffixes may be unreachable on one
 // path, but unsupported effects must never disappear behind an early return.
-fn scan(block: &l::Block) -> Result<()> {
+pub(crate) fn scan(block: &l::Block) -> Result<()> {
     let mut returned = false;
     for statement in &block.statements {
         if returned
@@ -492,6 +729,10 @@ fn scan(block: &l::Block) -> Result<()> {
             ) if unit_adt(adt) && values.is_empty() => {}
             l::StatementKind::Assign(
                 _,
+                l::Rvalue::Aggregate(l::Aggregate::Adt(_, None, None), _),
+            ) => {}
+            l::StatementKind::Assign(
+                _,
                 l::Rvalue::Use(_, _)
                 | l::Rvalue::BinaryOp(
                     l::BinaryOp::Eq
@@ -509,6 +750,9 @@ fn scan(block: &l::Block) -> Result<()> {
                 for branch in &switch.branches {
                     scan(branch)?;
                 }
+            }
+            l::StatementKind::Call(call) => {
+                direct_call(call)?;
             }
             l::StatementKind::Return => returned = true,
             _ => return Err("scalar Core refuses statement/effect".into()),
@@ -567,6 +811,8 @@ mod dispatch_tests {
         let p = c::ValueId(0);
         let env = BTreeMap::from([(1, (p, t))]);
         let mut lower = Lower {
+            calls: &BTreeMap::new(),
+            records: &RecordContext::default(),
             locals: BTreeMap::from([(0, t), (1, t)]),
             next: 1,
             blocks: vec![None],
@@ -595,6 +841,7 @@ mod dispatch_tests {
         };
         lower.u32_switch(
             switch,
+            switch_plan::validate(switch, t)?,
             &[],
             DispatchState {
                 index: 0,

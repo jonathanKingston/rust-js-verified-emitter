@@ -1,5 +1,5 @@
 //! Frontend selection and manifest admission; no JS generation or legacy shim.
-use crate::{aeneas_core, llbc, scalar_core};
+use crate::{aeneas_core, llbc, llbc_unit};
 use core_ir::{Boundary, CompilationUnit, Export, FunctionId};
 use serde::Deserialize;
 #[derive(Deserialize)]
@@ -20,6 +20,10 @@ struct Manifest {
     exports: Vec<ExportSpec>,
     boundary: BoundarySpec,
 }
+pub(crate) struct Program {
+    pub functions: Vec<core_ir::Function>,
+    pub records: Vec<core_ir::RecordLayout>,
+}
 pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
     let manifest: Manifest =
         serde_json::from_slice(manifest).map_err(|e| format!("unit manifest: {e}"))?;
@@ -31,45 +35,30 @@ pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<Compilat
     {
         return Err("duplicate/empty selected root".into());
     }
-    let functions = match frontend {
-        "aeneas" => aeneas_core::lower(input, &manifest.roots)?,
+    let program = match frontend {
+        "aeneas" => aeneas_core::lower_program(input, &manifest.roots)?,
         "llbc" => {
             let source: llbc::Source =
                 serde_json::from_slice(input).map_err(|e| format!("LLBC JSON: {e}"))?;
             if source.charon_version != "0.1.336" || source.translated.preset != "Aeneas" {
                 return Err("unexpected Charon format".into());
             }
-            manifest
-                .roots
-                .iter()
-                .map(|root| {
-                    let declarations: Vec<_> = source
-                        .translated
-                        .fun_decls
-                        .iter()
-                        .flatten()
-                        .filter(|d| {
-                            d.item_meta.is_local
-                                && !d.item_meta.is_extern
-                                && d.src == "Normal"
-                                && d.item_meta.name.last().and_then(llbc::PathPart::ident)
-                                    == Some(root.as_str())
-                        })
-                        .collect();
-                    if declarations.len() != 1 {
-                        return Err("LLBC root must resolve uniquely".into());
-                    }
-                    scalar_core::lower(declarations[0])
-                })
-                .collect::<Result<Vec<_>, String>>()?
+            llbc_unit::lower_unit(&source, &manifest.roots)?
         }
         _ => return Err("unknown scalar frontend".into()),
     };
     let boundary = match manifest.boundary {
         BoundarySpec::CheckedRustScalars => Boundary::CheckedRustScalars,
     };
-    CompilationUnit::new(
-        functions,
+    if manifest
+        .exports
+        .iter()
+        .any(|e| e.function >= manifest.roots.len())
+    {
+        return Err("export must refer to a selected root".into());
+    }
+    CompilationUnit::validate_with_records(
+        program.functions,
         manifest
             .exports
             .into_iter()
@@ -79,6 +68,8 @@ pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<Compilat
             })
             .collect(),
         boundary,
+        core_ir::PointerWidth::Bits64,
+        program.records,
     )
     .map_err(|e| e.to_string())
 }

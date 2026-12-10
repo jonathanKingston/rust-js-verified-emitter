@@ -124,3 +124,28 @@ missing/extra arguments, native exceptions and signed zero.
 `Expr::unit()` adds one closed literal form: an Oxc unary `void` applied to the
 numeric zero literal. It admits no caller-selected operator or operand and adds
 no global capability. Parser, scope and native execution tests check its output.
+
+## Pure function-declaration groups
+
+`Stmt::function_group(Vec<Stmt>)` permits only function declarations. Their names
+are bound together before their bodies are checked. Bodies can capture values
+initialized before the group and refer to other group members. A group introduces
+no runtime statements or extra lexical block; Oxc prints flat declarations.
+
+Non-function members, duplicate/foreign symbols, escaping group bindings and
+references to later constants refuse. Ordinary declaration order is unchanged.
+In particular, a constant initializer cannot call a later group whose body would
+read that uninitialized constant. This supplies mutual recursion without broadly
+relaxing the existing initialization checks. Model-to-native scope preservation
+remains an open proof obligation.
+
+
+## Record construction
+
+`Expr::record` builds a dense array with no holes/spreads. `record_field` admits
+only an exact constant ordinal; callers cannot supply a property expression or
+read a constructor/prototype by name. `Expr::object` builds computed string-key
+properties from data labels and rejects duplicates. Oxc handles string escaping;
+`__proto__` remains an own data property rather than prototype-setter syntax.
+All value/base expressions receive the existing owner, scope and initialization
+checks. These are construction forms, not raw-source or arbitrary-global escapes.

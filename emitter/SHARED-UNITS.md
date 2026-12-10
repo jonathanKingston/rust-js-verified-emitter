@@ -18,7 +18,7 @@ A manifest selects roots and names their exports, for example:
 {"roots":["choose","flag"],"exports":[{"name":"calculate","function":0},{"name":"enabled","function":1}],"boundary":"checked_rust_scalars"}
 ```
 
-Function IDs index the selected roots. Multiple exports may refer to the same
+Selected roots occupy the initial function IDs; LLBC appends reachable private dependencies. Exports may refer only to selected roots. Multiple exports may refer to the same
 function. This is an explicit application configuration, not a compiler rewrite
 of mutable functions. The counter manifests expose the pure kernel under both
 demo export names; the counter certificate checks agreement with both source
@@ -42,7 +42,7 @@ does not distinguish zero signs. Declared arguments are checked in order;
 missing arguments reject and extra JS arguments are ignored. Checked arithmetic
 throws `Error("Rust panic")`. These contracts assume the standard builtins.
 
-Current backend admission is acyclic u32/Boolean/Unit Core with checked add/sub,
+Current backend admission is u32/Boolean/Unit Core with forward intraprocedural edges, closed calls, checked add/sub,
 comparisons, literals/copies/not, branches/jumps, explicit traps and returns. It emits a function
 per block and retains conservative value transfer. Helpers may be duplicated
 between distinct functions, and guards are emitted even for an unused scalar
@@ -60,8 +60,7 @@ scalar lets and monadic bindings, comparisons, Boolean not, nested branches and
 explicit panic/assertion failure. Binding results use scoped local indices.
 Each continuation lowers once to a shared Core block; branches transfer captured
 values and the result together. Unused checked expressions still execute.
-Calls, recursion, records, references, other widths/operations and implicit or
-generic binders refuse. Depth, expression and Rust block budgets remain explicit
+The default single-declaration export mode refuses calls/recursion; closed-call mode is described below. Records, references, other widths/operations and implicit or generic binders refuse. Depth, expression and Rust block budgets remain explicit
 resource limits. LLBC scalar admission still refuses the formatting locals/calls
 introduced by literal Rust panic; the Aeneas path handles its assertion effect.
 
@@ -87,7 +86,7 @@ return value, and declarations return `void`. No global lookup or raw source is
 needed. Public numeric/Boolean guards still execute for unit-returning functions
 whose parameters are unused. Public Unit arguments remain rejected by both
 shared frontends and the legacy emitter. The Core model allows private Unit
-parameters, preparing typed calls without introducing call lowering in this PR.
+parameters; both closed-call frontends preserve those values through the shared call backend.
 
 ## Literal unsigned matches
 
@@ -117,8 +116,8 @@ functional equality dispatch. General frontend-to-Core preservation remains open
 Both frontends reuse the existing Core/Oxc branch backend. This is behavioral
 conformance work; LLBC dispatch currently uses functions and comparisons rather
 than the legacy emitter's JavaScript switch. There is no new performance claim.
-Calls and borrows in match subjects still require the corresponding missing
-frontend features. Existing block/depth limits remain admission restrictions.
+Calls in match subjects require closed-call mode; borrowed subjects still need
+reference lowering. Existing block/depth limits remain admission restrictions.
 
 ## Validation and proof limits
 
@@ -157,3 +156,348 @@ through mathematical primitive contracts. Tests, evaluator lemmas and the two
 artifact checks do not complete Rust-to-JavaScript verification. Next proof work
 is a general typed environment simulation into Core and a concrete Core/AST
 preservation theorem, with a printing/ECMAScript bridge afterward.
+
+## Shared call API and frontend handoff
+
+The shared Core/Oxc layer now supports closed typed calls, including recursive
+calls, private Unit parameters and trap propagation. The LLBC adapter discovers local nongeneric scalar helper calls by declaration ID, including self/mutual recursion. The Aeneas adapter accepts closed scalar helper calls with the explicit exporter mode below.
+
+Frontends should build `Vec<core_ir::Function>` with stable `FunctionId`s, append
+reachable private dependencies, and preserve selected-root/export identity. Call
+instructions hold the callee ID and ordered SSA argument IDs. Finish with
+`CompilationUnit::validate(functions, exports, Boundary::CheckedRustScalars,
+PointerWidth::Bits64)` for the current pinned source profile, then pass that unit
+to `backend_js::lower_unit`. Do not validate contextual functions individually or
+supply a trusted caller-side result type. The unit derives callee signatures.
+
+The next frontend tasks are record/reference representations and collection/control features listed in the roadmap. Their shared integration file
+and conformance fixture should be coordinated by one integration owner. Existing
+source admission, unsupported-effect refusal and public guard/error behavior
+must be retained. General source-name/ID correspondence, signature preservation,
+explicit-stack simulation and native call/printing proofs remain open.
+
+`tools/call_frontend_fixture.rs` is the common frontend handoff fixture. The
+backend's independent native Rust controls already compile this exact source.
+Fresh pinned Charon/Aeneas extraction confirms regular private calls, erased Unit
+sequence results, and `partial_fixpoint` declarations for self/mutual recursion.
+Frontend work must retain these distinctions and report any staged admission
+restriction explicitly; Core support alone does not establish source conformance.
+
+
+## LLBC closed-call frontend
+
+The frontend resolves manifest roots uniquely, keeps their indices, and appends
+reachable dependencies once by serialized declaration ID. It validates the closed
+raw Core table as a unit; call arity and argument types come from the actual
+callee bodies. Duplicate IDs, missing/external/non-normal dependencies, generics,
+unsupported locals or effects, and malformed signatures refuse. Unselected,
+unreachable declarations are not lowered. A 256-function admission budget remains
+an explicit resource restriction, not a source-language semantic guarantee.
+
+Calls read all scalar operands from the saved caller environment before assigning
+the destination. Private Unit arguments and checked effects are retained. Unwind
+bodies must consist only of known-local StorageDead statements followed by one
+UnwindResume; arbitrary cleanup, panic replacement or recovery refuses. The legacy
+single-function scalar API still refuses contextual calls. Production defaults
+continue to use the existing emitter.
+
+The standard verifier freshly extracts `tools/call_frontend_fixture.rs`, compares
+95 observations among independent native Rust, closed-unit Core execution and
+Node (including the legacy emitter control), then checks the same cases in Chromium. Generated declarations also receive positive and negative TypeScript checks. This covers reordered arguments,
+private Unit transfer, unused overflow, recursive frame restoration and mutual
+recursion. Diagnostic modules stay under ignored target/browser-fixtures. These
+are functional checks, not timing measurements or a source preservation proof.
+
+`ScalarCallLinking.lean` kernel-checks three initial abstract facts: admitted
+source IDs cannot alias, linking preserves the selected body's outcome given a
+correct inverse ID map, and appending dependencies retains root positions. The
+map/signature correspondence, Rust dependency discovery, LLBC-to-Core semantics,
+frame simulation and native/Oxc bridges remain proof obligations. No custom
+axioms or sorry are introduced. Existing artifact-specific source and counter
+certificates remain unchanged and do not certify these new recursive functions.
+
+
+## Aeneas closed-call mode
+
+`ExportAeneasScalar.lean MODULE ROOT1,ROOT2 OUTPUT.json CERTIFICATE.lean BYTE_REFERENCE --closed-calls`
+exports selected roots plus reachable monomorphic scalar dependencies from the
+same imported source module. It reads actual kernel unfolding-theorem metadata,
+checks declaration applications and binder order, and reifies the equation's body.
+This retains `partial_fixpoint` self/mutual calls as explicit call nodes, rather
+than unfolding an arbitrary number of recursive invocations. The original
+five-argument call-free mode and existing distribution bytes are retained.
+
+The added interchange node is `["call","fully.qualified.callee",[operands...]]`.
+It carries no trusted result-type assertion or executable source. The Rust
+frontend resolves full names, preserves selected-root indices, appends reachable
+private dependencies and validates the exact raw Core table. Missing/duplicate
+identities, bad arity/argument/result types, unsupported expressions or effects,
+foreign-module callees and generic/implicit binders refuse. Existing tree/block
+limits and the explicit 256-function budget remain admission restrictions.
+
+The Lean `evalCalls` semantics resolves calls to actual Aeneas source functions.
+Each generated body certificate proves a single compositional unfolding step;
+callee-link equalities independently check the resolver's typed name/argument
+mapping. One exact-byte theorem covers the complete declaration bundle. Two
+small generic model facts preserve saved argument reads and failure-before-
+continuation behavior. The legacy `evalWith` remains call-free and rejects call
+nodes with `undef`, so a new call can never silently acquire call-free semantics.
+
+These are source-body and resolver checks, not a recursive module equivalence or
+termination proof. Source/JSON-to-Core environment/type/name correspondence,
+recursive simulation (including divergence/resource behavior), Oxc printing and
+native JavaScript representation/call semantics remain open. No custom axioms or
+sorry are introduced; ordinary Lean foundational axiom dependencies are reported.
+
+Fresh pinned extraction of the common seven-function Rust fixture checks all
+seven body/callee certificates and complete bytes. Mutation checks reject changed
+argument bytes and a matching forged tree witness. The 95 public observations
+compare Aeneas Core/Oxc output with native Rust and the existing LLBC/legacy
+controls, plus signed-zero and positive/negative TypeScript checks. An additional
+Chromium page loads the actual source-generated modules from ignored
+`target/browser-fixtures`, outside the production distribution. This is functional
+validation, with no new performance claims. Compiler implementation stays
+Rust/Lean/Oxc; the existing 13 Python tooling scripts remain.
+
+
+## Shared immutable record foundation
+
+Core and Oxc now support nominal layouts, construction, projection and immutable
+field replacement. The LLBC adapter now lowers the by-value record subset below. The Aeneas adapter
+still admits only scalar/Unit signatures and refuses record syntax. Aeneas record
+extraction and shared mutable-reference lowering are the next work; this stage does not compile
+`&mut` as a value copy or claim reference conformance.
+
+Closed units validate all record layouts, types, arities, field indices and
+acyclic by-value dependencies. The validator reconstructs immutable per-block
+SSA type facts consumed by the backend. The interpreter uses opaque immutable
+record payloads, checks nested input shapes/ranges, and preserves saved values
+through calls and updates. Record handles cannot be repackaged under a different
+layout table. A future mutable-storage layer must give borrows explicit aliasing
+semantics; immutable updates alone cannot implement borrowed mutation.
+
+JS private records are dense ordinal arrays. AST-built converters produce named
+public result objects and independent nested copies. No public record inputs are
+admitted yet. Declaration emission escapes field names and allocates type aliases
+against the public export namespace. The normal scalar output path is retained.
+
+`record-fixture` is a diagnostic handbuilt-Core module, not a source adapter. Its
+16 snapshot cases compare with independent native Rust and the existing emitter,
+with additional empty-record, mutation-isolation, signed-zero, public guard,
+TypeScript and Chromium checks. Diagnostic artifacts stay outside `dist`.
+`CoreRecords.lean` checks small general typed-record laws; actual type-fact,
+source, heap/alias, Oxc and JS representation preservation remain unproved.
+
+
+## LLBC by-value records
+
+Selected normal functions and their private dependencies discover local nongeneric
+named struct definitions by declaration ID. The shared frontend result carries
+raw functions and layouts; the same Core unit validator and Oxc backend consume
+it. Layouts include only u32/Boolean and admitted nested record fields. Duplicate,
+foreign, generic, unknown, cyclic or malformed layouts refuse. A 256-layout budget
+remains an explicit experimental admission limit. Source record copies, aggregate
+variants, public record parameters, uninitialized partial-record writes and
+references remain unsupported.
+
+Every place path is checked against its declared base type, field index and field
+type. Reads become typed `RecordField` operations. A by-value field assignment
+computes its RHS, saves the enclosing record values, replaces the leaf field,
+then rebuilds its parents in reverse path order. Calls retain ordered arguments
+and actual callee result types, including record results. Branch environments
+carry the updated record and captured scalar values together. This does not
+simulate a mutable borrow by updating a copied object.
+
+Local trait methods whose Self type involves an admitted record are rejected,
+except generated drop glue. This preserves the record subset's trait/destructor
+restriction even for a root that simply returns a record and has no explicit
+Drop statement. Actual cleanup effects and mutable-reference sources still
+refuse. The shared decoder retains generic-definition metadata; the legacy field
+reader also checks it consistently with its existing generic-use restriction.
+No supported nongeneric production output changes.
+
+Fresh Rust extraction tests 48 public snapshot/nested-update observations against
+native Rust, Core execution, Oxc output and legacy controls. They cover private
+record calls, nested writes, branch captures, Boolean siblings, empty records,
+overflow, signed zero, guard order and helper privacy. Separate real-source Drop
+and borrow cases reject before output. The new source-generated browser modules
+and declarations stay under ignored target/browser-fixtures, outside dist.
+The diagnostic interpreter prints record results as JSON; this transport format
+is separate from the public JavaScript ABI.
+
+`CoreRecordPaths.lean` proves generic lawful lens composition, outside-observer
+preservation, associativity and lawful typed record-field lenses. These are small
+model laws for the reconstruction design, not a proof of the actual Rust place
+walker, layout discovery, source-to-Core preservation, ownership/heap semantics,
+Oxc conversion or native JS behavior. Existing source/counter certificates are
+retained; no complete compiler-verification claim is made.
+
+Field labels use the legacy ASCII Rust-property spelling rule, rather than the
+export binding rule. Reserved properties such as `type` and `default` are data;
+eight additional native/Core/Oxc/legacy cases and declaration/browser checks
+cover Rust raw field identifiers. The owned-record `__proto__` refusal is retained.
+
+## Module export names
+
+Module export aliases now accept restricted ASCII JavaScript IdentifierNames,
+including keywords such as `default`, `class` and `await`. Export names remain
+data: the restricted builder constructs Oxc export specifiers referencing owned,
+validated top-level symbols. Local symbol hints keep their strict binding-name
+policy. Quoted names, source fragments, escapes, Unicode and invalid ASCII names
+remain refused; this adds the legacy ASCII keyword exports without a raw-source
+escape hatch.
+
+Declarations retain their previous bytes for binding-safe names. A keyword export
+uses a fresh private declaration and an export alias instead:
+
+```typescript
+// Simplified declaration example; generated private suffixes depend on the unit.
+declare function $Export0(p0: number, p1: boolean): number;
+export { $Export0 as default };
+```
+
+Private declaration names avoid all exported names, layout aliases and earlier
+private declarations. Both default imports and namespace property access are
+checked by TypeScript. `tools/export_names.mjs` generates both frontend modules
+from the freshly extracted counter, and Node/browser tests check 52 aliases,
+signed zero, results, boundary exception classes/messages, and guard order against
+the existing counter control. Invalid-name admission is checked separately.
+Existing default artifact bytes and all source/model Lean checks must still pass.
+
+No Core operation or arithmetic proof changes here. Parser/scope checks and runtime
+comparisons are evidence for syntax, hygiene and behavior, not a formal proof of
+Oxc printing, JavaScript module linking or TypeScript declaration correctness.
+Those bridges remain open alongside the existing source-to-Core proof gaps.
+
+## Aeneas nominal record units
+
+The functional exporter discovers monomorphic, nonempty named structures from
+Lean's constructor and projection metadata. A registry assigns nominal layout
+IDs and follows nested field types. It accepts u32/Boolean fields and other
+admitted records; generic, inherited, recursive, foreign-module, unit-field and
+otherwise unsupported types refuse. Discovery follows the selected roots and
+closed private call graph. Unrelated source structures do not enter the unit.
+The existing 256-function/256-layout and expression/tree depth limits remain
+explicit experimental admission policies.
+
+The version-1 interchange has an optional `records` table. A record type is
+`{"record": id}`. Pure expressions include `["record", id, fields]` and
+`["field", id, ordinal, base]`. Existing scalar-only document bytes retain their
+previous shape. Rust decodes this table and lowers constructors, field reads,
+record binds and private calls into the same Core operations and whole-unit
+validator used by LLBC. Duplicate labels, cycles, unknown nominal IDs, mismatched
+field counts/types, wrong-tag projections and malformed nodes refuse. The older
+standalone function APIs reject record contexts instead of discarding layouts.
+No new JavaScript emitter or runtime representation is introduced.
+
+Aeneas expands nested record updates into constructors/projections with local
+aliases. Expression aliases are substituted only when their value is an immutable
+parameter, saved local or field path. Calls, checks and allocations are not
+substituted through this rule; outer functional lets/binds retain explicit
+sequencing. Private arrays remain immutable, and the existing Oxc converter
+returns fresh named nested objects at public boundaries. Public record arguments
+remain unsupported; private record parameters are admitted with whole-unit types.
+
+Generated certificates define one actual-source-value encoder per layout and
+resolver patterns that reconstruct actual source constructors from exact nominal
+field sequences. For each selected function and private callee, the kernel checks
+the resolver link and body equivalence against its real unfolding equation.
+The exact-byte theorem also covers the complete layout and body document.
+The expression encoder uses the nested kernel recursor directly, preserving
+`rfl` byte witnesses for scalar and record documents. The pinned Lean native
+compiler uses a separate executable encoder (`implemented_by`); its bytes are
+checked against the kernel definition in a separate certificate invocation.
+This executable printer is outside the trusted proof boundary. There is no native-decide
+shortcut, custom axiom or admitted theorem. General
+model lemmas cover constructed-field reads, nominal tag rejection and the refusal
+of record equality. Standard Lean axioms are reported by the checks.
+
+`tools/aeneas_records.mjs` freshly extracts the record fixture, checks the four
+source bodies/callee links and exact bytes, rejects changed layout labels and a
+matching forged field projection/tree witness, and compares 48 snapshot/nested
+update cases with native Rust, both Core interpreters, both Oxc frontend paths
+and the existing emitter. TypeScript and a separate Chromium document cover the
+public record shape, private helper isolation, copy isolation, signed zero and
+boundary behavior. The checked artifacts stay under ignored target directories.
+These are functional tests, not browser timing measurements.
+
+An empty Rust struct is extracted as a named reducible Unit alias. Without
+nominal source metadata that erased type still refuses. The optional nominal
+metadata path below preserves its `{}` boundary shape; ordinary primitive Unit
+functions retain their unit result. References, arrays/collections and the
+production default switch remain outstanding.
+
+The new source certificates relate the functional evaluator to the actual Lean
+functions under explicit encodings. They do not prove the Rust decoder or Core
+validator/alias/type-fact implementation, source field-label reconstruction,
+Rust-to-Aeneas extraction, Core-to-Oxc printing, native JavaScript representation
+or module/front-end bridges. Passing these checks is not complete compiler
+verification. Compiler implementation remains Rust/Lean; the 13 existing Python
+tooling scripts remain separate, with no new Python script.
+
+
+## Erased nominal empty products
+
+`--closed-calls --nominal-types TRANSLATION.json INPUT.llbc` enables empty-record
+identity using the pinned Aeneas `-emit-json` table and the original Charon input.
+`AeneasNominal.lean` joins entries by actual declaration ID and checks versions,
+crate/preset, local/foreign status, nongeneric empty Struct shape, emitted Lean
+file/name and canonical Rust path. Duplicate/unknown IDs and inconsistent tables
+refuse. Trait implementations on an empty Self type prevent its admission,
+matching the existing record restriction; generated drop glue is excluded.
+The actual Lean declaration must also be an owned, monomorphic Type alias whose
+body is exactly Unit. Names alone and definitional equality to Unit do not grant
+empty-record identity. Unrelated types never enter the selected Core layouts.
+
+Reification carries expected result/field/call argument types and typed lexical
+values. A monadic bind uses its explicit input type, checked definitionally
+against the continuation binder, because elaboration can erase the binder to
+Unit while preserving the original empty type on the bind. A Unit literal or
+unit-valued place becomes a nominal empty constructor only in an admitted erased
+record context. An already nominal value cannot change to another nominal tag.
+Ordinary Unit and Rust aliases of Unit retain `void`/undefined results. Rust
+aliases of an empty struct retain that struct's nominal layout.
+
+The existing Core record operations and Oxc converters need no changes. An empty
+product is an immutable private empty array and a fresh public empty object.
+Nested empty fields are converted independently. Checks and calls preceding an
+empty result remain explicit binds, so uniqueness of zero-sized values cannot
+justify dropping a panic. Private callee links use ordinary constructor cases
+where erased unit-valued fields make reconstruction only propositionally equal.
+Small kernel laws establish Unit eta and injectivity of distinct empty tags.
+
+The fresh fixture covers two nominal empty structs, both kinds of Rust type
+alias, branch joins, nested fields, private whole-record calls and unused checked
+addition. Ten actual-source bodies/callee links and full document bytes are
+checked; a matching wrong-tag tree/byte witness refuses. Twelve mutations of the
+actual translation/LLBC pair refuse before output. Twenty-nine native cases
+compare both Core/Oxc paths and the existing emitter; TypeScript and a separate
+Chromium document check the public distinction, fresh objects, signed zero and
+boundary order. An ordinary Unit root also compiles with an empty hint table.
+
+Metadata admission and contextual type reconstruction are executable compiler
+checks, not general proofs of the JSON decoder, original Rust type identity,
+Charon/Aeneas extraction, Core type-fact preservation or native JavaScript
+representations. Source certificates check functional bodies under the explicit
+encodings. The previously documented compiler proof gaps remain open. No Python
+compiler implementation or new Python tooling script is introduced.
+
+## Exact-byte witnesses and trait metadata admission
+
+The record certificate path selectively reuses the compositional encoder from
+PR45 (`ac36558573f005f6787861f216ae062e8150adcb`). Each encoding node receives a
+kernel-checked equality to its literal bytes, and parent nodes reuse child
+witnesses. The interchange JSON and JavaScript remain unchanged; no native
+oracle, custom axiom or larger kernel budget replaces an equality check.
+Coherent-forgery controls first check the altered encoding without source
+proofs, then require the complete source certificate to fail. Empty-tag mutation
+is scoped to one program and its own encoding witnesses.
+
+LLBC record admission checks original expressions, places and calls before CPS
+can discard a continuation, using disposable typed values that never initialize
+live source locals. Selected records require present trait metadata; aliases,
+opaque or ambiguous trait arguments cannot silently establish nonapplicability.
+The Aeneas nominal decoder likewise inspects the complete trait table, including
+implementations with omitted methods and aliases of selected empty records.
+These executable admission checks and their controls do not establish a formal
+Rust/Charon/Aeneas metadata-join or frontend preservation theorem.
