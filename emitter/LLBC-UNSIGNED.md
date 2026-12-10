@@ -139,3 +139,29 @@ Earlier #87 and original #61 acceptances do not substitute for those checks.
 No #64, newer U8 work, storage branch, proof-worker policy or new Core semantics
 is included. Root review, bounded fresh acceptance and the authoritative combined
 Linux gate remain required; this checkpoint is not published.
+
+
+## Subsequent preparation with the fixed storage foundation
+
+The earlier 435 preparation and its receipt remain unchanged. The next isolated
+merge adds root-owned #88 `b86f2af5f68a8f6d5f8ae1e0fe267327222711fd` before
+this unsigned admission, following the ready order #87 → #88 → this frontend.
+Three conflicts concerned only the focused model registry, its assertions and
+matching CI documentation. Their union retains all thirteen focused models.
+No Rust/Core implementation required manual reconciliation or semantic choices.
+
+`LLBC-UNSIGNED-STORAGE-INTEGRATION.json` records this separate preparation.
+All 45 existing proof files and current single/closed completion, product,
+reifier/exporter and refusal tools remain byte-identical to 435. The root-owned
+Core/backend/storage code, model and private-reference declaration refusals match
+#88 exactly; the eight incoming #61 Rust source/test files match d44 exactly.
+Removing only the opposite side's added model/test lines restores each parent's
+entire build script. Combined light checks passed 85 Node and 52 Python tests.
+
+This supersedes the earlier statement that storage is absent from the prepared
+prefix. It does not admit references through the source frontends, public ABI or
+Oxc, and adds no #64, newer U8, array or planner work. Fresh current Rust/source/
+model/browser acceptance and final combined Linux verification are still pending.
+The focused unsigned model run will retain all 45 named ledgers across CoreScalar,
+CoreUnsignedValues and LlbcUnsigned; the full gate retains CoreScalarJs and both
+storage models separately.
