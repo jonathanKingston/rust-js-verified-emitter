@@ -16,6 +16,9 @@ fn record_json(
                 .collect::<Result<_, _>>()?,
         ),
         Value::Enum { discriminant, .. } => (*discriminant).into(),
+        Value::OptionalRecord { .. } => {
+            return Err("optional record results require a separate diagnostic ABI".into());
+        }
         Value::ByteSlice(_) => {
             return Err("byte slice results require a separate diagnostic ABI".into());
         }
@@ -116,6 +119,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 | Value::Enum { .. }),
             ) => {
                 println!("{}", record_json(&unit, &value)?)
+            }
+            Ok(Value::OptionalRecord { .. }) => {
+                return Err("optional record results require a separate diagnostic ABI".into());
             }
             Ok(Value::ByteSlice(_)) => {
                 return Err("byte slice results require a separate diagnostic ABI".into());

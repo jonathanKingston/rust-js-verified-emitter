@@ -273,6 +273,7 @@ fn booleans_comparisons_copy_and_not_preserve_types() {
                 | Type::Str
                 | Type::String
                 | Type::Vector(_)
+                | Type::OptionalRecord(_)
                 | Type::Enum(_)
                 | Type::Record(_)
                 | Type::RecordRef { .. } => {

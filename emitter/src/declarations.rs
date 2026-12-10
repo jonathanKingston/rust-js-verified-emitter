@@ -111,6 +111,9 @@ fn type_text(ty: Type, aliases: &[String], unit: &CompilationUnit) -> Result<Str
             .map(u32::to_string)
             .collect::<Vec<_>>()
             .join(" | "),
+        Type::OptionalRecord(_) => {
+            return Err("public optional record declarations are refused".into());
+        }
         Type::Unit => "void".into(),
         Type::RecordRef { .. } => {
             return Err("public declaration does not support storage references".into());

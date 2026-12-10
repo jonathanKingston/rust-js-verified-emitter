@@ -389,9 +389,17 @@ impl GeneratedModule {
     }
 }
 
-/// Allocates unique symbols and finishes a closed JavaScript module.
-/// No arbitrary globals, imports, named-property reads, assignments, eval, or raw AST/source
-/// injection are exposed. This is a syntax subset, not a Rust type/effect checker.
+#[derive(Debug)]
+struct NamedImport {
+    specifier: String,
+    exported: String,
+    local: Symbol,
+}
+
+/// Allocates unique symbols and finishes a restricted JavaScript module.
+/// Only explicit named imports are exposed; no arbitrary globals, namespace or
+/// dynamic imports, named-property access, eval, or raw AST/source injection.
+/// This is a syntax subset, not a Rust type/effect or capability checker.
 ///
 /// ```
 /// use js_tooling::{Expr, ModuleBuilder, Stmt};
@@ -415,6 +423,7 @@ impl GeneratedModule {
 pub struct ModuleBuilder {
     owner: Arc<()>,
     next: usize,
+    imports: Vec<NamedImport>,
 }
 impl ModuleBuilder {
     pub fn new() -> Self {
@@ -429,6 +438,29 @@ impl ModuleBuilder {
             id,
             name: format!("$s{id}_{hint}"),
         })
+    }
+    /// Bind a named ESM export to a fresh immutable, module-owned local.
+    /// Export names use the same restricted IdentifierName policy as exports,
+    /// including keywords. The specifier is literal data, never source text.
+    /// All imports are module-visible before the body, in registration order.
+    /// This does not resolve/authorize/evaluate modules or establish imported
+    /// signatures, purity, deep immutability, or capability/effect policy. ESM
+    /// bindings remain live; direct writes/rebinding through this symbol are
+    /// rejected, but alias/object effects are not analyzed here.
+    pub fn import_named(
+        &mut self,
+        specifier: &str,
+        exported_name: &str,
+        local_hint: &str,
+    ) -> Result<Symbol, BuildError> {
+        validate_export_name(exported_name)?;
+        let local = self.symbol(local_hint)?;
+        self.imports.push(NamedImport {
+            specifier: specifier.into(),
+            exported: exported_name.into(),
+            local: local.clone(),
+        });
+        Ok(local)
     }
     /// Mint an opaque unbound index token; only checked_index may bind it.
     pub fn numeric_index(&mut self, hint: &str) -> Result<NumericIndex, BuildError> {
@@ -448,9 +480,13 @@ impl ModuleBuilder {
             expected: BTreeMap::new(),
             globals: BTreeSet::new(),
             mutable: BTreeSet::new(),
+            imported: self.imports.iter().map(|import| import.local.id).collect(),
             loop_depth: 0,
         };
         let mut visible = BTreeSet::new();
+        for import in &self.imports {
+            validator.bind(&import.local, &mut visible)?;
+        }
         validator.statements(&body, &mut visible, false)?;
         let mut names = BTreeSet::new();
         for (name, symbol) in &exports {
@@ -463,6 +499,44 @@ impl ModuleBuilder {
         let allocator = Allocator::default();
         let ast = AstBuilder::new(&allocator);
         let mut statements = lower_statements(&body, &ast);
+        // Leave the zero-import construction path and all symbol allocation
+        // unchanged. Imports themselves are native owned Oxc declarations.
+        if !self.imports.is_empty() {
+            let mut prefixed = ArenaVec::new_in(&ast);
+            for import in &self.imports {
+                let specifier = ImportDeclarationSpecifier::new_import_specifier(
+                    SPAN,
+                    ModuleExportName::new_identifier_name(
+                        SPAN,
+                        Ident::from_str_in(&import.exported, &ast),
+                        &ast,
+                    ),
+                    BindingIdentifier::new(
+                        SPAN,
+                        Ident::from_str_in(&import.local.name, &ast),
+                        &ast,
+                    ),
+                    ImportOrExportKind::Value,
+                    &ast,
+                );
+                prefixed.push(Statement::new_import_declaration(
+                    SPAN,
+                    Some(ArenaVec::from_array_in([specifier], &ast)),
+                    StringLiteral::new(
+                        SPAN,
+                        oxc::str::JSStr::from_str_in(&import.specifier, &ast),
+                        None,
+                        &ast,
+                    ),
+                    None,
+                    None,
+                    ImportOrExportKind::Value,
+                    &ast,
+                ));
+            }
+            prefixed.extend(statements);
+            statements = prefixed;
+        }
         for (name, symbol) in &exports {
             let specifier = ExportSpecifier::new(
                 SPAN,
@@ -669,6 +743,7 @@ struct Validator<'a> {
     expected: BTreeMap<String, usize>,
     globals: BTreeSet<String>,
     mutable: BTreeSet<usize>,
+    imported: BTreeSet<usize>,
     loop_depth: usize,
 }
 impl Validator<'_> {
@@ -792,6 +867,9 @@ impl Validator<'_> {
                 }
                 StmtKind::IndexedWrite(array, index, value) => {
                     self.reference(array, visible)?;
+                    if self.imported.contains(&array.id) {
+                        return Err(BuildError::ImmutableAssignment(array.name.clone()));
+                    }
                     self.reference(&index.0, visible)?;
                     self.expr(value, visible)?;
                 }
@@ -835,6 +913,9 @@ impl Validator<'_> {
                 }
                 StmtKind::RecordWrite(record, _, value) => {
                     self.reference(record, visible)?;
+                    if self.imported.contains(&record.id) {
+                        return Err(BuildError::ImmutableAssignment(record.name.clone()));
+                    }
                     self.expr(value, visible)?;
                 }
                 StmtKind::While(test, body) => {

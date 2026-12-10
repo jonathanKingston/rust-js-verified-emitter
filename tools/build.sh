@@ -48,6 +48,8 @@ time (
     lean -DwarningAsError=true --root=proof proof/CoreFieldlessEnum.lean
     lean -DwarningAsError=true --root=proof proof/CoreMovedVector.lean
     lean -DwarningAsError=true --root=proof proof/CoreOwnedReturn.lean
+    lean -DwarningAsError=true --root=proof proof/CoreOptionalRecord.lean
+    lean -DwarningAsError=true --root=proof proof/CoreHostCall.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreByteSlices.olean" proof/CoreByteSlices.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof -o "$staged/CoreByteBoundsReuse.olean" proof/CoreByteBoundsReuse.lean
@@ -124,12 +126,24 @@ time (
     rustc --edition=2024 tools/llbc_vector_length_native.rs -o "$staged/vector-length-native"
     rustc --edition=2024 --crate-type cdylib --target wasm32-unknown-unknown \
         tools/llbc_vector_length_wasm.rs -o "$staged/vector-length-control.wasm"
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/optional-record.llbc" \
+        -- --crate-name=optional_record_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_optional_record_fixture.rs
+    rustc --edition=2024 tools/llbc_optional_record_native.rs -o "$staged/optional-record-native"
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/primitive-host.llbc" \
+        -- --crate-name=primitive_host_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_primitive_host_fixture.rs
+    rustc --edition=2024 tools/llbc_primitive_host_native.rs -o "$staged/primitive-host-native"
     cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter"
     node tools/verify_llbc_vector_length.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/scalar-unit-check" "$staged/vector-length-host.llbc" "$staged/vector-length-native" "$staged"
     node tools/verify_llbc_vector_length.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/scalar-unit-check" "$staged/vector-length-wasm.llbc" "$staged/vector-length-native" \
         "$staged" "$staged/vector-length-control.wasm"
+    cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" --example primitive-host-reference
+    node tools/verify_llbc_primitive_host.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/examples/primitive-host-reference" "$staged/primitive-host.llbc" \
+        "$staged/primitive-host-native" "$staged/dom-bindings.json" "$staged/dom-checked.mjs" "$staged"
+    node tools/verify_llbc_optional_record.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/scalar-unit-check" "$staged/optional-record.llbc" "$staged/optional-record-native" "$staged"
     node tools/verify_llbc_moved_vector.mjs "$app/target/emitter/debug/scalar-unit-check" \
         "$app/target/emitter/debug/scalar-unit-emit" "$staged/moved-vector.llbc" "$staged/todo.llbc" \
         "$staged/moved-vector-native" "$staged" "$app/node_modules/typescript/bin/tsc"

@@ -62,6 +62,8 @@ pub enum Type {
     String,
     /// Homogeneous owned value. Element aliases and mutation are outside this model.
     Vector(VectorElement),
+    /// Private optional value with a nominal immutable record payload.
+    OptionalRecord(RecordId),
     Enum(EnumId),
     RecordRef {
         record: RecordId,
@@ -80,6 +82,10 @@ pub enum Value {
     Vector {
         element: VectorElement,
         elements: Arc<[Value]>,
+    },
+    OptionalRecord {
+        record: RecordId,
+        payload: Option<RecordValue>,
     },
     Enum {
         layout: EnumId,
@@ -113,6 +119,7 @@ impl Value {
             Self::Str(_) => Type::Str,
             Self::String(_) => Type::String,
             Self::Vector { element, .. } => Type::Vector(*element),
+            Self::OptionalRecord { record, .. } => Type::OptionalRecord(*record),
             Self::Enum { layout, .. } => Type::Enum(*layout),
             Self::UInt { ty, .. } => Type::UInt(*ty),
             Self::Bool(_) => Type::Bool,
@@ -132,6 +139,7 @@ impl Value {
             Self::ByteSlice(_)
             | Self::String(_)
             | Self::Vector { .. }
+            | Self::OptionalRecord { .. }
             | Self::Enum { .. }
             | Self::RecordRef(_)
             | Self::Record(_) => false,
@@ -183,6 +191,8 @@ pub enum Operation {
     VectorEmpty(VectorElement),
     /// Number of elements of an already validated owned vector.
     VectorLength(ValueId),
+    OptionalRecordNone(RecordId),
+    OptionalRecordSome(ValueId),
     StringFromStr(ValueId),
     StringAsStr(ValueId),
     ByteSliceLength(ValueId),
@@ -232,6 +242,11 @@ pub enum Operation {
         function: FunctionId,
         arguments: Vec<ValueId>,
     },
+    /// Calls execute in instruction order and may fail before resuming.
+    HostCall {
+        capability: HostCapabilityId,
+        arguments: Vec<ValueId>,
+    },
     Literal(Value),
     Copy(ValueId),
     Not(ValueId),
@@ -272,6 +287,13 @@ pub enum Terminator {
         yes: Edge,
         no: Edge,
     },
+    /// The Some successor receives a typed payload before its explicit operands.
+    /// The None successor receives only its explicit operands.
+    MatchOptionalRecord {
+        option: ValueId,
+        some: Edge,
+        none: Edge,
+    },
     Trap(Trap),
 }
 #[derive(Debug, Clone)]
@@ -307,6 +329,12 @@ pub enum ValidationError {
         field: usize,
     },
     UnknownFunction(FunctionId),
+    UnknownHostCapability(HostCapabilityId),
+    HostArity {
+        capability: HostCapabilityId,
+        expected: usize,
+        actual: usize,
+    },
     UnknownEnum(EnumId),
     UnknownEnumDiscriminant {
         layout: EnumId,
@@ -314,6 +342,12 @@ pub enum ValidationError {
     },
     ExpectedEnum(ValueId),
     ExpectedVector(ValueId),
+    ExpectedOptionalRecord(ValueId),
+    OptionalPayloadType {
+        target: BlockId,
+        expected: Type,
+        actual: Type,
+    },
     CallArity {
         function: FunctionId,
         expected: usize,
@@ -360,7 +394,7 @@ impl Function {
     /// Cyclic edges preserve typed transfers but do not establish termination.
     /// Reference execution uses an explicit budget; calls require closed-unit validation.
     pub fn validate(self, profile: PointerWidth) -> Result<ValidatedFunction, ValidationError> {
-        self.validate_in(profile, &[], &Arc::from([]), &Arc::from([]))
+        self.validate_in(profile, &[], &Arc::from([]), &Arc::from([]), &[])
     }
     fn validate_in(
         self,
@@ -368,23 +402,9 @@ impl Function {
         signatures: &[Signature],
         records: &Arc<[RecordLayout]>,
         enums: &Arc<[EnumLayout]>,
+        capabilities: &[HostCapability],
     ) -> Result<ValidatedFunction, ValidationError> {
-        let check_type = |ty: Type| -> Result<(), ValidationError> {
-            if let Type::Record(id)
-            | Type::RecordRef { record: id, .. }
-            | Type::Vector(VectorElement::Record(id)) = ty
-            {
-                records
-                    .get(id.0)
-                    .ok_or(ValidationError::UnknownRecord(id))?;
-            }
-            if let Type::Enum(layout) = ty
-                && layout.0 >= enums.len()
-            {
-                return Err(ValidationError::UnknownEnum(layout));
-            }
-            Ok(())
-        };
+        let check_type = |ty| check_type(ty, records, enums);
         check_type(self.result)?;
         for ty in &self.parameters {
             check_type(*ty)?;
@@ -415,30 +435,51 @@ impl Function {
                     signatures,
                     records,
                     enums,
+                    capabilities,
                 )?;
                 check_type(ty)?;
                 bind(&mut defined, &mut local, instruction.result, ty)?;
             }
-            let edge = |edge: &Edge| -> Result<(), ValidationError> {
+            let edge = |edge: &Edge, payload: Option<Type>| -> Result<(), ValidationError> {
                 let target = self
                     .blocks
                     .get(edge.target.0)
                     .ok_or(ValidationError::UnknownBlock(edge.target))?;
-                if edge.arguments.len() != target.parameters.len() {
+                let mut parameters = target.parameters.iter();
+                if let Some(expected) = payload {
+                    let Some(&(_, actual)) = parameters.next() else {
+                        return Err(ValidationError::EdgeArity);
+                    };
+                    if expected != actual {
+                        return Err(ValidationError::OptionalPayloadType {
+                            target: edge.target,
+                            expected,
+                            actual,
+                        });
+                    }
+                }
+                if edge.arguments.len() != parameters.len() {
                     return Err(ValidationError::EdgeArity);
                 }
-                for (&arg, &(_, ty)) in edge.arguments.iter().zip(&target.parameters) {
+                for (&arg, &(_, ty)) in edge.arguments.iter().zip(parameters) {
                     expect(&local, arg, ty)?;
                 }
                 Ok(())
             };
             match &block.terminator {
                 Terminator::Return(value) => expect(&local, *value, self.result)?,
-                Terminator::Jump(target) => edge(target)?,
+                Terminator::Jump(target) => edge(target, None)?,
                 Terminator::Branch { condition, yes, no } => {
                     expect(&local, *condition, Type::Bool)?;
-                    edge(yes)?;
-                    edge(no)?;
+                    edge(yes, None)?;
+                    edge(no, None)?;
+                }
+                Terminator::MatchOptionalRecord { option, some, none } => {
+                    let Type::OptionalRecord(id) = lookup(&local, *option)? else {
+                        return Err(ValidationError::ExpectedOptionalRecord(*option));
+                    };
+                    edge(some, Some(Type::Record(id)))?;
+                    edge(none, None)?;
                 }
                 Terminator::Trap(_) => {}
             }
@@ -453,6 +494,29 @@ impl Function {
         })
     }
 }
+
+fn check_type(
+    ty: Type,
+    records: &[RecordLayout],
+    enums: &[EnumLayout],
+) -> Result<(), ValidationError> {
+    if let Type::Record(id)
+    | Type::RecordRef { record: id, .. }
+    | Type::OptionalRecord(id)
+    | Type::Vector(VectorElement::Record(id)) = ty
+    {
+        records
+            .get(id.0)
+            .ok_or(ValidationError::UnknownRecord(id))?;
+    }
+    if let Type::Enum(layout) = ty
+        && layout.0 >= enums.len()
+    {
+        return Err(ValidationError::UnknownEnum(layout));
+    }
+    Ok(())
+}
+
 fn bind(
     defined: &mut BTreeSet<ValueId>,
     local: &mut BTreeMap<ValueId, Type>,
@@ -515,6 +579,7 @@ fn operation_type(
     signatures: &[Signature],
     records: &[RecordLayout],
     enums: &[EnumLayout],
+    capabilities: &[HostCapability],
 ) -> Result<Type, ValidationError> {
     Ok(match *op {
         Operation::EnumConstruct {
@@ -551,6 +616,13 @@ fn operation_type(
                 return Err(ValidationError::ExpectedVector(vector));
             }
             Type::UInt(UInt::Usize)
+        }
+        Operation::OptionalRecordNone(record) => Type::OptionalRecord(record),
+        Operation::OptionalRecordSome(value) => {
+            let Type::Record(record) = lookup(local, value)? else {
+                return Err(ValidationError::ExpectedRecord(value));
+            };
+            Type::OptionalRecord(record)
         }
         Operation::StringFromStr(view) => {
             expect(local, view, Type::Str)?;
@@ -702,6 +774,25 @@ fn operation_type(
             }
             signature.result
         }
+        Operation::HostCall {
+            capability,
+            ref arguments,
+        } => {
+            let entry = capabilities
+                .get(capability.0)
+                .ok_or(ValidationError::UnknownHostCapability(capability))?;
+            if arguments.len() != entry.parameters.len() {
+                return Err(ValidationError::HostArity {
+                    capability,
+                    expected: entry.parameters.len(),
+                    actual: arguments.len(),
+                });
+            }
+            for (&argument, &ty) in arguments.iter().zip(&entry.parameters) {
+                expect(local, argument, ty)?;
+            }
+            entry.result
+        }
         Operation::Literal(ref value) => {
             if !value.in_range(profile) {
                 return Err(ValidationError::LiteralOutOfRange);
@@ -732,6 +823,7 @@ fn operation_type(
                     | Type::Str
                     | Type::String
                     | Type::Vector(_)
+                    | Type::OptionalRecord(_)
                     | Type::Enum(_)
                     | Type::Record(_)
                     | Type::RecordRef { .. }
@@ -763,6 +855,13 @@ pub enum ExecutionError {
     Storage(StorageError),
     UnknownFunction(FunctionId),
     CallContextRequired(FunctionId),
+    HostContextRequired(HostCapabilityId),
+    HostFailure {
+        capability: HostCapabilityId,
+        error: HostFailure,
+    },
+    HostResultShape(HostCapabilityId),
+    HostResultOutOfRange(HostCapabilityId),
     StepLimit,
     ArgumentCount,
     ArgumentShape {
@@ -802,7 +901,7 @@ impl ValidatedFunction {
         self.profile
     }
     pub fn execute(&self, arguments: &[Value]) -> Result<Value, ExecutionError> {
-        self.execute_in(arguments, None, None, None)
+        self.execute_in(arguments, None, None, None, None)
     }
     /// Bounded reference execution, including cyclic control. A step is one instruction or terminator.
     pub fn execute_with_fuel(
@@ -810,7 +909,7 @@ impl ValidatedFunction {
         arguments: &[Value],
         fuel: usize,
     ) -> Result<Value, ExecutionError> {
-        self.execute_in(arguments, None, Some(fuel), None)
+        self.execute_in(arguments, None, Some(fuel), None, None)
     }
     fn execute_in<'a>(
         &'a self,
@@ -818,6 +917,7 @@ impl ValidatedFunction {
         functions: Option<&'a [ValidatedFunction]>,
         mut fuel: Option<usize>,
         mut storage: Option<&mut RecordStorage>,
+        mut host: Option<host::HostContext<'_>>,
     ) -> Result<Value, ExecutionError> {
         let mut stack = vec![Frame::new(self, arguments, None, storage.as_deref())?];
         loop {
@@ -852,6 +952,26 @@ impl ValidatedFunction {
                         Some(return_to),
                         storage.as_deref(),
                     )?);
+                } else if let Operation::HostCall {
+                    capability,
+                    arguments,
+                } = &instruction.operation
+                {
+                    let host = host
+                        .as_mut()
+                        .ok_or(ExecutionError::HostContextRequired(*capability))?;
+                    let arguments: Vec<_> = arguments
+                        .iter()
+                        .map(|id| frame.values[id].clone())
+                        .collect();
+                    let value = host.invoke(
+                        *capability,
+                        &arguments,
+                        &frame.function.records,
+                        &frame.function.enums,
+                        frame.function.profile,
+                    )?;
+                    frame.values.insert(instruction.result, value);
                 } else {
                     let value = if let Some(result) = evaluate_storage(
                         &instruction.operation,
@@ -871,7 +991,7 @@ impl ValidatedFunction {
                 }
                 continue;
             }
-            let edge = match &block.terminator {
+            let (edge, payload) = match &block.terminator {
                 Terminator::Return(id) => {
                     let value = frame.values[id].clone();
                     let return_to = frame.return_to;
@@ -885,19 +1005,28 @@ impl ValidatedFunction {
                     return Ok(value);
                 }
                 Terminator::Trap(trap) => return Err(ExecutionError::Trap(*trap)),
-                Terminator::Jump(edge) => edge,
+                Terminator::Jump(edge) => (edge, None),
                 Terminator::Branch { condition, yes, no } => {
-                    if boolean(&frame.values[condition]) {
+                    let edge = if boolean(&frame.values[condition]) {
                         yes
                     } else {
                         no
+                    };
+                    (edge, None)
+                }
+                Terminator::MatchOptionalRecord { option, some, none } => {
+                    let Value::OptionalRecord { payload, .. } = &frame.values[option] else {
+                        unreachable!("validated optional record");
+                    };
+                    match payload {
+                        Some(value) => (some, Some(Value::Record(value.clone()))),
+                        None => (none, None),
                     }
                 }
             };
-            let incoming: Vec<_> = edge
-                .arguments
-                .iter()
-                .map(|id| frame.values[id].clone())
+            let incoming: Vec<_> = payload
+                .into_iter()
+                .chain(edge.arguments.iter().map(|id| frame.values[id].clone()))
                 .collect();
             frame.block = edge.target;
             frame.instruction = 0;
@@ -988,6 +1117,7 @@ fn integer(value: &Value) -> u128 {
         | Value::Str(_)
         | Value::String(_)
         | Value::Vector { .. }
+        | Value::OptionalRecord { .. }
         | Value::Enum { .. }
         | Value::Bool(_)
         | Value::Unit
@@ -1004,6 +1134,7 @@ fn boolean(value: &Value) -> bool {
         | Value::Str(_)
         | Value::String(_)
         | Value::Vector { .. }
+        | Value::OptionalRecord { .. }
         | Value::Enum { .. }
         | Value::UInt { .. }
         | Value::Unit
@@ -1119,7 +1250,9 @@ fn evaluate(
         | Operation::RecordLink { .. }
         | Operation::RecordSnapshot(_)
         | Operation::RecordShare(_) => unreachable!("storage uses explicit context dispatcher"),
-        Operation::Call { .. } => unreachable!("calls use the explicit frame dispatcher"),
+        Operation::Call { .. } | Operation::HostCall { .. } => {
+            unreachable!("calls use the ordered dispatcher")
+        }
         Operation::VectorEmpty(element) => Value::vector(element, vec![]),
         Operation::VectorLength(vector) => {
             let Value::Vector { elements, .. } = &values[&vector] else {
@@ -1128,6 +1261,19 @@ fn evaluate(
             Value::UInt {
                 ty: UInt::Usize,
                 value: elements.len() as u64,
+            }
+        }
+        Operation::OptionalRecordNone(record) => Value::OptionalRecord {
+            record,
+            payload: None,
+        },
+        Operation::OptionalRecordSome(value) => {
+            let Value::Record(payload) = &values[&value] else {
+                unreachable!("validated optional record payload");
+            };
+            Value::OptionalRecord {
+                record: payload.record_id(),
+                payload: Some(payload.clone()),
             }
         }
         Operation::EnumConstruct {
@@ -1243,6 +1389,7 @@ fn evaluate(
                 | Type::Str
                 | Type::String
                 | Type::Vector(_)
+                | Type::OptionalRecord(_)
                 | Type::Enum(_)
                 | Type::Record(_)
                 | Type::RecordRef { .. } => {
@@ -1277,3 +1424,6 @@ pub use records::{RecordError, RecordField, RecordId, RecordLayout, RecordValue}
 
 mod storage;
 pub use storage::{RecordAccess, RecordHandle, RecordStorage, StorageError};
+
+mod host;
+pub use host::{Host, HostCapability, HostCapabilityError, HostCapabilityId, HostFailure};
