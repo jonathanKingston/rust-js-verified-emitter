@@ -6,7 +6,7 @@ and general formal preservation are separate milestones.
 
 | Workload | Observed status | Next actual blocker / acceptance |
 | --- | --- | --- |
-| Unchanged `src/scanner.rs`, LLBC/Core/Oxc | Compiles; separate 300-case and 4,247-history cohorts pass, including native/Core/legacy/JS comparisons, TS and one fresh browser document | A changing own `Uint8Array.length` getter exposes an extra-read compatibility gap. Generic dominating-bound reuse is being implemented; rerun complete acceptance and the combined merge gate before landing. |
+| Unchanged `src/scanner.rs`, LLBC/Core/Oxc | Compiles; separate 300-case and 4,247-history cohorts pass, including native/Core/legacy/JS comparisons, TS and one fresh browser document | The observed changing-own-length gap is fixed by conservative dominating-bound reuse; eight Node/browser controls and a separate fresh 4,247-history cohort pass. Complete combined gate/publication remain required, with broader boundary/edge coverage still distinct. |
 | Same scanner, Aeneas/Core/Oxc | Fresh extraction and Lean source typecheck pass | Actual exporter first refused `Slice U8`. Slice primitives plus explicit source/Lean usize-width binding are under implementation; not yet a successful source compilation. |
 | Unchanged `src/todo.rs`, LLBC/Core/Oxc | Exact retained source artifact probed; all eight roots strictly refuse | Aggregate/new_model first needs `Vec::<Task>::new` at line90. Other first refusals involve mutable Model/Vec and string/field borrows. Prepared flat private record storage does not cover these. |
 | Full browser-rust TodoMVC, LLBC/Core/Oxc | Fresh pinned merged extraction succeeds; all four embedded current Rust components match the production baseline; combined and three individual application roots strictly refuse | `mount` first needs promoted UTF8 str for `dom_read_json`; `on_event` needs mutable App reborrow; `unmount` needs Vec<Listener> borrowing. Core-Todo is a separate workload/cohort. |
@@ -16,8 +16,10 @@ The real observed scanner exotic-input counterexample uses a view `[35,32]`
 with an own length getter yielding `[2,2,0]` and repeating the last value.
 The existing optimized scanner returns `{phase:1,headings:0}` after three reads;
 the initial shared output throws `Rust panic`. A second `[2,2,2,0]` sequence also
-produces differing results. These are retained failures, not waived admissions.
-The fix must be generic and retain the existing public policy and failure order.
+produces differing results. These initial failures are retained. Generic bounds reuse at `2fa75b0` now
+matches both outcomes/read counts and six further getter controls. It retains
+the existing public policy and failure order; unproved paths fall back to the
+original check. This does not establish complete exotic-input coverage.
 
 Remaining existing-emitter coverage includes owned vectors/composite recursive
 values; Unicode strings/str; Option/Result data; numeric enums/TryFrom; public

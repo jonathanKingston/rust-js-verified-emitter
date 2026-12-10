@@ -30,7 +30,9 @@ The ordinary production emitter and its scanner output remain the defaults.
   Full-width bounds precede lossy BigInt conversion and indexed reads. Existing
   public usize normalization and constant-bound index operations are unchanged.
 - Generated TypeScript uses a Uint8Array parameter and numeric result fields.
-  Public byte-slice results, slice-valued record fields, mutable references and
+  Only the exact supported anonymous byte-slice lifetime positions are admitted;
+  ordinary generic local-call restrictions remain. Public byte-slice results,
+  slice-valued record fields, mutable references and
   general Vec/array/string storage are outside this feature.
 
 These are generic typed primitive operations, with no scanner/function-name
@@ -57,8 +59,8 @@ Its complete input LLBC SHA256 is
    Strict TypeScript and public boundary controls passed.
 3. One fresh Chrome158 correctness document passed that history corpus and
    boundaries. No timing/performance or complete browser-suite claim is made for
-   this focused run. Subsequent freshness/hash/SameValue harness hardening needs
-   its own acceptance and does not retroactively alter these recorded checks.
+   this focused run. Subsequent freshness/hash/SameValue hardening passed its own
+   separately retained cohort and does not retroactively alter these checks.
 4. The combined compiler checkpoint `457a441` passed 218 Rust test executions
    across four crates (50 tooling, 47 Core, 28 backend, 93 emitter), including
    compile-fail doctests and duplicated shared-module executions. All four strict
@@ -70,11 +72,27 @@ Its complete input LLBC SHA256 is
    bounds and conditional-conversion facts without custom axioms or sorry. Their
    source is also included additively in the mandatory full build/model registry.
 
+6. The later `2fa75b0` cohort freshly built the backend/emitter/native control
+   and re-emitted the same retained pinned LLBC. All 34 backend executions and
+   strict lint passed; 4,247 histories, 6,526 legacy-state Core transitions, strict
+   TypeScript and eight changing-length controls passed in Node and a fresh
+   Chrome158 document. The emitted scanner now has only its entry and source-loop
+   length observations. Declarations stayed byte-identical. The controller/caller
+   binds a fresh nonce, current inputs and all nine published artifacts. This
+   closes the two observed getter regressions, without claiming all exotic/global
+   JS behaviors or general native representation preservation. Twenty-two
+   CoreScalar, the old seven byte-view and four new bounds-reuse ledgers checked
+   freshly; a recorder-name mistake in the first attempt was retained as failed.
+   The final small backwards search follows unique edges and exact U32-derived
+   aliases, with conservative fallback; no new Core/AST escape hatch was added.
+
 Raw local evidence is retained at `/private/tmp/scanner-combined-rust-02`,
 `/private/tmp/scanner-combined-models-01.log`,
 `/private/tmp/scanner-shared-history-01`, `/private/tmp/scanner-shared-browser-01`,
 and the task-owned external scanner-frontend-acceptance-03 directory.
-The full combined Linux merge gate is still required before landing this feature.
+The complete combined Linux merge gate is a merge requirement; focused results
+do not substitute for it. GitHub creation/dispatch HTTP500 responses are
+infrastructure failures, never passing runs or proof rejections.
 All existing scanner shape/size/order checks and all other full-gate checks stay.
 
 ## Proof scope and remaining workload milestones
