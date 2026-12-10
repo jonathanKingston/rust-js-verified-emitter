@@ -344,19 +344,30 @@ try {
     deliveredActions.push(action);
     if (action === 1) {
       equal(dom.dom_key(event), "Ω");
+      equal(dom.dom_event_type(event), "keydown");
+      equal(dom_value(dom.dom_target(event)), "form 🦀");
+      equal(dom_value(dom.dom_current_target(event)), "form 🦀");
+      dom.dom_stop_propagation(event);
       equal(dom.dom_get_id(dom.dom_closest(event, "#idl-fixture")), 42);
       equal(dom.dom_closest(event, "#missing"), 0);
       dom.dom_prevent_default(event);
       dom.dom_unlisten(state.keyListener);
     } else {
       equal(dom.dom_closest(event, "#idl-fixture"), 0);
+      equal(dom.dom_event_type(event), "js-dom-test");
+      equal(dom.dom_target(event), 0);
+      equal(dom.dom_current_target(event), 0);
       dom.dom_unlisten(state.windowListener);
     }
   }, () => {});
-  const keyboard = new KeyboardEvent("keydown", { key: "Ω", cancelable: true });
+  let bubbled = 0;
+  fixture.addEventListener("keydown", () => { bubbled += 1; });
+  const keyboard = new KeyboardEvent("keydown", { key: "Ω", bubbles: true, cancelable: true });
   equal(fixture.firstElementChild.dispatchEvent(keyboard), false);
   equal(keyboard.defaultPrevented, true);
-  fixture.firstElementChild.dispatchEvent(new KeyboardEvent("keydown", { key: "x" }));
+  equal(bubbled, 0);
+  fixture.firstElementChild.dispatchEvent(new KeyboardEvent("keydown", { key: "x", bubbles: true }));
+  equal(bubbled, 1);
   window.dispatchEvent(new Event("js-dom-test"));
   window.dispatchEvent(new Event("js-dom-test"));
   equal(deliveredActions.join(","), "1,2");

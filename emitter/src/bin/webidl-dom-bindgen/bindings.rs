@@ -132,6 +132,7 @@ pub enum ResultPolicy {
     Native,
     IgnoreNode,
     NumericId,
+    ElementTarget,
 }
 
 #[derive(Clone, Copy)]
@@ -141,7 +142,10 @@ pub enum Plan {
     Write(Receiver, &'static str, Arguments),
     Closest(&'static str),
     Key(&'static str),
-    PreventDefault(&'static str),
+    EventMethod(&'static str),
+    EventRead(&'static str),
+    /// Read an `EventTarget?` attribute and keep it only when it is an Element.
+    EventElement(&'static str),
     Hash(&'static str),
     Listen {
         add: &'static str,
