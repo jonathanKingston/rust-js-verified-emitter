@@ -412,6 +412,7 @@ mod tests {
             body_regions: 0,
             slice_plan: byte_slices::Plan::default(),
             moved_vectors: super::moved_vectors::Plan::default(),
+            option_drops: super::optional_drops::Plan::default(),
             records: &RecordContext::default(),
             calls: &BTreeMap::new(),
             locals: BTreeMap::new(),

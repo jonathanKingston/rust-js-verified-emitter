@@ -4,6 +4,7 @@ mod cfg;
 pub(crate) mod fieldless_enums;
 pub(crate) mod host_calls;
 mod moved_vectors;
+pub(crate) mod optional_drops;
 mod optional_records;
 pub(crate) mod owned_text;
 pub(crate) mod promoted_str;
@@ -50,6 +51,7 @@ pub(crate) struct RecordContext<'source> {
     pub vectors: vectors::Intrinsics,
     pub enums: fieldless_enums::Enums,
     pub option_declaration: Option<&'source l::TypeDeclaration>,
+    pub option_drops: optional_drops::Intrinsics,
     pub host_regions: BTreeMap<l::Id, usize>,
     pub host_signatures: BTreeMap<l::Id, host_calls::HostSignature>,
     pub promoted_globals: BTreeMap<l::Id, &'source l::GlobalDeclaration>,
@@ -135,12 +137,14 @@ impl RecordContext<'_> {
 
 // Cleanup-free scalar calls propagate the original panic. Do not discard
 // observable unwind effects or treat an arbitrary cleanup body as a resume.
-pub(crate) fn direct_call(call: &l::CallStatement) -> Result<l::Id> {
+pub(crate) fn direct_call(call: &l::CallStatement, empty_cleanup: bool) -> Result<l::Id> {
     let l::Function::Regular(reference) = &call.call.func;
     if reference.generics.values().any(|v| !v.is_empty()) {
         return Err("scalar Core refuses generic calls".into());
     }
-    cleanup_free_call(call)?;
+    if !empty_cleanup {
+        cleanup_free_call(call)?;
+    }
     let l::FunctionKind::Fun(id) = reference.kind;
     Ok(id)
 }
@@ -232,15 +236,17 @@ pub(crate) fn lower_raw(
     if body.locals.arg_count != inputs.len() || locals.get(&0) != Some(&output) {
         return Err("LLBC scalar signature/locals mismatch".into());
     }
+    let option_drops = optional_drops::Plan::build(&body, &decl.body, records)?;
     if records.shared_profile.is_none() {
         scan(&body.body)?;
     } else {
-        scan_with(&body.body, records)?;
+        scan_with(&body.body, records, &option_drops)?;
     }
     let moved_vectors = moved_vectors::Plan::build(&body, &decl.body, records)?;
     let mut lower = Lower {
         slice_plan,
         moved_vectors,
+        option_drops,
         locals,
         next: 0,
         blocks: vec![],
@@ -285,6 +291,7 @@ struct Lower<'a> {
     body_regions: u64,
     slice_plan: byte_slices::Plan,
     moved_vectors: moved_vectors::Plan,
+    option_drops: optional_drops::Plan,
     records: &'a RecordContext<'a>,
     calls: &'a BTreeMap<l::Id, CallSignature>,
     locals: BTreeMap<l::Id, c::Type>,
@@ -326,7 +333,7 @@ impl Lower<'_> {
                     self.write_place(&call.dest, value, result, &mut environment, &mut out)?;
                 }
                 l::StatementKind::Drop { place, .. } => {
-                    self.vacuous_drop(place, &mut environment)?
+                    self.vacuous_drop(statement, place, &mut environment)?
                 }
                 l::StatementKind::Switch(switch) => {
                     let l::Scrutinee::Value(subject) = &switch.data.scrutinee else {
@@ -423,7 +430,7 @@ impl Lower<'_> {
             }
             return Ok((self.push(op, out), result));
         }
-        let source = direct_call(call)?;
+        let source = direct_call(call, self.option_drops.call_has_empty_cleanup(call))?;
         self.check_unwind_storage(call)?;
         let calls = self.calls;
         let signature = calls
@@ -1017,11 +1024,16 @@ impl Lower<'_> {
         }
         Ok(())
     }
-    fn vacuous_drop(&self, place: &l::Place, env: &mut Env) -> Result<()> {
+    fn vacuous_drop(
+        &self,
+        statement: &l::Statement,
+        place: &l::Place,
+        env: &mut Env,
+    ) -> Result<()> {
         let l::PlaceKind::Local(id) = place.kind else {
             return Err("conditional Vec drop requires an unaliased local".into());
         };
-        if !self.moved_vectors.contains(id) {
+        if !self.moved_vectors.contains(id) && !self.option_drops.is_empty_drop(statement) {
             return Err("conditional Vec drop is not proved vacuous after one record move".into());
         }
         env.remove(&id);
@@ -1051,7 +1063,7 @@ impl Lower<'_> {
                 let (value, result) = self.call(call, env, out)?;
                 self.write_place(&call.dest, value, result, env, out)?;
             }
-            l::StatementKind::Drop { place, .. } => self.vacuous_drop(place, env)?,
+            l::StatementKind::Drop { place, .. } => self.vacuous_drop(s, place, env)?,
             _ => return Err("not a scalar effect".into()),
         }
         Ok(())
@@ -1152,12 +1164,25 @@ impl Lower<'_> {
 // Validate the original structure too: CPS suffixes may be unreachable on one
 // path, but unsupported effects must never disappear behind an early return.
 pub(crate) fn scan(block: &l::Block) -> Result<()> {
-    scan_with(block, &RecordContext::default())
+    scan_with(
+        block,
+        &RecordContext::default(),
+        &optional_drops::Plan::default(),
+    )
 }
-pub(crate) fn scan_with(block: &l::Block, records: &RecordContext<'_>) -> Result<()> {
-    scan_at(block, 0, records)
+pub(crate) fn scan_with(
+    block: &l::Block,
+    records: &RecordContext<'_>,
+    option_drops: &optional_drops::Plan,
+) -> Result<()> {
+    scan_at(block, 0, records, option_drops)
 }
-fn scan_at(block: &l::Block, depth: usize, records: &RecordContext<'_>) -> Result<()> {
+fn scan_at(
+    block: &l::Block,
+    depth: usize,
+    records: &RecordContext<'_>,
+    option_drops: &optional_drops::Plan,
+) -> Result<()> {
     let intrinsics = &records.byte_intrinsics;
     let mut returned = false;
     for statement in &block.statements {
@@ -1215,7 +1240,7 @@ fn scan_at(block: &l::Block, depth: usize, records: &RecordContext<'_>) -> Resul
             ) => {}
             l::StatementKind::Switch(switch) => {
                 for branch in &switch.branches {
-                    scan_at(branch, depth, records)?;
+                    scan_at(branch, depth, records, option_drops)?;
                 }
             }
             l::StatementKind::Assign(_, l::Rvalue::Ref(b))
@@ -1237,19 +1262,20 @@ fn scan_at(block: &l::Block, depth: usize, records: &RecordContext<'_>) -> Resul
                 fn_ptr,
                 kind,
                 on_unwind,
-            } if records
-                .vectors
-                .validate_conditional_drop(place, fn_ptr, kind, on_unwind)? => {}
+            } if option_drops.is_empty_drop(statement)
+                || records
+                    .vectors
+                    .validate_conditional_drop(place, fn_ptr, kind, on_unwind)? => {}
             l::StatementKind::Call(call) => {
                 if !records.vectors.validate_new_call(call)?
                     && !records.owned_text.validate_from_str_call(call)?
                     && byte_slices::intrinsic(call, intrinsics)?.is_none()
                     && host_calls::target(call, records)?.is_none()
                 {
-                    direct_call(call)?;
+                    direct_call(call, option_drops.call_has_empty_cleanup(call))?;
                 }
             }
-            l::StatementKind::Loop(body) => scan_at(body, depth + 1, records)?,
+            l::StatementKind::Loop(body) => scan_at(body, depth + 1, records, option_drops)?,
             l::StatementKind::Break(level) | l::StatementKind::Continue(level) => {
                 if *level >= depth {
                     return Err("loop jump has no target".into());
@@ -1316,6 +1342,7 @@ mod dispatch_tests {
             body_regions: 0,
             slice_plan: byte_slices::Plan::default(),
             moved_vectors: moved_vectors::Plan::default(),
+            option_drops: optional_drops::Plan::default(),
             calls: &BTreeMap::new(),
             records: &RecordContext::default(),
             locals: BTreeMap::from([(0, t), (1, t)]),

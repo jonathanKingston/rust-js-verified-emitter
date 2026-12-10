@@ -97,8 +97,8 @@ pub(crate) fn check(source: &l::Source, entry: &Value) -> Result<l::Id> {
             return Err(refusal());
         }
     }
-    // The only generic generated category admitted here is the validated Vec<T>.
-    // Other local blanket/generic implementations retain their existing refusal.
+    // Standard containers require their exact source declaration and formal
+    // parameter. Local generic trait implementations remain outside this join.
     let self_args = entry["impl_trait"]["generics"]["types"]
         .as_array()
         .ok_or_else(refusal)?;
@@ -144,7 +144,15 @@ pub(crate) fn check(source: &l::Source, entry: &Value) -> Result<l::Id> {
             _ => return Err(refusal()),
         }
     }
-    if !types.is_empty() {
+    let is_option = super::option_schema::is_option_decl(self_decl);
+    if is_option {
+        if types.len() != 1
+            || super::option_schema::payload(self_decl, adt)?
+                .is_none_or(|t| !matches!(t.get(), l::Type::TypeVar(v) if v == &json!({"Free":0})))
+        {
+            return Err(refusal());
+        }
+    } else if !types.is_empty() {
         let vectors = crate::scalar_core::vectors::Intrinsics::type_metadata(source)?;
         if types.len() != 2
             || vectors
@@ -197,6 +205,7 @@ pub(crate) fn check(source: &l::Source, entry: &Value) -> Result<l::Id> {
             .as_bool()
             .ok_or_else(refusal)?
         || function.item_meta.is_extern
+        || (is_option && function.body != "Opaque")
         || function.item_meta.name.len() != name.len()
         || !function
             .item_meta
@@ -276,4 +285,34 @@ pub(crate) fn check(source: &l::Source, entry: &Value) -> Result<l::Id> {
     }
     // Body and Drop cleanup are deliberately not lowered or erased here.
     Ok(function.def_id)
+}
+
+/// Identity of the nonreturning standard panic on a second unwind.
+pub(crate) fn panic_in_cleanup(source: &l::Source) -> Result<Option<l::Id>> {
+    let signature = json!({
+        "is_unsafe":false, "abi":"Rust", "is_variadic":false,
+        "inputs":[], "output":{"Untagged":"Never"}
+    });
+    let mut candidates = source
+        .translated
+        .fun_decls
+        .iter()
+        .flatten()
+        .filter(|declaration| {
+            !declaration.item_meta.is_local
+                && !declaration.item_meta.is_extern
+                && declaration.item_meta.lang_item.as_deref() == Some("PanicInCleanup")
+                && matches!(declaration.item_meta.name.as_slice(), [root, module, name]
+                if root.ident() == Some("core") && module.ident() == Some("panicking")
+                    && name.ident() == Some("panic_in_cleanup"))
+                && declaration.src == "Normal"
+                && declaration.body == "Opaque"
+                && declaration.generics.values().all(Vec::is_empty)
+                && declaration.signature == signature
+        });
+    let id = candidates.next().map(|declaration| declaration.def_id);
+    if candidates.next().is_some() {
+        return Err("ambiguous panic-in-cleanup declaration".into());
+    }
+    Ok(id)
 }

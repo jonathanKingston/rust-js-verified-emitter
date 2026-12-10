@@ -685,7 +685,7 @@ mod tests {
                     ..RecordContext::default()
                 };
                 assert_eq!(
-                    scan_with(&block, &records).unwrap_err(),
+                    scan_with(&block, &records, &optional_drops::Plan::default()).unwrap_err(),
                     "scalar Core refuses statement/effect"
                 );
             }
@@ -714,6 +714,10 @@ mod tests {
         let mut call: l::CallStatement = serde_json::from_value(raw).unwrap();
         let l::Function::Regular(r) = &mut call.call.func;
         r.generics.values_mut().for_each(Vec::clear);
-        assert!(direct_call(&call).unwrap_err().contains("unwind effects"));
+        assert!(
+            direct_call(&call, false)
+                .unwrap_err()
+                .contains("unwind effects")
+        );
     }
 }
