@@ -27,11 +27,13 @@ and backend representations remain unchanged. This Aeneas stage admits only
 fixed U8/U32; usize remains refused because original Rust target provenance is
 unavailable. The retained Bits64 Core profile is irrelevant to admitted widths.
 
-The generic declaration/checker files are a separately owned, temporary PR61
-precursor dependency (patch SHA256
-`eb00e1c239ba735083736f033e5abede1cfb0010f3f924ac32d7ecc793db786e`).
-They must be integrated from the shared precursor before publication, not
-silently attributed to this frontend.
+The generic declaration/checker dependency is the separately owned shared
+precursor `56aa07cadede85ca35370d45f31a754918d10a16`, based on exact unsigned
+backend `8bae319`. Its three-file source/test scope passed 67 emitter tests and
+strict all-target Clippy independently. It preserves the legacy U32 parser's
+errors while new U8/Usize lanes parse full u64 before Core bounds checks. It is
+integrated here as a shared dependency, not silently attributed to this frontend.
+The earlier temporary patch identity remains in the preparation receipts.
 
 Current preparation preserves products, registered nominal alias checks,
 focused return/fallback and profiling. The direct current
@@ -52,8 +54,8 @@ standard axioms only. The retained actual f1b loop source was hash-bound and
 recompiled; no fresh extraction is claimed. Each changed loop-result mutation
 has its own fresh complete four-ledger positive and actual normal-exit1 negative
 capture. The current fixture is separate from the unchanged historical receipt.
-This is not full source64/native/browser/full-gate acceptance. The separate
-shared precursor and fresh 13-function/707-observation acceptance remain pending. The controls
+This is not full source64/native/browser/full-gate acceptance. The shared precursor is integrated; current frontend Rust acceptance and fresh
+13-function/707-observation acceptance remain pending. The controls
 below are historical cohorts with their original source identities and counts.
 The new guard-process/text tests are synthetic controls, not Lean proof evidence.
 
