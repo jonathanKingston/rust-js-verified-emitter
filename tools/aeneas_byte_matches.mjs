@@ -10,7 +10,7 @@ import {requireKernelFalseClaim,requireAeneasExporterRejection,requireLeanSucces
 import {mutateProgramCertificate,withoutSourceProofs} from './aeneas_certificate.mjs';
 import {requireAbsent} from './record_rejection_checks.mjs';
 import {runUnsignedRefusal} from './aeneas_unsigned_controls.mjs';
-import {names,requests,checkBoundary} from './aeneas_byte_matches_checks.mjs';
+import {names,requests,checkBoundary,wrongByteArgumentDecoder} from './aeneas_byte_matches_checks.mjs';
 const [stage,root,bundle,...options]=process.argv.slice(2);assert(stage&&root&&bundle);assert(options.every(x=>x==='--capture-only'));
 const outputRoot=join(root,'target/aeneas-byte-matches');mkdirSync(outputRoot,{recursive:true});const out=mkdtempSync(join(outputRoot,'run-'));mkdirSync(join(out,'processes'));
 const h=p=>createHash('sha256').update(readFileSync(p)).digest('hex');
@@ -78,7 +78,14 @@ run_meta Lean.logInfo "BYTE MATCH MALFORMED INPUT MODULE COMPLETE"
   writeFileSync(doc,forgedJSON);const byteOnly=withoutSourceProofs(forged);writeFileSync(cert,byteOnly);requireClosedCompletion(invoke('coherent-bytes','lean',[...flags,cert]),byteOnly,'Coherent byte-match bytes',functionCount,'callee-only');
   writeFileSync(cert,forged);requireKernelFalseClaim(invoke('coherent-source','lean',[...flags,cert]),'Wrong selected tag/source equality');
   writeFileSync(doc,json);
-  const resolver=proof.split('\n').filter(line=>line.includes('| "ByteMatchSource.boundary", '));assert.equal(resolver.length,1);assert.equal(resolver[0].split('(.byte p0)').length,2);const wrong=proof.replace(resolver[0],resolver[0].replace('(.byte p0)','(.uint p0)'));assert.notEqual(wrong,proof);writeFileSync(cert,wrong);requireKernelFalseClaim(invoke('wrong-decoder','lean',[...flags,cert]),'Wrong byte argument decoder');
+  const wrong=wrongByteArgumentDecoder(proof,'ByteMatchSource.boundary');
+  // Check the identical mutated declarations independently before treating any
+  // failed theorem as a semantic decoder control. No ill-typed pattern counts.
+  const separator='\ntheorem callee_eq0 ';assert.equal(wrong.split(separator).length,2);
+  const definitions=wrong.split(separator)[0]+'\nend AeneasCallsArtifact\nrun_meta Lean.logInfo "BYTE DECODER DEFINITIONS TYPECHECKED"\n';
+  const definitionFile=join(out,'DecoderDefinitions.lean'),definitionObject=join(out,'DecoderDefinitions.olean');requireAbsent([definitionFile,definitionObject],'decoder definition control before');writeFileSync(definitionFile,definitions);
+  requireLeanSuccess(invoke('wrong-decoder-typechecked','lean',[...flags,'--root='+out,'-o',definitionObject,definitionFile]),'Identical wrong-decoder declarations','BYTE DECODER DEFINITIONS TYPECHECKED');assert(existsSync(definitionObject));
+  writeFileSync(cert,wrong);requireKernelFalseClaim(invoke('wrong-decoder','lean',[...flags,cert]),'Well-typed byte decoder discards actual input');
  }finally{writeFileSync(doc,json);writeFileSync(cert,proof);}
  for(const name of['unsupported_add','unsupported_usize']){const dir=join(out,name);mkdirSync(dir);const j=join(dir,'refused.json'),c=join(dir,'Refused.lean');runUnsignedRefusal(name,[j,c],()=>invoke(name,'lean',exportArgs('ByteMatches','ByteMatchSource.'+name,j,c)));}
  for(const name of['dead_add','unused_add','wide']){const j=join(out,name+'.json'),c=join(out,name+'.lean');requireAbsent([j,c],name+' before');requireAeneasExporterRejection(invoke(name,'lean',exportArgs('Malformed','ByteMatchMalformed.'+name,j,c)),name,name==='wide'?{kind:'erased-nominal',declaration:'Aeneas.Std.U16'}:{kind:'checked-arithmetic-u32'});requireAbsent([j,c],name+' after');}

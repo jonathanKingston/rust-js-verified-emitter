@@ -13,3 +13,15 @@ export function checkBoundary(module,assert){
  assert.equal(coercions,0);assert(Object.is(module.grouped(-0),-0));assert.equal(module.boundary(-0),7);assert.equal(module.returning(-0),255);assert.equal(module.local(-0),2);
  assert.deepEqual(Object.keys(module).sort(),[...names].sort());
 }
+
+// Test-only semantic decoder forgery. Keep the byte pattern/binder well typed;
+// decode every byte as zero in exactly one selected private resolver body.
+export function wrongByteArgumentDecoder(certificate,name){
+ if(typeof certificate!=='string'||typeof name!=='string'||!/^[_A-Za-z][_A-Za-z0-9.]*$/.test(name))throw Error('invalid decoder fixture');
+ const rows=certificate.split('\n').filter(line=>line.startsWith('  | "'+name+'", '));
+ if(rows.length!==1)throw Error('expected one selected resolver row');
+ const row=rows[0],pattern='[(Value.byte p0)]',from='_root_.'+name+' p0';
+ if(row.split(pattern).length!==2||row.split(from).length!==2||certificate.split(row).length!==2)throw Error('unexpected byte resolver fixture');
+ const replacement=row.replace(from,'_root_.'+name+' (0#u8)');
+ const result=certificate.replace(row,replacement);if(result===certificate)throw Error('unchanged decoder fixture');return result;
+}

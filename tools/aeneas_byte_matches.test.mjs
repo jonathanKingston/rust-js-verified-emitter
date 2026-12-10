@@ -65,3 +65,14 @@ test('actual closed byte fixture pins the private extracted loop helper',()=>{
  for(const text of ["'ByteMatchSource.looping_loop'","assert.equal(document.functions.length,6)","publicFunctions:5,wholeLedgers:13,coherentLedgers:7","'Whole byte-match source/byte certificate',functionCount","'Coherent byte-match bytes',functionCount,'callee-only'"])assert(harness.includes(text),text);
  assert(harness.includes("exports:names.map((name,functionId)=>({name,function:functionId}))"));
 });
+
+test('byte decoder semantic forgery pins one typed resolver body and preserves siblings',async()=>{
+ const {wrongByteArgumentDecoder:forge}=await import('./aeneas_byte_matches_checks.mjs');
+ const row='  | "ByteMatchSource.boundary", [(Value.byte p0)] => do return Value.uint (← _root_.ByteMatchSource.boundary p0)';
+ const other='  | "Other.f", [(Value.byte p0)] => do return Value.uint (← _root_.Other.f p0)';
+ const suffix='\ntheorem callee_eq0 (p0 : U8) : True := by trivial\n';const original=row+'\n'+other+suffix;
+ const changed=forge(original,'ByteMatchSource.boundary');assert.equal(changed,row.replace('boundary p0','boundary (0#u8)')+'\n'+other+suffix);
+ for(const text of [other,original+'\n'+row,original.replace('Value.byte p0','Value.uint p0'),changed])assert.throws(()=>forge(text,'ByteMatchSource.boundary'));
+ assert.throws(()=>forge(original,'Missing.f'));assert.throws(()=>forge(original,'bad"name'));
+ const harness=read('tools/aeneas_byte_matches.mjs');assert(harness.includes('BYTE DECODER DEFINITIONS TYPECHECKED'));assert(harness.includes("assert(existsSync(definitionObject))"));assert(harness.indexOf("invoke('wrong-decoder-typechecked'")<harness.indexOf("invoke('wrong-decoder'"));
+});
