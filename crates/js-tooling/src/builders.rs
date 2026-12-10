@@ -121,11 +121,6 @@ impl Expr {
         Self(ExprKind::ByteSliceLength(slice.clone()))
     }
     /// The successfully checked Number value, without exposing its binding.
-    /// Read only the fixed `length` property of a caller-admitted byte view.
-    /// View shape, ordinary-property semantics and stability remain caller facts.
-    pub fn byte_slice_length(slice: &Symbol) -> Self {
-        Self(ExprKind::ByteSliceLength(slice.clone()))
-    }
     pub fn index_value(index: &NumericIndex) -> Self {
         Self(ExprKind::IndexValue(index.clone()))
     }
