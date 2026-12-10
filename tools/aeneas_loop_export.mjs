@@ -22,12 +22,13 @@ const nativeEnv={...process.env,RUSTUP_TOOLCHAIN:readFileSync(join(root,'rust-to
 for(const key of ['DYLD_LIBRARY_PATH','DYLD_FALLBACK_LIBRARY_PATH','LD_LIBRARY_PATH'])delete nativeEnv[key];
 const run=(command,args,input,e=env)=>execFileSync(command,args,{cwd:root,env:e,input,encoding:'utf8'});
 const doc=join(out,'unit.json'),certificate=join(out,'Artifact.lean');
-run('lean',['-DwarningAsError=true','--run',join(root,'proof/ExportAeneasScalar.lean'),'LoopProofSource',loopNames.map(name=>'LoopProof.'+name).join(','),doc,certificate,'unit.json','--closed-calls']);
+run('lean',['-DwarningAsError=true','--run',join(root,'proof/RunAeneasScalar.lean'),'LoopProofSource',loopNames.map(name=>'LoopProof.'+name).join(','),doc,certificate,'unit.json','--closed-calls']);
 const proofArgs=['-j1','-M4096','-DElab.async=false','-DwarningAsError=true'];
 const check=()=>{const checked=spawnSync('lean',[...proofArgs,certificate],{cwd:root,env,encoding:'utf8'});return requireClosedCompletion(checked,readFileSync(certificate,'utf8'),'Whole loop certificate',JSON.parse(readFileSync(doc,'utf8')).functions.length)};
 process.stdout.write(check());
 const originalJSON=readFileSync(doc,'utf8'),originalCert=readFileSync(certificate,'utf8');
 assert.equal(JSON.parse(originalJSON).functions.length,24);
+process.stdout.write(run('node',[join(root,'tools/exporter_reuse.mjs'),root,out,'LoopProofSource','LoopProof','record','complex','--closed-calls','--refusal=record_loop']));
 function rejected(){requireKernelFalseClaim(spawnSync('lean',[...proofArgs,certificate],{cwd:root,env,encoding:'utf8'}),'Forged automatic loop source/byte certificate');}
 try{
  writeFileSync(doc,originalJSON+' ');rejected();writeFileSync(doc,originalJSON);
@@ -63,7 +64,7 @@ try{
 const refusedJSON=join(out,'public-product.json'),refusedCert=join(out,'PublicProduct.lean');
 assert.equal(existsSync(refusedJSON),false,'Public product JSON must not preexist');
 assert.equal(existsSync(refusedCert),false,'Public product certificate must not preexist');
-const refused=spawnSync('lean',['-DwarningAsError=true','--run',join(root,'proof/ExportAeneasScalar.lean'),'LoopProofSource','LoopProof.record_loop',refusedJSON,refusedCert,'public-product.json','--closed-calls'],{cwd:root,env,encoding:'utf8'});
+const refused=spawnSync('lean',['-DwarningAsError=true','--run',join(root,'proof/RunAeneasScalar.lean'),'LoopProofSource','LoopProof.record_loop',refusedJSON,refusedCert,'public-product.json','--closed-calls'],{cwd:root,env,encoding:'utf8'});
 requireAeneasExporterRejection(refused,'Public product signature',{kind:'public-product-signature'});
 assert.equal(existsSync(refusedJSON),false);assert.equal(existsSync(refusedCert),false);
 const manifest=join(out,'manifest.json'),module=join(out,'module.mjs');
@@ -110,7 +111,7 @@ writeFileSync(join(out,'cases.json'),JSON.stringify({requests,expected}));
 const predicateSource=join(root,'proof/AeneasPredicateSourceTests.lean');
 run('lean',[...proofArgs,`--root=${join(root,'proof')}`,'-o',join(out,'AeneasPredicateSourceTests.olean'),predicateSource]);
 const predicateJSON=join(out,'predicates.json'),predicateCert=join(out,'PredicateArtifact.lean');
-run('lean',['-DwarningAsError=true','--run',join(root,'proof/ExportAeneasScalar.lean'),'AeneasPredicateSourceTests','PredicateSource.predicate,PredicateSource.proposition',predicateJSON,predicateCert,'predicates.json','--closed-calls']);
+run('lean',['-DwarningAsError=true','--run',join(root,'proof/RunAeneasScalar.lean'),'AeneasPredicateSourceTests','PredicateSource.predicate,PredicateSource.proposition',predicateJSON,predicateCert,'predicates.json','--closed-calls']);
 {const checked=spawnSync('lean',[...proofArgs,predicateCert],{cwd:root,env,encoding:'utf8'});requireClosedCompletion(checked,readFileSync(predicateCert,'utf8'),'Whole predicate certificate',JSON.parse(readFileSync(predicateJSON,'utf8')).functions.length);process.stdout.write(checked.stdout);}
 const predicateText=readFileSync(predicateJSON,'utf8'),predicateProof=readFileSync(predicateCert,'utf8');
 const andTerm='(.branch (.atom (.param 0)) (.branch (.atom (.param 1)) (.ret .unit) .assertFail) .assertFail)';

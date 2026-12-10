@@ -1,0 +1,743 @@
+{
+  "scope": "Historical850 exact process diagnostics. Exporter55 byte-identical850; not fresh55 proof/timing evidence.",
+  "sourceRevision": "850a3d3eb9681aa7de832ca892950929e0070bf0",
+  "reportPath": "/private/tmp/rust-js-studio-proof/serial-audit-06/report.json",
+  "reportSha256": "0d141c0ab9dd8a5f5a2cb9f6e0bccd90d52e59cd98ea88c94e3585a81411a773",
+  "sourceHashes": [
+    {
+      "path": "proof/ExportAeneasScalar.lean",
+      "sha256": "02382a2c6d2b601e8b92e1e0067381f8a092b48b0c32ae5386f4ca249b9689ba",
+      "bytes": 64378
+    },
+    {
+      "path": "proof/RunAeneasScalar.lean",
+      "sha256": "62cd712bf02d2930d617880d85c44710b2a749ed6f5f4d9a904d0a40ea2bd1cd",
+      "bytes": 184
+    },
+    {
+      "path": "tools/exporter_reuse.mjs",
+      "sha256": "ba62f7431c5c292828d34b54f958b6835ca1154a22eb731225e0c2bfeecbaf23",
+      "bytes": 2932
+    }
+  ],
+  "rows": [
+    {
+      "id": "04ef6ac7-ddf1-44ba-ab00-06646bd897f3",
+      "command": "/private/tmp/rust-js-studio-proof/elan/toolchains/leanprover--lean4---v4.36.0/bin/lean",
+      "argv": [
+        "-DwarningAsError=true",
+        "--run",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/proof/RunAeneasScalar.lean",
+        "--batch",
+        "Counter",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/tmp/original_build/tmp31o57_rx/sequence/exporter-reuse/bad-0.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/tmp/original_build/tmp31o57_rx/sequence/exporter-reuse/bad-0-report.json"
+      ],
+      "cwd": "/private/tmp/rust-js-studio-proof/aeneas-bundle/backends/lean",
+      "status": 1,
+      "signal": null,
+      "failureCategory": "admission/batch-json-array",
+      "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderrSha256": "910e7f0f0ec9ce4f1f99beae31a66c44df7105d262c368b07c0253c45e7fd67a",
+      "streams": {
+        "stdout": "",
+        "stderr": "uncaught exception: expected JSON array, got 'null'\n"
+      },
+      "inputHash": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+      "inputSummary": {
+        "kind": "null",
+        "count": null,
+        "requestModules": []
+      },
+      "inputs": [
+        {
+          "path": "%SOURCE%/proof/RunAeneasScalar.lean",
+          "role": "lean-code",
+          "sha256": "62cd712bf02d2930d617880d85c44710b2a749ed6f5f4d9a904d0a40ea2bd1cd"
+        },
+        {
+          "path": "%TEMP:verify_compilation_unit.py/exporter_reuse.mjs:0%/sequence/Counter.lean",
+          "role": "lean-code",
+          "sha256": "c7137580f304c6eb43ed740c926140c961a7c5ff9044e6d505ea084a7b94e2be"
+        },
+        {
+          "path": "%TEMP:verify_compilation_unit.py/exporter_reuse.mjs:0%/sequence/exporter-reuse/bad-0.json",
+          "role": "exporter-batch",
+          "sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        }
+      ],
+      "imports": [
+        {
+          "module": "Counter",
+          "path": "%TEMP:verify_compilation_unit.py/exporter_reuse.mjs:0%/sequence/Counter.olean",
+          "sha256": "88af22ec70a9a67ecc8be0947d3e2e0bb0f307f023d2b6ee0bc06ab69bfd02f7"
+        },
+        {
+          "module": "ExportAeneasScalar",
+          "path": "%STAGE%/ExportAeneasScalar.olean",
+          "sha256": "20417be0c29d6ccae6237fd8d8fb579cb7c06a9a2beacf5eb3d8567bd82862ca"
+        }
+      ]
+    },
+    {
+      "id": "37bd14c1-2878-4cf1-a0e8-72883dd7c163",
+      "command": "/private/tmp/rust-js-studio-proof/elan/toolchains/leanprover--lean4---v4.36.0/bin/lean",
+      "argv": [
+        "-DwarningAsError=true",
+        "--run",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/proof/RunAeneasScalar.lean",
+        "--batch",
+        "Counter",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/tmp/original_build/tmp31o57_rx/sequence/exporter-reuse/bad-3.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/tmp/original_build/tmp31o57_rx/sequence/exporter-reuse/bad-3-report.json"
+      ],
+      "cwd": "/private/tmp/rust-js-studio-proof/aeneas-bundle/backends/lean",
+      "status": 1,
+      "signal": null,
+      "failureCategory": "admission/batch-shape-or-module",
+      "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderrSha256": "4ed336910e3a76186d5bd03777524902fc7ca3399dfe72142a8f4c51971e8b58",
+      "streams": {
+        "stdout": "",
+        "stderr": "uncaught exception: batch requires 1..256 requests for one source module\n"
+      },
+      "inputHash": "e37e910302e7c1332ab25abf0d351e11a96e3bcbd7446631290b3fbbad205174",
+      "inputSummary": {
+        "kind": "list",
+        "count": 2,
+        "requestModules": [
+          "Counter",
+          "Other"
+        ]
+      },
+      "inputs": [
+        {
+          "path": "%SOURCE%/proof/RunAeneasScalar.lean",
+          "role": "lean-code",
+          "sha256": "62cd712bf02d2930d617880d85c44710b2a749ed6f5f4d9a904d0a40ea2bd1cd"
+        },
+        {
+          "path": "%TEMP:verify_compilation_unit.py/exporter_reuse.mjs:0%/sequence/Counter.lean",
+          "role": "lean-code",
+          "sha256": "c7137580f304c6eb43ed740c926140c961a7c5ff9044e6d505ea084a7b94e2be"
+        },
+        {
+          "path": "%TEMP:verify_compilation_unit.py/exporter_reuse.mjs:0%/sequence/exporter-reuse/bad-3.json",
+          "role": "exporter-batch",
+          "sha256": "9a40d9d33109464aae46cad85bc7ecb7ffd4c8c92294300f94fc97ebe3e034ba"
+        }
+      ],
+      "imports": [
+        {
+          "module": "Counter",
+          "path": "%TEMP:verify_compilation_unit.py/exporter_reuse.mjs:0%/sequence/Counter.olean",
+          "sha256": "88af22ec70a9a67ecc8be0947d3e2e0bb0f307f023d2b6ee0bc06ab69bfd02f7"
+        },
+        {
+          "module": "ExportAeneasScalar",
+          "path": "%STAGE%/ExportAeneasScalar.olean",
+          "sha256": "20417be0c29d6ccae6237fd8d8fb579cb7c06a9a2beacf5eb3d8567bd82862ca"
+        }
+      ]
+    },
+    {
+      "id": "5d1d7be1-42b8-4253-b07d-a3963a3be3c6",
+      "command": "/private/tmp/rust-js-studio-proof/elan/toolchains/leanprover--lean4---v4.36.0/bin/lean",
+      "argv": [
+        "-DwarningAsError=true",
+        "--run",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/proof/RunAeneasScalar.lean",
+        "--batch",
+        "LoopProofSource",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/aeneas-loop-export/exporter-reuse/bad-1.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/aeneas-loop-export/exporter-reuse/bad-1-report.json"
+      ],
+      "cwd": "/private/tmp/rust-js-studio-proof/serial-audit-06/source",
+      "status": 1,
+      "signal": null,
+      "failureCategory": "admission/batch-shape-or-module",
+      "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderrSha256": "4ed336910e3a76186d5bd03777524902fc7ca3399dfe72142a8f4c51971e8b58",
+      "streams": {
+        "stdout": "",
+        "stderr": "uncaught exception: batch requires 1..256 requests for one source module\n"
+      },
+      "inputHash": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "inputSummary": {
+        "kind": "list",
+        "count": 0,
+        "requestModules": []
+      },
+      "inputs": [
+        {
+          "path": "%SOURCE%/proof/RunAeneasScalar.lean",
+          "role": "lean-code",
+          "sha256": "62cd712bf02d2930d617880d85c44710b2a749ed6f5f4d9a904d0a40ea2bd1cd"
+        },
+        {
+          "path": "%SOURCE%/target/aeneas-loop-export/exporter-reuse/bad-1.json",
+          "role": "exporter-batch",
+          "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        },
+        {
+          "path": "%SOURCE%/target/aeneas-loop-proof/LoopProofSource.lean",
+          "role": "lean-code",
+          "sha256": "73317b664a5bcc1199a790d906f8132b3522df4b1c24dccb5756aa664c6fdcc4"
+        }
+      ],
+      "imports": [
+        {
+          "module": "ExportAeneasScalar",
+          "path": "%STAGE%/ExportAeneasScalar.olean",
+          "sha256": "20417be0c29d6ccae6237fd8d8fb579cb7c06a9a2beacf5eb3d8567bd82862ca"
+        },
+        {
+          "module": "LoopProofSource",
+          "path": "%SOURCE%/target/aeneas-loop-proof/LoopProofSource.olean",
+          "sha256": "e89f80be2245ca065a48d2358b73ba15e737e763a1ef50ccf318cf157158fb8c"
+        }
+      ]
+    },
+    {
+      "id": "6f9af6b7-517e-4f98-999c-1469d1ebeec4",
+      "command": "/private/tmp/rust-js-studio-proof/elan/toolchains/leanprover--lean4---v4.36.0/bin/lean",
+      "argv": [
+        "-DwarningAsError=true",
+        "--run",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/proof/RunAeneasScalar.lean",
+        "--batch",
+        "Counter",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/tmp/original_build/tmp31o57_rx/sequence/exporter-reuse/bad-1.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/tmp/original_build/tmp31o57_rx/sequence/exporter-reuse/bad-1-report.json"
+      ],
+      "cwd": "/private/tmp/rust-js-studio-proof/aeneas-bundle/backends/lean",
+      "status": 1,
+      "signal": null,
+      "failureCategory": "admission/batch-shape-or-module",
+      "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderrSha256": "4ed336910e3a76186d5bd03777524902fc7ca3399dfe72142a8f4c51971e8b58",
+      "streams": {
+        "stdout": "",
+        "stderr": "uncaught exception: batch requires 1..256 requests for one source module\n"
+      },
+      "inputHash": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "inputSummary": {
+        "kind": "list",
+        "count": 0,
+        "requestModules": []
+      },
+      "inputs": [
+        {
+          "path": "%SOURCE%/proof/RunAeneasScalar.lean",
+          "role": "lean-code",
+          "sha256": "62cd712bf02d2930d617880d85c44710b2a749ed6f5f4d9a904d0a40ea2bd1cd"
+        },
+        {
+          "path": "%TEMP:verify_compilation_unit.py/exporter_reuse.mjs:0%/sequence/Counter.lean",
+          "role": "lean-code",
+          "sha256": "c7137580f304c6eb43ed740c926140c961a7c5ff9044e6d505ea084a7b94e2be"
+        },
+        {
+          "path": "%TEMP:verify_compilation_unit.py/exporter_reuse.mjs:0%/sequence/exporter-reuse/bad-1.json",
+          "role": "exporter-batch",
+          "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        }
+      ],
+      "imports": [
+        {
+          "module": "Counter",
+          "path": "%TEMP:verify_compilation_unit.py/exporter_reuse.mjs:0%/sequence/Counter.olean",
+          "sha256": "88af22ec70a9a67ecc8be0947d3e2e0bb0f307f023d2b6ee0bc06ab69bfd02f7"
+        },
+        {
+          "module": "ExportAeneasScalar",
+          "path": "%STAGE%/ExportAeneasScalar.olean",
+          "sha256": "20417be0c29d6ccae6237fd8d8fb579cb7c06a9a2beacf5eb3d8567bd82862ca"
+        }
+      ]
+    },
+    {
+      "id": "b04cc55b-bf2d-48f2-9524-854f82325b32",
+      "command": "/private/tmp/rust-js-studio-proof/elan/toolchains/leanprover--lean4---v4.36.0/bin/lean",
+      "argv": [
+        "-DwarningAsError=true",
+        "--run",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/proof/RunAeneasScalar.lean",
+        "--batch",
+        "LoopProofSource",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/aeneas-loop-export/exporter-reuse/bad-2.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/aeneas-loop-export/exporter-reuse/bad-2-report.json"
+      ],
+      "cwd": "/private/tmp/rust-js-studio-proof/serial-audit-06/source",
+      "status": 1,
+      "signal": null,
+      "failureCategory": "admission/batch-shape-or-module",
+      "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderrSha256": "4ed336910e3a76186d5bd03777524902fc7ca3399dfe72142a8f4c51971e8b58",
+      "streams": {
+        "stdout": "",
+        "stderr": "uncaught exception: batch requires 1..256 requests for one source module\n"
+      },
+      "inputHash": "415069a9ba30b55688d6c0636041c046996fd3be723892eb06ad71bd7286de9a",
+      "inputSummary": {
+        "kind": "list",
+        "count": 257,
+        "requestModules": [
+          "LoopProofSource"
+        ]
+      },
+      "inputs": [
+        {
+          "path": "%SOURCE%/proof/RunAeneasScalar.lean",
+          "role": "lean-code",
+          "sha256": "62cd712bf02d2930d617880d85c44710b2a749ed6f5f4d9a904d0a40ea2bd1cd"
+        },
+        {
+          "path": "%SOURCE%/target/aeneas-loop-export/exporter-reuse/bad-2.json",
+          "role": "exporter-batch",
+          "sha256": "023ae1cdaad813c2fb1d70495d3f9a9e31e392a2d49b5c6e8de06d8efb264db5"
+        },
+        {
+          "path": "%SOURCE%/target/aeneas-loop-proof/LoopProofSource.lean",
+          "role": "lean-code",
+          "sha256": "73317b664a5bcc1199a790d906f8132b3522df4b1c24dccb5756aa664c6fdcc4"
+        }
+      ],
+      "imports": [
+        {
+          "module": "ExportAeneasScalar",
+          "path": "%STAGE%/ExportAeneasScalar.olean",
+          "sha256": "20417be0c29d6ccae6237fd8d8fb579cb7c06a9a2beacf5eb3d8567bd82862ca"
+        },
+        {
+          "module": "LoopProofSource",
+          "path": "%SOURCE%/target/aeneas-loop-proof/LoopProofSource.olean",
+          "sha256": "e89f80be2245ca065a48d2358b73ba15e737e763a1ef50ccf318cf157158fb8c"
+        }
+      ]
+    },
+    {
+      "id": "e681bf75-8021-4aad-be72-7aff46e1e961",
+      "command": "/private/tmp/rust-js-studio-proof/elan/toolchains/leanprover--lean4---v4.36.0/bin/lean",
+      "argv": [
+        "-DwarningAsError=true",
+        "--run",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/proof/RunAeneasScalar.lean",
+        "--batch",
+        "LoopProofSource",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/aeneas-loop-export/exporter-reuse/bad-0.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/aeneas-loop-export/exporter-reuse/bad-0-report.json"
+      ],
+      "cwd": "/private/tmp/rust-js-studio-proof/serial-audit-06/source",
+      "status": 1,
+      "signal": null,
+      "failureCategory": "admission/batch-json-array",
+      "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderrSha256": "910e7f0f0ec9ce4f1f99beae31a66c44df7105d262c368b07c0253c45e7fd67a",
+      "streams": {
+        "stdout": "",
+        "stderr": "uncaught exception: expected JSON array, got 'null'\n"
+      },
+      "inputHash": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+      "inputSummary": {
+        "kind": "null",
+        "count": null,
+        "requestModules": []
+      },
+      "inputs": [
+        {
+          "path": "%SOURCE%/proof/RunAeneasScalar.lean",
+          "role": "lean-code",
+          "sha256": "62cd712bf02d2930d617880d85c44710b2a749ed6f5f4d9a904d0a40ea2bd1cd"
+        },
+        {
+          "path": "%SOURCE%/target/aeneas-loop-export/exporter-reuse/bad-0.json",
+          "role": "exporter-batch",
+          "sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        },
+        {
+          "path": "%SOURCE%/target/aeneas-loop-proof/LoopProofSource.lean",
+          "role": "lean-code",
+          "sha256": "73317b664a5bcc1199a790d906f8132b3522df4b1c24dccb5756aa664c6fdcc4"
+        }
+      ],
+      "imports": [
+        {
+          "module": "ExportAeneasScalar",
+          "path": "%STAGE%/ExportAeneasScalar.olean",
+          "sha256": "20417be0c29d6ccae6237fd8d8fb579cb7c06a9a2beacf5eb3d8567bd82862ca"
+        },
+        {
+          "module": "LoopProofSource",
+          "path": "%SOURCE%/target/aeneas-loop-proof/LoopProofSource.olean",
+          "sha256": "e89f80be2245ca065a48d2358b73ba15e737e763a1ef50ccf318cf157158fb8c"
+        }
+      ]
+    },
+    {
+      "id": "f240e8df-757e-4ba2-9c83-e909de24d139",
+      "command": "/private/tmp/rust-js-studio-proof/elan/toolchains/leanprover--lean4---v4.36.0/bin/lean",
+      "argv": [
+        "-DwarningAsError=true",
+        "--run",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/proof/RunAeneasScalar.lean",
+        "--batch",
+        "LoopProofSource",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/aeneas-loop-export/exporter-reuse/bad-3.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/target/aeneas-loop-export/exporter-reuse/bad-3-report.json"
+      ],
+      "cwd": "/private/tmp/rust-js-studio-proof/serial-audit-06/source",
+      "status": 1,
+      "signal": null,
+      "failureCategory": "admission/batch-shape-or-module",
+      "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderrSha256": "4ed336910e3a76186d5bd03777524902fc7ca3399dfe72142a8f4c51971e8b58",
+      "streams": {
+        "stdout": "",
+        "stderr": "uncaught exception: batch requires 1..256 requests for one source module\n"
+      },
+      "inputHash": "f5b67cb6c5bd76d99c1eca3a8b492a55bdb38426a50ff84f059720476133f097",
+      "inputSummary": {
+        "kind": "list",
+        "count": 2,
+        "requestModules": [
+          "LoopProofSource",
+          "Other"
+        ]
+      },
+      "inputs": [
+        {
+          "path": "%SOURCE%/proof/RunAeneasScalar.lean",
+          "role": "lean-code",
+          "sha256": "62cd712bf02d2930d617880d85c44710b2a749ed6f5f4d9a904d0a40ea2bd1cd"
+        },
+        {
+          "path": "%SOURCE%/target/aeneas-loop-export/exporter-reuse/bad-3.json",
+          "role": "exporter-batch",
+          "sha256": "259e783b1b1f8e02e6cdfaaeac6c6d9258af2a50d919868f6e3f86339529093b"
+        },
+        {
+          "path": "%SOURCE%/target/aeneas-loop-proof/LoopProofSource.lean",
+          "role": "lean-code",
+          "sha256": "73317b664a5bcc1199a790d906f8132b3522df4b1c24dccb5756aa664c6fdcc4"
+        }
+      ],
+      "imports": [
+        {
+          "module": "ExportAeneasScalar",
+          "path": "%STAGE%/ExportAeneasScalar.olean",
+          "sha256": "20417be0c29d6ccae6237fd8d8fb579cb7c06a9a2beacf5eb3d8567bd82862ca"
+        },
+        {
+          "module": "LoopProofSource",
+          "path": "%SOURCE%/target/aeneas-loop-proof/LoopProofSource.olean",
+          "sha256": "e89f80be2245ca065a48d2358b73ba15e737e763a1ef50ccf318cf157158fb8c"
+        }
+      ]
+    },
+    {
+      "id": "f8c7840d-d267-489f-8c88-d498f4049a5f",
+      "command": "/private/tmp/rust-js-studio-proof/elan/toolchains/leanprover--lean4---v4.36.0/bin/lean",
+      "argv": [
+        "-DwarningAsError=true",
+        "--run",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/source/proof/RunAeneasScalar.lean",
+        "--batch",
+        "Counter",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/tmp/original_build/tmp31o57_rx/sequence/exporter-reuse/bad-2.json",
+        "/private/tmp/rust-js-studio-proof/serial-audit-06/tmp/original_build/tmp31o57_rx/sequence/exporter-reuse/bad-2-report.json"
+      ],
+      "cwd": "/private/tmp/rust-js-studio-proof/aeneas-bundle/backends/lean",
+      "status": 1,
+      "signal": null,
+      "failureCategory": "admission/batch-shape-or-module",
+      "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderrSha256": "4ed336910e3a76186d5bd03777524902fc7ca3399dfe72142a8f4c51971e8b58",
+      "streams": {
+        "stdout": "",
+        "stderr": "uncaught exception: batch requires 1..256 requests for one source module\n"
+      },
+      "inputHash": "1d312a4e08b9b3ff01092f12126fee1ada4fe904722adc2b0f39f8775046e113",
+      "inputSummary": {
+        "kind": "list",
+        "count": 257,
+        "requestModules": [
+          "Counter"
+        ]
+      },
+      "inputs": [
+        {
+          "path": "%SOURCE%/proof/RunAeneasScalar.lean",
+          "role": "lean-code",
+          "sha256": "62cd712bf02d2930d617880d85c44710b2a749ed6f5f4d9a904d0a40ea2bd1cd"
+        },
+        {
+          "path": "%TEMP:verify_compilation_unit.py/exporter_reuse.mjs:0%/sequence/Counter.lean",
+          "role": "lean-code",
+          "sha256": "c7137580f304c6eb43ed740c926140c961a7c5ff9044e6d505ea084a7b94e2be"
+        },
+        {
+          "path": "%TEMP:verify_compilation_unit.py/exporter_reuse.mjs:0%/sequence/exporter-reuse/bad-2.json",
+          "role": "exporter-batch",
+          "sha256": "6e7ec01cbb44893ec50ca527abd40fd3d00048100357602331b321441084a99b"
+        }
+      ],
+      "imports": [
+        {
+          "module": "Counter",
+          "path": "%TEMP:verify_compilation_unit.py/exporter_reuse.mjs:0%/sequence/Counter.olean",
+          "sha256": "88af22ec70a9a67ecc8be0947d3e2e0bb0f307f023d2b6ee0bc06ab69bfd02f7"
+        },
+        {
+          "module": "ExportAeneasScalar",
+          "path": "%STAGE%/ExportAeneasScalar.olean",
+          "sha256": "20417be0c29d6ccae6237fd8d8fb579cb7c06a9a2beacf5eb3d8567bd82862ca"
+        }
+      ]
+    }
+  ],
+  "source55": "a5680a26813ea3585d47927a60734980c14076f4",
+  "source55ExporterIdentical850": true,
+  "currentExporterHash": "02382a2c6d2b601e8b92e1e0067381f8a092b48b0c32ae5386f4ca249b9689ba",
+  "retainedPublicProductReport": {
+    "scope": "Retained55 same-checkout report, not a newly executed process/kernel check.",
+    "reportHash": "ee74dbc55b4585029ab0128ff661f4f65aa91279a46c5ebdd5569430ba62abed",
+    "requestsHash": "e5ac9078cee4328c610e01f2a2e211ff92da68d2f4a094d0fee6ffb327c21070",
+    "report": [
+      {
+        "error": "",
+        "exit_code": 0
+      },
+      {
+        "error": "public product signatures are outside current admission",
+        "exit_code": 1
+      },
+      {
+        "error": "",
+        "exit_code": 0
+      }
+    ],
+    "requests": [
+      [
+        "LoopProofSource",
+        "LoopProof.record",
+        "/Users/jonathankingston/.codex/worktrees/shared-backend-exporter-reuse/rust-js-verified-emitter/target/aeneas-loop-export/exporter-reuse/0.json",
+        "/Users/jonathankingston/.codex/worktrees/shared-backend-exporter-reuse/rust-js-verified-emitter/target/aeneas-loop-export/exporter-reuse/0.lean",
+        "0.json",
+        "--closed-calls"
+      ],
+      [
+        "LoopProofSource",
+        "LoopProof.record_loop",
+        "/Users/jonathankingston/.codex/worktrees/shared-backend-exporter-reuse/rust-js-verified-emitter/target/aeneas-loop-export/exporter-reuse/1.json",
+        "/Users/jonathankingston/.codex/worktrees/shared-backend-exporter-reuse/rust-js-verified-emitter/target/aeneas-loop-export/exporter-reuse/1.lean",
+        "1.json",
+        "--closed-calls"
+      ],
+      [
+        "LoopProofSource",
+        "LoopProof.complex",
+        "/Users/jonathankingston/.codex/worktrees/shared-backend-exporter-reuse/rust-js-verified-emitter/target/aeneas-loop-export/exporter-reuse/2.json",
+        "/Users/jonathankingston/.codex/worktrees/shared-backend-exporter-reuse/rust-js-verified-emitter/target/aeneas-loop-export/exporter-reuse/2.lean",
+        "2.json",
+        "--closed-calls"
+      ]
+    ]
+  },
+  "fresh55": {
+    "label": "fresh bounded original55 exporter calibration; retained source/dependencies, no fresh extraction or timing evidence",
+    "sourceRevision": "a5680a26813ea3585d47927a60734980c14076f4",
+    "exporterSourceSha256": "02382a2c6d2b601e8b92e1e0067381f8a092b48b0c32ae5386f4ca249b9689ba",
+    "driverSourceSha256": "62cd712bf02d2930d617880d85c44710b2a749ed6f5f4d9a904d0a40ea2bd1cd",
+    "guardSourceSha256": "95cc0ccc125293e9a8c00158f485aa509e75bbb72a006fbad3a345f7e38c5bbb",
+    "exporterOleanSha256": "0af61a351368ab82be13cf0e80e60441b79bc3091cf1c472099ef85c8ed0cb2b",
+    "retainedSourceModule": {
+      "sourceSha256": "73317b664a5bcc1199a790d906f8132b3522df4b1c24dccb5756aa664c6fdcc4",
+      "oleanSha256": "e89f80be2245ca065a48d2358b73ba15e737e763a1ef50ccf318cf157158fb8c"
+    },
+    "cachedDependencies": {
+      "AeneasScalar.olean": {
+        "readOnlyCachedOleanSha256": "f9d600b3587424d2063ba31f548d6dea2817820825608a5c0d0256a53f0781e4",
+        "sourceSha256": "04fc05506692e9955cf3035a28d4ece74e449abae4965af6921527da1d7f339b"
+      },
+      "AeneasLoopState.olean": {
+        "readOnlyCachedOleanSha256": "f4d0d396f8bbf0779d9615d6160946bf4a2c6e62f1406eabdb14b7f7f89d1307",
+        "sourceSha256": "3bbe6ae9c7b5804855c2469976426348ddc908b2be96076a3fea03711cd647bd"
+      },
+      "AeneasLoopResult.olean": {
+        "readOnlyCachedOleanSha256": "187ad1409f8e0b95e6e4fd5b3a582301799b89cb0876a923d2d13b173dd74aee",
+        "sourceSha256": "46388e5b6bd8473eeb4f19e4365cbb04a6b408f70242de685b99302cbdc9fb02"
+      },
+      "AeneasCalls.olean": {
+        "readOnlyCachedOleanSha256": "f549a283469f59a2eb2cac9ada97d8e244bba8e079fa7e5399eabc38f64b0874",
+        "sourceSha256": "c4dfac6c303b4925f72bfecee15a153aceeded696d607d02f2d2c04f4ad6442d"
+      },
+      "AeneasEncoding.olean": {
+        "readOnlyCachedOleanSha256": "554d3f46c0fafff00a9a4111277ff660e42481954dd2ecb4bef42b5c09d6aaa6",
+        "sourceSha256": "4d1962fc187e1653fe9ac8731510fdac1c8aadb709ac04c00b25c730af36acbd"
+      },
+      "AeneasNominal.olean": {
+        "readOnlyCachedOleanSha256": "e011981719ac9551ea81736be8f1a4adc13da221adbcfc0208189c28121c5fff",
+        "sourceSha256": "d7942eaef0371097c88b24b7eddef92bc408862c33fd731f69bf62d7ee072354"
+      },
+      "AeneasFunctionalLoops.olean": {
+        "readOnlyCachedOleanSha256": "f36182a5c89d64305316501220d2f35d8c73d6f46303262f40bfe26f89e0710a",
+        "sourceSha256": "edef73558f2cd718f298498eb19be99047d9ee0abd3ae92caa1036172473b1a0"
+      },
+      "AeneasScalarTactics.olean": {
+        "readOnlyCachedOleanSha256": "167c82ad294dff21484e50ef426e6e2a44b0ef49aaf82740ff5e0ba6de74a9a3",
+        "sourceSha256": "d377fe1f1be6f5e814b6bae5e14ade55e1bf12ed43701d22586a591fd8d52a3e"
+      }
+    },
+    "processes": [
+      {
+        "label": "compile-exporter",
+        "argv": [
+          "lean",
+          "-j1",
+          "-M8192",
+          "-DElab.async=false",
+          "-DwarningAsError=true",
+          "--root=/Users/jonathankingston/.codex/worktrees/exporter-reuse-refusals/rust-js-verified-emitter/proof",
+          "-o",
+          "/private/tmp/pr55-reuse-fresh-01/ExportAeneasScalar.olean",
+          "/Users/jonathankingston/.codex/worktrees/exporter-reuse-refusals/rust-js-verified-emitter/proof/ExportAeneasScalar.lean"
+        ],
+        "cwd": "/private/tmp/pr55-reuse-fresh-01",
+        "status": 0,
+        "stdout": "",
+        "stderr": ""
+      },
+      {
+        "label": "missing-batch",
+        "argv": [
+          "lean",
+          "-DwarningAsError=true",
+          "--run",
+          "/Users/jonathankingston/.codex/worktrees/exporter-reuse-refusals/rust-js-verified-emitter/proof/RunAeneasScalar.lean",
+          "--batch",
+          "LoopProofSource",
+          "/private/tmp/pr55-reuse-fresh-01/requests.json",
+          "/private/tmp/pr55-reuse-fresh-01/report.json"
+        ],
+        "cwd": "/private/tmp/pr55-reuse-fresh-01",
+        "status": 0,
+        "stdout": "",
+        "stderr": ""
+      }
+    ],
+    "missingReport": [
+      {
+        "error": "",
+        "exit_code": 0
+      },
+      {
+        "error": "Unknown constant `LoopProof.missing_reuse_fixture`",
+        "exit_code": 1
+      },
+      {
+        "error": "",
+        "exit_code": 0
+      }
+    ],
+    "missingRequests": [
+      [
+        "LoopProofSource",
+        "LoopProof.bump",
+        "/private/tmp/pr55-reuse-fresh-01/0.json",
+        "/private/tmp/pr55-reuse-fresh-01/0.lean",
+        "0.json"
+      ],
+      [
+        "LoopProofSource",
+        "LoopProof.missing_reuse_fixture",
+        "/private/tmp/pr55-reuse-fresh-01/1.json",
+        "/private/tmp/pr55-reuse-fresh-01/1.lean",
+        "1.json"
+      ],
+      [
+        "LoopProofSource",
+        "LoopProof.bump",
+        "/private/tmp/pr55-reuse-fresh-01/2.json",
+        "/private/tmp/pr55-reuse-fresh-01/2.lean",
+        "2.json"
+      ]
+    ],
+    "harnessProcesses": [
+      {
+        "label": "missing",
+        "argv": [
+          "node",
+          "/Users/jonathankingston/.codex/worktrees/exporter-reuse-refusals/rust-js-verified-emitter/tools/exporter_reuse.mjs",
+          "/Users/jonathankingston/.codex/worktrees/exporter-reuse-refusals/rust-js-verified-emitter",
+          "/private/tmp/pr55-reuse-fresh-01/missing",
+          "LoopProofSource",
+          "LoopProof",
+          "bump",
+          "bump"
+        ],
+        "cwd": "/private/tmp/pr55-reuse-fresh-01",
+        "status": 0,
+        "stdout": "'AeneasScalarArtifact.source_eq' depends on axioms: [propext, Classical.choice, Quot.sound]\n'AeneasScalarArtifact.source_eq' depends on axioms: [propext, Classical.choice, Quot.sound]\nExporter source, compiled-single and shared-environment batch outputs match exactly; isolated kernel checks, failure recovery and batch admission checks passed.\n",
+        "stderr": ""
+      },
+      {
+        "label": "product",
+        "argv": [
+          "node",
+          "/Users/jonathankingston/.codex/worktrees/exporter-reuse-refusals/rust-js-verified-emitter/tools/exporter_reuse.mjs",
+          "/Users/jonathankingston/.codex/worktrees/exporter-reuse-refusals/rust-js-verified-emitter",
+          "/private/tmp/pr55-reuse-fresh-01/product",
+          "LoopProofSource",
+          "LoopProof",
+          "record",
+          "complex",
+          "--closed-calls",
+          "--refusal=record_loop"
+        ],
+        "cwd": "/private/tmp/pr55-reuse-fresh-01",
+        "status": 0,
+        "stdout": "'AeneasCallsArtifact.source_eq0' depends on axioms: [propext, Classical.choice, Quot.sound]\n'AeneasCallsArtifact.source_eq1' depends on axioms: [propext, Classical.choice, Quot.sound]\n'AeneasCallsArtifact.json_matches' depends on axioms: [propext, Classical.choice, Quot.sound]\n'AeneasCallsArtifact.source_eq0' depends on axioms: [propext, Classical.choice, Quot.sound]\n'AeneasCallsArtifact.source_eq1' depends on axioms: [propext, Classical.choice, Quot.sound]\n'AeneasCallsArtifact.source_eq2' depends on axioms: [propext, Classical.choice, Quot.sound]\n'AeneasCallsArtifact.json_matches' depends on axioms: [propext, Classical.choice, Quot.sound]\nExporter source, compiled-single and shared-environment batch outputs match exactly; isolated kernel checks, failure recovery and batch admission checks passed.\n",
+        "stderr": ""
+      }
+    ],
+    "harnessReports": {
+      "missing": [
+        {
+          "error": "",
+          "exit_code": 0
+        },
+        {
+          "error": "Unknown constant `LoopProof.missing_reuse_fixture`",
+          "exit_code": 1
+        },
+        {
+          "error": "",
+          "exit_code": 0
+        }
+      ],
+      "product": [
+        {
+          "error": "",
+          "exit_code": 0
+        },
+        {
+          "error": "public product signatures are outside current admission",
+          "exit_code": 1
+        },
+        {
+          "error": "",
+          "exit_code": 0
+        }
+      ]
+    },
+    "independentPositiveKernelChecks": 4,
+    "kernelArgs": [
+      "-j1",
+      "-M4096",
+      "-DElab.async=false",
+      "-DwarningAsError=true"
+    ],
+    "malformedProcessControls": 8
+  }
+}
