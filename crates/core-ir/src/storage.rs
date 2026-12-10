@@ -80,14 +80,20 @@ struct Node {
 pub struct RecordStorage {
     owner: Arc<()>,
     layouts: Arc<[RecordLayout]>,
+    enums: Arc<[crate::EnumLayout]>,
     profile: PointerWidth,
     nodes: Vec<Node>,
 }
 impl RecordStorage {
-    pub(crate) fn new(layouts: Arc<[RecordLayout]>, profile: PointerWidth) -> Self {
+    pub(crate) fn new(
+        layouts: Arc<[RecordLayout]>,
+        enums: Arc<[crate::EnumLayout]>,
+        profile: PointerWidth,
+    ) -> Self {
         Self {
             owner: Arc::new(()),
             layouts,
+            enums,
             profile,
             nodes: vec![],
         }
@@ -103,8 +109,15 @@ impl RecordStorage {
             access,
         }
     }
-    pub(crate) fn is_for(&self, layouts: &Arc<[RecordLayout]>, profile: PointerWidth) -> bool {
-        Arc::ptr_eq(&self.layouts, layouts) && self.profile == profile
+    pub(crate) fn is_for(
+        &self,
+        layouts: &Arc<[RecordLayout]>,
+        enums: &Arc<[crate::EnumLayout]>,
+        profile: PointerWidth,
+    ) -> bool {
+        Arc::ptr_eq(&self.layouts, layouts)
+            && Arc::ptr_eq(&self.enums, enums)
+            && self.profile == profile
     }
     pub(crate) fn validate_handle(&self, handle: &RecordHandle) -> Result<(), StorageError> {
         self.node(handle).map(|_| ())
@@ -141,10 +154,12 @@ impl RecordStorage {
         Ok(())
     }
     fn check(&self, value: &Value, ty: Type) -> Result<(), StorageError> {
-        crate::records::check_value(value, ty, &self.layouts, self.profile).map_err(|e| match e {
-            crate::records::ValueError::Shape => StorageError::ValueShape,
-            crate::records::ValueError::Range => StorageError::ValueRange,
-        })
+        crate::records::check_value(value, ty, &self.layouts, &self.enums, self.profile).map_err(
+            |e| match e {
+                crate::records::ValueError::Shape => StorageError::ValueShape,
+                crate::records::ValueError::Range => StorageError::ValueRange,
+            },
+        )
     }
     // Validate before calling. Each by-value occurrence gets fresh nodes, even
     // when the immutable input happens to share Arc storage.
@@ -175,7 +190,8 @@ impl RecordStorage {
                     | Value::Bool(_)
                     | Value::UInt { .. }
                     | Value::String(_)
-                    | Value::Vector { .. }) => Field::Scalar(scalar.clone()),
+                    | Value::Vector { .. }
+                    | Value::Enum { .. }) => Field::Scalar(scalar.clone()),
                 });
             }
             self.nodes[slot].fields = fields;
@@ -270,7 +286,8 @@ impl RecordStorage {
             | Value::Bool(_)
             | Value::UInt { .. }
             | Value::String(_)
-            | Value::Vector { .. }) => Field::Scalar(scalar),
+            | Value::Vector { .. }
+            | Value::Enum { .. }) => Field::Scalar(scalar),
         };
         self.nodes[handle.slot].fields[field] = field_value;
         Ok(())

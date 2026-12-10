@@ -12,6 +12,7 @@ fn record_json(
         Value::Vector { .. } => {
             return Err("vector results require a separate diagnostic ABI".into());
         }
+        Value::Enum { .. } => return Err("enum results require a separate diagnostic ABI".into()),
         Value::ByteSlice(_) => {
             return Err("byte slice results require a separate diagnostic ABI".into());
         }
@@ -110,6 +111,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             Ok(Value::Vector { .. }) => {
                 return Err("vector results require a separate diagnostic ABI".into());
+            }
+            Ok(Value::Enum { .. }) => {
+                return Err("enum results require a separate diagnostic ABI".into());
             }
             Ok(Value::ByteSlice(_)) => {
                 return Err("byte slice results require a separate diagnostic ABI".into());

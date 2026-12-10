@@ -661,5 +661,9 @@ pub(crate) fn lower_program(bytes: &[u8], roots: &[String]) -> Result<crate::com
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(crate::compilation::Program { functions, records })
+    Ok(crate::compilation::Program {
+        functions,
+        records,
+        enums: vec![],
+    })
 }

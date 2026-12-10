@@ -1,5 +1,5 @@
 //! Nominal immutable record layouts and structural value admission.
-use crate::{PointerWidth, Type, Value, VectorElement};
+use crate::{EnumLayout, PointerWidth, Type, Value, VectorElement};
 use std::{collections::BTreeSet, sync::Arc};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct RecordId(pub usize);
@@ -119,6 +119,7 @@ pub(crate) fn check_value(
     value: &Value,
     expected: Type,
     layouts: &[RecordLayout],
+    enums: &[EnumLayout],
     profile: PointerWidth,
 ) -> Result<(), ValueError> {
     let mut work = vec![(value, expected)];
@@ -152,6 +153,15 @@ pub(crate) fn check_value(
             }
             Value::Vector { element, elements } => {
                 work.extend(elements.iter().map(|value| (value, element.ty())));
+            }
+            Value::Enum {
+                layout,
+                discriminant,
+            } => {
+                let declared = enums.get(layout.0).ok_or(ValueError::Shape)?;
+                if !declared.discriminants.contains(discriminant) {
+                    return Err(ValueError::Range);
+                }
             }
             Value::RecordRef(_) => return Err(ValueError::Shape),
             Value::Str(_) | Value::String(_) | Value::Bool(_) | Value::Unit => {}

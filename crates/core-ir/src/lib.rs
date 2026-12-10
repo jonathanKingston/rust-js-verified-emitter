@@ -62,6 +62,7 @@ pub enum Type {
     String,
     /// Homogeneous owned value. Element aliases and mutation are outside this model.
     Vector(VectorElement),
+    Enum(EnumId),
     RecordRef {
         record: RecordId,
         access: RecordAccess,
@@ -79,6 +80,10 @@ pub enum Value {
     Vector {
         element: VectorElement,
         elements: Arc<[Value]>,
+    },
+    Enum {
+        layout: EnumId,
+        discriminant: u32,
     },
     RecordRef(RecordHandle),
     Record(RecordValue),
@@ -108,6 +113,7 @@ impl Value {
             Self::Str(_) => Type::Str,
             Self::String(_) => Type::String,
             Self::Vector { element, .. } => Type::Vector(*element),
+            Self::Enum { layout, .. } => Type::Enum(*layout),
             Self::UInt { ty, .. } => Type::UInt(*ty),
             Self::Bool(_) => Type::Bool,
             Self::Unit => Type::Unit,
@@ -126,6 +132,7 @@ impl Value {
             Self::ByteSlice(_)
             | Self::String(_)
             | Self::Vector { .. }
+            | Self::Enum { .. }
             | Self::RecordRef(_)
             | Self::Record(_) => false,
         }
@@ -168,6 +175,11 @@ pub enum Trap {
 
 #[derive(Debug, Clone)]
 pub enum Operation {
+    EnumConstruct {
+        layout: EnumId,
+        discriminant: u32,
+    },
+    EnumDiscriminant(ValueId),
     VectorEmpty(VectorElement),
     StringFromStr(ValueId),
     StringAsStr(ValueId),
@@ -293,6 +305,12 @@ pub enum ValidationError {
         field: usize,
     },
     UnknownFunction(FunctionId),
+    UnknownEnum(EnumId),
+    UnknownEnumDiscriminant {
+        layout: EnumId,
+        discriminant: u32,
+    },
+    ExpectedEnum(ValueId),
     CallArity {
         function: FunctionId,
         expected: usize,
@@ -330,6 +348,7 @@ pub struct ValidatedFunction {
     function: Function,
     profile: PointerWidth,
     records: Arc<[RecordLayout]>,
+    enums: Arc<[EnumLayout]>,
     types: Vec<BTreeMap<ValueId, Type>>,
 }
 impl Function {
@@ -338,13 +357,14 @@ impl Function {
     /// Cyclic edges preserve typed transfers but do not establish termination.
     /// Reference execution uses an explicit budget; calls require closed-unit validation.
     pub fn validate(self, profile: PointerWidth) -> Result<ValidatedFunction, ValidationError> {
-        self.validate_in(profile, &[], &Arc::from([]))
+        self.validate_in(profile, &[], &Arc::from([]), &Arc::from([]))
     }
     fn validate_in(
         self,
         profile: PointerWidth,
         signatures: &[Signature],
         records: &Arc<[RecordLayout]>,
+        enums: &Arc<[EnumLayout]>,
     ) -> Result<ValidatedFunction, ValidationError> {
         let check_type = |ty: Type| -> Result<(), ValidationError> {
             if let Type::Record(id)
@@ -354,6 +374,11 @@ impl Function {
                 records
                     .get(id.0)
                     .ok_or(ValidationError::UnknownRecord(id))?;
+            }
+            if let Type::Enum(layout) = ty
+                && layout.0 >= enums.len()
+            {
+                return Err(ValidationError::UnknownEnum(layout));
             }
             Ok(())
         };
@@ -380,8 +405,14 @@ impl Function {
                 bind(&mut defined, &mut local, id, ty)?;
             }
             for instruction in &block.instructions {
-                let ty =
-                    operation_type(&instruction.operation, &local, profile, signatures, records)?;
+                let ty = operation_type(
+                    &instruction.operation,
+                    &local,
+                    profile,
+                    signatures,
+                    records,
+                    enums,
+                )?;
                 check_type(ty)?;
                 bind(&mut defined, &mut local, instruction.result, ty)?;
             }
@@ -414,6 +445,7 @@ impl Function {
             function: self,
             profile,
             records: Arc::clone(records),
+            enums: Arc::clone(enums),
             types,
         })
     }
@@ -479,8 +511,30 @@ fn operation_type(
     profile: PointerWidth,
     signatures: &[Signature],
     records: &[RecordLayout],
+    enums: &[EnumLayout],
 ) -> Result<Type, ValidationError> {
     Ok(match *op {
+        Operation::EnumConstruct {
+            layout,
+            discriminant,
+        } => {
+            let declared = enums
+                .get(layout.0)
+                .ok_or(ValidationError::UnknownEnum(layout))?;
+            if !declared.discriminants.contains(&discriminant) {
+                return Err(ValidationError::UnknownEnumDiscriminant {
+                    layout,
+                    discriminant,
+                });
+            }
+            Type::Enum(layout)
+        }
+        Operation::EnumDiscriminant(value) => {
+            if !matches!(lookup(local, value)?, Type::Enum(_)) {
+                return Err(ValidationError::ExpectedEnum(value));
+            }
+            Type::UInt(UInt::U32)
+        }
         Operation::VectorEmpty(element) => {
             if let VectorElement::Record(id) = element {
                 records
@@ -669,6 +723,7 @@ fn operation_type(
                     | Type::Str
                     | Type::String
                     | Type::Vector(_)
+                    | Type::Enum(_)
                     | Type::Record(_)
                     | Type::RecordRef { .. }
             ) {
@@ -886,7 +941,13 @@ impl<'a> Frame<'a> {
                     .map_err(ExecutionError::Storage)?;
                 continue;
             }
-            match records::check_value(value, expected, &function.records, function.profile) {
+            match records::check_value(
+                value,
+                expected,
+                &function.records,
+                &function.enums,
+                function.profile,
+            ) {
                 Ok(()) => {}
                 Err(records::ValueError::Range) => {
                     return Err(ExecutionError::ArgumentOutOfRange { index });
@@ -918,6 +979,7 @@ fn integer(value: &Value) -> u128 {
         | Value::Str(_)
         | Value::String(_)
         | Value::Vector { .. }
+        | Value::Enum { .. }
         | Value::Bool(_)
         | Value::Unit
         | Value::Record(_)
@@ -933,6 +995,7 @@ fn boolean(value: &Value) -> bool {
         | Value::Str(_)
         | Value::String(_)
         | Value::Vector { .. }
+        | Value::Enum { .. }
         | Value::UInt { .. }
         | Value::Unit
         | Value::Record(_)
@@ -1049,6 +1112,22 @@ fn evaluate(
         | Operation::RecordShare(_) => unreachable!("storage uses explicit context dispatcher"),
         Operation::Call { .. } => unreachable!("calls use the explicit frame dispatcher"),
         Operation::VectorEmpty(element) => Value::vector(element, vec![]),
+        Operation::EnumConstruct {
+            layout,
+            discriminant,
+        } => Value::Enum {
+            layout,
+            discriminant,
+        },
+        Operation::EnumDiscriminant(id) => {
+            let Value::Enum { discriminant, .. } = values[&id] else {
+                unreachable!("validated enum operand");
+            };
+            Value::UInt {
+                ty: UInt::U32,
+                value: discriminant.into(),
+            }
+        }
         Operation::StringFromStr(view) => {
             let Value::Str(contents) = &values[&view] else {
                 unreachable!("validated UTF-8 view");
@@ -1146,6 +1225,7 @@ fn evaluate(
                 | Type::Str
                 | Type::String
                 | Type::Vector(_)
+                | Type::Enum(_)
                 | Type::Record(_)
                 | Type::RecordRef { .. } => {
                     unreachable!("unsupported types cannot reach a comparison")
@@ -1170,6 +1250,9 @@ fn evaluate(
 
 mod unit;
 pub use unit::{Boundary, CompilationUnit, Export, FunctionId, UnitError};
+
+mod enums;
+pub use enums::{EnumError, EnumId, EnumLayout};
 
 mod records;
 pub use records::{RecordError, RecordField, RecordId, RecordLayout, RecordValue};

@@ -12,6 +12,9 @@ fn scalar_output(value: Value) -> Result<String, Box<dyn Error>> {
         Value::Vector { .. } => {
             Err("scalar-core-check supports only u32/bool results; Vector result refused".into())
         }
+        Value::Enum { .. } => {
+            Err("scalar-core-check supports only u32/bool results; Enum result refused".into())
+        }
         Value::ByteSlice(_) => {
             Err("scalar-core-check supports only u32/bool results; ByteSlice result refused".into())
         }

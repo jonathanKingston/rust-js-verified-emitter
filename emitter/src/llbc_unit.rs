@@ -3,8 +3,8 @@ mod record_traits;
 use crate::{
     llbc as l,
     scalar_core::{
-        CallSignature, RecordContext, byte_slices, direct_call, lower_raw, owned_text, scan_with,
-        ty, vectors,
+        CallSignature, RecordContext, byte_slices, direct_call, fieldless_enums, lower_raw,
+        owned_text, scan_with, ty, vectors,
     },
 };
 use core_ir as c;
@@ -38,6 +38,7 @@ pub fn lower_unit(
         byte_intrinsics,
         owned_text: owned_text::Intrinsics::identify(source)?,
         vectors: vectors::Intrinsics::identify(source)?,
+        enums: fieldless_enums::Enums::identify(source),
         promoted_globals,
         ..RecordContext::default()
     };
@@ -138,6 +139,9 @@ pub fn lower_unit(
         let l::Type::Adt(adt) = t else {
             return Err("record/scalar frontend refuses reference or unsupported type".into());
         };
+        if records.enums.select(adt)? {
+            return Ok(());
+        }
         if adt.builtin.is_some() || adt.generics.values().any(|v| !v.is_empty()) {
             return Err("unsupported generic or builtin record".into());
         }
@@ -299,5 +303,6 @@ pub fn lower_unit(
     Ok(crate::compilation::Program {
         functions,
         records: records.layouts,
+        enums: records.enums.layouts,
     })
 }

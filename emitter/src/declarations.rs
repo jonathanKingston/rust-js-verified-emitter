@@ -36,6 +36,7 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
             }
             Type::String => "string".into(),
             Type::Vector(_) => return Err("public vector declarations are refused".into()),
+            Type::Enum(_) => return Err("public enum declarations are refused".into()),
             Type::Unit => "void".into(),
             Type::RecordRef { .. } => {
                 return Err("public declaration does not support storage references".into());

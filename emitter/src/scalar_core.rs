@@ -1,6 +1,7 @@
 //! Fail-closed scalar and by-value record LLBC → typed Core IR.
 pub(crate) mod byte_slices;
 mod cfg;
+pub(crate) mod fieldless_enums;
 pub(crate) mod owned_text;
 pub(crate) mod promoted_str;
 mod switch_plan;
@@ -44,6 +45,7 @@ pub(crate) struct RecordContext<'source> {
     pub byte_intrinsics: byte_slices::Intrinsics,
     pub owned_text: owned_text::Intrinsics,
     pub vectors: vectors::Intrinsics,
+    pub enums: fieldless_enums::Enums,
     pub promoted_globals: BTreeMap<l::Id, &'source l::GlobalDeclaration>,
 }
 impl RecordContext<'_> {
@@ -73,6 +75,9 @@ impl RecordContext<'_> {
         if let l::Type::Adt(adt) = t
             && !unit_adt(adt)
         {
+            if let Some(layout) = self.enums.layout(adt)? {
+                return Ok(c::Type::Enum(layout));
+            }
             return Ok(c::Type::Record(self.adt(adt)?));
         }
         let ty = ty(t)?;
@@ -609,6 +614,37 @@ impl Lower<'_> {
                 let (value, ty) = self.read_place(base, env, out)?;
                 Ok((self.push(c::Operation::Copy(value), out), ty))
             }
+            l::Rvalue::Aggregate(l::Aggregate::Adt(adt, Some(variant), None), values)
+                if self.records.enums.is_candidate(adt) =>
+            {
+                let layout = self
+                    .records
+                    .enums
+                    .layout(adt)?
+                    .ok_or("missing enum layout")?;
+                let discriminant = self.records.enums.constructor_tag(adt, *variant)?;
+                if !values.is_empty() {
+                    return Err("fieldless enum constructor has operands".into());
+                }
+                let id = self.push(
+                    c::Operation::EnumConstruct {
+                        layout,
+                        discriminant,
+                    },
+                    out,
+                );
+                Ok((id, c::Type::Enum(layout)))
+            }
+            l::Rvalue::Discriminant(place) => {
+                let (value, ty) = self.read_place(place, env, out)?;
+                if !matches!(ty, c::Type::Enum(_)) {
+                    return Err("discriminant requires a fieldless enum value".into());
+                }
+                Ok((
+                    self.push(c::Operation::EnumDiscriminant(value), out),
+                    c::Type::UInt(c::UInt::U32),
+                ))
+            }
             l::Rvalue::Aggregate(l::Aggregate::Adt(adt, None, None), values)
                 if unit_adt(adt) && values.is_empty() =>
             {
@@ -985,6 +1021,17 @@ fn scan_at(block: &l::Block, depth: usize, records: &RecordContext<'_>) -> Resul
                 _,
                 l::Rvalue::Aggregate(l::Aggregate::Adt(adt, None, None), values),
             ) if unit_adt(adt) && values.is_empty() => {}
+            l::StatementKind::Assign(
+                _,
+                l::Rvalue::Aggregate(l::Aggregate::Adt(adt, Some(variant), None), operands),
+            ) if records.enums.is_candidate(adt) => {
+                records.enums.constructor_tag(adt, *variant)?;
+                if !operands.is_empty() {
+                    return Err("fieldless enum constructor has operands".into());
+                }
+            }
+            l::StatementKind::Assign(_, l::Rvalue::Discriminant(place)) if matches!(place.ty.get(), l::Type::Adt(adt) if records.enums.is_candidate(adt)) =>
+                {}
             l::StatementKind::Assign(
                 _,
                 l::Rvalue::Aggregate(l::Aggregate::Adt(_, None, None), _),

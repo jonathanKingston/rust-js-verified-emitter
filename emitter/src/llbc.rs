@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub type Id = usize;
 pub type Generics = BTreeMap<String, Vec<Value>>;
@@ -104,6 +104,8 @@ pub struct ItemMeta {
     pub lang_item: Option<String>,
     #[serde(default)]
     pub diagnostic_item: Value,
+    #[serde(default)]
+    pub opacity: Value,
     pub attr_info: Attributes,
 }
 
@@ -155,6 +157,56 @@ pub struct TypeDeclaration {
     pub kind: Value,
     #[serde(default)]
     pub layout: Value,
+    #[serde(default)]
+    pub src: Value,
+    #[serde(default)]
+    pub ptr_metadata: Value,
+}
+
+pub(crate) fn u32_enum_variants(
+    decl: &TypeDeclaration,
+    adt: &Adt,
+) -> Result<BTreeMap<Id, u32>, String> {
+    let unsupported = "only local fieldless #[repr(u32)] enums are supported";
+    if !decl.item_meta.is_local
+        || adt.builtin.is_some()
+        || adt.generics.values().any(|args| !args.is_empty())
+    {
+        return Err(unsupported.into());
+    }
+
+    let layouts: Vec<TargetLayout> =
+        serde_json::from_value(decl.layout.clone()).map_err(|error| error.to_string())?;
+    if layouts.is_empty()
+        || layouts.iter().any(|entry| {
+            let repr = &entry.value.repr;
+            repr.repr_algo != "Rust"
+                || repr.align_modif.is_some()
+                || repr.transparent
+                || !matches!(&repr.explicit_discr_type, Some(IntegerType::Unsigned(width)) if width == "U32")
+        })
+    {
+        return Err(unsupported.into());
+    }
+
+    let variants: Vec<EnumVariant> =
+        serde_json::from_value(decl.kind.get("Enum").ok_or(unsupported)?.clone())
+            .map_err(|error| error.to_string())?;
+    let mut tags = BTreeSet::new();
+    let mut result = BTreeMap::new();
+    for variant in variants {
+        let IntegerConstant::Unsigned(width, value) = &variant.discriminant;
+        if !variant.fields.is_empty() || width != "U32" {
+            return Err(unsupported.into());
+        }
+        let tag = value
+            .parse::<u32>()
+            .map_err(|_| "invalid enum discriminant")?;
+        if !tags.insert(tag) || result.insert(variant.id, tag).is_some() {
+            return Err("duplicate enum variant or discriminant".into());
+        }
+    }
+    Ok(result)
 }
 
 #[derive(Deserialize)]
