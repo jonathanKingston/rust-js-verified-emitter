@@ -1,16 +1,20 @@
-//! Fail-closed u32/Boolean structured LLBC → acyclic scalar Core IR.
+//! Fail-closed u32/Boolean/Unit structured LLBC → acyclic scalar Core IR.
 use crate::llbc as l;
 use core_ir as c;
 use std::collections::BTreeMap;
 type Result<T> = std::result::Result<T, String>;
 type Env = BTreeMap<l::Id, (c::ValueId, c::Type)>;
+fn unit_adt(adt: &l::Adt) -> bool {
+    adt.builtin.as_deref() == Some("Tuple") && adt.generics.values().all(Vec::is_empty)
+}
 fn ty(t: &l::Type) -> Result<c::Type> {
     match t {
+        l::Type::Adt(adt) if unit_adt(adt) => Ok(c::Type::Unit),
         l::Type::Scalar(l::Scalar::Bool) => Ok(c::Type::Bool),
         l::Type::Scalar(l::Scalar::Integer(l::IntegerType::Unsigned(w))) if w == "U32" => {
             Ok(c::Type::UInt(c::UInt::U32))
         }
-        _ => Err("scalar Core supports only u32/bool".into()),
+        _ => Err("scalar Core supports only u32/bool/unit".into()),
     }
 }
 
@@ -78,6 +82,13 @@ struct Lower {
     next: usize,
     blocks: Vec<Option<c::Block>>,
 }
+struct DispatchState {
+    index: usize,
+    env: Env,
+    parameters: Vec<(c::ValueId, c::Type)>,
+    instructions: Vec<c::Instruction>,
+    subject: c::ValueId,
+}
 impl Lower {
     fn fresh(&mut self) -> c::ValueId {
         let v = c::ValueId(self.next);
@@ -140,6 +151,14 @@ impl Lower {
         out: &mut Vec<c::Instruction>,
     ) -> Result<(c::ValueId, c::Type)> {
         match r {
+            l::Rvalue::Aggregate(l::Aggregate::Adt(adt, None, None), values)
+                if unit_adt(adt) && values.is_empty() =>
+            {
+                Ok((
+                    self.push(c::Operation::Literal(c::Value::Unit), out),
+                    c::Type::Unit,
+                ))
+            }
             l::Rvalue::Use(o, _) => {
                 let (v, t) = self.operand(o, env, out)?;
                 Ok((self.push(c::Operation::Copy(v), out), t))
@@ -226,6 +245,122 @@ impl Lower {
             arguments,
         })
     }
+    // Reserve all tests before their targets so every Core edge stays forward.
+    // A grouped arm is compiled once; each test transfers the current environment.
+    fn u32_switch(
+        &mut self,
+        switch: &l::Switch,
+        suffix: &[&l::Statement],
+        first: DispatchState,
+    ) -> Result<()> {
+        let unsigned = c::Type::UInt(c::UInt::U32);
+        let fallback = switch.data.fallback.ok_or("u32 switch requires fallback")?;
+        let mut used = std::collections::BTreeSet::from([fallback]);
+        let mut tags = std::collections::BTreeSet::new();
+        let mut cases = vec![];
+        for (tag, arm) in &switch.data.branches {
+            let l::ConstantKind::Integer(l::IntegerConstant::Unsigned(width, text)) =
+                &tag.get().kind
+            else {
+                return Err("u32 switch requires unsigned tags".into());
+            };
+            if width != "U32" || ty(tag.get().ty.get())? != unsigned {
+                return Err("mistyped u32 switch tag".into());
+            }
+            let value = text.parse::<u32>().map_err(|_| "invalid u32 switch tag")?;
+            if !tags.insert(value) {
+                return Err("duplicate u32 switch tag".into());
+            }
+            used.insert(*arm);
+            cases.push((value, *arm));
+        }
+        if used.iter().any(|i| *i >= switch.branches.len()) || used.len() != switch.branches.len() {
+            return Err("unknown or unselected u32 switch branch".into());
+        }
+        let initial_env = first.env.clone();
+        let mut tests = vec![first];
+        for _ in 1..cases.len() {
+            if self.blocks.len() >= 128 {
+                return Err("scalar Core block budget exceeded".into());
+            }
+            let index = self.blocks.len();
+            self.blocks.push(None);
+            let mut env = Env::new();
+            let mut parameters = vec![];
+            for (&local, &(_, ty)) in &initial_env {
+                let value = self.fresh();
+                env.insert(local, (value, ty));
+                parameters.push((value, ty));
+            }
+            let subject = self.fresh();
+            parameters.push((subject, unsigned));
+            tests.push(DispatchState {
+                index,
+                env,
+                parameters,
+                instructions: vec![],
+                subject,
+            });
+        }
+        let mut arms = vec![];
+        for branch in &switch.branches {
+            let sequence = branch
+                .statements
+                .iter()
+                .chain(suffix.iter().copied())
+                .collect();
+            arms.push(self.child(sequence, &initial_env)?.target);
+        }
+        let indices: Vec<_> = tests.iter().map(|t| c::BlockId(t.index)).collect();
+        for (i, mut test) in tests.into_iter().enumerate() {
+            let arguments: Vec<_> = test.env.values().map(|v| v.0).collect();
+            let target = |arm: usize| c::Edge {
+                target: arms[arm],
+                arguments: arguments.clone(),
+            };
+            let terminator = if let Some(&(tag, arm)) = cases.get(i) {
+                let literal = self.push(
+                    c::Operation::Literal(c::Value::UInt {
+                        ty: c::UInt::U32,
+                        value: tag.into(),
+                    }),
+                    &mut test.instructions,
+                );
+                let condition = self.push(
+                    c::Operation::Compare {
+                        ty: unsigned,
+                        op: c::Comparison::Equal,
+                        left: test.subject,
+                        right: literal,
+                    },
+                    &mut test.instructions,
+                );
+                let no = if let Some(&next) = indices.get(i + 1) {
+                    let mut arguments = arguments.clone();
+                    arguments.push(test.subject);
+                    c::Edge {
+                        target: next,
+                        arguments,
+                    }
+                } else {
+                    target(fallback)
+                };
+                c::Terminator::Branch {
+                    condition,
+                    yes: target(arm),
+                    no,
+                }
+            } else {
+                c::Terminator::Jump(target(fallback))
+            };
+            self.blocks[test.index] = Some(c::Block {
+                parameters: test.parameters,
+                instructions: test.instructions,
+                terminator,
+            });
+        }
+        Ok(())
+    }
     fn path(
         &mut self,
         sequence: Vec<&l::Statement>,
@@ -261,8 +396,21 @@ impl Lower {
                         return Err("scalar Core refuses discriminant switch".into());
                     };
                     let (condition, t) = self.operand(scrutinee, &env, &mut out)?;
+                    if t == c::Type::UInt(c::UInt::U32) {
+                        return self.u32_switch(
+                            switch,
+                            &sequence[position + 1..],
+                            DispatchState {
+                                index,
+                                env,
+                                parameters,
+                                instructions: out,
+                                subject: condition,
+                            },
+                        );
+                    }
                     if t != c::Type::Bool {
-                        return Err("scalar Core requires Boolean switch".into());
+                        return Err("scalar Core requires Boolean/u32 switch".into());
                     }
                     let mut arms = [None, None];
                     let mut used = std::collections::BTreeSet::new();
@@ -340,6 +488,10 @@ fn scan(block: &l::Block) -> Result<()> {
             | l::StatementKind::Borrowck(l::Borrowck::FakeRead(_)) => {}
             l::StatementKind::Assign(
                 _,
+                l::Rvalue::Aggregate(l::Aggregate::Adt(adt, None, None), values),
+            ) if unit_adt(adt) && values.is_empty() => {}
+            l::StatementKind::Assign(
+                _,
                 l::Rvalue::Use(_, _)
                 | l::Rvalue::BinaryOp(
                     l::BinaryOp::Eq
@@ -363,4 +515,185 @@ fn scan(block: &l::Block) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod dispatch_tests {
+    use super::*;
+    fn uint() -> l::Untagged<l::Type> {
+        l::Untagged::Untagged(l::Type::Scalar(l::Scalar::Integer(
+            l::IntegerType::Unsigned("U32".into()),
+        )))
+    }
+    fn tag(n: &str) -> l::Untagged<l::Constant> {
+        l::Untagged::Untagged(l::Constant {
+            ty: uint(),
+            kind: l::ConstantKind::Integer(l::IntegerConstant::Unsigned("U32".into(), n.into())),
+        })
+    }
+    fn arm(n: &str) -> l::Block {
+        l::Block {
+            statements: vec![
+                l::Statement {
+                    kind: l::StatementKind::Assign(
+                        l::Place {
+                            kind: l::PlaceKind::Local(0),
+                            ty: uint(),
+                        },
+                        l::Rvalue::Use(l::Operand::Const(tag(n)), serde::de::IgnoredAny),
+                    ),
+                },
+                l::Statement {
+                    kind: l::StatementKind::Return,
+                },
+            ],
+        }
+    }
+    fn switch() -> l::Switch {
+        l::Switch {
+            data: l::SwitchData {
+                scrutinee: l::Scrutinee::Value(l::Operand::Move(l::Place {
+                    kind: l::PlaceKind::Local(1),
+                    ty: uint(),
+                })),
+                branches: vec![(tag("0"), 0), (tag("7"), 0), (tag("4294967295"), 1)],
+                fallback: Some(2),
+            },
+            branches: vec![arm("10"), arm("20"), arm("30")],
+        }
+    }
+    fn compile(switch: &l::Switch, checked: bool) -> Result<c::ValidatedFunction> {
+        let t = c::Type::UInt(c::UInt::U32);
+        let p = c::ValueId(0);
+        let env = BTreeMap::from([(1, (p, t))]);
+        let mut lower = Lower {
+            locals: BTreeMap::from([(0, t), (1, t)]),
+            next: 1,
+            blocks: vec![None],
+        };
+        let mut instructions = vec![];
+        let subject = if checked {
+            let one = lower.push(
+                c::Operation::Literal(c::Value::UInt {
+                    ty: c::UInt::U32,
+                    value: 1,
+                }),
+                &mut instructions,
+            );
+            lower.push(
+                c::Operation::Binary {
+                    ty: c::UInt::U32,
+                    op: c::Arithmetic::Add,
+                    overflow: c::Overflow::Checked,
+                    left: p,
+                    right: one,
+                },
+                &mut instructions,
+            )
+        } else {
+            p
+        };
+        lower.u32_switch(
+            switch,
+            &[],
+            DispatchState {
+                index: 0,
+                env,
+                parameters: vec![(p, t)],
+                instructions,
+                subject,
+            },
+        )?;
+        c::Function {
+            parameters: vec![t],
+            result: t,
+            blocks: lower
+                .blocks
+                .into_iter()
+                .collect::<Option<Vec<_>>>()
+                .ok_or("unfinished tests")?,
+        }
+        .validate(c::PointerWidth::Bits64)
+        .map_err(|e| format!("{e}"))
+    }
+    fn value(n: u32) -> c::Value {
+        c::Value::UInt {
+            ty: c::UInt::U32,
+            value: n.into(),
+        }
+    }
+    #[test]
+    fn grouped_tags_share_arms_and_full_width_values_dispatch_correctly() {
+        let f = compile(&switch(), false).unwrap();
+        for (input, expected) in [(0, 10), (7, 10), (1, 30), (0x80000000, 30), (u32::MAX, 20)] {
+            assert_eq!(f.execute(&[value(input)]), Ok(value(expected)));
+        }
+        let returns = f
+            .ir()
+            .blocks
+            .iter()
+            .filter(|b| matches!(b.terminator, c::Terminator::Return(_)))
+            .count();
+        assert_eq!(returns, 3, "grouped literals must share one compiled arm");
+        let targets: Vec<_> = f
+            .ir()
+            .blocks
+            .iter()
+            .filter_map(|b| match &b.terminator {
+                c::Terminator::Branch { yes, .. } => Some(yes.target),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(targets[0], targets[1]);
+    }
+    #[test]
+    fn checked_subject_executes_once_before_any_dispatch() {
+        let f = compile(&switch(), true).unwrap();
+        for (input, expected) in [(0, 30), (6, 10), (u32::MAX - 1, 20)] {
+            assert_eq!(f.execute(&[value(input)]), Ok(value(expected)));
+        }
+        assert_eq!(
+            f.execute(&[value(u32::MAX)]),
+            Err(c::ExecutionError::Trap(c::Trap::Overflow))
+        );
+        let additions = f
+            .ir()
+            .blocks
+            .iter()
+            .flat_map(|b| &b.instructions)
+            .filter(|i| matches!(i.operation, c::Operation::Binary { .. }))
+            .count();
+        assert_eq!(additions, 1);
+    }
+    #[test]
+    fn malformed_literal_dispatch_refuses() {
+        for mutation in 0..10 {
+            let mut s = switch();
+            match mutation {
+                0 => s.data.fallback = None,
+                1 => s.data.fallback = Some(99),
+                2 => s.data.branches[0].1 = 99,
+                3 => s.data.branches.push((tag("7"), 1)),
+                4 => s.data.branches[0].0 = tag("4294967296"),
+                5 => s.data.branches[0].0 = tag("-1"),
+                6 => s.branches.push(arm("99")),
+                7 => {
+                    let l::Untagged::Untagged(tag) = &mut s.data.branches[0].0;
+                    tag.kind = l::ConstantKind::Integer(l::IntegerConstant::Unsigned(
+                        "U8".into(),
+                        "0".into(),
+                    ));
+                }
+                8 => {
+                    let l::Untagged::Untagged(tag) = &mut s.data.branches[0].0;
+                    tag.ty = l::Untagged::Untagged(l::Type::Scalar(l::Scalar::Bool));
+                }
+                _ => {
+                    let l::Untagged::Untagged(tag) = &mut s.data.branches[0].0;
+                    tag.kind = l::ConstantKind::Bool(false);
+                }
+            }
+            assert!(compile(&s, false).is_err(), "mutation {mutation} admitted");
+        }
+    }
 }

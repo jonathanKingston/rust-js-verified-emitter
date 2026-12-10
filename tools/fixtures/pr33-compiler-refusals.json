@@ -1,0 +1,71 @@
+{
+  "provenance": "Targeted fresh pinned Rust-to-LLBC CLI diagnostic controls only; no native/Core/JS conformance or source-proof cohort. Local Cargo debug symbols disabled; ordinary debug assertions/overflow settings retained.",
+  "sourceHash": "1d79415b9cdce0d23615c8730632d193a9c32b1a6bf86cd26e63d503dfd5d123",
+  "llbcHash": "7d2946c7ff706993a168194c5e823bc8621a53ec366ad911091b2980ed2a71db",
+  "charonVersion": "0.1.336",
+  "rustToolchain": "[toolchain]\nchannel = \"nightly-2026-11-25\"\ncomponents = [\"rustc-dev\", \"rust-src\", \"llvm-tools\", \"clippy\", \"rustfmt\"]\nprofile = \"minimal\"\n",
+  "cases": [
+    {
+      "name": "unit_argument",
+      "command": [
+        "/private/tmp/rust-js-merge-verification-target/debug/scalar-unit-emit",
+        "llbc",
+        "/private/tmp/batch29-31-33-cli/scalar.llbc",
+        "/private/tmp/batch29-31-33-cli/unit_argument.json",
+        "/private/tmp/batch29-31-33-cli/unit_argument.mjs"
+      ],
+      "result": {
+        "status": 1,
+        "signal": null,
+        "stdout": "",
+        "stderr": "scalar unit refused: UnsupportedSignature\n"
+      },
+      "jsExists": false,
+      "typesExists": false
+    },
+    {
+      "name": "unit_argument-legacy",
+      "command": [
+        "/private/tmp/rust-js-merge-verification-target/debug/llbc-emit-js",
+        "/private/tmp/batch29-31-33-cli/scalar.llbc",
+        "/private/tmp/batch29-31-33-cli/unit_argument-legacy.mjs",
+        "/private/tmp/batch29-31-33-cli/unit_argument-legacy.json"
+      ],
+      "result": {
+        "status": 1,
+        "signal": null,
+        "stdout": "",
+        "stderr": "LLBC emission failed: unit_argument: public inputs must be u32 or bool\n"
+      },
+      "jsExists": false,
+      "typesExists": false
+    },
+    {
+      "name": "explicit_trap",
+      "command": [
+        "/private/tmp/rust-js-merge-verification-target/debug/scalar-unit-emit",
+        "llbc",
+        "/private/tmp/batch29-31-33-cli/scalar.llbc",
+        "/private/tmp/batch29-31-33-cli/explicit_trap.json",
+        "/private/tmp/batch29-31-33-cli/explicit_trap.mjs"
+      ],
+      "result": {
+        "status": 1,
+        "signal": null,
+        "stdout": "",
+        "stderr": "scalar unit refused: scalar Core supports only u32/bool/unit\n"
+      },
+      "jsExists": false,
+      "typesExists": false
+    },
+    {
+      "name": "unit-driver",
+      "result": {
+        "status": 1,
+        "signal": null,
+        "stdout": "",
+        "stderr": "scalar-core-check supports only u32/bool results; Unit result refused\n"
+      }
+    }
+  ]
+}

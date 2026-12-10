@@ -499,3 +499,38 @@ fn unit_exports_and_target_admission_refuse_invalid_inputs() {
     .unwrap();
     assert!(backend_js::lower_unit(&unit).is_err());
 }
+
+#[test]
+fn unit_result_keeps_public_checks_for_unused_arguments() {
+    let f = validated(Function {
+        parameters: vec![ty()],
+        result: Type::Unit,
+        blocks: vec![Block {
+            parameters: vec![(id(0), ty())],
+            instructions: vec![instruction(1, Operation::Literal(Value::Unit))],
+            terminator: Terminator::Return(id(1)),
+        }],
+    });
+    let mut boolean = f.ir().clone();
+    boolean.parameters[0] = Type::Bool;
+    boolean.blocks[0].parameters[0].1 = Type::Bool;
+    let unit = CompilationUnit::new(
+        vec![f, validated(boolean)],
+        vec![
+            Export {
+                name: "ignore".into(),
+                function: FunctionId(0),
+            },
+            Export {
+                name: "flag".into(),
+                function: FunctionId(1),
+            },
+        ],
+        Boundary::CheckedRustScalars,
+    )
+    .unwrap();
+    let module = backend_js::lower_unit(&unit).unwrap();
+    let file = ModuleFile::new(module.source());
+    let script = "import{pathToFileURL}from'node:url';import assert from'node:assert/strict';const m=await import(pathToFileURL(process.argv[1]));for(const n of [0,-0,1,4294967295])assert.equal(m.ignore(n),undefined);let touched=0;const hostile={valueOf(){touched++;return 1}};for(const v of [undefined,null,true,'1',1n,NaN,Infinity,-1,4294967296,hostile])assert.throws(()=>m.ignore(v),RangeError);assert.equal(touched,0);assert.equal(m.ignore(1,hostile),undefined);for(const b of [false,true])assert.equal(m.flag(b),undefined);for(const v of [0,'true',undefined,null,hostile])assert.throws(()=>m.flag(v),TypeError);assert.equal(touched,0);console.log('unit guards pass');";
+    assert_eq!(file.run(script, ""), "unit guards pass\n");
+}

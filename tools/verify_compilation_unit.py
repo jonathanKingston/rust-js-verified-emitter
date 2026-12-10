@@ -3,6 +3,7 @@ from pathlib import Path
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -34,6 +35,17 @@ def exporter_refuses(args, output, certificate, reason, label, env=None):
     for path in (output, certificate):
         if path.exists():
             raise AssertionError(f"{label}: rejected export produced {path}")
+
+def compiler_refuses(args, output, label, diagnostic, env=None):
+    outputs = (output, output.with_suffix(".d.mts"))
+    for path in outputs:
+        if path.exists():
+            raise AssertionError(f"{label}: refusal output already exists: {path}")
+    result = subprocess.run(args, capture_output=True, text=True, env=env)
+    require_rejection(result, label, diagnostic=diagnostic)
+    for path in outputs:
+        if path.exists():
+            raise AssertionError(f"{label}: rejected compiler produced {path}")
 
 def manifest(roots, names):
     return {"roots": roots, "exports": [{"name": n, "function": i} for i,n in enumerate(names)], "boundary":"checked_rust_scalars"}
@@ -68,7 +80,7 @@ with tempfile.TemporaryDirectory() as folder:
     run([bundle / "aeneas", "-backend", "lean", llbc, "-dest", fixture, "-namespace", "Fixture"])
     model = fixture / "Counter.lean"
     # Synthetic refusal fixtures supplement the freshly extracted Rust fixtures.
-    model.write_text(model.read_text() + '\nnamespace Refusal\ndef bound (a : Aeneas.Std.U32) : Aeneas.Std.Result Aeneas.Std.U32 := do\n let x ← a + 1#u32\n x - 1#u32\ndef wide (a : Aeneas.Std.U64) : Aeneas.Std.Result Aeneas.Std.U64 := .ok a\nend Refusal\ndef p0 (a : Aeneas.Std.U32) : Aeneas.Std.Result Aeneas.Std.U32 := .ok a\n')
+    model.write_text(model.read_text() + '\nnamespace Refusal\ndef bound (a : Aeneas.Std.U32) : Aeneas.Std.Result Aeneas.Std.U32 := do\n a % 2#u32\ndef wide (a : Aeneas.Std.U64) : Aeneas.Std.Result Aeneas.Std.U64 := .ok a\ndef paired (a b : Aeneas.Std.U32) : Aeneas.Std.Result Aeneas.Std.U32 :=\n match a, b with\n | 0#uscalar, 1#uscalar => .ok 2#u32\n | _, _ => .ok 3#u32\nend Refusal\ndef p0 (a : Aeneas.Std.U32) : Aeneas.Std.Result Aeneas.Std.U32 := .ok a\n')
     env = dict(os.environ, LEAN_PATH=str(fixture) + os.pathsep + os.environ["LEAN_PATH"])
     run(["lean", "-DwarningAsError=true", f"--root={fixture}", "-o", fixture / "Counter.olean", model], env=env)
     declarations=[]
@@ -86,6 +98,7 @@ with tempfile.TemporaryDirectory() as folder:
     rejected_exports = [
         ("Refusal.bound", {"kind": "unsupported-functional-effect"}),
         ("Refusal.wide", {"kind": "unsupported-u64"}),
+        ("Refusal.paired", {"kind": "unsupported-matcher-shape"}),
         ("Fixture.missing", {"kind": "unknown-constant", "declaration": "Fixture.missing"}),
     ]
     for index, (name, reason) in enumerate(rejected_exports):
@@ -111,4 +124,88 @@ with tempfile.TemporaryDirectory() as folder:
     types=fixture / "types.mts"
     types.write_text("import * as a from './aeneas.mjs'; import * as b from './llbc.mjs';\nfor(const m of [a,b]){const n:number=m.choose(true,1,2);const flag:boolean=m.flag(n,true);const c:number=m.answer();void flag;void c;\n// @ts-expect-error Wrong parameter order.\nm.choose(1,true,2);\n// @ts-expect-error Constant takes no arguments.\nm.answer(1);\n}\n")
     run(["node", root / "node_modules/typescript/bin/tsc", "--noEmit", "--strict", "--module", "NodeNext", types])
-    print("Fresh Rust/Aeneas/LLBC shared units passed reordered three-argument, Boolean-result and zero-argument fixture parity; unsupported effects/widths refused.", flush=True)
+    print("Fresh Rust/Aeneas/LLBC shared units passed reordered three-argument, Boolean-result and zero-argument fixture parity; unsupported operations/widths refused.", flush=True)
+
+    # Fresh sequencing fixture: source certificates precede backend admission.
+    sequence = temp / "sequence"
+    sequence.mkdir()
+    (sequence / "dist").mkdir()
+    (sequence / "proof/generated").mkdir(parents=True)
+    llbc = sequence / "counter.llbc"
+    source = root / "tools/scalar_conformance.rs"
+    run([bundle / "charon", "rustc", "--preset=aeneas", "--sysroot=default", "--no-dedup-serialized-ast", f"--dest-file={llbc}", "--", "--crate-name=counter", "--crate-type=lib", "--edition=2024", "-C", "overflow-checks=on", source])
+    run([bundle / "aeneas", "-backend", "lean", llbc, "-dest", sequence, "-namespace", "ScalarConformance"])
+    env = dict(os.environ, LEAN_PATH=str(sequence) + os.pathsep + os.environ["LEAN_PATH"])
+    run(["lean", "-DwarningAsError=true", f"--root={sequence}", "-o", sequence / "Counter.olean", sequence / "Counter.lean"], env=env)
+    names = ["chain", "shared_join", "unused_check", "lazy_and", "lazy_or", "equal_u32", "different_u32", "equal_bool", "different_bool", "negate", "copied", "explicit_trap", "classify", "checked_subject", "match_result", "match_bool", "nested_matches", "fallback_binding", "selected_subject", "noop", "checked_discard", "branch_unit", "unit_match", "unit_copy", "assert_unit", "unit_ignore"]
+    declarations = []
+    for name in names:
+        out = sequence / f"dist/{name}.json"
+        proof = sequence / f"proof/generated/{name}.lean"
+        run(["lean", "-DwarningAsError=true", "--run", exporter, "Counter", f"ScalarConformance.{name}", out, proof, f"../../dist/{name}.json"], env=env)
+        run(["lean", "-DwarningAsError=true", proof], env=env)
+        declarations += json.loads(out.read_text())["functions"]
+    # Matching changed JSON is insufficient if an unused checked effect is dropped.
+    unused = sequence / "dist/unused_check.json"
+    original_unused = unused.read_text()
+    changed = json.loads(original_unused)
+    changed["functions"][0]["body"] = ["ret", ["literal", 42]]
+    unused.write_text(json.dumps(changed, separators=(",", ":")))
+    certificate = (sequence / "proof/generated/unused_check.lean").read_text()
+    dropped = sequence / "proof/generated/dropped.lean"
+    dropped.write_text(re.sub(r"^def program : Tree := .*", "def program : Tree := (.ret (.literal ⟨42, by decide⟩))", certificate, flags=re.M))
+    try:
+        kernel_refuses(["lean", "-DwarningAsError=true", dropped], "dropped checked effect", env=env)
+    finally:
+        unused.write_text(original_unused)
+    argument_json = sequence / "dist/unit_argument.json"
+    argument_proof = sequence / "proof/generated/unit_argument.lean"
+    run(["lean", "-DwarningAsError=true", "--run", exporter, "Counter", "ScalarConformance.unit_argument", argument_json, argument_proof, "../../dist/unit_argument.json"], env=env)
+    run(["lean", "-DwarningAsError=true", argument_proof], env=env)
+    for frontend, source_input, root_name in [("llbc", llbc, "unit_argument"), ("aeneas", argument_json, "ScalarConformance.unit_argument")]:
+        config = sequence / f"{frontend}-unit-argument.json"
+        config.write_text(json.dumps(manifest([root_name], ["unit_argument"])))
+        out = sequence / f"{frontend}-unit-argument.mjs"
+        compiler_refuses([emitter, frontend, source_input, config, out], out, f"{frontend} unit argument", diagnostic="scalar unit refused: UnsupportedSignature")
+    config = sequence / "legacy-unit-argument.json"
+    config.write_text(json.dumps({"owned_collections": True, "export_only": ["unit_argument"]}))
+    compiler_refuses([root / "target/emitter/debug/llbc-emit-js", llbc, sequence / "legacy-unit-argument.mjs", config], sequence / "legacy-unit-argument.mjs", "legacy unit argument", diagnostic="LLBC emission failed: unit_argument: public inputs must be u32 or bool")
+    combined = sequence / "unit.json"
+    combined.write_text(json.dumps({"version":1,"functions":declarations}))
+    outputs = []
+    for frontend, selected in [("llbc", [n for n in names if n not in {"explicit_trap", "assert_unit"}]), ("aeneas", names)]:
+        roots = selected if frontend == "llbc" else [f"ScalarConformance.{n}" for n in selected]
+        config = sequence / f"{frontend}.json"
+        config.write_text(json.dumps(manifest(roots, selected)))
+        out = sequence / f"{frontend}.mjs"
+        run([emitter, frontend, llbc if frontend == "llbc" else combined, config, out])
+        outputs.append(out)
+    # Existing emitter control uses its established owned-scalar admission mode.
+    legacy_config = sequence / "legacy.json"
+    legacy_config.write_text(json.dumps({"owned_collections": True, "export_only": names}))
+    legacy = sequence / "legacy.mjs"
+    run([root / "target/emitter/debug/llbc-emit-js", llbc, legacy, legacy_config])
+    shutil.copyfile(stage / "dist/scalar.mjs", sequence / "scalar.mjs")
+    outputs.append(legacy)
+    # LLBC scalar admission still refuses panic formatting temporaries/calls.
+    config = sequence / "panic.json"
+    config.write_text(json.dumps(manifest(["explicit_trap"], ["explicit_trap"])))
+    compiler_refuses([emitter, "llbc", llbc, config, sequence / "refused.mjs"], sequence / "refused.mjs", "panic formatting temporaries", diagnostic="scalar unit refused: scalar Core supports only u32/bool/unit")
+    driver = sequence / "native.rs"
+    signatures = [["x","y"],["x","y","b"],["x"],["b","x"],["b","x"],["x","y"],["x","y"],["b","c"],["b","c"],["b"],["x","b"],["x","b"],["x"],["x"],["x","y"],["x"],["x","y"],["x"],["x","y","b"],[],["x"],["x","y","b"],["x"],[],["x","b"],["x"]]
+    assert len(names) == len(signatures)
+    calls = []
+    for name, args in zip(names, signatures):
+        arglist = ",".join(args)
+        placeholders = ",".join(["{}"] * len(args))
+        mapper = '|()|"unit".to_owned()' if name in {"noop", "checked_discard", "branch_unit", "unit_match", "unit_copy", "assert_unit", "unit_ignore"} else '|v|v.to_string()'
+        arguments = (arglist + ',' if args else '') + 'result'
+        calls.append('let result=std::panic::catch_unwind(||fixture::' + name + '(' + arglist + '));let result=result.map(' + mapper + ').unwrap_or_else(|_|"panic".into());println!("' + name + '|' + placeholders + '|{}",' + arguments + ');')
+    driver.write_text('#[path=' + json.dumps(str(source)) + '] mod fixture;\nfn main(){std::panic::set_hook(Box::new(|_|{}));for x in [0u32,1,2,6,7,8,9,2147483648,u32::MAX-1,u32::MAX]{for y in [0u32,1,2,7,u32::MAX]{for b in [false,true]{for c in [false,true]{' + ''.join(calls) + '}}}}}')
+    native = sequence / "native"
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on", driver, "-o", native])
+    run(["node", root / "tools/scalar_conformance.mjs", native, *outputs])
+    types = sequence / "types.mts"
+    types.write_text("import * as a from './aeneas.mjs'; import * as b from './llbc.mjs'; import * as c from './legacy.mjs';\nfor (const m of [a,b,c]) {const n:number=m.classify(7);const flag:boolean=m.match_bool(n);const selected:number=m.match_result(n,2);void flag;void selected;const unit:void=m.noop();const discarded:void=m.checked_discard(n);void unit;void discarded;\n// @ts-expect-error Unit results are not Numbers.\nconst wrongUnit:number=m.noop();void wrongUnit;\n// @ts-expect-error Literal dispatch requires a u32 Number.\nm.classify(true);\n// @ts-expect-error Boolean match results are not Numbers.\nconst wrong:number=m.match_bool(7);void wrong;\n}\n")
+    run(["node", root / "node_modules/typescript/bin/tsc", "--noEmit", "--strict", "--module", "NodeNext", types])
+    print("Fresh sequencing, shared joins, comparisons, short-circuit and unused-overflow native parity passed; all 26 Aeneas source certificates and the rejected public-unit-argument source certificate checked, with the existing emitter as an additional control.", flush=True)

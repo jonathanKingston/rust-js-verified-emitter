@@ -88,3 +88,24 @@ test('JSON bridge selects only the explicit closed classification modes',()=>{
  assert.equal(invoke({result:failure,mode:'unknown'}).status,1);
  assert.equal(invoke({result:recorded.cases[0].result,mode:'default'}).status,1);
 });
+
+test('captured PR31 paired matcher shape admits only the exact exporter refusal',()=>{
+ const record=JSON.parse(readFileSync(new URL('./fixtures/pr31-matcher-refusal.json',import.meta.url)));
+ const reason={kind:'unsupported-matcher-shape'},original=record.result;
+ assert.equal(record.jsonExists,false);assert.equal(record.certificateExists,false);
+ assert.equal(requireAeneasExporterRejection(original,'paired matcher',reason),original.stderr);
+ assert.throws(()=>requireLeanRejection(original));assert.throws(()=>requireKernelFalseClaim(original,'kernel'));
+ for(const status of [0,2,124,125,137,-9,null])assert.throws(()=>requireAeneasExporterRejection({...original,status},'paired matcher',reason));
+ for(const message of resourceMessages){assert.throws(()=>requireAeneasExporterRejection({...original,stdout:message},'paired matcher',reason));assert.throws(()=>requireAeneasExporterRejection({...original,stderr:original.stderr+message},'paired matcher',reason));}
+ for(const stderr of [original.stderr+'extra',original.stderr.replace('matcher shape','matcher alternative'),'uncaught exception: expected u32 matcher\n'])assert.throws(()=>requireAeneasExporterRejection({...original,stderr},'paired matcher',reason));
+});
+
+test('kernel false-claim guard recognizes the observed apply unification failure only',()=>{
+ const captured=JSON.parse(readFileSync(new URL('./fixtures/pr31-source-forgery-refusal.json',import.meta.url)));
+ const normal=captured.result;
+ assert.match(normal.stdout,/Tactic `apply` failed: could not unify the conclusion of the term/);
+ assert.equal(requireKernelFalseClaim(normal,'source forgery'),normal.stdout);
+ for(const stdout of ['error: Tactic `apply` failed','error: Tactic `apply` failed: unknown constant','error: unsolved goals'])assert.throws(()=>requireKernelFalseClaim({...normal,stdout},'source forgery'));
+ for(const status of [0,2,124,125,137,null])assert.throws(()=>requireKernelFalseClaim({...normal,status},'source forgery'));
+ for(const message of resourceMessages)for(const stream of ['stdout','stderr'])assert.throws(()=>requireKernelFalseClaim({...normal,[stream]:normal[stream]+'\n'+message},'source forgery'));
+});

@@ -5,6 +5,15 @@ use std::{
     error::Error,
     io::{self, BufRead},
 };
+fn scalar_output(value: Value) -> Result<String, Box<dyn Error>> {
+    match value {
+        Value::UInt { value, .. } => Ok(value.to_string()),
+        Value::Bool(value) => Ok(value.to_string()),
+        Value::Unit => {
+            Err("scalar-core-check supports only u32/bool results; Unit result refused".into())
+        }
+    }
+}
 fn run() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.len() != 2 {
@@ -51,8 +60,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             })
             .collect::<Result<Vec<_>, _>>()?;
         match function.execute(&arguments) {
-            Ok(Value::UInt { value, .. }) => println!("{value}"),
-            Ok(Value::Bool(value)) => println!("{value}"),
+            Ok(value) => println!("{}", scalar_output(value)?),
             Err(ExecutionError::Trap(Trap::Overflow | Trap::Underflow)) => println!("panic"),
             Err(error) => return Err(error.into()),
         }
@@ -63,5 +71,26 @@ fn main() {
     if let Err(error) = run() {
         eprintln!("{error}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn unit_output_is_an_explicit_refusal() {
+        assert_eq!(
+            scalar_output(Value::Unit).unwrap_err().to_string(),
+            "scalar-core-check supports only u32/bool results; Unit result refused"
+        );
+        assert_eq!(scalar_output(Value::Bool(false)).unwrap(), "false");
+        assert_eq!(
+            scalar_output(Value::UInt {
+                ty: UInt::U32,
+                value: u64::from(u32::MAX)
+            })
+            .unwrap(),
+            "4294967295"
+        );
     }
 }

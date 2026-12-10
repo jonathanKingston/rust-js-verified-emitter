@@ -1,4 +1,4 @@
-# Shared scalar compilation units (PR 6)
+# Shared scalar compilation units
 
 Both scalar frontends now return `core_ir::CompilationUnit`. A unit contains
 validated Core functions, named exports referring to function IDs, and the
@@ -42,8 +42,8 @@ does not distinguish zero signs. Declared arguments are checked in order;
 missing arguments reject and extra JS arguments are ignored. Checked arithmetic
 throws `Error("Rust panic")`. These contracts assume the standard builtins.
 
-Current backend admission is acyclic u32/Boolean scalar Core with checked add/sub,
-comparisons, literals/copies/not, branches/jumps and returns. It emits a function
+Current backend admission is acyclic u32/Boolean/Unit Core with checked add/sub,
+comparisons, literals/copies/not, branches/jumps, explicit traps and returns. It emits a function
 per block and retains conservative value transfer. Helpers may be duplicated
 between distinct functions, and guards are emitted even for an unused scalar
 kind. This PR establishes composition and correctness checks, not optimal size
@@ -53,20 +53,72 @@ or performance. There are no new browser performance claims.
 
 The Lean exporter reads elaborated expressions from an explicitly selected module
 and declaration. It accepts explicit u32/Boolean parameters in any order and
-arity (up to 16), and `Result u32` or `Result Bool` results. Parameters use numeric
-signature positions. Supported forms are parameter/literal returns, checked u32
-add/sub results, and nested Boolean or unsigned less/greater branches. Calls,
-binds/let effects, recursion, records, references, other widths/operations and
-implicit/generic binders refuse. Tree depth, comparison-proof and Rust block
-budgets are explicit initial resource limits, not semantic simplifications.
+`Result u32`, `Result Bool` or `Result Unit` results. Unit parameters are legal
+in the internal interchange, but public Unit arguments refuse at backend
+admission, matching the legacy boundary. Supported forms include checked add/sub,
+scalar lets and monadic bindings, comparisons, Boolean not, nested branches and
+explicit panic/assertion failure. Binding results use scoped local indices.
+Each continuation lowers once to a shared Core block; branches transfer captured
+values and the result together. Unused checked expressions still execute.
+Calls, recursion, records, references, other widths/operations and implicit or
+generic binders refuse. Depth, expression and Rust block budgets remain explicit
+resource limits. LLBC scalar admission still refuses the formatting locals/calls
+introduced by literal Rust panic; the Aeneas path handles its assertion effect.
 
 The closed version-1 JSON format contains `functions`, each with `name`,
-`parameters`, `result`, and a tagged-array `body`. Atoms are `param`, `literal`,
-and `boolean`; result nodes are `ret`, `add`, `sub`, and `branch`; conditions also
-support `less` and `greater`. JSON is data. The Rust decoder checks the schema,
+`parameters`, `result`, and a tagged-array `body`. Scalar expressions include `param`, scoped `local`, `literal`, `boolean`, `unit`,
+`equal`, `different`, `less`, `greater` and `not`. Result nodes include `ret`,
+`add`, `sub`, `branch`, typed `bind`, `panic` and `assert_fail`. Old tags keep
+their existing encodings. JSON is data. The Rust decoder checks the schema,
 indices and literal bounds, lowers to Core, then invokes its validator. The LLBC
 adapter uses PR 5's typed scalar lowering. Both adapters support explicit root
 selection and reject ambiguous/duplicate roots and malformed export references.
+
+## Unit values and unit-returning functions
+
+Both frontends preserve typed Unit values through literals, copies, bindings,
+block arguments and returns. LLBC admits only the empty builtin tuple aggregate;
+other aggregates still refuse. Aeneas reads the actual `Unit.unit` constructor
+and retains assertion results as typed Unit binds, including their failure path.
+A unit result never erases an unused checked computation.
+
+Oxc builds unit results as `void 0`, matching the existing emitter's `undefined`
+return value, and declarations return `void`. No global lookup or raw source is
+needed. Public numeric/Boolean guards still execute for unit-returning functions
+whose parameters are unused. Public Unit arguments remain rejected by both
+shared frontends and the legacy emitter. The Core model allows private Unit
+parameters, preparing typed calls without introducing call lowering in this PR.
+
+## Literal unsigned matches
+
+The LLBC frontend admits typed u32 literal switches with an explicit fallback.
+It evaluates the subject once and carries that value through a sequence of Core
+comparisons. Grouped tags point to one compiled arm. All dispatch tests precede
+their targets, preserving Core's forward-edge invariant. Duplicate/mistyped or
+out-of-range tags, missing fallback, unknown targets and unselected branches
+refuse. Existing Boolean lowering keeps its output unchanged.
+
+The Aeneas exporter reads Lean matcher metadata and validates the closed shape:
+one u32 discriminant, literal unit-thunk alternatives and a final u32 fallback
+binder. It reads patterns from the elaborated matcher signature and lowers them
+to equality branches. The fallback binder aliases the already computed subject;
+checked subject computations remain sequenced in their original bind. Other
+matcher shapes refuse. Nested literal matches and Boolean results use the same
+mechanism, with no source-text recognition or application-specific names.
+
+Source certificates discover the actual auxiliary matcher names through metadata
+and delta-expand them before proving equivalence. They do not hardcode Lean's
+unstable auxiliary spellings or suppress its warnings. The exporter enables Lean
+initializer execution to load environment extensions; this is an isolated IO
+runtime action on pinned modules, not a theorem or extra kernel axiom. The new
+`u32_cases` and `dispatch_uint` facts justify scalar-wrapper elimination and
+functional equality dispatch. General frontend-to-Core preservation remains open.
+
+Both frontends reuse the existing Core/Oxc branch backend. This is behavioral
+conformance work; LLBC dispatch currently uses functions and comparisons rather
+than the legacy emitter's JavaScript switch. There is no new performance claim.
+Calls and borrows in match subjects still require the corresponding missing
+frontend features. Existing block/depth limits remain admission restrictions.
 
 ## Validation and proof limits
 
@@ -81,8 +133,14 @@ facts. The untrusted exporter writes a separate certificate whose kernel-checked
 `json_matches` checks the exact interchange file. Neither evaluator nor format
 assumes counter argument slots. Fresh Rust fixtures cover renamed functions,
 reordered three-argument signatures, Boolean results and zero-argument constants.
-Each extracted fixture receives its own source/JSON certificate. Negative tests
-alter JSON and a matching source witness, and reject unsupported effects/widths.
+Each extracted fixture receives its own source/JSON certificate. Twenty-six fresh
+sequencing, literal-match and unit-returning declarations additionally check shared joins, captured values, unused
+overflow, short-circuiting, scalar comparisons and extracted assertion failure
+against native Rust and the existing emitter. Match fixtures cover grouped and
+full-width tags, checked and branched subjects, mixed Boolean/u32 environments,
+nested dispatch and fallback bindings. A further source certificate covers an internal Unit parameter whose public
+export is rejected. The LLBC panic gap is tested as a refusal. Negative tests
+alter JSON and a matching source witness, and reject unsupported operations/widths.
 
 The full counter module receives a second exact-byte certificate using the
 existing abstract counter interpreter. `ScalarCounterSyntax.lean` shares the

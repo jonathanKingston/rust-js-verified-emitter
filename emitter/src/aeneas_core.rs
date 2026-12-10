@@ -7,12 +7,14 @@ type Result<T> = std::result::Result<T, String>;
 #[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 enum Scalar {
+    Unit,
     U32,
     Bool,
 }
 impl Scalar {
     fn core(self) -> c::Type {
         match self {
+            Self::Unit => c::Type::Unit,
             Self::U32 => c::Type::UInt(c::UInt::U32),
             Self::Bool => c::Type::Bool,
         }
@@ -37,11 +39,18 @@ fn parts(v: &Value) -> Result<(&str, &[Value])> {
     let (tag, args) = a.split_first().ok_or("empty scalar node")?;
     Ok((tag.as_str().ok_or("expected scalar tag")?, args))
 }
+#[derive(Clone, Copy)]
+enum Exit {
+    Return,
+    Join { slot: usize, captured: usize },
+}
 struct Lower {
     next: usize,
     blocks: Vec<Option<c::Block>>,
+    joins: Vec<Vec<usize>>,
     signature: Vec<c::Type>,
     budget: usize,
+    expression_budget: usize,
 }
 impl Lower {
     fn fresh(&mut self) -> c::ValueId {
@@ -54,86 +63,142 @@ impl Lower {
         out.push(c::Instruction { result, operation });
         result
     }
-    fn atom(
+    fn expression(
         &mut self,
         v: &Value,
-        params: &[c::ValueId],
+        frame: &[(c::ValueId, c::Type)],
         out: &mut Vec<c::Instruction>,
-    ) -> Result<c::ValueId> {
+    ) -> Result<(c::ValueId, c::Type)> {
+        self.expression_budget = self
+            .expression_budget
+            .checked_sub(1)
+            .ok_or("scalar expression budget exceeded")?;
         match parts(v)? {
-            ("param", [index]) => {
-                let index = usize::try_from(index.as_u64().ok_or("expected parameter index")?)
-                    .map_err(|_| "parameter index overflow")?;
-                params
+            ("unit", []) => Ok((
+                self.push(out, c::Operation::Literal(c::Value::Unit)),
+                c::Type::Unit,
+            )),
+            (tag @ ("param" | "local"), [index]) => {
+                let index = usize::try_from(index.as_u64().ok_or("expected value index")?)
+                    .map_err(|_| "value index overflow")?;
+                let index = if tag == "param" {
+                    if index >= self.signature.len() {
+                        return Err("unknown parameter".into());
+                    }
+                    index
+                } else {
+                    self.signature
+                        .len()
+                        .checked_add(index)
+                        .ok_or("local index overflow")?
+                };
+                frame
                     .get(index)
                     .copied()
-                    .ok_or_else(|| "unknown parameter".into())
+                    .ok_or_else(|| "out-of-scope scalar value".into())
             }
             ("literal", [n]) => {
                 let value = u32::try_from(n.as_u64().ok_or("expected u32 literal")?)
                     .map_err(|_| "u32 literal out of range")?;
-                Ok(self.push(
-                    out,
-                    c::Operation::Literal(c::Value::UInt {
-                        ty: c::UInt::U32,
-                        value: value.into(),
-                    }),
+                Ok((
+                    self.push(
+                        out,
+                        c::Operation::Literal(c::Value::UInt {
+                            ty: c::UInt::U32,
+                            value: value.into(),
+                        }),
+                    ),
+                    c::Type::UInt(c::UInt::U32),
                 ))
             }
-            ("boolean", [b]) => Ok(self.push(
-                out,
-                c::Operation::Literal(c::Value::Bool(b.as_bool().ok_or("expected Boolean")?)),
+            ("boolean", [b]) => Ok((
+                self.push(
+                    out,
+                    c::Operation::Literal(c::Value::Bool(b.as_bool().ok_or("expected Boolean")?)),
+                ),
+                c::Type::Bool,
             )),
-            _ => Err("unsupported scalar atom".into()),
-        }
-    }
-    fn condition(
-        &mut self,
-        v: &Value,
-        params: &[c::ValueId],
-        out: &mut Vec<c::Instruction>,
-    ) -> Result<c::ValueId> {
-        match parts(v)? {
-            (tag @ ("less" | "greater"), [a, b]) => {
-                let left = self.atom(a, params, out)?;
-                let right = self.atom(b, params, out)?;
-                Ok(self.push(
-                    out,
-                    c::Operation::Compare {
-                        ty: c::Type::UInt(c::UInt::U32),
-                        op: if tag == "less" {
-                            c::Comparison::Less
-                        } else {
-                            c::Comparison::Greater
+            ("not", [a]) => {
+                let (value, _) = self.expression(a, frame, out)?;
+                Ok((self.push(out, c::Operation::Not(value)), c::Type::Bool))
+            }
+            (tag @ ("equal" | "different" | "less" | "greater"), [a, b]) => {
+                let (left, left_type) = self.expression(a, frame, out)?;
+                let (right, _) = self.expression(b, frame, out)?;
+                let op = match tag {
+                    "equal" => c::Comparison::Equal,
+                    "different" => c::Comparison::NotEqual,
+                    "less" => c::Comparison::Less,
+                    _ => c::Comparison::Greater,
+                };
+                let ty = if matches!(op, c::Comparison::Less | c::Comparison::Greater) {
+                    c::Type::UInt(c::UInt::U32)
+                } else {
+                    left_type
+                };
+                Ok((
+                    self.push(
+                        out,
+                        c::Operation::Compare {
+                            ty,
+                            op,
+                            left,
+                            right,
                         },
-                        left,
-                        right,
-                    },
+                    ),
+                    c::Type::Bool,
                 ))
             }
-            _ => self.atom(v, params, out),
+            _ => Err("unsupported scalar expression".into()),
         }
     }
-    fn block(&mut self, t: &Value) -> Result<usize> {
+    fn block(&mut self, t: &Value, types: &[c::Type], exit: Exit) -> Result<usize> {
         self.budget = self
             .budget
             .checked_sub(1)
             .ok_or("functional block budget exceeded")?;
         let index = self.blocks.len();
         self.blocks.push(None);
-        let parameters: Vec<_> = self
-            .signature
-            .clone()
-            .into_iter()
-            .map(|ty| (self.fresh(), ty))
-            .collect();
-        let params: Vec<_> = parameters.iter().map(|p| p.0).collect();
+        let frame: Vec<_> = types.iter().map(|ty| (self.fresh(), *ty)).collect();
+        self.fill(index, t, frame, exit)?;
+        Ok(index)
+    }
+    fn finish_value(
+        &mut self,
+        index: usize,
+        value: c::ValueId,
+        frame: &[(c::ValueId, c::Type)],
+        exit: Exit,
+    ) -> c::Terminator {
+        match exit {
+            Exit::Return => c::Terminator::Return(value),
+            Exit::Join { slot, captured } => {
+                self.joins[slot].push(index);
+                let mut arguments: Vec<_> = frame[..captured].iter().map(|v| v.0).collect();
+                arguments.push(value);
+                c::Terminator::Jump(c::Edge {
+                    target: c::BlockId(usize::MAX),
+                    arguments,
+                })
+            }
+        }
+    }
+    fn fill(
+        &mut self,
+        index: usize,
+        t: &Value,
+        frame: Vec<(c::ValueId, c::Type)>,
+        exit: Exit,
+    ) -> Result<()> {
         let mut out = vec![];
         let terminator = match parts(t)? {
-            ("ret", [a]) => c::Terminator::Return(self.atom(a, &params, &mut out)?),
+            ("ret", [a]) => {
+                let (value, _) = self.expression(a, &frame, &mut out)?;
+                self.finish_value(index, value, &frame, exit)
+            }
             (tag @ ("add" | "sub"), [a, b]) => {
-                let left = self.atom(a, &params, &mut out)?;
-                let right = self.atom(b, &params, &mut out)?;
+                let (left, _) = self.expression(a, &frame, &mut out)?;
+                let (right, _) = self.expression(b, &frame, &mut out)?;
                 let result = self.push(
                     &mut out,
                     c::Operation::Binary {
@@ -148,30 +213,56 @@ impl Lower {
                         right,
                     },
                 );
-                c::Terminator::Return(result)
+                self.finish_value(index, result, &frame, exit)
             }
+            ("panic" | "assert_fail", []) => c::Terminator::Trap(c::Trap::Explicit),
             ("branch", [condition, y, n]) => {
-                let condition = self.condition(condition, &params, &mut out)?;
+                let (condition, _) = self.expression(condition, &frame, &mut out)?;
+                let types: Vec<_> = frame.iter().map(|v| v.1).collect();
+                let arguments: Vec<_> = frame.iter().map(|v| v.0).collect();
                 let yes = c::Edge {
-                    target: c::BlockId(self.block(y)?),
-                    arguments: params.clone(),
+                    target: c::BlockId(self.block(y, &types, exit)?),
+                    arguments: arguments.clone(),
                 };
                 let no = c::Edge {
-                    target: c::BlockId(self.block(n)?),
-                    arguments: params,
+                    target: c::BlockId(self.block(n, &types, exit)?),
+                    arguments,
                 };
                 c::Terminator::Branch { condition, yes, no }
+            }
+            ("bind", [ty, value, body]) => {
+                let ty: Scalar =
+                    serde_json::from_value(ty.clone()).map_err(|_| "unsupported bind type")?;
+                let slot = self.joins.len();
+                self.joins.push(vec![]);
+                let captured = frame.len();
+                let mut types: Vec<_> = frame.iter().map(|v| v.1).collect();
+                types.push(ty.core());
+                self.fill(index, value, frame, Exit::Join { slot, captured })?;
+                let target = self.block(body, &types, exit)?;
+                for block in self.joins[slot].clone() {
+                    let c::Terminator::Jump(edge) = &mut self.blocks[block]
+                        .as_mut()
+                        .ok_or("unfinished bind predecessor")?
+                        .terminator
+                    else {
+                        return Err("invalid bind predecessor".into());
+                    };
+                    edge.target = c::BlockId(target);
+                }
+                return Ok(());
             }
             _ => return Err("unsupported Aeneas result/effect node".into()),
         };
         self.blocks[index] = Some(c::Block {
-            parameters,
+            parameters: frame,
             instructions: out,
             terminator,
         });
-        Ok(index)
+        Ok(())
     }
 }
+
 pub fn lower(bytes: &[u8], roots: &[String]) -> Result<Vec<c::ValidatedFunction>> {
     let doc: Document =
         serde_json::from_slice(bytes).map_err(|e| format!("Aeneas scalar JSON: {e}"))?;
@@ -200,8 +291,10 @@ pub fn lower(bytes: &[u8], roots: &[String]) -> Result<Vec<c::ValidatedFunction>
                 blocks: vec![],
                 signature,
                 budget: 127,
+                expression_budget: 4096,
+                joins: vec![],
             };
-            lower.block(&d.body)?;
+            lower.block(&d.body, &lower.signature.clone(), Exit::Return)?;
             c::Function {
                 parameters: lower.signature,
                 result: d.result.core(),

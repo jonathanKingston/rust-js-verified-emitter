@@ -44,6 +44,7 @@ export function requireAeneasExporterRejection(result,label,reason) {
   switch(reason.kind){
     case 'unsupported-functional-effect': expected='unsupported functional operation/effect: ';break;
     case 'unsupported-u64': expected='unsupported scalar signature: Aeneas.Std.U64';exact=true;break;
+    case 'unsupported-matcher-shape': expected='unsupported scalar matcher shape';exact=true;break;
     case 'unknown-constant':
       assert(typeof reason.declaration==='string'&&/^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(reason.declaration),label+': invalid expected declaration');
       expected='Unknown constant '+String.fromCharCode(96)+reason.declaration+String.fromCharCode(96);exact=true;break;
@@ -58,6 +59,6 @@ export function requireAeneasExporterRejection(result,label,reason) {
 }
 export function requireKernelFalseClaim(result,label) {
   const diagnostic=requireLeanRejection(result,label);
-  assert.match(diagnostic,/Tactic [\x60'"]rfl[\x60'"] failed|type mismatch/i,label+': no equality/type-checking failure for the false claim');
+  assert.match(diagnostic,/Tactic [\x60'"]rfl[\x60'"] failed|type mismatch|Tactic [\x60'"]apply[\x60'"] failed: could not unify the conclusion of the term/i,label+': no equality/type-checking failure for the false claim');
   return diagnostic;
 }
