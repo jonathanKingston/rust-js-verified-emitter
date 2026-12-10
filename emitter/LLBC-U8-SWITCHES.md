@@ -33,7 +33,39 @@ empty-return and unsupported-usize controls remain; the former fails because
 its result is uninitialized. `tests/fixtures/u8-switch/source.rs` is a prepared
 Rust extraction/native control, not an extracted artifact or measured output.
 
-Only formatting/static scope checks have run on this preparation. Cargo,
-extraction/native/Core/Node/TypeScript/browser and any model acceptance are
-pending root review/lease. No new theorem or Rust-to-JavaScript preservation
-claim is made; actual frontend/TypeFact/native JS/Oxc bridges remain open.
+Focused acceptance on compiler checkpoint `2e1afbd` passed 77 emitter tests
+and separate fresh 2,560-case host64 and 2,560-case genuine Rust-Wasm32 cohorts.
+A test-only lint fix produced `4e38f44`; all compiler bytes were unchanged and
+strict all-target Clippy passed. Fifty-six live/dead synthetic mutations of fresh
+extractions refused with exact normal exit1 and no paired output artifacts;
+eight prior output profiles stayed byte-identical. A direct legacy public-byte
+comparison refused its existing unsupported owned-value ABI; a separately
+attributed public-U32/private-byte Rust bridge checked 256 values per extracted
+profile against native/shared/current legacy JS. Those focused receipts remain
+separate from historical61 cohorts and from the new durable-controller checks.
+
+The new mandatory `verify_llbc_u8_switches.mjs` stage extracts the durable tools
+fixture separately for genuine host64/Wasm32, compares independent native/Wasm,
+Core and generated Node results, checks TypeScript, retains the old public-byte
+ABI refusal and runs the separate legacy bridge. It runs after the existing
+unsigned stage without removing any old command. Its portable assertion adapter
+also drives one correctness browser document. Generated modules remain outside
+dist. Fresh run directories preserve failed attempts; only a complete profile
+pair publishes canonical fixtures, and the completed report is written last.
+This is not transactional I/O: the caller requires new completed report bytes,
+current controller/imported-helper/input hashes and all four output hashes.
+Missing pinned Wasm targets, resource/process failures or stale artifacts fail.
+Raw per-command streams/inputs and tool/compiler hashes are retained. The consumed
+`dist/scalar.mjs` produced by the preceding complete build is input-hash bound to
+its copied bridge runtime. Native/Wasm outputs and the actual rustup-resolved
+rustc executable are hashed; both byte and second-u32 step arguments receive
+noncoercive boundary checks.
+
+The durable controller subsequently passed a separate fresh acceptance at
+`30b3fc9`: actual host64 and genuine Wasm32 source/native/Core/Oxc/TypeScript
+checks and one fresh Chrome correctness document. The scanner integration tree
+still needs its complete gate; this does not reattribute those older results. Its fixtures and
+adapters are handwritten validation, never compiler output. No new theorem or
+Rust-to-JavaScript preservation claim is made; actual frontend/TypeFact/native
+JavaScript/Oxc bridges remain open. Equality/branch semantics reuse existing Core
+contracts. Final publication-prefix integration and authoritative CI are pending.
