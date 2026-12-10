@@ -61,12 +61,33 @@ def verify_browser(chrome, no_sandbox, profile):
                 ("browser/todo/test.html", "TODO BROWSER PASS",
                  "Chromium passed TodoMVC editing, bulk actions, routing, persistence, and DOM listener cleanup."),
             ]
+            subprocess.run(["node", "--test", ROOT / "tools/browser_completion.test.mjs"],
+                           env={**os.environ, "TEST_CHROME": str(chrome),
+                                "TEST_CHROME_NO_SANDBOX": "1" if no_sandbox else "0"},
+                           check=True, timeout=90)
             for path, expected, message in checks:
-                result = subprocess.run(
-                    [chrome, "--headless", "--disable-gpu", f"--user-data-dir={profile}",
-                     "--dump-dom", "--virtual-time-budget=5000", *flags, f"{root}/{path}"],
-                    text=True, capture_output=True, check=True, timeout=30,
-                )
+                if path == "browser/scanner-unit-llbc-test.html":
+                    # Hash/fetch/import work needs real time, not a virtual clock.
+                    profile.mkdir(parents=True, exist_ok=True)
+                    evidence = tempfile.mkdtemp(prefix="scanner-browser-", dir=profile)
+                    command = ["node", ROOT / "tools/browser_completion.mjs", chrome,
+                               f"{root}/{path}", expected,
+                               "Running scanner correctness checks…", evidence, *flags]
+                else:
+                    command = [chrome, "--headless", "--disable-gpu", f"--user-data-dir={profile}",
+                               "--dump-dom", "--virtual-time-budget=5000", *flags, f"{root}/{path}"]
+                try:
+                    result = subprocess.run(command, text=True, capture_output=True,
+                                            check=True, timeout=30)
+                except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+                    if path != "browser/scanner-unit-llbc-test.html":
+                        raise
+                    failure = ("timed out after 30 seconds" if isinstance(error, subprocess.TimeoutExpired)
+                               else f"exited with status {error.returncode}")
+                    raise SystemExit(
+                        f"{path} {failure}; CDP evidence: {evidence}\n"
+                        f"stdout: {error.stdout or ''}\nstderr: {error.stderr or ''}"
+                    ) from error
                 if f'<p id="result">{expected}</p>' not in result.stdout:
                     raise SystemExit(f"{path} did not pass:\n{result.stdout}\n{result.stderr}")
                 print(message)

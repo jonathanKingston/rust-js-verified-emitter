@@ -1,0 +1,119 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { mkdtemp, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { classifySnapshot, waitForCompletion } from "./browser_completion.mjs";
+const config = {
+  nonce: "fresh",
+  url: "http://localhost/doc?run=fresh",
+  pending: "Running…",
+  expected: "EXACT PASS",
+};
+const state = {
+  nonce: config.nonce,
+  href: config.url,
+  sawPending: true,
+  errors: [],
+  text: config.expected,
+  outer: '<p id="result">EXACT PASS</p>',
+};
+test("completion binds fresh navigation, exact element and prior pending state", () => {
+  assert.equal(classifySnapshot(state, config), "passed");
+  assert.equal(classifySnapshot({ ...state, nonce: "old" }, config), "waiting");
+  assert.equal(
+    classifySnapshot({ ...state, href: "http://localhost/old" }, config),
+    "waiting",
+  );
+  assert.throws(
+    () => classifySnapshot({ ...state, sawPending: false }, config),
+    /fresh pending/,
+  );
+  assert.throws(
+    () =>
+      classifySnapshot(
+        { ...state, outer: '<p id="result"><b>EXACT PASS</b></p>' },
+        config,
+      ),
+    /success element/,
+  );
+  assert.throws(
+    () => classifySnapshot({ ...state, errors: ["boom"] }, config),
+    /Document exception/,
+  );
+  assert.throws(
+    () => classifySnapshot({ ...state, text: "Error: hash mismatch" }, config),
+    /Document failed/,
+  );
+  assert.equal(
+    classifySnapshot({ ...state, text: config.pending }, config),
+    "waiting",
+  );
+});
+const chrome = process.env.TEST_CHROME;
+test(
+  "real asynchronous I/O completes; errors, timeout and stale success fail",
+  { skip: !chrome },
+  async () => {
+    let delayed = 0;
+    const server = createServer((req, res) => {
+      if (req.url.startsWith("/delayed")) {
+        setTimeout(() => {
+          delayed++;
+          res.end("actual asynchronous bytes");
+        }, 750);
+        return;
+      }
+      if (req.url.startsWith("/module")) {
+        res.setHeader("Content-Type", "text/javascript");
+        res.end("export const value = 7;");
+        return;
+      }
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      const mode = new URL(req.url, "http://localhost").pathname;
+      res.end(
+        `<!doctype html><body><p id="result">${mode === "/stale" ? "EXACT PASS" : "Running…"}</p><script type="module">${mode === "/success" ? `await(await fetch('/delayed')).text();await crypto.subtle.digest('SHA-256',new Uint8Array([7]));const {value}=await import('/module');if(value!==7)throw Error('module');document.querySelector('#result').textContent='EXACT PASS';` : mode === "/error" ? `document.querySelector('#result').textContent='Error: deliberate control';` : ""}</script>`,
+      );
+    });
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    try {
+      for (const mode of ["success", "error", "timeout", "stale"]) {
+        const outputDir = await mkdtemp(
+          join(tmpdir(), "browser-completion-test-"),
+        );
+        const options = {
+          chrome,
+          url: base + "/" + mode,
+          expected: "EXACT PASS",
+          pending: "Running…",
+          timeoutMs: mode === "timeout" ? 8000 : 15000,
+          noSandbox: process.env.TEST_CHROME_NO_SANDBOX === "1",
+          outputDir,
+        };
+        if (mode === "success") {
+          const result = await waitForCompletion(options);
+          assert(result.html.includes('<p id="result">EXACT PASS</p>'));
+          assert.equal(delayed, 1);
+        } else
+          await assert.rejects(
+            waitForCompletion(options),
+            mode === "error"
+              ? /Document failed/
+              : mode === "stale"
+                ? /fresh pending/
+                : /timeout/,
+          );
+        const receipt = JSON.parse(
+          await readFile(join(outputDir, "result.json"), "utf8"),
+        );
+        assert.equal(receipt.valid, mode === "success");
+        assert(receipt.nonce && receipt.url.includes(receipt.nonce));
+        if (mode === "timeout") assert.equal(receipt.state.text, "Running…");
+      }
+    } finally {
+      await new Promise((r) => server.close(r));
+    }
+  },
+);

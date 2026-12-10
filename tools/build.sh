@@ -130,7 +130,8 @@ time (
         "$app/target/emitter/debug/scalar-unit-check" "$staged/vector-length-wasm.llbc" "$staged/vector-length-native" \
         "$staged" "$staged/vector-length-control.wasm"
     node tools/verify_llbc_moved_vector.mjs "$app/target/emitter/debug/scalar-unit-check" \
-        "$staged/moved-vector.llbc" "$staged/todo.llbc" "$staged/moved-vector-native" "$staged"
+        "$app/target/emitter/debug/scalar-unit-emit" "$staged/moved-vector.llbc" "$staged/todo.llbc" \
+        "$staged/moved-vector-native" "$staged" "$app/node_modules/typescript/bin/tsc"
     node tools/verify_llbc_promoted_str.mjs "$app/target/emitter/debug/scalar-unit-emit" "$staged/promoted-str.llbc" "$staged"
     node tools/verify_llbc_owned_text.mjs "$app/target/emitter/debug/scalar-unit-emit" "$staged/owned-text.llbc" "$staged/owned-text-native" "$staged"
     node tools/verify_llbc_vector_new.mjs "$app/target/emitter/debug/scalar-unit-emit" "$staged/vector-new.llbc" "$staged"

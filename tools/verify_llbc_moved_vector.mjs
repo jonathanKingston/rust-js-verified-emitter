@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { requireLeanRejection, requireProcessSuccess } from './lean_rejection.mjs';
 
-const [check, fixture, todo, native, stage] = process.argv.slice(2);
-assert(stage, 'expected CORE-CHECK FIXTURE.llbc TODO.llbc NATIVE STAGE');
+const [check, emitter, fixture, todo, native, stage, tsc] = process.argv.slice(2);
+assert(tsc, 'expected CORE-CHECK OXC-EMITTER FIXTURE.llbc TODO.llbc NATIVE STAGE TSC');
 const directory = mkdtempSync(join(stage, 'moved-vector-'));
 const manifest = join(directory, 'unit.json');
 writeFileSync(manifest, JSON.stringify({
@@ -25,6 +26,41 @@ for (const [path, value] of [[fixture, fixtureResult], [todo, todoResult]]) {
   assert.deepEqual(JSON.parse(result.stdout), value);
   assert.equal(result.stderr, '');
 }
+
+// Exercise the same native model root through the emitted Oxc public wrapper.
+// Shared JS is output-only at this checkpoint; later roots use model borrows.
+const file = join(directory, 'model.mjs');
+const compilation = spawnSync(emitter, ['llbc', todo, manifest, file], { encoding: 'utf8' });
+requireProcessSuccess(compilation, 'compile unchanged Todo model via Oxc');
+assert.equal(compilation.stderr, '');
+const emitted = await import(pathToFileURL(file));
+assert.deepEqual(Object.keys(emitted), ['new_model']);
+const first = emitted.new_model();
+const second = emitted.new_model();
+assert.deepEqual(first, todoResult);
+assert.deepEqual(second, todoResult);
+assert.notEqual(first, second);
+assert.notEqual(first.tasks, second.tasks);
+first.tasks.push({ id: 7, done: false, title: 'only in caller output' });
+assert.deepEqual(emitted.new_model(), todoResult);
+assert.deepEqual(second, todoResult);
+
+const example = join(directory, 'model-types.mts');
+writeFileSync(example, `import { new_model } from './model.mjs';
+const model = new_model();
+const tag: 0 | 1 | 2 = model.filter;
+const tasks: Array<{ id: number; done: boolean; title: string }> = model.tasks;
+const next: number = model.next_id;
+// @ts-expect-error the returned enum never has tag 3
+const badTag: 3 = model.filter;
+// @ts-expect-error a Task title is a string
+tasks.push({ id: 7, done: true, title: 42 });
+export { tag, next, tasks, badTag };
+`);
+const typecheck = spawnSync(process.execPath,
+  [tsc, '--strict', '--noEmit', '--module', 'nodenext', '--target', 'es2024', example],
+  { encoding: 'utf8' });
+requireProcessSuccess(typecheck, 'typecheck emitted Todo Model declarations');
 
 const invalidHistory = 'conditional Vec drop is not proved vacuous after one record move';
 const controls = [
@@ -87,4 +123,4 @@ for (const [label, diagnostic, modify] of controls) {
   assert.equal(result.stderr.trimEnd(), expected);
   assert.equal(result.stdout, '');
 }
-console.log(`LLBC fresh vector move: Core/native parity for fixture and unchanged Todo model, ${controls.length} exact refusals`);
+console.log(`LLBC fresh vector move: Core/native parity for both roots, Oxc and strict TypeScript for unchanged Todo model, ${controls.length} exact refusals`);
