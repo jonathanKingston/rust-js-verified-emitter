@@ -17,7 +17,7 @@ CRATES = {
     "emitter": "emitter/Cargo.toml",
 }
 # Topological order; all are standalone Std-only models or import predecessors.
-MODELS = ("CoreScalar", "CoreUnsignedValues", "CoreInitialization", "CoreRecords", "CoreRecordPaths",
+MODELS = ("CoreScalar", "CoreUnsignedValues", "LlbcUnsigned", "CoreInitialization", "CoreRecords", "CoreRecordPaths",
           "CoreCalls", "CoreControl", "ScalarCallLinking", "CoreAddJs", "CoreScalarJs")
 SUITES = ("rust", "lean-models", "build", "scanner", "branching", "records", "calls")
 
