@@ -1,0 +1,27 @@
+{
+  "provenance": "Actual pinned Lean4.36.0 diagnostic from the coherent source-witness mutation in the PR29/31/33 gate. Fresh focused exporter/certificate run over tracked retained actual Counter extraction; not a fresh Rust extraction, benchmark, or positive proof artifact. Lean refuses elaboration with exit1; sorryAx printed for the failed theorem is not an accepted proof.",
+  "sourceHeadBeforeGuardFix": "1fdb9d5e315bace16fa6f324d4dbe0b6353a5fd9",
+  "inputs": {
+    "/Users/jonathankingston/.codex/worktrees/restack-shared-units-29-31-33/rust-js-verified-emitter/proof/AeneasScalar.lean": "fb23868fde99538c8f91e03f1bcce0ea51ad97cb28697fa6c856e718fb3b1a88",
+    "/Users/jonathankingston/.codex/worktrees/restack-shared-units-29-31-33/rust-js-verified-emitter/proof/AeneasScalarTactics.lean": "0980785da101e7e421300c96cb16232b53494d51d97a54fa738662768ce12dee",
+    "/Users/jonathankingston/.codex/worktrees/restack-shared-units-29-31-33/rust-js-verified-emitter/proof/ExportAeneasScalar.lean": "4ba22658d6f5095a25137ee23759e3805fba4d4ca9a5b8da3d1fa82c9d829951",
+    "/Users/jonathankingston/.codex/worktrees/restack-shared-units-29-31-33/rust-js-verified-emitter/proof/generated/Counter.lean": "12b202cd3eed02df3a719b7c44e1b44b95512be2d62f37951af8ea97472eee54",
+    "/Users/jonathankingston/.codex/worktrees/restack-shared-units-29-31-33/rust-js-verified-emitter/tools/lean_rejection.mjs": "eb57a736e3cdacfdbbc413ad92b290ba1f4bf670b774fbb0ef96381e4d3f97e1"
+  },
+  "canonicalDocumentSha256": "c494af9a569c5dc0d9ad98497e63a2386c1bf927d59d636831446b14fd4d2ca5",
+  "canonicalCertificateSha256": "812bb798b39a9e1f052a280f8713d11a7db3aef0c8f866e35ebd9864c0e59211",
+  "actualMutatedDocumentSha256": "27128b26a046bccad1c3b5cd8a773e7a35a5218b580b39059ef189291c74c6af",
+  "actualMutatedCertificateSha256": "ba8db263d309cde76768e750ff6e5e3db659d121b8453e2c26c06b3e5b79b54c",
+  "label": "source-forgery",
+  "argv": [
+    "lean",
+    "-DwarningAsError=true",
+    "/private/tmp/pr71-kernel-diagnostic-01/proof/generated/Extracted.lean"
+  ],
+  "result": {
+    "status": 1,
+    "signal": null,
+    "stdout": "/private/tmp/pr71-kernel-diagnostic-01/proof/generated/Extracted.lean:12:2: error: Tactic `apply` failed: could not unify the conclusion of the term\n  ?a \u2194 ?a\nwith the goal\n  (if p1 = true then\n      if \u2191p0 < 11 then Std.bind (p0 + U32.ofNatCore 1 \u22ef) fun __do_lift => Result.ok (Value.uint __do_lift)\n      else Result.ok (Value.uint p0)\n    else\n      if 0 < \u2191p0 then Std.bind (p0 - U32.ofNatCore 1 \u22ef) fun __do_lift => Result.ok (Value.uint __do_lift)\n      else Result.ok (Value.uint p0)) =\n    if p1 = true then\n      if \u2191p0 < 10 then Std.bind (p0 + 1#u32) fun __do_lift => Result.ok (Value.uint __do_lift)\n      else Result.ok (Value.uint p0)\n    else\n      if 0 < \u2191p0 then Std.bind (p0 - 1#u32) fun __do_lift => Result.ok (Value.uint __do_lift)\n      else Result.ok (Value.uint p0)\n\nNote: The full type of the term is\n  \u2200 {a : Prop}, a \u2194 a\n\np0 : U32\np1 : Bool\n\u22a2 (if p1 = true then\n      if \u2191p0 < 11 then Std.bind (p0 + U32.ofNatCore 1 \u22ef) fun __do_lift => Result.ok (Value.uint __do_lift)\n      else Result.ok (Value.uint p0)\n    else\n      if 0 < \u2191p0 then Std.bind (p0 - U32.ofNatCore 1 \u22ef) fun __do_lift => Result.ok (Value.uint __do_lift)\n      else Result.ok (Value.uint p0)) =\n    if p1 = true then\n      if \u2191p0 < 10 then Std.bind (p0 + 1#u32) fun __do_lift => Result.ok (Value.uint __do_lift)\n      else Result.ok (Value.uint p0)\n    else\n      if 0 < \u2191p0 then Std.bind (p0 - 1#u32) fun __do_lift => Result.ok (Value.uint __do_lift)\n      else Result.ok (Value.uint p0)\n'AeneasScalarArtifact.source_eq' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]\n",
+    "stderr": ""
+  }
+}

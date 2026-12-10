@@ -135,3 +135,13 @@ test('historical captured nominal refusals stay exact, scoped and distinct from 
  assert.throws(()=>requireAeneasExporterRejection(recorded.cases[1].result,'old U64',{kind:'unsupported-nominal-u64'}));
  for(const reason of ['constructor','__proto__','unknown'])assert.throws(()=>requireAeneasExporterRejection({status:1,signal:null,stdout:'',stderr:'uncaught exception: nominal metadata version mismatch\n'},'metadata',{kind:'nominal-metadata',reason}));
 });
+
+test('kernel false-claim guard recognizes the observed apply unification failure only',()=>{
+ const captured=JSON.parse(readFileSync(new URL('./fixtures/pr31-source-forgery-refusal.json',import.meta.url)));
+ const normal=captured.result;
+ assert.match(normal.stdout,/Tactic `apply` failed: could not unify the conclusion of the term/);
+ assert.equal(requireKernelFalseClaim(normal,'source forgery'),normal.stdout);
+ for(const stdout of ['error: Tactic `apply` failed','error: Tactic `apply` failed: unknown constant','error: unsolved goals'])assert.throws(()=>requireKernelFalseClaim({...normal,stdout},'source forgery'));
+ for(const status of [0,2,124,125,137,null])assert.throws(()=>requireKernelFalseClaim({...normal,status},'source forgery'));
+ for(const message of resourceMessages)for(const stream of ['stdout','stderr'])assert.throws(()=>requireKernelFalseClaim({...normal,[stream]:normal[stream]+'\n'+message},'source forgery'));
+});
