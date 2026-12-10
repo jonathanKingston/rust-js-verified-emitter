@@ -25,3 +25,13 @@ for(const [from,to] of [['.cont [n1, b, a]','.cont [n1, a, b]'],['let _unused â†
 }
 writeFileSync(file,tests);
 console.log('Actual Aeneas loop-state proofs passed: simultaneous swaps, captured values, preserved unused overflow and invalid-state refusal; two forged source adapters rejected.');
+
+const resultTests=readFileSync(join(root,'proof/AeneasLoopResultTests.lean'),'utf8');
+const resultFile=join(out,'ResultTests.lean');writeFileSync(resultFile,resultTests);
+run('lean',[...proofArgs,resultFile]);
+for(const [from,to] of [['.done (.uint a)','.done (.uint b)'],['some value','some 0#u32']]){
+ assert(resultTests.includes(from));writeFileSync(resultFile,resultTests.replace(from,to));
+ requireLeanRejection(spawnSync('lean',[...proofArgs,resultFile],{cwd:root,env,encoding:'utf8'}),'Forged loop result representation proof');
+}
+writeFileSync(resultFile,resultTests);
+console.log('Actual Aeneas loop result encoding, codec roundtrip/soundness and whole-source equality passed; wrong result and broken decoder rejected.');
