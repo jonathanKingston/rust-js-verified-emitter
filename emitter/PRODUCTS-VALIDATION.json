@@ -95,5 +95,30 @@
     "archiveBytes": 1848558,
     "archiveSha256": "c392c0c2ecbef8dbfff616883cb21f780c126aa9b7cf2ba71336a36cb3a617a7",
     "fullyVerifiedArchivedFiles": 70
+  },
+  "foundationReplay": {
+    "revision": "3f48fdd1358f9c835737090d71fb005ca5951ad2",
+    "tree": "7a13e257c40c568d14d1c15a3e99d3366cb20d92",
+    "scope": "Replayed frozen9332 generatedJSON/LLBC/native executable/400 rows against hash-bound27d compiler binaries. No fresh Rust compilation/Charon/Aeneas/Lean/browser/performance claim.",
+    "frozenSourceRevision": "9332d91723b85e1a8fd4bc6462dd3a25b42ff8b0",
+    "compilerBinarySourceRevision": "27d46ee3e0d74084414b7cc607f1a952e722cd92",
+    "all62CompilerBuildInputsExact": true,
+    "buildInputFingerprint": "0cc90aa962bcb741b07531cef41549275213870a7b03a11cdeabfef9c1d5a3be",
+    "caseCount": 400,
+    "definitions": 24,
+    "byteIdenticalOutputs": {
+      "module.mjs": "7ed1803cb49508e37772c1c656226225850b7ac1a9ba652dee55b2a2a4e23896",
+      "module.d.mts": "32e50a2301709ccc39bb416eb1928775f099d27b88809a15270d06fbe705dd02",
+      "legacy.mjs": "c71607acb62af3d315480bbe212cb893356d4bd918c23719f8cdad65ce07e034",
+      "legacy.d.mts": "a03a1247e5ae4f03516bb0fbd2445af71e77b2e70d0e28c3703113c73849b2bb"
+    },
+    "FINALsha256": "29b1e9c3608231cf826dddaf886f041dbc842dd9c3a8f3018f3b5346467085c4",
+    "manifestSha256": "0532086e3dd81dc75567aa3507a06b6f4a93bab21299a5504872f1fd4ef31d0d",
+    "archive": "products-integration-53/foundation-replay-03.tar.gz",
+    "archiveBytes": 781995,
+    "archiveSha256": "0085be65847d1c5a43697fead17d02fa02bac019f08ed8dd5dd631ea95db5a67",
+    "fullyVerifiedArchivedFiles": 44,
+    "lightweightNodePassed": 57,
+    "lightweightToolingPassed": 12
   }
 }

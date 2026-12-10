@@ -103,6 +103,25 @@ exporter, models and 400-case proof/runtime artifacts remain byte-identical to
 9332d91. All 57 lightweight rejection/certificate/driver tests also passed.
 The final combined full CI gate remains pending the foundation train.
 
+## Foundation reconciliation and frozen-artifact replay
+
+Private merge `3f48fdd1358f9c835737090d71fb005ca5951ad2` (tree
+`7a13e257c40c568d14d1c15a3e99d3366cb20d92`) includes foundation parent
+`89192083bb635d4172fe60016fe7267d519d4e4c`: exactly eight validation-tooling
+files and six BigInt-AST/profile files relative to the loop base. All 55
+protected model/reifier/fixture/control files stayed byte-identical. The build
+keeps every existing test and adds the two product test files.
+
+A separate replay used the same frozen 9332 JSON, LLBC, 400 rows and native
+executable with the validated 27d compiler binaries. All 62 Rust/build inputs
+and binary hashes matched their receipt. Native/Core/Oxc/legacy observations
+matched; both JavaScript modules and both declarations were byte-identical to
+9332. Syntax, TypeScript, signed-zero, snapshot, panic, noncoercion and stack
+controls passed. This is no fresh Rust compilation, extraction or Lean proof
+cohort. All 57 lightweight Node tests and 12 validation-tooling tests passed.
+The replay archive's 44 file contents were verified; the compact JSON receipt
+binds its hashes separately from the original kernel cohorts.
+
 ## Remaining integration
 
 Before publication/adoption, run unchanged verification, Rust checks, browser
