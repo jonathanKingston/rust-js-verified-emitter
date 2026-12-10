@@ -64,3 +64,70 @@ pub fn nested(mut n: u32, repeats: u32, value: u32) {
         n -= 1;
     }
 }
+pub struct LoopState {
+    pub value: u32,
+    pub enabled: bool,
+}
+pub fn record(mut n: u32, value: u32) -> LoopState {
+    let mut state = LoopState {
+        value,
+        enabled: false,
+    };
+    while n > 0 {
+        state.value += 1;
+        state.enabled = !state.enabled;
+        n -= 1;
+    }
+    state
+}
+pub struct LoopSnapshot {
+    pub before: LoopState,
+    pub after: LoopState,
+}
+pub fn snapshot(n: u32, value: u32) -> LoopSnapshot {
+    LoopSnapshot {
+        before: LoopState {
+            value,
+            enabled: false,
+        },
+        after: record(n, value),
+    }
+}
+pub fn multi(mut n: u32, a: u32, b: u32) -> LoopSnapshot {
+    let mut first = LoopState {
+        value: a,
+        enabled: false,
+    };
+    let mut second = LoopState {
+        value: b,
+        enabled: true,
+    };
+    while n > 0 {
+        first.value += 1;
+        first.enabled = !first.enabled;
+        second.value += 2;
+        second.enabled = !second.enabled;
+        n -= 1;
+    }
+    LoopSnapshot {
+        before: first,
+        after: second,
+    }
+}
+#[inline(never)]
+fn build_state(value: u32, enabled: bool) -> LoopState {
+    LoopState { value, enabled }
+}
+pub fn complex(mut n: u32, a: u32, b: u32) -> LoopSnapshot {
+    let mut first = build_state(a, false);
+    let mut second = build_state(b, true);
+    while n > 0 {
+        first = build_state(first.value + 1, !first.enabled);
+        second = build_state(second.value + 2, !second.enabled);
+        n -= 1;
+    }
+    LoopSnapshot {
+        before: first,
+        after: second,
+    }
+}

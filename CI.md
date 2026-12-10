@@ -186,3 +186,21 @@ Timings describe validation overhead, not generated-program performance.
 
 Cold/warm CI savings have not been benchmarked. The phase measurements should guide
 any later incremental Lean build or bounded parallelism work.
+
+### Per-command diagnostic profiles
+
+The complete Linux gate exports `VALIDATION_PROFILE_JSONL` and preserves the
+append-only schema-1 `certificate-timings.jsonl` with its normal verification log.
+The source-certificate phase wraps each existing top-level Lean/Node/Python
+command without changing its arguments, order, working directory or environment.
+Compilation-unit successful subprocess calls also record durations. Individual
+negative-proof admission/error guards remain unchanged. Parent/child durations
+overlap and must not be summed. These records are diagnostics and never replace
+a proof, admission check or subprocess result. The wrapper accepts an argument
+array, never a shell expression, and preserves normal failure and signal identity.
+
+This ports only the remaining profiling portion of original PR #51 (`0cdeeb6`);
+its compositional closed-call byte witnesses and coherent-forgery controls already
+landed through the compiler stack, and PR #77 separately landed the PR #48 tooling.
+No new timing comparison or current compiler performance improvement is claimed.
+No compiler/model/runtime source, proof budget or cache policy changes here.

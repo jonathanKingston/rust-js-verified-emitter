@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 from test_validation import require_rejection
+from validation_timing import TIMINGS
 
 stage, root, bundle = map(Path, sys.argv[1:])
 emitter = root / "target/emitter/debug/scalar-unit-emit"
@@ -20,7 +21,7 @@ for key in ["DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH", "LD_LIBRARY_PATH"
 def run(args, **kwargs):
     if Path(args[0]).name in {"rustc", "charon", "aeneas"}:
         kwargs.setdefault("env", rust_env)
-    return subprocess.run(args, check=True, **kwargs)
+    return TIMINGS.run(args, check=True, **kwargs)
 
 def kernel_refuses(args, label, env=None):
     result = subprocess.run(args, capture_output=True, text=True, env=env)
@@ -224,7 +225,7 @@ with tempfile.TemporaryDirectory() as folder:
     selected = "SharedCalls.calculate,SharedCalls.triangular,SharedCalls.even,SharedCalls.odd"
     run(["lean", "-DwarningAsError=true", "--run", exporter, "Counter", selected, doc, certificate, "calls.json", "--closed-calls"], env=env)
     proof_args = ["lean", "-j1", "-M4096", "-DElab.async=false", "-DwarningAsError=true", certificate]
-    run(proof_args, env=env)
+    run(["node", root / "tools/aeneas_completion.mjs", doc, certificate], env=env)
     foreign = calls / "Foreign.lean"
     foreign.write_text('import Counter\nopen Aeneas Aeneas.Std\ndef externalCaller (n : U32) : Result U32 := SharedCalls.subtract n n\n')
     run(["lean", "-DwarningAsError=true", f"--root={calls}", "-o", calls / "Foreign.olean", foreign], env=env)

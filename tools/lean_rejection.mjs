@@ -57,6 +57,10 @@ export function requireAeneasExporterRejection(result,label,reason) {
       expected=diagnostics[reason.reason];exact=true;break;
     }
     case 'unsupported-matcher-shape': expected='unsupported scalar matcher shape';exact=true;break;
+    case 'public-product-signature': expected='public product signatures are outside current admission';exact=true;break;
+    case 'nominal-unit-alias':
+      assert.equal(result?.stdout,'',label+': registered alias refusal requires captured empty stdout');
+      expected='nominal metadata does not describe a monomorphic Unit alias';exact=true;break;
     case 'erased-nominal':
     case 'foreign-source-callee':
     case 'unknown-constant':
@@ -81,7 +85,7 @@ export function requireKernelFalseClaim(result,label) {
 }
 
 // A positive control must not hide a resource/internal failure behind exit0.
-export function requireLeanSuccess(result,label='Lean positive control') {
+export function requireLeanSuccess(result,label='Lean positive control',completion) {
   assert(result && typeof result==='object',label+': missing process result');
   assert.equal(result.error,undefined,label+': process failed to start');
   assert.equal(result.signal,null,label+': process was terminated by a signal');
@@ -89,5 +93,8 @@ export function requireLeanSuccess(result,label='Lean positive control') {
   assert.equal(typeof result.stdout,'string',label+': stdout must be captured text');
   assert.equal(typeof result.stderr,'string',label+': stderr must be captured text');
   assert.doesNotMatch(result.stdout+'\n'+result.stderr,fatal,label+': process/resource failure is not proof success');
+  assert(typeof completion==='string'&&completion.length>0,label+': final completion ledger required');
+  assert(result.stdout.includes(completion),label+': final completion ledger missing');
+  assert.doesNotMatch(result.stdout+'\n'+result.stderr,/\bsorryAx\b/,label+': incomplete proof contains sorryAx');
   return result.stdout+result.stderr;
 }
