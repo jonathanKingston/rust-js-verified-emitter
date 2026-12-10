@@ -948,7 +948,9 @@ fn scan_at(block: &l::Block, depth: usize, intrinsics: &byte_slices::Intrinsics)
                     scan_at(branch, depth, intrinsics)?;
                 }
             }
-            l::StatementKind::Assign(_, l::Rvalue::Ref(b)) if !intrinsics.is_empty() => {
+            l::StatementKind::Assign(_, l::Rvalue::Ref(b))
+                if !intrinsics.is_empty() && byte_slices::borrow_candidate(b) =>
+            {
                 byte_slices::reborrow(b)?;
             }
             l::StatementKind::Call(call) => {
