@@ -52,6 +52,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/CoreKnownEmptyOption.lean
     lean -DwarningAsError=true --root=proof proof/CoreHostCall.lean
     lean -DwarningAsError=true --root=proof proof/CoreWireRecord.lean
+    lean -DwarningAsError=true --root=proof proof/CoreWireLoan.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreByteSlices.olean" proof/CoreByteSlices.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof -o "$staged/CoreByteBoundsReuse.olean" proof/CoreByteBoundsReuse.lean
@@ -137,6 +138,9 @@ time (
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/known-none.llbc" \
         -- --crate-name=known_none_cleanup --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_known_none_fixture.rs
     rustc --edition=2024 -C overflow-checks=on tools/llbc_known_none_native.rs -o "$staged/known-none-native"
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/wire-view.llbc" \
+        -- --crate-name=wire_loan_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_wire_view_fixture.rs
+    rustc --edition=2024 -C overflow-checks=on tools/llbc_wire_view_native.rs -o "$staged/wire-view-native"
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/private-reborrow.llbc" \
         -- --crate-name=private_reborrow_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_private_reborrow_fixture.rs
     rustc --edition=2024 -C overflow-checks=on tools/llbc_private_reborrow_native.rs -o "$staged/private-reborrow-native"
@@ -153,6 +157,20 @@ time (
         "$app/target/emitter/debug/examples/private-reborrow-reference" "$staged/private-reborrow.llbc" \
         "$staged/private-reborrow-native" "$staged"
     cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" --example primitive-host-reference
+    cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" --example wire-view-reference
+    node tools/verify_llbc_wire_views.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/examples/wire-view-reference" "$staged/wire-view.llbc" \
+        "$staged/wire-view-native" "$staged"
+    cp tools/wire_target_companion.mjs "$staged/wire-target-companion.mjs"
+    wire_specifier=$(node -p 'require("node:url").pathToFileURL(process.argv[1]).href' "$staged/wire-target-companion.mjs")
+    for route in forward dispatcher; do
+        cargo run --quiet --locked --manifest-path crates/backend-js/Cargo.toml \
+            --target-dir "$app/target/lint" --example wire-observation -- "$wire_specifier" "$route" \
+            > "$staged/wire-$route.mjs"
+    done
+    node --experimental-webstorage --localstorage-file="$staged/wire-storage.json" tools/wire_target_checks.mjs \
+        "$staged/wire-forward.mjs" "$staged/wire-dispatcher.mjs" "$staged/wire-target-companion.mjs" \
+        "$staged/dom-checked.mjs" "$staged/dom-bindings.json" "$staged/wire-checks.json"
     node tools/verify_llbc_primitive_host.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/examples/primitive-host-reference" "$staged/primitive-host.llbc" \
         "$staged/primitive-host-native" "$staged/dom-bindings.json" "$staged/dom-checked.mjs" "$staged"

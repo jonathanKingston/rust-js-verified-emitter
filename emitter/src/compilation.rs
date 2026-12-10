@@ -36,6 +36,16 @@ pub struct HostMapping {
     pub exported_name: String,
 }
 
+pub struct WireFieldMapping {
+    pub capability: HostCapabilityId,
+    pub field: usize,
+}
+#[derive(Default)]
+pub struct HostTargets {
+    pub imports: Vec<HostMapping>,
+    pub wire_imports: Vec<HostMapping>,
+    pub wire_fields: Vec<WireFieldMapping>,
+}
 pub(crate) struct Program {
     pub functions: Vec<core_ir::Function>,
     pub records: Vec<core_ir::RecordLayout>,
@@ -67,14 +77,33 @@ pub fn compile_hosted_llbc(
     manifest: &[u8],
     authorized: &[u8],
 ) -> Result<(CompilationUnit, Vec<HostMapping>), String> {
+    let (unit, targets) = compile_hosted(input, manifest, authorized, false)?;
+    Ok((unit, targets.imports))
+}
+
+/// The caller authorizes the checked wire ABI for structural Option results.
+pub fn compile_hosted_llbc_wire(
+    input: &[u8],
+    manifest: &[u8],
+    authorized: &[u8],
+) -> Result<(CompilationUnit, HostTargets), String> {
+    compile_hosted(input, manifest, authorized, true)
+}
+
+fn compile_hosted(
+    input: &[u8],
+    manifest: &[u8],
+    authorized: &[u8],
+    wire: bool,
+) -> Result<(CompilationUnit, HostTargets), String> {
     let manifest = checked_manifest(manifest)?;
     let (source, profile) = checked_llbc(input, &manifest)?;
     let resolved = crate::llbc_host_capabilities::resolve(&source, authorized)?;
-    let (program, capabilities, imports) =
-        llbc_unit::lower_hosted(&source, &manifest.roots, profile, &resolved)?;
+    let (program, capabilities, targets) =
+        llbc_unit::lower_hosted(&source, &manifest.roots, profile, &resolved, wire)?;
     Ok((
         close_program(program, profile, manifest, capabilities)?,
-        imports,
+        targets,
     ))
 }
 

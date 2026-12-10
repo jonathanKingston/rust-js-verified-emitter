@@ -31,7 +31,7 @@ pub(super) struct Match<'a> {
     pub option_local: l::Id,
     pub none: &'a l::Block,
     pub some: &'a [l::Statement],
-    pub payload: (l::Id, c::RecordId),
+    pub payload: (l::Id, c::Type),
 }
 
 impl Lower<'_> {
@@ -48,8 +48,10 @@ impl Lower<'_> {
         let l::PlaceKind::Local(option_local) = option.kind else {
             return Err("optional record matching requires a direct local".into());
         };
-        let c::Type::OptionalRecord(record) = self.locate(option)?.2 else {
-            return Err("optional record match type mismatch".into());
+        let payload_type = match self.locate(option)?.2 {
+            c::Type::OptionalRecord(record) => c::Type::Record(record),
+            c::Type::OptionalWireRecord(record) => c::Type::WireRecord(record),
+            _ => return Err("optional record match type mismatch".into()),
         };
         let (none, some) = optional_arms(switch, adt)?;
         let bad_binding = "Some arm requires an immediate move of its nominal record payload";
@@ -75,8 +77,8 @@ impl Lower<'_> {
             || !matches!(target.kind, l::PlaceKind::Local(id) if id == destination)
             || !matches!(source.kind, l::PlaceKind::Local(id) if id == option_local)
             || !matches!(source.ty.get(), l::Type::Adt(source) if source == adt)
-            || self.records.ty(payload.ty.get())? != c::Type::Record(record)
-            || self.locate(target)?.2 != c::Type::Record(record)
+            || self.records.ty(payload.ty.get())? != payload_type
+            || self.locate(target)?.2 != payload_type
         {
             return Err(bad_binding.into());
         }
@@ -85,7 +87,7 @@ impl Lower<'_> {
             option_local,
             none: &switch.branches[none],
             some: rest,
-            payload: (destination, record),
+            payload: (destination, payload_type),
         })
     }
 }

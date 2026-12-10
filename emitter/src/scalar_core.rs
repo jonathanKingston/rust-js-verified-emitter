@@ -11,9 +11,10 @@ pub(crate) mod promoted_str;
 pub(crate) mod storage;
 mod switch_plan;
 pub(crate) mod vectors;
+pub(crate) mod wire_views;
 use crate::llbc as l;
 use core_ir as c;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, String>;
 type Env = BTreeMap<l::Id, (c::ValueId, c::Type)>;
 fn unit_adt(adt: &l::Adt) -> bool {
@@ -54,6 +55,8 @@ pub(crate) struct RecordContext<'source> {
     pub enums: fieldless_enums::Enums,
     pub option_declaration: Option<&'source l::TypeDeclaration>,
     pub option_drops: optional_drops::Intrinsics,
+    pub wire_records: BTreeSet<l::Id>,
+    pub wire_fields: BTreeMap<(c::RecordId, usize), c::HostCapabilityId>,
     pub host_regions: BTreeMap<l::Id, usize>,
     pub host_signatures: BTreeMap<l::Id, host_calls::HostSignature>,
     pub promoted_globals: BTreeMap<l::Id, &'source l::GlobalDeclaration>,
@@ -86,17 +89,38 @@ impl RecordContext<'_> {
             && !unit_adt(adt)
         {
             if self.is_optional(adt) {
-                return Ok(c::Type::OptionalRecord(self.optional_record(adt)?));
+                let record = self.optional_record(adt)?;
+                let payload = self
+                    .optional_payload(adt)?
+                    .ok_or("missing Option payload")?;
+                return Ok(if self.is_wire(payload.get()) {
+                    c::Type::OptionalWireRecord(record)
+                } else {
+                    c::Type::OptionalRecord(record)
+                });
             }
             if let Some(layout) = self.enums.layout(adt)? {
                 return Ok(c::Type::Enum(layout));
             }
-            return Ok(c::Type::Record(self.adt(adt)?));
+            let record = self.adt(adt)?;
+            return Ok(if self.is_wire(t) {
+                c::Type::WireRecord(record)
+            } else {
+                c::Type::Record(record)
+            });
         }
         if let l::Type::Ref(_, inner, access) = t
             && let l::Type::Adt(adt) = inner.get()
             && self.ids.contains_key(&adt.id)
         {
+            if self.is_wire(inner.get()) {
+                return match access {
+                    l::Mutability::Shared => Ok(c::Type::WireRecord(self.adt(adt)?)),
+                    l::Mutability::Mut => {
+                        Err("checked wire records require shared references".into())
+                    }
+                };
+            }
             if self.storage_plans.is_empty() {
                 return Err("source references require checked storage plan".into());
             }
@@ -588,15 +612,36 @@ impl Lower<'_> {
         let expected = self.records.ty(p.ty.get())?;
         match &p.kind {
             l::PlaceKind::Local(id) => {
+                if matches!(expected, c::Type::WireRecord(_))
+                    && let l::Type::Ref(region, _, _) = p.ty.get()
+                    && !wire_views::body_region(region, self.body_regions)
+                {
+                    return Err("wire record borrow region out of scope".into());
+                }
                 if self.locals.get(id) != Some(&expected) {
                     return Err("LLBC place type mismatch".into());
                 }
                 Ok((*id, vec![], expected))
             }
+            l::PlaceKind::Projection(base, l::Projection::Deref)
+                if matches!(expected, c::Type::WireRecord(_)) =>
+            {
+                let (root, path, base_type) = self.locate(base)?;
+                if !path.is_empty()
+                    || base_type != expected
+                    || !matches!(base.ty.get(), l::Type::Ref(_, referent, l::Mutability::Shared)
+                        if wire_views::same_record(referent.get(), p.ty.get()))
+                {
+                    return Err("wire record dereference requires the matching shared loan".into());
+                }
+                Ok((root, path, expected))
+            }
             l::PlaceKind::Projection(base, l::Projection::Field(None, index)) => {
                 let (root, mut path, ty) = self.locate(base)?;
-                let c::Type::Record(record) = ty else {
-                    return Err("field requires a record".into());
+                let record = match ty {
+                    c::Type::Record(record) => record,
+                    c::Type::WireRecord(record) if path.is_empty() => record,
+                    _ => return Err("field requires a record".into()),
                 };
                 let field = self.records.layouts[record.0]
                     .fields
@@ -621,7 +666,24 @@ impl Lower<'_> {
             return Ok(value);
         }
         let (root, path, ty) = self.locate(p)?;
-        let mut value = env.get(&root).ok_or("uninitialized record/scalar local")?.0;
+        let &(mut value, base_type) = env.get(&root).ok_or("uninitialized record/scalar local")?;
+        if let c::Type::WireRecord(record) = base_type
+            && !path.is_empty()
+        {
+            let [field] = path.as_slice() else {
+                return Err("nested wire record reads require a separate checked view".into());
+            };
+            let capability = *self
+                .records
+                .wire_fields
+                .get(&(record, *field))
+                .ok_or("unsupported wire record field layout")?;
+            let read = c::Operation::HostCall {
+                capability,
+                arguments: vec![value],
+            };
+            return Ok((self.push(read, out), ty));
+        }
         for field in path {
             value = self.push(
                 c::Operation::RecordField {
@@ -654,6 +716,9 @@ impl Lower<'_> {
         if path.is_empty() {
             env.insert(root, (value, ty));
             return Ok(());
+        }
+        if matches!(self.locals[&root], c::Type::WireRecord(_)) {
+            return Err("writes through checked wire records are refused".into());
         }
         let mut current = env
             .get(&root)
@@ -762,7 +827,8 @@ impl Lower<'_> {
                     return Err("optional record operands require an admitted match or move".into());
                 }
                 if matches!(o, l::Operand::Copy(..))
-                    && matches!(self.records.ty(p.ty.get())?, c::Type::Record(_))
+                    && (matches!(self.records.ty(p.ty.get())?, c::Type::Record(_))
+                        || self.records.is_wire(p.ty.get()))
                 {
                     return Err("copies of records are outside the admitted source subset".into());
                 }
@@ -793,6 +859,10 @@ impl Lower<'_> {
         out: &mut Vec<c::Instruction>,
     ) -> Result<(c::ValueId, c::Type)> {
         match r {
+            l::Rvalue::Ref(b) if self.records.is_wire(b.place.ty.get()) => {
+                wire_views::check_borrow(b)?;
+                self.read_place(&b.place, env, out)
+            }
             l::Rvalue::Ref(b) if self.storage_plan.is_some() => self.storage_borrow(b, env, out),
             l::Rvalue::Ref(b) if self.records.shared_profile.is_some() => {
                 if self.records.vectors.element(b.place.ty.get())?.is_some() {
@@ -819,6 +889,13 @@ impl Lower<'_> {
                 if self.records.is_optional(adt) =>
             {
                 let record = self.records.optional_record(adt)?;
+                if self
+                    .records
+                    .optional_payload(adt)?
+                    .is_some_and(|ty| self.records.is_wire(ty.get()))
+                {
+                    return Err("wire option construction requires a checked host result".into());
+                }
                 let op = match (*variant, values.as_slice()) {
                     (crate::option_bindings::NONE_TAG, []) => {
                         c::Operation::OptionalRecordNone(record)
@@ -997,7 +1074,7 @@ impl Lower<'_> {
         &mut self,
         sequence: Vec<&l::Statement>,
         env: &Env,
-        payload: Option<(l::Id, c::RecordId)>,
+        payload: Option<(l::Id, c::Type)>,
     ) -> Result<c::Edge> {
         if self.blocks.len() >= 128 {
             return Err("scalar Core block budget exceeded".into());
@@ -1007,11 +1084,11 @@ impl Lower<'_> {
         let mut inner = Env::new();
         let mut params = vec![];
         let mut arguments = vec![];
-        if let Some((local, record)) = payload {
+        if let Some((local, ty)) = payload {
             if env.contains_key(&local) {
                 return Err("optional record payload requires a fresh destination".into());
             }
-            let parameter = (self.fresh(), c::Type::Record(record));
+            let parameter = (self.fresh(), ty);
             inner.insert(local, parameter);
             params.push(parameter);
         }
@@ -1159,7 +1236,12 @@ impl Lower<'_> {
             }
             l::StatementKind::Borrowck(l::Borrowck::FakeRead(place)) => {
                 if !self.storage_fake_read(place, env)? {
-                    self.read_place(place, env, out)?;
+                    let (root, _, _) = self.locate(place)?;
+                    if !matches!(self.locals[&root], c::Type::WireRecord(_)) {
+                        self.read_place(place, env, out)?;
+                    } else if !env.contains_key(&root) {
+                        return Err("uninitialized wire record in borrow check".into());
+                    }
                 }
             }
             l::StatementKind::Assign(place, value) => {
@@ -1364,6 +1446,9 @@ fn scan_at(
                 for branch in &switch.branches {
                     scan_at(branch, depth, records, option_drops, storage)?;
                 }
+            }
+            l::StatementKind::Assign(_, l::Rvalue::Ref(b)) if records.is_wire(b.place.ty.get()) => {
+                wire_views::check_borrow(b)?;
             }
             l::StatementKind::Assign(_, l::Rvalue::Ref(b)) if storage => {
                 crate::llbc_storage_plan::validate_unit_metadata(b)?;

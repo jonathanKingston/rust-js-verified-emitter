@@ -1,7 +1,7 @@
 //! Closed LLBC dependency discovery; the legacy single-function CLI stays separate.
 mod record_traits;
 use crate::{
-    compilation::{HostMapping, Program},
+    compilation::{HostMapping, HostTargets, Program, WireFieldMapping},
     llbc as l,
     llbc_host_capabilities::ResolvedCapability,
     scalar_core::{
@@ -19,7 +19,7 @@ pub fn lower_unit(
     roots: &[String],
     profile: c::PointerWidth,
 ) -> Result<Program> {
-    Ok(lower_hosted(source, roots, profile, &[])?.0)
+    Ok(lower_hosted(source, roots, profile, &[], false)?.0)
 }
 
 pub(crate) fn lower_hosted(
@@ -27,7 +27,8 @@ pub(crate) fn lower_hosted(
     roots: &[String],
     profile: c::PointerWidth,
     witnesses: &[ResolvedCapability],
-) -> Result<(Program, Vec<c::HostCapability>, Vec<HostMapping>)> {
+    wire: bool,
+) -> Result<(Program, Vec<c::HostCapability>, HostTargets)> {
     let mut declarations = BTreeMap::new();
     for declaration in source.translated.fun_decls.iter().flatten() {
         if declarations
@@ -70,6 +71,29 @@ pub(crate) fn lower_hosted(
         option_drops: optional_drops::Intrinsics::identify(source, option)?,
         ..RecordContext::default()
     };
+    if wire {
+        for witness in witnesses
+            .iter()
+            .filter(|w| w.result.contract.starts_with("?{"))
+        {
+            let signature: l::Signature =
+                serde_json::from_value(declarations[&witness.declaration].signature.clone())
+                    .map_err(|err| err.to_string())?;
+            let l::Type::Adt(option) = signature.output.get() else {
+                return Err("wire producer requires an exact Option output".into());
+            };
+            let payload = records
+                .optional_payload(option)?
+                .ok_or("wire producer requires the standard Option identity")?;
+            let l::Type::Adt(record) = payload.get() else {
+                return Err("wire producer requires a nominal record payload".into());
+            };
+            if !witness.result.nominal_types.contains(&record.id) {
+                return Err("wire record is not part of the checked host result".into());
+            }
+            records.wire_records.insert(record.id);
+        }
+    }
     let mut order = vec![];
     for root in roots {
         let matches: Vec<_> = declarations
@@ -99,6 +123,7 @@ pub(crate) fn lower_hosted(
                 && !declaration.item_meta.is_extern
                 && declaration.src == "Normal"
                 && declaration.kind.get("Struct").is_some()
+                && !records.wire_records.contains(&declaration.def_id)
         })
         .map(|declaration| declaration.def_id)
         .collect();
@@ -232,8 +257,9 @@ pub(crate) fn lower_hosted(
         {
             return collect_type(payload.get(), types, records, pending);
         }
-        if !records.storage_plans.is_empty()
-            && let l::Type::Ref(_, inner, _) = t
+        if let l::Type::Ref(_, inner, access) = t
+            && (!records.storage_plans.is_empty()
+                || (matches!(access, l::Mutability::Shared) && records.is_wire(inner.get())))
         {
             return collect_type(inner.get(), types, records, pending);
         }
@@ -423,7 +449,7 @@ pub(crate) fn lower_hosted(
         })
         .collect::<Result<BTreeMap<_, _>>>()?;
     let mut capabilities = vec![];
-    let mut imports = vec![];
+    let mut targets = HostTargets::default();
     for id in used_hosts {
         let witness = hosts[&id];
         let source: l::Signature = serde_json::from_value(declarations[&id].signature.clone())
@@ -448,11 +474,37 @@ pub(crate) fn lower_hosted(
             parameters,
             result,
         });
-        imports.push(HostMapping {
+        let mappings = if matches!(result, c::Type::OptionalWireRecord(_)) {
+            &mut targets.wire_imports
+        } else {
+            &mut targets.imports
+        };
+        mappings.push(HostMapping {
             capability,
             specifier: witness.target_module.clone(),
             exported_name: witness.target_export.clone(),
         });
+    }
+    for (&nominal, &record) in &records.ids {
+        if !records.wire_records.contains(&nominal) {
+            continue;
+        }
+        for (field, layout) in records.layouts[record.0].fields.iter().enumerate() {
+            let result = layout.ty;
+            if !matches!(result, c::Type::UInt(c::UInt::U32) | c::Type::Bool) {
+                continue;
+            }
+            let capability = c::HostCapabilityId(capabilities.len());
+            capabilities.push(c::HostCapability {
+                name: format!("@wire/{}/{field}", record.0),
+                parameters: vec![c::Type::WireRecord(record)],
+                result,
+            });
+            records.wire_fields.insert((record, field), capability);
+            targets
+                .wire_fields
+                .push(WireFieldMapping { capability, field });
+        }
     }
     let functions = order
         .iter()
@@ -463,5 +515,5 @@ pub(crate) fn lower_hosted(
         records: records.layouts,
         enums: records.enums.layouts,
     };
-    Ok((program, capabilities, imports))
+    Ok((program, capabilities, targets))
 }

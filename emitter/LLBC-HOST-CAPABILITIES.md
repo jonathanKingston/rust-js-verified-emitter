@@ -1,42 +1,35 @@
-# Prepared typed host-boundary witnesses
+# Checked LLBC host capabilities
 
-`llbc_host_capabilities::resolve` is a metadata-only library analysis. It emits no
-Core/JavaScript, does not enter either compiler's call admission, and does not
-make TodoMVC `mount` compile. Its diagnostic example accepts LLBC and an authorized
-**generated** BrowserBoundary bindings file, returning resolved declarations and
-schema witnesses. Target module/export mapping remains outside Core semantics.
+The caller supplies an authorized generated BrowserBoundary bindings table.
+`llbc_host_capabilities::resolve` checks the source declarations against that
+table. It validates the exact source nominal IDs, Rust ABI and readonly region
+binders, parameter and result schemas, and authorized module exports. The
+standalone resolver reports these declarations and schema witnesses. Shared
+compilation also validates call sites, cleanup effects and the public ABI.
 
-The table is the authority input, not a signature inferred from a Rust function
-name. The resolver checks local extern/Normal/Unlinked declarations, safe
-nonvariadic Rust ABI, exact readonly region binders, structural parameter/result
-schemas and authorized import identities. It preserves source nominal IDs and
-whether a parameter is borrowed. The legacy decoder discards `Type::Ref` regions;
-this analysis therefore checks the original signature JSON rather than assuming
-the typed decoder retained them. It does not validate call-site region
-instantiation, lifetime/borrow validity or source cleanup effects.
+The schema resolver uses the shared String, Vec and Option declaration
+selectors. It resolves the real `dom_read_json` schema as
+`text -> ?{version:u32,next_id:u32,tasks:[{id:u32,completed:bool,title:text}]}`.
+The declaration fixture retains all 28 browser import declarations and their
+generated table with hashes and provenance.
 
-Schemas use existing checked String/Vec declaration selectors and the shared
-`llbc::option_schema` helper. The latter independently checks the one standard
-Option identity and instantiated payload; its standalone helper commit is
-`1ba0253`. Root's source-admission descendant strengthens its language/diagnostic
-item provenance; this branch will inherit that change rather than duplicate it.
-Local records require named fields, finite closed shapes and no aliases. Record
-names and producer IDs are not whitelisted. `dom_read_json` resolves to the actual
-`text -> ?{version:u32,next_id:u32,tasks:[{id:u32,completed:bool,title:text}]}`
-contract, with source Snapshot/Option/Vec/String identities retained.
+## Optional wire views
 
-This is not an executable capability or a result codec. The planned Core HostCall
-is ordered and may produce typed host failure separately from Rust traps.
-Normal `None` from the existing checked wrapper is a normal value; a later Core
-integrity failure must not be normalized into None. Wire alias/ownership,
-observable property reads, exception order and exact source/target mapping still
-require integration review. In particular the resolver adds no JavaScript
-normalization reads or copies. Whole-source/dead-code admission, explicit raw
-header presence checks, call/cleanup validation and public ABI checks remain
-mandatory at the eventual compiler entry point.
+The explicit `--host-bindings BINDINGS.json --wire-views` mode authorizes the
+checked producer contract for structural Option results. Core represents them
+with a private nominal identity. Oxc checks for exact null and reads `.value`
+once inside the Some arm. Shared local borrows and same-record dereference
+reborrows carry that identity. The current source path admits one-level bool and
+u32 field observations. Each field read is an ordered host operation, so a
+getter can throw the original exception or be skipped by a branch. The producer
+owns its normalization checks.
 
-`fixtures/host-capabilities` contains exact declaration-only excerpts and a
-retained Lean-generated table with hashes/provenance. Tests bind all 28 actual
-foreign declarations and mutate symbol, ABI, binders, schema, nominal/Option
-metadata and table mappings. These are source metadata controls, not new Rust
-extraction, native execution or formal preservation evidence.
+Wire views require the authorized producer, exact standard Option shape,
+matching local types, shared loans and bounded body regions. The source path
+refuses wire construction, mutable access and ordinary public wire signatures.
+Nested vector views, calls with wire borrows, cleanup of an owned structural
+payload and the shared full TodoMVC app remain open.
+
+Fresh pinned source fixtures compare native Rust, Core and emitted JavaScript.
+Separate tests run the actual checked browser producer and observe getters after
+normalization. The Lean models check the small identity and effect-order rules.
