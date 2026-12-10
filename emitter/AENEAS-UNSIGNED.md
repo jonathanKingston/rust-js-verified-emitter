@@ -17,7 +17,7 @@ Checked arithmetic stays u32-only. Byte arithmetic refuses even in unused or
 unreachable functional branches; casts from/to signed, other-width or pointer
 scalars refuse.
 
-## Final shared-prefix reconciliation (preparation only)
+## Final shared-prefix reconciliation and scoped acceptance
 
 This new isolated checkout merges exact accepted64 `4e0751b` onto final shared
 prefix `9d8392bd7bd174c21a77dd9271489ee82a1af1a2`, retaining the published shared
@@ -34,10 +34,45 @@ shared `requireProcessSuccess` for generic successful subprocesses. Proof
 positives retain explicit27/14 closed completion inventories and no-sorry checks;
 no proof result or mutable reconstruction state is reused. The browser inventory
 is now18 (both actual LLBC and Aeneas unsigned documents included), an inventory
-count only.92 combined lightweight Node tests and35 Python controls pass; syntax
-checks pass. Rust/model/source/native/TS/browser/full-gate acceptance on this
-new combined tree remains pending root review. Old4e/61 timing or correctness
-receipts are not relabelled as validation of this preparation.
+count only. The source checkpoint is `5f2bca151ca64ac8b9532dcc579f58b24458acbc`
+(tree `e76019d30d97371b222178d8e683b6ac5a4f8d72`); the final documentation
+commit changes no compiler, proof-generation or test code.
+
+Fresh scoped acceptance passed 180 Rust test executions and strict all-target
+Clippy in four crates; 25 freshly compiled model modules and 182 named standard-
+axiom ledgers; the 13-function/707-case unsigned native/Core/Oxc/TypeScript cohort;
+product 400/24/49 and selected-decoder48 controls; retained call, alias, predicate,
+record48, empty29 and source/refusal/forgery cohorts; current LLBC host64/820 and
+genuine Wasm32/718 with56 CLI refusals. Eight prior-input byte profiles were
+actually executed.21 source output files and9 applicable counter setup files
+matched their separately attributed prior bytes. One fresh-profile Chrome158
+unsigned correctness document passed707 cases. No browser timing was measured.
+
+The 152 kernel **commands** comprise123 normal-exit0 positive compilation/check
+commands (including setup, models, ledger checks and causal byte controls),22
+strict semantic false-claim controls with normal exit1, and7 operational resource/
+interruption controls (6 exit1 and1 deliberately quiet exit0). The quiet control
+was rejected as proof completion. None of those7 is counted as a semantic
+rejection or proof success. All152 had no OS signal.78 untrusted invocations kept
+original arguments. All359 retained raw objects were hash-verified;85 output
+companion paths are bound. Fresh publication checks passed92 Node and52 Python
+tests plus Python/Node/shell syntax checks.
+
+The earlier31-invocation whole-build attempt failed in unchanged
+`CounterValidation.lean` at the task4GB cap. It is INVALID resource evidence.
+Its available raw streams/inputs survive, but the deleted temporary stage was
+not completely archived. CounterValidation and its related legacy normalizer
+are **unperformed in this scoped stage**. The unchanged authoritative full Linux
+`tools/verify.py` gate must still run every original check with original flags;
+no repository check was removed or its budget changed. This scoped receipt is
+not a full repository verification or Rust-to-JavaScript preservation proof.
+
+The durable [scoped receipt](AENEAS-UNSIGNED-SCOPED-ACCEPTANCE.json) binds the
+source, raw evidence, role/status audit and separate historical cohorts. The
+original4e and failed first-attempt receipts remain unchanged. Publication is
+held on the dependency train landing, actual main merge-tree review and the
+new full Linux gate. Aeneas usize remains refused; the U8 matcher daughter and
+its proposed proof template are excluded.
 
 ## Historical4e isolated port preparation
 
