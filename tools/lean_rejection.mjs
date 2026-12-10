@@ -85,7 +85,8 @@ export function requireKernelFalseClaim(result,label) {
 }
 
 // A positive control must not hide a resource/internal failure behind exit0.
-export function requireLeanSuccess(result,label='Lean positive control',completion) {
+// Generic commands have artifact/row checks at their callers, not proof ledgers.
+export function requireProcessSuccess(result,label='command') {
   assert(result && typeof result==='object',label+': missing process result');
   assert.equal(result.error,undefined,label+': process failed to start');
   assert.equal(result.signal,null,label+': process was terminated by a signal');
@@ -93,6 +94,10 @@ export function requireLeanSuccess(result,label='Lean positive control',completi
   assert.equal(typeof result.stdout,'string',label+': stdout must be captured text');
   assert.equal(typeof result.stderr,'string',label+': stderr must be captured text');
   assert.doesNotMatch(result.stdout+'\n'+result.stderr,fatal,label+': process/resource failure is not proof success');
+  return result.stdout+result.stderr;
+}
+export function requireLeanSuccess(result,label='Lean positive control',completion) {
+  requireProcessSuccess(result,label);
   assert(typeof completion==='string'&&completion.length>0,label+': final completion ledger required');
   assert(result.stdout.includes(completion),label+': final completion ledger missing');
   assert.doesNotMatch(result.stdout+'\n'+result.stderr,/\bsorryAx\b/,label+': incomplete proof contains sorryAx');

@@ -1,3 +1,4 @@
+import hashlib
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from itertools import product
@@ -35,6 +36,7 @@ def verify_browser(chrome, no_sandbox, profile):
             flags = ["--no-sandbox"] if no_sandbox else []
             root = f"http://127.0.0.1:{server.server_port}"
             checks = [
+                ("browser/llbc-unsigned-test.html", "LLBC UNSIGNED PASS", "Chromium passed freshly extracted LLBC unsigned scalars for genuine host64/wasm32 profiles, casts, comparisons, records and guarded boundaries."),
                 ("browser/core-unsigned-test.html", "CORE UNSIGNED PASS", "Chromium passed synthetic Core unsigned ABI for explicit 32/64 profiles, canonical scalars, casts, noncoercion and bounds-before-conversion."),
                 ("browser/aeneas-loops-test.html", "AENEAS LOOPS PASS", "Chromium passed actual Aeneas source loops, simultaneous swaps, captured overflow and public boundaries."),
                 ("browser/llbc-loops-test.html", "LLBC LOOPS PASS", "Chromium passed freshly extracted LLBC loops, nested jumps, initialization, calls and records."),
@@ -66,6 +68,30 @@ def verify_browser(chrome, no_sandbox, profile):
         finally:
             server.shutdown()
             thread.join()
+
+
+def verify_llbc_unsigned(bundle, native_env):
+    output = ROOT / "target/llbc-unsigned-source"
+    report = output / "report.json"
+    previous = report.read_bytes() if report.exists() else None
+    TIMINGS.run(["node", "tools/verify_llbc_unsigned.mjs", bundle,
+                 "--target-dir", ROOT / "target/lint", "--output-dir", output,
+                 "--require-wasm32"], env=native_env, cwd=ROOT, check=True)
+    current = report.read_bytes()
+    if current == previous:
+        raise SystemExit("LLBC unsigned source command did not publish a fresh completed report")
+    checked = json.loads(current)
+    source_hash = hashlib.sha256((ROOT / "tools/verify_llbc_unsigned.mjs").read_bytes()).hexdigest()
+    if checked.get("complete") is not True or checked.get("harnessSourceSha256") != source_hash:
+        raise SystemExit("LLBC unsigned source report is incomplete or belongs to different harness bytes")
+    files = checked.get("publishedFiles", {})
+    if set(files) != {"host.mjs", "host.d.mts", "wasm32.mjs", "wasm32.d.mts"}:
+        raise SystemExit("LLBC unsigned source report omitted profile fixtures")
+    for name, expected in files.items():
+        if hashlib.sha256((output / name).read_bytes()).hexdigest() != expected:
+            raise SystemExit("LLBC unsigned published fixture differs from completed report")
+    TIMINGS.run(["node", "node_modules/typescript/bin/tsc", "--noEmit", "--strict", "--module", "NodeNext",
+                 "tools/llbc_unsigned_types.mts"], cwd=ROOT, check=True)
 
 
 def extract_fixture(name, bundle, rust_env, temp, source=None):
@@ -422,6 +448,7 @@ def verify_all(args):
     run(["python3", "tools/todo_size.py"])
     toolchain = re.search(r'^channel = "([^"]+)"$', (ROOT / "rust-toolchain.toml").read_text(), re.M)[1]
     native_env = dict(os.environ, RUSTUP_TOOLCHAIN=toolchain)
+    verify_llbc_unsigned(args.aeneas_dir.resolve(), native_env)
     run(["node", "node_modules/typescript/bin/tsc", "--noEmit", "--strict",
          "--module", "NodeNext", "tools/types.mts", "tools/unit_types.mts"])
     print("TypeScript accepted the generated declarations.", flush=True)

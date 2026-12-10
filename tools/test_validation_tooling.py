@@ -107,7 +107,7 @@ class FocusedTests(unittest.TestCase):
         self.assertTrue(all("-DwarningAsError=true" in c.args[0] for c in calls))
         self.assertEqual(len({c.kwargs["env"]["LEAN_PATH"] for c in calls}), 1)
         self.assertIn("CoreScalarJs", validate.MODELS)
-        self.assertEqual(validate.MODELS[:2], ("CoreScalar", "CoreUnsignedValues"))
+        self.assertEqual(validate.MODELS[:3], ("CoreScalar", "CoreUnsignedValues", "LlbcUnsigned"))
         self.assertLess(validate.MODELS.index("CoreAddJs"), validate.MODELS.index("CoreScalarJs"))
         self.assertFalse(Path(calls[0].kwargs["env"]["LEAN_PATH"]).exists())
 
@@ -140,7 +140,7 @@ class FocusedTests(unittest.TestCase):
 
     def test_full_gate_keeps_all_integration_checks(self):
         events = []
-        helpers = ["verify_generated_scalars", "verify_scalar_core", "verify_calls", "verify_branching", "verify_scanner",
+        helpers = ["verify_llbc_unsigned", "verify_generated_scalars", "verify_scalar_core", "verify_calls", "verify_branching", "verify_scanner",
                    "verify_typed_host", "verify_numeric_enum", "verify_try_from_enum",
                    "verify_dom_rust_types", "verify_todo", "verify_records", "verify_browser"]
         commands = []
@@ -202,6 +202,51 @@ curl() { printf 'fetch\\n' >> "$CALLS"; cp "$SOURCE" "${@: -1}"; }
             source.write_bytes(b"wrong remote bytes")
             self.assertNotEqual(run().returncode, 0)
             self.assertFalse(cached.exists())
+
+
+class UnsignedPublicationTests(unittest.TestCase):
+    """Text fixtures exercise the caller protocol, not compiler/source behavior."""
+    def check_publication(self, mode):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "tools").mkdir()
+            script = root / "tools/verify_llbc_unsigned.mjs"
+            script.write_text("// synthetic controller bytes\n")
+            output = root / "target/llbc-unsigned-source"
+            output.mkdir(parents=True)
+            report = output / "report.json"
+            report.write_text('{"old":true}')
+            calls = []
+            def mocked(command, **kwargs):
+                calls.append(command)
+                if "verify_llbc_unsigned.mjs" not in str(command[1]):
+                    return
+                if mode == "stale":
+                    return  # A silent exit0 must not consume the old report.
+                hashes = {}
+                for name in ["host.mjs", "host.d.mts", "wasm32.mjs", "wasm32.d.mts"]:
+                    data = ("synthetic " + name).encode()
+                    (output / name).write_bytes(data)
+                    hashes[name] = hashlib.sha256(data).hexdigest()
+                data = {"complete": mode != "incomplete",
+                        "harnessSourceSha256": hashlib.sha256(script.read_bytes()).hexdigest(),
+                        "publishedFiles": hashes}
+                if mode == "wrong-source":
+                    data["harnessSourceSha256"] = "wrong"
+                if mode == "wrong-output":
+                    (output / "host.mjs").write_text("changed")
+                report.write_text(json.dumps(data))
+            with patch.object(verify, "ROOT", root), patch.object(verify.TIMINGS, "run", side_effect=mocked):
+                verify.verify_llbc_unsigned(Path("/unused-bundle"), {})
+            return calls
+
+    def test_complete_fresh_report_binds_source_and_both_profile_outputs(self):
+        self.assertEqual(len(self.check_publication("good")), 2)
+
+    def test_silent_stale_incomplete_or_mismatched_reports_fail_before_ts(self):
+        for mode in ["stale", "incomplete", "wrong-source", "wrong-output"]:
+            with self.subTest(mode=mode), self.assertRaises(SystemExit):
+                self.check_publication(mode)
 
 
 if __name__ == "__main__":

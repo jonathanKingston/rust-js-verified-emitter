@@ -1,4 +1,5 @@
 [toolchain]
 channel = "nightly-2026-11-25"
 components = ["rustc-dev", "rust-src", "llvm-tools", "clippy", "rustfmt"]
+targets = ["wasm32-unknown-unknown"]
 profile = "minimal"
