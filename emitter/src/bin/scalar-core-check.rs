@@ -9,6 +9,9 @@ fn scalar_output(value: Value) -> Result<String, Box<dyn Error>> {
     match value {
         Value::UInt { value, .. } => Ok(value.to_string()),
         Value::Bool(value) => Ok(value.to_string()),
+        Value::ByteSlice(_) => {
+            Err("scalar-core-check supports only u32/bool results; ByteSlice result refused".into())
+        }
         Value::RecordRef(_) => {
             Err("scalar-core-check supports only u32/bool results; RecordRef result refused".into())
         }
