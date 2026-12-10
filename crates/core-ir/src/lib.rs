@@ -64,6 +64,10 @@ pub enum Type {
     Vector(VectorElement),
     /// Private optional value with a nominal immutable record payload.
     OptionalRecord(RecordId),
+    /// An opaque borrowed record identity owned by a checked host.
+    WireRecord(RecordId),
+    /// Normal absence or a checked host's opaque borrowed record identity.
+    OptionalWireRecord(RecordId),
     Enum(EnumId),
     RecordRef {
         record: RecordId,
@@ -86,6 +90,14 @@ pub enum Value {
     OptionalRecord {
         record: RecordId,
         payload: Option<RecordValue>,
+    },
+    WireRecord {
+        record: RecordId,
+        token: u64,
+    },
+    OptionalWireRecord {
+        record: RecordId,
+        token: Option<u64>,
     },
     Enum {
         layout: EnumId,
@@ -120,6 +132,8 @@ impl Value {
             Self::String(_) => Type::String,
             Self::Vector { element, .. } => Type::Vector(*element),
             Self::OptionalRecord { record, .. } => Type::OptionalRecord(*record),
+            Self::WireRecord { record, .. } => Type::WireRecord(*record),
+            Self::OptionalWireRecord { record, .. } => Type::OptionalWireRecord(*record),
             Self::Enum { layout, .. } => Type::Enum(*layout),
             Self::UInt { ty, .. } => Type::UInt(*ty),
             Self::Bool(_) => Type::Bool,
@@ -140,6 +154,8 @@ impl Value {
             | Self::String(_)
             | Self::Vector { .. }
             | Self::OptionalRecord { .. }
+            | Self::OptionalWireRecord { .. }
+            | Self::WireRecord { .. }
             | Self::Enum { .. }
             | Self::RecordRef(_)
             | Self::Record(_) => false,
@@ -475,10 +491,12 @@ impl Function {
                     edge(no, None)?;
                 }
                 Terminator::MatchOptionalRecord { option, some, none } => {
-                    let Type::OptionalRecord(id) = lookup(&local, *option)? else {
-                        return Err(ValidationError::ExpectedOptionalRecord(*option));
+                    let payload = match lookup(&local, *option)? {
+                        Type::OptionalRecord(id) => Type::Record(id),
+                        Type::OptionalWireRecord(id) => Type::WireRecord(id),
+                        _ => return Err(ValidationError::ExpectedOptionalRecord(*option)),
                     };
-                    edge(some, Some(Type::Record(id)))?;
+                    edge(some, Some(payload))?;
                     edge(none, None)?;
                 }
                 Terminator::Trap(_) => {}
@@ -503,6 +521,8 @@ fn check_type(
     if let Type::Record(id)
     | Type::RecordRef { record: id, .. }
     | Type::OptionalRecord(id)
+    | Type::WireRecord(id)
+    | Type::OptionalWireRecord(id)
     | Type::Vector(VectorElement::Record(id)) = ty
     {
         records
@@ -824,6 +844,8 @@ fn operation_type(
                     | Type::String
                     | Type::Vector(_)
                     | Type::OptionalRecord(_)
+                    | Type::OptionalWireRecord(_)
+                    | Type::WireRecord(_)
                     | Type::Enum(_)
                     | Type::Record(_)
                     | Type::RecordRef { .. }
@@ -1015,11 +1037,18 @@ impl ValidatedFunction {
                     (edge, None)
                 }
                 Terminator::MatchOptionalRecord { option, some, none } => {
-                    let Value::OptionalRecord { payload, .. } = &frame.values[option] else {
-                        unreachable!("validated optional record");
+                    let payload = match &frame.values[option] {
+                        Value::OptionalRecord { payload, .. } => payload.clone().map(Value::Record),
+                        Value::OptionalWireRecord { record, token } => {
+                            token.map(|token| Value::WireRecord {
+                                record: *record,
+                                token,
+                            })
+                        }
+                        _ => unreachable!("validated optional record"),
                     };
                     match payload {
-                        Some(value) => (some, Some(Value::Record(value.clone()))),
+                        Some(value) => (some, Some(value)),
                         None => (none, None),
                     }
                 }
@@ -1118,6 +1147,8 @@ fn integer(value: &Value) -> u128 {
         | Value::String(_)
         | Value::Vector { .. }
         | Value::OptionalRecord { .. }
+        | Value::OptionalWireRecord { .. }
+        | Value::WireRecord { .. }
         | Value::Enum { .. }
         | Value::Bool(_)
         | Value::Unit
@@ -1135,6 +1166,8 @@ fn boolean(value: &Value) -> bool {
         | Value::String(_)
         | Value::Vector { .. }
         | Value::OptionalRecord { .. }
+        | Value::OptionalWireRecord { .. }
+        | Value::WireRecord { .. }
         | Value::Enum { .. }
         | Value::UInt { .. }
         | Value::Unit
@@ -1390,6 +1423,8 @@ fn evaluate(
                 | Type::String
                 | Type::Vector(_)
                 | Type::OptionalRecord(_)
+                | Type::OptionalWireRecord(_)
+                | Type::WireRecord(_)
                 | Type::Enum(_)
                 | Type::Record(_)
                 | Type::RecordRef { .. } => {

@@ -238,3 +238,11 @@ contract and remaining bridges are documented in
 [`STORAGE-CONTRACT.md`](../../emitter/STORAGE-CONTRACT.md). Tests and the small
 `CoreRecordStorage.lean` alias/error-state and `CoreStorageEffects.lean` typed-heap/action models require their own verification;
 they do not establish Rust borrow validity or native JavaScript heap semantics.
+
+A checked host may return a nominal wire record token or an optional token. This
+represents an identity owned by the host. It has no Core fields and cannot be a
+constant, a Rust-owned record field, a comparison operand, or a public export.
+Matching the optional token forwards the same identity only on the Some edge.
+Subsequent reads use typed, ordered host calls, so Core cannot treat them as pure
+record projection or reuse a previous read. The target binding owns the checked
+layout and the concrete representation of the host identity.

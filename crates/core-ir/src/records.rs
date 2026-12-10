@@ -70,7 +70,10 @@ pub(crate) fn validate_layouts(layouts: &[RecordLayout]) -> Result<(), RecordErr
                     field: index,
                 });
             }
-            if matches!(field.ty, Type::RecordRef { .. }) {
+            if matches!(
+                field.ty,
+                Type::RecordRef { .. } | Type::WireRecord(_) | Type::OptionalWireRecord(_)
+            ) {
                 return Err(RecordError::ReferenceField {
                     record: RecordId(i),
                     field: index,
@@ -179,7 +182,9 @@ pub(crate) fn check_value(
                 }
             }
             Value::RecordRef(_) => return Err(ValueError::Shape),
-            Value::OptionalRecord { payload: None, .. }
+            Value::WireRecord { .. }
+            | Value::OptionalWireRecord { .. }
+            | Value::OptionalRecord { payload: None, .. }
             | Value::Str(_)
             | Value::String(_)
             | Value::Bool(_)

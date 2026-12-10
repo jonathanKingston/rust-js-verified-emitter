@@ -46,6 +46,7 @@ pub enum UnitError {
     NoExports,
     UnknownFunction(FunctionId),
     DuplicateExport(String),
+    WireExport(FunctionId),
     EmptyExport,
 }
 impl std::fmt::Display for UnitError {
@@ -221,8 +222,18 @@ impl CompilationUnit {
         }
         let mut names = BTreeSet::new();
         for e in &exports {
-            if e.function.0 >= functions.len() {
-                return Err(UnitError::UnknownFunction(e.function));
+            let function = functions
+                .get(e.function.0)
+                .ok_or(UnitError::UnknownFunction(e.function))?;
+            if function
+                .function
+                .parameters
+                .iter()
+                .copied()
+                .chain(std::iter::once(function.function.result))
+                .any(|ty| matches!(ty, Type::WireRecord(_) | Type::OptionalWireRecord(_)))
+            {
+                return Err(UnitError::WireExport(e.function));
             }
             if e.name.is_empty() {
                 return Err(UnitError::EmptyExport);
