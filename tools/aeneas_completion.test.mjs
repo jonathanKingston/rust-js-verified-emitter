@@ -18,3 +18,16 @@ test('byte-only policy explicitly retains every callee and forbids source claims
  assert.throws(()=>requireClosedCompletion(good,certificate,'byte',1,'callee-only'));
  assert.throws(()=>requireClosedCompletion({...good,stdout:stdout.split('\n').slice(1).join('\n')},callee,'byte',1,'callee-only'));
 });
+
+test('bounded inventory and immediate print placement fail closed',()=>{
+ for(const count of [0,257,Number.MAX_SAFE_INTEGER,1.5])assert.throws(()=>requireClosedCompletion(good,certificate,'count',count));
+ const directive='#print axioms callee_eq0\n';
+ for(const altered of [
+  directive+certificate.replace(directive,''),
+  certificate.replace(directive,'')+directive,
+  certificate.replace(directive,'#check Nat\n'+directive),
+  certificate.replace(directive,''),
+  certificate.replace(directive,directive+directive),
+ ])assert.throws(()=>requireClosedCompletion(good,altered,'placement',1));
+ requireClosedCompletion(good,certificate.replace('by trivial\n#print','by\n  trivial\n\n#print'),'indented',1);
+});
