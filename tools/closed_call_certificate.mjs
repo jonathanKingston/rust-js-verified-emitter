@@ -1,3 +1,4 @@
+import {requireClosedCompletion} from './aeneas_completion.mjs';
 // Harness-only coherent forgery: byte witnesses must pass independently before
 // the unchanged source equality rejects the altered call arguments.
 import assert from 'node:assert/strict';
@@ -5,7 +6,7 @@ import {readFileSync,writeFileSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {mutateProgramCertificate,withoutSourceProofs} from './aeneas_certificate.mjs';
-import {requireKernelFalseClaim,requireLeanSuccess} from './lean_rejection.mjs';
+import {requireKernelFalseClaim} from './lean_rejection.mjs';
 export function forgeClosedCall(certificate,json) {
  const pattern='[(.param 1),(.param 0)]',replacement='[(.param 0),(.param 1)]';
  const programs=[...certificate.matchAll(/^def program(\d+) : Tree := .*$/gm)].filter(m=>m[0].includes(pattern));
@@ -22,7 +23,7 @@ export function checkClosedCallCertificate(doc,cert) {
  try {
   writeFileSync(doc,forged.json);writeFileSync(cert,withoutSourceProofs(forged.certificate));
   const positive=spawnSync('lean',args,{encoding:'utf8'});
-  requireLeanSuccess(positive,'Byte-coherent closed-call control');
+  requireClosedCompletion(positive,withoutSourceProofs(forged.certificate),'Byte-coherent closed-call control',JSON.parse(forged.json).functions.length,'callee-only');
   process.stdout.write(positive.stdout);process.stderr.write(positive.stderr);
   writeFileSync(cert,forged.certificate);
   requireKernelFalseClaim(spawnSync('lean',args,{encoding:'utf8'}),'Coherent closed-call argument-order source forgery');

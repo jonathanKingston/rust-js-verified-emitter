@@ -1,3 +1,4 @@
+import {requireClosedCompletion} from './aeneas_completion.mjs';
 // Executable metadata admission plus independently checked functional source.
 import {execFileSync,spawnSync} from 'node:child_process';
 import {mkdirSync,rmSync,writeFileSync,readFileSync,copyFileSync} from 'node:fs';
@@ -22,7 +23,7 @@ run(join(bundle,'charon'),['rustc','--preset=aeneas','--sysroot=default','--no-d
 run(join(bundle,'aeneas'),['-backend','lean','-emit-json',llbc,'-dest',out,'-namespace','EmptySource'],rustEnv);
 run('lean',['-DwarningAsError=true',`--root=${out}`,'-o',join(out,'EmptySource.olean'),join(out,'EmptySource.lean')]);
 const args=(selected,output,proof,metadata=meta,source=llbc)=>['-DwarningAsError=true','--run',exporter,'EmptySource',selected,output,proof,basename(output),'--closed-calls','--nominal-types',metadata,source];
-run('lean',args(roots.map(n=>'EmptySource.'+n).join(','),doc,cert));run('lean',[...proofArgs,cert]);
+run('lean',args(roots.map(n=>'EmptySource.'+n).join(','),doc,cert));{const checked=spawnSync('lean',[...proofArgs,cert],{cwd:root,env,encoding:'utf8'});requireClosedCompletion(checked,readFileSync(cert,'utf8'),'Whole empty-record certificate',JSON.parse(readFileSync(doc,'utf8')).functions.length);process.stdout.write(checked.stdout);}
 const originalDoc=readFileSync(doc,'utf8'),originalCert=readFileSync(cert,'utf8'),data=JSON.parse(originalDoc);
 const declarations=new Map(data.functions.map(f=>[f.name,f]));
 assert.equal(declarations.get('EmptySource.unit').result,'unit');assert.equal(declarations.get('EmptySource.unit_alias').result,'unit');
@@ -44,7 +45,9 @@ try{
  const bytesOnly=withoutSourceProofs(changedCert);
  writeChanged(doc,originalDoc,changedDoc,'empty-tag JSON');
  writeChanged(cert,originalCert,bytesOnly,'empty-tag byte-only certificate');
- run('lean',[...proofArgs,cert]);
+ const byteControl=spawnSync('lean',[...proofArgs,cert],{cwd:root,env,encoding:'utf8'});
+ requireClosedCompletion(byteControl,bytesOnly,'Empty-record coherent byte-only control',JSON.parse(originalDoc).functions.length,'callee-only');
+ process.stdout.write(byteControl.stdout);process.stderr.write(byteControl.stderr);
  writeChanged(cert,bytesOnly,changedCert,'empty-tag source certificate');
  const r=spawnSync('lean',[...proofArgs,cert],{env,cwd:root,encoding:'utf8'});
  requireKernelFalseClaim(r,'coherent empty-tag forgery');
@@ -91,7 +94,7 @@ const noHints=join(out,'no-hints.json');writeFileSync(noHints,JSON.stringify({..
 const primitiveDoc=join(out,'primitive.json'),primitiveCert=join(out,'Primitive.lean');
 run('lean',args('EmptySource.unit',primitiveDoc,primitiveCert,noHints));
 assert.equal(JSON.parse(readFileSync(primitiveDoc,'utf8')).functions[0].result,'unit');
-run('lean',[...proofArgs,primitiveCert]);
+{const checked=spawnSync('lean',[...proofArgs,primitiveCert],{cwd:root,env,encoding:'utf8'});requireClosedCompletion(checked,readFileSync(primitiveCert,'utf8'),'Whole primitive Unit certificate',JSON.parse(readFileSync(primitiveDoc,'utf8')).functions.length);process.stdout.write(checked.stdout);}
 const emitter=join(root,'target/emitter/debug/scalar-unit-emit'),checker=join(root,'target/emitter/debug/scalar-unit-check'),modules={};
 for(const frontend of ['llbc','aeneas']){
  const config=join(out,`${frontend}.json`);writeFileSync(config,JSON.stringify({roots:roots.map(n=>frontend==='aeneas'?'EmptySource.'+n:n),exports:roots.map((name,functionIndex)=>({name,function:functionIndex})),boundary:'checked_rust_scalars'}));

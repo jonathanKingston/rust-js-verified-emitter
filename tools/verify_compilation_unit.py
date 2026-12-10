@@ -224,7 +224,7 @@ with tempfile.TemporaryDirectory() as folder:
     selected = "SharedCalls.calculate,SharedCalls.triangular,SharedCalls.even,SharedCalls.odd"
     run(["lean", "-DwarningAsError=true", "--run", exporter, "Counter", selected, doc, certificate, "calls.json", "--closed-calls"], env=env)
     proof_args = ["lean", "-j1", "-M4096", "-DElab.async=false", "-DwarningAsError=true", certificate]
-    run(proof_args, env=env)
+    run(["node", root / "tools/aeneas_completion.mjs", doc, certificate], env=env)
     foreign = calls / "Foreign.lean"
     foreign.write_text('import Counter\nopen Aeneas Aeneas.Std\ndef externalCaller (n : U32) : Result U32 := SharedCalls.subtract n n\n')
     run(["lean", "-DwarningAsError=true", f"--root={calls}", "-o", calls / "Foreign.olean", foreign], env=env)
