@@ -2,7 +2,9 @@
 mod record_traits;
 use crate::{
     llbc as l,
-    scalar_core::{CallSignature, RecordContext, direct_call, lower_raw, scan, ty},
+    scalar_core::{
+        CallSignature, RecordContext, byte_slices, direct_call, lower_raw, scan_with, ty,
+    },
 };
 use core_ir as c;
 use std::collections::BTreeMap;
@@ -23,6 +25,7 @@ pub fn lower_unit(
             return Err("duplicate LLBC function identity".into());
         }
     }
+    let byte_intrinsics = byte_slices::identify(source)?;
     let mut order = vec![];
     for root in roots {
         let matches: Vec<_> = declarations
@@ -63,25 +66,29 @@ pub fn lower_unit(
         else {
             return Err("scalar Core requires structured body".into());
         };
-        scan(&body.body)?;
+        scan_with(&body.body, &byte_intrinsics)?;
         fn discover(
             block: &l::Block,
             order: &mut Vec<l::Id>,
             ids: &mut BTreeMap<l::Id, c::FunctionId>,
+            intrinsics: &byte_slices::Intrinsics,
         ) -> Result<()> {
             for statement in &block.statements {
                 match &statement.kind {
                     l::StatementKind::Call(call) => {
+                        if byte_slices::intrinsic(call, intrinsics)?.is_some() {
+                            continue;
+                        }
                         let id = direct_call(call)?;
                         if let std::collections::btree_map::Entry::Vacant(entry) = ids.entry(id) {
                             entry.insert(c::FunctionId(order.len()));
                             order.push(id);
                         }
                     }
-                    l::StatementKind::Loop(body) => discover(body, order, ids)?,
+                    l::StatementKind::Loop(body) => discover(body, order, ids, intrinsics)?,
                     l::StatementKind::Switch(switch) => {
                         for branch in &switch.branches {
-                            discover(branch, order, ids)?;
+                            discover(branch, order, ids, intrinsics)?;
                         }
                     }
                     _ => {}
@@ -89,11 +96,12 @@ pub fn lower_unit(
             }
             Ok(())
         }
-        discover(&body.body, &mut order, &mut ids)?;
+        discover(&body.body, &mut order, &mut ids, &byte_intrinsics)?;
         index += 1;
     }
     let mut records = RecordContext {
         shared_profile: Some(profile),
+        byte_intrinsics,
         ..RecordContext::default()
     };
     let mut types = BTreeMap::new();
@@ -143,7 +151,11 @@ pub fn lower_unit(
         else {
             return Err("expected structured body".into());
         };
+        let plan = byte_slices::Plan::build(&body, &declaration.body, &records.byte_intrinsics)?;
         for local in &body.locals.locals {
+            if plan.locals.contains(&local.index) {
+                continue;
+            }
             collect_type(local.ty.get(), &types, &mut records, &mut pending)?;
         }
     }
@@ -178,7 +190,7 @@ pub fn lower_unit(
             }
             collect_type(field.ty.get(), &types, &mut records, &mut pending)?;
             let ty = records.ty(field.ty.get())?;
-            if ty == c::Type::Unit {
+            if matches!(ty, c::Type::Unit | c::Type::ByteSlice) {
                 return Err("record fields must be unsigned/bool or admitted records".into());
             }
             layout.push(c::RecordField {

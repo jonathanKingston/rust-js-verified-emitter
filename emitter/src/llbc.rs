@@ -69,6 +69,9 @@ impl Translated {
 pub struct TraitDeclaration {
     pub def_id: Id,
     pub item_meta: ItemMeta,
+    #[serde(flatten)]
+    #[allow(dead_code)] // Shared-unit intrinsic metadata; legacy decoder also builds.
+    pub details: BTreeMap<String, Value>,
 }
 
 #[derive(Deserialize)]
@@ -113,7 +116,7 @@ pub enum PathPart {
         #[serde(rename = "Builtin")]
         builtin: (String, IgnoredAny),
     },
-    Other(IgnoredAny),
+    Other(#[allow(dead_code)] Value),
 }
 
 impl PathPart {
@@ -406,6 +409,8 @@ pub enum UnaryOp {
 
 #[derive(Deserialize)]
 pub struct Borrow {
+    #[serde(default)]
+    pub ptr_metadata: Value,
     pub place: Place,
     pub kind: BorrowKind,
 }
@@ -439,6 +444,8 @@ pub struct Panic {
 
 #[derive(Deserialize)]
 pub struct Call {
+    #[serde(default)]
+    pub safety: Value,
     pub func: Function,
     pub args: Vec<Operand>,
 }
