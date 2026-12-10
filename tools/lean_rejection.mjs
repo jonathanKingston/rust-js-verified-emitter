@@ -57,6 +57,10 @@ export function requireAeneasExporterRejection(result,label,reason) {
       expected=diagnostics[reason.reason];exact=true;break;
     }
     case 'unsupported-matcher-shape': expected='unsupported scalar matcher shape';exact=true;break;
+    case 'public-product-signature': expected='public product signatures are outside current admission';exact=true;break;
+    case 'nominal-unit-alias':
+      assert.equal(result?.stdout,'',label+': registered alias refusal requires captured empty stdout');
+      expected='nominal metadata does not describe a monomorphic Unit alias';exact=true;break;
     case 'erased-nominal':
     case 'foreign-source-callee':
     case 'unknown-constant':

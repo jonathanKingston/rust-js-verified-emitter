@@ -19,24 +19,51 @@ private structure RecordInfo where
   fields : Array RecordField := #[]
   complete : Bool := false
   erased : Bool := false
+  product : Bool := false
   deriving Inhabited
 private abbrev ExportM := ReaderT (Array Name) (StateT (Array RecordInfo) MetaM)
-private partial def scalar (e : Expr) : ExportM Scalar := do
+private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
+  if fuel == 0 then throwError "functional type depth exceeded"
   let e := e.consumeMData
+  -- Registered identities must be checked before primitive equality or
+  -- structural product normalization can erase their nominal metadata link.
+  if let .const declName [] := e then
+    if (← read).contains declName then
+      let info ← getConstInfo declName
+      unless info.levelParams.isEmpty && info.type == mkSort (.succ .zero) && info.value? == some (mkConst ``Unit) do
+        throwError "nominal metadata does not describe a monomorphic Unit alias"
+      let records ← get
+      if let some id := records.findIdx? (·.declName == declName) then return .record id
+      unless records.size < 256 do throwError "functional record budget exceeded"
+      modify (·.push ⟨declName, ``Unit.unit, #[], true, true, false⟩)
+      return .record records.size
   if e == mkConst ``Unit then return .unit
   if ← isDefEq e (mkConst ``Aeneas.Std.U32) then return .u32
   if ← isDefEq e (mkConst ``Bool) then return .bool
+  -- Products are structural intermediate values, distinct from nominal records.
+  -- Intern their admitted component types into the same immutable aggregate IR.
+  let product ← withTransparency .reducible (whnf e)
+  if head product ``Prod 2 then
+    let left ← scalar product.getAppArgs[0]! (fuel-1)
+    let right ← scalar product.getAppArgs[1]! (fuel-1)
+    if let .unit := left then throwError "unsupported unit product component"
+    if let .unit := right then throwError "unsupported unit product component"
+    let records ← get
+    if let some id := records.findIdx? (fun r => r.product && r.fields.size == 2 &&
+        encodeScalar r.fields[0]!.ty == encodeScalar left &&
+        encodeScalar r.fields[1]!.ty == encodeScalar right) then return .record id
+    unless records.size < 256 do throwError "functional record budget exceeded"
+    let env ← getEnv
+    let mut next := records.size
+    let mut label := ("_product" ++ toString next).toName
+    while env.contains label || records.any (·.declName == label) do
+      next := next+1
+      label := ("_product" ++ toString next).toName
+    modify (·.push ⟨label, ``Prod.mk,
+      #[⟨"fst", ``Prod.fst, left⟩, ⟨"snd", ``Prod.snd, right⟩], true, false, true⟩)
+    return .record records.size
   let .const declName [] := e | throwError "unsupported functional type: {e}"
   let env ← getEnv
-  if (← read).contains declName then
-    let info ← getConstInfo declName
-    unless info.levelParams.isEmpty && info.type == mkSort (.succ .zero) && info.value? == some (mkConst ``Unit) do
-      throwError "nominal metadata does not describe a monomorphic Unit alias"
-    let records ← get
-    if let some id := records.findIdx? (·.declName == declName) then return .record id
-    unless records.size < 256 do throwError "functional record budget exceeded"
-    modify (·.push ⟨declName, ``Unit.unit, #[], true, true⟩)
-    return .record records.size
   let some structureInfo := getStructureInfo? env declName
     | throwError "unsupported or erased nominal functional type: {e}"
   let .inductInfo info ← getConstInfo declName | throwError "expected structure type"
@@ -49,7 +76,7 @@ private partial def scalar (e : Expr) : ExportM Scalar := do
     return .record id
   unless records.size < 256 do throwError "functional record budget exceeded"
   let id := records.size
-  modify (·.push ⟨declName, info.ctors.head!, #[], false, false⟩)
+  modify (·.push ⟨declName, info.ctors.head!, #[], false, false, false⟩)
   let mut fields := #[]
   for index in [:structureInfo.fieldNames.size] do
     let some projection := structureInfo.getProjFn? index | throwError "missing field projection"
@@ -59,10 +86,10 @@ private partial def scalar (e : Expr) : ExportM Scalar := do
     let label := structureInfo.fieldNames[index]!.getString!
     unless label != "__proto__" && !label.isEmpty && label.toList.all (fun c => c.isAscii && (c.isAlphanum || c == '_')) && !label.toList.head!.isDigit do
       throwError "unsupported functional field declName"
-    let fieldType ← scalar ty
+    let fieldType ← scalar ty (fuel-1)
     if let .unit := fieldType then throwError "unsupported unit functional field"
     fields := fields.push ⟨label, projection, fieldType⟩
-  modify (fun records => records.set! id ⟨declName, info.ctors.head!, fields, true, false⟩)
+  modify (fun records => records.set! id ⟨declName, info.ctors.head!, fields, true, false, false⟩)
   return .record id
 private def natLiteral (e : Expr) : MetaM Nat := do
   let e := if head e ``OfNat.ofNat 3 then e.getAppArgs[1]! else e
@@ -80,6 +107,41 @@ private def isPlace : ScalarExpr → Bool
   | .unit | .record _ [] | .param _ | .local _ => true
   | .field _ _ base => isPlace base
   | _ => false
+-- Reconstruct only the types of already reified immutable operands. Unknown
+-- places refuse; this is not a source-level type-preservation proof.
+private def operandType (ctx : List (Option (ScalarExpr × Scalar))) (value : ScalarExpr) : ExportM Scalar := do
+  match value with
+  | .param index =>
+    let some ty := ctx.findSome? (fun entry => match entry with
+      | some (.param actual, ty) => if actual == index then some ty else none
+      | _ => none) | throwError "missing parameter type fact"
+    return ty
+  | .local index =>
+    let some ty := ctx.findSome? (fun entry => match entry with
+      | some (.local actual, ty) => if actual == index then some ty else none
+      | _ => none) | throwError "missing local type fact"
+    return ty
+  | .record id _ => return .record id
+  | .field id index _ =>
+    let some field := (← get)[id]!.fields[index]? | throwError "unknown aggregate field"
+    return field.ty
+  | .unit => return .unit
+  | .literal _ => return .u32
+  | .boolean _ | .equal .. | .different .. | .less .. | .greater .. | .not _ => return .bool
+
+-- Eta expansion preserves the sequencing of bind. Tuple destructuring is then
+-- normalized by the explicit, pure Aeneas uncurry rule below.
+private def continuationLambda (alpha continuation : Expr) : Expr :=
+  let continuation := continuation.consumeMData.headBeta
+  if continuation.isLambda then continuation
+  else .lam `_bound alpha
+    (mkApp (continuation.liftLooseBVars 0 1) (.bvar 0)) .default
+private def uncurryApplication (e : Expr) : Option Expr :=
+  if head e ``Aeneas.Std.uncurry 5 then
+    let args := e.getAppArgs
+    some (mkApp2 args[3]! (mkProj ``Prod 0 args[4]!) (mkProj ``Prod 1 args[4]!)).headBeta
+  else none
+
 mutual
 private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fuel : Nat) (e : Expr) (expected : Option Scalar := none) : ExportM ScalarExpr := do
   if fuel == 0 then throwError "scalar expression depth exceeded"
@@ -113,7 +175,24 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
   if head e ``BEq.beq 4 then return .equal (← expression ctx (fuel-1) a[2]!) (← expression ctx (fuel-1) a[3]!)
   if head e ``bne 4 then return .different (← expression ctx (fuel-1) a[2]!) (← expression ctx (fuel-1) a[3]!)
   if head e ``Decidable.decide 2 then return ← proposition ctx (fuel-1) a[0]!
+  if head e ``Prod.mk 4 then
+    let .record id ← scalar (mkApp2 (mkConst ``Prod [.zero,.zero]) a[0]! a[1]!)
+      | throwError "expected product constructor type"
+    let fields := (← get)[id]!.fields
+    return .record id [← expression ctx (fuel-1) a[2]! (some fields[0]!.ty),
+      ← expression ctx (fuel-1) a[3]! (some fields[1]!.ty)]
+  if head e ``Prod.fst 3 || head e ``Prod.snd 3 then
+    let .record id ← scalar (mkApp2 (mkConst ``Prod [.zero,.zero]) a[0]! a[1]!)
+      | throwError "expected product projection type"
+    return .field id (if head e ``Prod.fst 3 then 0 else 1)
+      (← expression ctx (fuel-1) a[2]! (some (.record id)))
   if let .proj structureName index base := e then
+    if structureName == ``Prod then
+      let operand ← expression ctx (fuel-1) base
+      let .record id ← operandType ctx operand | throwError "expected product place"
+      let layout := (← get)[id]!
+      unless layout.product && index < 2 do throwError "invalid product projection"
+      return .field id index operand
     let .record id ← scalar (mkConst structureName) | throwError "expected nominal projection"
     return .field id index (← expression ctx (fuel-1) base (some (.record id)))
   if let .const declName [] := e.getAppFn then
@@ -200,6 +279,8 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
   if fuel == 0 then throwError "functional tree depth exceeded"
   let e := e.consumeMData
   let a := e.getAppArgs
+  if let some body := uncurryApplication e then
+    return ← reify ctx locals (fuel-1) body returning calls expected
   if let .letE _ ty value body _ := e then
     let ty ← scalar ty
     return .bind ty (.ret (← expression ctx fuel value (some ty))) (← reify (some (.local locals,ty) :: ctx) (locals+1) (fuel-1) body returning calls expected)
@@ -240,13 +321,13 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
   if head e ``Bind.bind 6 || head e ``Aeneas.Std.bind 4 then
     let value := if head e ``Bind.bind 6 then a[4]! else a[2]!
     let continuation := if head e ``Bind.bind 6 then a[5]! else a[3]!
-    let .lam _ binderType body .default := continuation | throwError "expected explicit scalar bind continuation"
+    let alpha := if head e ``Bind.bind 6 then a[2]! else a[0]!
+    let .lam _ binderType body .default := continuationLambda alpha continuation | throwError "expected explicit scalar bind continuation"
     if head value ``Aeneas.Std.massert 2 then
       unless ← isDefEq binderType (mkConst ``Unit) do throwError "expected assertion unit continuation"
       return .bind .unit
         (← branchPredicate Tree.branch ctx fuel value.getAppArgs[0]! (.ret .unit) .assertFail true)
         (← reify (some (.local locals,.unit) :: ctx) (locals+1) (fuel-1) body false calls expected)
-    let alpha := if head e ``Bind.bind 6 then a[2]! else a[0]!
     unless ← isDefEq alpha binderType do throwError "functional bind signature mismatch"
     let ty ← scalar alpha
     return .bind ty (← reify ctx locals (fuel-1) value false calls (some ty)) (← reify (some (.local locals,ty) :: ctx) (locals+1) (fuel-1) body false calls expected)
@@ -303,7 +384,12 @@ private def termStep : LoopStep → String
   | .assertFail => ".assertFail"
 end
 
-private def typeName (records : Array RecordInfo) : Scalar → String | .unit => "Unit" | .u32 => "U32" | .bool => "Bool" | .record id => "_root_." ++ records[id]!.declName.toString
+private partial def typeName (records : Array RecordInfo) : Scalar → String
+  | .unit => "Unit" | .u32 => "U32" | .bool => "Bool"
+  | .record id =>
+    let record := records[id]!
+    if record.product then "(" ++ typeName records record.fields[0]!.ty ++ " × " ++ typeName records record.fields[1]!.ty ++ ")"
+    else "_root_." ++ record.declName.toString
 private def valueCtor : Scalar → String | .unit => "Value.unit" | .u32 => "Value.uint" | .bool => "Value.boolean" | .record id => s!"encodeRecord{id}"
 private partial def declaration (e t : Expr) (params : List Scalar := []) (calls := false) : ExportM (List Scalar × Scalar × Tree) := do
   match e.consumeMData, t.consumeMData with
@@ -397,6 +483,8 @@ private partial def reifyLoopStep (shape : SourceLoopShape) (result : Scalar)
   if fuel == 0 then throwError "functional loop step depth exceeded"
   let e := e.consumeMData.headBeta
   let a := e.getAppArgs
+  if let some body := uncurryApplication e then
+    return ← reifyLoopStep shape result ctx locals (fuel-1) body
   if let .letE _ ty value body _ := e then
     let unfolded ← withTransparency .reducible (whnf ty)
     if head unfolded ``Prod 2 then
@@ -447,13 +535,13 @@ private partial def reifyLoopStep (shape : SourceLoopShape) (result : Scalar)
   if head e ``Bind.bind 6 || head e ``Aeneas.Std.bind 4 then
     let value := if head e ``Bind.bind 6 then a[4]! else a[2]!
     let continuation := if head e ``Bind.bind 6 then a[5]! else a[3]!
-    let .lam _ binderType body .default := continuation | throwError "expected explicit loop bind continuation"
+    let alpha := if head e ``Bind.bind 6 then a[2]! else a[0]!
+    let .lam _ binderType body .default := continuationLambda alpha continuation | throwError "expected explicit loop bind continuation"
     if head value ``Aeneas.Std.massert 2 then
       unless ← isDefEq binderType (mkConst ``Unit) do throwError "expected assertion unit continuation in loop"
       return .bind .unit
         (← branchPredicate Tree.branch ctx fuel value.getAppArgs[0]! (.ret .unit) .assertFail true)
         (← reifyLoopStep shape result (some (.local locals,.unit) :: ctx) (locals+1) (fuel-1) body)
-    let alpha := if head e ``Bind.bind 6 then a[2]! else a[0]!
     unless ← isDefEq alpha binderType do throwError "loop bind signature mismatch"
     let ty ← scalar alpha
     return .bind ty (← reify ctx locals (fuel-1) value false true (some ty))
@@ -557,7 +645,7 @@ private structure ClosedDeclaration where
   matchers : List Name
   loopInfo : Option SourceLoopProof
 
--- Decode only exact nominal layouts when resolving actual source calls.
+-- Decode only exact aggregate layouts when resolving actual source calls.
 private partial def decodePattern (records : Array RecordInfo) (ty : Scalar) (stem : String) (fuel := 256) : IO (String × String) := do
   if fuel == 0 then throw (IO.userError "record codec depth exceeded")
   match ty with
@@ -578,13 +666,19 @@ private def codecDefinitions (records : Array RecordInfo) : IO String := do
       if !emitted.contains id && ready then
         let values := record.fields.toList.map (fun f => valueCtor f.ty ++ " (_root_." ++ f.projection.toString ++ " value)")
         let binder := if record.fields.isEmpty then "_value" else "value"
-        code := code ++ s!"def encodeRecord{id} ({binder} : _root_.{record.declName}) : Value := Value.record {id} [" ++ String.intercalate "," values ++ "]\n"
+        code := code ++ s!"def encodeRecord{id} ({binder} : {typeName records (.record id)}) : Value := Value.record {id} [" ++ String.intercalate "," values ++ "]\n"
         emitted := emitted ++ [id]
     if emitted.length == before then throw (IO.userError "cyclic record codecs")
   return code
 private def layoutTerms (records : Array RecordInfo) : String :=
   "[" ++ String.intercalate "," (records.toList.map (fun r => "(" ++ reprStr r.declName.toString ++ ",[" ++
     String.intercalate "," (r.fields.toList.map (fun f => "(" ++ reprStr f.label ++ "," ++ typeTerm f.ty ++ ")")) ++ "])")) ++ "]"
+
+private partial def hasProduct (records : Array RecordInfo) (ty : Scalar) (fuel := 257) : Bool :=
+  if fuel == 0 then true else
+  match ty with
+  | .record id => records[id]!.product || records[id]!.fields.any (fun field => hasProduct records field.ty (fuel-1))
+  | _ => false
 
 private partial def needsZeroCases (records : Array RecordInfo) (ty : Scalar) (fuel := 256) : Bool :=
   if fuel == 0 then false else match ty with
@@ -715,10 +809,12 @@ private def loopProofText (records : Array RecordInfo) (index : Nat) (parameters
     s!"def {stateName} (state : {stateType}) : List Value :=\n  match state with | {pattern} => {packed}\n" ++
     s!"noncomputable def {sourceName} " ++ String.intercalate " " sourceBinders ++ s!" : {stateType} → Result (ControlFlow {stateType} {typeName records loopInfo.result}) :=\n  fun {pattern} => _root_.{loopInfo.helper} " ++ String.intercalate " " args ++ "\n" ++
     s!"def {decoder} : Value → Option {typeName records loopInfo.result}\n  | {decodePattern} => some {decoded}\n  | _ => none\n" ++
-    s!"theorem {decoder}_roundtrip (value : {typeName records loopInfo.result}) : {decoder} ({encode} value) = some value := by\n  " ++
-      "rfl\n" ++
+    s!"theorem {decoder}_roundtrip (value : {typeName records loopInfo.result}) : {decoder} ({encode} value) = some value := by\n" ++
+      calleeProof records [(loopInfo.result,"value")] ++
     s!"theorem {decoder}_sound (value : Value) (result : {typeName records loopInfo.result}) (decoded : {decoder} value = some result) : {encode} result = value := by\n" ++
-      "  cases value <;> simp_all [" ++ decoder ++ "]\n"
+      (match loopInfo.result with
+      | .record _ => "  scalar_decoder_sound value decoded " ++ decoder ++ "\n"
+      | _ => "  cases value <;> simp_all [" ++ decoder ++ "]\n")
   let matcherCode := if loopInfo.matchers.isEmpty then "" else
     "  simp only [" ++ sourceName ++ "]\n  scalar_expand_matchers _root_." ++ loopInfo.helper.toString ++ "\n"
   let stepProof := s!"theorem loopStep_eq{index} {binderText} : ∀ current,\n" ++
@@ -777,8 +873,12 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       index := index+1
     return entries : ExportM (List ClosedDeclaration)).run nominals |>.run #[]).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
+  for entry in entries.take roots.length do
+    if hasProduct records entry.result || entry.parameters.any (hasProduct records) then
+      throw (IO.userError "public product signatures are outside current admission")
   for record in records do
     unless validName record.declName.toString do throw (IO.userError "unsupported functional record name")
+    if record.product then continue
     let some owner := env.getModuleIdxFor? record.declName | throw (IO.userError "record has no source owner")
     unless env.header.moduleNames[owner.toNat]? == some moduleText.toName do
       throw (IO.userError "record is outside selected source module")
@@ -806,7 +906,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       "] => do return " ++ valueCtor entry.result ++ " (← " ++ decodedSource ++ ")\n"
     let simps := [program,"calls","evalCalls","evalArguments","evalExpr","equalValues","evalCondition",
       "massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.unit_eta"] ++
-      (if entry.loopInfo.isSome then [] else entry.matchers.map (fun n => "_root_." ++ n.toString)) ++ codecNames ++ ["List.mapM", "List.mapM.loop"]
+      (if entry.loopInfo.isSome then [] else entry.matchers.map (fun n => "_root_." ++ n.toString)) ++ codecNames ++
+      (if records.any (·.product) then ["Aeneas.Std.uncurry"] else []) ++ ["List.mapM", "List.mapM.loop"]
     proofs := proofs ++ "theorem callee_eq" ++ toString i ++ " " ++ String.intercalate " " binders ++
       " : calls " ++ reprStr entry.callee ++ " [" ++ String.intercalate "," values ++
       "] = (do return " ++ valueCtor entry.result ++ " (← " ++ source ++ ")) := by\n" ++ calleeProof records (entry.parameters.zip names) ++

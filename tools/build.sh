@@ -2,7 +2,7 @@
 set -euo pipefail
 
 app=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-node --test "$app/tools/aeneas_return_checks.test.mjs" "$app/tools/aeneas_completion.test.mjs" "$app/tools/lean_rejection.test.mjs" "$app/tools/record_rejection_checks.test.mjs" "$app/tools/aeneas_certificate.test.mjs" "$app/tools/loop_rejection_checks.test.mjs" "$app/tools/closed_call_certificate.test.mjs" "$app/tools/aeneas_loop_rejections.test.mjs" "$app/tools/loop_certificate.test.mjs"
+node --test "$app/tools/aeneas_return_checks.test.mjs" "$app/tools/aeneas_completion.test.mjs" "$app/tools/lean_rejection.test.mjs" "$app/tools/record_rejection_checks.test.mjs" "$app/tools/aeneas_certificate.test.mjs" "$app/tools/loop_rejection_checks.test.mjs" "$app/tools/closed_call_certificate.test.mjs" "$app/tools/aeneas_loop_rejections.test.mjs" "$app/tools/loop_certificate.test.mjs" "$app/tools/product_certificate.test.mjs" "$app/tools/product_alias_checks.test.mjs"
 python3 "$app/tools/test_verify_refusals.py"
 python3 "$app/tools/test_pr28_rejections.py"
 python3 "$app/tools/test_ready_batch_rejections.py"
@@ -29,7 +29,8 @@ trap 'rm -rf -- "$staged"' EXIT
 artifacts=(counter-aeneas.mjs counter-aeneas.d.mts counter-aeneas.json counter-unit-llbc.mjs counter-unit-llbc.d.mts counter-core.mjs counter-core.d.mts counter.mjs counter.d.mts host.mjs host.d.mts scalar.mjs scalar-add.mjs
     scanner.mjs scanner.d.mts todo.mjs todo.d.mts todo-dom.mjs todo-dom.d.mts
     dom-checked.mjs todo-entry.mjs todo-app.mjs)
-(
+TIMEFORMAT="[validation] build core models and runtime: %3R s"
+time (
     cd "$app"
     lean -DwarningAsError=true --root=proof -o "$staged/CoreScalar.olean" proof/CoreScalar.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreInitialization.olean" proof/CoreInitialization.lean
@@ -69,7 +70,8 @@ artifacts=(counter-aeneas.mjs counter-aeneas.d.mts counter-aeneas.json counter-u
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean js > "$staged/dom-checked.mjs"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean entry > "$staged/todo-entry.mjs"
 )
-(
+TIMEFORMAT="[validation] build extraction and JavaScript: %3R s"
+time (
     cd "$app"
     export RUSTUP_TOOLCHAIN="$toolchain"
     extraction=(--preset=aeneas --sysroot=default --no-dedup-serialized-ast)
@@ -114,7 +116,8 @@ mkdir -p "$staged/proof/generated" "$staged/dist"
 for artifact in "${artifacts[@]}"; do
     if [[ $artifact != counter-aeneas.* ]]; then mv "$staged/$artifact" "$staged/dist/"; fi
 done
-(
+TIMEFORMAT="[validation] build source certificates and fixtures: %3R s"
+time (
     cd "$aeneas/backends/lean"
     lake env bash -c '
         set -euo pipefail

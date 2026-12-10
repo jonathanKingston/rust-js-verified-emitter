@@ -9,10 +9,19 @@ export function requireClosedCompletion(result,certificate,label,count,mode='who
  const diagnostic=requireLeanSuccess(result,label,final);
  const names=[...certificate.matchAll(/^theorem ((?:callee_eq|source_eq)\d+)\b/gm)].map(m=>m[1]);
  assert(Number.isSafeInteger(count)&&count>0&&count<=256,label+': explicit function count required');
- assert(['whole','callee-only'].includes(mode),label+': unknown completion mode');
- const expected=Array.from({length:count},(_,i)=>mode==='whole'?['callee_eq'+i,'source_eq'+i]:['callee_eq'+i]).flat();
+ let excluded;
+ if(typeof mode==='object'&&mode!==null){
+  assert.deepEqual(Reflect.ownKeys(mode).sort(),['index','kind'],label+': invalid completion mode keys');
+  assert.equal(mode.kind,'source-excluded',label+': unknown completion mode');
+  assert(Number.isSafeInteger(mode.index)&&mode.index>=0&&mode.index<count,label+': invalid excluded source index');
+  excluded=mode.index;
+ }else assert(['whole','callee-only'].includes(mode),label+': unknown completion mode');
+ const expected=Array.from({length:count},(_,i)=>mode==='callee-only'||i===excluded?['callee_eq'+i]:['callee_eq'+i,'source_eq'+i]).flat();
  assert.deepEqual([...names].sort(),expected.sort(),label+': incomplete/extra closed source declarations');
  assert.equal(new Set(names).size,names.length,label+': duplicate source claim');
+ const actual=[...result.stdout.matchAll(/^'AeneasCallsArtifact\.((?:callee_eq|source_eq)\d+)' (?:depends on axioms:|does not depend on any axioms)/gm)].map(m=>m[1]);
+ assert.deepEqual(actual.sort(),expected.sort(),label+': incomplete/extra checked source ledgers');
+ assert.equal(result.stdout.split(final).length,2,label+': missing/duplicate final JSON ledger');
  for(const name of names){
   assert.equal(certificate.split('#print axioms '+name+'\n').length,2,label+': missing/duplicate claim print '+name);
   const lines=certificate.split('\n');

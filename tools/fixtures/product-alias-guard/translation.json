@@ -1,0 +1,35 @@
+{
+  "aeneas_version": "nightly-2026.12.06-7d2dc39",
+  "charon_version": "0.1.336",
+  "crate": "synthetic_product_alias",
+  "types": [
+    {
+      "def_id": 0,
+      "lean_name": "ProductAliasGuard.GoodUnit",
+      "rust_name": "synthetic_product_alias::GoodUnit",
+      "lean_file": "ProductAliasGuard.lean",
+      "is_local": true
+    },
+    {
+      "def_id": 1,
+      "lean_name": "ProductAliasGuard.BadWord",
+      "rust_name": "synthetic_product_alias::BadWord",
+      "lean_file": "ProductAliasGuard.lean",
+      "is_local": true
+    },
+    {
+      "def_id": 2,
+      "lean_name": "ProductAliasGuard.BadFlag",
+      "rust_name": "synthetic_product_alias::BadFlag",
+      "lean_file": "ProductAliasGuard.lean",
+      "is_local": true
+    },
+    {
+      "def_id": 3,
+      "lean_name": "ProductAliasGuard.BadProduct",
+      "rust_name": "synthetic_product_alias::BadProduct",
+      "lean_file": "ProductAliasGuard.lean",
+      "is_local": true
+    }
+  ]
+}

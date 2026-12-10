@@ -13,7 +13,13 @@ mkdir -p "$root/downloads" "$root/aeneas-bundle" "$root/elan-installer" "$root/c
 
 download() {
     local url=$1 digest=$2 destination=$3
-    curl --fail --location --silent --show-error --retry 3 "$url" -o "$destination"
+    # Cache archives only. Recheck the pinned digest on every hit, and unpack anew.
+    if [[ ! -f $destination ]] || ! printf '%s  %s\n' "$digest" "$destination" | sha256sum --check --strict; then
+        rm -f -- "$destination.partial"
+        curl --fail --location --silent --show-error --retry 3 "$url" -o "$destination.partial"
+        printf '%s  %s\n' "$digest" "$destination.partial" | sha256sum --check --strict
+        mv -- "$destination.partial" "$destination"
+    fi
     printf '%s  %s\n' "$digest" "$destination" | sha256sum --check --strict
 }
 
