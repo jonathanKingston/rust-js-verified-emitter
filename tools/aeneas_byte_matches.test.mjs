@@ -1,0 +1,48 @@
+// Static preparation checks only: no Lean, Rust extraction or JS semantic claims.
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const read=name=>readFileSync(new URL('../'+name,import.meta.url),'utf8');
+test('ordinary and loop matcher paths share checked width, tags and shape',()=>{
+ const exporter=read('proof/ExportAeneasScalar.lean');
+ for(const needle of ['let ty ← matcherScalar discrType','checkMatcherSubject ctx subject ty','AeneasScalarMatcher.requireShape matcher.numParams matcher.numDiscrs matcher.remaining.size matcher.alts.size','AeneasScalarMatcher.patternLiteral ty pattern','(some (subject,ty) :: ctx)'])assert.equal(exporter.split(needle).length-1,2,needle);
+ assert(!exporter.includes('some (subject,.u32)'));
+ assert.equal(exporter.split('isDefEq binderType discrType').length-1,2);
+ assert.equal(exporter.split('expected exhaustive').length-1,2);
+});
+test('raw tag width/range checks precede byte/word construction',()=>{
+ const helper=read('proof/AeneasScalarMatcher.lean');
+ assert(helper.includes('e.getAppArgs[0]! == mkConst kind'));
+ assert(helper.includes('(← naturalLiteral bv.getAppArgs[0]!) == width'));
+ assert(helper.includes('if h : n < 256 then return .byteLiteral'));
+ assert(helper.includes('if h : n < 4294967296 then return .literal'));
+ assert(!helper.includes('whnf'));assert(!helper.includes('reduce'));
+ const checks=read('proof/AeneasScalarMatcherChecks.lean');
+ for(const control of ['.U32 8 255','.U8 32 255','.U8 8 256','requireSubject .u8 .u32','requireSubject .u32 .u8','requireSubject (.record 0) .u8','(1,1,0,2)','(0,2,0,2)','(0,1,1,2)','(0,1,0,0)','error.isRuntime || error.isInterrupt','| .internal .. => throw error'])assert(checks.includes(control),control);
+});
+test('prepared Rust fixtures cover required contexts without changing existing cohorts',()=>{
+ const fixture=read('tools/aeneas_byte_matches_fixture.rs');
+ for(const name of ['boundary','grouped','local','returning','looping','unsupported_add','unsupported_usize'])assert(fixture.includes('pub fn '+name+'('),name);
+ assert(fixture.includes('0 | 1 | 255'));assert(fixture.includes('while index < steps'));
+ const previous=read('tools/aeneas_unsigned_checks.mjs');assert(previous.includes('707')||previous.includes('requests'));
+ const receipt=JSON.parse(read('tools/fixtures/aeneas-u8-matcher-retained.json'));
+ assert.equal(receipt.inputType,'Std.U8');assert.deepEqual(receipt.patterns,['10#uscalar','35#uscalar','32#uscalar','_']);
+ assert(receipt.pending.includes('unrun'));assert.match(receipt.artifactSha256,/^[a-f0-9]{64}$/);
+});
+test('proof dependencies are explicit while arithmetic and completion contracts remain',()=>{
+ const exporter=read('proof/ExportAeneasScalar.lean');
+ assert(exporter.startsWith('import AeneasScalarTactics\n'));
+ assert(exporter.includes('import AeneasScalarMatcher\n'));
+ assert(exporter.includes('import AeneasScalarMatcher\\n'));
+ assert.equal(exporter.split('throwError "checked arithmetic is currently limited to u32"').length-1,1);
+ assert(exporter.includes('AeneasScalar.u8_cases'));
+ assert(exporter.includes('scalar_return_finish'));assert(exporter.includes('#print axioms callee_eq'));
+ const model=read('proof/AeneasScalarMatcher.lean');assert(model.includes('@UScalar.casesOn .U8 (fun _ => α) value f = f value.bv := by cases value; rfl'));
+ assert(model.includes('#print axioms AeneasScalar.u8_cases'));
+});
+
+test('focused Lean driver requires actual completion ledgers and fresh outputs',()=>{
+ const driver=read('tools/aeneas_matcher_checks.mjs');
+ for(const needle of ["requireLeanSuccess(result,name,marker)","assert(existsSync(olean)","AENEAS FIXED MATCHER ADMISSION UNITS COMPLETE","'AeneasScalar.u8_cases'","rmSync(olean+suffix", "report.complete=true"])assert(driver.includes(needle),needle);
+ const build=read('tools/build.sh');assert(build.includes('check node "$2/tools/aeneas_matcher_checks.mjs" "$1" "$2"'));assert(!build.includes('check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasScalarMatcherChecks.olean"'));
+});

@@ -1,6 +1,7 @@
 import AeneasScalarTactics
 import AeneasCalls
 import AeneasNominal
+import AeneasScalarMatcher
 import Lean
 import Lean.Meta.Match.MatcherApp.Basic
 /- Untrusted elaborated-expression reification. A separate kernel invocation
@@ -92,18 +93,6 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
     fields := fields.push ⟨label, projection, fieldType⟩
   modify (fun records => records.set! id ⟨declName, info.ctors.head!, fields, true, false, false⟩)
   return .record id
-private def natLiteral (e : Expr) : MetaM Nat := do
-  let e := if head e ``OfNat.ofNat 3 then e.getAppArgs[1]! else e
-  let .lit (.natVal n) := e | throwError "expected natural literal"
-  return n
-private def patternLiteral (e : Expr) : MetaM ScalarExpr := do
-  unless head e ``Aeneas.Std.UScalar.mk 2 && e.getAppArgs[0]! == mkConst ``Aeneas.Std.UScalarTy.U32 do
-    throwError "expected u32 literal pattern"
-  let bv := e.getAppArgs[1]!
-  unless head bv ``BitVec.ofNat 2 do throwError "expected bitvector literal pattern"
-  unless (← natLiteral bv.getAppArgs[0]!) == 32 do throwError "expected 32-bit pattern"
-  let n ← natLiteral bv.getAppArgs[1]!
-  if h : n < 4294967296 then return .literal ⟨n,h⟩ else throwError "u32 pattern out of range"
 private def isPlace : ScalarExpr → Bool
   | .unit | .record _ [] | .param _ | .local _ => true
   | .field _ _ base => isPlace base
@@ -131,6 +120,17 @@ private def operandType (ctx : List (Option (ScalarExpr × Scalar))) (value : Sc
   | .byteLiteral _ => return .u8
   | .cast target _ => return target
   | .boolean _ | .equal .. | .different .. | .less .. | .greater .. | .lessEqual .. | .greaterEqual .. | .not _ => return .bool
+
+-- Retain nominal/type reconstruction before admitting the two fixed widths.
+-- This checks only already reified operands, not general source preservation.
+private def matcherScalar (discrType : Expr) : ExportM Scalar := do
+  let ty ← scalar discrType
+  match ty with
+  | .u8 | .u32 => return ty
+  | _ => throwError "expected u8/u32 matcher"
+private def checkMatcherSubject (ctx : List (Option (ScalarExpr × Scalar)))
+    (subject : ScalarExpr) (ty : Scalar) : ExportM Unit := do
+  AeneasScalarMatcher.requireSubject (← operandType ctx subject) ty
 
 -- Eta expansion preserves the sequencing of bind. Tuple destructuring is then
 -- normalized by the explicit, pure Aeneas uncurry rule below.
@@ -307,13 +307,13 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
       (← reify ctx locals (fuel-1) a[3]! returning calls expected)
       (← reify ctx locals (fuel-1) a[4]! returning calls expected)
   if let some matcher ← matchMatcherApp? e then
-    unless matcher.numParams == 0 && matcher.numDiscrs == 1 && matcher.remaining.isEmpty && !matcher.alts.isEmpty do
-      throwError "unsupported scalar matcher shape"
-    let subject ← expression ctx fuel matcher.discrs[0]!
+    AeneasScalarMatcher.requireShape matcher.numParams matcher.numDiscrs matcher.remaining.size matcher.alts.size false
     let info ← getConstInfo matcher.matcherName
     let .forallE _ _ rest _ := info.type | throwError "expected matcher motive"
     let .forallE _ discrType rest _ := rest | throwError "expected matcher discriminant"
-    unless (← isDefEq discrType (mkConst ``Aeneas.Std.U32)) do throwError "expected u32 matcher"
+    let ty ← matcherScalar discrType
+    let subject ← expression ctx fuel matcher.discrs[0]! (some ty)
+    checkMatcherSubject ctx subject ty
     let mut rest := rest
     let mut cases : List (ScalarExpr × Tree) := []
     let mut fallback : Option Tree := none
@@ -325,12 +325,12 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
         throwError "unsupported dependent matcher pattern"
       let pattern := patternType.getAppArgs[0]!
       if i+1 == matcher.alts.size then
-        unless (← isDefEq binderType (mkConst ``Aeneas.Std.U32)) do throwError "expected scalar fallback binder"
+        unless (← isDefEq binderType discrType) do throwError "expected scalar fallback binder"
         unless pattern == .bvar 0 do throwError "expected exhaustive scalar fallback"
-        fallback := some (← reify (some (subject,.u32) :: ctx) locals (fuel-1) body returning calls expected)
+        fallback := some (← reify (some (subject,ty) :: ctx) locals (fuel-1) body returning calls expected)
       else
         unless ← isDefEq binderType (mkConst ``Unit) do throwError "expected unit-thunk literal alternative"
-        cases := cases ++ [(← patternLiteral pattern, ← reify (none :: ctx) locals (fuel-1) body returning calls expected)]
+        cases := cases ++ [(← AeneasScalarMatcher.patternLiteral ty pattern, ← reify (none :: ctx) locals (fuel-1) body returning calls expected)]
       rest := next
     let some result := fallback | throwError "missing scalar fallback"
     return cases.foldr (fun (tag, arm) next => .branch (.atom (.equal subject tag)) arm next) result
@@ -525,13 +525,13 @@ private partial def reifyLoopStep (shape : SourceLoopShape) (result : Scalar)
       (← reifyLoopStep shape result ctx locals (fuel-1) a[3]!)
       (← reifyLoopStep shape result ctx locals (fuel-1) a[4]!)
   if let some matcher ← matchMatcherApp? e then
-    unless matcher.numParams == 0 && matcher.numDiscrs == 1 && matcher.remaining.isEmpty && !matcher.alts.isEmpty do
-      throwError "unsupported loop matcher shape"
-    let subject ← expression ctx fuel matcher.discrs[0]!
+    AeneasScalarMatcher.requireShape matcher.numParams matcher.numDiscrs matcher.remaining.size matcher.alts.size true
     let info ← getConstInfo matcher.matcherName
     let .forallE _ _ rest _ := info.type | throwError "expected loop matcher motive"
     let .forallE _ discrType rest _ := rest | throwError "expected loop matcher discriminant"
-    unless ← isDefEq discrType (mkConst ``Aeneas.Std.U32) do throwError "expected u32 loop matcher"
+    let ty ← matcherScalar discrType
+    let subject ← expression ctx fuel matcher.discrs[0]! (some ty)
+    checkMatcherSubject ctx subject ty
     let mut rest := rest
     let mut cases : List (ScalarExpr × LoopStep) := []
     let mut fallback : Option LoopStep := none
@@ -543,12 +543,12 @@ private partial def reifyLoopStep (shape : SourceLoopShape) (result : Scalar)
         throwError "unsupported dependent loop pattern"
       let pattern := patternType.getAppArgs[0]!
       if i+1 == matcher.alts.size then
-        unless ← isDefEq binderType (mkConst ``Aeneas.Std.U32) do throwError "expected loop scalar fallback"
+        unless ← isDefEq binderType discrType do throwError "expected loop scalar fallback"
         unless pattern == .bvar 0 do throwError "expected exhaustive loop fallback"
-        fallback := some (← reifyLoopStep shape result (some (subject,.u32) :: ctx) locals (fuel-1) body)
+        fallback := some (← reifyLoopStep shape result (some (subject,ty) :: ctx) locals (fuel-1) body)
       else
         unless ← isDefEq binderType (mkConst ``Unit) do throwError "expected unit-thunk loop alternative"
-        cases := cases ++ [(← patternLiteral pattern,
+        cases := cases ++ [(← AeneasScalarMatcher.patternLiteral ty pattern,
           ← reifyLoopStep shape result (none :: ctx) locals (fuel-1) body)]
       rest := next
     let some otherwise := fallback | throwError "missing loop scalar fallback"
@@ -940,7 +940,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     resolver := resolver ++ "  | " ++ reprStr entry.callee ++ ", [" ++ String.intercalate "," (patterns.map Prod.fst) ++
       "] => do return " ++ valueCtor entry.result ++ " (← " ++ decodedSource ++ ")\n"
     let simps := [program,"calls","evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue",
-      "Aeneas.Std.lift","massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.unit_eta"] ++
+      "Aeneas.Std.lift","massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.u8_cases","AeneasScalar.unit_eta"] ++
       (if entry.loopInfo.isSome then [] else entry.matchers.map (fun n => "_root_." ++ n.toString)) ++ codecNames ++
       (if records.any (·.product) then ["Aeneas.Std.uncurry"] else []) ++ ["List.mapM", "List.mapM.loop"]
     proofs := proofs ++ "theorem callee_eq" ++ toString i ++ " " ++ String.intercalate " " binders ++
@@ -965,7 +965,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     documents := documents ++ ["(" ++ reprStr entry.callee ++ ",[" ++ String.intercalate "," (entry.parameters.map typeTerm) ++
       "]," ++ typeTerm entry.result ++ "," ++ program ++ ")"]
   resolver := resolver ++ "  | _, _ => .fail .undef\n"
-  let cert := "import " ++ moduleText ++ "\nimport AeneasScalarTactics\nimport AeneasCalls\nimport AeneasEncoding\n" ++ (if loops then "import AeneasFunctionalLoops\n" else "") ++
+  let cert := "import " ++ moduleText ++ "\nimport AeneasScalarTactics\nimport AeneasScalarMatcher\nimport AeneasCalls\nimport AeneasEncoding\n" ++ (if loops then "import AeneasFunctionalLoops\n" else "") ++
     "set_option Aeneas.customDoElab false\nset_option maxRecDepth 32768\nset_option maxHeartbeats 4000000\n" ++
     "open Aeneas Aeneas.Std AeneasScalar\nnamespace AeneasCallsArtifact\n" ++ codecs ++ programs ++ resolver ++ proofs ++ encodingState.code ++ byteProofs ++
     "theorem json_matches : documentWithRecords " ++ layouts ++ " [" ++ String.intercalate "," documents ++ "] = include_str " ++ reprStr reference ++
@@ -1002,8 +1002,8 @@ def main (args : List String) : IO UInt32 := do
   let source := "_root_." ++ rootText ++ " " ++ String.intercalate " " names
   let paramsTerm := "[" ++ String.intercalate "," (params.map typeTerm) ++ "]"
   let matcherCode := if matchers.isEmpty then "" else "scalar_expand_matchers _root_." ++ rootText ++ "\n  "
-  let simpCode := matcherCode ++ "scalar_finish [program, eval, evalWith, evalExpr, equalValues, evalCondition, massert, bne, Bool.beq_eq_decide_eq, _root_." ++ rootText ++ ", pure_tc_eq, bind_tc_eq, UScalar.eq_equiv_bv_eq, AeneasScalar.u32_cases" ++ "]"
-  let cert := "import " ++ moduleText ++ "\nimport AeneasScalarTactics\nset_option Aeneas.customDoElab false\n" ++
+  let simpCode := matcherCode ++ "scalar_finish [program, eval, evalWith, evalExpr, equalValues, evalCondition, massert, bne, Bool.beq_eq_decide_eq, _root_." ++ rootText ++ ", pure_tc_eq, bind_tc_eq, UScalar.eq_equiv_bv_eq, AeneasScalar.u32_cases, AeneasScalar.u8_cases" ++ "]"
+  let cert := "import " ++ moduleText ++ "\nimport AeneasScalarTactics\nimport AeneasScalarMatcher\nset_option Aeneas.customDoElab false\n" ++
     "set_option maxRecDepth 32768\nset_option maxHeartbeats 4000000\nopen Aeneas Aeneas.Std AeneasScalar\nnamespace AeneasScalarArtifact\n" ++
     "def program : Tree := " ++ term tree ++ "\n" ++
     "theorem source_eq " ++ String.intercalate " " binders ++ " :\n  eval program [" ++ String.intercalate "," values ++ "] =\n" ++

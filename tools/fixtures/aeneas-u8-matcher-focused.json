@@ -1,0 +1,51 @@
+{
+  "scope": "Fresh extraction, elaborated matcher capture, focused helper/model/Meta stage only; not full source/native/browser acceptance",
+  "sourceBase": "4e0751b2387de854396035ee9794c4c4e0e8a3d8",
+  "reviewedPatchSha256": "64079e521c3a9b573c419acf4e2a34b99c54fefd53402de39bc7c7e521921022",
+  "acceptedReceiptSha256": "ccfd3959ac898f911e3b3402676aec06cfdd0e9018905e96fbc4fd2fb47cbe5c",
+  "rawArchive": "/private/tmp/aeneas-u8-matcher-recorded/aeneas-u8-matcher-02",
+  "kernelFlags": [
+    "-j1",
+    "-M4096",
+    "-DElab.async=false",
+    "-DwarningAsError=true"
+  ],
+  "sourceHashes": {
+    "proof/AeneasScalarMatcher.lean": "950fbf96214ec3a63e0321045a85cc7a8b01d3ccab73f6cb5881db7607eebe46",
+    "proof/AeneasScalarMatcherChecks.lean": "07b73357f825d2d02456aebe1e955cba8249ae8e8e89507d75cef059649a8159",
+    "proof/ExportAeneasScalar.lean": "089b1caf2b668324d41ceaf074233dcad450ae99291ed7d26cf059f18a05a09a",
+    "tools/aeneas_matcher_checks.mjs": "d498be2d63bb56e368e4b15796069cb0932d4f61b0f57c845ec1a724096e62ca",
+    "tools/aeneas_byte_matches_fixture.rs": "c0c05e3ed6c889dde48849b3c05d6142b464a1656ac65ec290e5aa28c9ba37c6",
+    "charon": "57f186433b9b4c87f1ee35206ed0b0bc09e02ab4ca2e7b1ad36c78e7f546c090",
+    "aeneas": "cf7c980c950a298595c48ecd9fab49df04a05494d77c3fb5698687180ee3c059"
+  },
+  "artifacts": {
+    "ByteMatches.llbc": "4928271839f816650c01aee9924c9b77522efa436aa03d7a60575e2ed451f832",
+    "ByteMatches.lean": "63dc26bde8a58064ece0d2987fc2118ef898d17fc1bed1a3b4f1061c921f6b97",
+    "ByteMatches.olean": "3684a1f6e428f279477324afa176a967de6938da7387f067c3ebb4e6b2b8682c",
+    "Capture.lean": "dee240d1355d6df1f65e91a8d6531d75cf4075a821a2e99d66a1bec90be49cdd",
+    "Capture.olean": "79f6bf95e4881481672bceb07d58e14ff0b978c12210e58355396f8675ef1036"
+  },
+  "wrapperLemma": "AeneasScalar.u8_cases; no axioms",
+  "metaAdmissionRefusals": 17,
+  "matcherShapes": [
+    "MATCHER_SHAPE owner=ByteMatchSource.boundary name=ByteMatchSource.boundary.match_1 params=0 discrs=1 remaining=0 alts=3",
+    "MATCHER_SHAPE owner=ByteMatchSource.grouped name=ByteMatchSource.grouped.match_1 params=0 discrs=1 remaining=0 alts=4",
+    "MATCHER_SHAPE owner=ByteMatchSource.local name=ByteMatchSource.local.match_1 params=0 discrs=1 remaining=0 alts=3",
+    "MATCHER_SHAPE owner=ByteMatchSource.returning name=ByteMatchSource.boundary.match_1 params=0 discrs=1 remaining=0 alts=3",
+    "MATCHER_SHAPE owner=ByteMatchSource.looping_loop.body name=ByteMatchSource.boundary.match_1 params=0 discrs=1 remaining=0 alts=3"
+  ],
+  "captureStdoutSha256": "6ed4eb4a421a5cb084f23aecf73913023738caa096d973e5204c85fd8e75aa5d",
+  "tools": {
+    "lean": "Lean (version 4.36.0, arm64-apple-darwin24.6.0, commit 611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9, Release)",
+    "rust": "rustc 1.102.0-nightly (739adecd4 2026-11-24)",
+    "node": "v24.22.1"
+  },
+  "excludedAttempt": "aeneas-u8-matcher-01 capture adapter syntax failure; not source refusal or proof success",
+  "pending": [
+    "source certificates/native/Core/Oxc/TypeScript/boundary comparisons",
+    "coherent/stale/forgery/exporter-refusal controls",
+    "current product/loop/alias/record/empty regressions",
+    "publication and final integration/full gate"
+  ]
+}

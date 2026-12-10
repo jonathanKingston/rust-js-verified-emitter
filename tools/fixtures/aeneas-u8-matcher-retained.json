@@ -1,0 +1,17 @@
+{
+  "scope": "Retained actual Aeneas output and pinned-library source inspection only; not a fresh shape/semantic validation or original Rust-source preservation claim",
+  "artifact": "/private/tmp/pr5-validation-stage/Scanner.lean",
+  "artifactSha256": "521d1de5f05dd92124594a4a05e4c6fc9952bda57d2eaecbbb517e694d68e95b",
+  "matcher": "MarkdownModel.scan_loop.body",
+  "inputType": "Std.U8",
+  "patterns": [
+    "10#uscalar",
+    "35#uscalar",
+    "32#uscalar",
+    "_"
+  ],
+  "library": "/private/tmp/rust-js-verified-test/aeneas-bundle/backends/lean/Aeneas/Std/Scalar/Notations.lean",
+  "librarySha256": "12a1b8c2c19178173ceb83a1727bfee9e6d756ca6feb708050b763843140faa3",
+  "notation": "notation:70 a:70 \"#uscalar\" => UScalar.mk (a)",
+  "pending": "Fresh 0/255/group/default extraction and elaborated MatcherApp shape capture; all new Lean units/model/source certificates unrun"
+}
