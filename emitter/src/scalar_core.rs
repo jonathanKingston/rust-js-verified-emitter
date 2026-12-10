@@ -1160,10 +1160,10 @@ fn scan_at(block: &l::Block, depth: usize, records: &RecordContext<'_>) -> Resul
                 place,
                 fn_ptr,
                 kind,
-                on_unwind,
+                on_unwind: _,
             } if records
                 .vectors
-                .validate_conditional_drop(place, fn_ptr, kind, on_unwind)? => {}
+                .validate_drop_metadata(place, fn_ptr, kind)? => {}
             l::StatementKind::Call(call) => {
                 if !records.vectors.validate_len_call(call)?
                     && !records.vectors.validate_new_call(call)?

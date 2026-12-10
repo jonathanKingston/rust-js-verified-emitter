@@ -2,6 +2,7 @@
 use super::{RecordContext, Result, c, l};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+mod transfer;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Event {
@@ -27,6 +28,9 @@ impl Plan {
         raw: &Value,
         records: &RecordContext<'_>,
     ) -> Result<Self> {
+        if let Some(plan) = transfer::build(body, raw, records)? {
+            return Ok(plan);
+        }
         let mut plan = Self::default();
         let statements = &body.body.statements;
         for statement in statements {

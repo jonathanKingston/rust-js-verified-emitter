@@ -11,7 +11,7 @@ pub(crate) struct Intrinsics {
     vector: Option<l::Id>,
     constructors: BTreeMap<l::Id, Result<()>>,
     lengths: BTreeMap<l::Id, Result<()>>,
-    panic_in_cleanup: Option<l::Id>,
+    pub(super) panic_in_cleanup: Option<l::Id>,
     drop_glue: BTreeMap<l::Id, Result<()>>,
     global_allocator: Option<l::Id>,
 }

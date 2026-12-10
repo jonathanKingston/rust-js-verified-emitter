@@ -5,3 +5,10 @@ pub fn local_length() -> LengthReport {
     let values = Vec::new();
     LengthReport { length: values.len(), values }
 }
+
+pub struct Task { pub id: u32 }
+pub struct TaskLengthReport { pub length: usize, pub tasks: Vec<Task> }
+pub fn record_length() -> TaskLengthReport {
+    let tasks = Vec::new();
+    TaskLengthReport { length: tasks.len(), tasks }
+}

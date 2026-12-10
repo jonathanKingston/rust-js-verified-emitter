@@ -83,3 +83,65 @@ fn wrong_operand_is_refused_even_in_dead_blocks() {
         ValidationError::ExpectedVector(ValueId(1))
     );
 }
+
+#[test]
+fn nominal_record_vector_length_does_not_read_or_copy_fields() {
+    let record = RecordId(0);
+    let element = VectorElement::Record(record);
+    let vector = Type::Vector(element);
+    let f = Function {
+        parameters: vec![vector],
+        result: Type::UInt(UInt::Usize),
+        blocks: vec![Block {
+            parameters: vec![(ValueId(0), vector)],
+            instructions: vec![Instruction {
+                result: ValueId(1),
+                operation: Operation::VectorLength(ValueId(0)),
+            }],
+            terminator: Terminator::Return(ValueId(1)),
+        }],
+    };
+    for profile in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let unit = CompilationUnit::validate_with_records(
+            vec![f.clone()],
+            vec![Export {
+                name: "reference_only".into(),
+                function: FunctionId(0),
+            }],
+            Boundary::CheckedRustScalars,
+            profile,
+            vec![RecordLayout {
+                fields: vec![RecordField {
+                    name: "id".into(),
+                    ty: Type::UInt(UInt::U32),
+                }],
+            }],
+        )
+        .unwrap();
+        let rows = Value::vector(
+            element,
+            vec![
+                Value::record(
+                    record,
+                    vec![Value::UInt {
+                        ty: UInt::U32,
+                        value: 7
+                    }]
+                );
+                3
+            ],
+        );
+        assert_eq!(
+            unit.execute(FunctionId(0), &[rows], 20),
+            Ok(Value::UInt {
+                ty: UInt::Usize,
+                value: 3
+            })
+        );
+        let bad = Value::vector(
+            element,
+            vec![Value::record(record, vec![Value::Bool(true)])],
+        );
+        assert!(unit.execute(FunctionId(0), &[bad], 20).is_err());
+    }
+}

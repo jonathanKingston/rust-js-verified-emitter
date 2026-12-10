@@ -75,7 +75,7 @@ impl Intrinsics {
         super::super::moved_vectors::check_unwind(on_unwind)?;
         Ok(true)
     }
-    pub(super) fn validate_drop_metadata(
+    pub(crate) fn validate_drop_metadata(
         &self,
         place: &l::Place,
         function: &Value,
