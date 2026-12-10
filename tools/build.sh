@@ -158,7 +158,9 @@ time (
         check lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/CoreCounterArtifact.lean"
         check python3 "$2/tools/test_core_counter_validation.py" "$1/dist/counter-core.mjs" "$2/proof/ValidateCoreCounterMain.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasNominal.olean" "$2/proof/AeneasNominal.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasSourceTarget.olean" "$2/proof/AeneasSourceTarget.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasScalar.olean" "$2/proof/AeneasScalar.lean"
+        check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasByteSlices.olean" "$2/proof/AeneasByteSlices.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasEncoding.olean" "$2/proof/AeneasEncoding.lean"
         check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasUnsigned.olean" "$2/proof/AeneasUnsigned.lean"
         check node "$2/tools/aeneas_matcher_checks.mjs" "$1" "$2"
@@ -189,6 +191,16 @@ time (
         check node "$2/tools/aeneas_records.mjs" "$1" "$2" "$3"
         check node "$2/tools/empty_records.mjs" "$1" "$2" "$3"
         check node "$2/tools/llbc_loops.mjs" "$1" "$2" "$3"
+        scanner_report="$2/target/browser-fixtures/aeneas-scanner/report.json"
+        if [[ -f "$scanner_report" ]]; then
+            cp "$scanner_report" "$1/prior-aeneas-scanner-report.json"
+        fi
+        check node "$2/tools/aeneas_scanner.mjs" "$1" "$2" "$1/scanner.llbc" \
+            "$1/Scanner.lean" MarkdownModel "$1/dist/scanner.mjs"
+        if [[ ! -s "$scanner_report" ]] || cmp -s "$scanner_report" "$1/prior-aeneas-scanner-report.json"; then
+            echo "Aeneas scanner verification did not publish a fresh receipt." >&2
+            exit 1
+        fi
 
     ' _ "$staged" "$app" "$aeneas"
 )
