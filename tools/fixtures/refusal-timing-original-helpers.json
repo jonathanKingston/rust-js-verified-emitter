@@ -1,0 +1,10 @@
+{
+  "sourceRevision": "8bae31927f3bbd13e7b071585ce69f57ce232641",
+  "sourcePath": "tools/verify_compilation_unit.py",
+  "scope": "Exact original helper source for de-timed AST equivalence; not compiler/proof evidence",
+  "helpers": {
+    "kernel_refuses": "def kernel_refuses(args, label, env=None):\n    result = subprocess.run(args, capture_output=True, text=True, env=env)\n    require_rejection(result, label, mode=\"kernel-false-claim\")",
+    "exporter_refuses": "def exporter_refuses(args, output, certificate, reason, label, env=None):\n    for path in (output, certificate):\n        if path.exists():\n            raise AssertionError(f\"{label}: refusal output already exists: {path}\")\n    result = subprocess.run(args, capture_output=True, text=True, env=env)\n    require_rejection(result, label, mode=\"aeneas-exporter-admission\", reason=reason)\n    for path in (output, certificate):\n        if path.exists():\n            raise AssertionError(f\"{label}: rejected export produced {path}\")",
+    "compiler_refuses": "def compiler_refuses(args, output, label, diagnostic, env=None):\n    outputs = (output, output.with_suffix(\".d.mts\"))\n    for path in outputs:\n        if path.exists():\n            raise AssertionError(f\"{label}: refusal output already exists: {path}\")\n    result = subprocess.run(args, capture_output=True, text=True, env=env)\n    require_rejection(result, label, diagnostic=diagnostic)\n    for path in outputs:\n        if path.exists():\n            raise AssertionError(f\"{label}: rejected compiler produced {path}\")"
+  }
+}
