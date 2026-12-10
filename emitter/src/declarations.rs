@@ -21,14 +21,18 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
         .collect();
     let ty = |ty| -> Result<String, String> {
         Ok(match ty {
-            Type::UInt(UInt::U32) => "number".into(),
+            Type::UInt(UInt::U8 | UInt::U32) => "number".into(),
+            Type::UInt(UInt::Usize) => match unit.profile() {
+                core_ir::PointerWidth::Bits32 => "number",
+                core_ir::PointerWidth::Bits64 => "number | bigint",
+            }
+            .into(),
             Type::Bool => "boolean".into(),
             Type::Unit => "void".into(),
             Type::Record(id) => aliases
                 .get(id.0)
                 .ok_or("unknown record declaration")?
                 .clone(),
-            _ => return Err("unsupported declaration type".into()),
         })
     };
     let mut output = String::new();
@@ -54,7 +58,7 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
             .iter()
             .enumerate()
             .map(|(index, t)| {
-                if !matches!(t, Type::UInt(UInt::U32) | Type::Bool) {
+                if !matches!(t, Type::UInt(_) | Type::Bool) {
                     return Err("public declaration requires admitted scalar parameters".into());
                 }
                 Ok(format!("p{index}: {}", ty(*t)?))
