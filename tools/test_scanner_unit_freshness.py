@@ -19,7 +19,7 @@ class ScannerReceiptTests(unittest.TestCase):
             (root / "scalar.mjs").write_text("runtime")
             names = ("src/scanner.rs", "tools/scanner_native.rs", "tools/scanner_unit.mjs",
                      "tools/scanner_unit_cases.mjs", "tools/scanner_unit_freshness.mjs",
-                     "tools/lean_rejection.mjs", "dist/scalar.mjs", "node_modules/typescript/bin/tsc",
+                     "tools/lean_rejection.mjs", "dist/scalar.mjs", "dist/scalar-add.mjs", "node_modules/typescript/bin/tsc",
                      "target/emitter/debug/scalar-unit-emit")
             for name in names:
                 file = root / name

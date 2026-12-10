@@ -9,7 +9,7 @@ try {
   const report=await(await fetch(base+'report.json')).json();
   assert(report.complete===true, 'Fresh complete scanner acceptance required');
   const accepted = {};
-  const names=['scanner.mjs','scanner.d.mts','expected.json','scanner-cases.mjs','scanner-types.mts','legacy-scalar.mjs'];
+  const names=['scanner.mjs','scanner.d.mts','expected.json','scanner-cases.mjs','scanner-types.mts','legacy-scalar.mjs','legacy.mjs','scalar.mjs','scalar-add.mjs'];
   assert.equal(Object.keys(report.publishedFiles).sort().join(','),names.slice().sort().join(','));
   for(const name of names){
     const response=await fetch(base+name); assert(response.ok,'Missing scanner artifact');
@@ -19,12 +19,14 @@ try {
     accepted[name]=bytes;
   }
   const module=await import(base+'scanner.mjs');
-  const {scannerCases,observeScanner,checkScannerBoundary}=await import(base+'scanner-cases.mjs');
+  const {scannerCases,observeScanner,checkScannerBoundary,checkScannerChangingLength}=await import(base+'scanner-cases.mjs');
   const expected=JSON.parse(new TextDecoder().decode(accepted['expected.json']));
   const cases=scannerCases();
   assert.equal(cases.length,report.histories); assert.equal(expected.length,cases.length);
   cases.forEach((input,i)=>assert.equal(observeScanner(module.scan,input),expected[i],`History ${i}`));
   checkScannerBoundary(module.scan,assert);
+  const legacy=await import(base+'legacy.mjs');
+  assert.equal(checkScannerChangingLength(module.scan,legacy.scan,assert),report.changingLengthControls);
   document.querySelector('#result').textContent='SCANNER UNIT LLBC PASS';
 } catch(error) {document.querySelector('#result').textContent=String(error);}
 </script>

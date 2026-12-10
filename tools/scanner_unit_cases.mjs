@@ -54,3 +54,28 @@ export function checkScannerBoundary(scan, assert) {
   assert.throws(() => scan(Uint8Array.of(35, 32), 0, 0xffffffff), e => e.constructor === Error && e.message === 'Rust panic');
   assert.deepEqual(scan(Uint8Array.of(35, 32), 0, 0), {phase: 2, headings: 1});
 }
+
+// Ordinary-property compatibility controls, including the two changing-length
+// regressions observed separately from the stable native-Rust history corpus.
+// These do not establish all-exotic/native-JS representation preservation.
+export function checkScannerChangingLength(scan, legacy, assert) {
+  function observe(implementation, sequence, behavior) {
+    let reads=0, conversions=0;
+    const view=Uint8Array.of(35,32), marker=Error('length getter');
+    Object.defineProperty(view,'length',{get(){
+      const n=sequence[Math.min(reads++,sequence.length-1)];
+      if(behavior==='throw'&&reads===3)throw marker;
+      if(behavior==='mutate'&&reads===3)view[1]=10;
+      if(behavior==='object'&&reads===2)return {valueOf(){conversions++;return n;}};
+      return n;
+    }});
+    try{return {result:implementation(view,0,0),reads,conversions};}
+    catch(error){return {error:{name:error.constructor.name,message:error.message},reads,conversions};}
+  }
+  const controls=[[[2,2,0],'number'],[[2,2,2,0],'number'],[[2,2,0],'object'],[[2,'2',0],'number'],
+    [[2,NaN],'number'],[[2,-1],'number'],[[2,2,2,0],'throw'],[[2,2,2,0],'mutate']];
+  for(const [sequence,behavior] of controls)assert.deepEqual(observe(scan,sequence,behavior),observe(legacy,sequence,behavior));
+  assert.deepEqual(observe(scan,[2,2,0],'number'),{result:{phase:1,headings:0},reads:3,conversions:0});
+  assert.deepEqual(observe(scan,[2,2,2,0],'number'),{result:{phase:2,headings:1},reads:4,conversions:0});
+  return controls.length;
+}

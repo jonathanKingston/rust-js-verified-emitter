@@ -170,7 +170,7 @@ def verify_branching(bundle, rust_env, temp):
     run(["node", "tools/branching.mjs", native, output])
 
 
-SCANNER_PUBLISHED = ("scanner.mjs", "scanner.d.mts", "expected.json", "scanner-cases.mjs", "scanner-types.mts", "legacy-scalar.mjs")
+SCANNER_PUBLISHED = ("scanner.mjs", "scanner.d.mts", "expected.json", "scanner-cases.mjs", "scanner-types.mts", "legacy-scalar.mjs", "legacy.mjs", "scalar.mjs", "scalar-add.mjs")
 
 
 def scanner_unit_inputs(native, unit, baseline, checker, llbc, manifest):
@@ -183,7 +183,7 @@ def scanner_unit_inputs(native, unit, baseline, checker, llbc, manifest):
             ROOT / "node_modules/typescript/bin/tsc", ROOT / "target/emitter/debug/scalar-unit-emit",
             *[ROOT / name for name in ("src/scanner.rs", "tools/scanner_native.rs",
               "tools/scanner_unit.mjs", "tools/scanner_unit_cases.mjs", "tools/scanner_unit_freshness.mjs",
-              "tools/lean_rejection.mjs")], ROOT / "dist" / runtime.name]
+              "tools/lean_rejection.mjs")], ROOT / "dist/scalar.mjs", ROOT / "dist/scalar-add.mjs"]
 
 
 def run_scanner_unit_stage(native, unit, baseline, checker, llbc, manifest, output, run):

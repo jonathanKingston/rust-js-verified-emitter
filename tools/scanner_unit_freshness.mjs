@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
-export const publishedNames = ['scanner.mjs', 'scanner.d.mts', 'expected.json', 'scanner-cases.mjs', 'scanner-types.mts', 'legacy-scalar.mjs'];
+export const publishedNames = ['scanner.mjs', 'scanner.d.mts', 'expected.json', 'scanner-cases.mjs', 'scanner-types.mts', 'legacy-scalar.mjs', 'legacy.mjs', 'scalar.mjs', 'scalar-add.mjs'];
 export const hashFile = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 // Legacy emitters use one of these two fixed generated imports. Bind what the
 // module actually consumes; readable output can select scalar-add.mjs.
