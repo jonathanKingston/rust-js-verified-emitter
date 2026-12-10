@@ -67,7 +67,8 @@ def verify_browser(chrome, no_sandbox, profile):
                                 "TEST_CHROME_NO_SANDBOX": "1" if no_sandbox else "0"},
                            check=True, timeout=90)
             for path, expected, message in checks:
-                if path == "browser/scanner-unit-llbc-test.html":
+                scanner_document = path.partition("?")[0] == "browser/scanner-unit-llbc-test.html"
+                if scanner_document:
                     # Hash/fetch/import work needs real time, not a virtual clock.
                     profile.mkdir(parents=True, exist_ok=True)
                     evidence = tempfile.mkdtemp(prefix="scanner-browser-", dir=profile)
@@ -81,7 +82,7 @@ def verify_browser(chrome, no_sandbox, profile):
                     result = subprocess.run(command, text=True, capture_output=True,
                                             check=True, timeout=30)
                 except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
-                    if path != "browser/scanner-unit-llbc-test.html":
+                    if not scanner_document:
                         raise
                     failure = ("timed out after 30 seconds" if isinstance(error, subprocess.TimeoutExpired)
                                else f"exited with status {error.returncode}")
