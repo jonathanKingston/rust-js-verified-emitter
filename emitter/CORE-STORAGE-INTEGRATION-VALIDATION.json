@@ -23,8 +23,18 @@
   "refused": "Source frontend storage admission, Oxc storage operations even unused/unreachable, public reference ABI/declarations, scalar cells/destructors/lifetime checking.",
   "proofLimits": "Small standard-axiom Lean models only; actual TypeFact/heap/alias/frontend/JS/printing preservation open.",
   "pending": [
-    "Draft full Linux merge gate",
+    "87 and86 land",
+    "Fresh full Linux gate on current87+storage tree",
     "Actual current-main combined-tree equivalence",
     "Original59/60 remain open until scoped port lands"
-  ]
+  ],
+  "currentReusePrefix": {
+    "headBeforeReceipt": "610250f2f802db78d450a07452b1e2e00118c300",
+    "treeBeforeReceipt": "da01d9763805c344cbba3645b0ff5ae126ecb4b0",
+    "dependency87": "d65417a4e44e0685441d269eecd412df49b9377d",
+    "lightReceiptSha256": "71159bd8af842b63aa15f290e9519462b6e1f012e3c51b88209b461deac9c1f4",
+    "identicalRustBuildFiles": 67,
+    "lightTests": "79 Node + 50 Python pass",
+    "supersededGate": "48561626305 cancelled before current-prefix push; excluded from successful gates"
+  }
 }

@@ -20,3 +20,9 @@ checks. Twelve small storage/effect laws were kernel checked without custom axio
 or sorry; actual Rust/Core TypeFact, heap, alias, frontend and JavaScript bridges
 remain open. The complete Linux merge gate and actual combined-tree equality are
 still required. Original branch references and all failure/evidence files remain.
+
+The draft now includes final #87 compiled-exporter reuse prefix d65417a.
+All67 Rust/build inputs remain byte-identical to the accepted05de checkpoint;
+79 Node and50 Python light checks passed on the union. Its old pre-prefix CI
+run48561626305 was cancelled and is excluded; a fresh authoritative gate is
+required on this combined prefix. Both87 and86 precede this storage stage.
