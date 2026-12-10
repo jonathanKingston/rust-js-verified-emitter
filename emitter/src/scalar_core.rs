@@ -3,6 +3,7 @@ pub(crate) mod byte_slices;
 mod cfg;
 pub(crate) mod fieldless_enums;
 mod moved_vectors;
+mod optional_records;
 pub(crate) mod owned_text;
 pub(crate) mod promoted_str;
 mod switch_plan;
@@ -47,6 +48,7 @@ pub(crate) struct RecordContext<'source> {
     pub owned_text: owned_text::Intrinsics,
     pub vectors: vectors::Intrinsics,
     pub enums: fieldless_enums::Enums,
+    pub option_declaration: Option<&'source l::TypeDeclaration>,
     pub promoted_globals: BTreeMap<l::Id, &'source l::GlobalDeclaration>,
 }
 impl RecordContext<'_> {
@@ -76,6 +78,9 @@ impl RecordContext<'_> {
         if let l::Type::Adt(adt) = t
             && !unit_adt(adt)
         {
+            if self.is_optional(adt) {
+                return Ok(c::Type::OptionalRecord(self.optional_record(adt)?));
+            }
             if let Some(layout) = self.enums.layout(adt)? {
                 return Ok(c::Type::Enum(layout));
             }
@@ -241,7 +246,7 @@ pub(crate) fn lower_raw(
     };
     // Validate every original expression/place/call before CPS can discard a
     // suffix. Disposable typed values/instructions never initialize live source.
-    lower.preflight(&body.body)?;
+    lower.preflight(&body.body.statements)?;
     lower.next = 0;
     let mut env = Env::new();
     let mut params = vec![];
@@ -287,13 +292,13 @@ struct DispatchState {
     subject: c::ValueId,
 }
 impl Lower<'_> {
-    fn preflight(&mut self, block: &l::Block) -> Result<()> {
+    fn preflight(&mut self, statements: &[l::Statement]) -> Result<()> {
         let mut environment: Env = self
             .locals
             .iter()
             .map(|(&id, &ty)| (id, (c::ValueId(id), ty)))
             .collect();
-        for statement in &block.statements {
+        for statement in statements {
             match &statement.kind {
                 l::StatementKind::Assign(place, value) => {
                     let mut discarded = vec![];
@@ -318,16 +323,19 @@ impl Lower<'_> {
                 }
                 l::StatementKind::Switch(switch) => {
                     let l::Scrutinee::Value(subject) = &switch.data.scrutinee else {
-                        return Err("scalar Core refuses discriminant switch".into());
+                        let plan = self.optional_match(switch)?;
+                        self.preflight(&plan.none.statements)?;
+                        self.preflight(plan.some)?;
+                        continue;
                     };
                     let (_, ty) = self.operand(subject, &environment, &mut vec![])?;
                     switch_plan::validate(switch, ty)?;
                     for branch in &switch.branches {
-                        self.preflight(branch)?;
+                        self.preflight(&branch.statements)?;
                     }
                 }
                 // Validate original loop bodies before CFG reachability filtering.
-                l::StatementKind::Loop(body) => self.preflight(body)?,
+                l::StatementKind::Loop(body) => self.preflight(&body.statements)?,
                 _ => {}
             }
         }
@@ -588,6 +596,11 @@ impl Lower<'_> {
     ) -> Result<(c::ValueId, c::Type)> {
         match o {
             l::Operand::Copy(p, _) | l::Operand::Move(p) => {
+                if let l::Type::Adt(adt) = p.ty.get()
+                    && self.records.is_optional(adt)
+                {
+                    return Err("optional record operands require an admitted match or move".into());
+                }
                 if matches!(o, l::Operand::Copy(..))
                     && matches!(self.records.ty(p.ty.get())?, c::Type::Record(_))
                 {
@@ -635,6 +648,25 @@ impl Lower<'_> {
                 };
                 let (value, ty) = self.read_place(base, env, out)?;
                 Ok((self.push(c::Operation::Copy(value), out), ty))
+            }
+            l::Rvalue::Aggregate(l::Aggregate::Adt(adt, Some(variant), None), values)
+                if self.records.is_optional(adt) =>
+            {
+                let record = self.records.optional_record(adt)?;
+                let op = match (*variant, values.as_slice()) {
+                    (crate::option_bindings::NONE_TAG, []) => {
+                        c::Operation::OptionalRecordNone(record)
+                    }
+                    (crate::option_bindings::SOME_TAG, [payload]) => {
+                        let (value, ty) = self.operand(payload, env, out)?;
+                        if ty != c::Type::Record(record) {
+                            return Err("optional record constructor payload type mismatch".into());
+                        }
+                        c::Operation::OptionalRecordSome(value)
+                    }
+                    _ => return Err("optional record constructor variant or arity mismatch".into()),
+                };
+                Ok((self.push(op, out), c::Type::OptionalRecord(record)))
             }
             l::Rvalue::Aggregate(l::Aggregate::Adt(adt, Some(variant), None), values)
                 if self.records.enums.is_candidate(adt) =>
@@ -793,6 +825,14 @@ impl Lower<'_> {
         }
     }
     fn child(&mut self, sequence: Vec<&l::Statement>, env: &Env) -> Result<c::Edge> {
+        self.child_with_payload(sequence, env, None)
+    }
+    fn child_with_payload(
+        &mut self,
+        sequence: Vec<&l::Statement>,
+        env: &Env,
+        payload: Option<(l::Id, c::RecordId)>,
+    ) -> Result<c::Edge> {
         if self.blocks.len() >= 128 {
             return Err("scalar Core block budget exceeded".into());
         }
@@ -801,6 +841,14 @@ impl Lower<'_> {
         let mut inner = Env::new();
         let mut params = vec![];
         let mut arguments = vec![];
+        if let Some((local, record)) = payload {
+            if env.contains_key(&local) {
+                return Err("optional record payload requires a fresh destination".into());
+            }
+            let parameter = (self.fresh(), c::Type::Record(record));
+            inner.insert(local, parameter);
+            params.push(parameter);
+        }
         for (&local, &(value, t)) in env {
             let p = self.fresh();
             inner.insert(local, (p, t));
@@ -972,7 +1020,27 @@ impl Lower<'_> {
                 | l::StatementKind::Call(_) => self.effect(s, &mut env, &mut out)?,
                 l::StatementKind::Switch(switch) => {
                     let l::Scrutinee::Value(scrutinee) = &switch.data.scrutinee else {
-                        return Err("scalar Core refuses discriminant switch".into());
+                        let plan = self.optional_match(switch)?;
+                        let (option, _) = self.read_place(plan.option, &env, &mut out)?;
+                        let suffix = &sequence[position + 1..];
+                        let none_sequence = plan
+                            .none
+                            .statements
+                            .iter()
+                            .chain(suffix.iter().copied())
+                            .collect();
+                        let none = self.child(none_sequence, &env)?;
+                        env.remove(&plan.option_local);
+                        let some_sequence =
+                            plan.some.iter().chain(suffix.iter().copied()).collect();
+                        let some =
+                            self.child_with_payload(some_sequence, &env, Some(plan.payload))?;
+                        self.blocks[index] = Some(c::Block {
+                            parameters,
+                            instructions: out,
+                            terminator: c::Terminator::MatchOptionalRecord { option, some, none },
+                        });
+                        return Ok(());
                     };
                     let (condition, t) = self.operand(scrutinee, &env, &mut out)?;
                     let arms = match switch_plan::validate(switch, t)? {
@@ -1064,6 +1132,10 @@ fn scan_at(block: &l::Block, depth: usize, records: &RecordContext<'_>) -> Resul
                     return Err("fieldless enum constructor has operands".into());
                 }
             }
+            l::StatementKind::Assign(
+                _,
+                l::Rvalue::Aggregate(l::Aggregate::Adt(adt, Some(_), None), _),
+            ) if records.is_optional(adt) => {}
             l::StatementKind::Assign(_, l::Rvalue::Discriminant(place)) if matches!(place.ty.get(), l::Type::Adt(adt) if records.enums.is_candidate(adt)) =>
                 {}
             l::StatementKind::Assign(
@@ -1159,7 +1231,7 @@ mod dispatch_tests {
                             kind: l::PlaceKind::Local(0),
                             ty: uint(),
                         },
-                        l::Rvalue::Use(l::Operand::Const(tag(n)), serde::de::IgnoredAny),
+                        l::Rvalue::Use(l::Operand::Const(tag(n)), serde_json::json!("Yes")),
                     ),
                 },
                 l::Statement {
