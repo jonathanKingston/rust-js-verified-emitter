@@ -36,7 +36,8 @@ let result = module.finish(
 
 Supported syntax:
 
-- Exact nonnegative Number integer literals through `2^53−1`, Booleans, strings.
+- Exact nonnegative Number literals through `2^53−1`, unsigned BigInt literals
+  through `2^128−1`, Booleans and strings.
 - Symbol references, calls, arithmetic and strict equality/order comparisons.
 - Const declarations, named ordinary functions, blocks, if/else, return, throw,
   expression statements, and named exports of top-level bindings.
@@ -149,3 +150,25 @@ properties from data labels and rejects duplicates. Oxc handles string escaping;
 `__proto__` remains an own data property rather than prototype-setter syntax.
 All value/base expressions receive the existing owner, scope and initialization
 checks. These are construction forms, not raw-source or arbitrary-global escapes.
+
+
+## Exact unsigned BigInt literals
+
+`Expr::bigint(u128)` constructs an Oxc `BigIntLiteral` from canonical unsigned
+decimal data with no raw spelling. It accepts no source text, introduces no
+global `BigInt` lookup, and preserves all 128 input bits. This covers the 64-bit
+usize maximum and the `2^64` modulus required by the next arithmetic backend
+stage. `Expr::number` still refuses values above `2^53-1`; it never rounds or
+changes representation implicitly. Existing generated modules use no new form.
+
+Tests compare boundary literals through `2^128-1` with independent powers of
+two in Node, check parser/scope/codegen integration and deterministic
+printing, and retain foreign-symbol and raw-source refusals. Existing `Binary`
+operators retain JavaScript semantics: mixed Number/BigInt arithmetic throws;
+this syntax API does not establish Rust widths, overflow or cast behavior.
+
+This foundation does not yet admit usize in the shared backend or either source
+frontend. No new Lean preservation claim is made: the Rust decimal formatter,
+Oxc BigInt AST/printer/parser and native BigInt execution bridge remain open.
+Width-directed lowering and its arithmetic model/representation obligations are
+the following stage; Core's exact unsigned reference semantics already exist.
