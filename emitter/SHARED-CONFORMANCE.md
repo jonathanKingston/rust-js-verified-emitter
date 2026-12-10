@@ -9,7 +9,7 @@ and general formal preservation are separate milestones.
 | Unchanged `src/scanner.rs`, LLBC/Core/Oxc | Compiles; separate 300-case and 4,247-history cohorts pass, including native/Core/legacy/JS comparisons, TS and one fresh browser document | A changing own `Uint8Array.length` getter exposes an extra-read compatibility gap. Generic dominating-bound reuse is being implemented; rerun complete acceptance and the combined merge gate before landing. |
 | Same scanner, Aeneas/Core/Oxc | Fresh extraction and Lean source typecheck pass | Actual exporter first refused `Slice U8`. Slice primitives plus explicit source/Lean usize-width binding are under implementation; not yet a successful source compilation. |
 | Unchanged `src/todo.rs`, LLBC/Core/Oxc | Exact retained source artifact probed; all eight roots strictly refuse | Aggregate/new_model first needs `Vec::<Task>::new` at line90. Other first refusals involve mutable Model/Vec and string/field borrows. Prepared flat private record storage does not cover these. |
-| Full browser-rust TodoMVC, LLBC/Core/Oxc | Historical merged artifacts excluded when embedded current source hashes differ | A fresh merged-workspace diagnostic is pending. Core-Todo source probes are not full TodoMVC evidence. |
+| Full browser-rust TodoMVC, LLBC/Core/Oxc | Fresh pinned merged extraction succeeds; all four embedded current Rust components match the production baseline; combined and three individual application roots strictly refuse | `mount` first needs promoted UTF8 str for `dom_read_json`; `on_event` needs mutable App reborrow; `unmount` needs Vec<Listener> borrowing. Core-Todo is a separate workload/cohort. |
 | TodoMVC, Aeneas/Core/Oxc | Not completed | Follow actual unchanged scanner acceptance, then diagnose unchanged complete application. |
 
 The real observed scanner exotic-input counterexample uses a view `[35,32]`
@@ -43,3 +43,10 @@ Ready foundations are merged only after their dependency-ready combined tree
 passes the full gate. Prepared arrays/storage/reference work stays draft until
 its actual consumer and acceptance are demonstrated. Production default changes
 also require complete conformance, review and scoped performance evidence.
+
+Fresh full TodoMVC LLBC SHA256: `079a2d0fa9c6e0ea2f4b9efd59cfb6d1ddbde3ec854da9b47221b26af444aeba`.
+The diagnostic used the exact merged build flags, a separate jobs2 target and
+locked workspace; eight local source/manifest/lock hashes stayed unchanged.
+Raw source, metadata, statements, strict refusals and paired-output checks are
+retained in the task-owned external `todo-full-workspace-gap-03` directory.
+No source rewrite, DOM/browser success, or performance result is claimed.
