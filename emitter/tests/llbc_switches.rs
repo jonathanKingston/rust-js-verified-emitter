@@ -172,7 +172,7 @@ fn unsupported_subject_type_refuses_without_initializing_the_live_environment() 
         .push(json!({"index":3,"name":null,"ty":unit}));
     switch(&mut source)["data"]["scrutinee"] =
         json!({"Value":{"Move":{"kind":{"Local":3},"ty":unit}}});
-    assert_pair(source, "scalar Core requires Boolean/u32 switch");
+    assert_pair(source, "scalar Core requires Boolean/u8/u32 switch");
     for killed in [false, true] {
         let mut source = fixture("u32");
         if killed {
