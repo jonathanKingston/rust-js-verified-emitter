@@ -325,6 +325,15 @@ pub(crate) fn intrinsic(
     }
     Ok(Some(kind))
 }
+// Dispatch only slice-shaped borrows to the strict byte validator. Checking
+// both annotations keeps malformed slice candidates on their existing refusal
+// paths; unrelated references retain the original statement/effect refusal.
+pub(crate) fn borrow_candidate(b: &l::Borrow) -> bool {
+    matches!(b.place.ty.get(), l::Type::Slice(..))
+        || matches!(&b.place.kind, l::PlaceKind::Projection(base, l::Projection::Deref)
+            if matches!(base.ty.get(), l::Type::Ref(_, inner, _)
+                if matches!(inner.get(), l::Type::Slice(..))))
+}
 /// Check the fat metadata read against the very same typed base place.
 pub(crate) fn reborrow(b: &l::Borrow) -> Result<&l::Place> {
     let l::PlaceKind::Projection(base, l::Projection::Deref) = &b.place.kind else {
@@ -665,6 +674,41 @@ mod tests {
             compile(&v)
                 .unwrap_err()
                 .contains("byte slice length declaration mismatch")
+        );
+    }
+    #[test]
+    fn unrelated_reference_effects_keep_original_refusal_with_slice_intrinsics() {
+        let entries = Intrinsics::from([(22, Ok(Intrinsic::Length))]);
+        let str_type = tagged(json!({"Adt":{"id":9,"builtin":"Str","generics":{}}}));
+        let array_type = tagged(json!({"Array":[uint("U8"),null,null]}));
+        for ty in [uint("U32"), str_type, array_type] {
+            let block: l::Block = serde_json::from_value(json!({"statements":[{"kind":{"Assign":[
+                {"kind":{"Local":2},"ty":reference(ty.clone())},
+                {"Ref":{"place":{"kind":{"Local":1},"ty":ty},"kind":"Shared","ptr_metadata":null}}
+            ]}}]}))
+            .unwrap();
+            for candidates in [&entries, &Intrinsics::new()] {
+                assert_eq!(
+                    scan_with(&block, candidates).unwrap_err(),
+                    "scalar Core refuses statement/effect"
+                );
+            }
+        }
+    }
+    #[test]
+    fn malformed_slice_borrow_shapes_keep_specific_refusal_causes() {
+        let mut non_deref = fixture();
+        loop_body(&mut non_deref)[8]["kind"]["Assign"][1]["Ref"]["place"]["kind"] =
+            json!({"Local":1});
+        assert_eq!(
+            compile(&non_deref).unwrap_err(),
+            "byte slice requires shared dereference reborrow"
+        );
+        let mut wrong_pointee = fixture();
+        loop_body(&mut wrong_pointee)[8]["kind"]["Assign"][1]["Ref"]["place"]["ty"] = uint("U32");
+        assert_eq!(
+            compile(&wrong_pointee).unwrap_err(),
+            "unsupported byte slice reborrow"
         );
     }
     #[test]
