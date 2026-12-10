@@ -1,0 +1,631 @@
+//! Narrow readonly byte-slice source admission. References to elements never
+//! become Core reference values: one producer and its adjacent read are planned
+//! together before reachability filtering. No arbitrary dereference is admitted.
+use super::*;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Intrinsic {
+    Length,
+    Index,
+}
+pub(crate) type Intrinsics = BTreeMap<l::Id, Intrinsic>;
+pub(crate) fn byte(t: &l::Type) -> bool {
+    matches!(t, l::Type::Scalar(l::Scalar::Integer(l::IntegerType::Unsigned(w))) if w == "U8")
+}
+pub(crate) fn slice(t: &l::Type) -> bool {
+    matches!(t, l::Type::Ref(_, t, l::Mutability::Shared) if matches!(t.get(),l::Type::Slice(t,None) if byte(t.get())))
+}
+fn byte_ref(t: &l::Type) -> bool {
+    matches!(t,l::Type::Ref(_,t,l::Mutability::Shared) if byte(t.get()))
+}
+fn tagged(v: Value) -> Value {
+    json!({"Untagged":v})
+}
+fn variable() -> Value {
+    tagged(json!({"TypeVar":{"Free":0}}))
+}
+fn uint(w: &str) -> Value {
+    tagged(json!({"Scalar":{"Integer":{"Unsigned":w}}}))
+}
+fn sliced(t: Value) -> Value {
+    tagged(json!({"Slice":[t,null]}))
+}
+fn reference(t: Value) -> Value {
+    tagged(json!({"Ref":[{"Var":{"Free":0}},t,"Shared"]}))
+}
+fn type_params() -> Value {
+    json!([{"index":0,"name":"T","variance":"Unknown"}])
+}
+fn params(regions: Value) -> Value {
+    json!({"regions":regions,"types":type_params(),"const_generics":[],"trait_clauses":[],"outlives":[],"trait_type_constraints":[]})
+}
+fn generic_args(types: Value) -> Value {
+    json!({"regions":[],"types":types,"const_generics":[],"trait_refs":[]})
+}
+fn signature(inputs: Value, output: Value) -> Value {
+    json!({"is_unsafe":false,"abi":"Rust","is_variadic":false,"inputs":inputs,"output":output})
+}
+fn named(meta: &l::ItemMeta, names: &[&str]) -> bool {
+    meta.name.len() == names.len()
+        && meta
+            .name
+            .iter()
+            .zip(names)
+            .all(|(a, b)| a.ident() == Some(b))
+}
+/// Erased source lifetimes are admitted only when every declared region is
+/// used by an exact readonly byte-slice signature position. This does not
+/// admit type/const/trait polymorphism or loosen ordinary call instantiation.
+pub(crate) fn source_regions(d: &l::Declaration) -> Result<()> {
+    if d.generics.values().all(Vec::is_empty) {
+        return Ok(());
+    }
+    if d.generics.keys().any(|k| {
+        ![
+            "regions",
+            "types",
+            "const_generics",
+            "trait_clauses",
+            "outlives",
+            "trait_type_constraints",
+        ]
+        .contains(&k.as_str())
+    }) || d
+        .generics
+        .iter()
+        .any(|(k, v)| k != "regions" && !v.is_empty())
+    {
+        return Err("byte slice source refuses non-region generics".into());
+    }
+    let regions = d
+        .generics
+        .get("regions")
+        .ok_or("missing byte slice source regions")?;
+    let signature: l::Signature =
+        serde_json::from_value(d.signature.clone()).map_err(|e| e.to_string())?;
+    let mut used = BTreeSet::new();
+    let raw_inputs = d
+        .signature
+        .get("inputs")
+        .and_then(Value::as_array)
+        .ok_or("missing byte slice source inputs")?;
+    for (t, raw) in signature
+        .inputs
+        .iter()
+        .zip(raw_inputs)
+        .chain(std::iter::once((&signature.output, &d.signature["output"])))
+    {
+        if slice(t.get()) {
+            let region = raw
+                .pointer("/Untagged/Ref/0")
+                .ok_or("missing byte slice source region")?;
+            let id = region
+                .pointer("/Var/Free")
+                .and_then(Value::as_u64)
+                .ok_or("byte slice signature requires a declared region")?;
+            if region != &json!({"Var":{"Free":id}}) || id >= regions.len() as u64 {
+                return Err("unknown byte slice source region".into());
+            }
+            used.insert(id);
+        }
+    }
+    for (index, region) in regions.iter().enumerate() {
+        if !used.contains(&(index as u64))
+            || region
+                != &json!({"index":index,"name":null,"variance":"Covariant","mutability":"Unknown","late_bound":true})
+        {
+            return Err("unsupported or unused byte slice source region".into());
+        }
+    }
+    Ok(())
+}
+fn function_id(call: &l::CallStatement) -> l::Id {
+    let l::Function::Regular(r) = &call.call.func;
+    let l::FunctionKind::Fun(id) = r.kind;
+    id
+}
+/// Validate foreign declaration provenance, generic signature and the indexed
+/// trait/implementation identity. IDs are resolved in this input, never pinned
+/// to the scanner fixture's numeric declaration ordering.
+pub(crate) fn identify(source: &l::Source) -> Result<Intrinsics> {
+    let mut out = Intrinsics::new();
+    for d in source.translated.fun_decls.iter().flatten() {
+        let is_len = d.item_meta.lang_item.as_deref() == Some("SliceLen");
+        let is_index = matches!(d.item_meta.name.as_slice(),[a,b,c,l::PathPart::Other(_),e] if a.ident()==Some("core") && b.ident()==Some("slice") && c.ident()==Some("index") && e.ident()==Some("index"));
+        if !is_len && !is_index {
+            continue;
+        }
+        if d.item_meta.is_local || d.item_meta.is_extern || d.body != json!("Opaque") {
+            return Err("byte slice intrinsic must be foreign opaque".into());
+        }
+        let mut generics = params(
+            json!([{"index":0,"name":null,"variance":if is_len {"Covariant"} else {"Invariant"},"mutability":"Unknown","late_bound":true}]),
+        );
+        generics["outlives"] = json!([{"regions":[],"outlives":[],"skip_binder":[{"Lub":variable()},{"Var":{"Free":0}}]}]);
+        if serde_json::to_value(&d.generics).map_err(|e| e.to_string())? != generics {
+            return Err("byte slice intrinsic generic signature mismatch".into());
+        }
+        let kind = if is_len {
+            let expected_impl = json!({"Impl":{"Ty":{"params":params(json!([])),"skip_binder":sliced(tagged(json!({"TypeVar":{"Bound":[0,0]}}))),"kind":"InherentImplBlock"}}});
+            if !matches!(d.item_meta.name.as_slice(),[a,b,l::PathPart::Other(v),e] if a.ident()==Some("core") && b.ident()==Some("slice") && e.ident()==Some("len") && v==&expected_impl)
+                || d.src != json!({"InherentImpl":{"self_ty":sliced(variable())}})
+                || d.signature != signature(json!([reference(sliced(variable()))]), uint("Usize"))
+            {
+                return Err("byte slice length declaration mismatch".into());
+            }
+            Intrinsic::Length
+        } else {
+            let src = d
+                .src
+                .get("TraitImpl")
+                .ok_or("byte slice index requires trait implementation")?;
+            let imp = src
+                .pointer("/impl_ref/id")
+                .and_then(Value::as_u64)
+                .ok_or("missing byte slice implementation")?;
+            let trait_id = src
+                .pointer("/trait_ref/id")
+                .and_then(Value::as_u64)
+                .ok_or("missing byte slice trait")?;
+            let args = generic_args(json!([uint("Usize"), sliced(variable()), variable()]));
+            let expected_src = json!({"TraitImpl":{"impl_ref":{"id":imp,"generics":generic_args(json!([variable()]))},"trait_ref":{"id":trait_id,"generics":args},"item_id":4,"reuses_default":false}});
+            let bound = tagged(json!({"TypeVar":{"Bound":[0,0]}}));
+            let expected_impl = json!({"Impl":{"Trait":{"impl_id":imp,"impl_trait":{"Untagged":{"params":params(json!([])),"skip_binder":{"id":trait_id,"generics":generic_args(json!([uint("Usize"),sliced(bound.clone()),bound]))},"kind":"TraitImplBlock"}},"is_negative":false}}});
+            let l::PathPart::Other(path_impl) = &d.item_meta.name[3] else {
+                unreachable!()
+            };
+            if path_impl != &expected_impl
+                || d.src != expected_src
+                || d.signature
+                    != signature(
+                        json!([uint("Usize"), reference(sliced(variable()))]),
+                        reference(variable()),
+                    )
+            {
+                return Err("byte slice index declaration mismatch".into());
+            }
+            let traits: Vec<_> = source
+                .translated
+                .trait_decls
+                .iter()
+                .flatten()
+                .filter(|t| t.def_id as u64 == trait_id)
+                .collect();
+            if traits.len() != 1
+                || traits[0].item_meta.is_local
+                || traits[0].item_meta.is_extern
+                || !named(
+                    &traits[0].item_meta,
+                    &["core", "slice", "index", "SliceIndex"],
+                )
+            {
+                return Err("byte slice trait identity mismatch".into());
+            }
+            let details = &traits[0].details;
+            let mut trait_params = params(json!([]));
+            trait_params["types"] = json!([{"index":0,"name":"Self","variance":"Unknown"},{"index":1,"name":"T","variance":"Unknown"},{"index":2,"name":"Self_Output","variance":"Invariant"}]);
+            if details.get("src") != Some(&json!("Normal"))
+                || details.get("is_unsafe") != Some(&json!(true))
+                || details.get("is_auto") != Some(&json!(false))
+                || details.get("generics") != Some(&trait_params)
+            {
+                return Err("byte slice trait definition mismatch".into());
+            }
+            let methods = details
+                .get("methods")
+                .and_then(Value::as_array)
+                .ok_or("missing byte slice trait methods")?;
+            let index_methods = methods
+                .iter()
+                .filter(|m| m.get("kind") == Some(&json!({"TraitMethod":[trait_id,4]})))
+                .collect::<Vec<_>>();
+            let tv = |id| tagged(json!({"TypeVar":{"Free":id}}));
+            let rr = |id| tagged(json!({"Ref":[{"Var":{"Bound":[0,0]}},tv(id),"Shared"]}));
+            let expected_sig = signature(json!([tv(0), rr(1)]), rr(2));
+            if index_methods.len() != 1
+                || index_methods[0].pointer("/skip_binder/name") != Some(&json!("index"))
+                || index_methods[0].pointer("/skip_binder/signature") != Some(&expected_sig)
+                || index_methods[0].pointer("/skip_binder/default") != Some(&Value::Null)
+            {
+                return Err("byte slice trait index signature mismatch".into());
+            }
+            let implementations = source
+                .translated
+                .trait_impls
+                .as_ref()
+                .ok_or("missing byte slice implementation table")?;
+            let matching: Vec<_> = implementations
+                .iter()
+                .filter(|t| t.get("def_id") == Some(&json!(imp)))
+                .collect();
+            if matching.len() != 1 {
+                return Err("byte slice implementation identity mismatch".into());
+            }
+            let i = matching[0];
+            let meta: l::ItemMeta = serde_json::from_value(
+                i.get("item_meta")
+                    .cloned()
+                    .ok_or("missing slice implementation metadata")?,
+            )
+            .map_err(|e| e.to_string())?;
+            let method = i
+                .get("methods")
+                .and_then(Value::as_array)
+                .ok_or("missing slice index methods")?
+                .iter()
+                .filter(|m| m.get("kind") == Some(&json!({"TraitMethod":[trait_id,4]})))
+                .collect::<Vec<_>>();
+            let expected_method = json!({
+                "params":{"regions":[{"index":0,"name":null,"variance":"Invariant","mutability":"Unknown","late_bound":true}],"types":[],"const_generics":[],"trait_clauses":[],"outlives":[],"trait_type_constraints":[]},
+                "skip_binder":{"id":d.def_id,"generics":{"regions":[{"Var":{"Bound":[0,0]}}],"types":[variable()],"const_generics":[],"trait_refs":[]}},
+                "kind":{"TraitMethod":[trait_id,4]}
+            });
+            let valid_impl_path = matches!(meta.name.as_slice(),[a,b,c,l::PathPart::Other(v)] if a.ident()==Some("core") && b.ident()==Some("slice") && c.ident()==Some("index") && v==&expected_impl);
+            if !valid_impl_path
+                || meta.is_local
+                || meta.is_extern
+                || i.get("src") != Some(&json!("Normal"))
+                || i.get("is_negative") != Some(&json!(false))
+                || i.get("is_unsafe") != Some(&json!(true))
+                || i.get("impl_trait") != Some(&json!({"id":trait_id,"generics":args}))
+                || i.get("generics") != Some(&params(json!([])))
+                || method.len() != 1
+                || method[0] != &expected_method
+            {
+                return Err("byte slice index implementation mismatch".into());
+            }
+            Intrinsic::Index
+        };
+        if out.insert(d.def_id, kind).is_some() {
+            return Err("duplicate byte slice intrinsic identity".into());
+        }
+    }
+    Ok(out)
+}
+pub(crate) fn intrinsic(
+    call: &l::CallStatement,
+    entries: &Intrinsics,
+) -> Result<Option<Intrinsic>> {
+    let Some(&kind) = entries.get(&function_id(call)) else {
+        return Ok(None);
+    };
+    let l::Function::Regular(r) = &call.call.func;
+    let valid_region = matches!(r.generics.get("regions").map(Vec::as_slice),Some([v]) if v=="Erased" || v.as_object().is_some_and(|o| o.len()==1 && o.get("Body").and_then(Value::as_u64).is_some()));
+    if r.generics.len() != 4
+        || !valid_region
+        || r.generics.get("types") != Some(&vec![uint("U8")])
+        || r.generics.get("const_generics") != Some(&vec![])
+        || r.generics.get("trait_refs") != Some(&vec![])
+        || call.call.safety != json!("Inherit")
+    {
+        return Err("byte slice intrinsic call metadata mismatch".into());
+    }
+    let cleanup = &call.on_unwind.statements;
+    let resume = cleanup.split_last().is_some_and(|(last, prefix)| {
+        matches!(last.kind, l::StatementKind::UnwindResume)
+            && prefix
+                .iter()
+                .all(|s| matches!(s.kind, l::StatementKind::StorageDead(_)))
+    });
+    let ub =
+        matches!(cleanup.as_slice(),[s] if matches!(s.kind,l::StatementKind::UndefinedBehavior));
+    if !(resume || kind == Intrinsic::Index && ub) {
+        return Err("byte slice intrinsic unwind mismatch".into());
+    }
+    Ok(Some(kind))
+}
+/// Check the fat metadata read against the very same typed base place.
+pub(crate) fn reborrow(b: &l::Borrow) -> Result<&l::Place> {
+    let l::PlaceKind::Projection(base, l::Projection::Deref) = &b.place.kind else {
+        return Err("byte slice requires shared dereference reborrow".into());
+    };
+    if !matches!(b.kind, l::BorrowKind::Shared)
+        || !slice(base.ty.get())
+        || !matches!(base.kind, l::PlaceKind::Local(_))
+        || !matches!(b.place.ty.get(),l::Type::Slice(t,None) if byte(t.get()))
+    {
+        return Err("unsupported byte slice reborrow".into());
+    }
+    let metadata = b
+        .ptr_metadata
+        .get("Read")
+        .filter(|_| b.ptr_metadata.as_object().is_some_and(|o| o.len() == 1))
+        .ok_or("byte slice requires fat pointer metadata read")?;
+    let p: l::Place = serde_json::from_value(metadata.clone())
+        .map_err(|_| "malformed byte slice pointer metadata")?;
+    let l::PlaceKind::Projection(meta_base, l::Projection::PtrMetadata) = &p.kind else {
+        return Err("byte slice requires pointer metadata projection".into());
+    };
+    if !matches!(ty(p.ty.get()), Ok(c::Type::UInt(c::UInt::Usize)))
+        || !slice(meta_base.ty.get())
+        || !matches!((&base.kind,&meta_base.kind),(l::PlaceKind::Local(a),l::PlaceKind::Local(b)) if a==b)
+    {
+        return Err("byte slice pointer metadata base/type mismatch".into());
+    }
+    Ok(base)
+}
+#[derive(Default)]
+pub(crate) struct Plan {
+    pub locals: BTreeSet<l::Id>,
+}
+impl Plan {
+    /// Raw occurrence counting includes original unreachable statements and
+    /// unwind bodies. A reference local has exactly two place occurrences:
+    /// producer destination, then the immediately following dereference read.
+    pub fn build(body: &l::StructuredBody, raw: &Value, entries: &Intrinsics) -> Result<Self> {
+        let mut plan = Self::default();
+        fn visit(block: &l::Block, plan: &mut Plan, entries: &Intrinsics) -> Result<()> {
+            for (n, s) in block.statements.iter().enumerate() {
+                match &s.kind {
+                    l::StatementKind::Call(call)
+                        if intrinsic(call, entries)? == Some(Intrinsic::Index) =>
+                    {
+                        let l::PlaceKind::Local(id) = call.dest.kind else {
+                            return Err("byte index reference destination must be local".into());
+                        };
+                        if !byte_ref(call.dest.ty.get()) || !plan.locals.insert(id) {
+                            return Err("byte index requires a unique reference producer".into());
+                        }
+                        let Some(next) = block.statements.get(n + 1) else {
+                            return Err("byte index reference must be immediately read".into());
+                        };
+                        let l::StatementKind::Assign(_, l::Rvalue::Use(l::Operand::Copy(p, _), _)) =
+                            &next.kind
+                        else {
+                            return Err("byte index reference must be immediately copied through dereference".into());
+                        };
+                        let l::PlaceKind::Projection(base, l::Projection::Deref) = &p.kind else {
+                            return Err("byte index reference read requires dereference".into());
+                        };
+                        if !byte(p.ty.get())
+                            || !byte_ref(base.ty.get())
+                            || !matches!(base.kind,l::PlaceKind::Local(i) if i==id)
+                        {
+                            return Err("byte index reference immediate read mismatch".into());
+                        }
+                    }
+                    l::StatementKind::Loop(b) => visit(b, plan, entries)?,
+                    l::StatementKind::Switch(s) => {
+                        for b in &s.branches {
+                            visit(b, plan, entries)?;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(())
+        }
+        visit(&body.body, &mut plan, entries)?;
+        fn occurrences(v: &Value, id: l::Id) -> usize {
+            match v {
+                Value::Object(o) => {
+                    usize::from(o.len() == 1 && o.get("Local") == Some(&json!(id)))
+                        + o.values().map(|v| occurrences(v, id)).sum::<usize>()
+                }
+                Value::Array(a) => a.iter().map(|v| occurrences(v, id)).sum(),
+                _ => 0,
+            }
+        }
+        for id in &plan.locals {
+            if body
+                .locals
+                .locals
+                .iter()
+                .filter(|l| l.index == *id && byte_ref(l.ty.get()))
+                .count()
+                != 1
+                || occurrences(raw, *id) != 2
+            {
+                return Err("byte index reference local/occurrence mismatch".into());
+            }
+        }
+        for local in &body.locals.locals {
+            if byte_ref(local.ty.get())
+                && (!plan.locals.contains(&local.index) || occurrences(raw, local.index) != 2)
+            {
+                return Err("byte reference escapes immediate index-read plan".into());
+            }
+        }
+        Ok(plan)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fixture() -> Value {
+        serde_json::from_str(include_str!("fixtures/byte-scanner.json")).unwrap()
+    }
+    fn decl(v: &mut Value, id: u64) -> &mut Value {
+        v["translated"]["fun_decls"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|d| d["def_id"] == id)
+            .unwrap()
+    }
+    fn loop_body(v: &mut Value) -> &mut Vec<Value> {
+        decl(v, 20)["body"]["Structured"]["body"]["statements"][6]["kind"]["Loop"]["statements"]
+            .as_array_mut()
+            .unwrap()
+    }
+    fn compile(v: &Value) -> Result<c::CompilationUnit> {
+        crate::compilation::compile("llbc",&serde_json::to_vec(v).unwrap(),br#"{"roots":["scan"],"exports":[{"name":"scan","function":0}],"boundary":"checked_rust_scalars"}"#)
+    }
+    #[test]
+    fn readonly_scanner_slice_operations_and_results() {
+        let unit = compile(&fixture()).unwrap();
+        let operations = unit.functions()[0]
+            .ir()
+            .blocks
+            .iter()
+            .flat_map(|b| &b.instructions)
+            .map(|i| &i.operation)
+            .collect::<Vec<_>>();
+        assert!(
+            operations
+                .iter()
+                .any(|o| matches!(o, c::Operation::ByteSliceLength(_)))
+        );
+        assert!(
+            operations
+                .iter()
+                .any(|o| matches!(o, c::Operation::ByteSliceGet { .. }))
+        );
+        assert!(
+            operations
+                .iter()
+                .any(|o| matches!(o, c::Operation::Copy(_)))
+        );
+        for (bytes, phase, headings, expected_phase, expected_headings) in [
+            (b"".as_slice(), 0, 0, 0, 0),
+            (b"# one\n## two\n# three\n".as_slice(), 0, 0, 0, 2),
+            (b" ".as_slice(), 1, 4, 2, 5),
+            (b"\xff\x00".as_slice(), 0, 2, 2, 2),
+        ] {
+            let result = unit
+                .execute(
+                    c::FunctionId(0),
+                    &[
+                        c::Value::bytes(bytes.to_vec()),
+                        c::Value::UInt {
+                            ty: c::UInt::U32,
+                            value: phase,
+                        },
+                        c::Value::UInt {
+                            ty: c::UInt::U32,
+                            value: headings,
+                        },
+                    ],
+                    100_000,
+                )
+                .unwrap();
+            let c::Value::Record(record) = result else {
+                panic!("scanner must return ScanState")
+            };
+            assert_eq!(
+                record.fields(),
+                &[
+                    c::Value::UInt {
+                        ty: c::UInt::U32,
+                        value: expected_phase
+                    },
+                    c::Value::UInt {
+                        ty: c::UInt::U32,
+                        value: expected_headings
+                    }
+                ]
+            );
+        }
+        assert!(matches!(
+            unit.execute(
+                c::FunctionId(0),
+                &[
+                    c::Value::bytes(b"# ".to_vec()),
+                    c::Value::UInt {
+                        ty: c::UInt::U32,
+                        value: 0
+                    },
+                    c::Value::UInt {
+                        ty: c::UInt::U32,
+                        value: u32::MAX.into()
+                    }
+                ],
+                100_000
+            ),
+            Err(c::ExecutionError::Trap(c::Trap::Overflow))
+        ));
+    }
+    #[test]
+    fn slice_intrinsic_and_reference_mutations_refuse() {
+        for mutation in 0..26 {
+            let mut v = fixture();
+            match mutation {
+                0 => decl(&mut v, 22)["signature"]["output"] = uint("U32"),
+                1 => decl(&mut v, 8)["signature"]["inputs"][0] = uint("U32"),
+                2 => decl(&mut v, 8)["src"]["TraitImpl"]["reuses_default"] = json!(true),
+                3 => decl(&mut v, 8)["generics"]["trait_clauses"] = json!([{}]),
+                4 => loop_body(&mut v)[24]["kind"]["Call"]["call"]["safety"] = json!("Unsafe"),
+                5 => loop_body(&mut v)[24]["kind"]["Call"]["call"]["args"]
+                    .as_array_mut()
+                    .unwrap()
+                    .swap(0, 1),
+                6 => {
+                    loop_body(&mut v)[24]["kind"]["Call"]["call"]["func"]["Regular"]["kind"]["Fun"] =
+                        json!(999)
+                }
+                7 => {
+                    loop_body(&mut v)[24]["kind"]["Call"]["call"]["func"]["Regular"]["generics"]["types"] =
+                        json!([uint("U32")])
+                }
+                8 => loop_body(&mut v)[24]["kind"]["Call"]["on_unwind"]["statements"]
+                    .as_array_mut()
+                    .unwrap()
+                    .insert(0, json!({"kind":{"StorageDead":1}})),
+                9 => {
+                    loop_body(&mut v)[9]["kind"]["Call"]["on_unwind"]["statements"][0]["kind"] =
+                        json!({"StorageDead":999})
+                }
+                10 => {
+                    loop_body(&mut v)[8]["kind"]["Assign"][1]["Ref"]["ptr_metadata"] = json!("Unit")
+                }
+                11 => {
+                    loop_body(&mut v)[8]["kind"]["Assign"][1]["Ref"]["ptr_metadata"]["Read"]["kind"]
+                        ["Projection"][0]["kind"]["Local"] = json!(2)
+                }
+                12 => loop_body(&mut v)[8]["kind"]["Assign"][1]["Ref"]["kind"] = json!("Mut"),
+                13 => {
+                    loop_body(&mut v)[24]["kind"]["Call"]["dest"]["ty"]["Untagged"]["Ref"][2] =
+                        json!("Mut")
+                }
+                14 => {
+                    let base=loop_body(&mut v)[25]["kind"]["Assign"][1]["Use"][0]["Copy"][0]["kind"]["Projection"][0].clone();
+                    loop_body(&mut v).insert(26, json!({"kind":{"Borrowck":{"FakeRead":base}}}));
+                }
+                15 => loop_body(&mut v).insert(25, json!({"kind":{"StorageDead":21}})),
+                16 => decl(&mut v, 22)["item_meta"]["is_local"] = json!(true),
+                17 => {
+                    v["translated"]["trait_impls"][0]["methods"][4]["skip_binder"]["id"] =
+                        json!(999)
+                }
+                18 => {
+                    v["translated"]["trait_decls"][0]["item_meta"]["name"][3] =
+                        json!({"Ident":["OtherTrait",0]})
+                }
+                19 => {
+                    loop_body(&mut v)[24]["kind"]["Call"]["call"]["args"][1]["Move"]["ty"]["Untagged"]
+                        ["Ref"][1] = sliced(uint("U32"))
+                }
+                20 => decl(&mut v, 20)["generics"]["regions"][0]["late_bound"] = json!(false),
+                21 => decl(&mut v, 20)["generics"]["outlives"] = json!([{}]),
+                22 => {
+                    decl(&mut v, 20)["signature"]["inputs"][0]["Untagged"]["Ref"][0] =
+                        json!({"Var":{"Free":1}})
+                }
+                23 => decl(&mut v, 20)["generics"]["regions"][0]["index"] = json!(1),
+                24 => {
+                    v["translated"]["trait_decls"][0]["methods"][4]["skip_binder"]["signature"]["output"] =
+                        uint("U8")
+                }
+                _ => {
+                    v["translated"]["trait_impls"][0]["methods"][4]["skip_binder"]["generics"]["types"] =
+                        json!([uint("U32")])
+                }
+            }
+            assert!(
+                compile(&v).is_err(),
+                "mutation {mutation} unexpectedly admitted"
+            );
+        }
+    }
+    #[test]
+    fn ordinary_calls_still_refuse_undefined_behavior_unwind() {
+        let mut v = fixture();
+        let raw = loop_body(&mut v)[24]["kind"]["Call"].clone();
+        let mut call: l::CallStatement = serde_json::from_value(raw).unwrap();
+        let l::Function::Regular(r) = &mut call.call.func;
+        r.generics.values_mut().for_each(Vec::clear);
+        assert!(direct_call(&call).unwrap_err().contains("unwind effects"));
+    }
+}

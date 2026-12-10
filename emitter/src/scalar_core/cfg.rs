@@ -405,6 +405,7 @@ mod tests {
             branches: vec![l::Block { statements: vec![] }],
         };
         let mut lower = Lower {
+            slice_plan: byte_slices::Plan::default(),
             records: &RecordContext::default(),
             calls: &BTreeMap::new(),
             locals: BTreeMap::new(),

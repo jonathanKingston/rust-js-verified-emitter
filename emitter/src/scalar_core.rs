@@ -1,4 +1,5 @@
 //! Fail-closed scalar and by-value record LLBC → typed Core IR.
+pub(crate) mod byte_slices;
 mod cfg;
 mod switch_plan;
 use crate::llbc as l;
@@ -13,6 +14,7 @@ pub(crate) fn ty(t: &l::Type) -> Result<c::Type> {
     match t {
         l::Type::Adt(adt) if unit_adt(adt) => Ok(c::Type::Unit),
         l::Type::Scalar(l::Scalar::Bool) => Ok(c::Type::Bool),
+        t if byte_slices::slice(t) => Ok(c::Type::ByteSlice),
         l::Type::Scalar(l::Scalar::Integer(l::IntegerType::Unsigned(w))) => {
             Ok(c::Type::UInt(unsigned(w)?))
         }
@@ -35,6 +37,7 @@ pub(crate) struct RecordContext {
     pub shared_profile: Option<c::PointerWidth>,
     pub ids: BTreeMap<l::Id, c::RecordId>,
     pub layouts: Vec<c::RecordLayout>,
+    pub byte_intrinsics: byte_slices::Intrinsics,
 }
 impl RecordContext {
     pub fn adt(&self, adt: &l::Adt) -> Result<c::RecordId> {
@@ -54,7 +57,10 @@ impl RecordContext {
         }
         let ty = ty(t)?;
         if self.shared_profile.is_none()
-            && matches!(ty, c::Type::UInt(c::UInt::U8 | c::UInt::Usize))
+            && matches!(
+                ty,
+                c::Type::UInt(c::UInt::U8 | c::UInt::Usize) | c::Type::ByteSlice
+            )
         {
             return Err("legacy scalar Core supports only u32/bool/unit".into());
         }
@@ -133,7 +139,9 @@ pub(crate) fn lower_raw(
     calls: &BTreeMap<l::Id, CallSignature>,
     records: &RecordContext,
 ) -> Result<c::Function> {
-    if decl.generics.values().any(|v| !v.is_empty()) {
+    if records.shared_profile.is_some() {
+        byte_slices::source_regions(decl)?;
+    } else if decl.generics.values().any(|v| !v.is_empty()) {
         return Err("scalar Core refuses generics".into());
     }
     let signature: l::Signature =
@@ -146,10 +154,18 @@ pub(crate) fn lower_raw(
     else {
         return Err("scalar Core requires structured body".into());
     };
+    let slice_plan = byte_slices::Plan::build(&body, &decl.body, &records.byte_intrinsics)?;
     let mut locals = BTreeMap::new();
     for local in &body.locals.locals {
         if locals
-            .insert(local.index, records.ty(local.ty.get())?)
+            .insert(
+                local.index,
+                if slice_plan.locals.contains(&local.index) {
+                    c::Type::UInt(c::UInt::U8)
+                } else {
+                    records.ty(local.ty.get())?
+                },
+            )
             .is_some()
         {
             return Err("duplicate LLBC local".into());
@@ -164,8 +180,13 @@ pub(crate) fn lower_raw(
     if body.locals.arg_count != inputs.len() || locals.get(&0) != Some(&output) {
         return Err("LLBC scalar signature/locals mismatch".into());
     }
-    scan(&body.body)?;
+    if records.shared_profile.is_none() {
+        scan(&body.body)?;
+    } else {
+        scan_with(&body.body, &records.byte_intrinsics)?;
+    }
     let mut lower = Lower {
+        slice_plan,
         locals,
         next: 0,
         blocks: vec![],
@@ -204,6 +225,7 @@ pub(crate) fn lower_raw(
     Ok(f)
 }
 struct Lower<'a> {
+    slice_plan: byte_slices::Plan,
     records: &'a RecordContext,
     calls: &'a BTreeMap<l::Id, CallSignature>,
     locals: BTreeMap<l::Id, c::Type>,
@@ -270,6 +292,55 @@ impl Lower<'_> {
         env: &Env,
         out: &mut Vec<c::Instruction>,
     ) -> Result<(c::ValueId, c::Type)> {
+        if let Some(intrinsic) = byte_slices::intrinsic(call, &self.records.byte_intrinsics)? {
+            for statement in &call.on_unwind.statements {
+                if let l::StatementKind::StorageDead(id) = statement.kind
+                    && !self.locals.contains_key(&id)
+                {
+                    return Err("unknown unwind storage local".into());
+                }
+            }
+            let expected: &[c::Type] = match intrinsic {
+                byte_slices::Intrinsic::Length => &[c::Type::ByteSlice],
+                byte_slices::Intrinsic::Index => {
+                    &[c::Type::UInt(c::UInt::Usize), c::Type::ByteSlice]
+                }
+            };
+            if call.call.args.len() != expected.len() {
+                return Err("byte slice intrinsic arity mismatch".into());
+            }
+            let mut values = vec![];
+            for (arg, expected) in call.call.args.iter().zip(expected) {
+                let (v, t) = self.operand(arg, env, out)?;
+                if t != *expected {
+                    return Err("byte slice intrinsic operand type mismatch".into());
+                }
+                values.push(v);
+            }
+            let (op, result) = match intrinsic {
+                byte_slices::Intrinsic::Length => (
+                    c::Operation::ByteSliceLength(values[0]),
+                    c::Type::UInt(c::UInt::Usize),
+                ),
+                byte_slices::Intrinsic::Index => {
+                    if !matches!(call.dest.kind,l::PlaceKind::Local(id) if self.slice_plan.locals.contains(&id))
+                    {
+                        return Err("unplanned byte index reference".into());
+                    }
+                    (
+                        c::Operation::ByteSliceGet {
+                            slice: values[1],
+                            index: values[0],
+                        },
+                        c::Type::UInt(c::UInt::U8),
+                    )
+                }
+            };
+            if self.locate(&call.dest)?.2 != result {
+                return Err("byte slice intrinsic destination mismatch".into());
+            }
+            return Ok((self.push(op, out), result));
+        }
         let source = direct_call(call)?;
         for statement in &call.on_unwind.statements {
             if let l::StatementKind::StorageDead(id) = statement.kind
@@ -317,6 +388,27 @@ impl Lower<'_> {
         v
     }
     fn locate(&self, p: &l::Place) -> Result<(l::Id, Vec<usize>, c::Type)> {
+        // Only a prevalidated index producer's destination/reference read has
+        // this virtual U8 representation. No general scalar reference type.
+        if let l::PlaceKind::Local(id) = p.kind
+            && self.slice_plan.locals.contains(&id)
+        {
+            if !matches!(p.ty.get(),l::Type::Ref(_,t,l::Mutability::Shared) if byte_slices::byte(t.get()))
+            {
+                return Err("planned byte reference type mismatch".into());
+            }
+            return Ok((id, vec![], c::Type::UInt(c::UInt::U8)));
+        }
+        if let l::PlaceKind::Projection(base, l::Projection::Deref) = &p.kind
+            && let l::PlaceKind::Local(id) = base.kind
+            && self.slice_plan.locals.contains(&id)
+        {
+            if !byte_slices::byte(p.ty.get()) {
+                return Err("planned byte dereference type mismatch".into());
+            }
+            self.locate(base)?;
+            return Ok((id, vec![], c::Type::UInt(c::UInt::U8)));
+        }
         let expected = self.records.ty(p.ty.get())?;
         match &p.kind {
             l::PlaceKind::Local(id) => {
@@ -370,6 +462,9 @@ impl Lower<'_> {
         env: &mut Env,
         out: &mut Vec<c::Instruction>,
     ) -> Result<()> {
+        if matches!(p.kind, l::PlaceKind::Projection(_, l::Projection::Deref)) {
+            return Err("writes through byte references are refused".into());
+        }
         let (root, path, expected) = self.locate(p)?;
         if ty != expected {
             return Err("LLBC assignment/destination type mismatch".into());
@@ -447,6 +542,11 @@ impl Lower<'_> {
         out: &mut Vec<c::Instruction>,
     ) -> Result<(c::ValueId, c::Type)> {
         match r {
+            l::Rvalue::Ref(b) if self.records.shared_profile.is_some() => {
+                let base = byte_slices::reborrow(b)?;
+                let (value, ty) = self.read_place(base, env, out)?;
+                Ok((self.push(c::Operation::Copy(value), out), ty))
+            }
             l::Rvalue::Aggregate(l::Aggregate::Adt(adt, None, None), values)
                 if unit_adt(adt) && values.is_empty() =>
             {
@@ -793,9 +893,12 @@ impl Lower<'_> {
 // Validate the original structure too: CPS suffixes may be unreachable on one
 // path, but unsupported effects must never disappear behind an early return.
 pub(crate) fn scan(block: &l::Block) -> Result<()> {
-    scan_at(block, 0)
+    scan_with(block, &byte_slices::Intrinsics::new())
 }
-fn scan_at(block: &l::Block, depth: usize) -> Result<()> {
+pub(crate) fn scan_with(block: &l::Block, intrinsics: &byte_slices::Intrinsics) -> Result<()> {
+    scan_at(block, 0, intrinsics)
+}
+fn scan_at(block: &l::Block, depth: usize, intrinsics: &byte_slices::Intrinsics) -> Result<()> {
     let mut returned = false;
     for statement in &block.statements {
         if returned
@@ -837,13 +940,18 @@ fn scan_at(block: &l::Block, depth: usize) -> Result<()> {
             ) => {}
             l::StatementKind::Switch(switch) => {
                 for branch in &switch.branches {
-                    scan_at(branch, depth)?;
+                    scan_at(branch, depth, intrinsics)?;
                 }
             }
-            l::StatementKind::Call(call) => {
-                direct_call(call)?;
+            l::StatementKind::Assign(_, l::Rvalue::Ref(b)) if !intrinsics.is_empty() => {
+                byte_slices::reborrow(b)?;
             }
-            l::StatementKind::Loop(body) => scan_at(body, depth + 1)?,
+            l::StatementKind::Call(call) => {
+                if byte_slices::intrinsic(call, intrinsics)?.is_none() {
+                    direct_call(call)?;
+                }
+            }
+            l::StatementKind::Loop(body) => scan_at(body, depth + 1, intrinsics)?,
             l::StatementKind::Break(level) | l::StatementKind::Continue(level) => {
                 if *level >= depth {
                     return Err("loop jump has no target".into());
@@ -907,6 +1015,7 @@ mod dispatch_tests {
         let p = c::ValueId(0);
         let env = BTreeMap::from([(1, (p, t))]);
         let mut lower = Lower {
+            slice_plan: byte_slices::Plan::default(),
             calls: &BTreeMap::new(),
             records: &RecordContext::default(),
             locals: BTreeMap::from([(0, t), (1, t)]),
