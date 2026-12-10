@@ -21,7 +21,10 @@ const outputRoot = path.join(root, 'target/browser-fixtures/aeneas-scanner');
 fs.mkdirSync(outputRoot, {recursive:true});
 const out = fs.mkdtempSync(path.join(outputRoot, 'run-'));
 const env = {...process.env, LEAN_PATH: out + ':' + stage + ':' + (process.env.LEAN_PATH ?? '')};
-const flags = ['-j1','-M4096','-DElab.async=false','-DwarningAsError=true'];
+// The unchanged Linux scanner certificate peaks above the general 4 GiB cap.
+// Apply the measured scanner-only budget to all its proof processes. Negative
+// controls elaborate shared source lemmas before reaching their exact checks.
+const flags = ['-j1','-M6144','-DElab.async=false','-DwarningAsError=true'];
 const report = {complete:false, frontend:'aeneas', scope:'Exact scanner source/header certificates and native/Core/Oxc correctness; no benchmark or complete compiler verification', source:sha(path.join(root,'src/scanner.rs')), inputs:{llbc:sha(llbc),lean:sha(leanSource),driver:sha(new URL(import.meta.url)),compiledScanner:Object.fromEntries(fs.readdirSync(stage).filter(n=>n.startsWith('Scanner.olean')||n==='Scanner.ir'||n==='Scanner.ir.sig').map(n=>[n,sha(path.join(stage,n))]))}, commands:[]};
 assert(Object.hasOwn(report.inputs.compiledScanner,'Scanner.olean'),'exact staged Scanner.olean must be bound');
 const save = () => fs.writeFileSync(path.join(out,'report.json'), JSON.stringify(report,null,2)+'\n');
