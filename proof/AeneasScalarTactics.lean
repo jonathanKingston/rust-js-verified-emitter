@@ -1,4 +1,4 @@
-import AeneasScalar
+import AeneasCalls
 import Lean
 
 /- Proof construction only: simplification followed by definitional equality on
@@ -64,7 +64,7 @@ elab "scalar_return_finish" "[" program:ident "]" "[" decls:ident,* "]" : tactic
   let saved ← Tactic.saveState
   let closed ← AeneasScalarProof.tryFocused do
     evalTactic (← `(tactic| simp only [$program:ident, AeneasScalar.evalCalls,
-      AeneasScalar.evalExpr, pure_tc_eq, bind_tc_eq, Aeneas.Std.bind_ok,
+      AeneasScalar.evalExpr, Aeneas.Std.pure_tc_eq, Aeneas.Std.bind_tc_eq, Aeneas.Std.bind_ok,
       List.getElem?_cons_succ, List.getElem?_cons_zero]))
   unless closed do
     saved.restore (restoreInfo := true)
