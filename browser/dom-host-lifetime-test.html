@@ -1,0 +1,13 @@
+<!doctype html><meta charset="utf-8">
+<title>Existing checked DOM listener lifetime controls</title>
+<p id="result">WAITING</p><div id="app"></div>
+<script type="module">
+import { start, dom_query, dom_listen } from "../dist/dom-checked.mjs";
+import { checkDomListenerLifetime } from "../tools/dom_listener_lifetime_checks.mjs";
+try {
+  checkDomListenerLifetime({ start, dom_query, dom_listen }, document.querySelector('#app'));
+  document.querySelector('#result').textContent = 'DOM HOST LIFETIME PASS';
+} catch (error) {
+  document.querySelector('#result').textContent = String(error.stack ?? error);
+}
+</script>

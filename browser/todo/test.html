@@ -5,6 +5,7 @@
 <script type="module">
 import { mount, on_event, unmount } from "../../dist/todo-dom.mjs";
 import { dom_listen, dom_query, dom_value, start } from "../../dist/dom-checked.mjs";
+import { checkDomListenerLifetime } from "../../tools/dom_listener_lifetime_checks.mjs";
 
 const result = document.querySelector("#result");
 const storageKey = "todos-rust-llbc";
@@ -223,6 +224,7 @@ try {
   }
   app.dispatchEvent(new Event("test-mount"));
   equal(delivered, false);
+  checkDomListenerLifetime({ start, dom_query, dom_listen }, app);
   result.textContent = "TODO BROWSER PASS";
 } catch (error) {
   result.textContent = error.stack;
