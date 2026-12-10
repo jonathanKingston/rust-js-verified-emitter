@@ -35,9 +35,34 @@ impl UInt {
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VectorElement {
+    Bool,
+    UInt(UInt),
+    String,
+    Record(RecordId),
+}
+impl VectorElement {
+    pub fn ty(self) -> Type {
+        match self {
+            Self::Bool => Type::Bool,
+            Self::UInt(width) => Type::UInt(width),
+            Self::String => Type::String,
+            Self::Record(id) => Type::Record(id),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Type {
     /// Read-only borrowed bytes; public inputs retain the existing u32 length cap.
     ByteSlice,
+    /// Immutable UTF-8 text, currently used only by private string lowering.
+    Str,
+    /// Owned UTF-8 contents. Capacity, pointer identity, and in-place string mutation are outside this model.
+    String,
+    /// Homogeneous owned value. Element aliases and mutation are outside this model.
+    Vector(VectorElement),
+    Enum(EnumId),
     RecordRef {
         record: RecordId,
         access: RecordAccess,
@@ -50,15 +75,34 @@ pub enum Type {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
     ByteSlice(Arc<[u8]>),
+    Str(Arc<str>),
+    String(Arc<str>),
+    Vector {
+        element: VectorElement,
+        elements: Arc<[Value]>,
+    },
+    Enum {
+        layout: EnumId,
+        discriminant: u32,
+    },
     RecordRef(RecordHandle),
     Record(RecordValue),
     Unit,
-    UInt { ty: UInt, value: u64 },
+    UInt {
+        ty: UInt,
+        value: u64,
+    },
     Bool(bool),
 }
 impl Value {
     pub fn bytes(bytes: Vec<u8>) -> Self {
         Self::ByteSlice(bytes.into())
+    }
+    pub fn vector(element: VectorElement, elements: Vec<Value>) -> Self {
+        Self::Vector {
+            element,
+            elements: elements.into(),
+        }
     }
     pub fn record(record: RecordId, fields: Vec<Value>) -> Self {
         Self::Record(RecordValue::new(record, fields))
@@ -66,6 +110,10 @@ impl Value {
     pub fn ty(&self) -> Type {
         match self {
             Self::ByteSlice(_) => Type::ByteSlice,
+            Self::Str(_) => Type::Str,
+            Self::String(_) => Type::String,
+            Self::Vector { element, .. } => Type::Vector(*element),
+            Self::Enum { layout, .. } => Type::Enum(*layout),
             Self::UInt { ty, .. } => Type::UInt(*ty),
             Self::Bool(_) => Type::Bool,
             Self::Unit => Type::Unit,
@@ -79,8 +127,14 @@ impl Value {
     fn in_range(&self, profile: PointerWidth) -> bool {
         match self {
             Self::UInt { ty, value } => u128::from(*value) < ty.modulus(profile),
-            Self::Bool(_) | Self::Unit => true,
-            Self::ByteSlice(_) | Self::RecordRef(_) | Self::Record(_) => false, // aggregate literals must use typed record operations
+            Self::Str(_) | Self::Bool(_) | Self::Unit => true,
+            // Owned and aggregate values require typed construction operations.
+            Self::ByteSlice(_)
+            | Self::String(_)
+            | Self::Vector { .. }
+            | Self::Enum { .. }
+            | Self::RecordRef(_)
+            | Self::Record(_) => false,
         }
     }
 }
@@ -121,6 +175,14 @@ pub enum Trap {
 
 #[derive(Debug, Clone)]
 pub enum Operation {
+    EnumConstruct {
+        layout: EnumId,
+        discriminant: u32,
+    },
+    EnumDiscriminant(ValueId),
+    VectorEmpty(VectorElement),
+    StringFromStr(ValueId),
+    StringAsStr(ValueId),
     ByteSliceLength(ValueId),
     ByteSliceGet {
         slice: ValueId,
@@ -243,6 +305,12 @@ pub enum ValidationError {
         field: usize,
     },
     UnknownFunction(FunctionId),
+    UnknownEnum(EnumId),
+    UnknownEnumDiscriminant {
+        layout: EnumId,
+        discriminant: u32,
+    },
+    ExpectedEnum(ValueId),
     CallArity {
         function: FunctionId,
         expected: usize,
@@ -280,6 +348,7 @@ pub struct ValidatedFunction {
     function: Function,
     profile: PointerWidth,
     records: Arc<[RecordLayout]>,
+    enums: Arc<[EnumLayout]>,
     types: Vec<BTreeMap<ValueId, Type>>,
 }
 impl Function {
@@ -288,19 +357,28 @@ impl Function {
     /// Cyclic edges preserve typed transfers but do not establish termination.
     /// Reference execution uses an explicit budget; calls require closed-unit validation.
     pub fn validate(self, profile: PointerWidth) -> Result<ValidatedFunction, ValidationError> {
-        self.validate_in(profile, &[], &Arc::from([]))
+        self.validate_in(profile, &[], &Arc::from([]), &Arc::from([]))
     }
     fn validate_in(
         self,
         profile: PointerWidth,
         signatures: &[Signature],
         records: &Arc<[RecordLayout]>,
+        enums: &Arc<[EnumLayout]>,
     ) -> Result<ValidatedFunction, ValidationError> {
         let check_type = |ty: Type| -> Result<(), ValidationError> {
-            if let Type::Record(id) | Type::RecordRef { record: id, .. } = ty {
+            if let Type::Record(id)
+            | Type::RecordRef { record: id, .. }
+            | Type::Vector(VectorElement::Record(id)) = ty
+            {
                 records
                     .get(id.0)
                     .ok_or(ValidationError::UnknownRecord(id))?;
+            }
+            if let Type::Enum(layout) = ty
+                && layout.0 >= enums.len()
+            {
+                return Err(ValidationError::UnknownEnum(layout));
             }
             Ok(())
         };
@@ -327,8 +405,14 @@ impl Function {
                 bind(&mut defined, &mut local, id, ty)?;
             }
             for instruction in &block.instructions {
-                let ty =
-                    operation_type(&instruction.operation, &local, profile, signatures, records)?;
+                let ty = operation_type(
+                    &instruction.operation,
+                    &local,
+                    profile,
+                    signatures,
+                    records,
+                    enums,
+                )?;
                 check_type(ty)?;
                 bind(&mut defined, &mut local, instruction.result, ty)?;
             }
@@ -361,6 +445,7 @@ impl Function {
             function: self,
             profile,
             records: Arc::clone(records),
+            enums: Arc::clone(enums),
             types,
         })
     }
@@ -426,8 +511,46 @@ fn operation_type(
     profile: PointerWidth,
     signatures: &[Signature],
     records: &[RecordLayout],
+    enums: &[EnumLayout],
 ) -> Result<Type, ValidationError> {
     Ok(match *op {
+        Operation::EnumConstruct {
+            layout,
+            discriminant,
+        } => {
+            let declared = enums
+                .get(layout.0)
+                .ok_or(ValidationError::UnknownEnum(layout))?;
+            if !declared.discriminants.contains(&discriminant) {
+                return Err(ValidationError::UnknownEnumDiscriminant {
+                    layout,
+                    discriminant,
+                });
+            }
+            Type::Enum(layout)
+        }
+        Operation::EnumDiscriminant(value) => {
+            if !matches!(lookup(local, value)?, Type::Enum(_)) {
+                return Err(ValidationError::ExpectedEnum(value));
+            }
+            Type::UInt(UInt::U32)
+        }
+        Operation::VectorEmpty(element) => {
+            if let VectorElement::Record(id) = element {
+                records
+                    .get(id.0)
+                    .ok_or(ValidationError::UnknownRecord(id))?;
+            }
+            Type::Vector(element)
+        }
+        Operation::StringFromStr(view) => {
+            expect(local, view, Type::Str)?;
+            Type::String
+        }
+        Operation::StringAsStr(string) => {
+            expect(local, string, Type::String)?;
+            Type::Str
+        }
         Operation::ByteSliceLength(slice) => {
             expect(local, slice, Type::ByteSlice)?;
             Type::UInt(UInt::Usize)
@@ -469,7 +592,7 @@ fn operation_type(
             let ty = storage_field_type(records, id, field)?;
             if matches!(
                 ty,
-                Type::ByteSlice | Type::Record(_) | Type::RecordRef { .. }
+                Type::ByteSlice | Type::Str | Type::Record(_) | Type::RecordRef { .. }
             ) {
                 return Err(ValidationError::ExpectedScalarField { record: id, field });
             }
@@ -596,7 +719,13 @@ fn operation_type(
         } => {
             if matches!(
                 ty,
-                Type::ByteSlice | Type::Record(_) | Type::RecordRef { .. }
+                Type::ByteSlice
+                    | Type::Str
+                    | Type::String
+                    | Type::Vector(_)
+                    | Type::Enum(_)
+                    | Type::Record(_)
+                    | Type::RecordRef { .. }
             ) {
                 return Err(ValidationError::InvalidComparison);
             }
@@ -812,7 +941,13 @@ impl<'a> Frame<'a> {
                     .map_err(ExecutionError::Storage)?;
                 continue;
             }
-            match records::check_value(value, expected, &function.records, function.profile) {
+            match records::check_value(
+                value,
+                expected,
+                &function.records,
+                &function.enums,
+                function.profile,
+            ) {
                 Ok(()) => {}
                 Err(records::ValueError::Range) => {
                     return Err(ExecutionError::ArgumentOutOfRange { index });
@@ -841,6 +976,10 @@ fn integer(value: &Value) -> u128 {
     match value {
         Value::UInt { value, .. } => u128::from(*value),
         Value::ByteSlice(_)
+        | Value::Str(_)
+        | Value::String(_)
+        | Value::Vector { .. }
+        | Value::Enum { .. }
         | Value::Bool(_)
         | Value::Unit
         | Value::Record(_)
@@ -853,6 +992,10 @@ fn boolean(value: &Value) -> bool {
     match value {
         Value::Bool(value) => *value,
         Value::ByteSlice(_)
+        | Value::Str(_)
+        | Value::String(_)
+        | Value::Vector { .. }
+        | Value::Enum { .. }
         | Value::UInt { .. }
         | Value::Unit
         | Value::Record(_)
@@ -968,6 +1111,35 @@ fn evaluate(
         | Operation::RecordSnapshot(_)
         | Operation::RecordShare(_) => unreachable!("storage uses explicit context dispatcher"),
         Operation::Call { .. } => unreachable!("calls use the explicit frame dispatcher"),
+        Operation::VectorEmpty(element) => Value::vector(element, vec![]),
+        Operation::EnumConstruct {
+            layout,
+            discriminant,
+        } => Value::Enum {
+            layout,
+            discriminant,
+        },
+        Operation::EnumDiscriminant(id) => {
+            let Value::Enum { discriminant, .. } = values[&id] else {
+                unreachable!("validated enum operand");
+            };
+            Value::UInt {
+                ty: UInt::U32,
+                value: discriminant.into(),
+            }
+        }
+        Operation::StringFromStr(view) => {
+            let Value::Str(contents) = &values[&view] else {
+                unreachable!("validated UTF-8 view");
+            };
+            Value::String(Arc::clone(contents))
+        }
+        Operation::StringAsStr(string) => {
+            let Value::String(contents) = &values[&string] else {
+                unreachable!("validated owned string");
+            };
+            Value::Str(Arc::clone(contents))
+        }
         Operation::ByteSliceLength(slice) => {
             let Value::ByteSlice(bytes) = &values[&slice] else {
                 unreachable!("validated byte slice")
@@ -1049,8 +1221,14 @@ fn evaluate(
         } => {
             let (a, b) = match ty {
                 Type::Unit => (0, 0),
-                Type::ByteSlice | Type::Record(_) | Type::RecordRef { .. } => {
-                    unreachable!("record comparisons refuse validation")
+                Type::ByteSlice
+                | Type::Str
+                | Type::String
+                | Type::Vector(_)
+                | Type::Enum(_)
+                | Type::Record(_)
+                | Type::RecordRef { .. } => {
+                    unreachable!("unsupported types cannot reach a comparison")
                 }
                 Type::UInt(_) => (integer(&values[&left]), integer(&values[&right])),
                 Type::Bool => (
@@ -1072,6 +1250,9 @@ fn evaluate(
 
 mod unit;
 pub use unit::{Boundary, CompilationUnit, Export, FunctionId, UnitError};
+
+mod enums;
+pub use enums::{EnumError, EnumId, EnumLayout};
 
 mod records;
 pub use records::{RecordError, RecordField, RecordId, RecordLayout, RecordValue};

@@ -9,8 +9,19 @@ fn record_json(
     value: &Value,
 ) -> Result<serde_json::Value, String> {
     Ok(match value {
+        Value::Vector { elements, .. } => serde_json::Value::Array(
+            elements
+                .iter()
+                .map(|value| record_json(unit, value))
+                .collect::<Result<_, _>>()?,
+        ),
+        Value::Enum { discriminant, .. } => (*discriminant).into(),
         Value::ByteSlice(_) => {
             return Err("byte slice results require a separate diagnostic ABI".into());
+        }
+        Value::String(value) => serde_json::Value::String(value.to_string()),
+        Value::Str(_) => {
+            return Err("string results require a separate diagnostic ABI".into());
         }
         Value::RecordRef(_) => {
             return Err("storage references require a separate diagnostic ABI".into());
@@ -98,9 +109,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Ok(Value::UInt { value, .. }) => println!("{value}"),
             Ok(Value::Bool(value)) => println!("{value}"),
             Ok(Value::Unit) => println!("unit"),
-            Ok(value @ Value::Record(_)) => println!("{}", record_json(&unit, &value)?),
+            Ok(
+                value @ (Value::Record(_)
+                | Value::String(_)
+                | Value::Vector { .. }
+                | Value::Enum { .. }),
+            ) => {
+                println!("{}", record_json(&unit, &value)?)
+            }
             Ok(Value::ByteSlice(_)) => {
                 return Err("byte slice results require a separate diagnostic ABI".into());
+            }
+            Ok(Value::Str(_)) => {
+                return Err("string results require a separate diagnostic ABI".into());
             }
             Ok(Value::RecordRef(_)) => {
                 return Err("storage references require a separate diagnostic ABI".into());

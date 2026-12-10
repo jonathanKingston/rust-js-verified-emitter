@@ -1,9 +1,9 @@
 //! Frontend-independent scalar module boundary. Backends own target admission.
+use crate::{EnumError, EnumLayout, RecordError, RecordLayout};
 use crate::{
     ExecutionError, Function, PointerWidth, Signature, Type, ValidatedFunction, ValidationError,
     Value,
 };
-use crate::{RecordError, RecordLayout};
 use std::{collections::BTreeSet, sync::Arc};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FunctionId(pub usize);
@@ -24,10 +24,12 @@ pub struct CompilationUnit {
     exports: Vec<Export>,
     boundary: Boundary,
     records: Arc<[RecordLayout]>,
+    enums: Arc<[EnumLayout]>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnitError {
     Records(RecordError),
+    Enums(EnumError),
     RequiresRawValidation(FunctionId),
     Function {
         function: FunctionId,
@@ -68,6 +70,18 @@ impl CompilationUnit {
         profile: PointerWidth,
         records: Vec<RecordLayout>,
     ) -> Result<Self, UnitError> {
+        Self::validate_with_layouts(functions, exports, boundary, profile, records, vec![])
+    }
+    pub fn validate_with_layouts(
+        functions: Vec<Function>,
+        exports: Vec<Export>,
+        boundary: Boundary,
+        profile: PointerWidth,
+        records: Vec<RecordLayout>,
+        enums: Vec<EnumLayout>,
+    ) -> Result<Self, UnitError> {
+        crate::enums::validate_layouts(&enums, &records).map_err(UnitError::Enums)?;
+        let enums: Arc<[EnumLayout]> = enums.into();
         crate::records::validate_layouts(&records).map_err(UnitError::Records)?;
         let records: Arc<[RecordLayout]> = records.into();
         let signatures: Vec<_> = functions
@@ -81,7 +95,7 @@ impl CompilationUnit {
             .into_iter()
             .enumerate()
             .map(|(index, f)| {
-                f.validate_in(profile, &signatures, &records)
+                f.validate_in(profile, &signatures, &records, &enums)
                     .map_err(|error| UnitError::Function {
                         function: FunctionId(index),
                         error,
@@ -109,7 +123,7 @@ impl CompilationUnit {
         fuel: usize,
         storage: &mut crate::RecordStorage,
     ) -> Result<Value, ExecutionError> {
-        if !storage.is_for(&self.records, self.profile()) {
+        if !storage.is_for(&self.records, &self.enums, self.profile()) {
             return Err(ExecutionError::StorageContextMismatch);
         }
         self.functions
@@ -123,7 +137,7 @@ impl CompilationUnit {
         boundary: Boundary,
     ) -> Result<Self, UnitError> {
         if let Some(index) = functions.iter().position(|f| {
-            if !f.records.is_empty() {
+            if !f.records.is_empty() || !f.enums.is_empty() {
                 return true;
             }
             f.ir().blocks.iter().any(|b| {
@@ -170,11 +184,13 @@ impl CompilationUnit {
             }
         }
         let records = Arc::clone(&functions[0].records);
+        let enums = Arc::clone(&functions[0].enums);
         Ok(Self {
             functions,
             exports,
             boundary,
             records,
+            enums,
         })
     }
     /// All admitted members use this one explicit target pointer width.
@@ -184,10 +200,17 @@ impl CompilationUnit {
     /// Create a fresh typed storage context. Handles are internal interpreter
     /// identities, not a new public JavaScript boundary requirement.
     pub fn record_storage(&self) -> crate::RecordStorage {
-        crate::RecordStorage::new(Arc::clone(&self.records), self.profile())
+        crate::RecordStorage::new(
+            Arc::clone(&self.records),
+            Arc::clone(&self.enums),
+            self.profile(),
+        )
     }
     pub fn records(&self) -> &[RecordLayout] {
         &self.records
+    }
+    pub fn enums(&self) -> &[EnumLayout] {
+        &self.enums
     }
     pub fn functions(&self) -> &[ValidatedFunction] {
         &self.functions

@@ -1,7 +1,12 @@
 //! Fail-closed scalar and by-value record LLBC → typed Core IR.
 pub(crate) mod byte_slices;
 mod cfg;
+pub(crate) mod fieldless_enums;
+mod moved_vectors;
+pub(crate) mod owned_text;
+pub(crate) mod promoted_str;
 mod switch_plan;
+pub(crate) mod vectors;
 use crate::llbc as l;
 use core_ir as c;
 use std::collections::BTreeMap;
@@ -15,6 +20,7 @@ pub(crate) fn ty(t: &l::Type) -> Result<c::Type> {
         l::Type::Adt(adt) if unit_adt(adt) => Ok(c::Type::Unit),
         l::Type::Scalar(l::Scalar::Bool) => Ok(c::Type::Bool),
         t if byte_slices::slice(t) => Ok(c::Type::ByteSlice),
+        t if promoted_str::shared_ref(t) => Ok(c::Type::Str),
         l::Type::Scalar(l::Scalar::Integer(l::IntegerType::Unsigned(w))) => {
             Ok(c::Type::UInt(unsigned(w)?))
         }
@@ -32,14 +38,18 @@ fn unsigned(width: &str) -> Result<c::UInt> {
 }
 
 #[derive(Default)]
-pub(crate) struct RecordContext {
+pub(crate) struct RecordContext<'source> {
     // None retains the legacy selected-kernel admission, not a public usize ABI.
     pub shared_profile: Option<c::PointerWidth>,
     pub ids: BTreeMap<l::Id, c::RecordId>,
     pub layouts: Vec<c::RecordLayout>,
     pub byte_intrinsics: byte_slices::Intrinsics,
+    pub owned_text: owned_text::Intrinsics,
+    pub vectors: vectors::Intrinsics,
+    pub enums: fieldless_enums::Enums,
+    pub promoted_globals: BTreeMap<l::Id, &'source l::GlobalDeclaration>,
 }
-impl RecordContext {
+impl RecordContext<'_> {
     pub fn adt(&self, adt: &l::Adt) -> Result<c::RecordId> {
         if adt.builtin.is_some() || adt.generics.values().any(|v| !v.is_empty()) {
             return Err("record requires a nongeneric named type".into());
@@ -50,16 +60,32 @@ impl RecordContext {
             .ok_or_else(|| "unknown LLBC record identity".into())
     }
     pub fn ty(&self, t: &l::Type) -> Result<c::Type> {
+        if let Some(element) = self.vectors.element(t)? {
+            let element = match self.ty(element.get())? {
+                c::Type::Bool => c::VectorElement::Bool,
+                c::Type::UInt(width) => c::VectorElement::UInt(width),
+                c::Type::String => c::VectorElement::String,
+                c::Type::Record(id) => c::VectorElement::Record(id),
+                _ => return Err("unsupported Vec element type".into()),
+            };
+            return Ok(c::Type::Vector(element));
+        }
+        if self.owned_text.is_string(t) {
+            return Ok(c::Type::String);
+        }
         if let l::Type::Adt(adt) = t
             && !unit_adt(adt)
         {
+            if let Some(layout) = self.enums.layout(adt)? {
+                return Ok(c::Type::Enum(layout));
+            }
             return Ok(c::Type::Record(self.adt(adt)?));
         }
         let ty = ty(t)?;
         if self.shared_profile.is_none()
             && matches!(
                 ty,
-                c::Type::UInt(c::UInt::U8 | c::UInt::Usize) | c::Type::ByteSlice
+                c::Type::UInt(c::UInt::U8 | c::UInt::Usize) | c::Type::ByteSlice | c::Type::Str
             )
         {
             return Err("legacy scalar Core supports only u32/bool/unit".into());
@@ -106,6 +132,12 @@ pub(crate) fn direct_call(call: &l::CallStatement) -> Result<l::Id> {
     if reference.generics.values().any(|v| !v.is_empty()) {
         return Err("scalar Core refuses generic calls".into());
     }
+    cleanup_free_call(call)?;
+    let l::FunctionKind::Fun(id) = reference.kind;
+    Ok(id)
+}
+
+fn cleanup_free_call(call: &l::CallStatement) -> Result<()> {
     let Some((last, prefix)) = call.on_unwind.statements.split_last() else {
         return Err("scalar call requires explicit unwind resume".into());
     };
@@ -116,8 +148,7 @@ pub(crate) fn direct_call(call: &l::CallStatement) -> Result<l::Id> {
     {
         return Err("scalar Core refuses call unwind effects".into());
     }
-    let l::FunctionKind::Fun(id) = reference.kind;
-    Ok(id)
+    Ok(())
 }
 
 pub fn lower(decl: &l::Declaration) -> Result<c::ValidatedFunction> {
@@ -132,6 +163,19 @@ pub(crate) struct CallSignature {
     pub function: c::FunctionId,
     pub parameters: Vec<c::Type>,
     pub result: c::Type,
+}
+
+fn local_place_occurrences(v: &serde_json::Value, id: l::Id) -> usize {
+    match v {
+        serde_json::Value::Object(o) => {
+            usize::from(o.len() == 1 && o.get("Local") == Some(&serde_json::json!(id)))
+                + o.values()
+                    .map(|v| local_place_occurrences(v, id))
+                    .sum::<usize>()
+        }
+        serde_json::Value::Array(a) => a.iter().map(|v| local_place_occurrences(v, id)).sum(),
+        _ => 0,
+    }
 }
 
 pub(crate) fn lower_raw(
@@ -183,10 +227,12 @@ pub(crate) fn lower_raw(
     if records.shared_profile.is_none() {
         scan(&body.body)?;
     } else {
-        scan_with(&body.body, &records.byte_intrinsics)?;
+        scan_with(&body.body, records)?;
     }
+    let moved_vectors = moved_vectors::Plan::build(&body, &decl.body, records)?;
     let mut lower = Lower {
         slice_plan,
+        moved_vectors,
         locals,
         next: 0,
         blocks: vec![],
@@ -226,7 +272,8 @@ pub(crate) fn lower_raw(
 }
 struct Lower<'a> {
     slice_plan: byte_slices::Plan,
-    records: &'a RecordContext,
+    moved_vectors: moved_vectors::Plan,
+    records: &'a RecordContext<'a>,
     calls: &'a BTreeMap<l::Id, CallSignature>,
     locals: BTreeMap<l::Id, c::Type>,
     next: usize,
@@ -266,6 +313,9 @@ impl Lower<'_> {
                     let (value, result) = self.call(call, &environment, &mut out)?;
                     self.write_place(&call.dest, value, result, &mut environment, &mut out)?;
                 }
+                l::StatementKind::Drop { place, .. } => {
+                    self.vacuous_drop(place, &mut environment)?
+                }
                 l::StatementKind::Switch(switch) => {
                     let l::Scrutinee::Value(subject) = &switch.data.scrutinee else {
                         return Err("scalar Core refuses discriminant switch".into());
@@ -292,14 +342,28 @@ impl Lower<'_> {
         env: &Env,
         out: &mut Vec<c::Instruction>,
     ) -> Result<(c::ValueId, c::Type)> {
-        if let Some(intrinsic) = byte_slices::intrinsic(call, &self.records.byte_intrinsics)? {
-            for statement in &call.on_unwind.statements {
-                if let l::StatementKind::StorageDead(id) = statement.kind
-                    && !self.locals.contains_key(&id)
-                {
-                    return Err("unknown unwind storage local".into());
-                }
+        if self.records.vectors.validate_new_call(call)? {
+            self.check_unwind_storage(call)?;
+            let c::Type::Vector(element) = self.locate(&call.dest)?.2 else {
+                return Err("Vec::new destination type mismatch".into());
+            };
+            let result = self.push(c::Operation::VectorEmpty(element), out);
+            return Ok((result, c::Type::Vector(element)));
+        }
+        if self.records.owned_text.validate_from_str_call(call)? {
+            self.check_unwind_storage(call)?;
+            let [argument] = call.call.args.as_slice() else {
+                return Err("String::from operand arity mismatch".into());
+            };
+            let (value, ty) = self.operand(argument, env, out)?;
+            if ty != c::Type::Str || self.locate(&call.dest)?.2 != c::Type::String {
+                return Err("String::from operand/destination type mismatch".into());
             }
+            let result = self.push(c::Operation::StringFromStr(value), out);
+            return Ok((result, c::Type::String));
+        }
+        if let Some(intrinsic) = byte_slices::intrinsic(call, &self.records.byte_intrinsics)? {
+            self.check_unwind_storage(call)?;
             let expected: &[c::Type] = match intrinsic {
                 byte_slices::Intrinsic::Length => &[c::Type::ByteSlice],
                 byte_slices::Intrinsic::Index => {
@@ -342,13 +406,7 @@ impl Lower<'_> {
             return Ok((self.push(op, out), result));
         }
         let source = direct_call(call)?;
-        for statement in &call.on_unwind.statements {
-            if let l::StatementKind::StorageDead(id) = statement.kind
-                && !self.locals.contains_key(&id)
-            {
-                return Err("unknown unwind storage local".into());
-            }
-        }
+        self.check_unwind_storage(call)?;
         let calls = self.calls;
         let signature = calls
             .get(&source)
@@ -512,6 +570,16 @@ impl Lower<'_> {
         });
         id
     }
+    fn check_unwind_storage(&self, call: &l::CallStatement) -> Result<()> {
+        for statement in &call.on_unwind.statements {
+            if let l::StatementKind::StorageDead(id) = statement.kind
+                && !self.locals.contains_key(&id)
+            {
+                return Err("unknown unwind storage local".into());
+            }
+        }
+        Ok(())
+    }
     fn operand(
         &mut self,
         o: &l::Operand,
@@ -524,6 +592,16 @@ impl Lower<'_> {
                     && matches!(self.records.ty(p.ty.get())?, c::Type::Record(_))
                 {
                     return Err("copies of records are outside the admitted source subset".into());
+                }
+                if self.records.owned_text.is_string(p.ty.get()) {
+                    // The constructor can produce a return value. Source moves
+                    // still require validation against initialization and drops.
+                    return Err("owned String operands require source move analysis".into());
+                }
+                if self.records.vectors.element(p.ty.get())?.is_some()
+                    && !matches!((o,&p.kind),(l::Operand::Move(_),l::PlaceKind::Local(id)) if self.moved_vectors.contains(*id))
+                {
+                    return Err("owned Vec operands require source move analysis".into());
                 }
                 self.read_place(p, env, out)
             }
@@ -543,9 +621,51 @@ impl Lower<'_> {
     ) -> Result<(c::ValueId, c::Type)> {
         match r {
             l::Rvalue::Ref(b) if self.records.shared_profile.is_some() => {
-                let base = byte_slices::reborrow(b)?;
+                if promoted_str::is_str(b.place.ty.get())
+                    && matches!(b.place.kind, l::PlaceKind::Global(_))
+                {
+                    let text = promoted_str::literal(b, self.records)?;
+                    let value = c::Value::Str(text.into());
+                    return Ok((self.push(c::Operation::Literal(value), out), c::Type::Str));
+                }
+                let base = if promoted_str::is_str(b.place.ty.get()) {
+                    promoted_str::reborrow(b)?
+                } else {
+                    byte_slices::reborrow(b)?
+                };
                 let (value, ty) = self.read_place(base, env, out)?;
                 Ok((self.push(c::Operation::Copy(value), out), ty))
+            }
+            l::Rvalue::Aggregate(l::Aggregate::Adt(adt, Some(variant), None), values)
+                if self.records.enums.is_candidate(adt) =>
+            {
+                let layout = self
+                    .records
+                    .enums
+                    .layout(adt)?
+                    .ok_or("missing enum layout")?;
+                let discriminant = self.records.enums.constructor_tag(adt, *variant)?;
+                if !values.is_empty() {
+                    return Err("fieldless enum constructor has operands".into());
+                }
+                let id = self.push(
+                    c::Operation::EnumConstruct {
+                        layout,
+                        discriminant,
+                    },
+                    out,
+                );
+                Ok((id, c::Type::Enum(layout)))
+            }
+            l::Rvalue::Discriminant(place) => {
+                let (value, ty) = self.read_place(place, env, out)?;
+                if !matches!(ty, c::Type::Enum(_)) {
+                    return Err("discriminant requires a fieldless enum value".into());
+                }
+                Ok((
+                    self.push(c::Operation::EnumDiscriminant(value), out),
+                    c::Type::UInt(c::UInt::U32),
+                ))
             }
             l::Rvalue::Aggregate(l::Aggregate::Adt(adt, None, None), values)
                 if unit_adt(adt) && values.is_empty() =>
@@ -795,6 +915,16 @@ impl Lower<'_> {
         }
         Ok(())
     }
+    fn vacuous_drop(&self, place: &l::Place, env: &mut Env) -> Result<()> {
+        let l::PlaceKind::Local(id) = place.kind else {
+            return Err("conditional Vec drop requires an unaliased local".into());
+        };
+        if !self.moved_vectors.contains(id) {
+            return Err("conditional Vec drop is not proved vacuous after one record move".into());
+        }
+        env.remove(&id);
+        Ok(())
+    }
     fn effect(
         &mut self,
         s: &l::Statement,
@@ -819,6 +949,7 @@ impl Lower<'_> {
                 let (value, result) = self.call(call, env, out)?;
                 self.write_place(&call.dest, value, result, env, out)?;
             }
+            l::StatementKind::Drop { place, .. } => self.vacuous_drop(place, env)?,
             _ => return Err("not a scalar effect".into()),
         }
         Ok(())
@@ -837,6 +968,7 @@ impl Lower<'_> {
                 | l::StatementKind::StorageDead(_)
                 | l::StatementKind::Borrowck(_)
                 | l::StatementKind::Assign(..)
+                | l::StatementKind::Drop { .. }
                 | l::StatementKind::Call(_) => self.effect(s, &mut env, &mut out)?,
                 l::StatementKind::Switch(switch) => {
                     let l::Scrutinee::Value(scrutinee) = &switch.data.scrutinee else {
@@ -898,12 +1030,13 @@ impl Lower<'_> {
 // Validate the original structure too: CPS suffixes may be unreachable on one
 // path, but unsupported effects must never disappear behind an early return.
 pub(crate) fn scan(block: &l::Block) -> Result<()> {
-    scan_with(block, &byte_slices::Intrinsics::new())
+    scan_with(block, &RecordContext::default())
 }
-pub(crate) fn scan_with(block: &l::Block, intrinsics: &byte_slices::Intrinsics) -> Result<()> {
-    scan_at(block, 0, intrinsics)
+pub(crate) fn scan_with(block: &l::Block, records: &RecordContext<'_>) -> Result<()> {
+    scan_at(block, 0, records)
 }
-fn scan_at(block: &l::Block, depth: usize, intrinsics: &byte_slices::Intrinsics) -> Result<()> {
+fn scan_at(block: &l::Block, depth: usize, records: &RecordContext<'_>) -> Result<()> {
+    let intrinsics = &records.byte_intrinsics;
     let mut returned = false;
     for statement in &block.statements {
         if returned
@@ -922,6 +1055,17 @@ fn scan_at(block: &l::Block, depth: usize, intrinsics: &byte_slices::Intrinsics)
                 _,
                 l::Rvalue::Aggregate(l::Aggregate::Adt(adt, None, None), values),
             ) if unit_adt(adt) && values.is_empty() => {}
+            l::StatementKind::Assign(
+                _,
+                l::Rvalue::Aggregate(l::Aggregate::Adt(adt, Some(variant), None), operands),
+            ) if records.enums.is_candidate(adt) => {
+                records.enums.constructor_tag(adt, *variant)?;
+                if !operands.is_empty() {
+                    return Err("fieldless enum constructor has operands".into());
+                }
+            }
+            l::StatementKind::Assign(_, l::Rvalue::Discriminant(place)) if matches!(place.ty.get(), l::Type::Adt(adt) if records.enums.is_candidate(adt)) =>
+                {}
             l::StatementKind::Assign(
                 _,
                 l::Rvalue::Aggregate(l::Aggregate::Adt(_, None, None), _),
@@ -945,7 +1089,16 @@ fn scan_at(block: &l::Block, depth: usize, intrinsics: &byte_slices::Intrinsics)
             ) => {}
             l::StatementKind::Switch(switch) => {
                 for branch in &switch.branches {
-                    scan_at(branch, depth, intrinsics)?;
+                    scan_at(branch, depth, records)?;
+                }
+            }
+            l::StatementKind::Assign(_, l::Rvalue::Ref(b))
+                if records.shared_profile.is_some() && promoted_str::is_str(b.place.ty.get()) =>
+            {
+                if matches!(b.place.kind, l::PlaceKind::Global(_)) {
+                    promoted_str::literal(b, records)?;
+                } else {
+                    promoted_str::reborrow(b)?;
                 }
             }
             l::StatementKind::Assign(_, l::Rvalue::Ref(b))
@@ -953,12 +1106,23 @@ fn scan_at(block: &l::Block, depth: usize, intrinsics: &byte_slices::Intrinsics)
             {
                 byte_slices::reborrow(b)?;
             }
+            l::StatementKind::Drop {
+                place,
+                fn_ptr,
+                kind,
+                on_unwind,
+            } if records
+                .vectors
+                .validate_conditional_drop(place, fn_ptr, kind, on_unwind)? => {}
             l::StatementKind::Call(call) => {
-                if byte_slices::intrinsic(call, intrinsics)?.is_none() {
+                if !records.vectors.validate_new_call(call)?
+                    && !records.owned_text.validate_from_str_call(call)?
+                    && byte_slices::intrinsic(call, intrinsics)?.is_none()
+                {
                     direct_call(call)?;
                 }
             }
-            l::StatementKind::Loop(body) => scan_at(body, depth + 1, intrinsics)?,
+            l::StatementKind::Loop(body) => scan_at(body, depth + 1, records)?,
             l::StatementKind::Break(level) | l::StatementKind::Continue(level) => {
                 if *level >= depth {
                     return Err("loop jump has no target".into());
@@ -1023,6 +1187,7 @@ mod dispatch_tests {
         let env = BTreeMap::from([(1, (p, t))]);
         let mut lower = Lower {
             slice_plan: byte_slices::Plan::default(),
+            moved_vectors: moved_vectors::Plan::default(),
             calls: &BTreeMap::new(),
             records: &RecordContext::default(),
             locals: BTreeMap::from([(0, t), (1, t)]),

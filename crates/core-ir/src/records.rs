@@ -1,5 +1,5 @@
 //! Nominal immutable record layouts and structural value admission.
-use crate::{PointerWidth, Type, Value};
+use crate::{EnumLayout, PointerWidth, Type, Value, VectorElement};
 use std::{collections::BTreeSet, sync::Arc};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct RecordId(pub usize);
@@ -38,6 +38,7 @@ impl RecordValue {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecordError {
     ByteSliceField { record: RecordId, field: usize },
+    StringField { record: RecordId, field: usize },
     ReferenceField { record: RecordId, field: usize },
     UnknownRecord(RecordId),
     DuplicateField { record: RecordId, name: String },
@@ -63,6 +64,12 @@ pub(crate) fn validate_layouts(layouts: &[RecordLayout]) -> Result<(), RecordErr
                     field: index,
                 });
             }
+            if field.ty == Type::Str {
+                return Err(RecordError::StringField {
+                    record: RecordId(i),
+                    field: index,
+                });
+            }
             if matches!(field.ty, Type::RecordRef { .. }) {
                 return Err(RecordError::ReferenceField {
                     record: RecordId(i),
@@ -75,7 +82,7 @@ pub(crate) fn validate_layouts(layouts: &[RecordLayout]) -> Result<(), RecordErr
                     name: field.name.clone(),
                 });
             }
-            if let Type::Record(id) = field.ty {
+            if let Type::Record(id) | Type::Vector(VectorElement::Record(id)) = field.ty {
                 if id.0 >= layouts.len() {
                     return Err(RecordError::UnknownRecord(id));
                 }
@@ -112,6 +119,7 @@ pub(crate) fn check_value(
     value: &Value,
     expected: Type,
     layouts: &[RecordLayout],
+    enums: &[EnumLayout],
     profile: PointerWidth,
 ) -> Result<(), ValueError> {
     let mut work = vec![(value, expected)];
@@ -143,8 +151,20 @@ pub(crate) fn check_value(
                     return Err(ValueError::Range);
                 }
             }
+            Value::Vector { element, elements } => {
+                work.extend(elements.iter().map(|value| (value, element.ty())));
+            }
+            Value::Enum {
+                layout,
+                discriminant,
+            } => {
+                let declared = enums.get(layout.0).ok_or(ValueError::Shape)?;
+                if !declared.discriminants.contains(discriminant) {
+                    return Err(ValueError::Range);
+                }
+            }
             Value::RecordRef(_) => return Err(ValueError::Shape),
-            Value::Bool(_) | Value::Unit => {}
+            Value::Str(_) | Value::String(_) | Value::Bool(_) | Value::Unit => {}
         }
     }
     Ok(())

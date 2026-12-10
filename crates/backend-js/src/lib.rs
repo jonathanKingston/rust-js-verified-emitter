@@ -5,8 +5,8 @@ mod byte_bounds;
 mod unsigned;
 
 use core_ir::{
-    Arithmetic, BlockId, Operation, Overflow, RecordLayout, Terminator, Type, UInt,
-    ValidatedFunction, Value, ValueId,
+    Arithmetic, BlockId, EnumLayout, Operation, Overflow, RecordLayout, Terminator, Type, UInt,
+    ValidatedFunction, Value, ValueId, VectorElement,
 };
 use js_tooling::{Binary, BuildError, Expr, GeneratedModule, ModuleBuilder, Stmt, Symbol};
 use std::{collections::BTreeMap, fmt};
@@ -153,7 +153,7 @@ pub fn lower_scalar_private(
 ) -> Result<PrivateScalarModule, LoweringError> {
     let mut m = ModuleBuilder::new();
     let mut decls = vec![];
-    let entry = scalar_into(&mut m, function, &mut decls, None, &[])?;
+    let entry = scalar_into(&mut m, function, &mut decls, None, &[], &[])?;
     let entry_name = entry.generated_name().to_owned();
     let module = m.finish(decls, vec![])?;
     Ok(PrivateScalarModule { module, entry_name })
@@ -169,12 +169,24 @@ fn scalar_into(
     decls: &mut Vec<Stmt>,
     links: Option<FunctionLinks<'_>>,
     records: &[RecordLayout],
+    enums: &[EnumLayout],
 ) -> Result<js_tooling::Symbol, LoweringError> {
     use core_ir::{Comparison, Type};
     let ir = function.ir();
     let accepted = |t: Type| {
-        matches!(t, Type::Unit | Type::Bool | Type::UInt(_) | Type::ByteSlice)
-            || matches!(t, Type::Record(id) if id.0 < records.len())
+        matches!(
+            t,
+            Type::Unit
+                | Type::Bool
+                | Type::UInt(_)
+                | Type::ByteSlice
+                | Type::Str
+                | Type::String
+                | Type::Vector(
+                    VectorElement::Bool | VectorElement::UInt(_) | VectorElement::String
+                )
+        ) || matches!(t, Type::Record(id) | Type::Vector(VectorElement::Record(id)) if id.0 < records.len())
+            || matches!(t, Type::Enum(id) if id.0 < enums.len())
     };
     if !accepted(ir.result) || ir.parameters.iter().any(|t| !accepted(*t)) {
         return Err(LoweringError::UnsupportedSignature);
@@ -195,10 +207,34 @@ fn scalar_into(
                 Operation::Literal(Value::Unit)
                 | Operation::Literal(Value::Bool(_))
                 | Operation::Literal(Value::UInt { .. })
+                | Operation::Literal(Value::Str(_))
                 | Operation::Copy(_)
                 | Operation::Not(_) => {}
-                Operation::ByteSliceLength(_) | Operation::ByteSliceGet { .. } => {}
-                Operation::Compare { ty, .. } if accepted(ty) && ty != Type::ByteSlice => {}
+                Operation::EnumConstruct {
+                    layout,
+                    discriminant,
+                } if enums
+                    .get(layout.0)
+                    .is_some_and(|layout| layout.discriminants.contains(&discriminant)) => {}
+                Operation::EnumDiscriminant(value)
+                    if function
+                        .value_type(BlockId(index), value)
+                        .is_some_and(|ty| matches!(ty, Type::Enum(id) if id.0 < enums.len())) => {}
+                Operation::VectorEmpty(element) if accepted(Type::Vector(element)) => {}
+                Operation::ByteSliceLength(_)
+                | Operation::ByteSliceGet { .. }
+                | Operation::StringFromStr(_)
+                | Operation::StringAsStr(_) => {}
+                Operation::Compare { ty, .. }
+                    if accepted(ty)
+                        && !matches!(
+                            ty,
+                            Type::ByteSlice
+                                | Type::Str
+                                | Type::String
+                                | Type::Vector(_)
+                                | Type::Enum(_)
+                        ) => {}
                 Operation::Cast { value, target } => {
                     let Some(Type::UInt(source)) = function.value_type(BlockId(index), value)
                     else {
@@ -367,10 +403,18 @@ fn scalar_into(
                         arguments.iter().map(|v| Expr::local(&vars[v])).collect(),
                     )
                 }
+                Operation::EnumConstruct { discriminant, .. } => {
+                    Expr::number(u64::from(discriminant))?
+                }
+                Operation::EnumDiscriminant(value) => Expr::local(&vars[&value]),
+                Operation::VectorEmpty(_) => Expr::record(vec![]),
                 Operation::Literal(Value::Unit) => Expr::unit(),
                 Operation::Literal(Value::UInt { value, .. }) => unsigned::literal(value)?,
                 Operation::Literal(Value::Bool(b)) => Expr::boolean(b),
-                Operation::Copy(v) => Expr::local(&vars[&v]),
+                Operation::Literal(Value::Str(ref value)) => Expr::string(value.as_ref()),
+                Operation::Copy(v) | Operation::StringFromStr(v) | Operation::StringAsStr(v) => {
+                    Expr::local(&vars[&v])
+                }
                 Operation::ByteSliceLength(slice) => Expr::byte_slice_length(&vars[&slice]),
                 Operation::ByteSliceGet {
                     slice,
@@ -518,6 +562,31 @@ fn scalar_into(
     }
 }
 
+// Validated private values only: primitive/enum representations are already
+// canonical. This is output conversion, never public-input admission.
+fn return_expression(
+    ty: Type,
+    value: Expr,
+    records: &[Symbol],
+    vectors: &[(VectorElement, Symbol)],
+) -> Expr {
+    let converter = match ty {
+        Type::Record(id) => Some(&records[id.0]),
+        Type::Vector(element) => Some(
+            &vectors
+                .iter()
+                .find(|(kind, _)| *kind == element)
+                .expect("collected vector return codec")
+                .1,
+        ),
+        _ => None,
+    };
+    match converter {
+        Some(converter) => Expr::call(Expr::local(converter), vec![value]),
+        None => value,
+    }
+}
+
 /// Build an entire scalar ES module in one owned AST/symbol context.
 /// Frontends supply only validated Core functions, exports and boundary policy.
 pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, LoweringError> {
@@ -561,8 +630,11 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
         })
     });
     let accepted = |ty: Type| {
-        matches!(ty, Type::Unit | Type::Bool | Type::UInt(_))
-            || matches!(ty,Type::Record(id) if id.0<unit.records().len())
+        matches!(
+            ty,
+            Type::Unit | Type::Bool | Type::UInt(_) | Type::String | Type::Vector(_)
+        ) || matches!(ty,Type::Record(id) if id.0<unit.records().len())
+            || matches!(ty,Type::Enum(id) if id.0<unit.enums().len())
     };
     if unit
         .records()
@@ -576,6 +648,27 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
         .iter()
         .map(|_| m.symbol("recordObject"))
         .collect::<Result<Vec<_>, _>>()?;
+    let mut vector_types = vec![];
+    for ty in unit
+        .records()
+        .iter()
+        .flat_map(|record| record.fields.iter().map(|field| field.ty))
+        .chain(
+            unit.exports()
+                .iter()
+                .map(|export| unit.functions()[export.function.0].ir().result),
+        )
+    {
+        if let Type::Vector(element) = ty
+            && !vector_types.contains(&element)
+        {
+            vector_types.push(element);
+        }
+    }
+    let vector_codecs = vector_types
+        .into_iter()
+        .map(|element| Ok((element, m.symbol("vectorArray")?)))
+        .collect::<Result<Vec<_>, BuildError>>()?;
     for (index, layout) in unit.records().iter().enumerate() {
         let argument = m.symbol("record")?;
         let fields = layout
@@ -584,11 +677,7 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
             .enumerate()
             .map(|(field, shape)| {
                 let read = Expr::record_field(Expr::local(&argument), field)?;
-                let value = if let Type::Record(id) = shape.ty {
-                    Expr::call(Expr::local(&conversions[id.0]), vec![read])
-                } else {
-                    read
-                };
+                let value = return_expression(shape.ty, read, &conversions, &vector_codecs);
                 Ok((shape.name.clone(), value))
             })
             .collect::<Result<Vec<_>, BuildError>>()?;
@@ -596,6 +685,30 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
             &conversions[index],
             vec![argument],
             vec![Stmt::return_(Expr::object(fields)?)],
+        ));
+    }
+    for (element, converter) in &vector_codecs {
+        let input = m.symbol("vector")?;
+        let output = m.symbol("array")?;
+        let index = m.numeric_index("index")?;
+        let value = return_expression(
+            element.ty(),
+            Expr::indexed_read(&input, &index),
+            &conversions,
+            &vector_codecs,
+        );
+        decls.push(Stmt::function(
+            converter,
+            vec![input.clone()],
+            vec![
+                Stmt::constant(&output, Expr::record(vec![])),
+                Stmt::for_each_index(
+                    &input,
+                    &index,
+                    vec![Stmt::indexed_write(&output, &index, value)],
+                ),
+                Stmt::return_(Expr::local(&output)),
+            ],
         ));
     }
     let entries = if has_calls {
@@ -614,6 +727,7 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
                     entry: &entries[index],
                 }),
                 unit.records(),
+                unit.enums(),
             )?;
         }
         entries
@@ -626,6 +740,7 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
                 &mut decls,
                 None,
                 unit.records(),
+                unit.enums(),
             )?);
         }
         entries
@@ -633,7 +748,7 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
     let mut exports = vec![];
     for export in unit.exports() {
         let ir = unit.functions()[export.function.0].ir();
-        if ir.result == Type::ByteSlice {
+        if matches!(ir.result, Type::ByteSlice | Type::Str) {
             return Err(LoweringError::UnsupportedSignature);
         }
         let entry = m.symbol("entry")?;
@@ -645,6 +760,9 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
             let guard = match ty {
                 core_ir::Type::UInt(UInt::U32) => &check_u32,
                 core_ir::Type::Bool => &check_bool,
+                core_ir::Type::Vector(_) | core_ir::Type::Enum(_) => {
+                    return Err(LoweringError::UnsupportedSignature);
+                }
                 core_ir::Type::ByteSlice => {
                     body.push(Stmt::check_byte_slice(&p));
                     arguments.push(Expr::local(&p));
@@ -672,11 +790,7 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
             params.push(p);
         }
         let result = Expr::call(Expr::local(&entries[export.function.0]), arguments);
-        let result = if let Type::Record(id) = ir.result {
-            Expr::call(Expr::local(&conversions[id.0]), vec![result])
-        } else {
-            result
-        };
+        let result = return_expression(ir.result, result, &conversions, &vector_codecs);
         body.push(Stmt::return_(result));
         decls.push(Stmt::function(&entry, params, body));
         exports.push((export.name.clone(), entry));

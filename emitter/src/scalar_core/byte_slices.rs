@@ -416,16 +416,6 @@ impl Plan {
             Ok(())
         }
         visit(&body.body, &mut plan, entries)?;
-        fn occurrences(v: &Value, id: l::Id) -> usize {
-            match v {
-                Value::Object(o) => {
-                    usize::from(o.len() == 1 && o.get("Local") == Some(&json!(id)))
-                        + o.values().map(|v| occurrences(v, id)).sum::<usize>()
-                }
-                Value::Array(a) => a.iter().map(|v| occurrences(v, id)).sum(),
-                _ => 0,
-            }
-        }
         for id in &plan.locals {
             if body
                 .locals
@@ -434,14 +424,15 @@ impl Plan {
                 .filter(|l| l.index == *id && byte_ref(l.ty.get()))
                 .count()
                 != 1
-                || occurrences(raw, *id) != 2
+                || super::local_place_occurrences(raw, *id) != 2
             {
                 return Err("byte index reference local/occurrence mismatch".into());
             }
         }
         for local in &body.locals.locals {
             if byte_ref(local.ty.get())
-                && (!plan.locals.contains(&local.index) || occurrences(raw, local.index) != 2)
+                && (!plan.locals.contains(&local.index)
+                    || super::local_place_occurrences(raw, local.index) != 2)
             {
                 return Err("byte reference escapes immediate index-read plan".into());
             }
@@ -687,9 +678,14 @@ mod tests {
                 {"Ref":{"place":{"kind":{"Local":1},"ty":ty},"kind":"Shared","ptr_metadata":null}}
             ]}}]}))
             .unwrap();
-            for candidates in [&entries, &Intrinsics::new()] {
+            for byte_intrinsics in [entries.clone(), Intrinsics::new()] {
+                let records = RecordContext {
+                    shared_profile: Some(c::PointerWidth::Bits64),
+                    byte_intrinsics,
+                    ..RecordContext::default()
+                };
                 assert_eq!(
-                    scan_with(&block, candidates).unwrap_err(),
+                    scan_with(&block, &records).unwrap_err(),
                     "scalar Core refuses statement/effect"
                 );
             }

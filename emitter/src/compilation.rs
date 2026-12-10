@@ -33,6 +33,7 @@ where
 pub(crate) struct Program {
     pub functions: Vec<core_ir::Function>,
     pub records: Vec<core_ir::RecordLayout>,
+    pub enums: Vec<core_ir::EnumLayout>,
 }
 pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
     let manifest: Manifest =
@@ -82,7 +83,7 @@ pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<Compilat
     {
         return Err("export must refer to a selected root".into());
     }
-    CompilationUnit::validate_with_records(
+    CompilationUnit::validate_with_layouts(
         program.functions,
         manifest
             .exports
@@ -95,6 +96,7 @@ pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<Compilat
         boundary,
         profile,
         program.records,
+        program.enums,
     )
     .map_err(|e| e.to_string())
 }

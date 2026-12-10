@@ -3,7 +3,8 @@ mod record_traits;
 use crate::{
     llbc as l,
     scalar_core::{
-        CallSignature, RecordContext, byte_slices, direct_call, lower_raw, scan_with, ty,
+        CallSignature, RecordContext, byte_slices, direct_call, fieldless_enums, lower_raw,
+        owned_text, scan_with, ty, vectors,
     },
 };
 use core_ir as c;
@@ -26,6 +27,21 @@ pub fn lower_unit(
         }
     }
     let byte_intrinsics = byte_slices::identify(source)?;
+    let mut promoted_globals = BTreeMap::new();
+    for global in source.translated.global_decls.iter().flatten() {
+        if promoted_globals.insert(global.def_id, global).is_some() {
+            return Err("duplicate LLBC global identity".into());
+        }
+    }
+    let mut records = RecordContext {
+        shared_profile: Some(profile),
+        byte_intrinsics,
+        owned_text: owned_text::Intrinsics::identify(source)?,
+        vectors: vectors::Intrinsics::identify(source)?,
+        enums: fieldless_enums::Enums::identify(source),
+        promoted_globals,
+        ..RecordContext::default()
+    };
     let mut order = vec![];
     for root in roots {
         let matches: Vec<_> = declarations
@@ -66,17 +82,20 @@ pub fn lower_unit(
         else {
             return Err("scalar Core requires structured body".into());
         };
-        scan_with(&body.body, &byte_intrinsics)?;
+        scan_with(&body.body, &records)?;
         fn discover(
             block: &l::Block,
             order: &mut Vec<l::Id>,
             ids: &mut BTreeMap<l::Id, c::FunctionId>,
-            intrinsics: &byte_slices::Intrinsics,
+            records: &RecordContext<'_>,
         ) -> Result<()> {
             for statement in &block.statements {
                 match &statement.kind {
                     l::StatementKind::Call(call) => {
-                        if byte_slices::intrinsic(call, intrinsics)?.is_some() {
+                        if records.vectors.validate_new_call(call)?
+                            || records.owned_text.validate_from_str_call(call)?
+                            || byte_slices::intrinsic(call, &records.byte_intrinsics)?.is_some()
+                        {
                             continue;
                         }
                         let id = direct_call(call)?;
@@ -85,10 +104,10 @@ pub fn lower_unit(
                             order.push(id);
                         }
                     }
-                    l::StatementKind::Loop(body) => discover(body, order, ids, intrinsics)?,
+                    l::StatementKind::Loop(body) => discover(body, order, ids, records)?,
                     l::StatementKind::Switch(switch) => {
                         for branch in &switch.branches {
-                            discover(branch, order, ids, intrinsics)?;
+                            discover(branch, order, ids, records)?;
                         }
                     }
                     _ => {}
@@ -96,14 +115,9 @@ pub fn lower_unit(
             }
             Ok(())
         }
-        discover(&body.body, &mut order, &mut ids, &byte_intrinsics)?;
+        discover(&body.body, &mut order, &mut ids, &records)?;
         index += 1;
     }
-    let mut records = RecordContext {
-        shared_profile: Some(profile),
-        byte_intrinsics,
-        ..RecordContext::default()
-    };
     let mut types = BTreeMap::new();
     for declaration in source.translated.type_decls.iter().flatten() {
         if types.insert(declaration.def_id, declaration).is_some() {
@@ -116,12 +130,18 @@ pub fn lower_unit(
         records: &mut RecordContext,
         pending: &mut Vec<l::Id>,
     ) -> Result<()> {
-        if ty(t).is_ok() {
+        if let Some(element) = records.vectors.element(t)? {
+            return collect_type(element.get(), types, records, pending);
+        }
+        if ty(t).is_ok() || records.owned_text.is_string(t) {
             return Ok(());
         }
         let l::Type::Adt(adt) = t else {
             return Err("record/scalar frontend refuses reference or unsupported type".into());
         };
+        if records.enums.select(adt)? {
+            return Ok(());
+        }
         if adt.builtin.is_some() || adt.generics.values().any(|v| !v.is_empty()) {
             return Err("unsupported generic or builtin record".into());
         }
@@ -190,7 +210,7 @@ pub fn lower_unit(
             }
             collect_type(field.ty.get(), &types, &mut records, &mut pending)?;
             let ty = records.ty(field.ty.get())?;
-            if matches!(ty, c::Type::Unit | c::Type::ByteSlice) {
+            if matches!(ty, c::Type::Unit | c::Type::ByteSlice | c::Type::Str) {
                 return Err("record fields must be unsigned/bool or admitted records".into());
             }
             layout.push(c::RecordField {
@@ -283,5 +303,6 @@ pub fn lower_unit(
     Ok(crate::compilation::Program {
         functions,
         records: records.layouts,
+        enums: records.enums.layouts,
     })
 }
