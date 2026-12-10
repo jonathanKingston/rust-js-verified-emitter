@@ -44,3 +44,14 @@ elab "scalar_expand_matchers" root:ident : tactic => do
   if matchers.isEmpty then throwError "no scalar matchers found"
   deltaTarget #[rootName]
   deltaTarget matchers
+
+/- Successful tagged-aggregate decoding fixes both the target shape and the
+source constructor. This is proof construction only; every resulting case and
+equality substitution is checked by the kernel. No target value is assumed to
+be well-formed, and an unsound decoder cannot close these goals. -/
+elab "scalar_decoder_sound" value:ident decoded:ident decoder:ident : tactic => do
+  evalTactic (← `(tactic| cases $value:ident <;> simp_all [$decoder:ident]))
+  if (← getGoals).isEmpty then return
+  evalTactic (← `(tactic| all_goals split at $decoded:ident <;> simp_all))
+  if (← getGoals).isEmpty then return
+  evalTactic (← `(tactic| all_goals cases $decoded:ident <;> rfl))

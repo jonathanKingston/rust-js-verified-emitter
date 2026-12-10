@@ -1,0 +1,34 @@
+{
+  "scope": "Handwritten Lean definitions paired with synthetic nominal metadata; not fresh Rust/Charon/Aeneas extraction.",
+  "executed": false,
+  "module": "ProductAliasGuard",
+  "metadata": "translation.json",
+  "source": "source.llbc.json",
+  "cases": [
+    {
+      "root": "ProductAliasGuard.good_unit",
+      "expected": "complete-positive",
+      "diagnosticCaptured": false
+    },
+    {
+      "root": "ProductAliasGuard.bad_word",
+      "expected": "registered-alias-refusal-no-outputs",
+      "diagnosticCaptured": false
+    },
+    {
+      "root": "ProductAliasGuard.bad_flag",
+      "expected": "registered-alias-refusal-no-outputs",
+      "diagnosticCaptured": false
+    },
+    {
+      "root": "ProductAliasGuard.bad_product",
+      "expected": "registered-alias-refusal-no-outputs",
+      "diagnosticCaptured": false
+    },
+    {
+      "root": "ProductAliasGuard.ordinary_product",
+      "expected": "complete-positive",
+      "diagnosticCaptured": false
+    }
+  ]
+}

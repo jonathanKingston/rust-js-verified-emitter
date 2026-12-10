@@ -22,7 +22,7 @@ export function checkClosedCallCertificate(doc,cert) {
  try {
   writeFileSync(doc,forged.json);writeFileSync(cert,withoutSourceProofs(forged.certificate));
   const positive=spawnSync('lean',args,{encoding:'utf8'});
-  requireLeanSuccess(positive,'Byte-coherent closed-call control');
+  requireLeanSuccess(positive,'Byte-coherent closed-call control',"'AeneasCallsArtifact.json_matches' depends on axioms:");
   process.stdout.write(positive.stdout);process.stderr.write(positive.stderr);
   writeFileSync(cert,forged.certificate);
   requireKernelFalseClaim(spawnSync('lean',args,{encoding:'utf8'}),'Coherent closed-call argument-order source forgery');
