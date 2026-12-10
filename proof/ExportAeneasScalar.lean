@@ -1017,10 +1017,14 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     | none => "documentWithRecords " ++ layouts
     | some target => "documentWithSourceTarget " ++ AeneasSourceTarget.term target ++ " " ++ layouts) ++
     " [" ++ String.intercalate "," documents ++ "]"
-  let documentRules := if sourceTarget.isSome then "documentWithSourceTarget,AeneasSourceTarget.encode," else ""
+  let targetProof := match sourceTarget with
+    | none => ""
+    | some target => "theorem source_target_bytes : AeneasSourceTarget.encode " ++ AeneasSourceTarget.term target ++
+      " = " ++ stringTerm (AeneasSourceTarget.encode target) ++ " := by rfl\n"
+  let documentRules := if sourceTarget.isSome then "documentWithSourceTarget,source_target_bytes," else ""
   let cert := "import " ++ moduleText ++ "\nimport AeneasScalarTactics\nimport AeneasScalarMatcher\nimport AeneasCalls\nimport AeneasEncoding\n" ++ (if loops then "import AeneasFunctionalLoops\n" else "") ++
     "set_option Aeneas.customDoElab false\nset_option maxRecDepth 32768\nset_option maxHeartbeats 4000000\n" ++
-    "open Aeneas Aeneas.Std AeneasScalar\nnamespace AeneasCallsArtifact\n" ++ codecs ++ programs ++ resolver ++ proofs ++ encodingState.code ++ byteProofs ++
+    "open Aeneas Aeneas.Std AeneasScalar\nnamespace AeneasCallsArtifact\n" ++ codecs ++ programs ++ resolver ++ proofs ++ encodingState.code ++ byteProofs ++ targetProof ++
     "theorem json_matches : " ++ documentCode ++ " = include_str " ++ reprStr reference ++
     (" := by\n  byte_string_prepare\n  (conv_lhs => simp only [" ++ documentRules ++ "documentWithRecords, documentMany, declarationJSON, List.map, List.isEmpty, encodeScalar," ++ String.intercalate "," byteLemmas ++ "])\n  byte_string_finish\n") ++ "end AeneasCallsArtifact\n" ++ "#print axioms AeneasCallsArtifact.json_matches\n"
   let layoutValues := records.toList.map (fun r => (r.declName.toString,r.fields.toList.map (fun f => (f.label,f.ty))))
