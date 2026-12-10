@@ -3,7 +3,7 @@
 //! private kernels require their caller to supply admission.
 mod byte_bounds;
 mod host_imports;
-pub use host_imports::HostImport;
+pub use host_imports::{CheckedWireImport, HostImport, WireFieldTarget};
 mod record_storage;
 mod unsigned;
 
@@ -35,6 +35,7 @@ pub enum LoweringError {
     UnsupportedControlFlow,
     UnsupportedOperation(ValueId),
     InvalidHostImport(HostCapabilityId),
+    InvalidWireField(HostCapabilityId),
     UnsupportedHostSignature(HostCapabilityId),
     Construction(BuildError),
 }
@@ -166,7 +167,10 @@ pub fn lower_scalar_private(
         ScalarTables {
             records: &[],
             enums: &[],
-            host_symbols: &BTreeMap::new(),
+            host_symbols: &host_imports::Targets {
+                entries: BTreeMap::new(),
+                wire: false,
+            },
             copies: None,
         },
     )?;
@@ -183,7 +187,7 @@ struct FunctionLinks<'a> {
 struct ScalarTables<'a> {
     records: &'a [RecordLayout],
     enums: &'a [EnumLayout],
-    host_symbols: &'a BTreeMap<usize, Symbol>,
+    host_symbols: &'a host_imports::Targets,
     copies: Option<&'a [Symbol]>,
 }
 
@@ -217,6 +221,8 @@ fn scalar_into(
         ) || matches!(t, Type::Record(id) | Type::OptionalRecord(id) | Type::Vector(VectorElement::Record(id)) if id.0 < records.len())
             || matches!(t, Type::RecordRef {record,..} if copies.is_some() && record.0 < records.len())
             || matches!(t, Type::Enum(id) if id.0 < enums.len())
+            || (host_symbols.wire
+                && matches!(t, Type::WireRecord(id) | Type::OptionalWireRecord(id) if id.0 < records.len()))
     };
     if !accepted(ir.result) || ir.parameters.iter().any(|t| !accepted(*t)) {
         return Err(LoweringError::UnsupportedSignature);
@@ -235,7 +241,7 @@ fn scalar_into(
                     if !records.is_empty() => {}
                 Operation::Call { .. } if links.is_some() => {}
                 Operation::HostCall { capability, .. }
-                    if host_symbols.contains_key(&capability.0) => {}
+                    if host_symbols.entries.contains_key(&capability.0) => {}
                 ref op if copies.is_some() && record_storage::is_operation(op) => {}
                 Operation::Literal(Value::Unit)
                 | Operation::Literal(Value::Bool(_))
@@ -455,13 +461,18 @@ fn scalar_into(
                 Operation::HostCall {
                     capability,
                     ref arguments,
-                } => Expr::call(
-                    Expr::local(&host_symbols[&capability.0]),
-                    arguments
-                        .iter()
-                        .map(|value| Expr::local(&vars[value]))
-                        .collect(),
-                ),
+                } => match &host_symbols.entries[&capability.0] {
+                    host_imports::Target::Import(symbol) => Expr::call(
+                        Expr::local(symbol),
+                        arguments
+                            .iter()
+                            .map(|value| Expr::local(&vars[value]))
+                            .collect(),
+                    ),
+                    host_imports::Target::Field(field) => {
+                        Expr::schema_field_read(&vars[&arguments[0]], field)
+                    }
+                },
                 Operation::EnumConstruct { discriminant, .. } => {
                     Expr::number(u64::from(discriminant))?
                 }
@@ -551,8 +562,19 @@ fn scalar_into(
         let arguments = |edge: &core_ir::Edge, payload: Option<ValueId>| {
             payload
                 .into_iter()
-                .chain(edge.arguments.iter().copied())
-                .map(|value| Expr::local(&vars[&value]))
+                .map(|value| {
+                    if matches!(
+                        function.value_type(BlockId(index), value),
+                        Some(Type::OptionalWireRecord(_))
+                    ) {
+                        // Only the selected Some edge projects the checked wrapper.
+                        let field = m.admit_schema_field("value");
+                        Expr::schema_field_read(&vars[&value], &field)
+                    } else {
+                        Expr::local(&vars[&value])
+                    }
+                })
+                .chain(edge.arguments.iter().map(|value| Expr::local(&vars[value])))
                 .collect()
         };
         let edge = |edge: &core_ir::Edge, payload| {
@@ -561,8 +583,20 @@ fn scalar_into(
                 arguments(edge, payload),
             )
         };
-        let has_payload =
-            |option| Expr::binary(Binary::NotEqual, Expr::local(&vars[&option]), Expr::unit());
+        let has_payload = |option| {
+            Expr::binary(
+                Binary::NotEqual,
+                Expr::local(&vars[&option]),
+                if matches!(
+                    function.value_type(BlockId(index), option),
+                    Some(Type::OptionalWireRecord(_))
+                ) {
+                    Expr::null()
+                } else {
+                    Expr::unit()
+                },
+            )
+        };
         if let Some((_, _, state, incoming)) = &dispatch {
             // Snapshot all operands before replacing the incoming environment.
             // Local block constants remain immutable throughout this transfer.
@@ -675,6 +709,29 @@ pub fn lower_unit_with_host_imports(
     unit: &core_ir::CompilationUnit,
     imports: &[HostImport<'_>],
 ) -> Result<GeneratedModule, LoweringError> {
+    lower_with_targets(unit, imports, &[], &[], false)
+}
+
+/// Explicit private lazy-wire target mode. Producer modules are authorized by
+/// the caller. The ABI is `null | { value: payload }`; field observations are
+/// ordinary property reads in Core HostCall order, without copying or validation.
+/// This does not admit wire values at public boundaries or in source frontends.
+pub fn lower_unit_with_wire_targets(
+    unit: &core_ir::CompilationUnit,
+    imports: &[HostImport<'_>],
+    wire_imports: &[CheckedWireImport<'_>],
+    fields: &[WireFieldTarget],
+) -> Result<GeneratedModule, LoweringError> {
+    lower_with_targets(unit, imports, wire_imports, fields, true)
+}
+
+fn lower_with_targets(
+    unit: &core_ir::CompilationUnit,
+    imports: &[HostImport<'_>],
+    wire_imports: &[CheckedWireImport<'_>],
+    fields: &[WireFieldTarget],
+    wire: bool,
+) -> Result<GeneratedModule, LoweringError> {
     let core_ir::Boundary::CheckedRustScalars = unit.boundary();
     if unit.exports().iter().any(|export| {
         let ir = unit.functions()[export.function.0].ir();
@@ -703,7 +760,7 @@ pub fn lower_unit_with_host_imports(
             })
     });
     let mut m = ModuleBuilder::new();
-    let host_symbols = host_imports::bind(&mut m, unit, imports)?;
+    let host_symbols = host_imports::bind(&mut m, unit, imports, wire_imports, fields, wire)?;
     let mut decls = vec![];
     let check_u32 = m.symbol("checkU32")?;
     let u = m.symbol("value")?;

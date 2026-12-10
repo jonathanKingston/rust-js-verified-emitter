@@ -1,7 +1,7 @@
 //! Target mapping for Core calls to already checked ESM exports.
 use crate::LoweringError;
 use core_ir::{CompilationUnit, HostCapabilityId, Operation, Type, UInt};
-use js_tooling::{ModuleBuilder, Symbol};
+use js_tooling::{ModuleBuilder, SchemaField, Symbol};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Bind a validated semantic capability to an authorized checked export.
@@ -10,6 +10,34 @@ pub struct HostImport<'a> {
     pub capability: HostCapabilityId,
     pub specifier: &'a str,
     pub exported_name: &'a str,
+}
+
+/// Explicit caller authorization for an already checked optional wire producer.
+/// Its fixed target ABI is exact null, or a wrapper whose `value` is the payload.
+/// The caller authenticates the module and its boundary contract; this is not a
+/// signature inferred from arbitrary JavaScript or a runtime structural check.
+pub struct CheckedWireImport<'a> {
+    pub capability: HostCapabilityId,
+    pub specifier: &'a str,
+    pub exported_name: &'a str,
+}
+
+/// One ordered ordinary property observation, selected from the nominal layout.
+/// The target caller asserts the producer/field relationship. Labels cannot be
+/// supplied independently from the checked Core layout.
+pub struct WireFieldTarget {
+    pub capability: HostCapabilityId,
+    pub field: usize,
+}
+
+pub(crate) enum Target {
+    Import(Symbol),
+    Field(SchemaField),
+}
+
+pub(crate) struct Targets {
+    pub entries: BTreeMap<usize, Target>,
+    pub wire: bool,
 }
 
 fn primitive(ty: Type) -> bool {
@@ -23,7 +51,10 @@ pub(crate) fn bind(
     module: &mut ModuleBuilder,
     unit: &CompilationUnit,
     imports: &[HostImport<'_>],
-) -> Result<BTreeMap<usize, Symbol>, LoweringError> {
+    wire_imports: &[CheckedWireImport<'_>],
+    fields: &[WireFieldTarget],
+    wire: bool,
+) -> Result<Targets, LoweringError> {
     let declared = unit.host_capabilities();
     let mut mappings = BTreeMap::new();
     for import in imports {
@@ -43,7 +74,7 @@ pub(crate) fn bind(
         })
         .collect();
     let mut symbols = BTreeMap::new();
-    for index in used {
+    for &index in &used {
         let Some(import) = mappings.get(&index) else {
             continue;
         };
@@ -52,7 +83,54 @@ pub(crate) fn bind(
             return Err(LoweringError::UnsupportedHostSignature(import.capability));
         }
         let symbol = module.import_named(import.specifier, import.exported_name, "host")?;
-        symbols.insert(index, symbol);
+        symbols.insert(index, Target::Import(symbol));
     }
-    Ok(symbols)
+    let mut assigned: BTreeSet<_> = mappings.keys().copied().collect();
+    for import in wire_imports {
+        let id = import.capability;
+        let Some(capability) = declared.get(id.0) else {
+            return Err(LoweringError::InvalidHostImport(id));
+        };
+        if !wire || !assigned.insert(id.0) {
+            return Err(LoweringError::InvalidHostImport(id));
+        }
+        if !matches!(capability.result, Type::OptionalWireRecord(record) if record.0 < unit.records().len())
+            || capability.parameters.iter().any(|&ty| !primitive(ty))
+        {
+            return Err(LoweringError::UnsupportedHostSignature(id));
+        }
+        if used.contains(&id.0) {
+            let symbol = module.import_named(import.specifier, import.exported_name, "host")?;
+            symbols.insert(id.0, Target::Import(symbol));
+        }
+    }
+    for target in fields {
+        let id = target.capability;
+        let Some(capability) = declared.get(id.0) else {
+            return Err(LoweringError::InvalidHostImport(id));
+        };
+        if !wire || !assigned.insert(id.0) {
+            return Err(LoweringError::InvalidHostImport(id));
+        }
+        let [Type::WireRecord(record)] = capability.parameters.as_slice() else {
+            return Err(LoweringError::UnsupportedHostSignature(id));
+        };
+        let Some(field) = unit
+            .records()
+            .get(record.0)
+            .and_then(|r| r.fields.get(target.field))
+        else {
+            return Err(LoweringError::InvalidWireField(id));
+        };
+        if field.ty != capability.result || !primitive(field.ty) {
+            return Err(LoweringError::UnsupportedHostSignature(id));
+        }
+        if used.contains(&id.0) {
+            symbols.insert(id.0, Target::Field(module.admit_schema_field(&field.name)));
+        }
+    }
+    Ok(Targets {
+        entries: symbols,
+        wire,
+    })
 }
