@@ -70,9 +70,8 @@
     "emitter/src/declarations.rs": "c7520463827cb100b1dc698f610c13b5e8cbc9f7aa52869da922c920ef8f81d2",
     "emitter/tests/unsigned_declarations.rs": "c1014a1c0a86a630e69f447450cad1111dfaafe0fe8f822e51e5284e429b5fb2"
   },
-  "incomingExactFiles": [
+  "incomingExactImplementationAndFixtureFiles": [
     "browser/llbc-unsigned-test.html",
-    "emitter/LLBC-UNSIGNED.md",
     "emitter/src/compilation.rs",
     "emitter/src/llbc.rs",
     "emitter/src/llbc_unit.rs",
@@ -99,6 +98,10 @@
     "tools/validate.py",
     "tools/verify.py",
     "tools/verify_llbc_unsigned.mjs"
+  ],
+  "documentationNotesAddedAfterInitialAudit": [
+    "emitter/LLBC-UNSIGNED.md",
+    "emitter/LLBC-UNSIGNED-INTEGRATION.json"
   ],
   "negativeGuardAndMandatoryPositiveCompletionFactorExact": true,
   "fullVerifyASTPreservedAfterDeclaredUnsignedAdditions": true,
