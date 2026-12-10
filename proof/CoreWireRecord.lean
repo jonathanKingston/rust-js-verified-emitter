@@ -21,7 +21,8 @@ theorem some_reuses_identity_but_not_observation :
 theorem first_error_stops (read : Nat → Nat → Except Nat (Nat × Nat))
     (identity state cause : Nat) (h : read identity state = .error cause) :
     readTwice read (some identity) state = .error cause := by
-  simp [readTwice, h]
+  simp only [readTwice, h]
+  rfl
 
 #print axioms absent_skips_reads
 #print axioms some_reuses_identity_but_not_observation
