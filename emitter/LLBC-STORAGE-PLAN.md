@@ -114,3 +114,20 @@ Lean theorem is claimed: meaningful future proof work connects accepted source
 places and ordered heap-with-error execution to emitted Core, followed by the
 separate interpreter/JavaScript/Oxc bridges. Pure Aeneas successful results must
 never be used to infer pre-panic writes.
+
+## Owned-local lifetime admission guard
+
+Each address-taken owned record capture retains its local ID and construction
+epoch. StorageLive/StorageDead invalidate the active epoch; a later constructor
+cannot revive older references. Every field read/write, reborrow, FakeRead and
+call operand checks the captured epoch before admission. Formal reference inputs
+retain the caller's lifetime contract rather than being confused with local
+owner IDs. Constructor positions are epochs only in this straight-line subset;
+reference loops and record-valued calls remain refused.
+
+The small LlbcOwnerLiveness model proves conditional marker/epoch facts, not
+Core heap deallocation or source/TypeFact/native/Oxc preservation. Core storage
+still retains its heap and all earlier writes after failure. The exact formerly
+accepted dead-owner mutant must refuse normally with no JS/declaration pair;
+all original fixture controls remain, with additional read/write/reborrow/call
+and restarted-storage controls.
