@@ -48,7 +48,9 @@ export function checkScannerBoundary(scan, assert) {
   const prototypeOnly = Object.create(Uint8Array.prototype, {length: {value: 0}});
   assert.deepEqual(scan(prototypeOnly, 1, 2), {phase: 1, headings: 2});
   assert.throws(() => scan(new Proxy(new Uint8Array(), {}), 0, 0), TypeError);
-  assert.deepEqual(scan(new Uint8Array(), -0, -0), {phase: -0, headings: -0});
+  const zero = scan(new Uint8Array(), -0, -0);
+  assert.equal(zero.phase, -0);
+  assert.equal(zero.headings, -0);
   assert.throws(() => scan(Uint8Array.of(35, 32), 0, 0xffffffff), e => e.constructor === Error && e.message === 'Rust panic');
   assert.deepEqual(scan(Uint8Array.of(35, 32), 0, 0), {phase: 2, headings: 1});
 }

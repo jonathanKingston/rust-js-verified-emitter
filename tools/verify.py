@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import uuid
 
 from test_validation import require_rejection
 from validation_timing import TIMINGS, timed
@@ -169,6 +170,51 @@ def verify_branching(bundle, rust_env, temp):
     run(["node", "tools/branching.mjs", native, output])
 
 
+SCANNER_PUBLISHED = ("scanner.mjs", "scanner.d.mts", "expected.json", "scanner-cases.mjs", "scanner-types.mts", "legacy-scalar.mjs")
+
+
+def scanner_unit_inputs(native, unit, baseline, checker, llbc, manifest):
+    matches = re.findall(r"\bfrom\s*(['\"])(\./scalar(?:-add)?\.mjs)\1", baseline.read_text())
+    if len(matches) != 1:
+        raise SystemExit("Scanner baseline must import one known scalar runtime")
+    runtime = baseline.parent / matches[0][1]
+    return [native, unit, unit.with_suffix(".d.mts"), baseline, runtime,
+            checker, llbc, manifest, Path(shutil.which("node")).resolve(),
+            ROOT / "node_modules/typescript/bin/tsc", ROOT / "target/emitter/debug/scalar-unit-emit",
+            *[ROOT / name for name in ("src/scanner.rs", "tools/scanner_native.rs",
+              "tools/scanner_unit.mjs", "tools/scanner_unit_cases.mjs", "tools/scanner_unit_freshness.mjs",
+              "tools/lean_rejection.mjs")], ROOT / "dist" / runtime.name]
+
+
+def run_scanner_unit_stage(native, unit, baseline, checker, llbc, manifest, output, run):
+    request_id = uuid.uuid4().hex
+    inputs = scanner_unit_inputs(native, unit, baseline, checker, llbc, manifest)
+    bindings = {os.path.abspath(file): hashlib.sha256(file.read_bytes()).hexdigest() for file in inputs}
+    run(["node", "tools/scanner_unit.mjs", native, unit, baseline, checker, llbc, manifest,
+         output, ROOT / "node_modules/typescript/bin/tsc", request_id])
+    report_path = output / "report.json"
+    raw = report_path.read_bytes()
+    report = json.loads(raw)
+    if report.get("complete") is not True or report.get("requestId") != request_id:
+        raise SystemExit("Scanner controller did not publish this request's complete receipt")
+    if report.get("bindings") != bindings or any(
+        hashlib.sha256(Path(file).read_bytes()).hexdigest() != digest for file, digest in bindings.items()
+    ):
+        raise SystemExit("Scanner receipt input bindings are stale or incomplete")
+    attempt = Path(report.get("attempt", ""))
+    if attempt.parent != Path(os.path.abspath(output)) or not attempt.name.startswith("run-"):
+        raise SystemExit("Scanner receipt has no owned fresh attempt")
+    if (attempt / "report.json").read_bytes() != raw:
+        raise SystemExit("Scanner accepted receipt differs from retained attempt")
+    published = report.get("publishedFiles", {})
+    if set(published) != set(SCANNER_PUBLISHED):
+        raise SystemExit("Scanner published file inventory is incomplete")
+    for name, digest in published.items():
+        if any(hashlib.sha256((folder / name).read_bytes()).hexdigest() != digest
+               for folder in (output, attempt)):
+            raise SystemExit("Scanner published file differs from accepted attempt")
+
+
 @timed("scanner")
 def verify_scanner(bundle, rust_env, temp):
     llbc = extract_fixture("scanner", bundle, rust_env, temp, ROOT / "src/scanner.rs")
@@ -188,9 +234,10 @@ def verify_scanner(bundle, rust_env, temp):
     unit = temp / "scanner-unit-llbc.mjs"
     manifest = ROOT / "scanner-scalar-unit.json"
     run([ROOT / "target/emitter/debug/scalar-unit-emit", "llbc", llbc, manifest, unit])
-    run(["node", "tools/scanner_unit.mjs", native, unit, baseline,
-         ROOT / "target/emitter/debug/scalar-unit-check", llbc, manifest,
-         ROOT / "target/scanner-unit-llbc"])
+    run_scanner_unit_stage(native, unit, baseline, ROOT / "target/emitter/debug/scalar-unit-check",
+                           llbc, manifest, ROOT / "target/scanner-unit-llbc", run)
+    run(["node", "tools/scanner_slice_refusals.mjs", ROOT / "target/emitter/debug/scalar-unit-emit",
+         llbc, manifest, temp / "scanner-slice-refusals", ROOT / "src/scanner.rs"])
     run(["python3", "tools/test_readable_order.py", ROOT / "target/emitter/debug/llbc-emit-js",
          llbc, shared_bindings, temp])
     order_llbc = extract_fixture("guard_order", bundle, rust_env, temp)
