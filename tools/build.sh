@@ -31,7 +31,7 @@ artifacts=(counter-aeneas.mjs counter-aeneas.d.mts counter-aeneas.json counter-u
     dom-checked.mjs todo-entry.mjs todo-app.mjs)
 (
     cd "$app"
-    node --test tools/lean_rejection.test.mjs
+    node --test tools/lean_rejection.test.mjs tools/aeneas_certificate.test.mjs
     lean -DwarningAsError=true --root=proof -o "$staged/CoreScalar.olean" proof/CoreScalar.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreRecords.olean" proof/CoreRecords.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \

@@ -528,3 +528,33 @@ translation-validation work are the next stage.
 axioms or `sorry`; its simulation theorem has an explicit commuting-transition
 hypothesis which the actual backend has not been proved to satisfy. Existing
 forward-only and default production output must remain byte identical.
+
+## Compositional exact-byte certificates
+
+Record-containing Aeneas units retain the same `json_matches` proposition:
+`documentWithRecords layouts declarations = include_str "unit.json"`.
+`AeneasEncoding.lean` supplies constructor encoder laws and a proof-construction
+helper. Generated postorder witnesses check each expression/tree's bytes once;
+parent witnesses rewrite checked child equalities. The final document proof
+rewrites those witnesses and compares character lists. String literals are
+changed to `String.ofList` using Lean's definitional-equality check; the helper
+does not replace the proposition with a hash, JSON round-trip or native oracle.
+The original logical encoders, extracted source statements and public compiler
+outputs remain unchanged. Scalar-only certificate generation retains its prior
+path. These witnesses increase generated certificate size in exchange for
+avoiding repeated whole-string reduction inside kernel equality checking.
+
+The motivation is a local resource regression in the original `by rfl` document
+proof: even a 1,000-character literal append could consume gigabytes. This is a
+proof-construction change, not a JavaScript performance optimization. The helper
+uses ordinary kernel-checked terms and reports standard Lean axioms; it adds no
+custom axiom, `sorry` or executable/native decision primitive. It does not close
+the extraction, JSON-reader, Core-lowering or ECMAScript proof gaps above.
+
+The build checks a 1,000-character concatenation under an explicit 4 GB Lean
+limit, Unicode, escaping and NUL, and rejects changed bytes and whitespace.
+Fresh record and empty-record tests separately check exact bytes and source
+identity. Matching forged trees update every affected byte witness; a control
+with source proofs removed must pass before the complete forged certificate is
+required to fail. Resource exhaustion or process termination never counts as a
+successful negative-proof check.
