@@ -56,6 +56,7 @@ export function requireAeneasExporterRejection(result,label,reason) {
       assert(Object.hasOwn(diagnostics,reason.reason),label+': unknown nominal metadata reason');
       expected=diagnostics[reason.reason];exact=true;break;
     }
+    case 'checked-arithmetic-u32': expected='checked arithmetic is currently limited to u32';exact=true;break;
     case 'unsupported-matcher-shape': expected='unsupported scalar matcher shape';exact=true;break;
     case 'public-product-signature': expected='public product signatures are outside current admission';exact=true;break;
     case 'nominal-unit-alias':

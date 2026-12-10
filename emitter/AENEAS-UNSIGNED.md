@@ -17,6 +17,43 @@ Checked arithmetic stays u32-only. Byte arithmetic refuses even in unused or
 unreachable functional branches; casts from/to signed, other-width or pointer
 scalars refuse.
 
+## Current isolated port (preparation only)
+
+This port starts at exact published proof-completion head `3c8b68c` plus the
+reviewed unsigned backend `ba6bdfa`. It cherry-picks only original PR64 commits
+`023f42e` and `547b1b9` (original parent `74eb8ab`). Original PR61 and old
+product/exporter-reuse ancestry are not imported. The Core U8/U32/Usize contracts
+and backend representations remain unchanged. This Aeneas stage admits only
+fixed U8/U32; usize remains refused because original Rust target provenance is
+unavailable. The retained Bits64 Core profile is irrelevant to admitted widths.
+
+The generic declaration/checker files are a separately owned, temporary PR61
+precursor dependency (patch SHA256
+`eb00e1c239ba735083736f033e5abede1cfb0010f3f924ac32d7ecc793db786e`).
+They must be integrated from the shared precursor before publication, not
+silently attributed to this frontend.
+
+Current preparation preserves products, registered nominal alias checks,
+focused return/fallback and profiling. The direct current
+`ExportAeneasScalar.lean` entry replaces the unavailable old compiled-run wrapper.
+Whole certificates require all 13 callee +13 source +JSON ledgers (27); the
+coherent byte-only control retains 13 callee +JSON (14) before a strict restored
+source-failure check. Admission checks use exact normal-exit1 diagnostics,
+fatal/process exclusions and paired absence before and after each fresh case.
+Each run has an immutable unique evidence directory. Browser inputs are selected
+from a completed native run report; certificate-only runs cannot publish them.
+
+The prepared browser inventory has **17** documents here (including synthetic
+Core unsigned and Aeneas source unsigned); the independent LLBC source port adds
+its own document later. This is inventory only, not a browser/full-gate pass.
+No current port Rust/Lean/native/browser/full verification has run. The combined
+light suite currently detects that the required new rejecting `Value.byte` case
+changes two handwritten loop-result adapter source identities. Historical
+receipts stay unchanged; fresh matching positive checks and exact negative
+captures are required before the current fixture can be updated. The controls
+below are historical cohorts with their original source identities and counts.
+The new guard-process/text tests are synthetic controls, not Lean proof evidence.
+
 ## Why usize remains refused
 
 Pinned Aeneas `Aeneas/Std/Scalar/Core.lean` defines unsigned pointer width using
@@ -28,7 +65,7 @@ here have fixed widths, so neither u8 nor u32 depends on that profile. A future
 usize stage needs explicit original target provenance and a justified connection
 to its functional scalar representation.
 
-## Completed bounded checks
+## Historical original PR64 bounded checks
 
 These results precede final dependency integration and the full merge gate:
 
@@ -62,7 +99,7 @@ successful cohort. The untrusted exporter cohort's diagnostic maximum RSS was
 about 5.51 GiB; Studio memory pressure stayed low and swap was zero. These are
 resource diagnostics, not 1/2/4-worker benchmark measurements.
 
-## Subsequent focused native/Core/Oxc cohort
+## Historical subsequent focused native/Core/Oxc cohort
 
 With exactly two explicitly temporary files copied from the frozen LLBC unsigned
 track (generic declarations and scalar diagnostic checker), the default source
@@ -80,7 +117,7 @@ This Studio job overlapped an unmeasured proof-tooling warmup. Its elapsed/resou
 diagnostics are not proof-worker performance evidence. Compiler/model settings
 were unchanged; no shared Lean dependency was rebuilt or modified.
 
-## Integration and current dependency
+## Historical original integration and dependency
 
 The patch is now rebased at `023f42ef0c6f69a8403348c56c32216a5693395b`
 on the published LLBC unsigned parent `74eb8ab`. The generic declaration printer
