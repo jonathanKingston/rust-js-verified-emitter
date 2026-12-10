@@ -409,6 +409,8 @@ mod tests {
             branches: vec![l::Block { statements: vec![] }],
         };
         let mut lower = Lower {
+            storage_plan: None,
+            type_only: false,
             slice_plan: byte_slices::Plan::default(),
             moved_vectors: super::moved_vectors::Plan::default(),
             records: &RecordContext::default(),

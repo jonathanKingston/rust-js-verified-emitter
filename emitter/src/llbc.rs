@@ -146,6 +146,10 @@ pub struct Attributes {
 
 #[derive(Deserialize)]
 pub struct Signature {
+    #[serde(default)]
+    pub is_unsafe: Value,
+    #[serde(default)]
+    pub abi: Value,
     pub is_variadic: bool,
     pub inputs: Vec<Untagged<Type>>,
     pub output: Untagged<Type>,
@@ -284,7 +288,7 @@ pub enum Type {
     TypeVar(#[allow(dead_code)] Value),
     Scalar(Scalar),
     Adt(Adt),
-    Ref(IgnoredAny, Box<Untagged<Type>>, Mutability),
+    Ref(Value, Box<Untagged<Type>>, Mutability),
     Array(Box<Untagged<Type>>, IgnoredAny, IgnoredAny),
     Slice(Box<Untagged<Type>>, Option<IgnoredAny>),
     #[serde(other)]

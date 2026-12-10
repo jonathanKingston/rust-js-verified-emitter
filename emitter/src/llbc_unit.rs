@@ -4,7 +4,7 @@ use crate::{
     llbc as l,
     scalar_core::{
         CallSignature, RecordContext, byte_slices, direct_call, fieldless_enums, lower_raw,
-        owned_text, scan_with, ty, vectors,
+        owned_text, scan_planned, storage, ty, vectors,
     },
 };
 use core_ir as c;
@@ -58,6 +58,26 @@ pub fn lower_unit(
         }
         order.push(matches[0].def_id);
     }
+    // Only selected roots that contain nominal record references enter the
+    // narrower capability planner. Ordinary scalar/slice/owned-text units keep
+    // their unchanged discovery and admission path.
+    fn record_reference(ty: &l::Type) -> bool {
+        matches!(ty,l::Type::Ref(_,inner,_) if matches!(inner.get(),l::Type::Adt(adt) if adt.builtin.is_none()))
+    }
+    let needs_storage=order.iter().any(|id| {
+        let declaration=declarations[id];
+        serde_json::from_value::<l::Body>(declaration.body.clone()).ok().is_some_and(|body| {
+            matches!(body,l::Body::Structured(body) if body.locals.locals.iter().any(|local|record_reference(local.ty.get())))
+        })
+    });
+    if needs_storage {
+        let plan = crate::llbc_storage_plan::analyze_for_lowering(source, &order)?;
+        records.storage_plans = plan
+            .functions
+            .into_iter()
+            .map(|p| (p.declaration, p))
+            .collect();
+    }
     let mut ids: BTreeMap<_, _> = order
         .iter()
         .enumerate()
@@ -73,7 +93,8 @@ pub fn lower_unit(
             .ok_or("unknown LLBC callee")?;
         if !declaration.item_meta.is_local
             || declaration.item_meta.is_extern
-            || declaration.src != "Normal"
+            || (declaration.src != "Normal"
+                && !records.storage_plans.contains_key(&declaration.def_id))
         {
             return Err("scalar Core requires local normal callees".into());
         }
@@ -82,12 +103,17 @@ pub fn lower_unit(
         else {
             return Err("scalar Core requires structured body".into());
         };
-        scan_with(&body.body, &records)?;
+        scan_planned(
+            &body.body,
+            &records,
+            records.storage_plans.contains_key(&declaration.def_id),
+        )?;
         fn discover(
             block: &l::Block,
             order: &mut Vec<l::Id>,
             ids: &mut BTreeMap<l::Id, c::FunctionId>,
             records: &RecordContext<'_>,
+            planned: bool,
         ) -> Result<()> {
             for statement in &block.statements {
                 match &statement.kind {
@@ -98,16 +124,20 @@ pub fn lower_unit(
                         {
                             continue;
                         }
-                        let id = direct_call(call)?;
+                        let id = if planned {
+                            storage::discover_call(call)?
+                        } else {
+                            direct_call(call)?
+                        };
                         if let std::collections::btree_map::Entry::Vacant(entry) = ids.entry(id) {
                             entry.insert(c::FunctionId(order.len()));
                             order.push(id);
                         }
                     }
-                    l::StatementKind::Loop(body) => discover(body, order, ids, records)?,
+                    l::StatementKind::Loop(body) => discover(body, order, ids, records, planned)?,
                     l::StatementKind::Switch(switch) => {
                         for branch in &switch.branches {
-                            discover(branch, order, ids, records)?;
+                            discover(branch, order, ids, records, planned)?;
                         }
                     }
                     _ => {}
@@ -115,7 +145,13 @@ pub fn lower_unit(
             }
             Ok(())
         }
-        discover(&body.body, &mut order, &mut ids, &records)?;
+        discover(
+            &body.body,
+            &mut order,
+            &mut ids,
+            &records,
+            records.storage_plans.contains_key(&declaration.def_id),
+        )?;
         index += 1;
     }
     let mut types = BTreeMap::new();
@@ -130,6 +166,11 @@ pub fn lower_unit(
         records: &mut RecordContext,
         pending: &mut Vec<l::Id>,
     ) -> Result<()> {
+        if !records.storage_plans.is_empty()
+            && let l::Type::Ref(_, inner, _) = t
+        {
+            return collect_type(inner.get(), types, records, pending);
+        }
         if let Some(element) = records.vectors.element(t)? {
             return collect_type(element.get(), types, records, pending);
         }
