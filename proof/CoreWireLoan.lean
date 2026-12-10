@@ -19,6 +19,10 @@ theorem version_skipped_when_disabled
   simp only [readVersion, alias, h]
   rfl
 
+theorem private_call_observes_original_identity {α : Type} (callee : Nat → α)
+    (token : Nat) : callee (alias (alias token)) = callee token := rfl
+
+#print axioms private_call_observes_original_identity
 #print axioms shared_reborrow_identity
 #print axioms version_skipped_when_disabled
 

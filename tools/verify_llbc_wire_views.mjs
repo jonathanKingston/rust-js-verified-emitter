@@ -5,15 +5,17 @@ import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {requireLeanRejection, requireProcessSuccess} from './lean_rejection.mjs';
 
-const [emitter, reference, source, native, stage] = process.argv.slice(2);
+const [emitter, reference, source, native, stage, route = 'inline'] = process.argv.slice(2);
+assert(['inline', 'call'].includes(route));
+const root = route === 'call' ? 'read_version_called' : 'read_version';
 assert(stage, 'expected EMITTER CORE-REFERENCE INPUT.llbc NATIVE STAGE');
 const out = mkdtempSync(join(stage, 'llbc-wire-'));
 const manifest = join(out, 'unit.json');
 const host = join(out, 'fixture-host.mjs');
 const bindings = join(out, 'bindings.json');
 writeFileSync(manifest, JSON.stringify({
-    roots: ['read_version'],
-    exports: [{name: 'read_version', function: 0}],
+    roots: [root],
+    exports: [{name: root, function: 0}],
     boundary: 'checked_rust_scalars',
 }));
 const table = {
@@ -41,8 +43,8 @@ requireProcessSuccess(generated, 'source wire fixture emission');
 assert.equal(generated.stderr, '');
 assert.equal(generated.stdout, '');
 assert.equal(readFileSync(join(out, 'unit.d.mts'), 'utf8'),
-    'type $Record0 = { "version": number; "enabled": boolean };\nexport function read_version(): number;\n');
-const {read_version} = await import(pathToFileURL(output));
+    `type $Record0 = { "version": number; "enabled": boolean };\nexport function ${root}(): number;\n`);
+const {[root]: read_version} = await import(pathToFileURL(output));
 const {install} = await import(pathToFileURL(host));
 const plain = [
     ['none', null, 23],
@@ -53,7 +55,7 @@ for (const [name, input, result] of plain) {
     install(input);
     assert.equal(read_version(), result);
     for (const [label, child] of [
-        ['native', run(native, [name])],
+        ['native', run(native, [name, route])],
         ['Core', run(reference, [source, manifest, bindings, name])],
     ]) {
         requireProcessSuccess(child, `${label} ${name}`);
@@ -81,14 +83,18 @@ for (const cause of [new TypeError('getter'), new RangeError('getter')]) {
 
 const original = JSON.parse(readFileSync(source, 'utf8'));
 const caseView = doc => {
-    const decl = doc.translated.fun_decls.find(f => f?.item_meta.name.at(-1).Ident?.[0] === 'read_version');
+    const declaration = name => doc.translated.fun_decls.find(f => f?.item_meta.name.at(-1).Ident?.[0] === name);
+    const decl = declaration(root);
     const choice = decl.body.Structured.body.statements.find(s => s.kind.Switch).kind.Switch;
     const statements = choice.branches.find(block => block.statements.some(s => s.kind.Assign?.[1]?.Ref)).statements;
     const borrows = statements.filter(s => s.kind.Assign?.[1]?.Ref).map(s => s.kind.Assign);
     const moved = statements.find(s => s.kind.Assign?.[1]?.Use).kind.Assign[1].Use[0].Move;
-    const checked = statements.find(s => s.kind.Assign?.[1]?.Use?.[0]?.Copy).kind.Assign;
+    const callee = route === 'call' ? declaration('selected') : null;
+    const call = callee ? statements.find(s => s.kind.Call).kind.Call : null;
+    const observations = callee ? callee.body.Structured.body.statements : statements;
+    const checked = observations.find(s => s.kind.Assign?.[1]?.Use?.[0]?.Copy).kind.Assign;
     assert.equal(borrows.length, 2);
-    return {borrows, moved, checked};
+    return {borrows, moved, checked, callee, call};
 };
 const controls = [
     ['mutable-borrow', 'checked wire records require a shared borrow', ({borrows}) => {
@@ -112,6 +118,23 @@ const controls = [
         checked[0] = structuredClone(checked[1].Use[0].Copy[0]);
     }],
 ];
+if (route === 'call') {
+    controls.push(
+        ['forged-call-region', 'wire call requires exact readonly body region instantiation', ({call}) => {
+            call.call.func.Regular.generics.regions[0].Body = 1000000;
+        }],
+        ['forged-callee-abi', 'wire callee requires one readonly late-bound region and an owned result', ({callee}) => {
+            callee.signature.abi = 'C';
+        }],
+        ['owned-instead-of-loan', 'wire call needs a matching shared local loan', ({call}) => {
+            const operand = call.call.args[0].Move;
+            operand.ty = structuredClone(operand.ty.Untagged.Ref[1]);
+        }],
+        ['added-unwind-effect', 'scalar Core refuses call unwind effects', ({call}) => {
+            call.on_unwind.statements.unshift({kind: 'UndefinedBehavior'});
+        }],
+    );
+}
 function refusal(label, result, absent, reason) {
     const expected = 'scalar unit refused: ' + reason;
     requireLeanRejection(result, label, expected);
@@ -138,4 +161,4 @@ refusal('changed authorization', emit(source, unavailable, altered), unavailable
 const noViews = join(out, 'no-wire-authorization.mjs');
 refusal('wire mode absent', emit(source, noViews, bindings, false), noViews,
     'storage plan requires u32/bool/unit or flat records');
-console.log(`LLBC wire views: ${plain.length} native/Core/Oxc cases, exact dynamic read order and exceptions, ${controls.length+2} source refusals`);
+console.log(`LLBC wire views (${route}): ${plain.length} native/Core/Oxc cases, exact dynamic read order and exceptions, ${controls.length+2} source refusals`);

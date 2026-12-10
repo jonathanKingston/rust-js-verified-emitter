@@ -19,5 +19,10 @@ pub fn open_saved(key: &str) -> Option<fixture::Saved> {
 }
 
 fn main() {
-    println!("{}", fixture::read_version());
+    let value = match std::env::args().nth(2).as_deref() {
+        Some("inline") => fixture::read_version(),
+        Some("call") => fixture::read_version_called(),
+        _ => panic!("unknown native wire fixture route"),
+    };
+    println!("{value}");
 }

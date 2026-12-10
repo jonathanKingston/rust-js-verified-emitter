@@ -5,8 +5,8 @@ use crate::{
     llbc as l,
     llbc_host_capabilities::ResolvedCapability,
     scalar_core::{
-        CallSignature, RecordContext, byte_slices, direct_call, fieldless_enums, host_calls,
-        lower_raw, optional_drops, owned_text, scan_with, storage, ty, vectors,
+        CallSignature, RecordContext, byte_slices, fieldless_enums, host_calls, lower_raw,
+        optional_drops, owned_text, scan_with, selected_call, ty, vectors, wire_views,
     },
 };
 use core_ir as c;
@@ -93,6 +93,9 @@ pub(crate) fn lower_hosted(
             }
             records.wire_records.insert(record.id);
         }
+    }
+    if !records.wire_records.is_empty() {
+        records.wire_callees = wire_views::callees(&declarations, &records);
     }
     let mut order = vec![];
     for root in roots {
@@ -198,11 +201,13 @@ pub(crate) fn lower_hosted(
                         {
                             continue;
                         }
-                        let id = if planned {
-                            storage::discover_call(call)?
-                        } else {
-                            direct_call(call, option_drops.call_has_empty_cleanup(call))?
-                        };
+                        let id = selected_call(
+                            call,
+                            records,
+                            option_drops.call_has_empty_cleanup(call),
+                            planned,
+                            None,
+                        )?;
                         if let std::collections::btree_map::Entry::Vacant(entry) = ids.entry(id) {
                             entry.insert(c::FunctionId(order.len()));
                             order.push(id);

@@ -56,6 +56,7 @@ pub(crate) struct RecordContext<'source> {
     pub option_declaration: Option<&'source l::TypeDeclaration>,
     pub option_drops: optional_drops::Intrinsics,
     pub wire_records: BTreeSet<l::Id>,
+    pub wire_callees: BTreeMap<l::Id, Result<wire_views::Callee>>,
     pub wire_fields: BTreeMap<(c::RecordId, usize), c::HostCapabilityId>,
     pub host_regions: BTreeMap<l::Id, usize>,
     pub host_signatures: BTreeMap<l::Id, host_calls::HostSignature>,
@@ -190,6 +191,23 @@ pub(crate) fn direct_call(call: &l::CallStatement, empty_cleanup: bool) -> Resul
     Ok(id)
 }
 
+pub(crate) fn selected_call(
+    call: &l::CallStatement,
+    records: &RecordContext<'_>,
+    empty_cleanup: bool,
+    storage: bool,
+    body_regions: Option<u64>,
+) -> Result<l::Id> {
+    if let Some(id) = wire_views::call(call, records, empty_cleanup, body_regions)? {
+        return Ok(id);
+    }
+    if storage {
+        storage::discover_call(call)
+    } else {
+        direct_call(call, empty_cleanup)
+    }
+}
+
 fn cleanup_free_call(call: &l::CallStatement) -> Result<()> {
     let Some((last, prefix)) = call.on_unwind.statements.split_last() else {
         return Err("scalar call requires explicit unwind resume".into());
@@ -237,7 +255,9 @@ pub(crate) fn lower_raw(
     records: &RecordContext,
 ) -> Result<c::Function> {
     let storage_plan = records.storage_plans.get(&decl.def_id);
-    if storage_plan.is_none() && records.shared_profile.is_some() {
+    if let Some(wire_callee) = records.wire_callees.get(&decl.def_id) {
+        wire_callee.as_ref().map_err(String::clone)?;
+    } else if storage_plan.is_none() && records.shared_profile.is_some() {
         byte_slices::source_regions(decl)?;
     } else if storage_plan.is_none() && decl.generics.values().any(|v| !v.is_empty()) {
         return Err("scalar Core refuses generics".into());
@@ -531,11 +551,13 @@ impl Lower<'_> {
             }
             return Ok((self.push(op, out), result));
         }
-        let source = if self.storage_plan.is_some() {
-            storage::discover_call(call)?
-        } else {
-            direct_call(call, self.option_drops.call_has_empty_cleanup(call))?
-        };
+        let source = selected_call(
+            call,
+            self.records,
+            self.option_drops.call_has_empty_cleanup(call),
+            self.storage_plan.is_some(),
+            Some(self.body_regions),
+        )?;
         self.check_unwind_storage(call)?;
         let calls = self.calls;
         let signature = calls
@@ -1489,11 +1511,13 @@ fn scan_at(
                     && byte_slices::intrinsic(call, intrinsics)?.is_none()
                     && host_calls::target(call, records)?.is_none()
                 {
-                    if storage {
-                        storage::discover_call(call)?;
-                    } else {
-                        direct_call(call, option_drops.call_has_empty_cleanup(call))?;
-                    }
+                    selected_call(
+                        call,
+                        records,
+                        option_drops.call_has_empty_cleanup(call),
+                        storage,
+                        None,
+                    )?;
                 }
             }
             l::StatementKind::Loop(body) => {

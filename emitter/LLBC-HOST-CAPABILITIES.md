@@ -27,8 +27,10 @@ owns its normalization checks.
 Wire views require the authorized producer, exact standard Option shape,
 matching local types, shared loans and bounded body regions. The source path
 refuses wire construction, mutable access and ordinary public wire signatures.
-Nested vector views, calls with wire borrows, cleanup of an owned structural
-payload and the shared full TodoMVC app remain open.
+A private Rust callee may consume one matching local shared wire loan with an
+exact readonly region instantiation and an owned return. Nested vector views,
+storage of owned structural payloads and their cleanup, and the shared full
+TodoMVC app remain open.
 
 Fresh pinned source fixtures compare native Rust, Core and emitted JavaScript.
 Separate tests run the actual checked browser producer and observe getters after

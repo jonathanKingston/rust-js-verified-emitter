@@ -161,6 +161,9 @@ time (
     node tools/verify_llbc_wire_views.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/examples/wire-view-reference" "$staged/wire-view.llbc" \
         "$staged/wire-view-native" "$staged"
+    node tools/verify_llbc_wire_views.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/examples/wire-view-reference" "$staged/wire-view.llbc" \
+        "$staged/wire-view-native" "$staged" call
     cp tools/wire_target_companion.mjs "$staged/wire-target-companion.mjs"
     wire_specifier=$(node -p 'require("node:url").pathToFileURL(process.argv[1]).href' "$staged/wire-target-companion.mjs")
     for route in forward dispatcher; do
