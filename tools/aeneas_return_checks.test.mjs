@@ -19,4 +19,10 @@ test('a separately proved true claim hitting depth is never false-claim evidence
  const r={status:1,signal:null,stdout:text,stderr:''},a={file,compiled,hasFile:()=>false};requireReflDepth(r,a);
  assert.throws(()=>requireReflDepth({...r,stdout:text.replace('maximum recursion depth has been reached','Tactic apply failed: could not unify the conclusion of the term')},a));
  assert.throws(()=>requireReflDepth({...r,status:0},a));
+ const extra=file+':17:2: error: internal exception: unsupportedSyntax\n';
+ const current=text.replace(file+':17:2: error: maximum',extra.repeat(3)+file+':17:2: error: maximum');
+ requireReflDepth({...r,stdout:current},a);
+ for(const count of [1,2,4])assert.throws(()=>requireReflDepth({...r,stdout:text.replace(file+':17:2: error: maximum',extra.repeat(count)+file+':17:2: error: maximum')},a));
+ assert.throws(()=>requireReflDepth({...r,stdout:current.replace('unsupportedSyntax','otherException')},a));
+ assert.throws(()=>requireReflDepth({...r,stdout:current.replace(':17:2: error: internal',':18:2: error: internal')},a));
 });
