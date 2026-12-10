@@ -34,9 +34,11 @@ not extracted scanner output. They cover both profiles, full-width bounds,
 noncoercion, ownership/scope, view identity, ordinary policy cases and error/
 read/RHS ordering. Core's immutable Arc byte model and live JavaScript views
 are not a completed representation/alias/heap/source/TypeFact/Oxc bridge.
-Only light formatting/scope checks have run on this component; compilation and
-behavioral/source acceptance await owner coordination and root review. No
-benchmark, performance policy or source preservation claim is made.
+The original component preparation began with light formatting/scope checks.
+Subsequent backend tests, strict lint and the actual-scanner consumer acceptance
+are separately attributed in BYTE-SLICE-ACCEPTANCE.json; the foundation-only
+emitter and fifteen-model checks are also recorded there. No benchmark or
+completed source-preservation claim is made.
 
 ## Dominating-bound reuse
 
