@@ -1,3 +1,4 @@
+import {requireClosedCompletion} from './aeneas_completion.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
@@ -27,29 +28,33 @@ test('each stale paired artifact refuses before a process can run',()=>{
 test('actual record harness mutation block selects unique full projections',()=>{
  const source=readFileSync(new URL('./aeneas_records.mjs',import.meta.url),'utf8');
  const body=source.slice(source.indexOf(' const changedLabels='),source.indexOf('\n}finally'));
- const execute=new Function('originalJSON','originalCert','doc','cert','replaceUnique','writeChanged','writeFileSync','rejectedLean','mutateCertificate','withoutSourceProofs','run','proofArgs','assert','leanEnv = {}',body);
+ const execute=new Function('originalJSON','originalCert','doc','cert','replaceUnique','writeChanged','writeFileSync','rejectedLean','mutateCertificate','withoutSourceProofs','spawnSync','proofArgs','assert','leanEnv','root','requireClosedCompletion',body);
  const dir=mkdtempSync(join(tmpdir(),'record-harness-'));const doc=join(dir,'unit.json'),cert=join(dir,'Artifact.lean');
- const originalJSON='{"records":[{"name":"count"}],"body":["field",1,0,["local",0]]}';const chars=text=>'(String.ofList ['+[...text].map(c=>'Char.ofNat '+c.codePointAt(0)).join(',')+'])';const originalCert='def program0 : Tree := (.ret (.field 1 0 (.local 0)))\ntheorem source_eq0 : True := by trivial\n#print axioms source_eq0\ntheorem bytes_chunk0 : encodeExpr (.field 1 0 (.local 0)) = '+chars('["field",1,0,["local",0]]')+' := by rfl\n';
+ const originalJSON='{"functions":[{}],"records":[{"name":"count"}],"body":["field",1,0,["local",0]]}';const chars=text=>'(String.ofList ['+[...text].map(c=>'Char.ofNat '+c.codePointAt(0)).join(',')+'])';const originalCert='theorem callee_eq0 : True := by trivial\n#print axioms callee_eq0\ndef program0 : Tree := (.ret (.field 1 0 (.local 0)))\ntheorem source_eq0 : True := by trivial\n#print axioms source_eq0\ntheorem bytes_chunk0 : encodeExpr (.field 1 0 (.local 0)) = '+chars('["field",1,0,["local",0]]')+' := by rfl\n';
  try{
   writeFileSync(doc,originalJSON);writeFileSync(cert,originalCert);const order=[];
-  execute(originalJSON,originalCert,doc,cert,replaceUnique,writeChanged,writeFileSync,()=>{order.push('rejection')},mutateCertificate,withoutSourceProofs,()=>{assert(!readFileSync(cert,'utf8').includes('theorem source_eq'));order.push('byte-positive')},[],assert);assert.deepEqual(order,['rejection','byte-positive','rejection']);
+  execute(originalJSON,originalCert,doc,cert,replaceUnique,writeChanged,writeFileSync,()=>{order.push('rejection')},mutateCertificate,withoutSourceProofs,()=>{assert(!readFileSync(cert,'utf8').includes('theorem source_eq'));order.push('byte-positive');return {status:0,signal:null,stdout:"'AeneasCallsArtifact.callee_eq0' depends on axioms: []\n'AeneasCallsArtifact.json_matches' depends on axioms: []\n",stderr:''}},[],assert,{},dir,requireClosedCompletion);assert.deepEqual(order,['rejection','byte-positive','rejection']);
+  writeFileSync(doc,originalJSON);writeFileSync(cert,originalCert);
+  assert.throws(()=>execute(originalJSON,originalCert,doc,cert,replaceUnique,writeChanged,writeFileSync,()=>{},mutateCertificate,withoutSourceProofs,()=>({status:0,signal:null,stdout:'out of memory',stderr:''}),[],assert,{},dir,requireClosedCompletion));
   for(const text of [originalJSON.replace('"name":"count"','"name":"missing"'),originalJSON+'"name":"count"']){
-   writeFileSync(doc,text);writeFileSync(cert,originalCert);assert.throws(()=>execute(text,originalCert,doc,cert,replaceUnique,writeChanged,writeFileSync,()=>assert.fail('rejection invoked without mutation'),mutateCertificate,withoutSourceProofs,()=>assert.fail('positive invoked without mutation'),[],assert));
+   writeFileSync(doc,text);writeFileSync(cert,originalCert);assert.throws(()=>execute(text,originalCert,doc,cert,replaceUnique,writeChanged,writeFileSync,()=>assert.fail('rejection invoked without mutation'),mutateCertificate,withoutSourceProofs,()=>assert.fail('positive invoked without mutation'),[],assert,{},dir,requireClosedCompletion));
   }
  }finally{rmSync(dir,{recursive:true,force:true})}
 });
 test('actual empty-tag harness scopes a complete function and program definition',()=>{
  const source=readFileSync(new URL('./empty_records.mjs',import.meta.url),'utf8');
  const body=source.slice(source.indexOf(" const entry=data.functions.find"),source.indexOf('\n}finally'));
- const execute=new Function('data','empty','other','originalDoc','originalCert','doc','cert','replaceUnique','writeChanged','spawnSync','env','root','requireKernelFalseClaim','assert','mutateProgramCertificate','withoutSourceProofs','run','proofArgs',body);
+ const execute=new Function('data','empty','other','originalDoc','originalCert','doc','cert','replaceUnique','writeChanged','spawnSync','env','root','requireKernelFalseClaim','assert','mutateProgramCertificate','withoutSourceProofs','run','proofArgs','requireClosedCompletion',body);
  const dir=mkdtempSync(join(tmpdir(),'empty-harness-'));const doc=join(dir,'unit.json'),cert=join(dir,'Artifact.lean');
  const data={functions:[{name:'EmptySource.empty',parameters:[],result:{record:0},body:['ret',['record',0,[]]]}]};const chars=text=>'(String.ofList ['+[...text].map(c=>'Char.ofNat '+c.codePointAt(0)).join(',')+'])';
- const originalDoc=JSON.stringify(data),originalCert='def program0 : Tree := (.ret (.record 0 []))\ntheorem source_eq0 : True := by trivial\n#print axioms source_eq0\ntheorem bytes_chunk0 : encodeExpr (.record 0 []) = '+chars('["record",0,[]]')+' := by rfl\ntheorem bytes_chunk1 : encode (.ret (.record 0 [])) = '+chars('["ret",["record",0,[]]]')+' := by rfl\ntheorem program_bytes0 : encode program0 = '+chars('["ret",["record",0,[]]]')+' := by simpa only [program0] using bytes_chunk1\n';
+ const originalDoc=JSON.stringify(data),originalCert='theorem callee_eq0 : True := by trivial\n#print axioms callee_eq0\ndef program0 : Tree := (.ret (.record 0 []))\ntheorem source_eq0 : True := by trivial\n#print axioms source_eq0\ntheorem bytes_chunk0 : encodeExpr (.record 0 []) = '+chars('["record",0,[]]')+' := by rfl\ntheorem bytes_chunk1 : encode (.ret (.record 0 [])) = '+chars('["ret",["record",0,[]]]')+' := by rfl\ntheorem program_bytes0 : encode program0 = '+chars('["ret",["record",0,[]]]')+' := by simpa only [program0] using bytes_chunk1\n';
  try{
   writeFileSync(doc,originalDoc);writeFileSync(cert,originalCert);let checks=0;
-  let positives=0;execute(data,0,1,originalDoc,originalCert,doc,cert,replaceUnique,writeChanged,()=>({}),{},dir,()=>checks++,assert,mutateProgramCertificate,withoutSourceProofs,()=>{assert(!readFileSync(cert,'utf8').includes('theorem source_eq'));positives++},[]);assert.equal(checks,1);assert.equal(positives,1);
+  let positives=0;execute(data,0,1,originalDoc,originalCert,doc,cert,replaceUnique,writeChanged,()=>{if(positives===0){assert(!readFileSync(cert,'utf8').includes('theorem source_eq'));positives++;return {status:0,signal:null,stdout:"'AeneasCallsArtifact.callee_eq0' depends on axioms: []\n'AeneasCallsArtifact.json_matches' depends on axioms: []\n",stderr:''};}return {status:1,signal:null,stdout:'',stderr:'error: type mismatch'}}, {},dir,()=>checks++,assert,mutateProgramCertificate,withoutSourceProofs,()=>assert.fail('old positive helper used'),[],requireClosedCompletion);assert.equal(checks,1);assert.equal(positives,1);
   writeFileSync(doc,originalDoc);writeFileSync(cert,originalCert);
-  assert.throws(()=>execute(data,0,1,originalDoc,originalCert+'\n'+originalCert,doc,cert,replaceUnique,writeChanged,()=>assert.fail('process invoked after ambiguous mutation'),{},dir,()=>{},assert,mutateProgramCertificate,withoutSourceProofs,()=>assert.fail('positive invoked after ambiguous mutation'),[]));
+  assert.throws(()=>execute(data,0,1,originalDoc,originalCert,doc,cert,replaceUnique,writeChanged,()=>({status:0,signal:null,stdout:'',stderr:'internal Lean error'}),{},dir,()=>assert.fail('source rejection reached after failed positive'),assert,mutateProgramCertificate,withoutSourceProofs,()=>assert.fail('old positive helper used'),[],requireClosedCompletion));
+  writeFileSync(doc,originalDoc);writeFileSync(cert,originalCert);
+  assert.throws(()=>execute(data,0,1,originalDoc,originalCert+'\n'+originalCert,doc,cert,replaceUnique,writeChanged,()=>assert.fail('process invoked after ambiguous mutation'),{},dir,()=>{},assert,mutateProgramCertificate,withoutSourceProofs,()=>assert.fail('positive invoked after ambiguous mutation'),[],requireClosedCompletion));
  }finally{rmSync(dir,{recursive:true,force:true})}
 });
 test('historical exporter receipts retain exact stream hashes and nominal source binding',async()=>{

@@ -1,3 +1,4 @@
+import {requireClosedCompletion} from './aeneas_completion.mjs';
 // Fresh Rust -> Aeneas -> certified functional records -> Core -> Oxc.
 import {execFileSync,spawnSync} from 'node:child_process';
 import {mkdirSync,writeFileSync,readFileSync,copyFileSync,rmSync} from 'node:fs';
@@ -25,7 +26,7 @@ const exporter=join(root,'proof/RunAeneasScalar.lean');
 const proofArgs=['-j1','-M4096','-DElab.async=false','-DwarningAsError=true'];
 const exportArgs=['-DwarningAsError=true','--run',exporter,'Records','RecordSource.snapshot,RecordSource.rewrite',doc,cert,'unit.json','--closed-calls'];
 run('lean',exportArgs,leanEnv);
-run('lean',[...proofArgs,cert],leanEnv);
+{const checked=spawnSync('lean',[...proofArgs,cert],{cwd:root,env:leanEnv,encoding:'utf8'});requireClosedCompletion(checked,readFileSync(cert,'utf8'),'Whole record certificate',JSON.parse(readFileSync(doc,'utf8')).functions.length);process.stdout.write(checked.stdout);}
 const originalJSON=readFileSync(doc,'utf8'),originalCert=readFileSync(cert,'utf8');
 function rejectedLean(file){
  const result=spawnSync('lean',[...proofArgs,file],{cwd:root,env:leanEnv,encoding:'utf8'});
@@ -48,7 +49,9 @@ try{
  const bytesOnly=withoutSourceProofs(changedCert);
  writeChanged(doc,originalJSON,changedJSON,'record projection JSON');
  writeChanged(cert,originalCert,bytesOnly,'record projection byte-only certificate');
- run('lean',[...proofArgs,cert],leanEnv);
+ const byteControl=spawnSync('lean',[...proofArgs,cert],{cwd:root,env:leanEnv,encoding:'utf8'});
+ requireClosedCompletion(byteControl,bytesOnly,'Record coherent byte-only control',JSON.parse(originalJSON).functions.length,'callee-only');
+ process.stdout.write(byteControl.stdout);process.stderr.write(byteControl.stderr);
  writeChanged(cert,bytesOnly,changedCert,'record projection source certificate');
  rejectedLean(cert);
 }finally{writeFileSync(doc,originalJSON);writeFileSync(cert,originalCert)}

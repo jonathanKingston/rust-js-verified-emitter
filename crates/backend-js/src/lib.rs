@@ -1,6 +1,8 @@
 //! Typed Core → restricted builders → Oxc backend, still opt-in.
 //! Complete units include checked primitive public boundaries; standalone
 //! private kernels require their caller to supply admission.
+mod unsigned;
+
 use core_ir::{
     Arithmetic, BlockId, Operation, Overflow, RecordLayout, Terminator, Type, UInt,
     ValidatedFunction, Value, ValueId,
@@ -144,7 +146,7 @@ pub struct PrivateScalarModule {
     pub module: GeneratedModule,
     pub entry_name: String,
 }
-/// u32/Boolean/Unit control; callers supply the public boundary.
+/// Unsigned/Boolean/Unit control; callers supply the canonical private boundary.
 pub fn lower_scalar_private(
     function: &ValidatedFunction,
 ) -> Result<PrivateScalarModule, LoweringError> {
@@ -170,7 +172,7 @@ fn scalar_into(
     use core_ir::{Comparison, Type};
     let ir = function.ir();
     let accepted = |t: Type| {
-        matches!(t, Type::Unit | Type::Bool | Type::UInt(UInt::U32))
+        matches!(t, Type::Unit | Type::Bool | Type::UInt(_))
             || matches!(t, Type::Record(id) if id.0 < records.len())
     };
     if !accepted(ir.result) || ir.parameters.iter().any(|t| !accepted(*t)) {
@@ -178,7 +180,8 @@ fn scalar_into(
     }
     let mut add = false;
     let mut sub = false;
-    for b in &ir.blocks {
+    let mut casts = std::collections::BTreeSet::new();
+    for (index, b) in ir.blocks.iter().enumerate() {
         if b.parameters.iter().any(|(_, ty)| !accepted(*ty)) {
             return Err(LoweringError::UnsupportedSignature);
         }
@@ -190,10 +193,19 @@ fn scalar_into(
                 Operation::Call { .. } if links.is_some() => {}
                 Operation::Literal(Value::Unit)
                 | Operation::Literal(Value::Bool(_))
-                | Operation::Literal(Value::UInt { ty: UInt::U32, .. })
+                | Operation::Literal(Value::UInt { .. })
                 | Operation::Copy(_)
                 | Operation::Not(_) => {}
                 Operation::Compare { ty, .. } if accepted(ty) => {}
+                Operation::Cast { value, target } => {
+                    let Some(Type::UInt(source)) = function.value_type(BlockId(index), value)
+                    else {
+                        unreachable!("validated unsigned cast fact");
+                    };
+                    if let Some(kind) = unsigned::cast_kind(source, target, function.profile()) {
+                        casts.insert(kind);
+                    }
+                }
                 Operation::Binary {
                     ty: UInt::U32,
                     op: Arithmetic::Add,
@@ -255,6 +267,12 @@ fn scalar_into(
             ));
             helpers.insert(subtract, f);
         }
+    }
+    let mut cast_helpers = BTreeMap::new();
+    for kind in casts {
+        let symbol = m.symbol("unsignedCast")?;
+        decls.push(unsigned::cast_helper(m, &symbol, kind)?);
+        cast_helpers.insert(kind, symbol);
     }
     // Keep the established forward-only output byte stable. Functions with a
     // backward edge use a local dispatch loop, never recursive block calls.
@@ -347,9 +365,22 @@ fn scalar_into(
                     )
                 }
                 Operation::Literal(Value::Unit) => Expr::unit(),
-                Operation::Literal(Value::UInt { value, .. }) => Expr::number(value)?,
+                Operation::Literal(Value::UInt { value, .. }) => unsigned::literal(value)?,
                 Operation::Literal(Value::Bool(b)) => Expr::boolean(b),
                 Operation::Copy(v) => Expr::local(&vars[&v]),
+                Operation::Cast { value, target } => {
+                    let Some(Type::UInt(source)) = function.value_type(BlockId(index), value)
+                    else {
+                        unreachable!("validated unsigned cast fact");
+                    };
+                    match unsigned::cast_kind(source, target, function.profile()) {
+                        None => Expr::local(&vars[&value]),
+                        Some(kind) => Expr::call(
+                            Expr::local(&cast_helpers[&kind]),
+                            vec![Expr::local(&vars[&value])],
+                        ),
+                    }
+                }
                 Operation::Not(v) => {
                     Expr::binary(Binary::Equal, Expr::local(&vars[&v]), Expr::boolean(false))
                 }
@@ -477,6 +508,21 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
         vec![b.clone()],
         vec![Stmt::check_bool(&b)],
     ));
+    let mut unsigned_guards = BTreeMap::new();
+    for export in unit.exports() {
+        let function = &unit.functions()[export.function.0];
+        for ty in &function.ir().parameters {
+            let Type::UInt(ty @ (UInt::U8 | UInt::Usize)) = *ty else {
+                continue;
+            };
+            let kind = unsigned::guard_kind(ty, unit.profile());
+            if let std::collections::btree_map::Entry::Vacant(entry) = unsigned_guards.entry(kind) {
+                let symbol = m.symbol("checkUnsigned")?;
+                decls.push(unsigned::guard_helper(&mut m, &symbol, kind)?);
+                entry.insert(symbol);
+            }
+        }
+    }
     let has_calls = unit.functions().iter().any(|f| {
         f.ir().blocks.iter().any(|b| {
             b.instructions
@@ -485,7 +531,7 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
         })
     });
     let accepted = |ty: Type| {
-        matches!(ty, Type::Unit | Type::Bool | Type::UInt(UInt::U32))
+        matches!(ty, Type::Unit | Type::Bool | Type::UInt(_))
             || matches!(ty,Type::Record(id) if id.0<unit.records().len())
     };
     if unit
@@ -560,23 +606,33 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
         let entry = m.symbol("entry")?;
         let mut params = vec![];
         let mut body = vec![];
+        let mut arguments = vec![];
         for ty in &ir.parameters {
             let p = m.symbol("argument")?;
             let guard = match ty {
                 core_ir::Type::UInt(UInt::U32) => &check_u32,
                 core_ir::Type::Bool => &check_bool,
+                core_ir::Type::UInt(ty @ (UInt::U8 | UInt::Usize)) => {
+                    let kind = unsigned::guard_kind(*ty, unit.profile());
+                    let normalized = m.symbol("normalized")?;
+                    body.push(Stmt::constant(
+                        &normalized,
+                        Expr::call(Expr::local(&unsigned_guards[&kind]), vec![Expr::local(&p)]),
+                    ));
+                    arguments.push(Expr::local(&normalized));
+                    params.push(p);
+                    continue;
+                }
                 _ => return Err(LoweringError::UnsupportedSignature),
             };
             body.push(Stmt::expression(Expr::call(
                 Expr::local(guard),
                 vec![Expr::local(&p)],
             )));
+            arguments.push(Expr::local(&p));
             params.push(p);
         }
-        let result = Expr::call(
-            Expr::local(&entries[export.function.0]),
-            params.iter().map(Expr::local).collect(),
-        );
+        let result = Expr::call(Expr::local(&entries[export.function.0]), arguments);
         let result = if let Type::Record(id) = ir.result {
             Expr::call(Expr::local(&conversions[id.0]), vec![result])
         } else {

@@ -132,7 +132,7 @@ python3 tools/validate.py rust --crate ast     # restricted builders / Oxc
 python3 tools/validate.py rust --crate core    # validator / interpreter
 python3 tools/validate.py rust --crate js      # Core-to-Oxc lowering
 python3 tools/validate.py rust --crate emitter
-python3 tools/validate.py lean-models          # nine fresh Core/model checks
+python3 tools/validate.py lean-models          # ten fresh Core/model checks
 
 # Each integration command first runs the existing full build, including proofs.
 # This is deliberately slower than unit checks: there is no stale-build bypass.
@@ -148,7 +148,7 @@ python3 tools/verify.py --aeneas-dir "$AENEAS_DIR" --chrome "$CHROME" \
 python3 -m unittest discover -s tools -p test_validation_tooling.py -v
 ```
 
-`lean-models` compiles CoreScalar, CoreInitialization, CoreRecords,
+`lean-models` compiles CoreScalar, CoreUnsignedValues, CoreInitialization, CoreRecords,
 CoreRecordPaths, CoreCalls, CoreControl, ScalarCallLinking, CoreAddJs and CoreScalarJs in
 order into a fresh temporary directory. It does not check Aeneas source/byte
 certificates, extraction or browsers. Each focused success explicitly identifies
@@ -186,6 +186,28 @@ Timings describe validation overhead, not generated-program performance.
 
 Cold/warm CI savings have not been benchmarked. The phase measurements should guide
 any later incremental Lean build or bounded parallelism work.
+
+### Per-command diagnostic profiles
+
+The complete Linux gate exports `VALIDATION_PROFILE_JSONL` and preserves the
+append-only schema-1 `certificate-timings.jsonl` with its normal verification log.
+The source-certificate phase wraps each existing top-level Lean/Node/Python
+command without changing its arguments, order, working directory or environment.
+Compilation-unit successful subprocess calls also record durations. Expected
+kernel/exporter/compiler refusals time the entire strict helper, including its
+pre/post artifact-absence checks. A passed refusal row means the intended strict
+rejection and all applicable absence checks completed; resource/process errors,
+wrong diagnostics and artifact violations record failure and propagate. The
+underlying guards and process results are unchanged. Parent/child durations
+overlap and must not be summed. These records are diagnostics and never replace
+a proof, admission check or subprocess result. The wrapper accepts an argument
+array, never a shell expression, and preserves normal failure and signal identity.
+
+This ports only the remaining profiling portion of original PR #51 (`0cdeeb6`);
+its compositional closed-call byte witnesses and coherent-forgery controls already
+landed through the compiler stack, and PR #77 separately landed the PR #48 tooling.
+No new timing comparison or current compiler performance improvement is claimed.
+No compiler/model/runtime source, proof budget or cache policy changes here.
 
 ## Fresh compiled Aeneas exporter and bounded batches
 

@@ -77,3 +77,37 @@ test('normal process success cannot replace the complete three-entry logical rep
  for(const results of[null,{},[],report.slice(0,2),[...report,positive],[positive,positive,positive],[positive,missing], [positive,missing,{exit_code:0,error:'maximum memory'}],[positive,{...missing,exit_code:'1'},positive],[positive,{...missing,status:1},positive]])assert.throws(()=>requireThreeRequestReport(results,requests,'missing-constant'));
  assert.throws(()=>requireThreeRequestReport(report,requests.slice(0,2),'missing-constant'));
 });
+
+// Exercise the actual reuse positive block with the shared completion guards;
+// these are mocked-process wiring tests, not Lean proof evidence.
+import {runInNewContext} from 'node:vm';
+import {requireSingleCompletion,requireClosedCompletion} from './aeneas_completion.mjs';
+function completionFixture(count=1,closed=false){
+ const namespace=closed?'AeneasCallsArtifact':'AeneasScalarArtifact';
+ const names=closed?Array.from({length:count},(_,i)=>['callee_eq'+i,'source_eq'+i]).flat():['source_eq','json_matches'];
+ let certificate='namespace '+namespace+'\n';
+ for(const name of names)certificate+='theorem '+name+' : True := by trivial\n#print axioms '+name+'\n';
+ if(closed)certificate+='theorem json_matches : True := by trivial\nend '+namespace+'\n#print axioms '+namespace+'.json_matches\n';
+ else certificate+='end '+namespace+'\n';
+ const stdout=[...names,...(closed?['json_matches']:[])].map(name=>"'"+namespace+'.'+name+"' depends on axioms: [propext]\n").join('');
+ return{certificate,result:{status:0,signal:null,stdout,stderr:''}};
+}
+function positiveBlock(){
+ const source=readFileSync(new URL('./exporter_reuse.mjs',import.meta.url),'utf8');
+ const start=source.indexOf(" const checked=spawnSync('lean',");assert(start>=0);
+ return source.slice(start,source.indexOf('\n}',start));
+}
+function runPositive({closed=false,count=1,certificate,result}={}){
+ const fixture=completionFixture(count,closed);let calls=0;
+ const context={spawnSync:(command,args,options)=>{calls++;assert.equal(command,'lean');assert.deepEqual(Array.from(args).slice(0,4),['-j1','-M4096','-DElab.async=false','-DwarningAsError=true']);return result??fixture.result;},requests:[['Source','root','out.json','Out.lean']],i:0,flags:closed?['--closed-calls']:[],cert:certificate??fixture.certificate,doc:JSON.stringify({functions:Array.from({length:count},()=>({}))}),requireSingleCompletion,requireClosedCompletion,process:{stdout:{write(){}}}};
+ runInNewContext(positiveBlock(),context);assert.equal(calls,1);
+}
+test('reuse single positives use the shared two-claim guard, including final JSON',()=>{
+ runPositive();const f=completionFixture();
+ for(const result of[{...f.result,stdout:''},{...f.result,stdout:f.result.stdout.split('\n').filter(l=>!l.includes('.json_matches')).join('\n')},{...f.result,stdout:'',stderr:f.result.stdout},{...f.result,stdout:f.result.stdout+'sorryAx'},{...f.result,stderr:'out-of-memory'}])assert.throws(()=>runPositive({result}));
+});
+test('reuse closed positives bind the shared full inventory to explicit JSON function count',()=>{
+ runPositive({closed:true,count:2});const f=completionFixture(2,true);
+ assert.throws(()=>runPositive({closed:true,count:1,certificate:f.certificate,result:f.result}));
+ for(const kind of ['callee_eq1','source_eq0','json_matches'])assert.throws(()=>runPositive({closed:true,count:2,result:{...f.result,stdout:f.result.stdout.split('\n').filter(l=>!l.includes('.'+kind+"'")).join('\n')}}));
+});

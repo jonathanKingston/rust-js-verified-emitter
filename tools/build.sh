@@ -2,8 +2,9 @@
 set -euo pipefail
 
 app=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-node --test "$app/tools/lean_rejection.test.mjs" "$app/tools/record_rejection_checks.test.mjs" "$app/tools/aeneas_certificate.test.mjs" "$app/tools/loop_rejection_checks.test.mjs" "$app/tools/closed_call_certificate.test.mjs" "$app/tools/aeneas_loop_rejections.test.mjs" "$app/tools/loop_certificate.test.mjs" "$app/tools/product_certificate.test.mjs" "$app/tools/product_alias_checks.test.mjs" "$app/tools/exporter_reuse.test.mjs"
+node --test "$app/tools/aeneas_return_checks.test.mjs" "$app/tools/aeneas_completion.test.mjs" "$app/tools/lean_rejection.test.mjs" "$app/tools/record_rejection_checks.test.mjs" "$app/tools/aeneas_certificate.test.mjs" "$app/tools/loop_rejection_checks.test.mjs" "$app/tools/closed_call_certificate.test.mjs" "$app/tools/aeneas_loop_rejections.test.mjs" "$app/tools/loop_certificate.test.mjs" "$app/tools/product_certificate.test.mjs" "$app/tools/product_alias_checks.test.mjs" "$app/tools/exporter_reuse.test.mjs"
 python3 "$app/tools/test_verify_refusals.py"
+python3 "$app/tools/test_refusal_timings.py"
 python3 "$app/tools/test_pr28_rejections.py"
 python3 "$app/tools/test_ready_batch_rejections.py"
 python3 "$app/tools/test_closed_call_rejections.py"
@@ -33,6 +34,8 @@ TIMEFORMAT="[validation] build core models and runtime: %3R s"
 time (
     cd "$app"
     lean -DwarningAsError=true --root=proof -o "$staged/CoreScalar.olean" proof/CoreScalar.lean
+    LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
+        lean -DwarningAsError=true --root=proof -o "$staged/CoreUnsignedValues.olean" proof/CoreUnsignedValues.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreInitialization.olean" proof/CoreInitialization.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreRecords.olean" proof/CoreRecords.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
@@ -86,6 +89,11 @@ time (
     mkdir -p "$app/target/browser-fixtures"
     cargo run --quiet --locked --manifest-path crates/backend-js/Cargo.toml \
         --target-dir "$app/target/lint" --example cycles > "$app/target/browser-fixtures/core-cycles.mjs"
+    for unsigned_profile in 32 64; do
+        cargo run --quiet --locked --manifest-path crates/backend-js/Cargo.toml \
+            --target-dir "$app/target/lint" --example unsigned-values -- "$unsigned_profile" \
+            > "$app/target/browser-fixtures/core-unsigned${unsigned_profile}.mjs"
+    done
     emitter="$app/target/emitter/debug/llbc-emit-js"
     "$emitter" "$staged/counter.llbc" "$staged/counter.mjs" bindings.json
     "$emitter" "$staged/counter.llbc" "$staged/counter-core.mjs" core-counter-bindings.json
@@ -121,48 +129,52 @@ time (
     cd "$aeneas/backends/lean"
     lake env bash -c '
         set -euo pipefail
+        validation_app=$2
+        check() { python3 "$validation_app/tools/validation_timing.py" -- "$@"; }
         export LEAN_PATH="$1${LEAN_PATH:+:$LEAN_PATH}"
-        lean -DwarningAsError=true --root="$1" -o "$1/Counter.olean" "$1/Counter.lean"
-        lean -DwarningAsError=true --root="$1" -o "$1/Scanner.olean" "$1/Scanner.lean"
-        lean -DwarningAsError=true --root="$2/proof" "$2/proof/ScannerBounds.lean"
-        lean -DwarningAsError=true --root="$2/proof" -o "$1/Bounded.olean" "$2/proof/Bounded.lean"
-        lean -DwarningAsError=true --root="$2/proof" -o "$1/CounterValidation.olean" "$2/proof/CounterValidation.lean"
-        lean -DwarningAsError=true --run "$2/proof/ValidateCounterMain.lean" \
+        check lean -DwarningAsError=true --root="$1" -o "$1/Counter.olean" "$1/Counter.lean"
+        check lean -DwarningAsError=true --root="$1" -o "$1/Scanner.olean" "$1/Scanner.lean"
+        check lean -DwarningAsError=true --root="$2/proof" "$2/proof/ScannerBounds.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/Bounded.olean" "$2/proof/Bounded.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/CounterValidation.olean" "$2/proof/CounterValidation.lean"
+        check lean -DwarningAsError=true --run "$2/proof/ValidateCounterMain.lean" \
             "$1/dist/counter.mjs" "$1/proof/generated/CounterArtifact.lean"
-        lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/CounterArtifact.lean"
-        python3 "$2/tools/test_validation.py" "$1/dist/counter.mjs" "$2/proof/ValidateCounterMain.lean"
-        lean -DwarningAsError=true --root="$2/proof" -o "$1/ScalarCounterSyntax.olean" "$2/proof/ScalarCounterSyntax.lean"
-        lean -DwarningAsError=true --root="$2/proof" -o "$1/CoreCounterValidation.olean" "$2/proof/CoreCounterValidation.lean"
-        lean -DwarningAsError=true --run "$2/proof/ValidateCoreCounterMain.lean" \
+        check lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/CounterArtifact.lean"
+        check python3 "$2/tools/test_validation.py" "$1/dist/counter.mjs" "$2/proof/ValidateCounterMain.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/ScalarCounterSyntax.olean" "$2/proof/ScalarCounterSyntax.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/CoreCounterValidation.olean" "$2/proof/CoreCounterValidation.lean"
+        check lean -DwarningAsError=true --run "$2/proof/ValidateCoreCounterMain.lean" \
             "$1/dist/counter-core.mjs" "$1/proof/generated/CoreCounterArtifact.lean"
-        lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/CoreCounterArtifact.lean"
-        python3 "$2/tools/test_core_counter_validation.py" "$1/dist/counter-core.mjs" "$2/proof/ValidateCoreCounterMain.lean"
-        lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasNominal.olean" "$2/proof/AeneasNominal.lean"
-        lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasScalar.olean" "$2/proof/AeneasScalar.lean"
-        lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasEncoding.olean" "$2/proof/AeneasEncoding.lean"
-        node "$2/tools/aeneas_encoding.mjs" "$1" "$2"
-        lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasLoopState.olean" "$2/proof/AeneasLoopState.lean"
-        lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasLoopResult.olean" "$2/proof/AeneasLoopResult.lean"
-        node "$2/tools/aeneas_loop_state.mjs" "$1" "$2" "$3"
-        lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasCalls.olean" "$2/proof/AeneasCalls.lean"
-        lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasFunctionalLoops.olean" "$2/proof/AeneasFunctionalLoops.lean"
-        lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasScalarTactics.olean" "$2/proof/AeneasScalarTactics.lean"
-        lean -DwarningAsError=true --root="$2/proof" -o "$1/ExportAeneasScalar.olean" "$2/proof/ExportAeneasScalar.lean"
-        node "$2/tools/aeneas_loop_export.mjs" "$1" "$2"
-        lean -DwarningAsError=true --run "$2/proof/RunAeneasScalar.lean" Counter CounterModel.update_count \
+        check lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/CoreCounterArtifact.lean"
+        check python3 "$2/tools/test_core_counter_validation.py" "$1/dist/counter-core.mjs" "$2/proof/ValidateCoreCounterMain.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasNominal.olean" "$2/proof/AeneasNominal.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasScalar.olean" "$2/proof/AeneasScalar.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasEncoding.olean" "$2/proof/AeneasEncoding.lean"
+        check node "$2/tools/aeneas_encoding.mjs" "$1" "$2"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasLoopState.olean" "$2/proof/AeneasLoopState.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasLoopResult.olean" "$2/proof/AeneasLoopResult.lean"
+        check node "$2/tools/aeneas_loop_state.mjs" "$1" "$2" "$3"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasCalls.olean" "$2/proof/AeneasCalls.lean"
+        check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasFunctionalLoops.olean" "$2/proof/AeneasFunctionalLoops.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasScalarTactics.olean" "$2/proof/AeneasScalarTactics.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/ExportAeneasScalar.olean" "$2/proof/ExportAeneasScalar.lean"
+        check node "$2/tools/aeneas_return_checks.mjs" "$1" "$2"
+        check node "$2/tools/aeneas_single_checks.mjs" "$1" "$2"
+        check node "$2/tools/aeneas_loop_export.mjs" "$1" "$2"
+        check lean -DwarningAsError=true --run "$2/proof/RunAeneasScalar.lean" Counter CounterModel.update_count \
             "$1/dist/counter-aeneas.json" "$1/proof/generated/AeneasScalarArtifact.lean" ../../dist/counter-aeneas.json
-        lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/AeneasScalarArtifact.lean"
+        check node "$2/tools/aeneas_completion.mjs" --single "$1/proof/generated/AeneasScalarArtifact.lean"
         "$2/target/emitter/debug/scalar-unit-emit" aeneas "$1/dist/counter-aeneas.json" "$2/aeneas-counter-unit.json" "$1/dist/counter-aeneas.mjs"
-        lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasCounterValidation.olean" "$2/proof/AeneasCounterValidation.lean"
-        lean -DwarningAsError=true --run "$2/proof/ValidateAeneasCounterMain.lean" \
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasCounterValidation.olean" "$2/proof/AeneasCounterValidation.lean"
+        check lean -DwarningAsError=true --run "$2/proof/ValidateAeneasCounterMain.lean" \
             "$1/dist/counter-aeneas.mjs" "$1/proof/generated/AeneasCounterArtifact.lean"
-        lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/AeneasCounterArtifact.lean"
-        python3 "$2/tools/test_aeneas_counter_validation.py" "$1/dist/counter-aeneas.mjs" "$2/proof/ValidateAeneasCounterMain.lean"
-        python3 "$2/tools/verify_compilation_unit.py" "$1" "$2" "$3"
-        node "$2/tools/export_names.mjs" "$1" "$2"
-        node "$2/tools/aeneas_records.mjs" "$1" "$2" "$3"
-        node "$2/tools/empty_records.mjs" "$1" "$2" "$3"
-        node "$2/tools/llbc_loops.mjs" "$1" "$2" "$3"
+        check lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/AeneasCounterArtifact.lean"
+        check python3 "$2/tools/test_aeneas_counter_validation.py" "$1/dist/counter-aeneas.mjs" "$2/proof/ValidateAeneasCounterMain.lean"
+        check python3 "$2/tools/verify_compilation_unit.py" "$1" "$2" "$3"
+        check node "$2/tools/export_names.mjs" "$1" "$2"
+        check node "$2/tools/aeneas_records.mjs" "$1" "$2" "$3"
+        check node "$2/tools/empty_records.mjs" "$1" "$2" "$3"
+        check node "$2/tools/llbc_loops.mjs" "$1" "$2" "$3"
 
     ' _ "$staged" "$app" "$aeneas"
 )

@@ -1,3 +1,4 @@
+import {requireClosedCompletion} from './aeneas_completion.mjs';
 // Actual extracted source -> certified functional loops -> Core -> Oxc.
 // No synthetic JSON or handwritten target adapter is used for the positive path.
 import assert from 'node:assert/strict';
@@ -5,7 +6,7 @@ import {execFileSync,spawnSync} from 'node:child_process';
 import {mkdirSync,readFileSync,writeFileSync,rmSync,copyFileSync,existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {requireKernelFalseClaim,requireLeanSuccess,requireAeneasExporterRejection} from './lean_rejection.mjs';
+import {requireKernelFalseClaim,requireAeneasExporterRejection} from './lean_rejection.mjs';
 import {withoutSourceProofs} from './aeneas_certificate.mjs';
 import {forgeLoopCertificate,withoutLoopSourceProofs,repairLeafWitnesses} from './loop_certificate.mjs';
 import {forgeProductDecoder,withoutSelectedDecoderClaims} from './product_certificate.mjs';
@@ -23,17 +24,8 @@ const run=(command,args,input,e=env)=>execFileSync(command,args,{cwd:root,env:e,
 const doc=join(out,'unit.json'),certificate=join(out,'Artifact.lean');
 run('lean',['-DwarningAsError=true','--run',join(root,'proof/RunAeneasScalar.lean'),'LoopProofSource',loopNames.map(name=>'LoopProof.'+name).join(','),doc,certificate,'unit.json','--closed-calls']);
 const proofArgs=['-j1','-M4096','-DElab.async=false','-DwarningAsError=true'];
-const completedJSON="'AeneasCallsArtifact.json_matches' depends on axioms:";
-const check=()=>requireLeanSuccess(spawnSync('lean',[...proofArgs,certificate],{cwd:root,env,encoding:'utf8'}),'Automatic product/loop positive certificate',completedJSON);
-// The final marker cannot substitute for any earlier generated theorem.
-function auditClaims(stdout,omittedSource=[]){
- for(const kind of ['callee_eq','source_eq'])for(let i=0;i<24;i++){
-  const marker="'AeneasCallsArtifact."+kind+i+"' depends on axioms:";
-  assert.equal(stdout.split(marker).length,kind==='source_eq'&&omittedSource.includes(i)?1:2,'Exact proof completion inventory: '+kind+i);
- }
- assert.equal(stdout.split(completedJSON).length,2,'Exact JSON completion inventory');
-}
-const checked=check();auditClaims(checked);process.stdout.write(checked);
+const check=()=>{const checked=spawnSync('lean',[...proofArgs,certificate],{cwd:root,env,encoding:'utf8'});return requireClosedCompletion(checked,readFileSync(certificate,'utf8'),'Whole loop certificate',JSON.parse(readFileSync(doc,'utf8')).functions.length)};
+process.stdout.write(check());
 const originalJSON=readFileSync(doc,'utf8'),originalCert=readFileSync(certificate,'utf8');
 assert.equal(JSON.parse(originalJSON).functions.length,24);
 process.stdout.write(run('node',[join(root,'tools/exporter_reuse.mjs'),root,out,'LoopProofSource','LoopProof','record','complex','--closed-calls','--refusal=record_loop']));
@@ -56,7 +48,7 @@ try{
   // must not count as rejection of the actual-source equivalence obligation.
   const byteOnly=withoutLoopSourceProofs(forged);
   writeFileSync(certificate,byteOnly);
-  requireLeanSuccess(spawnSync('lean',[...proofArgs,certificate],{cwd:root,env,encoding:'utf8'}),'Byte-coherent loop control',completedJSON);
+  requireClosedCompletion(spawnSync('lean',[...proofArgs,certificate],{cwd:root,env,encoding:'utf8'}),byteOnly,'Byte-coherent loop control',JSON.parse(mutation.json).functions.length,'callee-only');
   writeFileSync(certificate,forged);rejected();
  }
 }finally{writeFileSync(doc,originalJSON);writeFileSync(certificate,originalCert)}
@@ -65,8 +57,7 @@ try{
 const decoderMutation=forgeProductDecoder(originalCert,originalJSON,'LoopProof.record_loop');
 try{
  writeFileSync(certificate,withoutSelectedDecoderClaims(decoderMutation));
- const decoderChecked=requireLeanSuccess(spawnSync('lean',[...proofArgs,certificate],{cwd:root,env,encoding:'utf8'}),'Selected wrong-decoder byte control',completedJSON);
- auditClaims(decoderChecked,[decoderMutation.program]);
+ requireClosedCompletion(spawnSync('lean',[...proofArgs,certificate],{cwd:root,env,encoding:'utf8'}),withoutSelectedDecoderClaims(decoderMutation),'Selected wrong-decoder byte control',JSON.parse(originalJSON).functions.length,{kind:'source-excluded',index:decoderMutation.program});
  writeFileSync(certificate,decoderMutation.certificate);rejected();
 }finally{writeFileSync(certificate,originalCert)}
 // Products are internal aggregates; keep the existing public Rust ABI policy.
@@ -121,7 +112,7 @@ const predicateSource=join(root,'proof/AeneasPredicateSourceTests.lean');
 run('lean',[...proofArgs,`--root=${join(root,'proof')}`,'-o',join(out,'AeneasPredicateSourceTests.olean'),predicateSource]);
 const predicateJSON=join(out,'predicates.json'),predicateCert=join(out,'PredicateArtifact.lean');
 run('lean',['-DwarningAsError=true','--run',join(root,'proof/RunAeneasScalar.lean'),'AeneasPredicateSourceTests','PredicateSource.predicate,PredicateSource.proposition',predicateJSON,predicateCert,'predicates.json','--closed-calls']);
-requireLeanSuccess(spawnSync('lean',[...proofArgs,predicateCert],{cwd:root,env,encoding:'utf8'}),'Predicate source positive certificate',completedJSON);
+{const checked=spawnSync('lean',[...proofArgs,predicateCert],{cwd:root,env,encoding:'utf8'});requireClosedCompletion(checked,readFileSync(predicateCert,'utf8'),'Whole predicate certificate',JSON.parse(readFileSync(predicateJSON,'utf8')).functions.length);process.stdout.write(checked.stdout);}
 const predicateText=readFileSync(predicateJSON,'utf8'),predicateProof=readFileSync(predicateCert,'utf8');
 const andTerm='(.branch (.atom (.param 0)) (.branch (.atom (.param 1)) (.ret .unit) .assertFail) .assertFail)';
 const orTerm='(.branch (.atom (.param 0)) (.ret .unit) (.branch (.atom (.param 1)) (.ret .unit) .assertFail))';
@@ -133,7 +124,7 @@ try{
  const forged=repairLeafWitnesses(mutation.certificate,mutation.program,orTerm,'encode_branch_bytes',1);
  writeFileSync(predicateJSON,mutation.json);
  writeFileSync(predicateCert,withoutSourceProofs(forged));
- requireLeanSuccess(spawnSync('lean',[...proofArgs,predicateCert],{cwd:root,env,encoding:'utf8'}),'Byte-coherent predicate control',completedJSON);
+ requireClosedCompletion(spawnSync('lean',[...proofArgs,predicateCert],{cwd:root,env,encoding:'utf8'}),withoutSourceProofs(forged),'Byte-coherent predicate control',JSON.parse(mutation.json).functions.length,'callee-only');
  writeFileSync(predicateCert,forged);
  requireKernelFalseClaim(spawnSync('lean',[...proofArgs,predicateCert],{cwd:root,env,encoding:'utf8'}),'Forged conjunction-as-disjunction source certificate');
 }finally{writeFileSync(predicateJSON,predicateText);writeFileSync(predicateCert,predicateProof)}

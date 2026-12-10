@@ -5,7 +5,7 @@ import {execFileSync,spawnSync} from 'node:child_process';
 import {mkdirSync,writeFileSync,readFileSync,existsSync,rmSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {requireLeanSuccess} from './lean_rejection.mjs';
+import {requireSingleCompletion,requireClosedCompletion} from './aeneas_completion.mjs';
 
 // Exact complete-stream equality excludes appended resource/infrastructure
 // failures without copying a second fatal-pattern registry. These diagnostics
@@ -94,10 +94,10 @@ for(const i of [0,2]){
   assert.equal(readFileSync(requests[i][3],'utf8'),cert);
  }
  const checked=spawnSync('lean',['-j1','-M4096','-DElab.async=false','-DwarningAsError=true',requests[i][3]],{encoding:'utf8'});
- // Use the existing central guard and currently emitted final marker. The
- // separate completion-hardening work owns any stronger common claim API.
- const completion=flags.includes('--closed-calls')?"'AeneasCallsArtifact.json_matches' depends on axioms:":"'AeneasScalarArtifact.source_eq' depends on axioms:";
- process.stdout.write(requireLeanSuccess(checked,'Exporter reuse independent positive certificate',completion));
+ const diagnostic=flags.includes('--closed-calls')
+  ?requireClosedCompletion(checked,cert,'Exporter reuse closed positive',JSON.parse(doc).functions.length)
+  :requireSingleCompletion(checked,cert,'Exporter reuse single positive');
+ process.stdout.write(diagnostic);
 }
 // These four malformed manifest controls fail before request processing.
 // Individual bad argument forms are reported per request; I/O failures are not

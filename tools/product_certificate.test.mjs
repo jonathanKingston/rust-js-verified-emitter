@@ -1,3 +1,4 @@
+import {requireClosedCompletion} from './aeneas_completion.mjs';
 // Lightweight text/control tests; none of these fixtures are Lean proof evidence.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,6 +10,10 @@ import {tmpdir} from 'node:os';
 import {runInNewContext} from 'node:vm';
 import {loopNames,loopRequests,normalizeLoopRow} from './aeneas_loop_checks.mjs';
 function fixture(){return [
+ 'theorem callee_eq0 : True := by trivial',
+ '#print axioms callee_eq0',
+ 'theorem callee_eq1 : True := by trivial',
+ '#print axioms callee_eq1',
  'def program0 : Tree := (.ret (.record 0 []))',
  'def loopDecode0 : Value → Option State',
  '  | Value.record 0 [value] => some value',
@@ -100,17 +105,18 @@ test('actual public-product harness refuses either stale output before spawning;
 test('actual all-claims harness requires final JSON completion on stdout, not quiet exit0',()=>{
  const block=harnessBlock('const proofArgs=','const originalJSON=');
  const result={status:0,signal:null,stdout:'',stderr:''};
- const context=output=>({spawnSync:()=>output,requireLeanSuccess,certificate:'/certificate',root:'/source',env:{},assert,process:{stdout:{write(){}}}});
+ const claims=Array.from({length:24},(_,i)=>['callee_eq','source_eq'].map(kind=>'theorem '+kind+i+' : True := by trivial\n#print axioms '+kind+i+'\n').join('')).join('');
+ const context=output=>({spawnSync:()=>output,requireClosedCompletion,readFileSync:p=>p==='/doc'?JSON.stringify({functions:Array(24).fill({})}):claims,doc:'/doc',certificate:'/certificate',root:'/source',env:{},assert,process:{stdout:{write(){}}}});
  for(const output of[result,{...result,stderr:completedJSON}])assert.throws(()=>runInNewContext(block,context(output)),/completion ledger missing/);
  const ledgers=Array.from({length:24},(_,i)=>['callee_eq','source_eq'].map(kind=>"'AeneasCallsArtifact."+kind+i+"' depends on axioms: [propext]\n").join('')).join('');
- for(const change of[ledgers.replace("'AeneasCallsArtifact.callee_eq6' depends on axioms:",'missing'),ledgers+"'AeneasCallsArtifact.source_eq3' depends on axioms:"])assert.throws(()=>runInNewContext(block,context({...result,stdout:change+completedJSON})),/Exact proof completion inventory/);
+ for(const change of[ledgers.replace("'AeneasCallsArtifact.callee_eq6' depends on axioms:",'missing'),ledgers+"'AeneasCallsArtifact.source_eq3' depends on axioms:"])assert.throws(()=>runInNewContext(block,context({...result,stdout:change+completedJSON})),/incomplete\/extra checked source ledgers/);
  runInNewContext(block,context({...result,stdout:ledgers+completedJSON+' [propext]\n'}));
 });
 test('actual wrong-decoder byte-positive harness requires completion and restores the original artifact',()=>{
  const block=harnessBlock('const decoderMutation=','// Products are internal aggregates;');
  for(const completed of[false,true]){
   let rejected=0;const writes=[];
-  const context={forgeProductDecoder,withoutSelectedDecoderClaims,originalCert:fixture(),originalJSON:json(),certificate:'/artifact',writeFileSync:(p,text)=>writes.push([p,text]),requireLeanSuccess,spawnSync:()=>({status:0,signal:null,stdout:completed?completedJSON:'',stderr:''}),proofArgs:[],root:'/source',env:{},completedJSON,auditClaims:(stdout,omitted)=>{assert.deepEqual(Array.from(omitted),[0]);assert(stdout.includes(completedJSON));},rejected:()=>{rejected++;}};
+  const context={forgeProductDecoder,withoutSelectedDecoderClaims,originalCert:fixture(),originalJSON:json(),certificate:'/artifact',writeFileSync:(p,text)=>writes.push([p,text]),requireClosedCompletion,spawnSync:()=>({status:0,signal:null,stdout:completed?"'AeneasCallsArtifact.callee_eq0' depends on axioms: [propext]\n'AeneasCallsArtifact.callee_eq1' depends on axioms: [propext]\n'AeneasCallsArtifact.source_eq1' depends on axioms: [propext]\n"+completedJSON:'',stderr:''}),proofArgs:[],root:'/source',env:{},completedJSON,auditClaims:(stdout,omitted)=>{assert.deepEqual(Array.from(omitted),[0]);assert(stdout.includes(completedJSON));},rejected:()=>{rejected++;}};
   if(completed)runInNewContext(block,context);else assert.throws(()=>runInNewContext(block,context),/completion ledger missing/);
   assert.equal(rejected,completed?1:0);
   assert.equal(writes.at(-1)[1],fixture(),'finally restores every source/codec claim');
