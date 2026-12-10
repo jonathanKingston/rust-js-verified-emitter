@@ -116,3 +116,47 @@ fn public_aggregate_and_unit_parameters_remain_refused() {
         }
     }
 }
+
+#[test]
+fn private_storage_results_have_no_public_declaration() {
+    for profile in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        for access in [RecordAccess::ReadOnly, RecordAccess::ReadWrite] {
+            let ty = Type::RecordRef {
+                record: RecordId(0),
+                access,
+            };
+            let function = Function {
+                parameters: vec![],
+                result: ty,
+                blocks: vec![Block {
+                    parameters: vec![],
+                    instructions: vec![
+                        Instruction {
+                            result: ValueId(0),
+                            operation: Operation::Record {
+                                record: RecordId(0),
+                                fields: vec![],
+                            },
+                        },
+                        Instruction {
+                            result: ValueId(1),
+                            operation: Operation::RecordAllocate {
+                                value: ValueId(0),
+                                access,
+                            },
+                        },
+                    ],
+                    terminator: Terminator::Return(ValueId(1)),
+                }],
+            };
+            assert_eq!(
+                llbc_emit_js::declarations::emit(&unit(
+                    function,
+                    profile,
+                    vec![RecordLayout { fields: vec![] }]
+                )),
+                Err("public declaration does not support storage references".into())
+            );
+        }
+    }
+}

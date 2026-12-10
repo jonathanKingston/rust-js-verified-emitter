@@ -29,7 +29,7 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
             .into(),
             Type::Bool => "boolean".into(),
             Type::Unit => "void".into(),
-            Type::RecordRef(_) => {
+            Type::RecordRef { .. } => {
                 return Err("public declaration does not support storage references".into());
             }
             Type::Record(id) => aliases
