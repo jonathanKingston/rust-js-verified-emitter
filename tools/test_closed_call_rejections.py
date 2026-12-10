@@ -107,6 +107,20 @@ class ClosedCallRefusals(TestCase):
                     with self.assertRaises(AssertionError):
                         invoke()
 
+    def test_fresh_panic_formatting_refusal_and_original_failure_diagnostics(self):
+        captured = json.loads(Path(__file__).with_name("fixtures").joinpath("pr36-panic-format-refusal.json").read_text())
+        result = captured["result"]
+        completed = CompletedProcess([], result["status"], result["stdout"], result["stderr"])
+        diagnostic = "scalar unit refused: scalar Core refuses statement/effect"
+        self.assertIn('"panic formatting temporaries", diagnostic="' + diagnostic + '"', SOURCE)
+        require_rejection(completed, "panic formatting", diagnostic=diagnostic)
+        self.assertFalse(captured["jsExists"])
+        self.assertFalse(captured["typesExists"])
+        with self.assertRaises(AssertionError) as failure:
+            require_rejection(completed, "wrong diagnostic", diagnostic="old unrelated diagnostic")
+        self.assertIn("original exit=1", str(failure.exception))
+        self.assertIn(result["stderr"], str(failure.exception))
+
     def test_recorded_foreign_owner_is_admission_and_never_a_kernel_false_claim(self):
         record = json.loads(Path(__file__).with_name("fixtures").joinpath("pr36-foreign-callee-refusal.json").read_text())
         result = record["result"]

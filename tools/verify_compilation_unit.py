@@ -190,7 +190,7 @@ with tempfile.TemporaryDirectory() as folder:
     # LLBC scalar admission still refuses panic formatting temporaries/calls.
     config = sequence / "panic.json"
     config.write_text(json.dumps(manifest(["explicit_trap"], ["explicit_trap"])))
-    compiler_refuses([emitter, "llbc", llbc, config, sequence / "refused.mjs"], sequence / "refused.mjs", "panic formatting temporaries", diagnostic="scalar unit refused: scalar Core supports only u32/bool/unit")
+    compiler_refuses([emitter, "llbc", llbc, config, sequence / "refused.mjs"], sequence / "refused.mjs", "panic formatting temporaries", diagnostic="scalar unit refused: scalar Core refuses statement/effect")
     driver = sequence / "native.rs"
     signatures = [["x","y"],["x","y","b"],["x"],["b","x"],["b","x"],["x","y"],["x","y"],["b","c"],["b","c"],["b"],["x","b"],["x","b"],["x"],["x"],["x","y"],["x"],["x","y"],["x"],["x","y","b"],[],["x"],["x","y","b"],["x"],[],["x","b"],["x"]]
     assert len(names) == len(signatures)
