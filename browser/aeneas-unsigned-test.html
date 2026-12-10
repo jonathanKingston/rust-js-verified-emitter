@@ -1,0 +1,22 @@
+<!doctype html><meta charset="utf-8"><title>Aeneas fixed-width unsigned source</title>
+<body><p id="result">Running freshly extracted byte/cast source checks…</p><script type="module">
+import {requests,checkBoundary} from '../tools/aeneas_unsigned_checks.mjs';
+function assert(condition,message='Assertion failed'){if(!condition)throw Error(message);}
+assert.equal=(a,b)=>assert(Object.is(a,b),`${a} differs from ${b}`);
+assert.notEqual=(a,b)=>assert(!Object.is(a,b),'Unexpected alias');
+assert.deepEqual=(a,b)=>assert(JSON.stringify(a)===JSON.stringify(b),'Different observed value');
+assert.throws=(fn,type)=>{try{fn();}catch(error){assert(error instanceof type,`Wrong error: ${error}`);return;}throw Error('Expected rejection');};
+try{
+ const report=await(await fetch('../target/browser-fixtures/aeneas-unsigned/latest-report.json')).json();
+ assert(report.complete&&!report.certificatesOnly,'Fresh complete native source report required');
+ assert(/^run-[A-Za-z0-9_-]+$/.test(report.runDirectory),'Invalid source run directory');
+ const base='../target/browser-fixtures/aeneas-unsigned/'+report.runDirectory+'/';
+ const module=await import(base+'aeneas.mjs');
+ const expected=await(await fetch(base+'native-results.json')).json();
+ assert.equal(report.nativeCoreOxcCases,requests.length);
+ assert.equal(expected.length,requests.length);
+ requests.forEach(([name,args],i)=>assert.deepEqual(module[name](...args),expected[i]));
+ checkBoundary(module,assert);
+ document.getElementById('result').textContent='AENEAS UNSIGNED PASS';
+}catch(error){document.getElementById('result').textContent=`FAIL ${error.stack}`;throw error;}
+</script>
