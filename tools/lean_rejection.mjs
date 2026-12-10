@@ -12,6 +12,12 @@ const fatal = new RegExp([
   'interrupted|(?:deterministic|\\(deterministic\\))\\s+timeout|timed out|timeout exceeded|time limit exceeded',
   '\\b(?:killed|segmentation fault|bus error|illegal instruction|aborted)\\b',
   'panicked at|internal\\s+(?:compiler|lean)\\s+error',
+  // Captured focused03 Lean runtime fault. Require its diagnostic/backtrace
+  // context, not an ordinary Rust panic or a source goal mentioning Array.get!.
+  '(?:^|[\\r\\n])Error: index out of bounds\\r?\\nbacktrace:[\\s\\S]*?\\blibleanshared\\.(?:dylib|so)\\b[^\\r\\n]*\\blean_array_get_panic\\b',
+  // The reserved root dummy is an elaborator failure, including after the
+  // exporter-admission adapter removes its one allowed exception marker.
+  '(?:^|[\\r\\n])(?:[^\\r\\n]*\\.lean:\\d+:\\d+:\\s*)?(?:error:\\s*)?Unknown constant `_inhabitedExprDummy`(?=[\\r\\n]|$)',
   'failed to (?:start|spawn|execute|load|initialize|open)|cannot (?:execute|load|open)|unable to (?:load|open)',
   'permission denied|no such file or directory|unknown (?:module prefix|package)|object file[^\\n]*(?:does not exist|not found)',
   'incompatible[^\\n]*(?:olean|version)|invalid (?:header|object file)|fatal error|uncaught exception',
