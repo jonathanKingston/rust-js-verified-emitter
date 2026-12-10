@@ -410,6 +410,7 @@ mod tests {
         };
         let mut lower = Lower {
             slice_plan: byte_slices::Plan::default(),
+            vector_loans: Default::default(),
             moved_vectors: super::moved_vectors::Plan::default(),
             records: &RecordContext::default(),
             calls: &BTreeMap::new(),

@@ -92,7 +92,8 @@ pub fn lower_unit(
             for statement in &block.statements {
                 match &statement.kind {
                     l::StatementKind::Call(call) => {
-                        if records.vectors.validate_new_call(call)?
+                        if records.vectors.validate_len_call(call)?
+                            || records.vectors.validate_new_call(call)?
                             || records.owned_text.validate_from_str_call(call)?
                             || byte_slices::intrinsic(call, &records.byte_intrinsics)?.is_some()
                         {
@@ -172,7 +173,15 @@ pub fn lower_unit(
             return Err("expected structured body".into());
         };
         let plan = byte_slices::Plan::build(&body, &declaration.body, &records.byte_intrinsics)?;
+        let vector_loans = vectors::length::Plan::build(&body, &declaration.body, &records)?;
         for local in &body.locals.locals {
+            if vector_loans.locals.contains(&local.index) {
+                let l::Type::Ref(_, inner, l::Mutability::Shared) = local.ty.get() else {
+                    return Err("planned Vec loan type mismatch".into());
+                };
+                collect_type(inner.get(), &types, &mut records, &mut pending)?;
+                continue;
+            }
             if plan.locals.contains(&local.index) {
                 continue;
             }

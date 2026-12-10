@@ -4,11 +4,14 @@ use super::{Result, l};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 mod drop_glue;
+pub(crate) mod length;
 
 #[derive(Default)]
 pub(crate) struct Intrinsics {
     vector: Option<l::Id>,
     constructors: BTreeMap<l::Id, Result<()>>,
+    lengths: BTreeMap<l::Id, Result<()>>,
+    pub(super) panic_in_cleanup: Option<l::Id>,
     drop_glue: BTreeMap<l::Id, Result<()>>,
     global_allocator: Option<l::Id>,
 }
@@ -87,9 +90,16 @@ impl Intrinsics {
         let Some(id) = vector_intrinsics.vector else {
             return Ok(vector_intrinsics);
         };
+        vector_intrinsics.panic_in_cleanup = length::panic_in_cleanup(source)?;
         vector_intrinsics.global_allocator = drop_glue::global_allocator(source)?;
         vector_intrinsics.drop_glue = drop_glue::identify(source, id);
         for declaration in source.translated.fun_decls.iter().flatten() {
+            if length::candidate(declaration) {
+                vector_intrinsics.lengths.insert(
+                    declaration.def_id,
+                    length::check_declaration(id, declaration),
+                );
+            }
             if declaration.item_meta.diagnostic_item == "vec_new" {
                 vector_intrinsics
                     .constructors

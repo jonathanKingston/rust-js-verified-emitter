@@ -2,6 +2,7 @@
 use super::{RecordContext, Result, c, l};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+mod transfer;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Event {
@@ -27,6 +28,9 @@ impl Plan {
         raw: &Value,
         records: &RecordContext<'_>,
     ) -> Result<Self> {
+        if let Some(plan) = transfer::build(body, raw, records)? {
+            return Ok(plan);
+        }
         let mut plan = Self::default();
         let statements = &body.body.statements;
         for statement in statements {
@@ -94,7 +98,9 @@ impl Plan {
                     "conditional Vec drop is not proved vacuous after one record move".into(),
                 );
             };
-            if super::local_place_occurrences(raw, id) != 3 {
+            if super::local_place_occurrences(raw, id)
+                != 3 + super::vectors::length::loan_occurrences(raw, id, records)?
+            {
                 return Err(
                     "conditional Vec drop is not proved vacuous after one record move".into(),
                 );

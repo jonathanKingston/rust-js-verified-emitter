@@ -221,7 +221,8 @@ fn scalar_into(
                         .value_type(BlockId(index), value)
                         .is_some_and(|ty| matches!(ty, Type::Enum(id) if id.0 < enums.len())) => {}
                 Operation::VectorEmpty(element) if accepted(Type::Vector(element)) => {}
-                Operation::ByteSliceLength(_)
+                Operation::VectorLength(_)
+                | Operation::ByteSliceLength(_)
                 | Operation::ByteSliceGet { .. }
                 | Operation::StringFromStr(_)
                 | Operation::StringAsStr(_) => {}
@@ -415,6 +416,7 @@ fn scalar_into(
                 Operation::Copy(v) | Operation::StringFromStr(v) | Operation::StringAsStr(v) => {
                     Expr::local(&vars[&v])
                 }
+                Operation::VectorLength(vector) => Expr::byte_slice_length(&vars[&vector]),
                 Operation::ByteSliceLength(slice) => Expr::byte_slice_length(&vars[&slice]),
                 Operation::ByteSliceGet {
                     slice,
