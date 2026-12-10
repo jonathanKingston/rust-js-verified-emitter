@@ -752,3 +752,109 @@ fn mutable_loop_builders_refuse_invalid_control_and_writes() {
         }
     }
 }
+
+#[test]
+fn unsigned_bigint_literals_preserve_all_bits_without_globals() {
+    fn build() -> js_tooling::GeneratedModule {
+        let mut module = ModuleBuilder::new();
+        let values = module.symbol("values").unwrap();
+        let literals = [
+            0,
+            1,
+            255,
+            u128::from(u32::MAX),
+            (1_u128 << 53) - 1,
+            1_u128 << 53,
+            u128::from(u64::MAX),
+            1_u128 << 64,
+            u128::MAX,
+        ];
+        module
+            .finish(
+                vec![Stmt::function(
+                    &values,
+                    vec![],
+                    vec![Stmt::return_(Expr::record(
+                        literals.into_iter().map(Expr::bigint).collect(),
+                    ))],
+                )],
+                vec![("values".into(), values)],
+            )
+            .unwrap()
+    }
+    let generated = build();
+    assert_eq!(generated.source(), build().source());
+    assert!(generated.scopes().unresolved.is_empty());
+    assert!(generated.source().contains("18446744073709551616n"));
+    assert!(
+        generated
+            .source()
+            .contains("340282366920938463463374607431768211455n")
+    );
+    assert_eq!(
+        run_module(
+            generated.source(),
+            "const got=m.values(); const expected=[0n,1n,2n**8n-1n,2n**32n-1n,2n**53n-1n,2n**53n,2n**64n-1n,2n**64n,2n**128n-1n]; console.log(got.length===expected.length && got.every((v,i)=>typeof v==='bigint' && v===expected[i]));",
+        ),
+        "true\n",
+    );
+    // Exact Number admission retains its previous boundary rather than silently
+    // changing either the representation or an out-of-range literal's value.
+    assert_eq!(
+        Expr::number(1_u64 << 53).unwrap_err(),
+        BuildError::InexactNumber
+    );
+}
+
+#[test]
+fn bigint_operators_use_native_exact_integer_semantics_and_owned_symbols() {
+    let mut module = ModuleBuilder::new();
+    let calculate = module.symbol("calculate").unwrap();
+    let argument = module.symbol("argument").unwrap();
+    let generated = module
+        .finish(
+            vec![Stmt::function(
+                &calculate,
+                vec![argument.clone()],
+                vec![Stmt::return_(Expr::binary(
+                    Binary::Rem,
+                    Expr::binary(
+                        Binary::Add,
+                        Expr::binary(
+                            Binary::Mul,
+                            reference(&argument),
+                            Expr::bigint(u128::from(u64::MAX)),
+                        ),
+                        Expr::bigint(1),
+                    ),
+                    Expr::bigint(1_u128 << 64),
+                ))],
+            )],
+            vec![("calculate".into(), calculate)],
+        )
+        .unwrap();
+    assert!(generated.scopes().unresolved.is_empty());
+    assert_eq!(
+        run_module(
+            generated.source(),
+            "console.log(m.calculate(2n)===2n**64n-1n); let mixed=false; try{m.calculate(2)}catch(e){mixed=e.constructor===TypeError} console.log(mixed);"
+        ),
+        "true\ntrue\n"
+    );
+    let mut module = ModuleBuilder::new();
+    let mut other = ModuleBuilder::new();
+    let foreign = other.symbol("argument").unwrap();
+    let local = module.symbol("value").unwrap();
+    assert_eq!(
+        module
+            .finish(
+                vec![Stmt::constant(
+                    &local,
+                    Expr::binary(Binary::Add, Expr::bigint(1), reference(&foreign))
+                )],
+                vec![]
+            )
+            .unwrap_err(),
+        BuildError::ForeignSymbol
+    );
+}

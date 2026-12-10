@@ -61,6 +61,7 @@ enum ExprKind {
     Object(Vec<(String, Expr)>),
     Unit,
     Number(u64),
+    BigInt(u128),
     Bool(bool),
     String(String),
     Local(Symbol),
@@ -92,12 +93,22 @@ impl Expr {
     pub fn unit() -> Self {
         Self(ExprKind::Unit)
     }
-    /// Only exact nonnegative Number integers. BigInt/negative literals are later work.
+    /// Only exact nonnegative Number integers. Never round or switch to BigInt.
     pub fn number(value: u64) -> Result<Self, BuildError> {
         if value > 9_007_199_254_740_991 {
             return Err(BuildError::InexactNumber);
         }
         Ok(Self(ExprKind::Number(value)))
+    }
+    /// An exact nonnegative BigInt literal through u128::MAX. The numeric input
+    /// is formatted as canonical decimal data, never caller-supplied source.
+    /// This constructs no global BigInt call and accepts no textual spelling.
+    /// ```compile_fail
+    /// use js_tooling::Expr;
+    /// let injected = Expr::bigint("0n; arbitraryJavaScript()");
+    /// ```
+    pub fn bigint(value: u128) -> Self {
+        Self(ExprKind::BigInt(value))
     }
     pub fn boolean(value: bool) -> Self {
         Self(ExprKind::Bool(value))
@@ -481,7 +492,11 @@ impl Validator<'_> {
                 }
                 Ok(())
             }
-            _ => Ok(()),
+            ExprKind::Unit
+            | ExprKind::Number(_)
+            | ExprKind::BigInt(_)
+            | ExprKind::Bool(_)
+            | ExprKind::String(_) => Ok(()),
         }
     }
     fn statements(
@@ -634,6 +649,12 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
             ast,
         ),
         ExprKind::Number(n) => Expression::new_numeric_literal(SPAN, *n as f64, None, ast),
+        ExprKind::BigInt(n) => Expression::new_big_int_literal(
+            SPAN,
+            oxc::str::Str::from_str_in(&n.to_string(), ast),
+            None,
+            ast,
+        ),
         ExprKind::Bool(b) => Expression::new_boolean_literal(SPAN, *b, ast),
         ExprKind::String(s) => {
             Expression::new_string_literal(SPAN, oxc::str::JSStr::from_str_in(s, ast), None, ast)
