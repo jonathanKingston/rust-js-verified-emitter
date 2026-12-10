@@ -172,7 +172,7 @@ fn scalar_into(
     use core_ir::{Comparison, Type};
     let ir = function.ir();
     let accepted = |t: Type| {
-        matches!(t, Type::Unit | Type::Bool | Type::UInt(_))
+        matches!(t, Type::Unit | Type::Bool | Type::UInt(_) | Type::ByteSlice)
             || matches!(t, Type::Record(id) if id.0 < records.len())
     };
     if !accepted(ir.result) || ir.parameters.iter().any(|t| !accepted(*t)) {
@@ -196,7 +196,8 @@ fn scalar_into(
                 | Operation::Literal(Value::UInt { .. })
                 | Operation::Copy(_)
                 | Operation::Not(_) => {}
-                Operation::Compare { ty, .. } if accepted(ty) => {}
+                Operation::ByteSliceLength(_) | Operation::ByteSliceGet { .. } => {}
+                Operation::Compare { ty, .. } if accepted(ty) && ty != Type::ByteSlice => {}
                 Operation::Cast { value, target } => {
                     let Some(Type::UInt(source)) = function.value_type(BlockId(index), value)
                     else {
@@ -368,6 +369,19 @@ fn scalar_into(
                 Operation::Literal(Value::UInt { value, .. }) => unsigned::literal(value)?,
                 Operation::Literal(Value::Bool(b)) => Expr::boolean(b),
                 Operation::Copy(v) => Expr::local(&vars[&v]),
+                Operation::ByteSliceLength(slice) => Expr::byte_slice_length(&vars[&slice]),
+                Operation::ByteSliceGet { slice, index } => {
+                    let checked = m.numeric_index("byteIndex")?;
+                    // SSA symbols are not rebound between this full-width check
+                    // and its adjacent read. NumericIndex proves no view shape.
+                    body.push(Stmt::checked_byte_index(
+                        &checked,
+                        &vars[&slice],
+                        Expr::local(&vars[&index]),
+                    ));
+                    Expr::indexed_read(&vars[&slice], &checked)
+                }
+
                 Operation::Cast { value, target } => {
                     let Some(Type::UInt(source)) = function.value_type(BlockId(index), value)
                     else {
@@ -603,6 +617,9 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
     let mut exports = vec![];
     for export in unit.exports() {
         let ir = unit.functions()[export.function.0].ir();
+        if ir.result == Type::ByteSlice {
+            return Err(LoweringError::UnsupportedSignature);
+        }
         let entry = m.symbol("entry")?;
         let mut params = vec![];
         let mut body = vec![];
@@ -612,6 +629,12 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
             let guard = match ty {
                 core_ir::Type::UInt(UInt::U32) => &check_u32,
                 core_ir::Type::Bool => &check_bool,
+                core_ir::Type::ByteSlice => {
+                    body.push(Stmt::check_byte_slice(&p));
+                    arguments.push(Expr::local(&p));
+                    params.push(p);
+                    continue;
+                }
                 core_ir::Type::UInt(ty @ (UInt::U8 | UInt::Usize)) => {
                     let kind = unsigned::guard_kind(*ty, unit.profile());
                     let normalized = m.symbol("normalized")?;
