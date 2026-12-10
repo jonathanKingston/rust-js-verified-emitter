@@ -32,6 +32,7 @@ test('fresh byte-variant result captures keep source/model/positive identities a
   const file='/fresh/CurrentResultTests.lean',result={status:row.status,signal:row.signal,stdout:row.rawStreams.stdout.replaceAll(row.argv.at(-1),file),stderr:row.rawStreams.stderr};
   assert.equal(row.error,null);for(const stream of['stdout','stderr'])assert.equal(hash(row.rawStreams[stream]),row[stream+'Sha256']);
   requireLoopAdapterRejection(result,kind,file,row.mutatedSource);
+  if(kind==='result')assert.throws(()=>requireKernelFalseClaim(result,'global matcher stays narrow for current result'));
   for(const patch of[{status:0},{status:2},{status:137},{signal:'SIGKILL'},{error:new Error('spawn')},{stdout:result.stdout+'out of memory'},{stdout:'error: unknown constant'}])assert.throws(()=>requireLoopAdapterRejection({...result,...patch},kind,file,row.mutatedSource));
   assert.throws(()=>requireLoopAdapterRejection(result,kind,file,row.mutatedSource+' '));
  }
