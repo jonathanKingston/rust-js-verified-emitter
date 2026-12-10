@@ -185,7 +185,7 @@ fn scalar_into(
                 | Type::Vector(
                     VectorElement::Bool | VectorElement::UInt(_) | VectorElement::String
                 )
-        ) || matches!(t, Type::Record(id) | Type::Vector(VectorElement::Record(id)) if id.0 < records.len())
+        ) || matches!(t, Type::Record(id) | Type::OptionalRecord(id) | Type::Vector(VectorElement::Record(id)) if id.0 < records.len())
             || matches!(t, Type::Enum(id) if id.0 < enums.len())
     };
     if !accepted(ir.result) || ir.parameters.iter().any(|t| !accepted(*t)) {
@@ -221,6 +221,9 @@ fn scalar_into(
                         .value_type(BlockId(index), value)
                         .is_some_and(|ty| matches!(ty, Type::Enum(id) if id.0 < enums.len())) => {}
                 Operation::VectorEmpty(element) if accepted(Type::Vector(element)) => {}
+                Operation::OptionalRecordNone(record) if accepted(Type::OptionalRecord(record)) => {
+                }
+                Operation::OptionalRecordSome(_) => {}
                 Operation::ByteSliceLength(_)
                 | Operation::ByteSliceGet { .. }
                 | Operation::StringFromStr(_)
@@ -233,6 +236,7 @@ fn scalar_into(
                                 | Type::Str
                                 | Type::String
                                 | Type::Vector(_)
+                                | Type::OptionalRecord(_)
                                 | Type::Enum(_)
                         ) => {}
                 Operation::Cast { value, target } => {
@@ -319,6 +323,7 @@ fn scalar_into(
         match &block.terminator {
             Terminator::Jump(edge) => backward(edge),
             Terminator::Branch { yes, no, .. } => backward(yes) || backward(no),
+            Terminator::MatchOptionalRecord { some, none, .. } => backward(some) || backward(none),
             _ => false,
         }
     });
@@ -408,6 +413,10 @@ fn scalar_into(
                 }
                 Operation::EnumDiscriminant(value) => Expr::local(&vars[&value]),
                 Operation::VectorEmpty(_) => Expr::record(vec![]),
+                // A private record is always a dense array. `void 0` is
+                // disjoint from that representation and requires no global.
+                Operation::OptionalRecordNone(_) => Expr::unit(),
+                Operation::OptionalRecordSome(value) => Expr::local(&vars[&value]),
                 Operation::Literal(Value::Unit) => Expr::unit(),
                 Operation::Literal(Value::UInt { value, .. }) => unsigned::literal(value)?,
                 Operation::Literal(Value::Bool(b)) => Expr::boolean(b),
@@ -484,37 +493,43 @@ fn scalar_into(
             body.push(Stmt::constant(&v, expr));
             vars.insert(i.result, v);
         }
-        let edge = |e: &core_ir::Edge| {
+        let arguments = |edge: &core_ir::Edge, payload: Option<ValueId>| {
+            payload
+                .into_iter()
+                .chain(edge.arguments.iter().copied())
+                .map(|value| Expr::local(&vars[&value]))
+                .collect()
+        };
+        let edge = |edge: &core_ir::Edge, payload| {
             Expr::call(
-                Expr::local(&blocks[&e.target.0]),
-                e.arguments.iter().map(|v| Expr::local(&vars[v])).collect(),
+                Expr::local(&blocks[&edge.target.0]),
+                arguments(edge, payload),
             )
         };
+        let has_payload =
+            |option| Expr::binary(Binary::NotEqual, Expr::local(&vars[&option]), Expr::unit());
         if let Some((_, _, state, incoming)) = &dispatch {
             // Snapshot all operands before replacing the incoming environment.
             // Local block constants remain immutable throughout this transfer.
-            let transfer = |edge: &core_ir::Edge| -> Result<Vec<Stmt>, BuildError> {
+            let transfer = |edge: &core_ir::Edge, payload| -> Result<Vec<Stmt>, BuildError> {
                 Ok(vec![
-                    Stmt::assign(
-                        incoming,
-                        Expr::record(
-                            edge.arguments
-                                .iter()
-                                .map(|v| Expr::local(&vars[v]))
-                                .collect(),
-                        ),
-                    ),
+                    Stmt::assign(incoming, Expr::record(arguments(edge, payload))),
                     Stmt::assign(state, Expr::number(edge.target.0 as u64)?),
                     Stmt::continue_(),
                 ])
             };
             match &block.terminator {
                 Terminator::Return(value) => body.push(Stmt::return_(Expr::local(&vars[value]))),
-                Terminator::Jump(edge) => body.extend(transfer(edge)?),
+                Terminator::Jump(edge) => body.extend(transfer(edge, None)?),
                 Terminator::Branch { condition, yes, no } => body.push(Stmt::if_else(
                     Expr::local(&vars[condition]),
-                    transfer(yes)?,
-                    transfer(no)?,
+                    transfer(yes, None)?,
+                    transfer(no, None)?,
+                )),
+                Terminator::MatchOptionalRecord { option, some, none } => body.push(Stmt::if_else(
+                    has_payload(*option),
+                    transfer(some, Some(*option))?,
+                    transfer(none, None)?,
                 )),
                 Terminator::Trap(core_ir::Trap::Explicit) => body.push(Stmt::rust_panic()),
                 _ => unreachable!("unsupported trap refused"),
@@ -532,11 +547,16 @@ fn scalar_into(
         }
         body.push(match &block.terminator {
             Terminator::Return(v) => Stmt::return_(Expr::local(&vars[v])),
-            Terminator::Jump(e) => Stmt::return_(edge(e)),
+            Terminator::Jump(e) => Stmt::return_(edge(e, None)),
             Terminator::Branch { condition, yes, no } => Stmt::if_else(
                 Expr::local(&vars[condition]),
-                vec![Stmt::return_(edge(yes))],
-                vec![Stmt::return_(edge(no))],
+                vec![Stmt::return_(edge(yes, None))],
+                vec![Stmt::return_(edge(no, None))],
+            ),
+            Terminator::MatchOptionalRecord { option, some, none } => Stmt::if_else(
+                has_payload(*option),
+                vec![Stmt::return_(edge(some, Some(*option)))],
+                vec![Stmt::return_(edge(none, None))],
             ),
             Terminator::Trap(core_ir::Trap::Explicit) => Stmt::rust_panic(),
             _ => unreachable!("unsupported trap refused"),
@@ -681,7 +701,7 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
         let ir = unit.functions()[export.function.0].ir();
         if matches!(
             ir.result,
-            Type::ByteSlice | Type::Str | Type::Vector(_) | Type::Enum(_)
+            Type::ByteSlice | Type::Str | Type::Vector(_) | Type::Enum(_) | Type::OptionalRecord(_)
         ) {
             return Err(LoweringError::UnsupportedSignature);
         }

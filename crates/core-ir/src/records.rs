@@ -82,7 +82,10 @@ pub(crate) fn validate_layouts(layouts: &[RecordLayout]) -> Result<(), RecordErr
                     name: field.name.clone(),
                 });
             }
-            if let Type::Record(id) | Type::Vector(VectorElement::Record(id)) = field.ty {
+            if let Type::Record(id)
+            | Type::OptionalRecord(id)
+            | Type::Vector(VectorElement::Record(id)) = field.ty
+            {
                 if id.0 >= layouts.len() {
                     return Err(RecordError::UnknownRecord(id));
                 }
@@ -128,7 +131,16 @@ pub(crate) fn check_value(
             return Err(ValueError::Shape);
         }
         match value {
-            Value::Record(value) => {
+            Value::Record(value)
+            | Value::OptionalRecord {
+                payload: Some(value),
+                ..
+            } => {
+                if let Type::OptionalRecord(expected) = ty
+                    && expected != value.record_id()
+                {
+                    return Err(ValueError::Shape);
+                }
                 let layout = layouts.get(value.record_id().0).ok_or(ValueError::Shape)?;
                 if layout.fields.len() != value.fields().len() {
                     return Err(ValueError::Shape);
@@ -164,7 +176,11 @@ pub(crate) fn check_value(
                 }
             }
             Value::RecordRef(_) => return Err(ValueError::Shape),
-            Value::Str(_) | Value::String(_) | Value::Bool(_) | Value::Unit => {}
+            Value::OptionalRecord { payload: None, .. }
+            | Value::Str(_)
+            | Value::String(_)
+            | Value::Bool(_)
+            | Value::Unit => {}
         }
     }
     Ok(())
