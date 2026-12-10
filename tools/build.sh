@@ -49,6 +49,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/CoreMovedVector.lean
     lean -DwarningAsError=true --root=proof proof/CoreOwnedReturn.lean
     lean -DwarningAsError=true --root=proof proof/CoreOptionalRecord.lean
+    lean -DwarningAsError=true --root=proof proof/CoreKnownEmptyOption.lean
     lean -DwarningAsError=true --root=proof proof/CoreHostCall.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreByteSlices.olean" proof/CoreByteSlices.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
@@ -132,12 +133,17 @@ time (
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/primitive-host.llbc" \
         -- --crate-name=primitive_host_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_primitive_host_fixture.rs
     rustc --edition=2024 tools/llbc_primitive_host_native.rs -o "$staged/primitive-host-native"
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/known-none.llbc" \
+        -- --crate-name=known_none_cleanup --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_known_none_fixture.rs
+    rustc --edition=2024 -C overflow-checks=on tools/llbc_known_none_native.rs -o "$staged/known-none-native"
     cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter"
     node tools/verify_llbc_vector_length.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/scalar-unit-check" "$staged/vector-length-host.llbc" "$staged/vector-length-native" "$staged"
     node tools/verify_llbc_vector_length.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/scalar-unit-check" "$staged/vector-length-wasm.llbc" "$staged/vector-length-native" \
         "$staged" "$staged/vector-length-control.wasm"
+    node tools/verify_llbc_known_none.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/scalar-unit-check" "$staged/known-none.llbc" "$staged/known-none-native" "$staged"
     cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" --example primitive-host-reference
     node tools/verify_llbc_primitive_host.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/examples/primitive-host-reference" "$staged/primitive-host.llbc" \

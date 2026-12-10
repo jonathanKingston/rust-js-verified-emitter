@@ -90,7 +90,7 @@ impl Lower<'_> {
     }
 }
 
-fn optional_arms(switch: &l::Switch, adt: &l::Adt) -> Result<(usize, usize)> {
+pub(super) fn optional_arms(switch: &l::Switch, adt: &l::Adt) -> Result<(usize, usize)> {
     if switch.branches.len() != 2
         || switch.data.fallback.is_some()
         || switch.data.branches.len() != 2

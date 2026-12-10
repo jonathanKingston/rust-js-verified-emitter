@@ -6,7 +6,7 @@ use crate::{
     llbc_host_capabilities::ResolvedCapability,
     scalar_core::{
         CallSignature, RecordContext, byte_slices, direct_call, fieldless_enums, host_calls,
-        lower_raw, owned_text, scan_with, ty, vectors,
+        lower_raw, optional_drops, owned_text, scan_with, ty, vectors,
     },
 };
 use core_ir as c;
@@ -67,6 +67,7 @@ pub(crate) fn lower_hosted(
         enums: fieldless_enums::Enums::identify(source),
         promoted_globals,
         option_declaration,
+        option_drops: optional_drops::Intrinsics::identify(source, option)?,
         ..RecordContext::default()
     };
     let mut order = vec![];
@@ -110,13 +111,15 @@ pub(crate) fn lower_hosted(
         else {
             return Err("scalar Core requires structured body".into());
         };
-        scan_with(&body.body, &records)?;
+        let option_drops = optional_drops::Plan::build(&body, &declaration.body, &records)?;
+        scan_with(&body.body, &records, &option_drops)?;
         fn discover(
             block: &l::Block,
             order: &mut Vec<l::Id>,
             ids: &mut BTreeMap<l::Id, c::FunctionId>,
             records: &RecordContext<'_>,
             used_hosts: &mut BTreeSet<l::Id>,
+            option_drops: &optional_drops::Plan,
         ) -> Result<()> {
             for statement in &block.statements {
                 match &statement.kind {
@@ -132,18 +135,18 @@ pub(crate) fn lower_hosted(
                         {
                             continue;
                         }
-                        let id = direct_call(call)?;
+                        let id = direct_call(call, option_drops.call_has_empty_cleanup(call))?;
                         if let std::collections::btree_map::Entry::Vacant(entry) = ids.entry(id) {
                             entry.insert(c::FunctionId(order.len()));
                             order.push(id);
                         }
                     }
                     l::StatementKind::Loop(body) => {
-                        discover(body, order, ids, records, used_hosts)?
+                        discover(body, order, ids, records, used_hosts, option_drops)?
                     }
                     l::StatementKind::Switch(switch) => {
                         for branch in &switch.branches {
-                            discover(branch, order, ids, records, used_hosts)?;
+                            discover(branch, order, ids, records, used_hosts, option_drops)?;
                         }
                     }
                     _ => {}
@@ -151,7 +154,14 @@ pub(crate) fn lower_hosted(
             }
             Ok(())
         }
-        discover(&body.body, &mut order, &mut ids, &records, &mut used_hosts)?;
+        discover(
+            &body.body,
+            &mut order,
+            &mut ids,
+            &records,
+            &mut used_hosts,
+            &option_drops,
+        )?;
         index += 1;
     }
     let mut types = BTreeMap::new();
