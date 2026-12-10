@@ -1,5 +1,28 @@
 # Prepared Aeneas fixed-width byte matches
 
+## Current-prefix preparation
+
+A new isolated daughter reconciles frozen `e22f9a5` onto published PR94 head
+`82442bcadc292009dfade4184188953ff3f80a84`. The original daughter and all focused
+and failed-attempt receipts remain unchanged. The build test list is a union;
+the new source harness uses the parent's compiled `RunAeneasScalar.lean` and
+shared `requireProcessSuccess` for generic subprocesses. Proof positives retain
+mandatory explicit completion and separate semantic refusal guards.
+
+The previously reviewed generic matcher proof-template candidate is included
+for review: matcher-bearing nonloop claims expand the source through
+`scalar_expand_matchers` before simplification, instead of naming generated
+auxiliary matcher declarations. No theorem proposition, IR, budget, arithmetic,
+Core/backend or public usize policy changes. This candidate has only the earlier
+focused diagnostic proof receipt, **not full current-prefix acceptance**.
+
+Current-prefix light checks pass99 Node tests,52 Python tests and syntax checks.
+No extraction, Lean/model compilation, native/Core/Oxc cohort, browser or full CI
+has run for this daughter. All affected old source certificates require fresh
+named-kernel checking before publication, plus the full byte-match cohort.
+The parent PR94 full Linux gate remains independent and authoritative.
+
+
 Preparation on exact `4e0751b2387de854396035ee9794c4c4e0e8a3d8`; focused helper/Meta
 checks and genuine extraction now passed, but no full source acceptance, browser
 check or publication. The accepted PR64 worktree

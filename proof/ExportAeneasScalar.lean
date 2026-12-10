@@ -943,7 +943,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       "] => do return " ++ valueCtor entry.result ++ " (← " ++ decodedSource ++ ")\n"
     let simps := [program,"calls","evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue",
       "Aeneas.Std.lift","massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.u8_cases","AeneasScalar.unit_eta"] ++
-      (if entry.loopInfo.isSome then [] else entry.matchers.map (fun n => "_root_." ++ n.toString)) ++ codecNames ++
+      codecNames ++
       (if records.any (·.product) then ["Aeneas.Std.uncurry"] else []) ++ ["List.mapM", "List.mapM.loop"]
     proofs := proofs ++ "theorem callee_eq" ++ toString i ++ " " ++ String.intercalate " " binders ++
       " : calls " ++ reprStr entry.callee ++ " [" ++ String.intercalate "," values ++
@@ -952,10 +952,15 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     if let some loopInfo := entry.loopInfo then
       proofs := proofs ++ (← loopProofText records i entry.parameters program source entry.equation.toString loopInfo simps)
     else
+      -- Use metadata-based delta expansion, avoiding unstable auxiliary names
+      -- in generated simp syntax. Every resulting proof is kernel checked.
+      let unfold := if entry.matchers.isEmpty then
+          "  conv_rhs => rw [_root_." ++ entry.equation.toString ++ "]\n"
+        else "  scalar_expand_matchers _root_." ++ entry.callee ++ "\n"
       proofs := proofs ++ "theorem source_eq" ++ toString i ++ " " ++ String.intercalate " " binders ++
         " :\n  evalCalls calls [" ++ String.intercalate "," values ++ "] [] " ++ program ++
         " = (do return " ++ valueCtor entry.result ++ " (← " ++ source ++ ")) := by\n" ++
-        "  conv_rhs => rw [_root_." ++ entry.equation.toString ++ "]\n" ++ sourceProofTactic entry.tree program simps ++
+        unfold ++ sourceProofTactic entry.tree program simps ++
         "#print axioms source_eq" ++ toString i ++ "\n"
     -- Scalar closed units need the same compositional byte witnesses as records
     -- and loops: whole-document rfl repeatedly normalizes nested encoders.

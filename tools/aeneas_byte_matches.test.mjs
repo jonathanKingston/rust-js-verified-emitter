@@ -54,3 +54,8 @@ test('broader source cohort keeps exhaustive contexts and mandatory causal/refus
  const harness=read('tools/aeneas_byte_matches.mjs');for(const guard of['requireClosedCompletion','requireKernelFalseClaim','requireAeneasExporterRejection','requireAbsent','runUnsignedRefusal','mutateProgramCertificate','withoutSourceProofs','--capture-only','report.captureOnly=true'])assert(harness.includes(guard),guard);
  assert(harness.indexOf('report.captureOnly=true')<harness.indexOf('report.complete=true'));assert(!harness.includes("kind:'u8-pattern-range'"));assert(harness.includes("assert(!text.includes('[\"byte_literal\",256]'))"));
 });
+
+test('closed matcher proofs expand metadata before simplification without auxiliary-name syntax',()=>{
+ const exporter=read('proof/ExportAeneasScalar.lean');assert(exporter.includes('let unfold := if entry.matchers.isEmpty then'));assert(exporter.includes('else "  scalar_expand_matchers _root_." ++ entry.callee'));
+ assert(!exporter.includes('entry.matchers.map (fun n => "_root_." ++ n.toString)'));assert(exporter.includes('unfold ++ sourceProofTactic entry.tree program simps'));assert(!exporter.includes('linter.auxLemma false'));
+});
