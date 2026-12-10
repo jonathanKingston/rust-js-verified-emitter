@@ -552,3 +552,69 @@ fn function_groups_preserve_initialization_scope_and_declaration_restrictions() 
         assert!(m.finish(body, vec![]).is_err(), "mode {mode}");
     }
 }
+
+#[test]
+fn dense_records_computed_data_keys_and_scope_validation() {
+    let mut module = ModuleBuilder::new();
+    let run = module.symbol("run").unwrap();
+    let input = module.symbol("input").unwrap();
+    let values = module.symbol("record").unwrap();
+    let keys = ["__proto__", "constructor", "a\"\nline", "normal"];
+    let object = Expr::object(
+        keys.iter()
+            .map(|key| {
+                (
+                    key.to_string(),
+                    Expr::record_field(reference(&values), 0).unwrap(),
+                )
+            })
+            .collect(),
+    )
+    .unwrap();
+    let generated = module
+        .finish(
+            vec![Stmt::function(
+                &run,
+                vec![input.clone()],
+                vec![
+                    Stmt::constant(&values, Expr::record(vec![reference(&input)])),
+                    Stmt::return_(object),
+                ],
+            )],
+            vec![("run".into(), run)],
+        )
+        .unwrap();
+    let result = run_module(
+        generated.source(),
+        "const o=m.run(7);if(Object.getPrototypeOf(o)!==Object.prototype||o.__proto__!==7||o.constructor!==7||o['a\"\\nline']!==7||Object.keys(o).length!==4)throw Error('data key semantics');console.log('records pass');",
+    );
+    assert_eq!(result, "records pass\n");
+    assert!(matches!(
+        Expr::object(vec![("x".into(), num(1)), ("x".into(), num(2))]),
+        Err(BuildError::DuplicateProperty(_))
+    ));
+    let mut module = ModuleBuilder::new();
+    let hidden = module.symbol("hidden").unwrap();
+    assert!(matches!(
+        module.finish(
+            vec![Stmt::expression(Expr::record(vec![reference(&hidden)]))],
+            vec![]
+        ),
+        Err(BuildError::OutOfScope(_))
+    ));
+    let mut module = ModuleBuilder::new();
+    let hidden = module.symbol("hidden").unwrap();
+    assert!(matches!(
+        module.finish(
+            vec![Stmt::expression(
+                Expr::object(vec![("safe".into(), reference(&hidden))]).unwrap()
+            )],
+            vec![]
+        ),
+        Err(BuildError::OutOfScope(_))
+    ));
+    assert!(matches!(
+        Expr::record_field(num(0), usize::MAX),
+        Err(BuildError::InexactNumber)
+    ));
+}

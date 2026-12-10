@@ -3,7 +3,8 @@ use crate::{
     ExecutionError, Function, PointerWidth, Signature, Type, ValidatedFunction, ValidationError,
     Value,
 };
-use std::collections::BTreeSet;
+use crate::{RecordError, RecordLayout};
+use std::{collections::BTreeSet, sync::Arc};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FunctionId(pub usize);
 /// Primitive scalar arguments are checked without coercion; panics use the Rust
@@ -22,9 +23,11 @@ pub struct CompilationUnit {
     functions: Vec<ValidatedFunction>,
     exports: Vec<Export>,
     boundary: Boundary,
+    records: Arc<[RecordLayout]>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnitError {
+    Records(RecordError),
     RequiresRawValidation(FunctionId),
     Function {
         function: FunctionId,
@@ -51,6 +54,17 @@ impl CompilationUnit {
         boundary: Boundary,
         profile: PointerWidth,
     ) -> Result<Self, UnitError> {
+        Self::validate_with_records(functions, exports, boundary, profile, vec![])
+    }
+    pub fn validate_with_records(
+        functions: Vec<Function>,
+        exports: Vec<Export>,
+        boundary: Boundary,
+        profile: PointerWidth,
+        records: Vec<RecordLayout>,
+    ) -> Result<Self, UnitError> {
+        crate::records::validate_layouts(&records).map_err(UnitError::Records)?;
+        let records: Arc<[RecordLayout]> = records.into();
         let signatures: Vec<_> = functions
             .iter()
             .map(|f| Signature {
@@ -62,7 +76,7 @@ impl CompilationUnit {
             .into_iter()
             .enumerate()
             .map(|(index, f)| {
-                f.validate_in(profile, &signatures)
+                f.validate_in(profile, &signatures, &records)
                     .map_err(|error| UnitError::Function {
                         function: FunctionId(index),
                         error,
@@ -90,6 +104,9 @@ impl CompilationUnit {
         boundary: Boundary,
     ) -> Result<Self, UnitError> {
         if let Some(index) = functions.iter().position(|f| {
+            if !f.records.is_empty() {
+                return true;
+            }
             f.ir().blocks.iter().any(|b| {
                 b.instructions
                     .iter()
@@ -123,11 +140,16 @@ impl CompilationUnit {
                 return Err(UnitError::DuplicateExport(e.name.clone()));
             }
         }
+        let records = Arc::clone(&functions[0].records);
         Ok(Self {
             functions,
             exports,
             boundary,
+            records,
         })
+    }
+    pub fn records(&self) -> &[RecordLayout] {
+        &self.records
     }
     pub fn functions(&self) -> &[ValidatedFunction] {
         &self.functions
@@ -148,6 +170,34 @@ impl CompilationUnit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn record_handles_cannot_be_repackaged_without_their_layout_context() {
+        let raw = Function {
+            parameters: vec![Type::Record(crate::RecordId(0))],
+            result: Type::Record(crate::RecordId(0)),
+            blocks: vec![crate::Block {
+                parameters: vec![(crate::ValueId(0), Type::Record(crate::RecordId(0)))],
+                instructions: vec![],
+                terminator: crate::Terminator::Return(crate::ValueId(0)),
+            }],
+        };
+        let exports = vec![Export {
+            name: "run".into(),
+            function: FunctionId(0),
+        }];
+        let unit = CompilationUnit::validate_with_records(
+            vec![raw],
+            exports.clone(),
+            Boundary::CheckedRustScalars,
+            PointerWidth::Bits64,
+            vec![crate::RecordLayout { fields: vec![] }],
+        )
+        .unwrap();
+        assert!(matches!(
+            CompilationUnit::new(unit.functions, exports, Boundary::CheckedRustScalars),
+            Err(UnitError::RequiresRawValidation(FunctionId(0)))
+        ));
+    }
     #[test]
     fn called_handles_cannot_be_repackaged_under_a_different_context() {
         let raw = Function {

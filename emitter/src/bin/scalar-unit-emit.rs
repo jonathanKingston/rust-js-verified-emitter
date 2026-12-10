@@ -9,26 +9,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let unit =
         llbc_emit_js::compilation::compile(&frontend, &fs::read(input)?, &fs::read(manifest)?)?;
     let module = backend_js::lower_unit(&unit)?;
-    let ty = |t| match t {
-        core_ir::Type::Bool => "boolean",
-        core_ir::Type::Unit => "void",
-        _ => "number",
-    };
-    let declarations = unit
-        .exports()
-        .iter()
-        .map(|e| {
-            let f = unit.functions()[e.function.0].ir();
-            let params = f
-                .parameters
-                .iter()
-                .enumerate()
-                .map(|(i, t)| format!("p{i}: {}", ty(*t)))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("export function {}({params}): {};\n", e.name, ty(f.result))
-        })
-        .collect::<String>();
+    let declarations = llbc_emit_js::declarations::emit(&unit)?;
     fs::write(&output, module.source())?;
     fs::write(Path::new(&output).with_extension("d.mts"), declarations)?;
     Ok(())

@@ -56,6 +56,9 @@ pub enum Binary {
 pub struct Expr(ExprKind);
 #[derive(Debug, Clone)]
 enum ExprKind {
+    Record(Vec<Expr>),
+    RecordField(Box<Expr>, u64),
+    Object(Vec<(String, Expr)>),
     Unit,
     Number(u64),
     Bool(bool),
@@ -65,6 +68,26 @@ enum ExprKind {
     Call(Box<Expr>, Vec<Expr>),
 }
 impl Expr {
+    /// Dense private record storage. No holes, spreads or arbitrary member access.
+    pub fn record(fields: Vec<Self>) -> Self {
+        Self(ExprKind::Record(fields))
+    }
+    /// An exact ordinal access, not a caller-selected property expression.
+    pub fn record_field(record: Self, field: usize) -> Result<Self, BuildError> {
+        let index = u64::try_from(field).map_err(|_| BuildError::InexactNumber)?;
+        Self::number(index)?;
+        Ok(Self(ExprKind::RecordField(Box::new(record), index)))
+    }
+    /// Public record data. Computed string keys prevent __proto__ setter syntax.
+    pub fn object(fields: Vec<(String, Self)>) -> Result<Self, BuildError> {
+        let mut names = BTreeSet::new();
+        for (name, _) in &fields {
+            if !names.insert(name) {
+                return Err(BuildError::DuplicateProperty(name.clone()));
+            }
+        }
+        Ok(Self(ExprKind::Object(fields)))
+    }
     /// Rust unit as a closed `void 0` AST expression, with no global lookup.
     pub fn unit() -> Self {
         Self(ExprKind::Unit)
@@ -153,6 +176,7 @@ impl Stmt {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BuildError {
+    DuplicateProperty(String),
     NonFunctionInGroup,
     InvalidName(String),
     InexactNumber,
@@ -187,7 +211,7 @@ impl GeneratedModule {
 }
 
 /// Allocates unique symbols and finishes a closed JavaScript module.
-/// No arbitrary globals, imports, properties, assignments, eval, or raw AST/source
+/// No arbitrary globals, imports, named-property reads, assignments, eval, or raw AST/source
 /// injection are exposed. This is a syntax subset, not a Rust type/effect checker.
 ///
 /// ```
@@ -398,6 +422,19 @@ impl Validator<'_> {
     }
     fn expr(&mut self, expr: &Expr, visible: &BTreeSet<usize>) -> Result<(), BuildError> {
         match &expr.0 {
+            ExprKind::Record(fields) => {
+                for field in fields {
+                    self.expr(field, visible)?;
+                }
+                Ok(())
+            }
+            ExprKind::Object(fields) => {
+                for (_, value) in fields {
+                    self.expr(value, visible)?;
+                }
+                Ok(())
+            }
+            ExprKind::RecordField(record, _) => self.expr(record, visible),
             ExprKind::Local(symbol) => self.reference(symbol, visible),
             ExprKind::Binary(_, left, right) => {
                 self.expr(left, visible)?;
@@ -488,6 +525,45 @@ impl Validator<'_> {
 
 fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
     match &expr.0 {
+        ExprKind::Record(fields) => Expression::new_array_expression(
+            SPAN,
+            ArenaVec::from_iter_in(
+                fields
+                    .iter()
+                    .map(|field| ArrayExpressionElement::from(lower_expr(field, ast))),
+                ast,
+            ),
+            ast,
+        ),
+        ExprKind::RecordField(record, index) => Expression::new_computed_member_expression(
+            SPAN,
+            lower_expr(record, ast),
+            Expression::new_numeric_literal(SPAN, *index as f64, None, ast),
+            false,
+            ast,
+        ),
+        ExprKind::Object(fields) => Expression::new_object_expression(
+            SPAN,
+            ArenaVec::from_iter_in(
+                fields.iter().map(|(name, value)| {
+                    let key = Expression::new_string_literal(
+                        SPAN,
+                        oxc::str::JSStr::from_str_in(name, ast),
+                        None,
+                        ast,
+                    );
+                    ObjectPropertyKind::new_object_property(
+                        SPAN,
+                        PropertyKey::from(key),
+                        lower_expr(value, ast),
+                        false,
+                        ast,
+                    )
+                }),
+                ast,
+            ),
+            ast,
+        ),
         ExprKind::Unit => Expression::new_unary_expression(
             SPAN,
             oxc::syntax::operator::UnaryOperator::Void,

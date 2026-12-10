@@ -41,11 +41,17 @@ fn sparse_declaration_ids_are_linked_without_exposing_dependencies() {
         ty: UInt::U32,
         value: 4294967295,
     };
-    assert_eq!(unit.execute(FunctionId(0), &[n], 100), Ok(n));
+    assert_eq!(
+        unit.execute(FunctionId(0), std::slice::from_ref(&n), 100),
+        Ok(n.clone())
+    );
     // Selected roots always precede discovered dependencies, in manifest order.
     let unit = compile(&source, &["helper", "root"], 1).unwrap();
     assert_eq!(unit.functions().len(), 2);
-    assert_eq!(unit.execute(FunctionId(1), &[n], 100), Ok(n));
+    assert_eq!(
+        unit.execute(FunctionId(1), std::slice::from_ref(&n), 100),
+        Ok(n.clone())
+    );
     assert!(
         compile(&source, &["root"], 1)
             .unwrap_err()
@@ -146,7 +152,10 @@ fn reachable_function_budget_counts_each_dependency_once() {
         ty: UInt::U32,
         value: 7,
     };
-    assert_eq!(unit.execute(FunctionId(0), &[n], 2000), Ok(n));
+    assert_eq!(
+        unit.execute(FunctionId(0), std::slice::from_ref(&n), 2000),
+        Ok(n.clone())
+    );
     let mut extra = identity;
     extra["def_id"] = json!(1256);
     source["translated"]["fun_decls"]

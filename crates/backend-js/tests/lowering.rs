@@ -666,3 +666,82 @@ fn call_admission_and_copy_boundaries_stay_conservative() {
     let script = "import{pathToFileURL}from'node:url';import assert from'node:assert/strict';const m=await import(pathToFileURL(process.argv[1]));assert.ok(Object.is(m.run(-0),-0));assert.equal(m.run(4294967295),4294967295);let touched=0;const object={valueOf(){touched++;return 1}};assert.throws(()=>m.run(object),RangeError);assert.equal(touched,0);assert.throws(()=>m.run(1n),RangeError);assert.equal(m.run(2,object),2);assert.equal(touched,0);console.log('boundaries pass');";
     assert_eq!(file.run(script, ""), "boundaries pass\n");
 }
+
+#[path = "../../core-ir/tests/support/records.rs"]
+mod record_fixtures;
+#[test]
+fn record_values_copy_on_public_return_and_never_mutate_saved_snapshots() {
+    let unit = record_fixtures::unit();
+    let generated = backend_js::lower_unit(&unit).unwrap();
+    let file = ModuleFile::new(generated.source());
+    let script = r#"import assert from'node:assert/strict';import{pathToFileURL}from'node:url';const m=await import(pathToFileURL(process.argv[1]));
+for(const n of [0,1,7,0x80000000,0xfffffffe])for(const enabled of [false,true]){
+ const r=m.snapshot(n,enabled);assert.deepEqual(r,{before:{count:n,enabled},after:{count:n+1,enabled},alias:{count:n,enabled},observed:n+1});
+ assert.notEqual(r.before,r.alias);r.before.count=99;assert.equal(r.alias.count,n);assert.equal(r.after.count,n+1);assert.equal(m.snapshot(n,enabled).before.count,n);
+}
+assert.deepEqual(m.empty(),{});assert.notEqual(m.empty(),m.empty());
+const z=m.snapshot(-0,true);assert(Object.is(z.before.count,-0));assert(Object.is(z.alias.count,-0));assert.equal(z.after.count,1);
+assert.throws(()=>m.snapshot(4294967295,false),e=>e.constructor===Error&&e.message==='Rust panic');
+let touched=0;const hostile={valueOf(){touched++;return 1}};assert.throws(()=>m.snapshot(hostile,true),RangeError);assert.throws(()=>m.snapshot(1,hostile),TypeError);assert.equal(touched,0);assert.deepEqual(Object.keys(m).sort(),['empty','snapshot']);console.log('record snapshots pass');"#;
+    assert_eq!(file.run(script, ""), "record snapshots pass\n");
+    assert!(backend_js::lower_scalar_private(&unit.functions()[0]).is_err());
+    let mut functions = record_fixtures::functions();
+    functions[2].parameters = vec![Type::Record(RecordId(2))];
+    functions[2].blocks[0].parameters = vec![(id(1), Type::Record(RecordId(2)))];
+    let unit = CompilationUnit::validate_with_records(
+        functions,
+        vec![Export {
+            name: "run".into(),
+            function: FunctionId(2),
+        }],
+        Boundary::CheckedRustScalars,
+        PointerWidth::Bits64,
+        record_fixtures::layouts(),
+    )
+    .unwrap();
+    assert!(matches!(
+        backend_js::lower_unit(&unit),
+        Err(LoweringError::UnsupportedSignature)
+    ));
+}
+
+#[test]
+fn record_only_units_convert_without_calls_and_retain_unsupported_width_refusal() {
+    let empty = record_fixtures::functions().remove(2);
+    let unit = CompilationUnit::validate_with_records(
+        vec![empty.clone()],
+        vec![Export {
+            name: "empty".into(),
+            function: FunctionId(0),
+        }],
+        Boundary::CheckedRustScalars,
+        PointerWidth::Bits64,
+        record_fixtures::layouts(),
+    )
+    .unwrap();
+    let module = backend_js::lower_unit(&unit).unwrap();
+    let file = ModuleFile::new(module.source());
+    assert_eq!(file.run("import{pathToFileURL}from'node:url';const m=await import(pathToFileURL(process.argv[1]));if(JSON.stringify(m.empty())!=='{}')throw Error('empty');console.log('empty pass');",""),"empty pass\n");
+    let mut layouts = record_fixtures::layouts();
+    layouts.push(RecordLayout {
+        fields: vec![RecordField {
+            name: "wide".into(),
+            ty: Type::UInt(UInt::Usize),
+        }],
+    });
+    let unit = CompilationUnit::validate_with_records(
+        vec![empty],
+        vec![Export {
+            name: "empty".into(),
+            function: FunctionId(0),
+        }],
+        Boundary::CheckedRustScalars,
+        PointerWidth::Bits64,
+        layouts,
+    )
+    .unwrap();
+    assert!(matches!(
+        backend_js::lower_unit(&unit),
+        Err(LoweringError::UnsupportedSignature)
+    ));
+}

@@ -45,6 +45,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Ok(Value::UInt { value, .. }) => println!("{value}"),
             Ok(Value::Bool(value)) => println!("{value}"),
             Ok(Value::Unit) => println!("unit"),
+            Ok(Value::Record(_)) => {
+                return Err("record results require the record diagnostic adapter".into());
+            }
             Err(ExecutionError::Trap(_)) => println!("panic"),
             Err(error) => return Err(format!("reference execution: {error:?}").into()),
         }

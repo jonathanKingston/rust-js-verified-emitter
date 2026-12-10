@@ -258,3 +258,32 @@ Chromium page loads the actual source-generated modules from ignored
 `target/browser-fixtures`, outside the production distribution. This is functional
 validation, with no new performance claims. Compiler implementation stays
 Rust/Lean/Oxc; the existing 13 Python tooling scripts remain.
+
+
+## Shared immutable record foundation
+
+Core and Oxc now support nominal layouts, construction, projection and immutable
+field replacement. Source LLBC/Aeneas adapters still admit only scalar/Unit
+signatures and refuse record syntax. Their record/type-environment extraction
+and mutable-reference lowering are the next work; this stage does not compile
+`&mut` as a value copy or claim reference conformance.
+
+Closed units validate all record layouts, types, arities, field indices and
+acyclic by-value dependencies. The validator reconstructs immutable per-block
+SSA type facts consumed by the backend. The interpreter uses opaque immutable
+record payloads, checks nested input shapes/ranges, and preserves saved values
+through calls and updates. Record handles cannot be repackaged under a different
+layout table. A future mutable-storage layer must give borrows explicit aliasing
+semantics; immutable updates alone cannot implement borrowed mutation.
+
+JS private records are dense ordinal arrays. AST-built converters produce named
+public result objects and independent nested copies. No public record inputs are
+admitted yet. Declaration emission escapes field names and allocates type aliases
+against the public export namespace. The normal scalar output path is retained.
+
+`record-fixture` is a diagnostic handbuilt-Core module, not a source adapter. Its
+16 snapshot cases compare with independent native Rust and the existing emitter,
+with additional empty-record, mutation-isolation, signed-zero, public guard,
+TypeScript and Chromium checks. Diagnostic artifacts stay outside `dist`.
+`CoreRecords.lean` checks small general typed-record laws; actual type-fact,
+source, heap/alias, Oxc and JS representation preservation remain unproved.
