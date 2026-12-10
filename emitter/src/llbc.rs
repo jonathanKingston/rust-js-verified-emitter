@@ -1,6 +1,8 @@
 //! Typed subset of Charon 0.1.336's untagged LLBC JSON.
 //! The full AST is version-specific. Only bodies selected for emission are decoded.
 
+pub(crate) mod option_schema;
+
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
