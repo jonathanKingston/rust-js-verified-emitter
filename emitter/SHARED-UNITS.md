@@ -638,3 +638,144 @@ external cache, two jobs, no incremental compilation and debug-symbol reductions
 normal Linux gate flags remain authoritative. The full combined merge gate is
 still required. No browser or performance result is claimed by these bounded
 checks, and the source/Core/Oxc preservation gaps above remain open.
+
+## Aeneas loop-state proof foundation
+
+`AeneasLoopState.lean` proves a representation theorem for the actual pinned
+`Aeneas.Std.loop`, using its least-fixed-point induction principle. If a target
+step at an encoded state equals the source step with continuation states encoded,
+then both complete loops return the same `Result`. No termination measure,
+iteration bound or surjectivity of the encoding is assumed. The two inequalities
+are established separately by admissible fixed-point induction, so the result
+also applies when iteration diverges. Return values retain their original type;
+conversion of returned values is a separate bridge.
+
+The commuting-step premise must still be proved for an actual lowering. Fresh
+Rust extraction tests instantiate the theorem with a simultaneous three-slot
+swap and a loop with a captured value and unused checked addition. The test
+adapters are handwritten Lean definitions, explicitly separate from compiler
+output. Both whole-source equalities quantify over all typed inputs. Changing
+the swap order or deleting the checked addition must produce a Lean checking
+error; process/resource failures do not count. Malformed target state shape is
+also checked. Printed axioms contain only the standard Lean axiom ledger.
+
+This foundation does not yet admit Aeneas loop nodes into the interchange or
+lower them into Core. That stage still needs loop-step reification, explicit
+capture/state slots, type/effect validation, exact-byte witnesses and Core edge
+construction, followed by source/native/Core/Oxc/browser comparisons and forged
+interchange checks. The theorem does not establish actual TypeFact preservation,
+Core/Oxc simulation or native JavaScript arithmetic and heap semantics.
+
+## Functional loop interchange (exporter integration pending)
+
+The functional adapter accepts an explicitly typed value node
+`["loop", resultType, stateTypes, initialOperands, step]`. The step language
+shares branch/bind/panic nodes with value computations, and has explicit
+`["continue", operands]` and `["done", operand]` terminals. A bind's value is
+an ordinary value computation; its continuation retains the current step/value
+mode. This permits nested loops and private calls without making control-flow
+results part of the public scalar ABI.
+
+Loop entry evaluates initial scalar expressions once and transfers the current
+lexical frame followed by the state slots into a fresh Core header. Inside a
+step, the original parameters and enclosing locals remain captured; state slots
+follow the enclosing locals, and subsequent binds append new locals. Continue
+transfers the captured prefix plus all new state operands simultaneously. Done
+checks the declared result type and transfers its result to the enclosing value
+continuation, dropping loop-private slots. Nested loop completion restores the
+correct outer frame and step context.
+
+Initial/continuation arity and type mismatches, unknown result layouts, invalid
+step terminals and control outside its loop refuse. Both branch alternatives
+are checked. The existing block/expression budgets and complete Core validation
+still apply. The Oxc backend is shared with the LLBC path and unchanged here.
+
+The tests in `aeneas_loops.rs` use explicitly synthetic interchange to exercise
+this adapter/backend contract. They are not extracted Aeneas output. Automatic
+loop-step reification, source certificates and exact loop-node byte witnesses
+remain separate integration work before this is an end-to-end Rust source path.
+
+`AeneasLoopResult.lean` adds the result-representation bridge. A partial decoder
+must round-trip encoded source values, and every successful decoding must encode
+back to the original target value. These premises establish an order adjunction
+on Aeneas `Result`; fixed-point induction then preserves both continuation-state
+and returned-value encodings. Invalid target values need not decode, and no
+iteration/termination assumption is added. The adjunction's use of bottom is
+proof machinery, not a runtime fallback or a new error policy.
+
+Fresh source tests instantiate this bridge with the existing `Value.uint`
+representation, prove decoder soundness/roundtrip and whole-loop equality, and
+reject a wrong returned slot and an unsound decoder. These remain explicitly
+handwritten proof adapters. Automatic production of the step/codec witnesses and
+the connection to the printed loop interchange are still required. Printed
+axioms contain only the standard Lean ledger; actual Core/Oxc/ECMAScript
+preservation is not established by this theorem.
+
+## Automatic Aeneas source-loop certificates
+
+Closed-unit export now also recognizes pinned Aeneas named loop headers. It
+identifies the callback's local monomorphic body helper from the elaborated
+term and its `Result (ControlFlow state result)` type, not a benchmark name or
+fixed parameter ordering. Nested product state is flattened into typed slots;
+outer arguments stay captured. Only tuple projections are reduced during this
+normalization, preserving scalar operators and literals for scalar reification.
+State depth/slot budgets and existing expression/function/Core budgets apply.
+Unknown callback shapes, unsupported effects/types and foreign dependencies
+refuse rather than falling through to raw code.
+
+The canonical `Tree`/`LoopStep` model evaluates with the actual pinned
+`Aeneas.Std.loop`. `AeneasFunctionalLoops.loop_source` connects it to the
+state/result representation theorem. The untrusted exporter proposes explicit
+state encoders, partial result decoders, roundtrip/soundness proofs, initial-read
+proofs and commuting-step proofs against the actual helper's unfolding theorem.
+A separate kernel invocation checks these obligations, whole-source equalities
+and compositional exact-byte witnesses. Proof semantics are noncomputable
+because they include Aeneas's partial fixed point; executable code generation
+and the reference interpreter remain in Rust. All closed units now use
+compositional byte witnesses, including scalar-only units, following PR #51.
+This changes certificate construction rather than the source or byte theorem
+statements; raw whole-String reduction exceeded the 4 GB kernel budget on Linux.
+The single-declaration certificate path and default distribution bytes remain
+unchanged. A coherent closed-call argument-order forgery additionally checks
+that matching byte witnesses cannot hide a source mismatch.
+
+The fresh positive Rust fixtures cover simultaneous swaps, captured unused
+checked addition, Boolean state/results, literal matches, private calls,
+conditional panics and nested loops. Their 240 native/Core/Oxc/legacy comparisons
+are supplemented by Node/Chromium stack-safety, noncoercion, signed-zero, panic
+and TypeScript checks. Tests first kernel-check
+coherent forged IR/byte pairs with source proofs removed, then require actual
+source proof rejection for a broken swap and deleted checked addition. Resource
+failures do not count. Product/record-valued loop results and
+mutable-reference-backed source cases still need admission work; the synthetic
+IR tests in the preceding section do not establish that coverage.
+
+This closes the automatic-source-certificate gap for these admitted loop
+shapes. It does not prove actual TypeFacts, Rust extraction, Core/Oxc lowering,
+JavaScript printing, native arithmetic, heap behavior or minifier preservation.
+The production emitter remains the default. No compiler Python is introduced;
+the existing Python build/verification tooling remains separate.
+
+
+Aeneas may fold conditional panics into pure compound guards. The exporter
+lowers supported Boolean/propositional And/Or/Not formulas through existing
+branch nodes, preserving short-circuit selection without adding runtime scalar
+operations. Atomic predicates retain their previous tree encoding. Guard leaves
+remain restricted to the existing pure scalar expressions; this does not admit
+arbitrary effectful calls inside an expression. Unknown formulas and existing
+resource/type/effect limits still refuse.
+
+Three generic conditional identities in `AeneasScalarTactics.lean` normalize these
+formulas when checking source certificates; they use only standard Lean axioms.
+They are proof construction aids, not an assumption of compiler preservation.
+`AeneasPredicateSourceTests.lean` is explicitly handwritten functional source,
+separate from Rust extraction. Its eight Boolean truth-table cases exercise
+logical And/Or and Boolean And/Not in non-loop guards. Both source certificates
+and their exact bytes are checked, and a coherent conjunction-as-disjunction
+forgery must fail source equivalence after its bytes independently check.
+
+Rust's explicit `assert!` and the pinned Charon representation of no-argument
+`panic!()` use an `Assert` node outside the legacy parser's tested accepted
+subset. The native/legacy loop cohort therefore uses supported literal-message
+conditional `panic!("loop guard")` expressions; the frontend's internal Aeneas `massert`
+guards must not be confused with a new Rust syntax-admission claim.
