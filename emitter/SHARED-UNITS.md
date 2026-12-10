@@ -421,12 +421,11 @@ public record shape, private helper isolation, copy isolation, signed zero and
 boundary behavior. The checked artifacts stay under ignored target directories.
 These are functional tests, not browser timing measurements.
 
-An empty Rust struct is currently extracted as a named reducible Unit alias.
-The exporter refuses that erased nominal type instead of silently returning a
-public unit value. Preserving its `{}` boundary shape needs nominal source
-metadata through the Aeneas extraction boundary. This remains an explicit
-conformance gap; ordinary primitive Unit functions remain supported. References,
-arrays/collections and the production default switch are also still outstanding.
+An empty Rust struct is extracted as a named reducible Unit alias. Without
+nominal source metadata that erased type still refuses. The optional nominal
+metadata path below preserves its `{}` boundary shape; ordinary primitive Unit
+functions retain their unit result. References, arrays/collections and the
+production default switch remain outstanding.
 
 The new source certificates relate the functional evaluator to the actual Lean
 functions under explicit encodings. They do not prove the Rust decoder or Core
@@ -435,3 +434,50 @@ Rust-to-Aeneas extraction, Core-to-Oxc printing, native JavaScript representatio
 or module/front-end bridges. Passing these checks is not complete compiler
 verification. Compiler implementation remains Rust/Lean; the 13 existing Python
 tooling scripts remain separate, with no new Python script.
+
+
+## Erased nominal empty products
+
+`--closed-calls --nominal-types TRANSLATION.json INPUT.llbc` enables empty-record
+identity using the pinned Aeneas `-emit-json` table and the original Charon input.
+`AeneasNominal.lean` joins entries by actual declaration ID and checks versions,
+crate/preset, local/foreign status, nongeneric empty Struct shape, emitted Lean
+file/name and canonical Rust path. Duplicate/unknown IDs and inconsistent tables
+refuse. Trait implementations on an empty Self type prevent its admission,
+matching the existing record restriction; generated drop glue is excluded.
+The actual Lean declaration must also be an owned, monomorphic Type alias whose
+body is exactly Unit. Names alone and definitional equality to Unit do not grant
+empty-record identity. Unrelated types never enter the selected Core layouts.
+
+Reification carries expected result/field/call argument types and typed lexical
+values. A monadic bind uses its explicit input type, checked definitionally
+against the continuation binder, because elaboration can erase the binder to
+Unit while preserving the original empty type on the bind. A Unit literal or
+unit-valued place becomes a nominal empty constructor only in an admitted erased
+record context. An already nominal value cannot change to another nominal tag.
+Ordinary Unit and Rust aliases of Unit retain `void`/undefined results. Rust
+aliases of an empty struct retain that struct's nominal layout.
+
+The existing Core record operations and Oxc converters need no changes. An empty
+product is an immutable private empty array and a fresh public empty object.
+Nested empty fields are converted independently. Checks and calls preceding an
+empty result remain explicit binds, so uniqueness of zero-sized values cannot
+justify dropping a panic. Private callee links use ordinary constructor cases
+where erased unit-valued fields make reconstruction only propositionally equal.
+Small kernel laws establish Unit eta and injectivity of distinct empty tags.
+
+The fresh fixture covers two nominal empty structs, both kinds of Rust type
+alias, branch joins, nested fields, private whole-record calls and unused checked
+addition. Ten actual-source bodies/callee links and full document bytes are
+checked; a matching wrong-tag tree/byte witness refuses. Twelve mutations of the
+actual translation/LLBC pair refuse before output. Twenty-nine native cases
+compare both Core/Oxc paths and the existing emitter; TypeScript and a separate
+Chromium document check the public distinction, fresh objects, signed zero and
+boundary order. An ordinary Unit root also compiles with an empty hint table.
+
+Metadata admission and contextual type reconstruction are executable compiler
+checks, not general proofs of the JSON decoder, original Rust type identity,
+Charon/Aeneas extraction, Core type-fact preservation or native JavaScript
+representations. Source certificates check functional bodies under the explicit
+encodings. The previously documented compiler proof gaps remain open. No Python
+compiler implementation or new Python tooling script is introduced.

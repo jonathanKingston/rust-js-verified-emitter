@@ -1,0 +1,11 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Nominal empty records and Unit</title>
+<p id="result">RUNNING</p>
+<script type="module">
+import * as a from '../target/browser-fixtures/empty-records/aeneas.mjs';
+import * as b from '../target/browser-fixtures/empty-records/llbc.mjs';
+import {checkEmpty} from '../tools/empty_record_checks.mjs';
+try{checkEmpty(a,b);document.querySelector('#result').textContent='EMPTY RECORDS PASS';}
+catch(e){document.querySelector('#result').textContent=String(e.stack||e);}
+</script>

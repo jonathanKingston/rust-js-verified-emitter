@@ -190,6 +190,13 @@ theorem projection_rejects_wrong_tag (params locals : List Value) (id tag index 
 theorem record_equality_is_not_admitted (id other : Nat) (fields others : List Value) :
     equalValues (.record id fields) (.record other others) = none := rfl
 
+-- Unit-valued aliases may carry distinct nominal empty-record encodings.
+theorem unit_eta (value : Unit) : value = () := by cases value; rfl
+
+theorem empty_tag_injective (a b : Nat) (equal : Value.record a [] = Value.record b []) : a = b := by
+  cases equal
+  rfl
+
 end AeneasScalar
 #print axioms AeneasScalar.return_param
 #print axioms AeneasScalar.select_true
@@ -208,3 +215,7 @@ end AeneasScalar
 #print axioms AeneasScalar.constructed_field
 #print axioms AeneasScalar.projection_rejects_wrong_tag
 #print axioms AeneasScalar.record_equality_is_not_admitted
+
+#print axioms AeneasScalar.unit_eta
+
+#print axioms AeneasScalar.empty_tag_injective
