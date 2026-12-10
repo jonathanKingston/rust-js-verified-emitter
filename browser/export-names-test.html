@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Shared module export names</title>
+<p id="result">RUNNING</p>
+<script type="module">
+import * as llbc from '../target/browser-fixtures/export-names/llbc.mjs';
+import * as aeneas from '../target/browser-fixtures/export-names/aeneas.mjs';
+import {update} from '../target/browser-fixtures/export-names/reference.mjs';
+import {checkExports} from '../tools/export_name_checks.mjs';
+try {
+  checkExports(llbc, update);
+  checkExports(aeneas, update);
+  document.querySelector('#result').textContent = 'EXPORT NAMES PASS';
+} catch (error) {
+  document.querySelector('#result').textContent = String(error.stack || error);
+}
+</script>

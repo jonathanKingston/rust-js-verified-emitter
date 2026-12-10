@@ -140,6 +140,7 @@ done
         lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/AeneasCounterArtifact.lean"
         python3 "$2/tools/test_aeneas_counter_validation.py" "$1/dist/counter-aeneas.mjs" "$2/proof/ValidateAeneasCounterMain.lean"
         python3 "$2/tools/verify_compilation_unit.py" "$1" "$2" "$3"
+        node "$2/tools/export_names.mjs" "$1" "$2"
 
     ' _ "$staged" "$app" "$aeneas"
 )

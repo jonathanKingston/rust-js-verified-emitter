@@ -47,7 +47,7 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
             .join("; ");
         output.push_str(&format!("type {} = {{ {fields} }};\n", aliases[index]));
     }
-    for export in unit.exports() {
+    for (index, export) in unit.exports().iter().enumerate() {
         let function = unit.functions()[export.function.0].ir();
         let params = function
             .parameters
@@ -61,11 +61,27 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
             })
             .collect::<Result<Vec<_>, String>>()?
             .join(", ");
-        output.push_str(&format!(
-            "export function {}({params}): {};\n",
-            export.name,
-            ty(function.result)?
-        ));
+        // ModuleExportName allows keywords; BindingIdentifier does not. Keep
+        // existing declaration bytes for binding-safe names. Other exports use
+        // a fresh private declaration and a named export alias, matching JS.
+        if backend_js::is_binding_name(&export.name) {
+            output.push_str(&format!(
+                "export function {}({params}): {};\n",
+                export.name,
+                ty(function.result)?
+            ));
+        } else {
+            let mut local = format!("$Export{index}");
+            while used.contains(&local) {
+                local.push('$');
+            }
+            used.insert(local.clone());
+            output.push_str(&format!(
+                "declare function {local}({params}): {};\nexport {{ {local} as {} }};\n",
+                ty(function.result)?,
+                export.name
+            ));
+        }
     }
     Ok(output)
 }
