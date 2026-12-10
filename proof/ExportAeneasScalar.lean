@@ -49,7 +49,9 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
     unless (← read).sourceTarget.isSome do
       throwError "unsupported or erased nominal functional type: {e}"
     return .usize
-  if head e ``Aeneas.Std.Slice 1 && (← isDefEq e.getAppArgs[0]! (mkConst ``Aeneas.Std.U8)) then
+  if head e ``Aeneas.Std.Slice 1 then
+    unless ← isDefEq e.getAppArgs[0]! (mkConst ``Aeneas.Std.U8) do
+      throwError "unsupported byte slice element type"
     unless (← read).sourceTarget.isSome do throwError "byte slice requires source target provenance"
     return .bytes
   -- Products are structural intermediate values, distinct from nominal records.
