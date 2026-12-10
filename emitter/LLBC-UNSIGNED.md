@@ -165,3 +165,47 @@ model/browser acceptance and final combined Linux verification are still pending
 The focused unsigned model run will retain all 45 named ledgers across CoreScalar,
 CoreUnsignedValues and LlbcUnsigned; the full gate retains CoreScalarJs and both
 storage models separately.
+
+
+## Fresh combined-prefix acceptance on 9d
+
+Exact source `9d8392bd7bd174c21a77dd9271489ee82a1af1a2`, tree
+`f47e2c050a10925b9aeb9199080a1ea70bc5cb26`, passed the bounded current acceptance.
+This is a new cohort after #87/#88/#61 reconciliation; it does not replace the
+earlier d44 or 435 records. All four crates passed tests and strict all-target
+Clippy using jobs=2, incremental=0 and no debug info: tooling 36, Core 42, backend 24,
+emitter 75 (177 executions total).
+
+Fresh actual host64 extraction matched 820 native Rust/Core/Oxc observations;
+a separate genuine Rust wasm32 extraction/control matched 718. Both profile
+declarations passed strict NodeNext TypeScript checking. Fifty-six synthetic
+mutations of those fresh extractions (28 per profile) produced the exact intended
+normal-exit1 refusal with no signal/resource failure and both outputs absent.
+CoreScalar (22), CoreUnsignedValues (12) and LlbcUnsigned (11) completed all 45 named
+standard-axiom model ledgers with 4GiB/j1/asyncfalse/warnings. Eight older,
+hash-bound fixture profiles emitted byte-identical JS/declarations. One fresh
+Chrome 158 correctness profile passed the current host64/wasm32 document; no
+browser timings or broader browser gate were run.
+
+The first source controller completed source, strict CLI and model phases, then
+correctly stopped at a byte-comparison harness mistake: legacy argument order is
+input/output/config, while the adapter replaced its last argument. The incomplete
+attempt and actual missing-file error remain intact. A fresh corrected byte-only
+attempt changed only output-argument selection/directory and passed all eight
+pairs. No compiler/proof changed, no source/kernel reran and no guard weakened.
+Mac free memory remained 75% and swap stayed at its 7354.56MiB baseline; Studio's
+focused browser window began at 94% free/zero swap with no Lean/Rust process.
+
+`LLBC-UNSIGNED-CURRENT-ACCEPTANCE.json` binds exact sources/tools/current binaries,
+raw input/stream/model/CLI/browser receipts, the initial failed controller and
+its correction. Raw evidence remains at the recorded task-owned external path.
+An optional duplicate archive was NOT CREATED: automatic approval review rejected
+that additional export because it lacked authorization for the specific private
+payload/destination. It was not retried or worked around. This is not a checking
+failure; root omitted the optional export so it does not block publication.
+
+Root reviewed this receipt and authorized draft publication. The authoritative
+complete Linux gate on the actual combined main tree remains required, held on
+#87 followed by #88. Current-source behavioral checks
+and small models do not establish decoder/TypeFact/extraction/native-JavaScript/
+Oxc/heap preservation. No Aeneas #64 or newer U8/planner/array admission is claimed.

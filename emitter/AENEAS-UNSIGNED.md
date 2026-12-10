@@ -74,6 +74,19 @@ held on the dependency train landing, actual main merge-tree review and the
 new full Linux gate. Aeneas usize remains refused; the U8 matcher daughter and
 its proposed proof template are excluded.
 
+## Checked-index AST dependency for the full gate
+
+Draft94 also merges exact PR89 `e213295b4cc7cea30bfaf0fc3144f07225a6dab4`.
+Its delta from the earlier published94 head `82442bc` is exactly five reviewed
+js-tooling files, two AST documentation/receipt files and two PR93 LLBC
+receipt/documentation files. Every incoming file matches that exact prerequisite;
+all other tracked source/proof/guard bytes are unchanged. This is not fresh AST
+binary validation from the older5f Studio cohort. Fresh92 Node/52 Python and
+syntax checks pass. The automatic replacement full Linux gate must check the
+combined AST/compiler tree, including all46 AST tests and all original legacy
+normalizer/source/browser checks. The superseded gate is cancelled, not passed.
+Merge remains held on PR89 landing and actual main/validated merge-tree identity.
+
 ## Historical4e isolated port preparation
 
 This port starts at exact published proof-completion head `3c8b68c` plus the

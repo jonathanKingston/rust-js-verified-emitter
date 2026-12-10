@@ -386,5 +386,19 @@
     "sourceUnchangedFrom": "5f2bca151ca64ac8b9532dcc579f58b24458acbc",
     "initialSandboxAttempt": "The first local test_validation_tooling attempt could not create ignored target/browser-fixtures; authorized write-enabled rerun passed17. Not a semantic result."
   },
-  "originalAcceptedReceiptSha256": "1ef99e210854ed1748e3ab9d97acee5280b28d147f552cf9bee9533ec40047dc"
+  "originalAcceptedReceiptSha256": "1ef99e210854ed1748e3ab9d97acee5280b28d147f552cf9bee9533ec40047dc",
+  "laterFullGateIntegration": {
+    "preservedPublishedHead": "82442bcadc292009dfade4184188953ff3f80a84",
+    "reviewedAstDependency": "e213295b4cc7cea30bfaf0fc3144f07225a6dab4",
+    "mergeHead": "6ff490c536a799928c2f6d3676a7dd21126ae0e1",
+    "mergeTree": "b4733a36cecf9dade8f3c4e89300c00291adbf89",
+    "delta": "Exactly five js-tooling files +two AST docs +two PR93 LLBC docs/receipts; all incoming files exact prerequisite, all other tracked bytes unchanged824",
+    "scope": "No fresh AST Rust/Studio acceptance inferred from5f; authoritative full Linux gate checks final combined tree",
+    "lightChecks": {
+      "node": 92,
+      "python": 52,
+      "syntax": true
+    },
+    "supersededGate": "48579685950 is cancelled, not passed"
+  }
 }
