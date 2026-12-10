@@ -4,6 +4,7 @@ extern crate self as llbc_emit_js;
 pub mod aeneas_core;
 pub mod compilation;
 pub mod llbc;
+pub mod llbc_host_capabilities;
 pub mod option_bindings;
 pub mod scalar_core;
 
