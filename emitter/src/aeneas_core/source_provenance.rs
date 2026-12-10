@@ -41,15 +41,14 @@ fn pointer_body(body: &Value) -> bool {
         Some("cast" | "bind") if values.get(1).and_then(Value::as_str) == Some("usize") => {
             return true;
         }
-        Some("loop") => {
+        Some("loop")
             if values.get(1).and_then(Value::as_str) == Some("usize")
                 || values
                     .get(2)
                     .and_then(Value::as_array)
-                    .is_some_and(|types| types.iter().any(|ty| ty.as_str() == Some("usize")))
-            {
-                return true;
-            }
+                    .is_some_and(|types| types.iter().any(|ty| ty.as_str() == Some("usize"))) =>
+        {
+            return true;
         }
         _ => {}
     }

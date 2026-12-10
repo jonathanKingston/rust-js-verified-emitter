@@ -22,14 +22,17 @@ private structure RecordInfo where
   erased : Bool := false
   product : Bool := false
   deriving Inhabited
-private abbrev ExportM := ReaderT (Array Name) (StateT (Array RecordInfo) MetaM)
+private structure ExportContext where
+  nominals : Array Name := #[]
+  sourceTarget : Option AeneasSourceTarget.Header := none
+private abbrev ExportM := ReaderT ExportContext (StateT (Array RecordInfo) MetaM)
 private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
   if fuel == 0 then throwError "functional type depth exceeded"
   let e := e.consumeMData
   -- Registered identities must be checked before primitive equality or
   -- structural product normalization can erase their nominal metadata link.
   if let .const declName [] := e then
-    if (← read).contains declName then
+    if (← read).nominals.contains declName then
       let info ← getConstInfo declName
       unless info.levelParams.isEmpty && info.type == mkSort (.succ .zero) && info.value? == some (mkConst ``Unit) do
         throwError "nominal metadata does not describe a monomorphic Unit alias"
@@ -42,6 +45,13 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
   if ← isDefEq e (mkConst ``Aeneas.Std.U32) then return .u32
   if ← isDefEq e (mkConst ``Aeneas.Std.U8) then return .u8
   if ← isDefEq e (mkConst ``Bool) then return .bool
+  if ← isDefEq e (mkConst ``Aeneas.Std.Usize) then
+    unless (← read).sourceTarget.isSome do
+      throwError "unsupported or erased nominal functional type: {e}"
+    return .usize
+  if head e ``Aeneas.Std.Slice 1 && (← isDefEq e.getAppArgs[0]! (mkConst ``Aeneas.Std.U8)) then
+    unless (← read).sourceTarget.isSome do throwError "byte slice requires source target provenance"
+    return .bytes
   -- Products are structural intermediate values, distinct from nominal records.
   -- Intern their admitted component types into the same immutable aggregate IR.
   let product ← withTransparency .reducible (whnf e)
@@ -119,6 +129,7 @@ private def operandType (ctx : List (Option (ScalarExpr × Scalar))) (value : Sc
   | .literal _ => return .u32
   | .byteLiteral _ => return .u8
   | .cast target _ => return target
+  | .byteSliceLength _ => return .usize
   | .boolean _ | .equal .. | .different .. | .less .. | .greater .. | .lessEqual .. | .greaterEqual .. | .not _ => return .bool
 
 -- Retain nominal/type reconstruction before admitting the two fixed widths.
@@ -173,12 +184,19 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
     let n := if head n ``OfNat.ofNat 3 then n.getAppArgs[1]! else n
     let .lit (.natVal n) := n | throwError "expected u8 literal"
     if h : n < 256 then return .byteLiteral ⟨n,h⟩ else throwError "u8 literal out of range"
+  if head e ``Aeneas.Std.Slice.len 2 then
+    unless (← scalar (← inferType e.getAppArgs[1]!)) == .bytes do throwError "expected Slice U8 length operand"
+    return .byteSliceLength (← expression ctx (fuel-1) e.getAppArgs[1]! (some .bytes))
   if head e ``Aeneas.Std.UScalar.cast 3 then
     let args := e.getAppArgs
     unless args[0]! == mkConst ``Aeneas.Std.UScalarTy.U8 || args[0]! == mkConst ``Aeneas.Std.UScalarTy.U32 do
       throwError "unsupported fixed unsigned cast source"
     let target ← if args[1]! == mkConst ``Aeneas.Std.UScalarTy.U8 then pure Scalar.u8
       else if args[1]! == mkConst ``Aeneas.Std.UScalarTy.U32 then pure Scalar.u32
+      else if args[1]! == mkConst ``Aeneas.Std.UScalarTy.Usize then do
+        unless args[0]! == mkConst ``Aeneas.Std.UScalarTy.U32 && (← read).sourceTarget.isSome do
+          throwError "usize cast requires source provenance and u32 input"
+        pure Scalar.usize
       else throwError "unsupported fixed unsigned cast target"
     return .cast target (← expression ctx (fuel-1) args[2]!)
   if head e ``Aeneas.Std.U32.ofNat 2 then
@@ -297,6 +315,13 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
   if fuel == 0 then throwError "functional tree depth exceeded"
   let e := e.consumeMData
   let a := e.getAppArgs
+  if head e ``Aeneas.Std.Slice.index_usize 3 then
+    unless (← scalar (← inferType a[1]!)) == .bytes do throwError "expected Slice U8 index operand"
+    let slice ← expression ctx (fuel-1) a[1]! (some .bytes)
+    let index ← expression ctx (fuel-1) a[2]! (some .usize)
+    unless (← operandType ctx slice) == .bytes && (← operandType ctx index) == .usize do
+      throwError "slice index operand type mismatch"
+    return .byteSliceGet slice index
   if let some body := uncurryApplication e then
     return ← reify ctx locals (fuel-1) body returning calls expected
   if let .letE _ ty value body _ := e then
@@ -367,7 +392,7 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
       signature := rest.instantiate1 arg
     return .call callee.toString arguments
   throwError "unsupported functional operation/effect: {e}"
-private def typeTerm : Scalar → String | .unit => ".unit" | .u8 => ".u8" | .u32 => ".u32" | .bool => ".bool" | .record id => s!"(.record {id})"
+private def typeTerm : Scalar → String | .unit => ".unit" | .u8 => ".u8" | .u32 => ".u32" | .usize => ".usize" | .bytes => ".bytes" | .bool => ".bool" | .record id => s!"(.record {id})"
 private def termExpr : ScalarExpr → String
   | .unit => ".unit"
   | .param i => s!"(.param {i})"
@@ -375,6 +400,7 @@ private def termExpr : ScalarExpr → String
   | .literal v => s!"(.literal ⟨{v.val}, by decide⟩)"
   | .byteLiteral v => s!"(.byteLiteral ⟨{v.val}, by decide⟩)"
   | .cast target value => s!"(.cast {typeTerm target} {termExpr value})"
+  | .byteSliceLength slice => s!"(.byteSliceLength {termExpr slice})"
   | .boolean b => s!"(.boolean {b})"
   | .equal a b => s!"(.equal {termExpr a} {termExpr b})"
   | .different a b => s!"(.different {termExpr a} {termExpr b})"
@@ -395,6 +421,7 @@ private def term : Tree → String
   | .ret a => s!"(.ret {termExpr a})"
   | .add a b => s!"(.add {termExpr a} {termExpr b})"
   | .sub a b => s!"(.sub {termExpr a} {termExpr b})"
+  | .byteSliceGet slice index => s!"(.byteSliceGet {termExpr slice} {termExpr index})"
   | .branch c y n => s!"(.branch {termCondition c} {term y} {term n})"
   | .bind ty value body => s!"(.bind {typeTerm ty} {term value} {term body})"
   | .panic => ".panic"
@@ -413,12 +440,12 @@ private def termStep : LoopStep → String
 end
 
 private partial def typeName (records : Array RecordInfo) : Scalar → String
-  | .unit => "Unit" | .u8 => "U8" | .u32 => "U32" | .bool => "Bool"
+  | .unit => "Unit" | .u8 => "U8" | .u32 => "U32" | .usize => "Usize" | .bytes => "(Slice U8)" | .bool => "Bool"
   | .record id =>
     let record := records[id]!
     if record.product then "(" ++ typeName records record.fields[0]!.ty ++ " × " ++ typeName records record.fields[1]!.ty ++ ")"
     else "_root_." ++ record.declName.toString
-private def valueCtor : Scalar → String | .unit => "Value.unit" | .u8 => "Value.byte" | .u32 => "Value.uint" | .bool => "Value.boolean" | .record id => s!"encodeRecord{id}"
+private def valueCtor : Scalar → String | .unit => "Value.unit" | .u8 => "Value.byte" | .u32 => "Value.uint" | .usize => "Value.usize" | .bytes => "Value.bytes" | .bool => "Value.boolean" | .record id => s!"encodeRecord{id}"
 private partial def declaration (e t : Expr) (params : List Scalar := []) (calls := false) : ExportM (List Scalar × Scalar × Tree) := do
   match e.consumeMData, t.consumeMData with
   | .lam _ ty body .default, .forallE _ signatureTy rest .default =>
@@ -750,6 +777,7 @@ private partial def bytesExpr (e : ScalarExpr) : StateM EncodingState String := 
     | .lessEqual a b => pure ("encodeExpr_lessEqual_bytes", [← bytesExpr a, ← bytesExpr b])
     | .greaterEqual a b => pure ("encodeExpr_greaterEqual_bytes", [← bytesExpr a, ← bytesExpr b])
     | .cast _ value => pure ("encodeExpr_cast_bytes", [← bytesExpr value])
+    | .byteSliceLength slice => pure ("encodeExpr_byteSliceLength_bytes", [← bytesExpr slice])
     | .not a => pure ("encodeExpr_not_bytes", [← bytesExpr a])
     | .field _ _ base => pure ("encodeExpr_field_bytes", [← bytesExpr base])
     | .record _ fields => pure ("encodeExpr_record_bytes", ← fields.mapM bytesExpr)
@@ -767,6 +795,7 @@ private partial def bytesTree (tree : Tree) : StateM EncodingState String := do
     | .ret e => pure ("encode_ret_bytes", [← bytesExpr e])
     | .add a b => pure ("encode_add_bytes", [← bytesExpr a, ← bytesExpr b])
     | .sub a b => pure ("encode_sub_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .byteSliceGet slice index => pure ("encode_byteSliceGet_bytes", [← bytesExpr slice, ← bytesExpr index])
     | .branch condition yes no => pure ("encode_branch_bytes", [← bytesCondition condition, ← bytesTree yes, ← bytesTree no])
     | .bind _ value body => pure ("encode_bind_bytes", [← bytesTree value, ← bytesTree body])
     | .call _ arguments => pure ("encode_call_bytes", ← arguments.mapM bytesExpr)
@@ -804,7 +833,8 @@ private partial def sourceOperand (records : Array RecordInfo) (params locals : 
   | .local i => locals[i]!
   | .literal n => s!"({n.val}#u32)"
   | .byteLiteral n => s!"({n.val}#u8)"
-  | .cast target value => "(Aeneas.Std.UScalar.cast " ++ (match target with | .u8 => ".U8" | .u32 => ".U32" | _ => "unsupported") ++ " " ++ sourceOperand records params locals value ++ ")"
+  | .byteSliceLength slice => "(Aeneas.Std.Slice.len " ++ sourceOperand records params locals slice ++ ")"
+  | .cast target value => "(Aeneas.Std.UScalar.cast " ++ (match target with | .u8 => ".U8" | .u32 => ".U32" | .usize => ".Usize" | _ => "unsupported") ++ " " ++ sourceOperand records params locals value ++ ")"
   | .boolean b => if b then "true" else "false"
   | .equal a b => "(" ++ sourceOperand records params locals a ++ " == " ++ sourceOperand records params locals b ++ ")"
   | .different a b => "(" ++ sourceOperand records params locals a ++ " != " ++ sourceOperand records params locals b ++ ")"
@@ -875,7 +905,8 @@ private def sourceProofTactic (tree : Tree) (program : String) (simps : List Str
   | .ret _ => "  scalar_return_finish [" ++ program ++ "] [" ++ String.intercalate "," simps ++ "]\n"
   | _ => fallback
 
-private def exportClosed (moduleText rootsText output certificate reference : String) (nominals : Array Name := #[]) (sourceEnv : Option Environment := none) : IO UInt32 := do
+private def exportClosed (moduleText rootsText output certificate reference : String) (nominals : Array Name := #[]) (sourceEnv : Option Environment := none)
+    (sourceTarget : Option AeneasSourceTarget.Header := none) : IO UInt32 := do
   let roots := rootsText.splitOn ","
   unless validName moduleText && !roots.isEmpty && roots.all validName && roots.eraseDups.length == roots.length do
     throw (IO.userError "invalid/duplicate closed scalar roots")
@@ -908,11 +939,17 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         unless validName dependency do throwError "invalid functional callee callee"
         unless pending.contains dependency do pending := pending ++ [dependency]
       index := index+1
-    return entries : ExportM (List ClosedDeclaration)).run nominals |>.run #[]).toIO
+    return entries : ExportM (List ClosedDeclaration)).run ⟨nominals,sourceTarget⟩ |>.run #[]).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   for entry in entries.take roots.length do
     if hasProduct records entry.result || entry.parameters.any (hasProduct records) then
       throw (IO.userError "public product signatures are outside current admission")
+  for entry in entries.take roots.length do
+    if entry.parameters.contains .usize || entry.result == .usize || entry.result == .bytes then
+      throw (IO.userError "public Aeneas usize/slice results are outside current admission")
+  for record in records do
+    if record.fields.any (fun field => field.ty == .usize || field.ty == .bytes) then
+      throw (IO.userError "pointer-aware Aeneas aggregate fields are outside current admission")
   for record in records do
     unless validName record.declName.toString do throw (IO.userError "unsupported functional record name")
     if record.product then continue
@@ -972,16 +1009,28 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     documents := documents ++ ["(" ++ reprStr entry.callee ++ ",[" ++ String.intercalate "," (entry.parameters.map typeTerm) ++
       "]," ++ typeTerm entry.result ++ "," ++ program ++ ")"]
   resolver := resolver ++ "  | _, _ => .fail .undef\n"
+  let documentCode := (match sourceTarget with
+    | none => "documentWithRecords " ++ layouts
+    | some target => "documentWithSourceTarget " ++ AeneasSourceTarget.term target ++ " " ++ layouts) ++
+    " [" ++ String.intercalate "," documents ++ "]"
+  let documentRules := if sourceTarget.isSome then "documentWithSourceTarget,AeneasSourceTarget.encode," else ""
   let cert := "import " ++ moduleText ++ "\nimport AeneasScalarTactics\nimport AeneasScalarMatcher\nimport AeneasCalls\nimport AeneasEncoding\n" ++ (if loops then "import AeneasFunctionalLoops\n" else "") ++
     "set_option Aeneas.customDoElab false\nset_option maxRecDepth 32768\nset_option maxHeartbeats 4000000\n" ++
     "open Aeneas Aeneas.Std AeneasScalar\nnamespace AeneasCallsArtifact\n" ++ codecs ++ programs ++ resolver ++ proofs ++ encodingState.code ++ byteProofs ++
-    "theorem json_matches : documentWithRecords " ++ layouts ++ " [" ++ String.intercalate "," documents ++ "] = include_str " ++ reprStr reference ++
-    (" := by\n  byte_string_prepare\n  (conv_lhs => simp only [documentWithRecords, documentMany, declarationJSON, List.map, List.isEmpty, encodeScalar," ++ String.intercalate "," byteLemmas ++ "])\n  byte_string_finish\n") ++ "end AeneasCallsArtifact\n" ++ "#print axioms AeneasCallsArtifact.json_matches\n"
-  IO.FS.writeFile output (documentWithRecords (records.toList.map (fun r => (r.declName.toString,r.fields.toList.map (fun f => (f.label,f.ty))))) (entries.map (fun e => (e.callee,e.parameters,e.result,e.tree))))
+    "theorem json_matches : " ++ documentCode ++ " = include_str " ++ reprStr reference ++
+    (" := by\n  byte_string_prepare\n  (conv_lhs => simp only [" ++ documentRules ++ "documentWithRecords, documentMany, declarationJSON, List.map, List.isEmpty, encodeScalar," ++ String.intercalate "," byteLemmas ++ "])\n  byte_string_finish\n") ++ "end AeneasCallsArtifact\n" ++ "#print axioms AeneasCallsArtifact.json_matches\n"
+  let layoutValues := records.toList.map (fun r => (r.declName.toString,r.fields.toList.map (fun f => (f.label,f.ty))))
+  let declarationValues := entries.map (fun e => (e.callee,e.parameters,e.result,e.tree))
+  IO.FS.writeFile output (match sourceTarget with
+    | none => documentWithRecords layoutValues declarationValues
+    | some target => documentWithSourceTarget target layoutValues declarationValues)
   IO.FS.writeFile certificate cert
   return 0
 
 private def exportOne (args : List String) (sourceEnv : Option Environment := none) : IO UInt32 := do
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--source-target64", header, source, leanModule] := args then
+    let target ← AeneasSourceTarget.load moduleText header source leanModule
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--nominal-types", translation, source] := args then
     return ← exportClosed moduleText roots output certificate reference (← AeneasNominal.load moduleText translation source) sourceEnv
   if let [moduleText, roots, output, certificate, reference, "--closed-calls"] := args then
@@ -1002,7 +1051,7 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
     let mut matchers := []
     for declName in value.getUsedConstants do
       if (← getMatcherInfo? declName).isSome then matchers := matchers ++ [declName]
-    return (params,result,tree,matchers) : ExportM (List Scalar × Scalar × Tree × List Name)).run #[] |>.run #[]).toIO
+    return (params,result,tree,matchers) : ExportM (List Scalar × Scalar × Tree × List Name)).run ⟨#[],none⟩ |>.run #[]).toIO
       {fileName := "functional scalar export",fileMap := default} {env := env}
   unless records.isEmpty do throw (IO.userError "record exports require --closed-calls whole-unit certificates")
   let names := params.zipIdx |>.map (fun (_,i) => s!"p{i}")

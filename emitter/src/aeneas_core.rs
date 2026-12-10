@@ -188,13 +188,27 @@ impl Lower<'_> {
                     c::Type::UInt(c::UInt::U8),
                 ))
             }
+            ("byte_slice_len", [slice]) => {
+                let (slice, ty) = self.expression(slice, frame, out)?;
+                if ty != c::Type::ByteSlice {
+                    return Err("byte slice length requires a byte slice".into());
+                }
+                Ok((
+                    self.push(out, c::Operation::ByteSliceLength(slice)),
+                    c::Type::UInt(c::UInt::Usize),
+                ))
+            }
             ("cast", [target, value]) => {
                 let target = match target.as_str() {
                     Some("u8") => c::UInt::U8,
                     Some("u32") => c::UInt::U32,
+                    Some("usize") => c::UInt::Usize,
                     _ => return Err("unsupported fixed unsigned cast target".into()),
                 };
                 let (value, source) = self.expression(value, frame, out)?;
+                if target == c::UInt::Usize && source != c::Type::UInt(c::UInt::U32) {
+                    return Err("Aeneas usize cast admission requires a u32 source".into());
+                }
                 if !matches!(source, c::Type::UInt(c::UInt::U8 | c::UInt::U32)) {
                     return Err("unsupported fixed unsigned cast source".into());
                 }
@@ -323,6 +337,22 @@ impl Lower<'_> {
     ) -> Result<()> {
         let mut out = vec![];
         let terminator = match parts(t)? {
+            ("byte_slice_get", [slice, subscript]) => {
+                let exit = mode.value()?;
+                let (slice, slice_type) = self.expression(slice, &frame, &mut out)?;
+                let (index_value, index_type) = self.expression(subscript, &frame, &mut out)?;
+                if slice_type != c::Type::ByteSlice || index_type != c::Type::UInt(c::UInt::Usize) {
+                    return Err("byte slice read requires byte slice and usize index".into());
+                }
+                let value = self.push(
+                    &mut out,
+                    c::Operation::ByteSliceGet {
+                        slice,
+                        index: index_value,
+                    },
+                );
+                self.finish_value(index, value, &frame, exit)
+            }
             ("ret", [a]) => {
                 let exit = mode.value()?;
                 let (value, _) = self.expression(a, &frame, &mut out)?;
