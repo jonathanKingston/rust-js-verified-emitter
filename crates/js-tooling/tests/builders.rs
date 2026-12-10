@@ -668,3 +668,87 @@ fn module_export_keywords_do_not_relax_local_bindings() {
         assert!(js_tooling::validate_export_name(name).is_err(), "{name:?}");
     }
 }
+
+#[test]
+fn mutable_loop_builders_are_hygienic_and_scope_checked() {
+    let mut m = ModuleBuilder::new();
+    let entry = m.symbol("run").unwrap();
+    let n = m.symbol("n").unwrap();
+    let state = m.symbol("state").unwrap();
+    let snapshot = m.symbol("state").unwrap();
+    let module = m
+        .finish(
+            vec![Stmt::function(
+                &entry,
+                vec![n.clone()],
+                vec![
+                    Stmt::mutable(&state, reference(&n)),
+                    Stmt::while_(
+                        Expr::binary(Binary::Greater, reference(&state), num(0)),
+                        vec![
+                            Stmt::constant(&snapshot, reference(&state)),
+                            Stmt::assign(
+                                &state,
+                                Expr::binary(Binary::Sub, reference(&snapshot), num(1)),
+                            ),
+                            Stmt::continue_(),
+                        ],
+                    ),
+                    Stmt::return_(reference(&state)),
+                ],
+            )],
+            vec![("run".into(), entry)],
+        )
+        .unwrap();
+    assert!(module.scopes().unresolved.is_empty());
+    assert_eq!(
+        run_module(module.source(), "console.log(m.run(100000));"),
+        "0\n"
+    );
+}
+
+#[test]
+fn mutable_loop_builders_refuse_invalid_control_and_writes() {
+    for case in 0..7 {
+        let mut m = ModuleBuilder::new();
+        let symbol = m.symbol("value").unwrap();
+        let f = m.symbol("f").unwrap();
+        let mut other = ModuleBuilder::new();
+        let foreign = other.symbol("foreign").unwrap();
+        let body = match case {
+            0 => vec![
+                Stmt::constant(&symbol, num(0)),
+                Stmt::assign(&symbol, num(1)),
+            ],
+            1 => vec![Stmt::assign(&symbol, num(1))],
+            2 => vec![
+                Stmt::mutable(&symbol, num(0)),
+                Stmt::assign(&foreign, num(1)),
+            ],
+            3 => vec![
+                Stmt::block(vec![Stmt::mutable(&symbol, num(0))]),
+                Stmt::assign(&symbol, num(1)),
+            ],
+            4 => vec![Stmt::continue_()],
+            5 => vec![Stmt::while_(
+                Expr::boolean(true),
+                vec![Stmt::function(&f, vec![], vec![Stmt::continue_()])],
+            )],
+            _ => vec![Stmt::while_(
+                Expr::boolean(true),
+                vec![Stmt::function_group(vec![Stmt::function(
+                    &f,
+                    vec![],
+                    vec![Stmt::continue_()],
+                )])],
+            )],
+        };
+        let error = m.finish(body, vec![]).unwrap_err();
+        match case {
+            0 => assert!(matches!(error, BuildError::ImmutableAssignment(_))),
+            1 | 3 => assert!(matches!(error, BuildError::OutOfScope(_))),
+            2 => assert_eq!(error, BuildError::ForeignSymbol),
+            _ => assert_eq!(error, BuildError::ContinueOutsideLoop),
+        }
+    }
+}

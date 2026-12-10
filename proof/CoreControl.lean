@@ -1,0 +1,98 @@
+import CoreCalls
+
+/- General block-transition models for cyclic Core control and a local dispatch
+loop. These are not a proof of the Rust validator, Oxc printer, native JavaScript
+or source-to-Core loop lowering. Fuel here counts blocks, unlike the executable
+interpreter's instruction/terminator budget. No termination claim is made. -/
+namespace CoreControl
+open CoreScalar (Trap)
+inductive Step (State Value : Type) where
+  | jump : State → Step State Value
+  | done : Value → Step State Value
+  | fail : Trap → Step State Value
+
+def run (next : State → Step State Value) : Nat → State → Option (Except Trap Value)
+  | 0, _ => none
+  | fuel + 1, state => match next state with
+    | .jump target => run next fuel target
+    | .done value => some (.ok value)
+    | .fail error => some (.error error)
+
+inductive Terminates (next : State → Step State Value) : State → Except Trap Value → Prop where
+  | done (h : next state = .done value) : Terminates next state (.ok value)
+  | fail (h : next state = .fail error) : Terminates next state (.error error)
+  | jump (h : next state = .jump target) :
+      Terminates next target result → Terminates next state result
+
+theorem bounded_run_is_sound (next : State → Step State Value) (fuel : Nat)
+    (state : State) (result : Except Trap Value) (h : run next fuel state = some result) :
+    Terminates next state result := by
+  induction fuel generalizing state with
+  | zero => simp [run] at h
+  | succ fuel ih =>
+    cases step : next state with
+    | done value =>
+      simp [run, step] at h
+      subst result
+      exact .done step
+    | fail error =>
+      simp [run, step] at h
+      subst result
+      exact .fail step
+    | jump target =>
+      exact .jump step (ih target (by simpa [run, step] using h))
+
+theorem every_terminating_trace_has_fuel (trace : Terminates next state result) :
+    ∃ fuel, run next fuel state = some result := by
+  induction trace with
+  | done h => exact ⟨1, by simp [run, h]⟩
+  | fail h => exact ⟨1, by simp [run, h]⟩
+  | jump h _ ih =>
+    obtain ⟨fuel, enough⟩ := ih
+    exact ⟨fuel + 1, by simp [run, h, enough]⟩
+
+/- Typed edge operands are read from the saved environment. Rebinding the
+incoming slots cannot affect another operand in the same transfer. -/
+def transfer (saved : Nat → Value) (operands : List Nat) : List Value :=
+  operands.map saved
+
+theorem parallel_swap (saved : Nat → Value) (a b : Nat) :
+    transfer saved [b, a] = [saved b, saved a] := rfl
+
+theorem transfer_preserves_captured_value (saved : Nat → Value) (a b capture : Nat) :
+    transfer saved [b, a, capture] = [saved b, saved a, saved capture] := rfl
+
+/- A dispatch loop changing only representation preserves every bounded result,
+provided each actual transition has been shown to commute with decoding. The
+Rust/Oxc transformation must still establish this hypothesis. -/
+def mapStep (decode : Concrete → Abstract) : Step Concrete Value → Step Abstract Value
+  | .jump target => .jump (decode target)
+  | .done value => .done value
+  | .fail error => .fail error
+
+theorem dispatch_simulation (abstract : Abstract → Step Abstract Value)
+    (concrete : Concrete → Step Concrete Value) (decode : Concrete → Abstract)
+    (commutes : ∀ state, mapStep decode (concrete state) = abstract (decode state))
+    (fuel : Nat) (state : Concrete) :
+    run concrete fuel state = run abstract fuel (decode state) := by
+  induction fuel generalizing state with
+  | zero => rfl
+  | succ fuel ih =>
+    have h := commutes state
+    cases step : concrete state with
+    | jump target =>
+      simp only [step, mapStep] at h
+      simp [run, step, ← h, ih]
+    | done value =>
+      simp only [step, mapStep] at h
+      simp [run, step, ← h]
+    | fail error =>
+      simp only [step, mapStep] at h
+      simp [run, step, ← h]
+
+#print axioms bounded_run_is_sound
+#print axioms every_terminating_trace_has_fuel
+#print axioms parallel_swap
+#print axioms transfer_preserves_captured_value
+#print axioms dispatch_simulation
+end CoreControl

@@ -758,3 +758,22 @@ fn private_kernel_export_aliases_accept_keywords() {
         file.run(&script, "");
     }
 }
+
+#[path = "../../core-ir/tests/support/cycles.rs"]
+mod cycle_fixtures;
+#[test]
+fn cyclic_dispatch_is_stack_safe_and_preserves_carried_values_and_boundaries() {
+    let unit = cycle_fixtures::unit();
+    let module = backend_js::lower_unit(&unit).unwrap();
+    assert!(module.source().contains("while (true)"));
+    assert!(!module.source().contains("StepLimit"));
+    let file = ModuleFile::new(module.source());
+    let checks =
+        include_str!("../../../tools/core_cycle_checks.mjs").replace("export function", "function");
+    let script = format!("{LOAD}\n{checks}\ncheckCycles(m); console.log('cycles pass');");
+    assert_eq!(file.run(&script, ""), "cycles pass\n");
+    // Standalone lowering shares exactly the same cyclic construction path.
+    let function = validated(cycle_fixtures::functions().remove(0));
+    let private = backend_js::lower_scalar_private(&function).unwrap();
+    assert!(private.module.source().contains("while (true)"));
+}

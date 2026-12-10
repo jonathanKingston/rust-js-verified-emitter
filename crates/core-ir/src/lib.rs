@@ -204,10 +204,6 @@ pub enum ValidationError {
     InvalidComparison,
     InvalidCast,
     UnknownBlock(BlockId),
-    NonForwardEdge {
-        from: BlockId,
-        to: BlockId,
-    },
     EdgeArity,
 }
 impl fmt::Display for ValidationError {
@@ -232,8 +228,8 @@ pub struct ValidatedFunction {
 impl Function {
     /// Validate every block, including unreachable ones. IDs are globally unique,
     /// but operands are block-local: cross-block values must use edge arguments.
-    /// Forward-only edges establish intraprocedural termination. Calls require
-    /// closed-unit validation and an explicit reference execution budget.
+    /// Cyclic edges preserve typed transfers but do not establish termination.
+    /// Reference execution uses an explicit budget; calls require closed-unit validation.
     pub fn validate(self, profile: PointerWidth) -> Result<ValidatedFunction, ValidationError> {
         self.validate_in(profile, &[], &Arc::from([]))
     }
@@ -267,7 +263,7 @@ impl Function {
         }
         let mut defined = BTreeSet::new();
         let mut types = vec![];
-        for (index, block) in self.blocks.iter().enumerate() {
+        for block in &self.blocks {
             let mut local = BTreeMap::new();
             for &(id, ty) in &block.parameters {
                 check_type(ty)?;
@@ -284,12 +280,6 @@ impl Function {
                     .blocks
                     .get(edge.target.0)
                     .ok_or(ValidationError::UnknownBlock(edge.target))?;
-                if edge.target.0 <= index {
-                    return Err(ValidationError::NonForwardEdge {
-                        from: BlockId(index),
-                        to: edge.target,
-                    });
-                }
                 if edge.arguments.len() != target.parameters.len() {
                     return Err(ValidationError::EdgeArity);
                 }
@@ -509,6 +499,14 @@ impl ValidatedFunction {
     }
     pub fn execute(&self, arguments: &[Value]) -> Result<Value, ExecutionError> {
         self.execute_in(arguments, None, None)
+    }
+    /// Bounded reference execution, including cyclic control. A step is one instruction or terminator.
+    pub fn execute_with_fuel(
+        &self,
+        arguments: &[Value],
+        fuel: usize,
+    ) -> Result<Value, ExecutionError> {
+        self.execute_in(arguments, None, Some(fuel))
     }
     fn execute_in<'a>(
         &'a self,
