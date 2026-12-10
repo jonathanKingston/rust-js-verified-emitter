@@ -1,0 +1,38 @@
+[
+  {
+    "file": "reference-storage.json",
+    "source_path": "/Users/jonathankingston/.codex/worktrees/shared-backend-conformance-inventory/rust-js-verified-emitter/tools/conformance/evidence/reference_storage.llbc",
+    "full_source_bytes": 270373,
+    "full_source_sha256": "1b9733a6b029ab24550e57bab7d3e94d0c402a6dffc6ca94946d9e5b072c1ab7",
+    "function_ids": [
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26
+    ],
+    "type_ids": [
+      6,
+      7
+    ],
+    "note": "Unmodified selected entries; omitted unrelated declarations and globals. This is not a new extraction or source preservation certificate.",
+    "expected_javascript": "local_call.expected.mjs copied exactly from archived #57 legacy output; retained additional definitions match that control"
+  },
+  {
+    "file": "counter.json",
+    "source_path": "/private/tmp/pr14-fresh/counter.llbc",
+    "full_source_bytes": 254183,
+    "full_source_sha256": "68aa378b525f5829c51dfa9bf8fb1a2ebad700f54abec508d52c18a52ef7d048",
+    "function_ids": [
+      20,
+      21,
+      27
+    ],
+    "type_ids": [
+      6
+    ],
+    "note": "Unmodified selected entries; omitted unrelated declarations and globals. This is not a new extraction or source preservation certificate."
+  }
+]

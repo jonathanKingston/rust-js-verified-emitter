@@ -148,6 +148,10 @@ pub struct Attributes {
 
 #[derive(Deserialize)]
 pub struct Signature {
+    #[serde(default)]
+    pub is_unsafe: Value,
+    #[serde(default)]
+    pub abi: Value,
     pub is_variadic: bool,
     pub inputs: Vec<Untagged<Type>>,
     pub output: Untagged<Type>,

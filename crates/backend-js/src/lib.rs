@@ -4,6 +4,7 @@
 mod byte_bounds;
 mod host_imports;
 pub use host_imports::HostImport;
+mod record_storage;
 mod unsigned;
 
 use core_ir::{
@@ -162,9 +163,12 @@ pub fn lower_scalar_private(
         function,
         &mut decls,
         None,
-        &[],
-        &[],
-        &BTreeMap::new(),
+        ScalarTables {
+            records: &[],
+            enums: &[],
+            host_symbols: &BTreeMap::new(),
+            copies: None,
+        },
     )?;
     let entry_name = entry.generated_name().to_owned();
     let module = m.finish(decls, vec![])?;
@@ -175,16 +179,28 @@ struct FunctionLinks<'a> {
     entries: &'a [Symbol],
     entry: &'a Symbol,
 }
+#[derive(Clone, Copy)]
+struct ScalarTables<'a> {
+    records: &'a [RecordLayout],
+    enums: &'a [EnumLayout],
+    host_symbols: &'a BTreeMap<usize, Symbol>,
+    copies: Option<&'a [Symbol]>,
+}
+
 fn scalar_into(
     m: &mut ModuleBuilder,
     function: &ValidatedFunction,
     decls: &mut Vec<Stmt>,
     links: Option<FunctionLinks<'_>>,
-    records: &[RecordLayout],
-    enums: &[EnumLayout],
-    host_symbols: &BTreeMap<usize, Symbol>,
+    tables: ScalarTables<'_>,
 ) -> Result<js_tooling::Symbol, LoweringError> {
     use core_ir::{Comparison, Type};
+    let ScalarTables {
+        records,
+        enums,
+        host_symbols,
+        copies,
+    } = tables;
     let ir = function.ir();
     let accepted = |t: Type| {
         matches!(
@@ -199,6 +215,7 @@ fn scalar_into(
                     VectorElement::Bool | VectorElement::UInt(_) | VectorElement::String
                 )
         ) || matches!(t, Type::Record(id) | Type::OptionalRecord(id) | Type::Vector(VectorElement::Record(id)) if id.0 < records.len())
+            || matches!(t, Type::RecordRef {record,..} if copies.is_some() && record.0 < records.len())
             || matches!(t, Type::Enum(id) if id.0 < enums.len())
     };
     if !accepted(ir.result) || ir.parameters.iter().any(|t| !accepted(*t)) {
@@ -219,6 +236,7 @@ fn scalar_into(
                 Operation::Call { .. } if links.is_some() => {}
                 Operation::HostCall { capability, .. }
                     if host_symbols.contains_key(&capability.0) => {}
+                ref op if copies.is_some() && record_storage::is_operation(op) => {}
                 Operation::Literal(Value::Unit)
                 | Operation::Literal(Value::Bool(_))
                 | Operation::Literal(Value::UInt { .. })
@@ -254,6 +272,7 @@ fn scalar_into(
                                 | Type::Vector(_)
                                 | Type::OptionalRecord(_)
                                 | Type::Enum(_)
+                                | Type::RecordRef { .. }
                         ) => {}
                 Operation::Cast { value, target } => {
                     let Some(Type::UInt(source)) = function.value_type(BlockId(index), value)
@@ -390,6 +409,15 @@ fn scalar_into(
                 &records[id.0]
             };
             let expr = match i.operation {
+                ref op if record_storage::is_operation(op) => record_storage::lower(
+                    op,
+                    function,
+                    BlockId(index),
+                    &vars,
+                    records,
+                    copies.expect("storage admitted only in closed units"),
+                    &mut body,
+                )?,
                 Operation::Record { ref fields, .. } => {
                     Expr::record(fields.iter().map(|v| Expr::local(&vars[v])).collect())
                 }
@@ -648,6 +676,32 @@ pub fn lower_unit_with_host_imports(
     imports: &[HostImport<'_>],
 ) -> Result<GeneratedModule, LoweringError> {
     let core_ir::Boundary::CheckedRustScalars = unit.boundary();
+    if unit.exports().iter().any(|export| {
+        let ir = unit.functions()[export.function.0].ir();
+        record_storage::is_reference(ir.result)
+            || ir
+                .parameters
+                .iter()
+                .any(|ty| record_storage::is_reference(*ty))
+    }) {
+        return Err(LoweringError::UnsupportedSignature);
+    }
+    let storage = unit.functions().iter().any(|f| {
+        let ir = f.ir();
+        record_storage::is_reference(ir.result)
+            || ir
+                .parameters
+                .iter()
+                .any(|t| record_storage::is_reference(*t))
+            || ir.blocks.iter().any(|b| {
+                b.parameters
+                    .iter()
+                    .any(|(_, t)| record_storage::is_reference(*t))
+                    || b.instructions
+                        .iter()
+                        .any(|i| record_storage::is_operation(&i.operation))
+            })
+    });
     let mut m = ModuleBuilder::new();
     let host_symbols = host_imports::bind(&mut m, unit, imports)?;
     let mut decls = vec![];
@@ -769,6 +823,21 @@ pub fn lower_unit_with_host_imports(
             ],
         ));
     }
+    let copies = if storage {
+        Some(record_storage::copy_helpers(
+            &mut m,
+            unit.records(),
+            &mut decls,
+        )?)
+    } else {
+        None
+    };
+    let tables = ScalarTables {
+        records: unit.records(),
+        enums: unit.enums(),
+        host_symbols: &host_symbols,
+        copies: copies.as_deref(),
+    };
     let entries = if has_calls {
         let entries = unit
             .functions()
@@ -784,24 +853,14 @@ pub fn lower_unit_with_host_imports(
                     entries: &entries,
                     entry: &entries[index],
                 }),
-                unit.records(),
-                unit.enums(),
-                &host_symbols,
+                tables,
             )?;
         }
         entries
     } else {
         let mut entries = vec![];
         for function in unit.functions() {
-            entries.push(scalar_into(
-                &mut m,
-                function,
-                &mut decls,
-                None,
-                unit.records(),
-                unit.enums(),
-                &host_symbols,
-            )?);
+            entries.push(scalar_into(&mut m, function, &mut decls, None, tables)?);
         }
         entries
     };

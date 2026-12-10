@@ -8,6 +8,7 @@ pub(crate) mod optional_drops;
 mod optional_records;
 pub(crate) mod owned_text;
 pub(crate) mod promoted_str;
+pub(crate) mod storage;
 mod switch_plan;
 pub(crate) mod vectors;
 use crate::llbc as l;
@@ -42,6 +43,7 @@ fn unsigned(width: &str) -> Result<c::UInt> {
 
 #[derive(Default)]
 pub(crate) struct RecordContext<'source> {
+    pub storage_plans: BTreeMap<l::Id, crate::llbc_storage_plan::FunctionPlan>,
     // None retains the legacy selected-kernel admission, not a public usize ABI.
     pub shared_profile: Option<c::PointerWidth>,
     pub ids: BTreeMap<l::Id, c::RecordId>,
@@ -90,6 +92,21 @@ impl RecordContext<'_> {
                 return Ok(c::Type::Enum(layout));
             }
             return Ok(c::Type::Record(self.adt(adt)?));
+        }
+        if let l::Type::Ref(_, inner, access) = t
+            && let l::Type::Adt(adt) = inner.get()
+            && self.ids.contains_key(&adt.id)
+        {
+            if self.storage_plans.is_empty() {
+                return Err("source references require checked storage plan".into());
+            }
+            return Ok(c::Type::RecordRef {
+                record: self.adt(adt)?,
+                access: match access {
+                    l::Mutability::Shared => c::RecordAccess::ReadOnly,
+                    l::Mutability::Mut => c::RecordAccess::ReadWrite,
+                },
+            });
         }
         let ty = ty(t)?;
         if self.shared_profile.is_none()
@@ -195,9 +212,10 @@ pub(crate) fn lower_raw(
     calls: &BTreeMap<l::Id, CallSignature>,
     records: &RecordContext,
 ) -> Result<c::Function> {
-    if records.shared_profile.is_some() {
+    let storage_plan = records.storage_plans.get(&decl.def_id);
+    if storage_plan.is_none() && records.shared_profile.is_some() {
         byte_slices::source_regions(decl)?;
-    } else if decl.generics.values().any(|v| !v.is_empty()) {
+    } else if storage_plan.is_none() && decl.generics.values().any(|v| !v.is_empty()) {
         return Err("scalar Core refuses generics".into());
     }
     let signature: l::Signature =
@@ -243,13 +261,24 @@ pub(crate) fn lower_raw(
         return Err("LLBC scalar signature/locals mismatch".into());
     }
     let option_drops = optional_drops::Plan::build(&body, &decl.body, records)?;
-    if records.shared_profile.is_none() {
+    if storage_plan.is_none()
+        && locals
+            .values()
+            .any(|t| matches!(t, c::Type::RecordRef { .. }))
+    {
+        return Err("source references require a plan for this declaration".into());
+    }
+    if storage_plan.is_some() {
+        scan_with(&body.body, records, &option_drops, true)?;
+    } else if records.shared_profile.is_none() {
         scan(&body.body)?;
     } else {
-        scan_with(&body.body, records, &option_drops)?;
+        scan_with(&body.body, records, &option_drops, false)?;
     }
     let moved_vectors = moved_vectors::Plan::build(&body, &decl.body, records)?;
     let mut lower = Lower {
+        storage_plan,
+        type_only: true,
         slice_plan,
         moved_vectors,
         vector_loans,
@@ -267,6 +296,7 @@ pub(crate) fn lower_raw(
     // suffix. Disposable typed values/instructions never initialize live source.
     lower.preflight(&body.body.statements)?;
     lower.next = 0;
+    lower.type_only = false;
     let mut env = Env::new();
     let mut params = vec![];
     for (i, t) in inputs.iter().enumerate() {
@@ -296,6 +326,8 @@ pub(crate) fn lower_raw(
 }
 struct Lower<'a> {
     body_regions: u64,
+    storage_plan: Option<&'a crate::llbc_storage_plan::FunctionPlan>,
+    type_only: bool,
     slice_plan: byte_slices::Plan,
     moved_vectors: moved_vectors::Plan,
     vector_loans: vectors::length::Plan,
@@ -318,7 +350,23 @@ impl Lower<'_> {
         let mut environment: Env = self
             .locals
             .iter()
-            .map(|(&id, &ty)| (id, (c::ValueId(id), ty)))
+            .map(|(&id, &ty)| {
+                let actual = if self
+                    .storage_plan
+                    .is_some_and(|p| p.storage_locals.contains(&id))
+                {
+                    match ty {
+                        c::Type::Record(record) => c::Type::RecordRef {
+                            record,
+                            access: c::RecordAccess::ReadWrite,
+                        },
+                        _ => ty,
+                    }
+                } else {
+                    ty
+                };
+                (id, (c::ValueId(id), actual))
+            })
             .collect();
         for statement in statements {
             match &statement.kind {
@@ -328,7 +376,9 @@ impl Lower<'_> {
                     self.write_place(place, value, ty, &mut environment, &mut discarded)?;
                 }
                 l::StatementKind::Borrowck(l::Borrowck::FakeRead(place)) => {
-                    self.read_place(place, &environment, &mut vec![])?;
+                    if !self.storage_fake_read(place, &environment)? {
+                        self.read_place(place, &environment, &mut vec![])?;
+                    }
                 }
                 l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id) => {
                     if !self.locals.contains_key(id) {
@@ -457,7 +507,11 @@ impl Lower<'_> {
             }
             return Ok((self.push(op, out), result));
         }
-        let source = direct_call(call, self.option_drops.call_has_empty_cleanup(call))?;
+        let source = if self.storage_plan.is_some() {
+            storage::discover_call(call)?
+        } else {
+            direct_call(call, self.option_drops.call_has_empty_cleanup(call))?
+        };
         self.check_unwind_storage(call)?;
         let calls = self.calls;
         let signature = calls
@@ -563,6 +617,9 @@ impl Lower<'_> {
         env: &Env,
         out: &mut Vec<c::Instruction>,
     ) -> Result<(c::ValueId, c::Type)> {
+        if let Some(value) = self.storage_read(p, env, out)? {
+            return Ok(value);
+        }
         let (root, path, ty) = self.locate(p)?;
         let mut value = env.get(&root).ok_or("uninitialized record/scalar local")?.0;
         for field in path {
@@ -584,6 +641,9 @@ impl Lower<'_> {
         env: &mut Env,
         out: &mut Vec<c::Instruction>,
     ) -> Result<()> {
+        if self.storage_write(p, value, ty, env, out)? {
+            return Ok(());
+        }
         if matches!(p.kind, l::PlaceKind::Projection(_, l::Projection::Deref)) {
             return Err("writes through byte references are refused".into());
         }
@@ -733,6 +793,7 @@ impl Lower<'_> {
         out: &mut Vec<c::Instruction>,
     ) -> Result<(c::ValueId, c::Type)> {
         match r {
+            l::Rvalue::Ref(b) if self.storage_plan.is_some() => self.storage_borrow(b, env, out),
             l::Rvalue::Ref(b) if self.records.shared_profile.is_some() => {
                 if self.records.vectors.element(b.place.ty.get())?.is_some() {
                     vectors::length::check_borrow(b, self.records)?;
@@ -1097,7 +1158,9 @@ impl Lower<'_> {
                 env.remove(id);
             }
             l::StatementKind::Borrowck(l::Borrowck::FakeRead(place)) => {
-                self.read_place(place, env, out)?;
+                if !self.storage_fake_read(place, env)? {
+                    self.read_place(place, env, out)?;
+                }
             }
             l::StatementKind::Assign(place, value) => {
                 let (v, t) = self.rvalue(value, env, out)?;
@@ -1106,6 +1169,18 @@ impl Lower<'_> {
             l::StatementKind::Call(call) => {
                 let (value, result) = self.call(call, env, out)?;
                 self.write_place(&call.dest, value, result, env, out)?;
+                if self.storage_plan.is_some() {
+                    for argument in &call.call.args {
+                        if let l::Operand::Move(place) = argument
+                            && matches!(self.records.ty(place.ty.get())?, c::Type::RecordRef { .. })
+                        {
+                            let l::PlaceKind::Local(id) = place.kind else {
+                                return Err("reference move requires local".into());
+                            };
+                            env.remove(&id);
+                        }
+                    }
+                }
             }
             l::StatementKind::Drop { place, .. } => self.vacuous_drop(s, place, env)?,
             _ => return Err("not a scalar effect".into()),
@@ -1212,20 +1287,23 @@ pub(crate) fn scan(block: &l::Block) -> Result<()> {
         block,
         &RecordContext::default(),
         &optional_drops::Plan::default(),
+        false,
     )
 }
 pub(crate) fn scan_with(
     block: &l::Block,
     records: &RecordContext<'_>,
     option_drops: &optional_drops::Plan,
+    storage: bool,
 ) -> Result<()> {
-    scan_at(block, 0, records, option_drops)
+    scan_at(block, 0, records, option_drops, storage)
 }
 fn scan_at(
     block: &l::Block,
     depth: usize,
     records: &RecordContext<'_>,
     option_drops: &optional_drops::Plan,
+    storage: bool,
 ) -> Result<()> {
     let intrinsics = &records.byte_intrinsics;
     let mut returned = false;
@@ -1284,8 +1362,11 @@ fn scan_at(
             ) => {}
             l::StatementKind::Switch(switch) => {
                 for branch in &switch.branches {
-                    scan_at(branch, depth, records, option_drops)?;
+                    scan_at(branch, depth, records, option_drops, storage)?;
                 }
+            }
+            l::StatementKind::Assign(_, l::Rvalue::Ref(b)) if storage => {
+                crate::llbc_storage_plan::validate_unit_metadata(b)?;
             }
             l::StatementKind::Assign(_, l::Rvalue::Ref(b))
                 if records.shared_profile.is_some()
@@ -1323,10 +1404,16 @@ fn scan_at(
                     && byte_slices::intrinsic(call, intrinsics)?.is_none()
                     && host_calls::target(call, records)?.is_none()
                 {
-                    direct_call(call, option_drops.call_has_empty_cleanup(call))?;
+                    if storage {
+                        storage::discover_call(call)?;
+                    } else {
+                        direct_call(call, option_drops.call_has_empty_cleanup(call))?;
+                    }
                 }
             }
-            l::StatementKind::Loop(body) => scan_at(body, depth + 1, records, option_drops)?,
+            l::StatementKind::Loop(body) => {
+                scan_at(body, depth + 1, records, option_drops, storage)?
+            }
             l::StatementKind::Break(level) | l::StatementKind::Continue(level) => {
                 if *level >= depth {
                     return Err("loop jump has no target".into());
@@ -1391,6 +1478,8 @@ mod dispatch_tests {
         let env = BTreeMap::from([(1, (p, t))]);
         let mut lower = Lower {
             body_regions: 0,
+            storage_plan: None,
+            type_only: false,
             slice_plan: byte_slices::Plan::default(),
             vector_loans: Default::default(),
             moved_vectors: moved_vectors::Plan::default(),

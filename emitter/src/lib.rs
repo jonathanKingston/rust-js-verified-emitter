@@ -11,3 +11,6 @@ pub mod scalar_core;
 mod llbc_unit;
 
 pub mod declarations;
+
+/// Checked source storage planning; source admission requires its checked per-function plan.
+pub mod llbc_storage_plan;

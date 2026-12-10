@@ -6,7 +6,7 @@ use crate::{
     llbc_host_capabilities::ResolvedCapability,
     scalar_core::{
         CallSignature, RecordContext, byte_slices, direct_call, fieldless_enums, host_calls,
-        lower_raw, optional_drops, owned_text, scan_with, ty, vectors,
+        lower_raw, optional_drops, owned_text, scan_with, storage, ty, vectors,
     },
 };
 use core_ir as c;
@@ -86,6 +86,41 @@ pub(crate) fn lower_hosted(
         }
         order.push(matches[0].def_id);
     }
+    // Only selected roots that contain nominal record references enter the
+    // narrower capability planner. Ordinary scalar/slice/owned-text units keep
+    // their unchanged discovery and admission path.
+    let local_records: BTreeSet<_> = source
+        .translated
+        .type_decls
+        .iter()
+        .flatten()
+        .filter(|declaration| {
+            declaration.item_meta.is_local
+                && !declaration.item_meta.is_extern
+                && declaration.src == "Normal"
+                && declaration.kind.get("Struct").is_some()
+        })
+        .map(|declaration| declaration.def_id)
+        .collect();
+    let record_reference = |ty: &l::Type| {
+        matches!(ty, l::Type::Ref(_, inner, _)
+            if matches!(inner.get(), l::Type::Adt(adt)
+                if adt.builtin.is_none() && local_records.contains(&adt.id)))
+    };
+    let needs_storage=order.iter().any(|id| {
+        let declaration=declarations[id];
+        serde_json::from_value::<l::Body>(declaration.body.clone()).ok().is_some_and(|body| {
+            matches!(body,l::Body::Structured(body) if body.locals.locals.iter().any(|local|record_reference(local.ty.get())))
+        })
+    });
+    if needs_storage {
+        let plan = crate::llbc_storage_plan::analyze_for_lowering(source, &order)?;
+        records.storage_plans = plan
+            .functions
+            .into_iter()
+            .map(|p| (p.declaration, p))
+            .collect();
+    }
     let mut ids: BTreeMap<_, _> = order
         .iter()
         .enumerate()
@@ -102,7 +137,8 @@ pub(crate) fn lower_hosted(
             .ok_or("unknown LLBC callee")?;
         if !declaration.item_meta.is_local
             || declaration.item_meta.is_extern
-            || declaration.src != "Normal"
+            || (declaration.src != "Normal"
+                && !records.storage_plans.contains_key(&declaration.def_id))
         {
             return Err("scalar Core requires local normal callees".into());
         }
@@ -112,7 +148,8 @@ pub(crate) fn lower_hosted(
             return Err("scalar Core requires structured body".into());
         };
         let option_drops = optional_drops::Plan::build(&body, &declaration.body, &records)?;
-        scan_with(&body.body, &records, &option_drops)?;
+        let planned = records.storage_plans.contains_key(&declaration.def_id);
+        scan_with(&body.body, &records, &option_drops, planned)?;
         fn discover(
             block: &l::Block,
             order: &mut Vec<l::Id>,
@@ -120,6 +157,7 @@ pub(crate) fn lower_hosted(
             records: &RecordContext<'_>,
             used_hosts: &mut BTreeSet<l::Id>,
             option_drops: &optional_drops::Plan,
+            planned: bool,
         ) -> Result<()> {
             for statement in &block.statements {
                 match &statement.kind {
@@ -135,18 +173,30 @@ pub(crate) fn lower_hosted(
                         {
                             continue;
                         }
-                        let id = direct_call(call, option_drops.call_has_empty_cleanup(call))?;
+                        let id = if planned {
+                            storage::discover_call(call)?
+                        } else {
+                            direct_call(call, option_drops.call_has_empty_cleanup(call))?
+                        };
                         if let std::collections::btree_map::Entry::Vacant(entry) = ids.entry(id) {
                             entry.insert(c::FunctionId(order.len()));
                             order.push(id);
                         }
                     }
                     l::StatementKind::Loop(body) => {
-                        discover(body, order, ids, records, used_hosts, option_drops)?
+                        discover(body, order, ids, records, used_hosts, option_drops, planned)?
                     }
                     l::StatementKind::Switch(switch) => {
                         for branch in &switch.branches {
-                            discover(branch, order, ids, records, used_hosts, option_drops)?;
+                            discover(
+                                branch,
+                                order,
+                                ids,
+                                records,
+                                used_hosts,
+                                option_drops,
+                                planned,
+                            )?;
                         }
                     }
                     _ => {}
@@ -161,6 +211,7 @@ pub(crate) fn lower_hosted(
             &records,
             &mut used_hosts,
             &option_drops,
+            planned,
         )?;
         index += 1;
     }
@@ -180,6 +231,11 @@ pub(crate) fn lower_hosted(
             && let Some(payload) = records.optional_payload(adt)?
         {
             return collect_type(payload.get(), types, records, pending);
+        }
+        if !records.storage_plans.is_empty()
+            && let l::Type::Ref(_, inner, _) = t
+        {
+            return collect_type(inner.get(), types, records, pending);
         }
         if let Some(element) = records.vectors.element(t)? {
             return collect_type(element.get(), types, records, pending);

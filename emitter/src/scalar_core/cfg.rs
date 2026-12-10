@@ -410,6 +410,8 @@ mod tests {
         };
         let mut lower = Lower {
             body_regions: 0,
+            storage_plan: None,
+            type_only: false,
             slice_plan: byte_slices::Plan::default(),
             vector_loans: Default::default(),
             moved_vectors: super::moved_vectors::Plan::default(),
