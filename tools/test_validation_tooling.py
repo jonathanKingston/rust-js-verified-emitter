@@ -71,6 +71,8 @@ class FocusedTests(unittest.TestCase):
         self.assertEqual(len({c.kwargs["env"]["LEAN_PATH"] for c in calls}), 1)
         self.assertIn("CoreScalarJs", validate.MODELS)
         self.assertEqual(validate.MODELS[:2], ("CoreScalar", "CoreUnsignedValues"))
+        self.assertIn("CoreRecordStorage", validate.MODELS)
+        self.assertLess(validate.MODELS.index("CoreRecordStorage"), validate.MODELS.index("CoreStorageEffects"))
         self.assertLess(validate.MODELS.index("CoreAddJs"), validate.MODELS.index("CoreScalarJs"))
         self.assertFalse(Path(calls[0].kwargs["env"]["LEAN_PATH"]).exists())
 
