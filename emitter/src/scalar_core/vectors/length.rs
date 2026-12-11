@@ -99,8 +99,26 @@ fn vector_allocator(id: l::Id) -> Value {
 #[derive(Default)]
 pub(crate) struct Plan {
     pub(crate) locals: BTreeSet<l::Id>,
+    wire_locals: BTreeSet<l::Id>,
 }
 impl Plan {
+    pub(crate) fn local_type(
+        &self,
+        id: l::Id,
+        referent: &l::Type,
+        records: &RecordContext<'_>,
+    ) -> Result<core_ir::Type> {
+        let owned = records.ty(referent)?;
+        if self.wire_locals.contains(&id) {
+            let Some(wire @ core_ir::Type::WireVector(_)) = RecordContext::wire_field_type(owned) else {
+                return Err("wire vectors require nominal record elements".into());
+            };
+            Ok(wire)
+        } else {
+            Ok(owned)
+        }
+    }
+
     pub(crate) fn build(
         body: &l::StructuredBody,
         raw: &Value,
@@ -173,7 +191,15 @@ impl Plan {
                         {
                             return Err("Vec::len region out of scope".into());
                         }
-                        check_cleanup(&call.on_unwind, body, count, records)?;
+                        if wire_field(&b.place, records, count)? {
+                            if !matches!(call.dest.kind, l::PlaceKind::Local(_)) {
+                                return Err("wire Vec::len requires a local result".into());
+                            }
+                            check_wire_cleanup(call, body)?;
+                            plan.wire_locals.insert(id);
+                        } else {
+                            check_cleanup(&call.on_unwind, body, count, records)?;
+                        }
                     }
                     l::StatementKind::Switch(sw) => {
                         for branch in &sw.branches {
@@ -190,6 +216,46 @@ impl Plan {
         Ok(plan)
     }
 }
+// A wire vector loan can only be captured from a field of one live shared
+// host-record loan. Wire owner/loan lifetime is checked by wire_lifetime.
+pub(crate) fn wire_field(place: &l::Place, records: &RecordContext<'_>, count: u64) -> Result<bool> {
+    let l::PlaceKind::Projection(base, l::Projection::Field(None, _)) = &place.kind else {
+        return Ok(false);
+    };
+    if !records.is_wire(base.ty.get()) {
+        return Ok(false);
+    }
+    let l::PlaceKind::Projection(reference, l::Projection::Deref) = &base.kind else {
+        return Err("wire Vec field requires one direct shared record loan".into());
+    };
+    if !matches!(reference.kind, l::PlaceKind::Local(_))
+        || !matches!(reference.ty.get(),
+            l::Type::Ref(region, referent, l::Mutability::Shared)
+                if super::super::wire_views::same_record(referent.get(), base.ty.get())
+                    && super::super::wire_views::body_region(region, count))
+    {
+        return Err("wire Vec field requires one direct shared record loan".into());
+    }
+    Ok(true)
+}
+
+fn check_wire_cleanup(call: &l::CallStatement, body: &l::StructuredBody) -> Result<()> {
+    // Rust Vec::len is total, but the checked wire field and its fresh length
+    // are observable and may throw. Only inert lifetime markers may precede
+    // the original resume. In particular no live destructor is bypassed.
+    let refusal = || "wire Vec::len refuses unwind effects".to_owned();
+    let Some((last, prefix)) = call.on_unwind.statements.split_last() else {
+        return Err(refusal());
+    };
+    if !matches!(last.kind, l::StatementKind::UnwindResume)
+        || prefix.iter().any(|statement| !matches!(statement.kind, l::StatementKind::StorageDead(id)
+            if body.locals.locals.iter().any(|local| local.index == id)))
+    {
+        return Err(refusal());
+    }
+    Ok(())
+}
+
 pub(crate) fn check_borrow(b: &l::Borrow, records: &RecordContext<'_>) -> Result<()> {
     if !matches!(b.kind, l::BorrowKind::Shared)
         || records.vectors.element(b.place.ty.get())?.is_none()

@@ -84,6 +84,15 @@ impl RecordContext<'_> {
             .copied()
             .ok_or_else(|| "unknown LLBC record identity".into())
     }
+    pub(crate) fn wire_field_type(ty: c::Type) -> Option<c::Type> {
+        match ty {
+            c::Type::Vector(c::VectorElement::Record(element)) => {
+                Some(c::Type::WireVector(element))
+            }
+            c::Type::UInt(c::UInt::U32) | c::Type::Bool | c::Type::String => Some(ty),
+            _ => None,
+        }
+    }
     pub fn ty(&self, t: &l::Type) -> Result<c::Type> {
         if let Some(element) = self.vectors.element(t)? {
             let element = match self.ty(element.get())? {
@@ -306,7 +315,7 @@ pub(crate) fn lower_raw(
                     let l::Type::Ref(_, inner, l::Mutability::Shared) = local.ty.get() else {
                         return Err("planned Vec loan type mismatch".into());
                     };
-                    records.ty(inner.get())?
+                    vector_loans.local_type(local.index, inner.get(), records)?
                 } else {
                     records.ty(local.ty.get())?
                 },
@@ -517,13 +526,12 @@ impl Lower<'_> {
                 return Err("unplanned Vec::len loan".into());
             }
             let (value, ty) = self.read_place(place, env, out)?;
-            if !matches!(ty, c::Type::Vector(_)) {
-                return Err("Vec::len operand is not a vector".into());
-            }
-            return Ok((
-                self.push(c::Operation::VectorLength(value), out),
-                c::Type::UInt(c::UInt::Usize),
-            ));
+            let length = match ty {
+                c::Type::Vector(_) => c::Operation::VectorLength(value),
+                c::Type::WireVector(_) => c::Operation::WireVectorLength(value),
+                _ => return Err("Vec::len operand is not a vector".into()),
+            };
+            return Ok((self.push(length, out), c::Type::UInt(c::UInt::Usize)));
         }
         if self
             .records
@@ -727,7 +735,9 @@ impl Lower<'_> {
             let l::Type::Ref(_, inner, l::Mutability::Shared) = p.ty.get() else {
                 return Err("planned Vec loan type mismatch".into());
             };
-            let expected = self.records.ty(inner.get())?;
+            let expected = self
+                .vector_loans
+                .local_type(id, inner.get(), self.records)?;
             if self.locals.get(&id) != Some(&expected) {
                 return Err("planned Vec loan type mismatch".into());
             }
@@ -797,16 +807,10 @@ impl Lower<'_> {
             let [field] = path.as_slice() else {
                 return Err("nested wire record reads require a separate checked view".into());
             };
-            let capability = *self
-                .records
-                .wire_fields
-                .get(&(record, *field))
-                .ok_or("unsupported wire record field layout")?;
-            let read = c::Operation::HostCall {
-                capability,
-                arguments: vec![value],
-            };
-            return Ok((self.push(read, out), ty));
+            if matches!(ty, c::Type::Vector(_)) {
+                return Err("wire Vec field requires a planned length loan".into());
+            }
+            return self.read_wire_field(record, *field, value, ty, out);
         }
         for field in path {
             value = self.push(
@@ -841,6 +845,45 @@ impl Lower<'_> {
         }
         self.write_place(destination, value, ty, env, out)
     }
+    fn read_wire_field(
+        &mut self,
+        record: c::RecordId,
+        field: usize,
+        receiver: c::ValueId,
+        ty: c::Type,
+        out: &mut Vec<c::Instruction>,
+    ) -> Result<(c::ValueId, c::Type)> {
+        let capability = *self
+            .records
+            .wire_fields
+            .get(&(record, field))
+            .ok_or("unsupported wire record field layout")?;
+        let read = c::Operation::HostCall {
+            capability,
+            arguments: vec![receiver],
+        };
+        Ok((self.push(read, out), ty))
+    }
+
+    fn capture_wire_vector(
+        &mut self,
+        place: &l::Place,
+        env: &Env,
+        out: &mut Vec<c::Instruction>,
+    ) -> Result<(c::ValueId, c::Type)> {
+        let (root, path, owned) = self.locate(place)?;
+        let [field] = path.as_slice() else {
+            return Err("wire Vec field requires one checked field".into());
+        };
+        let Some(&(value, c::Type::WireRecord(record))) = env.get(&root) else {
+            return Err("wire Vec field requires an initialized checked record".into());
+        };
+        let c::Type::Vector(c::VectorElement::Record(element)) = owned else {
+            return Err("wire vectors require nominal record elements".into());
+        };
+        self.read_wire_field(record, *field, value, c::Type::WireVector(element), out)
+    }
+
     fn write_place(
         &mut self,
         p: &l::Place,
@@ -1029,12 +1072,18 @@ impl Lower<'_> {
                 self.read_place(&b.place, env, out)
             }
             l::Rvalue::Ref(b)
+                if self.records.vectors.element(b.place.ty.get())?.is_some()
+                    && vectors::length::wire_field(&b.place, self.records, self.body_regions)? =>
+            {
+                vectors::length::check_borrow(b, self.records)?;
+                self.capture_wire_vector(&b.place, env, out)
+            }
+            l::Rvalue::Ref(b)
                 if self.storage_plan.is_some()
                     && matches!(self.records.ty(b.place.ty.get()), Ok(c::Type::Record(_))) =>
             {
                 self.storage_borrow(b, env, out)
             }
-
             l::Rvalue::Ref(b) if self.records.shared_profile.is_some() => {
                 if self.records.vectors.element(b.place.ty.get())?.is_some() {
                     vectors::length::check_borrow(b, self.records)?;

@@ -1,5 +1,7 @@
 //! Closed LLBC dependency discovery; the legacy single-function CLI stays separate.
 mod record_traits;
+#[cfg(test)]
+mod wire_vector_fixture;
 use crate::{
     compilation::{HostMapping, HostTargets, Program, WireFieldMapping},
     llbc as l,
@@ -624,13 +626,9 @@ pub(crate) fn lower_hosted(
             continue;
         }
         for (field, layout) in records.layouts[record.0].fields.iter().enumerate() {
-            let result = layout.ty;
-            if !matches!(
-                result,
-                c::Type::UInt(c::UInt::U32) | c::Type::Bool | c::Type::String
-            ) {
+            let Some(result) = RecordContext::wire_field_type(layout.ty) else {
                 continue;
-            }
+            };
             let capability = c::HostCapabilityId(capabilities.len());
             capabilities.push(c::HostCapability {
                 name: format!("@wire/{}/{field}", record.0),
