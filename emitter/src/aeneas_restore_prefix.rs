@@ -28,11 +28,20 @@ struct Witness {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Artifacts {
+pub(crate) struct Artifacts {
     lean: Stamp,
     lean_object: Stamp,
     llbc: Stamp,
     bindings: Stamp,
+}
+
+impl Artifacts {
+    pub(crate) fn matches(&self, files: SourceFiles<'_>) -> bool {
+        self.lean.matches(files.lean)
+            && self.lean_object.matches(files.lean_object)
+            && self.llbc.matches(files.llbc)
+            && self.bindings.matches(files.bindings)
+    }
 }
 
 #[derive(Deserialize)]
@@ -49,6 +58,7 @@ impl Stamp {
 }
 
 pub struct CheckedRestorePrefix {
+    declaration: String,
     source: MountTarget,
     reader: c::HostCapabilityId,
     restore: c::FunctionId,
@@ -70,13 +80,9 @@ pub fn prepare(
         return Err("Aeneas restore needs the exact trusted mount prefix replay".into());
     }
     let plan: Witness = serde_json::from_slice(witness).map_err(|err| err.to_string())?;
-    let stamps = &plan.artifacts;
     if plan.format != "aeneas-live-restore-prefix-v1"
         || plan.key.is_empty()
-        || !stamps.lean.matches(files.lean)
-        || !stamps.lean_object.matches(files.lean_object)
-        || !stamps.llbc.matches(files.llbc)
-        || !stamps.bindings.matches(files.bindings)
+        || !plan.artifacts.matches(files)
     {
         return Err("Aeneas restore prefix differs from its checked source or host bytes".into());
     }
@@ -124,6 +130,7 @@ pub fn prepare(
         return Err("approved LLBC mount differs at its storage read or restore dispatch".into());
     }
     Ok(CheckedRestorePrefix {
+        declaration: plan.mount,
         source,
         reader,
         restore,
@@ -197,6 +204,10 @@ fn mount_edge(
 /// A validated fragment can be appended to the caller's registry with its
 /// existing nominal IDs and checked host mappings. No output borrows the wire.
 impl CheckedRestorePrefix {
+    pub(crate) fn declaration(&self) -> &str {
+        &self.declaration
+    }
+
     /// Enroll the private storage prefix before mounting the caller's route.
     /// The returned ID takes no arguments and returns the original owned Model.
     pub fn append_to(&self, registry: &mut Registry<'_>) -> Result<c::FunctionId, String> {

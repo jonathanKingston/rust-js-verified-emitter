@@ -4,6 +4,7 @@ extern crate self as llbc_emit_js;
 pub mod aeneas_core;
 pub mod aeneas_drain;
 pub mod aeneas_event_prefix;
+pub mod aeneas_mount_caller;
 pub mod aeneas_mount_listeners;
 pub mod aeneas_restore_prefix;
 pub mod aeneas_set_all;

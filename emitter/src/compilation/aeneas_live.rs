@@ -52,6 +52,14 @@ pub struct SelectedExport<'a> {
 }
 
 impl CheckedFragments {
+    pub(crate) fn mount_declaration(&self) -> &str {
+        self.listeners.declaration()
+    }
+
+    pub(crate) fn mount_app_nominal(&self) -> &str {
+        self.listeners.app_nominal()
+    }
+
     pub fn selectors(&self) -> (&str, &str) {
         self.listeners.selectors()
     }
