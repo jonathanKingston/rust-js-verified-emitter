@@ -98,6 +98,44 @@ def verify_browser(chrome, no_sandbox, profile):
             thread.join()
 
 
+@timed("shared TodoMVC browser")
+def verify_shared_todo_browser(chrome, no_sandbox, fixture):
+    fixture = fixture.resolve()
+    report = json.loads((fixture / "build.json").read_text())
+    files = report.get("files", {})
+    required = {"dist/todo-dom.mjs", "dist/todo-dom.d.mts", "dist/todo-app.mjs",
+                "dist/dom-checked.mjs", "browser/todo/test.html", "browser/todo/index.html"}
+    if report.get("complete") is not True or not required <= files.keys():
+        raise SystemExit(f"Incomplete shared TodoMVC browser fixture at {fixture}")
+    for name, expected in files.items():
+        path = (fixture / name).resolve()
+        if not path.is_relative_to(fixture) or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+            raise SystemExit(f"Shared TodoMVC browser fixture changed after staging at {path}")
+
+    print(f"Shared TodoMVC JavaScript at {fixture / 'dist/todo-dom.mjs'} "
+          f"(SHA-256 {files['dist/todo-dom.mjs']})", flush=True)
+    print(f"Shared TodoMVC declarations at {fixture / 'dist/todo-dom.d.mts'} "
+          f"(SHA-256 {files['dist/todo-dom.d.mts']})", flush=True)
+    evidence = fixture / "chromium"
+    handler = partial(QuietHandler, directory=fixture)
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/browser/todo/test.html"
+            flags = ["--no-sandbox"] if no_sandbox else []
+            subprocess.run(["node", ROOT / "tools/browser_completion.mjs", chrome, url,
+                            "TODO BROWSER PASS", "WAITING", evidence, "--activate-page", *flags],
+                           check=True, timeout=30, stdout=subprocess.DEVNULL)
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+            raise SystemExit(f"Shared TodoMVC browser checks failed; CDP evidence at {evidence}") from error
+        finally:
+            server.shutdown()
+            thread.join()
+    print(f"Chromium passed the existing full TodoMVC browser checks on LLBC/Core/Oxc. "
+          f"CDP evidence at {evidence}", flush=True)
+
+
 def run_llbc_source_stage(bundle, native_env, script, directory, extra=(), inputs=()):
     output = ROOT / directory
     report = output / "report.json"
@@ -548,7 +586,11 @@ def verify_all(args):
     run(["cargo", "test", "--locked", "--manifest-path", "crates/backend-js/Cargo.toml",
          "--target-dir", ROOT / "target/lint"])
     run(["cargo", "test", "--locked", "--manifest-path", "emitter/Cargo.toml", "--target-dir", ROOT / "target/lint"])
-    run(["bash", "tools/build.sh", args.aeneas_dir.resolve()])
+    shared_todo_runs = ROOT / "target/browser-fixtures/todo-shared-llbc"
+    shared_todo_runs.mkdir(parents=True, exist_ok=True)
+    shared_todo = Path(tempfile.mkdtemp(prefix="run-", dir=shared_todo_runs))
+    run(["bash", "tools/build.sh", args.aeneas_dir.resolve()],
+        env={**os.environ, "LLBC_TODO_SHARED_BROWSER_OUTPUT": str(shared_todo)})
     print("Lean checked scalar emission, LLBC checked addition, scalar branching, Rust model proofs, "
           "the counter JavaScript translation certificate, and the DOM boundary model.", flush=True)
     run(["node", "tools/scalars.mjs"])
@@ -598,6 +640,7 @@ def verify_all(args):
                 run(["cargo", "run", "--quiet", "--locked", "--manifest-path", "crates/backend-js/Cargo.toml", "--target-dir", ROOT / "target/lint", "--example", "call-fixtures", "--", case], stdout=output)
         verify_records(bundle, native_env, temp)
         verify_browser(args.chrome, args.chrome_no_sandbox, temp / "profile")
+        verify_shared_todo_browser(args.chrome, args.chrome_no_sandbox, shared_todo)
 
 
 if __name__ == "__main__":

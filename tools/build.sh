@@ -4,6 +4,7 @@ set -euo pipefail
 app=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 node --test "$app/tools/scanner_unit_freshness.test.mjs" "$app/tools/aeneas_byte_matches.test.mjs" "$app/tools/llbc_u8_switch_tools.test.mjs" "$app/tools/aeneas_unsigned_controls.test.mjs" "$app/tools/aeneas_return_checks.test.mjs" "$app/tools/aeneas_completion.test.mjs" "$app/tools/lean_rejection.test.mjs" "$app/tools/record_rejection_checks.test.mjs" "$app/tools/aeneas_certificate.test.mjs" "$app/tools/loop_rejection_checks.test.mjs" "$app/tools/closed_call_certificate.test.mjs" "$app/tools/aeneas_loop_rejections.test.mjs" "$app/tools/loop_certificate.test.mjs" "$app/tools/product_certificate.test.mjs" "$app/tools/product_alias_checks.test.mjs" "$app/tools/exporter_reuse.test.mjs" "$app/tools/llbc_unsigned_tools.test.mjs" "$app/tools/llbc_unsigned_outputs.test.mjs"
 node "$app/tools/scanner_slice_refusals.mjs" --self-test
+node --test "$app/tools/todo_shared_browser_fixture.test.mjs"
 node --test "$app/tools/aeneas_scanner_certificate.test.mjs" "$app/tools/aeneas_scanner_controls.test.mjs"
 python3 "$app/tools/test_scanner_unit_freshness.py"
 python3 "$app/tools/test_verify_refusals.py"
@@ -801,6 +802,44 @@ JS
             --banner:js='// Generated from Rust LLBC and Lean browser bindings.' \
             --outfile=todo-app.mjs
     )
+
+    shared_todo="$staged/todo-shared-llbc"
+    mkdir -p "$shared_todo/"{first,repeat}
+    cat > "$shared_todo/roots.json" <<'JSON'
+{"roots":["mount","on_event","unmount"],"exports":[{"name":"mount","function":0},{"name":"on_event","function":1},{"name":"unmount","function":2}],"boundary":"checked_rust_scalars"}
+JSON
+    for generation in first repeat; do
+        "$app/target/emitter/debug/scalar-unit-emit" llbc "$staged/todo-dom.llbc" \
+            "$shared_todo/roots.json" "$shared_todo/$generation/todo-dom.mjs" \
+            --host-bindings "$staged/dom-bindings.json" --wire-views --external-views
+    done
+    cmp "$shared_todo/first/todo-dom.mjs" "$shared_todo/repeat/todo-dom.mjs"
+    cmp "$shared_todo/first/todo-dom.d.mts" "$shared_todo/repeat/todo-dom.d.mts"
+    cat > "$shared_todo/first/consumer.mts" <<'TS'
+import { mount, on_event, unmount } from './todo-dom.mjs';
+
+const app = mount();
+const filter: 0 | 1 | 2 = app.model.filter;
+const editing: null | { value: number } = app.editing;
+const raw = app.listeners[0]?.raw ?? 0;
+const title: string | undefined = app.model.tasks[0]?.title;
+const eventResult: void = on_event(app, 0, raw);
+const unmountResult: void = unmount(app);
+void [filter, editing, title, eventResult, unmountResult];
+
+// @ts-expect-error mount has no input
+mount(0);
+// @ts-expect-error on_event takes a numeric action
+on_event(app, "submit", raw);
+// @ts-expect-error on_event takes a numeric event handle
+on_event(app, 0, "event");
+// @ts-expect-error on_event requires a complete App
+on_event({ listeners: [] }, 0, raw);
+// @ts-expect-error unmount requires a complete App
+unmount({ listeners: [] });
+TS
+    node "$app/node_modules/typescript/bin/tsc" --strict --noEmit --target es2024 \
+        --module NodeNext "$shared_todo/first/consumer.mts"
 )
 "$aeneas/aeneas" -backend lean "$staged/counter.llbc" -dest "$staged" -namespace CounterModel
 "$aeneas/aeneas" -backend lean "$staged/scanner.llbc" -dest "$staged" -namespace MarkdownModel
@@ -878,6 +917,14 @@ time (
 
     ' _ "$staged" "$app" "$aeneas"
 )
+todo_shared_browser_output=${LLBC_TODO_SHARED_BROWSER_OUTPUT:-}
+if [[ -z $todo_shared_browser_output ]]; then
+    mkdir -p "$app/target/browser-fixtures/todo-shared-llbc"
+    todo_shared_browser_output=$(mktemp -d "$app/target/browser-fixtures/todo-shared-llbc/run-XXXXXXXX")
+fi
+node "$app/tools/todo_shared_browser_fixture.mjs" "$app" "$staged" "$todo_shared_browser_output"
+echo "Shared TodoMVC browser fixture: $todo_shared_browser_output"
+
 mkdir -p "$app/dist" "$app/proof/generated"
 cp "$staged/Counter.lean" "$app/proof/generated/Counter.lean"
 cp "$staged/proof/generated/CounterArtifact.lean" "$app/proof/generated/CounterArtifact.lean"
