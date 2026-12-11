@@ -1,5 +1,6 @@
 import TodoDom
 import AeneasPrivateDecoders
+import AeneasTodoMountRead
 
 namespace AeneasTodoSnapshotCodec
 open Aeneas.Std AeneasScalar AeneasPrivateDecoders TodoMvcModel
@@ -85,6 +86,27 @@ theorem sound (layout : Layout) (value : Value) (snapshot : Option todo.Snapshot
           simp [encode, encodeOptionalRecord, snapshot_sound layout raw item parsed]
     · simp [decode, exactTag] at decoded
 
+/-- Adapt the established BrowserBoundary observation to a private value.
+    This step starts after the authorized host call has been observed. -/
+def checkedValue (layout : Layout) (wire : Except ε BrowserBoundary.Wire) :
+    Option (Except ε Value) :=
+  (AeneasTodoMountRead.checkedOutcome wire).map (fun result => result.map (encode layout))
+
+def decodeOutcome (layout : Layout) : Except ε Value → Option (Except ε (Option todo.Snapshot))
+  | .error error => some (.error error)
+  | .ok value => (decode layout value).map Except.ok
+
+theorem checked_host_roundtrip (layout : Layout) (wire : Except ε BrowserBoundary.Wire) :
+    (checkedValue layout wire).bind (decodeOutcome layout) =
+      AeneasTodoMountRead.checkedOutcome wire := by
+  unfold checkedValue
+  cases AeneasTodoMountRead.checkedOutcome wire with
+  | none => rfl
+  | some result =>
+    cases result with
+    | error => rfl
+    | ok saved => simp [decodeOutcome, Except.map, roundtrip]
+
 private abbrev testLayout : Layout := ⟨3, 4⟩
 
 private def valueWith (tag : Nat) (rows : List Value) : Value :=
@@ -124,5 +146,6 @@ run_cmd liftTermElabM do
 
 #print axioms roundtrip
 #print axioms sound
+#print axioms checked_host_roundtrip
 
 end AeneasTodoSnapshotCodec

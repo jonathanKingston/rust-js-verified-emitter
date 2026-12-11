@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { requireClosedCompletion } from './aeneas_completion.mjs';
-import { requireEnumResultConversion } from './aeneas_enum_checks.mjs';
+import { requireEnumCompletion, requireEnumResultConversion } from './aeneas_enum_checks.mjs';
 import { requireLeanRejection, requireLeanSuccess, requireProcessSuccess } from './lean_rejection.mjs';
 
 const args = process.argv.slice(2);
@@ -129,8 +129,10 @@ function exportRoot(label, symbol, flags, refusal) {
   requireProcessSuccess(result, label);
   const unit = json(join(out, document)).private_aeneas_result;
   assert(Array.isArray(unit.functions) && unit.functions.length > 0);
-  requireClosedCompletion(invoke(label + '-proof', lean, [...kernel, certificate]),
-    read(join(out, certificate)), label, unit.functions.length);
+  const proofFile = join(out, certificate);
+  const proof = invoke(label + '-proof', lean, [...kernel, proofFile]);
+  if (unit.enums?.length) requireEnumCompletion(proof, read(proofFile), unit, label);
+  else requireClosedCompletion(proof, read(proofFile), label, unit.functions.length);
   report.proofs[label] = { document: sha(join(out, document)), certificate: sha(join(out, certificate)) };
   return unit;
 }
@@ -164,13 +166,17 @@ for (const [label, tool, extra] of [['emit', emitter, ['invalid.mjs']], ['check'
 }
 assert(!existsSync(join(out, 'invalid.mjs')) && !existsSync(join(out, 'invalid.d.mts')));
 
+const mountRead = join(root, 'tools/fixtures/AeneasTodoMountRead.lean');
+write('AeneasTodoMountRead.lean', read(mountRead));
+requireLeanSuccess(invoke('mount-storage-prefix-proof', lean, [...kernel, '-o', 'AeneasTodoMountRead.olean',
+  join(out, 'AeneasTodoMountRead.lean')]), 'mount storage prefix', 'Checked the original mount storage read and exact key bytes');
 const fixture = join(root, 'tools/fixtures/AeneasTodoSnapshotCodec.lean');
 write('AeneasTodoSnapshotCodec.lean', read(fixture));
-const codec = invoke('snapshot-codec-proof', lean, [...kernel, 'AeneasTodoSnapshotCodec.lean']);
+const codec = invoke('snapshot-codec-proof', lean, [...kernel, join(out, 'AeneasTodoSnapshotCodec.lean')]);
 requireLeanSuccess(codec, 'snapshot codec', 'Checked the snapshot codec against the retained mount storage result type');
-for (const claim of ['roundtrip', 'sound']) {
+for (const claim of ['roundtrip', 'sound', 'checked_host_roundtrip']) {
   assert(codec.stdout.includes("'AeneasTodoSnapshotCodec." + claim + "' depends on axioms: [propext, Classical.choice, Quot.sound]"));
 }
-report.proofs.snapshotCodec = { fixture: sha(fixture) };
+report.proofs.snapshotCodec = { fixture: sha(fixture), mountRead: sha(mountRead) };
 report.complete = true;
 save();
