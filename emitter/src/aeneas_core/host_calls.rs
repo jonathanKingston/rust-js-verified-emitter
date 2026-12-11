@@ -9,6 +9,35 @@ use core_ir as c;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod provenance;
+
+pub(super) fn check_dependency_sources(
+    doc: &Document,
+    source: &l::Source,
+    authorized: &[u8],
+    namespace: &str,
+    lean: &str,
+) -> Result<()> {
+    let approved = llbc_host_capabilities::resolve(source, authorized)?;
+    for host in &doc.hosts {
+        let witness = approved
+            .iter()
+            .find(|item| item.symbol == host.symbol)
+            .ok_or(HOST)?;
+        let original = source
+            .translated
+            .fun_decls
+            .get(witness.declaration)
+            .and_then(Option::as_ref)
+            .filter(|decl| decl.def_id == witness.declaration)
+            .ok_or(HOST)?;
+        if !provenance::matches(host, namespace, source, original, lean) {
+            return Err(HOST.into());
+        }
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Declaration {

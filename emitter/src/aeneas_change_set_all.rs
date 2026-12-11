@@ -16,6 +16,8 @@ use crate::{
 use core_ir as c;
 use serde::Deserialize;
 
+pub(crate) mod helpers;
+
 const SOURCE: &str = "Aeneas Change Set All differs from the original source call site";
 const LIVE_APPLY: &str =
     "Aeneas Change Set All requires checked live Apply over a read-only App in the caller registry";
@@ -78,6 +80,16 @@ impl CheckedHost {
                 result,
             },
         }
+    }
+
+    fn matches(
+        &self,
+        mapping: &crate::compilation::HostMapping,
+        signature: &c::HostCapability,
+    ) -> bool {
+        mapping.specifier == self.module
+            && mapping.exported_name == self.export
+            && signature == &self.signature
     }
 
     fn resolve(
@@ -215,6 +227,15 @@ impl CheckedChangeSetAll<'_> {
             );
         }
         Ok((self.dispatch.declaration(), &self.apply, &self.site))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn checked_dispatch(&self) -> &CheckedDispatch {
+        self.dispatch
+    }
+
+    pub(crate) fn dispatch_source(&self, files: SourceFiles<'_>) -> Result<l::Id, String> {
+        self.dispatch.source_id(files)
     }
 
     pub(crate) fn source_artifacts(&self) -> &Artifacts {

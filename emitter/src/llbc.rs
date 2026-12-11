@@ -123,7 +123,7 @@ pub struct ItemMeta {
 pub enum PathPart {
     Ident {
         #[serde(rename = "Ident")]
-        ident: (String, IgnoredAny),
+        ident: (String, Value),
     },
     Builtin {
         #[serde(rename = "Builtin")]

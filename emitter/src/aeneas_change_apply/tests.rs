@@ -394,65 +394,229 @@ fn original_change_uses_the_private_live_apply_in_the_owned_mount_registry() {
                 .unwrap_err(),
             SOURCE
         );
-        println!(
-            "Owned mount Apply: {}. Borrowed Apply: {}. Save: {}. Renderer: {}. Next unresolved Change import: dom_closest",
-            owned.0, bound.function.0, bound.save.0, bound.render.0
+        let helper_bytes = input("AENEAS_CHANGE_HELPERS_IR");
+        let helper_trusted = input("AENEAS_CHANGE_HELPERS_TRUSTED");
+        let helper: Value = serde_json::from_slice(&helper_bytes).unwrap();
+        let previous: Value = serde_json::from_slice(&input("AENEAS_CHANGE_CLOSEST_IR")).unwrap();
+        let document = &helper["private_aeneas_result"];
+        for field in ["source_target", "records"] {
+            assert_eq!(document[field], previous[field]);
+        }
+        for field in ["functions", "hosts"] {
+            for item in previous[field].as_array().unwrap() {
+                assert!(
+                    document[field].as_array().unwrap().contains(item),
+                    "retained {field}"
+                );
+            }
+        }
+        let replay = Replay {
+            witness: &helper_bytes,
+            trusted: &helper_trusted,
+        };
+        let before_helpers = registry.program.functions.len();
+        let imports = registry.targets.imports.len();
+        let caps = registry.capabilities.len();
+        let closest = document["hosts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|host| host["symbol"] == "dom_closest")
+            .unwrap();
+        for (key, value) in [
+            ("name", json!("TodoMvcModel.forged.js_dom.dom_closest")),
+            ("result", json!("bool")),
+        ] {
+            let mut forged = helper.clone();
+            forged["private_aeneas_result"]["hosts"][closest][key] = value;
+            let forged = serde_json::to_vec(&forged).unwrap();
+            for trusted in [helper_trusted.as_slice(), forged.as_slice()] {
+                assert!(
+                    bound
+                        .append_change(
+                            change,
+                            Replay {
+                                witness: &forged,
+                                trusted
+                            },
+                            files,
+                            &mut registry
+                        )
+                        .is_err()
+                );
+            }
+        }
+        let mut duplicate = helper.clone();
+        duplicate["private_aeneas_result"]["hosts"]
+            .as_array_mut()
+            .unwrap()
+            .push(document["hosts"][closest].clone());
+        let duplicate = serde_json::to_vec(&duplicate).unwrap();
+        assert!(
+            bound
+                .append_change(
+                    change,
+                    Replay {
+                        witness: &duplicate,
+                        trusted: &duplicate
+                    },
+                    files,
+                    &mut registry
+                )
+                .is_err()
+        );
+        let mut forged = helper.clone();
+        forged["private_aeneas_result"]["functions"]
+            .as_array_mut()
+            .unwrap()
+            .swap(0, 1);
+        let forged = serde_json::to_vec(&forged).unwrap();
+        assert!(
+            bound
+                .append_change(
+                    change,
+                    Replay {
+                        witness: &forged,
+                        trusted: &forged
+                    },
+                    files,
+                    &mut registry
+                )
+                .is_err()
+        );
+        let mut stale_files = files;
+        stale_files.bindings = b"{}";
+        assert!(
+            bound
+                .append_change(change, replay, stale_files, &mut registry)
+                .is_err()
         );
 
+        let suspect = c::HostCapabilityId(caps);
+        registry.capabilities.push(c::HostCapability {
+            name: "dom_closest".into(),
+            parameters: vec![crate::external_core::U32, c::Type::Str],
+            result: crate::external_core::U32,
+        });
+        registry.targets.imports.push(compilation::HostMapping {
+            capability: suspect,
+            specifier: "./stale-dom.mjs".into(),
+            exported_name: "dom_closest".into(),
+        });
+        assert!(
+            bound
+                .append_change(change, replay, files, &mut registry)
+                .is_err()
+        );
+        registry.targets.imports.last_mut().unwrap().specifier = "./dom-checked.mjs".into();
+        registry.capabilities[suspect.0].result = c::Type::Bool;
+        assert!(
+            bound
+                .append_change(change, replay, files, &mut registry)
+                .is_err()
+        );
+        registry.capabilities[suspect.0].result = crate::external_core::U32;
+        registry.targets.imports.push(compilation::HostMapping {
+            capability: suspect,
+            specifier: "./dom-checked.mjs".into(),
+            exported_name: "dom_closest".into(),
+        });
+        assert!(
+            bound
+                .append_change(change, replay, files, &mut registry)
+                .is_err()
+        );
+        registry.capabilities.truncate(caps);
+        registry.targets.imports.truncate(imports);
+        assert_eq!(registry.program.functions.len(), before_helpers);
+        let linked = bound
+            .append_change(change, replay, files, &mut registry)
+            .unwrap();
+        assert_eq!(registry.declarations["TodoMvcModel.apply"], owned);
+        let arm = &registry.program.functions[linked.arm.function.0];
+        let [selector, call] = arm.blocks[0].instructions.as_slice() else {
+            panic!("original Change entry")
+        };
+        assert!(
+            matches!(&selector.operation, c::Operation::Literal(c::Value::Str(s)) if s.as_ref() == ".toggle-all")
+        );
+        let c::Operation::Call {
+            function: closest_id,
+            ..
+        } = call.operation
+        else {
+            panic!("original closest caller")
+        };
+        let host = registry
+            .targets
+            .imports
+            .iter()
+            .find(|host| host.exported_name == "dom_closest")
+            .unwrap()
+            .capability;
+        assert!(registry.program.functions[closest_id.0].blocks.iter().flat_map(|block| &block.instructions)
+            .any(|instruction| matches!(instruction.operation, c::Operation::HostCall { capability, .. } if capability == host)));
+        println!(
+            "Mount Apply {}, borrowed Apply {}, save {}, renderer {}, Change {}, closest {}, dom_closest import {}",
+            owned.0,
+            bound.function.0,
+            bound.save.0,
+            bound.render.0,
+            linked.arm.function.0,
+            closest_id.0,
+            host.0
+        );
+        let next = change
+            .checked_dispatch()
+            .append_to(
+                &mut registry,
+                &[crate::aeneas_event_prefix::BoundArm {
+                    source: linked.arm.source,
+                    function: linked.arm.function,
+                }],
+            )
+            .unwrap_err();
+        assert_eq!(
+            next,
+            "Aeneas dispatch requires every independently checked live arm"
+        );
+        println!("Public on_event refused: {next}");
         if let Some(output) = env::var_os("AENEAS_CHANGE_REGISTRY_OUTPUT") {
-            emit_borrowed_probe(registry, bound, PathBuf::from(output));
+            emit_change_probe(registry, linked, bound.layout.app, PathBuf::from(output));
         }
     });
 }
 
-fn emit_borrowed_probe(mut registry: Registry<'_>, bound: RegistryApply, output: PathBuf) {
-    use crate::external_core::{Effects, U32, call, host, instruction, word};
+fn emit_change_probe(
+    mut registry: Registry<'_>,
+    linked: LinkedChange<'_>,
+    app: c::RecordId,
+    output: PathBuf,
+) {
+    use crate::external_core::{U32, call};
     let root = c::FunctionId(registry.program.functions.len());
-    let app = bound.layout.app;
     let rw = c::Type::External(c::ExternalType::Record {
         record: app,
         access: c::RecordAccess::ReadWrite,
     });
-    let ro = registry.program.functions[bound.function.0].parameters[0];
     let abi = registry.targets.external.as_mut().unwrap();
     abi.roots.push(root);
-    let share = Effects {
-        function: root,
-        capabilities: &mut registry.capabilities,
-        abi,
-    }
-    .add(
-        "test_readonly_app",
-        c::ExternalEffect::ShareRecord { record: app },
-        &[rw],
-        ro,
-    );
     registry.program.functions.push(c::Function {
         parameters: vec![rw, U32],
         result: c::Type::Unit,
         blocks: vec![c::Block {
             parameters: vec![(c::ValueId(0), rw), (c::ValueId(1), U32)],
             instructions: vec![
-                host(2, share, &[0]),
-                word(3, 1),
-                instruction(
-                    4,
-                    c::Operation::Compare {
-                        ty: U32,
-                        op: c::Comparison::Equal,
-                        left: c::ValueId(1),
-                        right: c::ValueId(3),
-                    },
-                ),
-                call(5, bound.function, &[2, 4]),
+                call(2, linked.event_constructor, &[1]),
+                call(3, linked.arm.function, &[0, 2]),
             ],
-            terminator: c::Terminator::Return(c::ValueId(5)),
+            terminator: c::Terminator::Return(c::ValueId(3)),
         }],
     });
     let unit = c::CompilationUnit::validate_with_external_hosts(
         registry.program.functions,
         vec![c::Export {
-            name: "checked_apply".into(),
+            name: "checked_change".into(),
             function: root,
         }],
         registry.profile,
@@ -465,6 +629,6 @@ fn emit_borrowed_probe(mut registry: Registry<'_>, bound: RegistryApply, output:
     let js = emit(&unit, &registry.targets);
     let declarations = crate::declarations::emit(&unit).unwrap();
     assert_eq!(js, emit(&unit, &registry.targets));
-    fs::write(output.join("checked-apply.mjs"), js).unwrap();
-    fs::write(output.join("checked-apply.d.mts"), declarations).unwrap();
+    fs::write(output.join("checked-change.mjs"), js).unwrap();
+    fs::write(output.join("checked-change.d.mts"), declarations).unwrap();
 }

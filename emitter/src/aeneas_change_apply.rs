@@ -3,9 +3,10 @@
 
 use crate::{
     aeneas_apply,
-    aeneas_change_set_all::{CheckedChangeSetAll, Replay},
+    aeneas_change_set_all::{CheckedChangeSetAll, Replay, helpers},
     aeneas_core::qualified_rust_path,
     aeneas_drain::SourceFiles,
+    aeneas_event_prefix::BoundArm,
     aeneas_restore_prefix::Artifacts,
     compilation::{HostTargets, aeneas_live::Registry},
     llbc as l, llbc_host_capabilities,
@@ -99,7 +100,48 @@ pub struct RegistryApply {
     layout: ApplyLayout,
 }
 
+pub struct LinkedChange<'a> {
+    pub arm: BoundArm<'a>,
+    pub event_constructor: c::FunctionId,
+}
+
 impl RegistryApply {
+    /// Enroll both original Change branches using the authenticated ordinary
+    /// Aeneas helpers and the existing live schedule and mutation lowerings.
+    pub fn append_change<'a>(
+        &self,
+        change: &'a CheckedChangeSetAll<'_>,
+        replay: Replay<'_>,
+        files: SourceFiles<'_>,
+        registry: &mut Registry<'_>,
+    ) -> Result<LinkedChange<'a>, String> {
+        let functions = registry.program.functions.len();
+        let caps = registry.capabilities.len();
+        let imports = registry.targets.imports.len();
+        let abi = registry.targets.external.clone();
+        let result = (|| {
+            let helpers = helpers::append(change, replay, files, registry)?;
+            let apply = self.resolve_change_target(change, registry)?;
+            let event_constructor = helpers.event;
+            let function =
+                crate::llbc_unit::append_change(change, files, helpers, apply, registry)?;
+            Ok(LinkedChange {
+                arm: BoundArm {
+                    source: change.arm(),
+                    function,
+                },
+                event_constructor,
+            })
+        })();
+        if result.is_err() {
+            registry.program.functions.truncate(functions);
+            registry.capabilities.truncate(caps);
+            registry.targets.imports.truncate(imports);
+            registry.targets.external = abi;
+        }
+        result
+    }
+
     /// Resolve this exact private role before adapting the Change schedule.
     pub fn resolve_change_target(
         &self,

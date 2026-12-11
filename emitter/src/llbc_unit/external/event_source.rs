@@ -17,6 +17,8 @@ use core_ir as c;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+mod aeneas_change;
+pub(crate) use aeneas_change::append_change;
 pub(super) mod arms;
 mod target;
 

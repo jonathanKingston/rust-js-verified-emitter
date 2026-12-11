@@ -180,6 +180,7 @@ type WireFields = BTreeMap<(c::RecordId, usize), c::HostCapabilityId>;
 enum Features {
     Scalar,
     Hosted,
+    ChangeHelpers,
     #[cfg(test)]
     PrivateHostHelpers,
     #[cfg(test)]
@@ -1174,6 +1175,77 @@ pub(crate) fn lower_hosted_program(
     )
 }
 
+/// Lower the exact original private Change helper family. The general
+/// hosted entry continues to reject this private document and result.
+pub(crate) fn lower_change_helpers(
+    bytes: &[u8],
+    files: crate::aeneas_drain::SourceFiles<'_>,
+) -> Result<(
+    crate::compilation::Program,
+    Vec<c::HostCapability>,
+    crate::compilation::HostTargets,
+)> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Private {
+        private_aeneas_result: serde_json::Value,
+    }
+    let envelope: Private = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    let inner =
+        serde_json::to_vec(&envelope.private_aeneas_result).map_err(|error| error.to_string())?;
+    let lean = std::str::from_utf8(files.lean).map_err(|error| error.to_string())?;
+    let llbc = std::str::from_utf8(files.llbc).map_err(|error| error.to_string())?;
+    source_profile(
+        &inner,
+        Some(&SourceArtifacts {
+            module_name: "TodoDomLinked".into(),
+            llbc: llbc.into(),
+            lean_module: lean.into(),
+        }),
+    )?;
+    let source: crate::llbc::Source =
+        serde_json::from_str(llbc).map_err(|error| error.to_string())?;
+    let doc = document(&inner)?;
+    let declarations = [
+        "TodoMvcModel.matches",
+        "TodoMvcModel.target_id",
+        "TodoMvcModel.js_dom.Element.checked",
+        "TodoMvcModel.js_dom.Event.from_host",
+        "TodoMvcModel.js_dom.Event.closest",
+        "TodoMvcModel.js_dom.Element.id",
+        "TodoMvcModel.js_dom.optional_element",
+    ];
+    if !doc
+        .functions
+        .iter()
+        .map(|f| f.name.as_str())
+        .eq(declarations)
+        || !doc
+            .records
+            .iter()
+            .map(|r| r.name.as_str())
+            .eq(["TodoMvcModel.js_dom.Event", "TodoMvcModel.js_dom.Element"])
+        || !doc.enums.is_empty()
+    {
+        return Err("Aeneas Change helpers differ from the original declaration inventory".into());
+    }
+    let roots = declarations[..4]
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect::<Vec<_>>();
+    host_calls::check_dependency_sources(&doc, &source, files.bindings, "TodoMvcModel", lean)?;
+    let mut linked = host_calls::link(&doc, &source, files.bindings, &roots)?;
+    let program = lower_document(
+        &doc,
+        &roots,
+        &mut linked,
+        Features::ChangeHelpers,
+        #[cfg(test)]
+        None,
+    )?;
+    Ok((program, linked.capabilities, linked.targets))
+}
+
 // Check ordinary functional helpers used only inside a compiled test unit.
 #[cfg(test)]
 pub(crate) fn lower_private_host_helpers(
@@ -1430,11 +1502,13 @@ fn lower_document(
         {
             return Err("public Aeneas optional records are outside current admission".into());
         }
+        let change_target =
+            matches!(features, Features::ChangeHelpers) && root == "TodoMvcModel.target_id";
         if declaration
             .parameters
             .iter()
-            .chain(std::iter::once(&declaration.result))
             .any(|ty| ty.core() == c::Type::OptionalU32)
+            || (!change_target && declaration.result.core() == c::Type::OptionalU32)
         {
             return Err("public Aeneas Option<u32> is outside current admission".into());
         }
