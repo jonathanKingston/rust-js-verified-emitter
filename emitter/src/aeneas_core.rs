@@ -181,6 +181,8 @@ enum Features {
     Scalar,
     Hosted,
     #[cfg(test)]
+    PrivateHostHelpers,
+    #[cfg(test)]
     RenderReplay,
 }
 
@@ -1172,6 +1174,28 @@ pub(crate) fn lower_hosted_program(
     )
 }
 
+// Check ordinary functional helpers used only inside a compiled test unit.
+#[cfg(test)]
+pub(crate) fn lower_private_host_helpers(
+    bytes: &[u8],
+    roots: &[String],
+    source: &crate::llbc::Source,
+    authorized: &[u8],
+) -> Result<(
+    crate::compilation::Program,
+    Vec<c::HostCapability>,
+    crate::compilation::HostTargets,
+)> {
+    lower_linked_program(
+        bytes,
+        roots,
+        source,
+        authorized,
+        Features::PrivateHostHelpers,
+        None,
+    )
+}
+
 // The scoped mount replay uses the private renderer's typed append candidate.
 #[cfg(test)]
 pub(crate) fn lower_private_render_program(
@@ -1392,11 +1416,17 @@ fn lower_document(
     // are checked by the shared Core/backend boundary.
     for root in roots {
         let declaration = declarations.get(root).ok_or("missing functional root")?;
-        if declaration
-            .parameters
-            .iter()
-            .chain(std::iter::once(&declaration.result))
-            .any(|ty| matches!(ty, Scalar::OptionalRecord { .. }))
+        let reject_optional_record_root = match features {
+            #[cfg(test)]
+            Features::PrivateHostHelpers => false,
+            _ => true,
+        };
+        if reject_optional_record_root
+            && declaration
+                .parameters
+                .iter()
+                .chain(std::iter::once(&declaration.result))
+                .any(|ty| matches!(ty, Scalar::OptionalRecord { .. }))
         {
             return Err("public Aeneas optional records are outside current admission".into());
         }

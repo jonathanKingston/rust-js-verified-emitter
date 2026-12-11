@@ -37,6 +37,8 @@ pub struct CheckedApply {
     model_field: usize,
     editing_field: usize,
     save: LiveSave,
+    render: String,
+    artifacts: Artifacts,
 }
 
 struct LiveSave {
@@ -205,6 +207,8 @@ pub fn prepare(
         model_field: sites.render_model.field,
         editing_field: sites.render_editing.field,
         save,
+        render: witness.render,
+        artifacts: witness.artifacts,
     })
 }
 
@@ -289,6 +293,31 @@ impl CheckedApply {
         Ok(id)
     }
 
+    /// Bind the checked renderer to the caller's own admitted functional
+    /// DOM helpers and authorized host imports.
+    pub fn append_renderer_to(
+        &self,
+        registry: &mut Registry<'_>,
+        files: SourceFiles<'_>,
+    ) -> Result<c::FunctionId, String> {
+        if registry.profile != c::PointerWidth::Bits64 || !self.artifacts.matches(files) {
+            return Err(SOURCE.into());
+        }
+        let app = nominal_record(registry, &self.app)?;
+        let source: l::Source =
+            serde_json::from_slice(files.llbc).map_err(|error| error.to_string())?;
+        crate::llbc_unit::append_aeneas_renderer(
+            registry,
+            &source,
+            files.bindings,
+            &self.render,
+            c::Type::External(c::ExternalType::OptionalU32Observation {
+                record: app,
+                field: self.editing_field,
+            }),
+        )
+    }
+
     /// The compiler caller supplies the independently checked live save and
     /// renderer bodies, including the storage key and authorized hosts. The
     /// owned Aeneas versions cannot satisfy these external signatures.
@@ -352,131 +381,4 @@ impl CheckedApply {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::compilation::{HostTargets, Program};
-
-    #[test]
-    #[ignore = "requires unchanged TodoMVC source, bindings and independently checked Lean replay"]
-    fn unchanged_apply_joins_only_checked_live_signatures() {
-        let read = |name| std::fs::read(std::env::var_os(name).unwrap()).unwrap();
-        let (lean, object, llbc, bindings, replay) = (
-            read("AENEAS_APPLY_LEAN"),
-            read("AENEAS_APPLY_OLEAN"),
-            read("LLBC_LIVE_SNAPSHOT_ACTUAL"),
-            read("LLBC_APPLY_BINDINGS"),
-            read("AENEAS_LIVE_APPLY_WITNESS"),
-        );
-        let files = SourceFiles {
-            lean: &lean,
-            lean_object: &object,
-            llbc: &llbc,
-            bindings: &bindings,
-        };
-        let apply = prepare(&replay, &replay, files).unwrap();
-        let mut wrong: serde_json::Value = serde_json::from_slice(&replay).unwrap();
-        wrong["snapshot"] = wrong["render"].clone();
-        let wrong = serde_json::to_vec(&wrong).unwrap();
-        assert!(prepare(&wrong, &replay, files).is_err());
-        assert!(
-            prepare(&wrong, &wrong, files)
-                .err()
-                .is_some_and(|error| error == SOURCE)
-        );
-
-        let app = c::RecordId(0);
-        let model = c::RecordId(1);
-        let layout = ApplyLayout {
-            app,
-            model,
-            model_field: apply.model_field,
-            editing_field: apply.editing_field,
-        };
-        let records = std::collections::BTreeMap::from([
-            (apply.app.clone(), app),
-            (apply.model.clone(), model),
-            (apply.save.task.clone(), c::RecordId(2)),
-            (apply.save.saved_task.clone(), c::RecordId(3)),
-            (apply.save.snapshot.clone(), c::RecordId(4)),
-        ]);
-        let stub = |parameters| c::Function {
-            parameters,
-            result: c::Type::Unit,
-            blocks: vec![],
-        };
-        let mut registry = Registry {
-            program: Program {
-                functions: vec![
-                    stub(vec![c::Type::Record(model)]),
-                    stub(vec![layout.model_type(), layout.editing_type()]),
-                ],
-                records: vec![
-                    c::RecordLayout {
-                        fields: vec![
-                            c::RecordField {
-                                name: "model".into(),
-                                ty: c::Type::Record(model),
-                            },
-                            c::RecordField {
-                                name: "editing".into(),
-                                ty: c::Type::OptionalU32,
-                            },
-                        ],
-                    },
-                    c::RecordLayout { fields: vec![] },
-                    c::RecordLayout { fields: vec![] },
-                    c::RecordLayout { fields: vec![] },
-                    c::RecordLayout { fields: vec![] },
-                ],
-                enums: vec![],
-            },
-            profile: c::PointerWidth::Bits64,
-            declarations: Default::default(),
-            record_ids: &records,
-            enum_ids: &Default::default(),
-            capabilities: vec![],
-            targets: HostTargets::default(),
-        };
-        let save = c::FunctionId(0);
-        let render = c::FunctionId(1);
-        assert!(apply.append_to(&mut registry, save, render).is_err());
-        assert_eq!(registry.program.functions.len(), 2);
-        assert!(registry.targets.external.is_none() && registry.capabilities.is_empty());
-        use crate::compilation::HostMapping;
-        let host = &apply.save.write;
-        registry.capabilities.push(c::HostCapability {
-            name: host.symbol.clone(),
-            parameters: vec![c::Type::Str, c::Type::Record(c::RecordId(4))],
-            result: c::Type::Unit,
-        });
-        let mut mapping = HostMapping {
-            capability: c::HostCapabilityId(0),
-            specifier: host.target_module.clone(),
-            exported_name: "wrong_write".into(),
-        };
-        registry.targets.owned_imports.push(mapping);
-        assert!(apply.append_save_to(&mut registry).is_err());
-        assert_eq!(registry.program.functions.len(), 2);
-        assert!(registry.targets.external.is_none());
-        mapping = registry.targets.owned_imports.pop().unwrap();
-        mapping.exported_name = host.target_export.clone();
-        registry.targets.owned_imports.push(mapping);
-        let save = apply.append_save_to(&mut registry).unwrap();
-        assert_eq!(save, c::FunctionId(2));
-        assert_eq!(
-            registry.program.functions[save.0].parameters,
-            [layout.model_type()]
-        );
-        let before = registry.capabilities.len();
-        let private = apply.append_to(&mut registry, save, render).unwrap();
-        assert_eq!(private, c::FunctionId(3));
-        assert_eq!(
-            registry.program.functions[private.0].parameters,
-            [layout.app_type(), c::Type::Bool]
-        );
-        assert_eq!(registry.capabilities.len(), before + 2);
-        assert!(
-            registry.declarations.is_empty() && registry.targets.external.unwrap().roots.is_empty()
-        );
-    }
-}
+mod tests;

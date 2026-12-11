@@ -203,69 +203,20 @@ fn last_call(block: &[Value]) -> Result<l::Id> {
     direct_calls(block)?.last().copied().ok_or(GRAPH.into())
 }
 
-pub(in crate::llbc_unit) fn check<'s>(
+pub(super) fn check_renderer<'s>(
     source: &'s l::Source,
-    root: &'s l::Declaration,
+    render_declaration: &'s l::Declaration,
     records: &RecordContext<'s>,
     approved: &[ResolvedCapability],
-) -> Result<Source<'s>> {
+) -> Result<render::Witness<'s>> {
     let graph = Graph::new(source)?;
-    let dispatch = direct_arms::check(source, root)?;
-    let [route_tag] = dispatch.inline.as_slice() else {
-        return Err(GRAPH.into());
-    };
-    let inline = dispatch
-        .prefix
-        .arms
-        .iter()
-        .find(|arm| arm.tag == *route_tag)
-        .ok_or(GRAPH)?;
-    let switch = body(root)?
-        .iter()
-        .find(|site| site["id"] == dispatch.prefix.dispatch)
-        .ok_or(GRAPH)?;
-    let inline = rows(&switch["kind"]["Switch"]["branches"][inline.branch])?;
-    let [route_declaration, apply_declaration]: [l::Id; 2] = direct_calls(inline)?
-        .as_slice()
-        .try_into()
-        .map_err(|_| GRAPH)?;
-    let setter = last_call(body(graph.get(route_declaration)?)?)?;
-    let route = hash_change::check(
-        source,
-        root.def_id,
-        *route_tag,
-        hash_change::Targets {
-            route: route_declaration,
-            render: apply_declaration,
-            setter,
-        },
-        records,
-    )?;
-
-    // These host roles are defined by the authorized browser ABI, not by
-    // names attached to Rust functions in the selected source package.
-    let authorized = |role| {
+    let host = |role| {
         approved
             .iter()
             .find(|entry| entry.symbol == role)
+            .map(|entry| entry.declaration)
             .ok_or(GRAPH)
     };
-    let host = |role| Ok::<_, String>(authorized(role)?.declaration);
-    let write = authorized("dom_write_json")?;
-    let render_declaration = graph.get(last_call(body(graph.get(apply_declaration)?)?)?)?;
-    let apply = llbc_host_capabilities::apply::check(
-        source,
-        apply_declaration,
-        render_declaration.def_id,
-        write,
-        records,
-    )?;
-    if apply.save_model.field != route.model_field
-        || apply.render_editing.field != route.clear_field
-    {
-        return Err(GRAPH.into());
-    }
-    let snapshot = live_snapshot::certify(source, graph.get(apply.write.producer)?)?;
     let render_calls = direct_calls(body(render_declaration)?)?;
     let view = live_view::certify(source, graph.get(*render_calls.first().ok_or(GRAPH)?)?)?;
     let header_hosts = render_header::Hosts {
@@ -314,6 +265,84 @@ pub(in crate::llbc_unit) fn check<'s>(
         records,
         &hosts,
     )?;
+    Ok(render::Witness {
+        view,
+        header,
+        tail,
+        rows,
+        reconcile,
+    })
+}
+
+pub(in crate::llbc_unit) fn check<'s>(
+    source: &'s l::Source,
+    root: &'s l::Declaration,
+    records: &RecordContext<'s>,
+    approved: &[ResolvedCapability],
+) -> Result<Source<'s>> {
+    let graph = Graph::new(source)?;
+    let dispatch = direct_arms::check(source, root)?;
+    let [route_tag] = dispatch.inline.as_slice() else {
+        return Err(GRAPH.into());
+    };
+    let inline = dispatch
+        .prefix
+        .arms
+        .iter()
+        .find(|arm| arm.tag == *route_tag)
+        .ok_or(GRAPH)?;
+    let switch = body(root)?
+        .iter()
+        .find(|site| site["id"] == dispatch.prefix.dispatch)
+        .ok_or(GRAPH)?;
+    let inline = rows(&switch["kind"]["Switch"]["branches"][inline.branch])?;
+    let [route_declaration, apply_declaration]: [l::Id; 2] = direct_calls(inline)?
+        .as_slice()
+        .try_into()
+        .map_err(|_| GRAPH)?;
+    let setter = last_call(body(graph.get(route_declaration)?)?)?;
+    let route = hash_change::check(
+        source,
+        root.def_id,
+        *route_tag,
+        hash_change::Targets {
+            route: route_declaration,
+            render: apply_declaration,
+            setter,
+        },
+        records,
+    )?;
+
+    // These host roles are defined by the authorized browser ABI, not by
+    // names attached to Rust functions in the selected source package.
+    let authorized = |role| {
+        approved
+            .iter()
+            .find(|entry| entry.symbol == role)
+            .ok_or(GRAPH)
+    };
+    let write = authorized("dom_write_json")?;
+    let render_declaration = graph.get(last_call(body(graph.get(apply_declaration)?)?)?)?;
+    let apply = llbc_host_capabilities::apply::check(
+        source,
+        apply_declaration,
+        render_declaration.def_id,
+        write,
+        records,
+    )?;
+    if apply.save_model.field != route.model_field
+        || apply.render_editing.field != route.clear_field
+    {
+        return Err(GRAPH.into());
+    }
+    let snapshot = live_snapshot::certify(source, graph.get(apply.write.producer)?)?;
+    let render::Witness {
+        view,
+        header,
+        tail,
+        rows,
+        reconcile,
+    } = check_renderer(source, render_declaration, records, approved)?;
     let arms = arms::check(
         source,
         &dispatch,

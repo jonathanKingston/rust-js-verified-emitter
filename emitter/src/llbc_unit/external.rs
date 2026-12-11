@@ -17,6 +17,7 @@ mod model_edit;
 mod owned_args;
 mod reconcile;
 mod render;
+pub(crate) use render::aeneas::append as append_aeneas_renderer;
 mod render_header;
 mod render_rows;
 mod route;
