@@ -367,9 +367,13 @@ fn fresh_profiles_and_forged_witness_refusals() {
 #[ignore = "requires the unchanged TodoMVC LLBC and generated checked DOM bindings"]
 fn submit_enters_an_existing_checked_event_leaf_before_the_model_loan() {
     let path = PathBuf::from(std::env::var_os("LLBC_DISPATCH_PREFIX_ACTUAL").unwrap());
-    let source: l::Source = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let input = fs::read(path).unwrap();
+    let source: l::Source = serde_json::from_slice(&input).unwrap();
     let bindings = fs::read(std::env::var_os("LLBC_DISPATCH_PREFIX_BINDINGS").unwrap()).unwrap();
-    let authorities = crate::llbc_host_capabilities::resolve(&source, &bindings).unwrap();
+    // The legacy executable's test module has its own LLBC decoder types.
+    let authorized_source: llbc_emit_js::llbc::Source = serde_json::from_slice(&input).unwrap();
+    let authorities =
+        llbc_emit_js::llbc_host_capabilities::resolve(&authorized_source, &bindings).unwrap();
     let records = crate::scalar_core::RecordContext {
         host_regions: authorities
             .into_iter()
