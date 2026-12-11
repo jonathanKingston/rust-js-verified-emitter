@@ -46,6 +46,9 @@ theorem encode_byteSliceGet_bytes (slice index : ScalarExpr) :
 
 theorem encodeExpr_not_bytes (a : ScalarExpr) :
     encodeExpr (.not a) = "[\"not\"," ++ encodeExpr a ++ "]" := rfl
+theorem encodeExpr_strLiteral_bytes (text : String) (bound : text.toByteArray.size ≤ Aeneas.Std.U32.max) :
+    encodeExpr (.strLiteral text bound) = encodeStrLiteral text := rfl
+
 theorem encodeExpr_field_bytes (id index : Nat) (base : ScalarExpr) :
     encodeExpr (.field id index base) = "[\"field\"," ++ toString id ++ "," ++ toString index ++ "," ++ encodeExpr base ++ "]" := rfl
 

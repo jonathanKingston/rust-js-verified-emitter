@@ -26,20 +26,20 @@
     }
   },
   "loadedReplay": {
-    "exporterSha256": "e2f4697daf0f1cc0fccdd7b12ca37cda3bb429ffaf9d06409d7a4912ef06f147",
+    "exporterSha256": "2c19733d485c25e5f5194f72a0826d1708165a3b51be836cfdfdbe02a47e643d",
     "cases": {
       "record_parameter": {
         "status": 1,
         "signal": null,
-        "driver": "/private/tmp/aeneas-action-dispatch.9iUoT0/regression/record_parameter_probe.lean",
-        "stdout": "/private/tmp/aeneas-action-dispatch.9iUoT0/regression/record_parameter_probe.lean:4:0: error: functional enum parameters require a separate decoder\n",
+        "driver": "/private/tmp/aeneas-str-literal.2PeasC/regression/record_parameter_probe.lean",
+        "stdout": "/private/tmp/aeneas-str-literal.2PeasC/regression/record_parameter_probe.lean:4:0: error: functional enum parameters require a separate decoder\n",
         "stderr": ""
       },
       "payload": {
         "status": 1,
         "signal": null,
-        "driver": "/private/tmp/aeneas-action-dispatch.9iUoT0/regression/payload_probe.lean",
-        "stdout": "/private/tmp/aeneas-action-dispatch.9iUoT0/regression/payload_probe.lean:4:0: error: functional enum requires a closed U32 discriminant observer\n",
+        "driver": "/private/tmp/aeneas-str-literal.2PeasC/regression/payload_probe.lean",
+        "stdout": "/private/tmp/aeneas-str-literal.2PeasC/regression/payload_probe.lean:4:0: error: functional enum requires a closed U32 discriminant observer\n",
         "stderr": ""
       }
     }

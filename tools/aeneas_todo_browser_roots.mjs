@@ -10,9 +10,9 @@ import { requireEnumCompletion, requireEnumResultConversion } from './aeneas_enu
 import { requireKernelFalseClaim, requireLeanRejection, requireLeanSuccess, requireProcessSuccess } from './lean_rejection.mjs';
 
 const args = process.argv.slice(2);
-assert([6, 7].includes(args.length),
-  'usage: aeneas_todo_browser_roots.mjs STAGE BUNDLE LEAN CHECKED_BROWSER LLBC CORE_OPTION_LEAN [CORE_VECTOR_LENGTH_LEAN]');
-const [stage, bundle, lean, checked, llbc, coreOption, coreLength] = args.map(path => resolve(path));
+assert([6, 7, 8].includes(args.length),
+  'usage: aeneas_todo_browser_roots.mjs STAGE BUNDLE LEAN CHECKED_BROWSER LLBC CORE_OPTION_LEAN [CORE_VECTOR_LENGTH_LEAN [CORE_OPTIONAL_RECORD_LEAN]]');
+const [stage, bundle, lean, checked, llbc, coreOption, coreLength, coreOptionalRecord] = args.map(path => resolve(path));
 const root = fileURLToPath(new URL('..', import.meta.url));
 const out = mkdtempSync(join(tmpdir(), 'aeneas-todo-browser-roots-'));
 console.log(out);
@@ -122,6 +122,14 @@ report.roots.on_event.enumMatch = exportRoot('on-event-enum-dispatch', 'on_event
     '  (Lean.Expr.app (Lean.Expr.const `Aeneas.Std.toStr []) (Lean.Expr.lit (Lean.Literal.strVal ".new-todo")))',
     '  (Lean.Expr.const `TodoMvcModel.add._proof_2 [])',
   ].join('\n'));
+const literalMode = '--private-str-literals';
+const eventModes = [...privateModes, privateOption, privateEnumResult, '--private-enum-match', literalMode];
+const missingElement = 'unsupported functional type: Option TodoMvcModel.js_dom.Element';
+report.roots.on_event.strLiteral = exportRoot('on-event-str-literal', 'on_event', eventModes, missingElement);
+report.roots.add = { strLiteral: exportRoot('add-str-literal', 'add', eventModes, missingElement) };
+report.roots.target_id = { strLiteral: exportRoot('target-id-str-literal', 'target_id', eventModes, missingElement) };
+report.roots.mount.strLiteral = exportRoot('mount-str-literal', 'mount', [...privateModes, privateOption, literalMode],
+  nextRefusals.mount);
 const conversion = 'Action.Insts.CoreConvertTryFromU32Tuple.try_from';
 const [actionDocument, actionCertificate] = exportRoot('action-conversion', conversion,
   ['--private-product-results', privateEnumResult]);
@@ -177,6 +185,7 @@ report.roots.unmount.withVectorLength = exportRoot('unmount-vector-length', 'unm
 const opaque = 'source has no unfolding theorem';
 report.hostControls = {
   read: exportRoot('storage-read', 'dom_read_json', ['--borrowed-text'], opaque),
+  closest: exportRoot('dom-closest', 'js_dom.dom_closest', ['--borrowed-text'], opaque),
   remove: exportRoot('listener-remove', 'js_dom.Listener.remove', [], opaque),
   vectorRemove: exportRoot('vector-remove', 'alloc.vec.Vec.remove', [], 'polymorphic source declaration'),
 };
@@ -238,6 +247,20 @@ if (coreLength) {
     assert(unmountAxioms.split(',').map(name => name.trim()).includes(dependency));
   report.unmountDependencies = expectedDependencies;
   report.listenerLength = { source: sha(listener), coreModel: sha(coreLength) };
+}
+if (coreOptionalRecord) {
+  const shared = join(out, 'CoreOptionalRecord.lean');
+  writeFileSync(shared, read(coreOptionalRecord));
+  requireProcessSuccess(runLean('core-optional-record', shared, ['-o', join(out, 'CoreOptionalRecord.olean')]),
+    'existing Core optional record proof');
+  const source = join(out, 'OptionalElement.lean');
+  writeFileSync(source, read(join(root, 'tools/fixtures/AeneasTodoOptionalElement.lean')));
+  const proof = runLean('optional-element', source);
+  const claims = ['optional_element_encoding', 'zero_is_absent', 'maximum_preserves_handle'];
+  requireLeanSuccess(proof, 'actual optional_element encoding', "'TodoOptionalElementEvidence.maximum_preserves_handle' ");
+  for (const name of claims)
+    assert(proof.stdout.includes("'TodoOptionalElementEvidence." + name + "' "));
+  report.optionalElement = { proof: sha(source), coreProof: sha(shared) };
 }
 report.complete = true;
 save();

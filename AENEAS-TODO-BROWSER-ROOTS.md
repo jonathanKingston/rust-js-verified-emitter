@@ -36,11 +36,16 @@ With the option flag enabled, the three roots reach different boundaries.
   discriminant is saved before selection, and only the selected arm runs
   with the original locals. The matcher derives all cases from the original
   closed constructors and masks Lean's implementation thunks.
-  Unchanged `on_event` now reifies both matches and reaches
-  `TodoMvcModel.add` in its closed callees. It refuses the original
-  `toStr ".new-todo"` before the application can be emitted.
-  A separate kernel check instantiates the exact byte theorem for that
-  original selector and its extracted bound proof.
+  Without literal support, unchanged `on_event` reaches
+  `TodoMvcModel.add` and refuses `toStr ".new-todo"`. Add
+  `--private-str-literals` after the other flags to admit the exact pinned
+  `toStr` call with a closed source byte-length proof. The artifact stores
+  the UTF-8 bytes and reuses the borrowed `Str` value. The unchanged
+  `on_event`, `add`, and `target_id` probes now reach
+  `Option TodoMvcModel.js_dom.Element`.
+  The original `optional_element` conversion agrees with the shared Core
+  optional-record representation, including zero and the full-width
+  maximum. The direct `dom_closest` host probe retains its opaque refusal.
 - `unmount` first reaches `Aeneas.Std.Usize`. With the existing verified
   source-target path and the retained 64-bit LLBC metadata, it reaches
   `Vec.len` on `App.listeners`. The `--private-vector-length` suffix enables
@@ -95,18 +100,32 @@ byte-coherent call to the wrong branch. The separate fieldless fixture
 exercises the new node without an inner Result in the artifact, including
 refusal by both public consumers.
 
+## Private borrowed literals
+
+The fresh Rust fixture uses an empty literal and a literal containing
+non-ASCII UTF-8, a quote, a backslash, and NUL. It uses the retained
+printer repair already checked against the unchanged browser extraction.
+Lean checks the original literal and its bound, the source and callee
+equations, and the exact encoded bytes. A changed NUL byte fails the
+byte witness. Changing the source witness and artifact together still
+fails the source equation. A borrowed string result remains refused at
+the root, and both public tools refuse the private literal artifact.
+
 ## Focused replay
 
     node tools/aeneas_private_optional_u32.mjs STAGE BUNDLE LEAN EMITTER CHECKER
     node tools/aeneas_private_action_result.mjs STAGE BUNDLE LEAN EMITTER CHECKER
     node tools/aeneas_private_vector_length.mjs STAGE BUNDLE LEAN EMITTER CHECKER CORE_VECTOR_LENGTH_LEAN
-    node tools/aeneas_todo_browser_roots.mjs STAGE BUNDLE LEAN CHECKED_BROWSER LLBC CORE_OPTION_LEAN CORE_VECTOR_LENGTH_LEAN
+    node tools/aeneas_private_str_literals.mjs STAGE BUNDLE LEAN EMITTER CHECKER CHECKED_BROWSER REPAIRED_AENEAS
+    node tools/aeneas_todo_browser_roots.mjs STAGE BUNDLE LEAN CHECKED_BROWSER LLBC CORE_OPTION_LEAN CORE_VECTOR_LENGTH_LEAN CORE_OPTIONAL_RECORD_LEAN
 
 STAGE contains the updated `ExportAeneasScalar` object and its pinned supporting
 proofs. CHECKED_BROWSER points to the retained `TodoDom`, its manifest and
 completion receipt. CORE_OPTION_LEAN points to the existing
 `proof/CoreOptionalU32.lean` from the shared TodoMVC integration. The final argument points to its
-`proof/CoreVectorLength.lean`. The replay
-produces local receipts, including the exact root diagnostics and a rejected
+`proof/CoreVectorLength.lean`. The optional final argument is
+`proof/CoreOptionalRecord.lean` from the same shared branch.
+REPAIRED_AENEAS is the retained translator whose hash matches the browser
+generation manifest. The replays produce local receipts, including the exact root diagnostics and a rejected
 constructor byte mutation. These checks cover private source and artifact
 evidence. Browser execution remains a separate gate.

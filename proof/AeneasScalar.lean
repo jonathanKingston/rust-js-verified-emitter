@@ -73,6 +73,7 @@ inductive ScalarExpr where
   | vectorLength (element : VectorElement) (vector : ScalarExpr)
   | enumResultOk (id : Nat) (value : ScalarExpr)
   | enumResultErr (id : Nat)
+  | strLiteral (text : String) (bound : text.toByteArray.size ≤ U32.max)
   deriving Repr
 inductive Condition where
   | atom (value : ScalarExpr)
@@ -156,6 +157,7 @@ theorem evalVectorLength_refuses_width (element : VectorElement) (items : List V
 
 def evalExpr (params locals : List Value) : ScalarExpr → Option Value
   | .unit => some (.unit ())
+  | .strLiteral text bound => some (.str (Aeneas.Std.toStr text bound))
   | .vectorEmpty element => some (.vector element [])
   | .enumLiteral id tag => some (.enumeration id (U32.ofNatCore tag.val tag.isLt))
   | .optionalU32None => some (.optionalU32 none)
@@ -324,6 +326,10 @@ def encodeScalar : Scalar → String
   | .enumResult id => "{\"enum_result\":" ++ toString id ++ "}"
 
 
+-- A literal carries the Rust UTF-8 bytes independent of JSON string escaping.
+def encodeStrLiteral (text : String) : String :=
+  "[\"str_literal\",[" ++ String.intercalate "," (text.toByteArray.toList.map (fun byte => toString byte.toNat)) ++ "]]"
+
 -- Untrusted executable encoder. The pinned Lean compiler cannot generate native
 -- code for a nested recursor directly. Every emitted artifact is separately
 -- checked against encodeExpr's kernel definition, not this implementation.
@@ -354,6 +360,7 @@ def encodeExprRuntime : ScalarExpr → String
   | .enumResultOk id value =>
     "[\"enum_result_ok\"," ++ toString id ++ "," ++ encodeExprRuntime value ++ "]"
   | .enumResultErr id => "[\"enum_result_err\"," ++ toString id ++ "]"
+  | .strLiteral text _ => encodeStrLiteral text
 
 -- Use the nested kernel recursor explicitly. Well-founded encoding through
 -- List.map changes definitional reduction and breaks existing rfl byte witnesses.
@@ -384,6 +391,7 @@ def encodeExpr : ScalarExpr → String :=
     (fun element _ vector => "[\"vector_length\"," ++ encodeVectorElement element ++ "," ++ vector ++ "]")
     (fun id _ value => "[\"enum_result_ok\"," ++ toString id ++ "," ++ value ++ "]")
     (fun id => "[\"enum_result_err\"," ++ toString id ++ "]")
+    (fun text _ => encodeStrLiteral text)
     [] (fun _ _ value rest => value :: rest)
 
 def encodeCondition : Condition → String
