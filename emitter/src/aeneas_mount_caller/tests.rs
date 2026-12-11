@@ -1,4 +1,6 @@
 use super::*;
+
+mod owned_model;
 use crate::{
     aeneas_core::{
         self,
@@ -72,6 +74,18 @@ fn compose_actual_mount_caller() {
         ..source
     };
     assert!(prepare_caller(&caller, stale).is_err());
+    let owned = read("AENEAS_MOUNT_OWNED_WITNESS");
+    let mut forged_owned = owned.clone();
+    forged_owned.push(b' ');
+    assert!(
+        owned_model::FirstRender::from_replay(&forged_owned, &owned, source, "TodoMvcModel.mount")
+            .is_err()
+    );
+    assert!(
+        owned_model::FirstRender::from_replay(&owned, &owned, stale, "TodoMvcModel.mount").is_err()
+    );
+    let owned = owned_model::FirstRender::from_replay(&owned, &owned, source, "TodoMvcModel.mount")
+        .unwrap();
     let caller = prepare_caller(&caller, source).unwrap();
 
     // Runtime diagnostic through the real private extractor output. The ordinary
@@ -284,7 +298,14 @@ fn compose_actual_mount_caller() {
         .insert(caller.plan.route.clone(), c::FunctionId(1));
     assert!(caller.assemble(mismatch, &selects).is_err());
     let emit = || {
-        let (unit, targets) = caller.assemble(registry(), &selects).unwrap();
+        let registry = registry();
+        let roles = MountRoles::resolve(&caller.plan, &registry).unwrap();
+        let storage = c::FunctionId(registry.program.functions.len());
+        let (unit, targets) = caller.assemble(registry, &selects).unwrap();
+        owned
+            .check(&unit, unit.exports()[0].function, storage, &roles)
+            .unwrap();
+        owned_model::refuse_forged_ownership(&unit, unit.exports()[0].function, storage, &roles);
         let abi = targets.external.unwrap();
         let effects = abi
             .capabilities
