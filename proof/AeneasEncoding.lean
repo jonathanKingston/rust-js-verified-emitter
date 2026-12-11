@@ -75,6 +75,9 @@ theorem encodeEnumArms_cons_bytes (tag : Nat) (arm : Tree) (rest : List (Nat × 
     encodeEnumArms ((tag, arm) :: rest) =
       "[" ++ toString tag ++ "," ++ encode arm ++ "]" ++ (if rest.isEmpty then "" else ",") ++
         encodeEnumArms rest := rfl
+theorem encode_matchOptionalU32_bytes (subject : ScalarExpr) (present absent : Tree) :
+    encode (.matchOptionalU32 subject present absent) = "[\"match_optional_u32\"," ++
+      encodeExpr subject ++ "," ++ encode present ++ "," ++ encode absent ++ "]" := rfl
 theorem encode_matchOptionalRecord_bytes (id : Nat) (fields : List Scalar) (subject : ScalarExpr)
     (present absent : Tree) : encode (.matchOptionalRecord id fields subject present absent) =
     "[\"match_optional_record\"," ++ toString id ++ "," ++ encodeOptionalRecordFields fields ++ "," ++

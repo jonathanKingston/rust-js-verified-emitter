@@ -48,11 +48,19 @@ With the option flag enabled, the three roots reach different boundaries.
   The original `optional_element` conversion passes source, callee, and
   exact-byte checks. Its separate Core proof covers the zero sentinel and
   preserves `u32::MAX`.
-  With the flag, `on_event` reaches the inner `Option<U32>` match in
-  `change`. The existing Core option codec preserves the selection and
-  full payload for that source shape. Direct `add` reaches the opaque
-  `String::as_str` declaration. `target_id` and `Event::closest` reach
-  the opaque `dom_closest` declaration.
+  With that flag, `on_event` reaches the inner `Option<U32>` match in
+  `change`. Add `--private-optional-u32-match` after the other flags to
+  use the same typed Some and None binder checks. The existing Core option
+  codec preserves the full payload, including zero. Unchanged `on_event`
+  and direct `add` reach the opaque `String::as_str` declaration.
+  `change`, `target_id`, and `Event::closest` reach the opaque
+  `dom_closest` host declaration.
+- Direct `click` reaches a `usize` value. The private text and vector modes
+  can be combined with the retained 64-bit source target. This moves
+  `click` to `Vec.len`, then to the original polymorphic `Vec.index` on
+  the owned task vector with vector length enabled. The Lean bridge checks
+  the original usize instance against the shared owned-vector lookup,
+  including the out-of-bounds result.
 - `unmount` first reaches `Aeneas.Std.Usize`. With the existing verified
   source-target path and the retained 64-bit LLBC metadata, it reaches
   `Vec.len` on `App.listeners`. The `--private-vector-length` suffix enables
@@ -129,6 +137,14 @@ stale bytes, and a wrong payload with matching artifact bytes. Optional
 record parameters and record fields retain their separate decoder and
 lowering refusals. Both public consumers refuse the private artifact.
 
+## Private optional u32 matching
+
+The Rust fixture selects Some with an exact zero or maximum payload,
+returns a saved value on None, and preserves checked arithmetic failures
+before and inside a selected arm. The exact source and byte checks
+reject a forged Some arm that returns the fallback. Both public
+consumers refuse the private artifact.
+
 ## Focused replay
 
     node tools/aeneas_private_optional_u32.mjs STAGE BUNDLE LEAN EMITTER CHECKER
@@ -136,14 +152,16 @@ lowering refusals. Both public consumers refuse the private artifact.
     node tools/aeneas_private_vector_length.mjs STAGE BUNDLE LEAN EMITTER CHECKER CORE_VECTOR_LENGTH_LEAN
     node tools/aeneas_private_str_literals.mjs STAGE BUNDLE LEAN EMITTER CHECKER CHECKED_BROWSER REPAIRED_AENEAS
     node tools/aeneas_private_optional_record.mjs STAGE BUNDLE LEAN EMITTER CHECKER
-    node tools/aeneas_todo_browser_roots.mjs STAGE BUNDLE LEAN CHECKED_BROWSER LLBC CORE_OPTION_LEAN CORE_VECTOR_LENGTH_LEAN CORE_OPTIONAL_RECORD_LEAN
+    node tools/aeneas_private_optional_u32_match.mjs STAGE BUNDLE LEAN EMITTER CHECKER
+    node tools/aeneas_todo_browser_roots.mjs STAGE BUNDLE LEAN CHECKED_BROWSER LLBC CORE_OPTION_LEAN CORE_VECTOR_LENGTH_LEAN CORE_OPTIONAL_RECORD_LEAN CORE_VECTOR_INDEX_LEAN
 
 STAGE contains the updated `ExportAeneasScalar` object and its pinned supporting
 proofs. CHECKED_BROWSER points to the retained `TodoDom`, its manifest and
 completion receipt. CORE_OPTION_LEAN points to the existing
 `proof/CoreOptionalU32.lean` from the shared TodoMVC integration. The final argument points to its
-`proof/CoreVectorLength.lean`. The optional final argument is
-`proof/CoreOptionalRecord.lean` from the same shared branch.
+`proof/CoreVectorLength.lean`. The remaining optional arguments are
+`proof/CoreOptionalRecord.lean` from the shared branch and
+`proof/CoreVectorIndex.lean` from `faf5a97008ca3f70ee9bada567ce46a2f90e2e90`.
 REPAIRED_AENEAS is the retained translator whose hash matches the browser
 generation manifest. The replays produce local receipts, including the exact root diagnostics and a rejected
 constructor byte mutation. These checks cover private source and artifact

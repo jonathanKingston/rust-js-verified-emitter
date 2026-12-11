@@ -158,6 +158,16 @@ const proofArgs = [...kernel, join(out, stem + '.lean')];
 requireClosedCompletion(
   invoke('lengths-whole', lean, [...kernel, '-o', join(out, stem + '.olean'), proofArgs.at(-1)]),
   certificate, stem, functions.length);
+const combinedModes = [...target, '--borrowed-text', '--vector-append'];
+exportFixture('combined-missing-envelope', [roots[0]], combinedModes,
+  'combined source target and borrowed text require --private-product-results');
+exportFixture('combined-false-width', [roots[0]], ['--source-target64', join(out, 'false-rust-width-target.json'),
+  llbc, generated, '--borrowed-text', '--vector-append', ...flags, optIn],
+  'source target requires matching 64-bit Rust and Lean widths');
+exportFixture('combined-text-target', roots, [...combinedModes, ...flags, optIn]);
+assert.equal(read('combined-text-target.json'), bytes);
+requireClosedCompletion(invoke('combined-text-target-proof', lean, [...kernel, join(out, 'combined-text-target.lean')]),
+  read('combined-text-target.lean'), 'combined source target evidence', functions.length);
 write('CoreVectorLength.lean', readFileSync(core));
 run('existing-core-model', lean, [...kernel, '-o', join(out, 'CoreVectorLength.olean'), join(out, 'CoreVectorLength.lean')]);
 write('LengthValues.lean', readFileSync(join(root, 'tools/fixtures/AeneasPrivateVectorLengthValues.lean')));

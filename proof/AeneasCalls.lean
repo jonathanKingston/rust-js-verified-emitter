@@ -20,6 +20,10 @@ noncomputable def evalCalls (calls : CallResolver) (params locals : List Value) 
       | none => .fail .undef
   | .matchEnum id subject arms =>
     evalEnumMatch id (evalExpr params locals subject) (evalEnumArmsCalls calls params locals arms)
+  | .matchOptionalU32 subject present absent =>
+    evalOptionalU32 (evalExpr params locals subject)
+      (fun payload => evalCalls calls params (locals ++ [payload]) present)
+      (fun _ => evalCalls calls params locals absent)
   | .matchOptionalRecord id fields subject present absent =>
     evalOptionalRecord id fields (evalExpr params locals subject)
       (fun value => evalCalls calls params (locals ++ [value]) present)

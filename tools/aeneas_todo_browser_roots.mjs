@@ -11,9 +11,9 @@ import { requireEnumCompletion, requireEnumResultConversion } from './aeneas_enu
 import { requireKernelFalseClaim, requireLeanRejection, requireLeanSuccess, requireProcessSuccess } from './lean_rejection.mjs';
 
 const args = process.argv.slice(2);
-assert([6, 7, 8].includes(args.length),
-  'usage: aeneas_todo_browser_roots.mjs STAGE BUNDLE LEAN CHECKED_BROWSER LLBC CORE_OPTION_LEAN [CORE_VECTOR_LENGTH_LEAN [CORE_OPTIONAL_RECORD_LEAN]]');
-const [stage, bundle, lean, checked, llbc, coreOption, coreLength, coreOptionalRecord] = args.map(path => resolve(path));
+assert([6, 7, 8, 9].includes(args.length),
+  'usage: aeneas_todo_browser_roots.mjs STAGE BUNDLE LEAN CHECKED_BROWSER LLBC CORE_OPTION_LEAN [CORE_VECTOR_LENGTH_LEAN [CORE_OPTIONAL_RECORD_LEAN [CORE_VECTOR_INDEX_LEAN]]]');
+const [stage, bundle, lean, checked, llbc, coreOption, coreLength, coreOptionalRecord, coreVectorIndex] = args.map(path => resolve(path));
 const root = fileURLToPath(new URL('..', import.meta.url));
 const out = mkdtempSync(join(tmpdir(), 'aeneas-todo-browser-roots-'));
 console.log(out);
@@ -155,6 +155,12 @@ requireClosedCompletion(runLean('element-sentinel-proof', elementCertificate), r
   'unchanged TodoMVC element sentinel', 1);
 report.elementSentinel = { document: sha(elementDocument), certificate: sha(elementCertificate) };
 
+const u32MatchModes = [...elementModes, '--private-optional-u32-match'];
+const opaqueStringView = 'source has no unfolding theorem: TodoMvcModel.alloc.string.String.as_str';
+report.roots.on_event.optionalU32Match = exportRoot('on-event-optional-u32-match', 'on_event', u32MatchModes, opaqueStringView);
+report.roots.change = { optionalU32Match: exportRoot('change-optional-u32-match', 'change', u32MatchModes, opaqueElementHost) };
+report.roots.click = { optionalU32Match: exportRoot('click-optional-u32-match', 'click', u32MatchModes,
+  'unsupported or erased nominal functional type: Aeneas.Std.UScalar Aeneas.Std.UScalarTy.Usize') };
 const conversion = 'Action.Insts.CoreConvertTryFromU32Tuple.try_from';
 const [actionDocument, actionCertificate] = exportRoot('action-conversion', conversion,
   ['--private-product-results', privateEnumResult]);
@@ -195,6 +201,18 @@ writeFileSync(headerFile, JSON.stringify({
   lean_pointer_bits: 64, llbc_sha256: report.inputs.llbc, llbc_bytes: statSync(llbc).size,
   lean_sha256: accepted.generated, lean_bytes: statSync(sourceLean).size,
 }));
+const clickTargetModes = ['--source-target64', headerFile, llbc, sourceLean, ...u32MatchModes];
+report.roots.click.withSourceTarget = exportRoot('click-source-target', 'click', clickTargetModes, [
+  'unsupported scalar expression: Lean.Expr.app',
+  '  (Lean.Expr.app',
+  '    (Lean.Expr.const `Aeneas.Std.alloc.vec.Vec.len [Lean.Level.zero])',
+  '    (Lean.Expr.const `TodoMvcModel.todo.Task []))',
+  '  (Lean.Expr.app (Lean.Expr.const `TodoMvcModel.todo.Model.tasks []) (Lean.Expr.bvar 3))',
+].join('\n'));
+const clickVectorModes = clickTargetModes.toSpliced(clickTargetModes.indexOf('--private-enum-result'), 0, '--private-vector-length');
+report.roots.click.withVectorLength = exportRoot('click-vector-length', 'click', clickVectorModes,
+  'expected monomorphic direct functional call: Aeneas.Std.alloc.vec.Vec.index');
+
 report.roots.unmount.withSourceTarget = exportRoot('unmount-target', 'unmount', [
   '--source-target64', headerFile, llbc, sourceLean, ...privateModes.slice(2), privateOption,
 ], [
@@ -211,6 +229,7 @@ const opaque = 'source has no unfolding theorem';
 report.hostControls = {
   read: exportRoot('storage-read', 'dom_read_json', ['--borrowed-text'], opaque),
   closest: exportRoot('dom-closest', 'js_dom.dom_closest', ['--borrowed-text'], opaque),
+  stringView: exportRoot('string-as-str', 'alloc.string.String.as_str', ['--borrowed-text'], opaque),
   remove: exportRoot('listener-remove', 'js_dom.Listener.remove', [], opaque),
   vectorRemove: exportRoot('vector-remove', 'alloc.vec.Vec.remove', [], 'polymorphic source declaration'),
 };
@@ -287,6 +306,19 @@ if (coreOptionalRecord) {
   for (const name of claims)
     assert(proof.stdout.includes("'TodoOptionalElementEvidence." + name + "' "));
   report.optionalElement = { proof: sha(source), coreProof: sha(shared) };
+}
+if (coreVectorIndex) {
+  const shared = join(out, 'CoreVectorIndex.lean');
+  writeFileSync(shared, read(coreVectorIndex));
+  requireProcessSuccess(runLean('core-owned-vector-index', shared, ['-o', join(out, 'CoreVectorIndex.olean')]),
+    'existing Core owned-vector index proof');
+  const bridge = join(out, 'OwnedVectorIndex.lean');
+  writeFileSync(bridge, read(join(root, 'tools/fixtures/AeneasTodoOwnedVectorIndex.lean')));
+  const proof = runLean('owned-vector-index', bridge);
+  requireLeanSuccess(proof, 'actual owned Task vector index', 'Found the original owned Task vector usize index');
+  for (const claim of ['pinned_index_agrees_with_core', 'pinned_index_rejects_full_width'])
+    assert(proof.stdout.includes("'TodoOwnedVectorIndexEvidence." + claim + "' "));
+  report.ownedVectorIndex = { proof: sha(bridge), coreProof: sha(shared) };
 }
 report.complete = true;
 save();

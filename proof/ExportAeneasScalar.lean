@@ -42,6 +42,7 @@ private structure ExportContext where
   privateEnumMatch : Bool := false
   privateStrLiterals : Bool := false
   privateOptionalRecord : Bool := false
+  privateOptionalU32Match : Bool := false
 private abbrev ExportM := ReaderT ExportContext (StateT ExportState MetaM)
 private def getRecords : ExportM (Array RecordInfo) := return (← get).records
 private def modifyRecords (f : Array RecordInfo → Array RecordInfo) : ExportM Unit :=
@@ -596,15 +597,24 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
         rest := next
       let (some okBranch, some errBranch) := (ok, err) | throwError "expected both enum Result alternatives"
       return .matchEnumResult id ((← getEnums)[id]!.constructors.toList.map Prod.snd) subject okBranch errBranch
-    if (← read).privateOptionalRecord && head discrType ``Option 1 then
-      if let .optionalRecord id ← scalar discrType then
+    if ((← read).privateOptionalRecord || (← read).privateOptionalU32Match) && head discrType ``Option 1 then
+      let optionType ← scalar discrType
+      let armPlan : Option (Scalar × (ScalarExpr → Tree → Tree → Tree)) ← match optionType with
+        | .optionalU32 =>
+          pure (if (← read).privateOptionalU32Match then some (.u32, Tree.matchOptionalU32) else none)
+        | .optionalRecord id => do
+          let fields := (← getRecords)[id]!.fields.toList.map (·.ty)
+          pure (some (.record id, Tree.matchOptionalRecord id fields))
+        | _ => pure none
+      if let some (payload, dispatch) := armPlan then
+        let label := if optionType == .optionalU32 then "optional u32" else "optional record"
         let .lam _ _ target .default := matcher.motive
-          | throwError "expected explicit optional record motive"
+          | throwError "expected explicit {label} motive"
         unless !target.hasLooseBVar 0 && matcher.alts.size == 2 do
-          throwError "expected nondependent exhaustive optional record matcher"
-        let subject ← expression ctx fuel matcher.discrs[0]! (some (.optionalRecord id))
-        unless (← operandType ctx subject) == .optionalRecord id do
-          throwError "optional record matcher subject type mismatch"
+          throwError "expected nondependent exhaustive {label} matcher"
+        let subject ← expression ctx fuel matcher.discrs[0]! (some optionType)
+        unless (← operandType ctx subject) == optionType do
+          throwError "{label} matcher subject type mismatch"
         let payloadType := discrType.getAppArgs[0]!
         let nonePattern := mkApp (mkConst ``Option.none [.zero]) payloadType
         let somePattern := mkApp2 (mkConst ``Option.some [.zero]) payloadType (.bvar 0)
@@ -612,30 +622,29 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
         let mut present : Option Tree := none
         let mut absent : Option Tree := none
         for i in [:matcher.alts.size] do
-          let .forallE _ altType next _ := rest | throwError "missing optional record alternative type"
+          let .forallE _ altType next _ := rest | throwError "missing {label} alternative type"
           let .forallE _ binderType patternType .default := altType
-            | throwError "expected optional record alternative binder"
+            | throwError "expected {label} alternative binder"
           let .lam _ actualType body .default := matcher.alts[i]!
-            | throwError "expected explicit optional record alternative"
+            | throwError "expected explicit {label} alternative"
           unless (← isDefEq actualType binderType) && patternType.getAppFn == .bvar (i+2) &&
               patternType.getAppNumArgs == 1 do
-            throwError "unsupported dependent optional record alternative"
+            throwError "unsupported dependent {label} alternative"
           let pattern := patternType.getAppArgs[0]!
           if pattern == somePattern then
             unless present.isNone && (← isDefEq binderType payloadType) do
-              throwError "invalid optional record Some alternative"
-            present := some (← reify (some (.local locals, .record id) :: ctx)
+              throwError "invalid {label} Some alternative"
+            present := some (← reify (some (.local locals, payload) :: ctx)
               (locals+1) (fuel-1) body returning calls expected)
           else if pattern == nonePattern then
             unless absent.isNone && binderType == mkConst ``Unit do
-              throwError "invalid optional record None alternative"
+              throwError "invalid {label} None alternative"
             absent := some (← reify (none :: ctx) locals (fuel-1) body returning calls expected)
-          else throwError "unknown optional record constructor pattern"
+          else throwError "unknown {label} constructor pattern"
           rest := next
         let (some someBranch, some noneBranch) := (present, absent)
-          | throwError "expected both optional record alternatives"
-        let fields := (← getRecords)[id]!.fields.toList.map (·.ty)
-        return .matchOptionalRecord id fields subject someBranch noneBranch
+          | throwError "expected both {label} alternatives"
+        return dispatch subject someBranch noneBranch
     if (← read).privateEnumMatch then
       if let .enumeration id ← scalar discrType then
         let constructors := (← getEnums)[id]!.constructors
@@ -820,6 +829,8 @@ private def term : Tree → String
     s!"(.matchEnum {id} {termExpr subject} [" ++ String.intercalate "," (termEnumArms arms) ++ "])"
   | .matchEnumResult id tags subject ok err =>
     s!"(.matchEnumResult {id} {repr tags} {termExpr subject} {term ok} {term err})"
+  | .matchOptionalU32 subject present absent =>
+    s!"(.matchOptionalU32 {termExpr subject} {term present} {term absent})"
   | .matchOptionalRecord id fields subject present absent =>
     s!"(.matchOptionalRecord {id} {scalarTypesTerm fields} {termExpr subject} {term present} {term absent})"
   | .bind ty value body => s!"(.bind {typeTerm ty} {term value} {term body})"
@@ -880,7 +891,8 @@ private def validName (s : String) : Bool :=
 mutual
 private def callees : Tree → List String
   | .call callee _ => [callee]
-  | .branch _ yes no | .matchEnumResult _ _ _ yes no | .matchOptionalRecord _ _ _ yes no =>
+  | .branch _ yes no | .matchEnumResult _ _ _ yes no
+  | .matchOptionalRecord _ _ _ yes no | .matchOptionalU32 _ yes no =>
     callees yes ++ callees no
   | .matchEnum _ _ arms => enumArmCallees arms
   | .bind _ value body => callees value ++ callees body
@@ -899,7 +911,8 @@ end
 mutual
 private def hasLoop : Tree → Bool
   | .loop .. => true
-  | .branch _ yes no | .matchEnumResult _ _ _ yes no | .matchOptionalRecord _ _ _ yes no =>
+  | .branch _ yes no | .matchEnumResult _ _ _ yes no
+  | .matchOptionalRecord _ _ _ yes no | .matchOptionalU32 _ yes no =>
     hasLoop yes || hasLoop no
   | .matchEnum _ _ arms => enumArmsHaveLoop arms
   | .bind _ value body => hasLoop value || hasLoop body
@@ -1407,6 +1420,8 @@ private partial def bytesTree (tree : Tree) : StateM EncodingState String := do
       pure ("encode_matchEnum_bytes", [← bytesExpr subject, ← bytesEnumArms arms])
     | .matchEnumResult _ _ subject ok err =>
       pure ("encode_matchEnumResult_bytes", [← bytesExpr subject, ← bytesTree ok, ← bytesTree err])
+    | .matchOptionalU32 subject present absent =>
+      pure ("encode_matchOptionalU32_bytes", [← bytesExpr subject, ← bytesTree present, ← bytesTree absent])
     | .matchOptionalRecord _ _ subject present absent =>
       pure ("encode_matchOptionalRecord_bytes", [← bytesExpr subject, ← bytesTree present, ← bytesTree absent])
     | .bind _ value body => pure ("encode_bind_bytes", [← bytesTree value, ← bytesTree body])
@@ -1544,7 +1559,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (vectorAppend := false) (privateProductResults := false) (privateVectors := false)
     (privateEnums := false) (privateOptionalU32 := false) (privateVectorLength := false)
     (privateEnumResult := false) (privateEnumMatch := false) (privateStrLiterals := false)
-    (privateOptionalRecord := false) : IO UInt32 := do
+    (privateOptionalRecord := false) (privateOptionalU32Match := false) : IO UInt32 := do
+  if privateOptionalU32Match && !(privateOptionalU32 && privateProductResults) then
+    throw (IO.userError "private optional u32 matching requires --private-optional-u32 and --private-product-results")
   if privateOptionalRecord && !privateProductResults then
     throw (IO.userError "private optional record requires --private-product-results")
   if privateStrLiterals && !(borrowedText && privateProductResults) then
@@ -1598,7 +1615,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         unless validName dependency do throwError "invalid functional callee callee"
         unless pending.contains dependency do pending := pending ++ [dependency]
       index := index+1
-    return entries : ExportM (List ClosedDeclaration)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord⟩ |>.run {}).toIO
+    return entries : ExportM (List ClosedDeclaration)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
@@ -1690,9 +1707,12 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         ["evalEnumArmsCalls", "Aeneas.Std.bind_ok"] ++ (List.range enums.size).flatMap
           (fun id => [s!"enum_match{id}", s!"bind_enum_match{id}"])
       else []) ++
+      (if privateOptionalU32Match || !state.optionalRecords.isEmpty then
+        ["Aeneas.Std.bind_assoc", "Aeneas.Std.bind_ok", "AeneasScalar.bind_option_record_cases"]
+      else []) ++
+      (if privateOptionalU32Match then ["AeneasScalar.evalOptionalU32_encoded"] else []) ++
       (if state.optionalRecords.isEmpty then [] else
         ["optionalRecordPayloadMatches", "optionalRecordFieldsMatch", "optionalRecordFieldMatches",
-          "Aeneas.Std.bind_assoc", "Aeneas.Std.bind_ok", "AeneasScalar.bind_option_record_cases",
           "Nat.beq_refl", "Bool.true_and"] ++ state.optionalRecords.flatMap (fun id =>
           [s!"optional_record_none{id}", s!"optional_record_some{id}", s!"optional_record_match{id}"])) ++
       (if vectorAppend then ["evalVectorAppend","encodeVector","AeneasVectorAppend.push_bounded",
@@ -1761,6 +1781,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   return 0
 
 private def exportOne (args : List String) (sourceEnv : Option Environment := none) : IO UInt32 := do
+  let privateOptionalU32Match := args[5]? == some "--closed-calls" &&
+    args.getLast? == some "--private-optional-u32-match"
+  let args := if privateOptionalU32Match then args.dropLast else args
   let privateOptionalRecord := args[5]? == some "--closed-calls" &&
     args.getLast? == some "--private-optional-record"
   let args := if privateOptionalRecord then args.dropLast else args
@@ -1792,31 +1815,44 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
     throw (IO.userError "private vector parameters require --private-product-results")
   if privateEnums && !privateProductResults then
     throw (IO.userError "private enum parameters require --private-product-results")
-  if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--source-target64", header, source, leanModule] := args then
-    let target ← AeneasSourceTarget.load moduleText header source leanModule
-    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target) (privateProductResults := privateProductResults) (privateVectors := privateVectors) (privateEnums := privateEnums) (privateOptionalU32 := privateOptionalU32)
-      (privateVectorLength := privateVectorLength) (privateEnumResult := privateEnumResult) (privateEnumMatch := privateEnumMatch)
-      (privateStrLiterals := privateStrLiterals) (privateOptionalRecord := privateOptionalRecord)
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--source-target64", header, source, leanModule] := args.take 10 then
+    let targetModes := args.drop 10
+    let combined := targetModes == ["--borrowed-text", "--vector-append"]
+    if targetModes.isEmpty || combined then
+      if combined && !privateProductResults then
+        throw (IO.userError "combined source target and borrowed text require --private-product-results")
+      let target ← AeneasSourceTarget.load moduleText header source leanModule
+      return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
+        (borrowedText := combined) (vectorAppend := combined)
+        (privateProductResults := privateProductResults) (privateVectors := privateVectors) (privateEnums := privateEnums)
+        (privateOptionalU32 := privateOptionalU32) (privateVectorLength := privateVectorLength)
+        (privateEnumResult := privateEnumResult) (privateEnumMatch := privateEnumMatch) (privateStrLiterals := privateStrLiterals)
+        (privateOptionalRecord := privateOptionalRecord) (privateOptionalU32Match := privateOptionalU32Match)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--nominal-types", translation, source] := args then
     return ← exportClosed moduleText roots output certificate reference (← AeneasNominal.load moduleText translation source) sourceEnv none (privateProductResults := privateProductResults) (privateVectors := privateVectors) (privateEnums := privateEnums) (privateOptionalU32 := privateOptionalU32)
       (privateVectorLength := privateVectorLength) (privateEnumResult := privateEnumResult) (privateEnumMatch := privateEnumMatch)
       (privateStrLiterals := privateStrLiterals) (privateOptionalRecord := privateOptionalRecord)
+      (privateOptionalU32Match := privateOptionalU32Match)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--vector-append"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv none false true (privateProductResults := privateProductResults) (privateVectors := privateVectors) (privateEnums := privateEnums) (privateOptionalU32 := privateOptionalU32)
       (privateVectorLength := privateVectorLength) (privateEnumResult := privateEnumResult) (privateEnumMatch := privateEnumMatch)
       (privateStrLiterals := privateStrLiterals) (privateOptionalRecord := privateOptionalRecord)
+      (privateOptionalU32Match := privateOptionalU32Match)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--borrowed-text", "--vector-append"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv none true true (privateProductResults := privateProductResults) (privateVectors := privateVectors) (privateEnums := privateEnums) (privateOptionalU32 := privateOptionalU32)
       (privateVectorLength := privateVectorLength) (privateEnumResult := privateEnumResult) (privateEnumMatch := privateEnumMatch)
       (privateStrLiterals := privateStrLiterals) (privateOptionalRecord := privateOptionalRecord)
+      (privateOptionalU32Match := privateOptionalU32Match)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--borrowed-text"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv none true (privateProductResults := privateProductResults) (privateVectors := privateVectors) (privateEnums := privateEnums) (privateOptionalU32 := privateOptionalU32)
       (privateVectorLength := privateVectorLength) (privateEnumResult := privateEnumResult) (privateEnumMatch := privateEnumMatch)
       (privateStrLiterals := privateStrLiterals) (privateOptionalRecord := privateOptionalRecord)
+      (privateOptionalU32Match := privateOptionalU32Match)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (privateProductResults := privateProductResults) (privateVectors := privateVectors) (privateEnums := privateEnums) (privateOptionalU32 := privateOptionalU32)
       (privateVectorLength := privateVectorLength) (privateEnumResult := privateEnumResult) (privateEnumMatch := privateEnumMatch)
       (privateStrLiterals := privateStrLiterals) (privateOptionalRecord := privateOptionalRecord)
+      (privateOptionalU32Match := privateOptionalU32Match)
   let [moduleText, rootText, output, certificate, reference] := args
     | throw (IO.userError "usage: ExportAeneasScalar.lean MODULE ROOT OUTPUT.json CERTIFICATE.lean BYTE_REFERENCE")
   unless validName moduleText && validName rootText do throw (IO.userError "invalid module/declaration callee")

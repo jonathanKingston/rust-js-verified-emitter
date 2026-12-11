@@ -105,6 +105,7 @@ inductive Tree where
   | branch (condition : Condition) (yes no : Tree)
   | matchEnum (id : Nat) (subject : ScalarExpr) (arms : List (Nat × Tree))
   | matchEnumResult (id : Nat) (tags : List Nat) (subject : ScalarExpr) (ok err : Tree)
+  | matchOptionalU32 (subject : ScalarExpr) (present absent : Tree)
   | matchOptionalRecord (id : Nat) (fields : List Scalar) (subject : ScalarExpr) (present absent : Tree)
   | bind (ty : Scalar) (value body : Tree)
   | panic
@@ -289,6 +290,18 @@ def evalEnumMatch (id : Nat) (subject : Option Value)
       | none => .fail .undef
   | _ => .fail .undef
 
+def evalOptionalU32 (subject : Option Value)
+    (present : Value → Result Value) (absent : Unit → Result Value) : Result Value :=
+  match subject with
+  | some (.optionalU32 (some payload)) => present (.uint payload)
+  | some (.optionalU32 none) => absent ()
+  | _ => .fail .undef
+
+theorem evalOptionalU32_encoded (value : Option U32)
+    (present : Value → Result Value) (absent : Unit → Result Value) :
+    evalOptionalU32 (some (.optionalU32 value)) present absent =
+      Option.rec (absent ()) (fun payload => present (.uint payload)) value := by cases value <;> rfl
+
 -- Only Some transfers a nominal record to its successor. None and malformed
 -- witnesses have distinct outcomes, regardless of any numeric field values.
 def evalOptionalRecord (id : Nat) (fields : List Scalar) (subject : Option Value)
@@ -314,6 +327,10 @@ noncomputable def evalWith (params locals : List Value) : Tree → Result Value
       | none => .fail .undef
   | .matchEnum id subject arms =>
     evalEnumMatch id (evalExpr params locals subject) (evalEnumArmsWith params locals arms)
+  | .matchOptionalU32 subject present absent =>
+    evalOptionalU32 (evalExpr params locals subject)
+      (fun payload => evalWith params (locals ++ [payload]) present)
+      (fun _ => evalWith params locals absent)
   | .matchOptionalRecord id fields subject present absent =>
     evalOptionalRecord id fields (evalExpr params locals subject)
       (fun value => evalWith params (locals ++ [value]) present)
@@ -468,6 +485,8 @@ def encode : Tree → String
   | .branch c y n => "[\"branch\"," ++ encodeCondition c ++ "," ++ encode y ++ "," ++ encode n ++ "]"
   | .matchEnum id subject arms =>
     "[\"match_enum\"," ++ toString id ++ "," ++ encodeExpr subject ++ ",[" ++ encodeEnumArms arms ++ "]]"
+  | .matchOptionalU32 subject present absent => "[\"match_optional_u32\"," ++
+    encodeExpr subject ++ "," ++ encode present ++ "," ++ encode absent ++ "]"
   | .matchOptionalRecord id fields subject present absent => "[\"match_optional_record\"," ++
     toString id ++ "," ++ encodeOptionalRecordFields fields ++ "," ++ encodeExpr subject ++
       "," ++ encode present ++ "," ++ encode absent ++ "]"
