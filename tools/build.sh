@@ -785,12 +785,15 @@ JS
     LLBC_CHANGE_CLICK_LEGACY="$staged/todo-dom.mjs" \
     LLBC_EDITS_ACTUAL="$staged/todo-dom.llbc" LLBC_EDITS_BINDINGS="$staged/dom-bindings.json" \
     LLBC_EDITS_LEGACY="$staged/todo-dom.mjs" \
+    LLBC_MODEL_EDIT_ACTUAL="$staged/todo-dom.llbc" LLBC_MODEL_EDIT_LEGACY="$staged/todo-dom.mjs" \
+    LLBC_MODEL_EDIT_LEGACY_SYMBOL='$rust_edit' \
         todo_llbc_ignored \
             scalar_core::render_header:: \
             llbc_unit::external::apply:: llbc_unit::external::dispatch:: llbc_unit::external::event_source:: \
             llbc_unit::external::model_append:: llbc_unit::external::render:: llbc_unit::external::render_header:: \
             llbc_unit::external::route:: llbc_unit::external::snapshot:: llbc_unit::external::submit:: \
             llbc_unit::external::change_click:: llbc_unit::external::edits:: \
+            llbc_unit::external::model_edit:: \
             original_indexed_removal_matches_standalone_legacy_traces \
             actual_removal_at_a_live_cursor_binds_all_three_captures_and_both_cursor_paths \
             original_change_and_click_preserve_selector_priority_and_live_capture_order
