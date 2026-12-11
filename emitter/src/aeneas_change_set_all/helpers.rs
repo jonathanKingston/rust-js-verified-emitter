@@ -3,10 +3,7 @@ use super::{CheckedChangeSetAll, Replay};
 use crate::{
     aeneas_core,
     aeneas_drain::SourceFiles,
-    compilation::{
-        HostMapping,
-        aeneas_live::{Registry, resolve_ordinary_host},
-    },
+    compilation::aeneas_live::{Registry, enroll_ordinary_imports},
 };
 use core_ir as c;
 
@@ -61,93 +58,27 @@ pub(crate) fn append(
     {
         return Err(HELPERS.into());
     }
-    let empty = c::ExternalAbi {
-        roots: vec![],
-        capabilities: vec![],
-    };
-    let abi = registry.targets.external.as_ref().unwrap_or(&empty);
-    let size = registry.capabilities.len();
-    if registry
-        .targets
-        .imports
-        .iter()
-        .chain(&registry.targets.owned_imports)
-        .chain(&registry.targets.wire_imports)
-        .any(|host| host.capability.0 >= size)
-        || registry
-            .targets
-            .wire_fields
-            .iter()
-            .any(|field| field.capability.0 >= size)
-        || abi.capabilities.iter().any(|effect| effect.id.0 >= size)
-    {
-        return Err(HELPERS.into());
-    }
-    let mut additions = vec![];
-    let mut remapped = Vec::with_capacity(caps.len());
-    let mut checked = None;
-    for (local, capability) in caps.into_iter().enumerate() {
+    let mut checked_slot = None;
+    for (local, capability) in caps.iter().enumerate() {
         let origin = targets
             .imports
             .iter()
             .find(|item| item.capability.0 == local)
             .ok_or(HELPERS)?;
         match capability.name.as_str() {
-            "dom_closest" if change.closest.matches(origin, &capability) => {}
-            "dom_checked" if change.checked.matches(origin, &capability) => {}
+            "dom_closest" if change.closest.matches(origin, capability) => {}
+            "dom_checked" if change.checked.matches(origin, capability) => {
+                checked_slot = Some(local)
+            }
             "dom_get_id" => {}
             _ => return Err(HELPERS.into()),
         }
-        let name_matches = registry
-            .capabilities
-            .iter()
-            .filter(|cap| cap.name == capability.name)
-            .count();
-        let target_exists = registry
-            .targets
-            .imports
-            .iter()
-            .chain(&registry.targets.owned_imports)
-            .chain(&registry.targets.wire_imports)
-            .any(|host| {
-                host.specifier == origin.specifier && host.exported_name == origin.exported_name
-            });
-        let id = if name_matches != 0 || target_exists {
-            if name_matches != 1 {
-                return Err(HELPERS.into());
-            }
-            resolve_ordinary_host(
-                &registry.targets,
-                &registry.capabilities,
-                abi,
-                (&origin.specifier, &origin.exported_name),
-                &capability,
-            )?
-            .capability
-        } else {
-            let id = c::HostCapabilityId(size + additions.len());
-            additions.push((
-                capability.clone(),
-                HostMapping {
-                    capability: id,
-                    specifier: origin.specifier.clone(),
-                    exported_name: origin.exported_name.clone(),
-                },
-            ));
-            id
-        };
-        if capability.name == "dom_checked" {
-            checked = Some(id);
-        }
-        remapped.push(id);
     }
-    let checked = checked.ok_or(HELPERS)?;
+    let slot = checked_slot.ok_or(HELPERS)?;
     let first = registry.program.functions.len();
+    let remapped = enroll_ordinary_imports(registry, caps, &targets.imports)?;
     relocate(&mut program.functions, records, first, &remapped)?;
-    for (cap, target) in additions {
-        registry.capabilities.push(cap);
-        registry.targets.imports.push(target);
-    }
+    let checked = remapped[slot];
     registry.program.functions.extend(program.functions);
     Ok(BoundHelpers {
         matches: c::FunctionId(first),

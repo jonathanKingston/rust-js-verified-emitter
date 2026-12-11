@@ -3,7 +3,9 @@ pub(crate) mod aeneas_change_apply;
 pub(crate) mod aeneas_restore;
 mod external;
 pub(crate) use external::append_aeneas_renderer;
-pub(crate) use external::{ChangeSetAllSite, append_change, check_change_set_all_site};
+pub(crate) use external::{
+    ChangeSetAllSite, append_change, append_submit, check_change_set_all_site,
+};
 mod private_vector_domain;
 mod record_traits;
 #[cfg(test)]

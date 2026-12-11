@@ -152,6 +152,36 @@ impl RegistryApply {
         {
             return Err(SOURCE.into());
         }
+        let function = self.checked_function(registry)?;
+        change.check_registry_with_apply(registry, function)?;
+        Ok(function)
+    }
+
+    pub(crate) fn resolve_submit_target(
+        &self,
+        files: SourceFiles<'_>,
+        (app, model, model_field): (c::RecordId, c::RecordId, usize),
+        registry: &Registry<'_>,
+    ) -> Result<c::FunctionId, String> {
+        if !self.artifacts.matches(files)
+            || (self.layout.app, self.layout.model, self.layout.model_field)
+                != (app, model, model_field)
+        {
+            return Err(
+                "Aeneas Submit needs the original borrowed Apply for its App and Model".into(),
+            );
+        }
+        self.checked_function(registry)
+    }
+
+    fn checked_function(&self, registry: &Registry<'_>) -> Result<c::FunctionId, String> {
+        if registry
+            .declarations
+            .values()
+            .any(|id| *id == self.function)
+        {
+            return Err(SOURCE.into());
+        }
         let abi = registry.targets.external.as_ref().ok_or(SOURCE)?;
         check_apply(self.layout, &registry.program.functions, self.function, abi)?;
         let body = registry
@@ -170,7 +200,6 @@ impl RegistryApply {
                 return Err(SOURCE.into());
             }
         }
-        change.check_registry_with_apply(registry, self.function)?;
         Ok(self.function)
     }
 }

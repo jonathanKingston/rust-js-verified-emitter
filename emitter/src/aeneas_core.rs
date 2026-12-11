@@ -1193,19 +1193,7 @@ pub(crate) fn lower_change_helpers(
     let envelope: Private = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
     let inner =
         serde_json::to_vec(&envelope.private_aeneas_result).map_err(|error| error.to_string())?;
-    let lean = std::str::from_utf8(files.lean).map_err(|error| error.to_string())?;
-    let llbc = std::str::from_utf8(files.llbc).map_err(|error| error.to_string())?;
-    source_profile(
-        &inner,
-        Some(&SourceArtifacts {
-            module_name: "TodoDomLinked".into(),
-            llbc: llbc.into(),
-            lean_module: lean.into(),
-        }),
-    )?;
-    let source: crate::llbc::Source =
-        serde_json::from_str(llbc).map_err(|error| error.to_string())?;
-    let doc = document(&inner)?;
+    let (doc, source, lean) = scoped_host_source(&inner, files)?;
     let declarations = [
         "TodoMvcModel.matches",
         "TodoMvcModel.target_id",
@@ -1244,6 +1232,66 @@ pub(crate) fn lower_change_helpers(
         None,
     )?;
     Ok((program, linked.capabilities, linked.targets))
+}
+
+pub(crate) fn lower_submit_hosts(
+    bytes: &[u8],
+    files: crate::aeneas_drain::SourceFiles<'_>,
+) -> Result<(Vec<c::HostCapability>, crate::compilation::HostTargets)> {
+    let (doc, source, lean) = scoped_host_source(bytes, files)?;
+    let declarations = [
+        "TodoMvcModel.js_dom.Event.prevent_default",
+        "TodoMvcModel.js_dom.Element.value",
+        "TodoMvcModel.js_dom.Element.set_value",
+    ];
+    if !doc
+        .functions
+        .iter()
+        .map(|f| f.name.as_str())
+        .eq(declarations)
+        || !doc
+            .records
+            .iter()
+            .map(|r| r.name.as_str())
+            .eq(["TodoMvcModel.js_dom.Event", "TodoMvcModel.js_dom.Element"])
+        || !doc.enums.is_empty()
+    {
+        return Err(
+            "Aeneas Submit host helpers differ from the original declaration inventory".into(),
+        );
+    }
+    let roots = declarations.map(str::to_owned);
+    host_calls::check_dependency_sources(&doc, &source, files.bindings, "TodoMvcModel", lean)?;
+    let mut linked = host_calls::link(&doc, &source, files.bindings, &roots)?;
+    lower_document(
+        &doc,
+        &roots,
+        &mut linked,
+        Features::Hosted,
+        #[cfg(test)]
+        None,
+    )?;
+    Ok((linked.capabilities, linked.targets))
+}
+
+fn scoped_host_source<'a>(
+    bytes: &[u8],
+    files: crate::aeneas_drain::SourceFiles<'a>,
+) -> Result<(Document, crate::llbc::Source, &'a str)> {
+    let lean = std::str::from_utf8(files.lean).map_err(|error| error.to_string())?;
+    let llbc = std::str::from_utf8(files.llbc).map_err(|error| error.to_string())?;
+    source_profile(
+        bytes,
+        Some(&SourceArtifacts {
+            module_name: "TodoDomLinked".into(),
+            llbc: llbc.into(),
+            lean_module: lean.into(),
+        }),
+    )?;
+    let source: crate::llbc::Source =
+        serde_json::from_str(llbc).map_err(|error| error.to_string())?;
+    let doc = document(bytes)?;
+    Ok((doc, source, lean))
 }
 
 // Check ordinary functional helpers used only inside a compiled test unit.

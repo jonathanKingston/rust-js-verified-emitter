@@ -182,81 +182,106 @@ fn check_frozen_apply(change: &CheckedChangeSetAll<'_>, files: SourceFiles<'_>) 
     );
 }
 
-#[test]
-#[ignore = "requires the pinned Aeneas mount, dispatch, Change and two Apply witnesses"]
-fn original_change_uses_the_private_live_apply_in_the_owned_mount_registry() {
+fn with_mounted_registry(files: SourceFiles<'_>, run: impl FnOnce(Registry<'_>)) {
     use crate::aeneas_core::{
         self,
         render_replay::{AppendRole, RenderReplay},
     };
+    use sha2::{Digest, Sha256};
     use std::collections::BTreeMap;
+    let raw = input("AENEAS_CHANGE_OWNED_MOUNT_IR");
+    assert_eq!(
+        format!("{:x}", Sha256::digest(&raw)),
+        "96da17cbf960515cd0a7fb749264c1c62bcd27c4e7943ad399808921b4a59e8f"
+    );
+    let package: Value = serde_json::from_slice(&raw).unwrap();
+    let document = &package["private_aeneas_result"];
+    let bytes = serde_json::to_vec(document).unwrap();
+    let roots = ["TodoMvcModel.apply".to_owned()];
+    let declarations = std::cell::RefCell::new(BTreeMap::new());
+    let roles = [
+        AppendRole {
+            initializer: "TodoMvcModel.todo.view",
+            owner: "TodoMvcModel.todo.view_loop",
+            element: "TodoMvcModel.todo.Task",
+            arity: 4,
+        },
+        AppendRole {
+            initializer: "TodoMvcModel.todo.snapshot",
+            owner: "TodoMvcModel.todo.snapshot_loop",
+            element: "TodoMvcModel.todo.SavedTask",
+            arity: 3,
+        },
+    ];
+    let replay = RenderReplay {
+        original: &bytes,
+        roots: &roots,
+        roles: &roles,
+        declarations: Some(&declarations),
+    };
+    let original: l::Source = serde_json::from_slice(files.llbc).unwrap();
+    let (mut program, capabilities, targets) = aeneas_core::lower_private_render_program(
+        &bytes,
+        &roots,
+        &original,
+        files.bindings,
+        &replay,
+    )
+    .unwrap();
+    let mut record_ids = document["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .map(|(i, entry)| (entry["name"].as_str().unwrap().to_owned(), c::RecordId(i)))
+        .collect::<BTreeMap<_, _>>();
+    let enum_ids = document["enums"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .map(|(i, entry)| (entry["name"].as_str().unwrap().to_owned(), c::EnumId(i)))
+        .collect::<BTreeMap<_, _>>();
+    let event_source = input("AENEAS_CHANGE_EVENT_HOST_IR");
+    assert_eq!(
+        format!("{:x}", Sha256::digest(&event_source)),
+        "5cbb312f9e1810444a1997b94898fa3dfeb13a32919177892325ff26350d196c"
+    );
+    let event_name = "TodoMvcModel.js_dom.Event";
+    let (events, _, _) = aeneas_core::lower_hosted_program(
+        &event_source,
+        &[format!("{event_name}.from_host")],
+        &original,
+        files.bindings,
+    )
+    .unwrap();
+    let [event] = events.records.as_slice() else {
+        panic!("original Event layout")
+    };
+    let event_id = c::RecordId(program.records.len());
+    assert!(record_ids.insert(event_name.to_owned(), event_id).is_none());
+    program.records.push(event.clone());
+    run(Registry {
+        program,
+        capabilities,
+        targets,
+        declarations: declarations.into_inner(),
+        profile: c::PointerWidth::Bits64,
+        record_ids: &record_ids,
+        enum_ids: &enum_ids,
+    });
+}
 
+fn with_mounted_change(run: impl FnOnce(&CheckedChangeSetAll<'_>, SourceFiles<'_>, Registry<'_>)) {
     with_change(|change, files| {
-        use sha2::{Digest, Sha256};
-        let raw = input("AENEAS_CHANGE_OWNED_MOUNT_IR");
-        assert_eq!(
-            format!("{:x}", Sha256::digest(&raw)),
-            "96da17cbf960515cd0a7fb749264c1c62bcd27c4e7943ad399808921b4a59e8f"
-        );
-        let package: Value = serde_json::from_slice(&raw).unwrap();
-        let document = &package["private_aeneas_result"];
-        let bytes = serde_json::to_vec(document).unwrap();
-        let roots = ["TodoMvcModel.apply".to_owned()];
-        let declarations = std::cell::RefCell::new(BTreeMap::new());
-        let roles = [
-            AppendRole {
-                initializer: "TodoMvcModel.todo.view",
-                owner: "TodoMvcModel.todo.view_loop",
-                element: "TodoMvcModel.todo.Task",
-                arity: 4,
-            },
-            AppendRole {
-                initializer: "TodoMvcModel.todo.snapshot",
-                owner: "TodoMvcModel.todo.snapshot_loop",
-                element: "TodoMvcModel.todo.SavedTask",
-                arity: 3,
-            },
-        ];
-        let replay = RenderReplay {
-            original: &bytes,
-            roots: &roots,
-            roles: &roles,
-            declarations: Some(&declarations),
-        };
-        let original: l::Source = serde_json::from_slice(files.llbc).unwrap();
-        let (program, capabilities, targets) = aeneas_core::lower_private_render_program(
-            &bytes,
-            &roots,
-            &original,
-            files.bindings,
-            &replay,
-        )
-        .unwrap();
-        let record_ids = document["records"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .enumerate()
-            .map(|(i, entry)| (entry["name"].as_str().unwrap().to_owned(), c::RecordId(i)))
-            .collect::<BTreeMap<_, _>>();
-        let enum_ids = document["enums"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .enumerate()
-            .map(|(i, entry)| (entry["name"].as_str().unwrap().to_owned(), c::EnumId(i)))
-            .collect::<BTreeMap<_, _>>();
-        let mut event_records = record_ids.clone();
-        let declarations = declarations.into_inner();
-        let mut registry = Registry {
-            program,
-            capabilities,
-            targets,
-            declarations,
-            profile: c::PointerWidth::Bits64,
-            record_ids: &record_ids,
-            enum_ids: &enum_ids,
-        };
+        with_mounted_registry(files, |registry| run(change, files, registry))
+    });
+}
+
+#[test]
+#[ignore = "requires the pinned Aeneas mount, dispatch, Change and two Apply witnesses"]
+fn original_change_uses_the_private_live_apply_in_the_owned_mount_registry() {
+    with_mounted_change(|change, files, mut registry| {
         let change_replay = input("AENEAS_CHANGE_APPLY_WITNESS");
         let live_replay = input("AENEAS_LIVE_APPLY_WITNESS");
         let trusted_change = Replay {
@@ -323,30 +348,6 @@ fn original_change_uses_the_private_live_apply_in_the_owned_mount_registry() {
             format!("{:?}", registry.program.functions[owned.0]),
             owned_body
         );
-        let event_source = input("AENEAS_CHANGE_EVENT_HOST_IR");
-        assert_eq!(
-            format!("{:x}", Sha256::digest(&event_source)),
-            "5cbb312f9e1810444a1997b94898fa3dfeb13a32919177892325ff26350d196c"
-        );
-        let event_name = "TodoMvcModel.js_dom.Event";
-        let (events, _, _) = aeneas_core::lower_hosted_program(
-            &event_source,
-            &[format!("{event_name}.from_host")],
-            &original,
-            files.bindings,
-        )
-        .unwrap();
-        let [event] = events.records.as_slice() else {
-            panic!("original Event layout")
-        };
-        let event_id = c::RecordId(registry.program.records.len());
-        assert!(
-            event_records
-                .insert(event_name.to_owned(), event_id)
-                .is_none()
-        );
-        registry.program.records.push(event.clone());
-        registry.record_ids = &event_records;
         assert_eq!(
             bound.resolve_change_target(change, &registry).unwrap_err(),
             "dom_closest: Aeneas live host is missing from the checked import registry"
@@ -555,7 +556,7 @@ fn original_change_uses_the_private_live_apply_in_the_owned_mount_registry() {
             .unwrap()
             .capability;
         assert!(registry.program.functions[closest_id.0].blocks.iter().flat_map(|block| &block.instructions)
-            .any(|instruction| matches!(instruction.operation, c::Operation::HostCall { capability, .. } if capability == host)));
+        .any(|instruction| matches!(instruction.operation, c::Operation::HostCall { capability, .. } if capability == host)));
         println!(
             "Mount Apply {}, borrowed Apply {}, save {}, renderer {}, Change {}, closest {}, dom_closest import {}",
             owned.0,
@@ -582,43 +583,55 @@ fn original_change_uses_the_private_live_apply_in_the_owned_mount_registry() {
         );
         println!("Public on_event refused: {next}");
         if let Some(output) = env::var_os("AENEAS_CHANGE_REGISTRY_OUTPUT") {
-            emit_change_probe(registry, linked, bound.layout.app, PathBuf::from(output));
+            emit_arm_probes(
+                registry,
+                &[("checked_change", linked.arm.function)],
+                linked.event_constructor,
+                bound.layout.app,
+                "checked-change",
+                PathBuf::from(output),
+            );
         }
     });
 }
 
-fn emit_change_probe(
+fn emit_arm_probes(
     mut registry: Registry<'_>,
-    linked: LinkedChange<'_>,
+    arms: &[(&str, c::FunctionId)],
+    event_constructor: c::FunctionId,
     app: c::RecordId,
+    artifact: &str,
     output: PathBuf,
 ) {
     use crate::external_core::{U32, call};
-    let root = c::FunctionId(registry.program.functions.len());
     let rw = c::Type::External(c::ExternalType::Record {
         record: app,
         access: c::RecordAccess::ReadWrite,
     });
     let abi = registry.targets.external.as_mut().unwrap();
-    abi.roots.push(root);
-    registry.program.functions.push(c::Function {
-        parameters: vec![rw, U32],
-        result: c::Type::Unit,
-        blocks: vec![c::Block {
-            parameters: vec![(c::ValueId(0), rw), (c::ValueId(1), U32)],
-            instructions: vec![
-                call(2, linked.event_constructor, &[1]),
-                call(3, linked.arm.function, &[0, 2]),
-            ],
-            terminator: c::Terminator::Return(c::ValueId(3)),
-        }],
-    });
+    let exports = arms
+        .iter()
+        .map(|&(name, arm)| {
+            let root = c::FunctionId(registry.program.functions.len());
+            abi.roots.push(root);
+            registry.program.functions.push(c::Function {
+                parameters: vec![rw, U32],
+                result: c::Type::Unit,
+                blocks: vec![c::Block {
+                    parameters: vec![(c::ValueId(0), rw), (c::ValueId(1), U32)],
+                    instructions: vec![call(2, event_constructor, &[1]), call(3, arm, &[0, 2])],
+                    terminator: c::Terminator::Return(c::ValueId(3)),
+                }],
+            });
+            c::Export {
+                name: name.into(),
+                function: root,
+            }
+        })
+        .collect();
     let unit = c::CompilationUnit::validate_with_external_hosts(
         registry.program.functions,
-        vec![c::Export {
-            name: "checked_change".into(),
-            function: root,
-        }],
+        exports,
         registry.profile,
         registry.program.records,
         registry.program.enums,
@@ -629,6 +642,9 @@ fn emit_change_probe(
     let js = emit(&unit, &registry.targets);
     let declarations = crate::declarations::emit(&unit).unwrap();
     assert_eq!(js, emit(&unit, &registry.targets));
-    fs::write(output.join("checked-change.mjs"), js).unwrap();
-    fs::write(output.join("checked-change.d.mts"), declarations).unwrap();
+    fs::write(output.join(format!("{artifact}.mjs")), js).unwrap();
+    fs::write(output.join(format!("{artifact}.d.mts")), declarations).unwrap();
 }
+
+#[path = "submit_tests.rs"]
+mod submit;
