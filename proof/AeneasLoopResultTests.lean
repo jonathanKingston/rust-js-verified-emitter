@@ -27,6 +27,7 @@ theorem codec_sound (value : Value) (source : U32)
   | record _ _ => cases decoded
   | usize _ => cases decoded
   | bytes _ => cases decoded
+  | str _ => cases decoded
   | string _ => cases decoded
   | vector _ _ => cases decoded
   | enumeration _ _ => cases decoded

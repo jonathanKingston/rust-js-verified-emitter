@@ -9,10 +9,11 @@ const byteVariant=JSON.parse(readFileSync(new URL('./fixtures/pr64-loop-result-a
 const current=JSON.parse(readFileSync(new URL('./fixtures/scanner-loop-result-adapter-refusals.json',import.meta.url)));
 const vectorCurrent=JSON.parse(readFileSync(new URL('./fixtures/vector-loop-result-adapter-refusals.json',import.meta.url)));
 const enumCurrent=JSON.parse(readFileSync(new URL('./fixtures/enum-loop-result-adapter-refusals.json',import.meta.url)));
+const textCurrent=JSON.parse(readFileSync(new URL('./fixtures/text-loop-result-adapter-refusals.json',import.meta.url)));
 const hash=text=>createHash('sha256').update(text).digest('hex');
 export function requireLoopAdapterRejection(result,kind,file,mutatedSource) {
  assert(Object.hasOwn(receipt.cases,kind),'unknown loop adapter mutation');
- const candidates=[receipt,byteVariant,current,vectorCurrent,enumCurrent].flatMap(capture=>Object.hasOwn(capture.cases,kind)?[capture.cases[kind]]:[]);
+ const candidates=[receipt,byteVariant,current,vectorCurrent,enumCurrent,textCurrent].flatMap(capture=>Object.hasOwn(capture.cases,kind)?[capture.cases[kind]]:[]);
  const captured=candidates.find(row=>row.mutatedSource===mutatedSource);
  assert(captured,'loop adapter source differs from every exact captured case');
  const input=captured.inputHashes.find(input=>input.path===captured.argv.at(-1));

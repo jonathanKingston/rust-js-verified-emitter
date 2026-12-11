@@ -12,7 +12,7 @@ const sliceVariantText=readFileSync(new URL('./fixtures/scanner-loop-result-adap
 const sliceVariant=JSON.parse(sliceVariantText);
 const vectorText=readFileSync(new URL('./fixtures/vector-loop-result-adapter-refusals.json',import.meta.url),'utf8');
 const vectorVariant=JSON.parse(vectorText);
-const current=JSON.parse(readFileSync(new URL('./fixtures/enum-loop-result-adapter-refusals.json',import.meta.url)));
+const current=JSON.parse(readFileSync(new URL('./fixtures/text-loop-result-adapter-refusals.json',import.meta.url)));
 const hash=text=>createHash('sha256').update(text).digest('hex');
 for(const [kind,row] of Object.entries(receipt.cases))test('exact retained loop adapter case '+kind,()=>{
  const file='/fresh/'+row.argv.at(-1).split('/').at(-1);
@@ -49,8 +49,8 @@ test('prior byte-variant result captures stay immutable and use strict refusal g
 
 test('prior slice-aware captures remain immutable and strictly checked',()=>{assert.equal(hash(sliceVariantText),'233515471f28f17c32090448231a2362cdb12f5146ae9316400f0ddae8248ad4');checkResultCapture(sliceVariant);});
 
-test('enum-aware result captures bind current model and positive source bytes',()=>{
- assert.deepEqual(Object.keys(current.models).sort(),['AeneasEncoding','AeneasLoopResult','AeneasLoopState','AeneasScalar','AeneasSourceTarget','AeneasUnsigned']);
+test('borrowed-text result captures bind current model and positive source bytes',()=>{
+ assert.deepEqual(Object.keys(current.models).sort(),['AeneasBorrowedText','AeneasEncoding','AeneasLoopResult','AeneasLoopState','AeneasScalar','AeneasSourceTarget','AeneasUnsigned']);
  for(const[model,row]of Object.entries(current.models))assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),row.sourceSha256);
  assert.equal(hash(readFileSync(new URL('../proof/AeneasLoopResultTests.lean',import.meta.url),'utf8')),current.positiveSourceSha256);
  checkResultCapture(current);
