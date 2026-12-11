@@ -63,6 +63,14 @@ members on base interfaces, partial declarations and included mixins. The
 same table drives all 52 foreign declarations, the public Rust wrappers and Oxc
 dispatch. The build compares the generated ABI with the Lean host contract.
 
+The build also compares each generated wrapper with web-sys 0.3.107 (pinned in
+`tools/websys-parity`, read but never built). For the same Web IDL member,
+the Rust name must exist on the receiver's web-sys interface chain, the
+wrapper returns `Result` exactly when web-sys catches exceptions, and it
+returns `Option` exactly when web-sys does. Known differences are listed in
+`tools/websys_parity_gaps.json`; a new difference or a gap that has been fixed
+both fail the build, so the list only shrinks.
+
 Weedle2 5.0.0 needs two compatibility edits to the parser input. Standalone
 `[Exposed=*]` lines are skipped, and the unrelated floating-point
 `ReflectDefault=1.0` metadata on `HTMLProgressElement.max` is omitted.

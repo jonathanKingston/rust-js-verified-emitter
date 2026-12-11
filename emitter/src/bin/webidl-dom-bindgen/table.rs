@@ -242,6 +242,10 @@ fn resolve_member(
         let name = policy.rust_name.unwrap_or(&name);
         let plan = target.plan(member, access, policy)?;
         let mut binding = Binding::new(name, policy.abi_name, scope, params, result, plan);
+        // Adapter helpers reshape the native call, so they have no IDL twin.
+        if policy.adapter.is_none() {
+            binding.idl = Some((target.interface(), member));
+        }
         if let Some((alias, scope)) = policy.extra_wrapper {
             binding.add_wrapper(alias, scope);
         }
