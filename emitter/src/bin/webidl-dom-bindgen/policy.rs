@@ -266,44 +266,51 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         "toggleAttribute",
         Method,
         Overrides {
-            rust_name: Some("toggle_attribute_to"),
-            abi_name: Some("dom_toggle_attribute_to"),
+            rust_name: Some("toggle_attribute_with_force"),
+            abi_name: Some("dom_toggle_attribute_with_force"),
             argument_names: &["name", "force"],
             arity: Some(2),
             ..DEFAULT
         },
     )?;
 
-    // Class edits address the element's live `classList` with one token at a time.
-    for (member, rust_name) in [
-        ("add", "add_class"),
-        ("remove", "remove_class"),
-        ("toggle", "toggle_class"),
-        ("contains", "has_class"),
+    // Element.classList hands Rust a DomTokenList handle, as in web-sys.
+    select(
+        Direct(Element),
+        "classList",
+        Read,
+        Overrides {
+            abi_name: Some("dom_class_list"),
+            ..DEFAULT
+        },
+    )?;
+    const TOKEN: &[&str] = &["token"];
+    const TOKEN_FORCE: &[&str] = &["token", "force"];
+    for (member, rust_name, abi_name, argument_names) in [
+        ("add", "add_1", "dom_token_list_add", TOKEN),
+        ("remove", "remove_1", "dom_token_list_remove", TOKEN),
+        ("toggle", "toggle", "dom_token_list_toggle", TOKEN),
+        (
+            "toggle",
+            "toggle_with_force",
+            "dom_token_list_toggle_with_force",
+            TOKEN_FORCE,
+        ),
+        ("contains", "contains", "dom_token_list_contains", TOKEN),
     ] {
         select(
-            Direct(ClassList),
+            Direct(TokenList),
             member,
             Method,
             Overrides {
                 rust_name: Some(rust_name),
-                argument_names: &["token"],
-                arity: Some(1),
+                abi_name: Some(abi_name),
+                argument_names,
+                arity: Some(argument_names.len()),
                 ..DEFAULT
             },
         )?;
     }
-    select(
-        Direct(ClassList),
-        "toggle",
-        Method,
-        Overrides {
-            rust_name: Some("toggle_class_to"),
-            argument_names: &["token", "force"],
-            arity: Some(2),
-            ..DEFAULT
-        },
-    )?;
 
     select(
         Direct(Html),

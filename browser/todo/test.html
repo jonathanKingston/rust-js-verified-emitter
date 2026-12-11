@@ -288,28 +288,37 @@ try {
     equal(dom.dom_toggle_attribute(flag, "open"), true);
     equal(nativeFlag.getAttribute("open"), "");
     equal(dom.dom_toggle_attribute(flag, "open"), false);
-    equal(dom.dom_toggle_attribute_to(flag, "open", true), true);
-    equal(dom.dom_toggle_attribute_to(flag, "open", true), true);
-    equal(dom.dom_toggle_attribute_to(flag, "open", false), false);
+    equal(dom.dom_toggle_attribute_with_force(flag, "open", true), true);
+    equal(dom.dom_toggle_attribute_with_force(flag, "open", true), true);
+    equal(dom.dom_toggle_attribute_with_force(flag, "open", false), false);
     equal(nativeFlag.hasAttribute("open"), false);
 
-    dom.dom_add_class(flag, "done");
-    dom.dom_add_class(flag, "done");
-    dom.dom_add_class(flag, "雪");
+    const classes = dom.dom_class_list(flag);
+    equal(classes !== 0, true);
+    let wrongHandle = false;
+    try {
+      dom.dom_token_list_add(flag, "done");
+    } catch (error) {
+      wrongHandle = error instanceof TypeError;
+    }
+    equal(wrongHandle, true);
+    dom.dom_token_list_add(classes, "done");
+    dom.dom_token_list_add(classes, "done");
+    dom.dom_token_list_add(classes, "雪");
     equal(nativeFlag.className, "done 雪");
-    equal(dom.dom_has_class(flag, "done"), true);
-    equal(dom.dom_has_class(flag, "Done"), false);
-    dom.dom_remove_class(flag, "done");
+    equal(dom.dom_token_list_contains(classes, "done"), true);
+    equal(dom.dom_token_list_contains(classes, "Done"), false);
+    dom.dom_token_list_remove(classes, "done");
     equal(nativeFlag.className, "雪");
-    equal(dom.dom_toggle_class(flag, "editing"), true);
-    equal(dom.dom_toggle_class(flag, "editing"), false);
-    equal(dom.dom_toggle_class_to(flag, "hidden", false), false);
-    equal(dom.dom_toggle_class_to(flag, "hidden", true), true);
-    equal(dom.dom_toggle_class_to(flag, "hidden", true), true);
+    equal(dom.dom_token_list_toggle(classes, "editing"), true);
+    equal(dom.dom_token_list_toggle(classes, "editing"), false);
+    equal(dom.dom_token_list_toggle_with_force(classes, "hidden", false), false);
+    equal(dom.dom_token_list_toggle_with_force(classes, "hidden", true), true);
+    equal(dom.dom_token_list_toggle_with_force(classes, "hidden", true), true);
     equal(nativeFlag.className, "雪 hidden");
     let tokenError = false;
     try {
-      dom.dom_add_class(flag, "two words");
+      dom.dom_token_list_add(classes, "two words");
     } catch (error) {
       tokenError = error instanceof DOMException && error.name === "InvalidCharacterError";
     }
