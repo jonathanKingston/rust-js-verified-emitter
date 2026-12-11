@@ -31,6 +31,7 @@ impl Target {
             Self::Direct(Receiver::NodeList) => (Scope::NodeList, Some("list")),
             Self::Direct(Receiver::HtmlCollection) => (Scope::HtmlCollection, Some("collection")),
             Self::Direct(_) => (Scope::Element, Some("node")),
+            Self::KeyboardEvent => (Scope::KeyboardEvent, Some("event")),
             _ => (Scope::Event, Some("event")),
         }
     }
@@ -48,7 +49,10 @@ impl Target {
                 policy.call_arguments(),
                 policy.result,
             )),
-            (Self::Direct(receiver), Access::Read) => Ok(Plan::Read(receiver, member)),
+            (Self::Direct(receiver), Access::Read) => Ok(match policy.result {
+                ResultPolicy::Int32 => Plan::ReadInt32(receiver, member),
+                result => Plan::Read(receiver, member, result),
+            }),
             (Self::Direct(receiver), Access::Write) => {
                 Ok(Plan::Write(receiver, member, policy.call_arguments()))
             }
@@ -58,7 +62,7 @@ impl Target {
                 ResultPolicy::ElementTarget => Plan::EventElement(member),
                 _ => Plan::EventRead(member),
             }),
-            (Self::KeyboardEvent, Access::Read) => Ok(Plan::Key(member)),
+            (Self::KeyboardEvent, Access::Read) => Ok(Plan::KeyboardRead(member)),
             (Self::WindowLocation, Access::Read) => Ok(Plan::Hash(member)),
             _ => Err(format!(
                 "unsupported dispatch for {}.{member}",
@@ -127,6 +131,27 @@ pub fn resolve(
     let signature = idl.member(interface, member)?.signature;
     resolve_member(target, member, access, &policy, signature)
         .map_err(|error| format!("{interface}.{member}: {error}"))
+}
+
+/// Narrow `Event` handles to `interface`, which must inherit from Event. The
+/// wrapper is web-sys `dyn_ref::<Interface>()` without the generic cast trait.
+pub fn resolve_event_cast(idl: &Idl<'_>, interface: &'static str) -> Result<Binding, String> {
+    if interface == "Event" || !idl.inherits(interface, "Event")? {
+        return Err(format!("{interface} is not an Event subinterface"));
+    }
+    let result = match interface {
+        "KeyboardEvent" => Rust::MaybeKeyboardEvent,
+        _ => return Err(format!("{interface} has no js-dom handle type")),
+    };
+    let name = snake_case(interface);
+    Ok(Binding::new(
+        &format!("dyn_ref_{name}"),
+        Some(&format!("dom_{name}")),
+        Scope::Event,
+        vec![("event".into(), Rust::U32)],
+        result,
+        Plan::EventCast(interface),
+    ))
 }
 
 /// Project a native EventTarget pair onto js-dom's action codes and owned handles.
@@ -234,9 +259,15 @@ fn resolve_member(
             ResultPolicy::NumericId if matches!(native_output, Value::Optional(inner) if **inner == Value::Text) => {
                 Rust::U32
             }
+            ResultPolicy::Int32
+                if matches!(native_output, Value::Double | Value::UnrestrictedDouble) =>
+            {
+                Rust::I32
+            }
             ResultPolicy::ElementTarget if matches!(native_output, Value::Optional(inner) if **inner == Value::Object("EventTarget")) => {
                 Rust::MaybeElement
             }
+            ResultPolicy::BoolUnion if native_output.bool_union() => Rust::Bool,
             ResultPolicy::ElementNode if matches!(native_output, Value::Optional(inner) if **inner == Value::Object("Node")) => {
                 Rust::MaybeElement
             }
@@ -307,6 +338,10 @@ fn argument_type(value: &Value<'_>) -> Result<Rust, String> {
     match value {
         Value::Text => Ok(Rust::Str),
         Value::Bool => Ok(Rust::Bool),
+        Value::Long => Ok(Rust::I32),
+        // A restricted `double` throws on NaN and the infinities, so only an
+        // unrestricted one takes any `f64`.
+        Value::UnrestrictedDouble => Ok(Rust::F64),
         Value::UnsignedLong => Ok(Rust::U32),
         _ => Err(format!(
             "argument {value:?} needs an explicit Rust projection"
@@ -320,6 +355,8 @@ fn output_type(value: &Value<'_>) -> Result<Rust, String> {
         Value::Text => Ok(Rust::String),
         Value::Optional(inner) if **inner == Value::Text => Ok(Rust::MaybeString),
         Value::Bool => Ok(Rust::Bool),
+        Value::Long => Ok(Rust::I32),
+        Value::Double | Value::UnrestrictedDouble => Ok(Rust::F64),
         Value::UnsignedLong => Ok(Rust::U32),
         Value::Object("Element") => Ok(Rust::Element),
         Value::Object("DOMTokenList") => Ok(Rust::TokenList),
@@ -359,6 +396,56 @@ mod tests {
     use crate::{bindings, javascript};
 
     const ELEMENT: Target = Target::Direct(Receiver::Element);
+
+    #[test]
+    fn numbers_project_to_i32_and_f64() -> Result<(), String> {
+        let idl = Idl::parse(&[(
+            "test.idl",
+            "interface Element {
+                readonly attribute long width;
+                readonly attribute unrestricted double x;
+                readonly attribute double y;
+                attribute unrestricted double scroll;
+                attribute double strict;
+                readonly attribute unsigned long long total;
+                readonly attribute float narrow;
+            };",
+        )])?;
+        let read = |member| resolve(&idl, ELEMENT, member, Access::Read, Overrides::NONE);
+        assert_eq!(read("width")?[0].result, Rust::I32);
+        assert_eq!(read("x")?[0].result, Rust::F64);
+        assert_eq!(read("y")?[0].result, Rust::F64);
+        for unsupported in ["total", "narrow"] {
+            assert!(read(unsupported).is_err());
+        }
+
+        let scroll = resolve(&idl, ELEMENT, "scroll", Access::Property, Overrides::NONE)?;
+        assert_eq!(scroll[1].params[1].1, Rust::F64);
+        // A restricted double throws on NaN, so it does not take any f64.
+        assert!(resolve(&idl, ELEMENT, "strict", Access::Write, Overrides::NONE).is_err());
+
+        let int32 = Overrides {
+            result: ResultPolicy::Int32,
+            ..Overrides::NONE
+        };
+        let truncated = resolve(&idl, ELEMENT, "scroll", Access::Read, int32)?;
+        assert_eq!(truncated[0].result, Rust::I32);
+        let int32 = Overrides {
+            result: ResultPolicy::Int32,
+            ..Overrides::NONE
+        };
+        assert!(resolve(&idl, ELEMENT, "width", Access::Read, int32).is_err());
+        let source = javascript::generate(&idl, &truncated).map_err(|e| e.to_string())?;
+        assert!(source.contains("int32("), "{source}");
+
+        let from_i32 = Overrides {
+            argument_types: &[(0, Rust::I32)],
+            ..Overrides::NONE
+        };
+        let write = resolve(&idl, ELEMENT, "strict", Access::Write, from_i32)?;
+        javascript::generate(&idl, &write).map_err(|e| e.to_string())?;
+        Ok(())
+    }
 
     const LISTENER_IDL: &str = "
         interface EventTarget {
@@ -424,6 +511,29 @@ mod tests {
     }
 
     #[test]
+    fn event_cast_requires_an_event_subinterface() -> Result<(), Box<dyn std::error::Error>> {
+        let idl = Idl::parse(&[(
+            "events.idl",
+            "interface Event {};
+             interface UIEvent : Event {};
+             interface KeyboardEvent : UIEvent {};",
+        )])?;
+        let cast = resolve_event_cast(&idl, "KeyboardEvent")?;
+        assert_eq!(cast.symbol, "dom_keyboard_event");
+        assert!(bindings::rust(&[cast]).contains(
+            "pub fn dyn_ref_keyboard_event(&self) -> Option<KeyboardEvent> {\n        optional_keyboard_event(dom_keyboard_event(self.raw))"
+        ));
+        assert!(resolve_event_cast(&idl, "Event").is_err());
+
+        let detached = Idl::parse(&[(
+            "events.idl",
+            "interface Event {}; interface KeyboardEvent {};",
+        )])?;
+        assert!(resolve_event_cast(&detached, "KeyboardEvent").is_err());
+        Ok(())
+    }
+
+    #[test]
     fn operation_signature_tracks_the_parsed_idl() -> Result<(), String> {
         for (declaration, argument, result) in [
             (
@@ -482,7 +592,7 @@ mod tests {
     }
 
     #[test]
-    fn only_unsigned_long_projects_to_u32() -> Result<(), String> {
+    fn only_32_bit_longs_project_to_integers() -> Result<(), String> {
         let idl = Idl::parse(&[(
             "test.idl",
             "interface Element {
@@ -493,9 +603,9 @@ mod tests {
         )])?;
         let bindings = resolve(&idl, ELEMENT, "size", Access::Read, Overrides::NONE)?;
         assert_eq!(bindings[0].result, Rust::U32);
-        for signed_or_wide in ["offset", "total"] {
-            assert!(resolve(&idl, ELEMENT, signed_or_wide, Access::Read, Overrides::NONE).is_err());
-        }
+        let offset = resolve(&idl, ELEMENT, "offset", Access::Read, Overrides::NONE)?;
+        assert_eq!(offset[0].result, Rust::I32);
+        assert!(resolve(&idl, ELEMENT, "total", Access::Read, Overrides::NONE).is_err());
         Ok(())
     }
 
@@ -532,6 +642,41 @@ mod tests {
     }
 
     #[test]
+    fn boolean_unions_read_as_bool_only_by_policy() -> Result<(), Box<dyn std::error::Error>> {
+        let source = "interface Element {
+            attribute (boolean or unrestricted double or DOMString)? hidden;
+            attribute (double or DOMString) width;
+        };";
+        let idl = Idl::parse(&[("test.idl", source)])?;
+        let read = |member, result| {
+            resolve(
+                &idl,
+                ELEMENT,
+                member,
+                Access::Read,
+                Overrides {
+                    result,
+                    ..Overrides::NONE
+                },
+            )
+        };
+        assert!(read("hidden", ResultPolicy::Native).is_err());
+        assert!(read("width", ResultPolicy::BoolUnion).is_err());
+        let bindings = read("hidden", ResultPolicy::BoolUnion)?;
+        assert_eq!(bindings[0].result, Rust::Bool);
+        let module = javascript::generate(&idl, &bindings)?;
+        assert!(module.contains("truthy"));
+
+        // The generated reader still checks the attribute it is given.
+        let plain = Idl::parse(&[(
+            "test.idl",
+            "interface Element { attribute boolean hidden; };",
+        )])?;
+        assert!(javascript::generate(&plain, &bindings).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn indexed_getters_and_unsigned_lengths_project_to_u32()
     -> Result<(), Box<dyn std::error::Error>> {
         let idl = Idl::parse(&[(
@@ -562,8 +707,9 @@ mod tests {
         assert_eq!(item[0].result, Rust::MaybeElement);
         let javascript = javascript::generate(&idl, &item)?;
         assert!(javascript.contains("putElement"));
-        // Signed integers have no projection yet.
-        assert!(resolve(&idl, list, "offset", Access::Read, Overrides::NONE).is_err());
+        // Signed `long` projects to i32.
+        let offset = resolve(&idl, list, "offset", Access::Read, Overrides::NONE)?;
+        assert_eq!(offset[0].result, Rust::I32);
         Ok(())
     }
 

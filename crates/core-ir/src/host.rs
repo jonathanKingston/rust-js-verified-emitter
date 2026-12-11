@@ -5,6 +5,7 @@ use crate::{
     ValidationError, Value, ValueId, check_type, records,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HostCapabilityId(pub usize);
@@ -163,3 +164,79 @@ pub(crate) fn evaluate_wire_vector(
         })
     })())
 }
+
+impl HostCapability {
+    /// Admit one host contract signature in the default emitter's contract
+    /// spelling (`["u32","bool"], "unit"`), the same strings
+    /// `webidl-dom-bindgen` writes to `dom-idl-signatures.json`. This mapping
+    /// covers the scalar host ABI; other contracts refuse with the Core
+    /// capability their generated checked member still depends on.
+    pub fn from_contract(
+        name: &str,
+        parameters: &[&str],
+        result: &str,
+    ) -> Result<Self, ContractError> {
+        let parameters = parameters
+            .iter()
+            .map(|contract| contract_type(contract, false))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self {
+            name: name.into(),
+            parameters,
+            result: contract_type(result, true)?,
+        })
+    }
+}
+
+/// Map one host contract to a Core type.
+fn contract_type(contract: &str, result: bool) -> Result<Type, ContractError> {
+    Ok(match contract {
+        "u32" => Type::UInt(UInt::U32),
+        "bool" => Type::Bool,
+        // Unit arguments stay rejected, matching the public export boundary.
+        "unit" if result => Type::Unit,
+        "text" => return Err(ContractError::NeedsText(contract.into())),
+        "i32" | "f64" => return Err(ContractError::NeedsNumber(contract.into())),
+        _ if contract.starts_with('?') => {
+            return Err(ContractError::NeedsOption(contract.into()));
+        }
+        _ if contract.starts_with("result(") => {
+            return Err(ContractError::NeedsResult(contract.into()));
+        }
+        _ => return Err(ContractError::Unsupported(contract.into())),
+    })
+}
+
+/// Why a host contract is not yet admitted by the scalar contract mapping.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContractError {
+    /// `text` needs a checked text contract for Core strings.
+    NeedsText(String),
+    /// `i32`/`f64` need Core signed integers and floats.
+    NeedsNumber(String),
+    /// `?T` needs Core Option layouts.
+    NeedsOption(String),
+    /// `result(T,E)` needs Core tagged unions (and text for `DomError`).
+    NeedsResult(String),
+    Unsupported(String),
+}
+impl fmt::Display for ContractError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NeedsText(c) => write!(f, "host contract {c:?} needs Core strings"),
+            Self::NeedsNumber(c) => {
+                write!(
+                    f,
+                    "host contract {c:?} needs Core signed integers and floats"
+                )
+            }
+            Self::NeedsOption(c) => write!(f, "host contract {c:?} needs Core Option layouts"),
+            Self::NeedsResult(c) => write!(
+                f,
+                "host contract {c:?} needs Core tagged unions and strings"
+            ),
+            Self::Unsupported(c) => write!(f, "unknown host contract {c:?}"),
+        }
+    }
+}
+impl std::error::Error for ContractError {}

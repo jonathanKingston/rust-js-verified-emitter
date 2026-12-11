@@ -10,6 +10,8 @@ const DOM_ERROR_CONTRACT: &str = "{name:text}";
 pub enum Rust {
     Unit,
     U32,
+    I32,
+    F64,
     Bool,
     Str,
     StaticStr,
@@ -22,6 +24,7 @@ pub enum Rust {
     TokenList,
     NodeList,
     HtmlCollection,
+    MaybeKeyboardEvent,
 }
 
 impl Rust {
@@ -29,6 +32,8 @@ impl Rust {
         match self {
             Self::Unit => "()",
             Self::U32 => "u32",
+            Self::I32 => "i32",
+            Self::F64 => "f64",
             Self::Bool => "bool",
             Self::Str => "&str",
             Self::StaticStr => "&'static str",
@@ -41,6 +46,7 @@ impl Rust {
             Self::TokenList => "DomTokenList",
             Self::NodeList => "NodeList",
             Self::HtmlCollection => "HtmlCollection",
+            Self::MaybeKeyboardEvent => "Option<KeyboardEvent>",
         }
     }
 
@@ -52,7 +58,8 @@ impl Rust {
             | Self::Listener
             | Self::TokenList
             | Self::NodeList
-            | Self::HtmlCollection => Self::U32,
+            | Self::HtmlCollection
+            | Self::MaybeKeyboardEvent => Self::U32,
             Self::StaticStr => Self::Str,
             _ => self,
         }
@@ -61,6 +68,8 @@ impl Rust {
     fn contract(self) -> &'static str {
         match self.wire() {
             Self::U32 => "u32",
+            Self::I32 => "i32",
+            Self::F64 => "f64",
             Self::Bool => "bool",
             Self::Str | Self::StaticStr | Self::String => "text",
             Self::Unit => "unit",
@@ -76,6 +85,7 @@ pub enum Scope {
     DefaultRoot,
     Element,
     Event,
+    KeyboardEvent,
     Listener,
     TokenList,
     NodeList,
@@ -159,6 +169,14 @@ pub enum ResultPolicy {
     IgnoreNode,
     NumericId,
     ElementTarget,
+    /// Read a `double` attribute as `i32`, as web-sys does for `scrollTop`.
+    /// The value is truncated with ECMAScript ToInt32, which is how a
+    /// JavaScript number becomes a Wasm `i32`.
+    Int32,
+    /// Read a union with a `boolean` branch, such as `HTMLElement.hidden`, as
+    /// web-sys's `bool`. Other branches convert as Web IDL converts a value to
+    /// `boolean` (ECMAScript ToBoolean), so `"until-found"` reads as `true`.
+    BoolUnion,
     /// Project a `Node?` collection item to `Option<Element>`, keeping only
     /// Elements, since js-dom has no `Node` handle.
     ElementNode,
@@ -167,10 +185,15 @@ pub enum ResultPolicy {
 #[derive(Clone, Copy)]
 pub enum Plan {
     Method(Receiver, &'static str, Arguments, ResultPolicy),
-    Read(Receiver, &'static str),
+    Read(Receiver, &'static str, ResultPolicy),
+    /// Read a `double` attribute and truncate it to `i32` (`ResultPolicy::Int32`).
+    ReadInt32(Receiver, &'static str),
     Write(Receiver, &'static str, Arguments),
     Closest(&'static str),
-    Key(&'static str),
+    KeyboardRead(&'static str),
+    /// Narrow an event handle to the named Event subinterface, as web-sys
+    /// `dyn_ref` does, keeping the same handle when the event is one.
+    EventCast(&'static str),
     EventMethod(&'static str),
     EventRead(&'static str),
     /// Read an `EventTarget?` attribute and keep it only when it is an Element.
@@ -244,6 +267,7 @@ impl Binding {
             Scope::DefaultRoot => ("", None, Some(DEFAULT_ROOT_HANDLE)),
             Scope::Element
             | Scope::Event
+            | Scope::KeyboardEvent
             | Scope::TokenList
             | Scope::NodeList
             | Scope::HtmlCollection => ("    ", Some("&self"), Some("self.raw")),
@@ -286,6 +310,7 @@ impl Binding {
                 Rust::NodeList => Some(format!("NodeList {{ {field} }}")),
                 Rust::HtmlCollection => Some(format!("HtmlCollection {{ {field} }}")),
                 Rust::MaybeElement => Some(format!("optional_element({raw})")),
+                Rust::MaybeKeyboardEvent => Some(format!("optional_keyboard_event({raw})")),
                 _ => None,
             }
         };
@@ -363,6 +388,7 @@ pub fn rust(bindings: &[Binding]) -> String {
     let methods = [
         ("Element", Scope::Element),
         ("Event", Scope::Event),
+        ("KeyboardEvent", Scope::KeyboardEvent),
         ("Listener", Scope::Listener),
         ("DomTokenList", Scope::TokenList),
         ("NodeList", Scope::NodeList),
@@ -384,6 +410,7 @@ pub fn members(bindings: &[Binding]) -> String {
                     Scope::Free | Scope::DefaultRoot => Value::Null,
                     Scope::Element => json!("Element"),
                     Scope::Event => json!("Event"),
+                    Scope::KeyboardEvent => json!("KeyboardEvent"),
                     Scope::Listener => json!("Listener"),
                     Scope::TokenList => json!("DomTokenList"),
                     Scope::NodeList => json!("NodeList"),
@@ -405,17 +432,55 @@ pub fn members(bindings: &[Binding]) -> String {
     format!("{}\n", Value::Array(entries))
 }
 
+/// The host contract of one binding: parameter contracts and the result contract.
+fn signature(binding: &Binding) -> (Vec<String>, String) {
+    let params = binding
+        .params
+        .iter()
+        .map(|(_, ty)| ty.contract().to_owned())
+        .collect();
+    (params, binding.contract())
+}
+
 pub fn contracts(bindings: &[Binding]) -> String {
     let signatures: Map<String, Value> = bindings
         .iter()
         .map(|binding| {
-            let params = binding
-                .params
-                .iter()
-                .map(|(_, ty)| ty.contract())
-                .collect::<Vec<_>>();
-            (binding.symbol.clone(), json!([params, binding.contract()]))
+            let (params, result) = signature(binding);
+            (binding.symbol.clone(), json!([params, result]))
         })
         .collect();
     format!("{}\n", Value::Object(signatures))
+}
+
+/// Which host contracts the shared Core/Oxc backend admits, one symbol per line.
+/// Admitted entries carry their Core contract; refused entries name the Core
+/// capability they still need. `tools/build.sh` diffs this against
+/// `emitter/CORE-DOM-HOSTS.json`, so a policy change shows its Core impact.
+pub fn core_hosts(bindings: &[Binding]) -> String {
+    let mut rows: Vec<_> = bindings
+        .iter()
+        .map(|binding| {
+            let (params, result) = signature(binding);
+            let borrowed: Vec<&str> = params.iter().map(String::as_str).collect();
+            let entry =
+                match core_ir::HostCapability::from_contract(&binding.symbol, &borrowed, &result) {
+                    Ok(_) => json!({ "core": [params, result] }),
+                    Err(error) => json!({ "needs": needs(&error) }),
+                };
+            format!("  {}: {}", json!(binding.symbol), entry)
+        })
+        .collect();
+    rows.sort();
+    format!("{{\n{}\n}}\n", rows.join(",\n"))
+}
+
+fn needs(error: &core_ir::ContractError) -> &'static str {
+    match error {
+        core_ir::ContractError::NeedsText(_) => "strings",
+        core_ir::ContractError::NeedsNumber(_) => "numbers",
+        core_ir::ContractError::NeedsOption(_) => "option",
+        core_ir::ContractError::NeedsResult(_) => "result",
+        core_ir::ContractError::Unsupported(_) => "unsupported",
+    }
 }

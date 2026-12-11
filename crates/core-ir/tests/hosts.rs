@@ -187,3 +187,33 @@ fn host_signatures_arity_and_types_are_validated() {
         UnitError::Host(HostCapabilityError::EmptyName(fixtures::APPEND))
     );
 }
+
+#[test]
+fn contracts_outside_the_scalar_host_abi_name_their_dependency() {
+    let admitted = HostCapability::from_contract("dom_append", &["u32", "u32"], "unit").unwrap();
+    assert_eq!(admitted, fixtures::capabilities()[1]);
+    assert_eq!(
+        HostCapability::from_contract("dom_text", &["u32", "text"], "unit"),
+        Err(ContractError::NeedsText("text".into()))
+    );
+    assert_eq!(
+        HostCapability::from_contract("dom_get_attribute", &["u32"], "?text"),
+        Err(ContractError::NeedsOption("?text".into()))
+    );
+    assert_eq!(
+        HostCapability::from_contract("dom_query", &["u32"], "result(u32,{name:text})"),
+        Err(ContractError::NeedsResult("result(u32,{name:text})".into()))
+    );
+    assert_eq!(
+        HostCapability::from_contract("dom_x", &["unit"], "unit"),
+        Err(ContractError::Unsupported("unit".into()))
+    );
+    assert_eq!(
+        HostCapability::from_contract("dom_scroll_top", &["u32"], "i32"),
+        Err(ContractError::NeedsNumber("i32".into()))
+    );
+    assert_eq!(
+        HostCapability::from_contract("dom_x", &["u64"], "unit"),
+        Err(ContractError::Unsupported("u64".into()))
+    );
+}

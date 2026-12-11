@@ -1723,6 +1723,8 @@ mod storage;
 pub use storage::{RecordAccess, RecordHandle, RecordStorage, StorageError};
 
 mod host;
-pub use host::{Host, HostCapability, HostCapabilityError, HostCapabilityId, HostFailure};
+pub use host::{
+    ContractError, Host, HostCapability, HostCapabilityError, HostCapabilityId, HostFailure,
+};
 mod arrays;
 pub use arrays::ArrayValue;
