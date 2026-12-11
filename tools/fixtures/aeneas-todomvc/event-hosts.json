@@ -1,0 +1,242 @@
+{
+  "on-event": [
+    {
+      "name": "TodoMvcModel.js_dom.dom_append",
+      "symbol": "dom_append"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_attribute",
+      "symbol": "dom_attribute"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_checked",
+      "symbol": "dom_checked"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_closest",
+      "symbol": "dom_closest"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_create",
+      "symbol": "dom_create"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_first_child",
+      "symbol": "dom_first_child"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_focus",
+      "symbol": "dom_focus"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_get_id",
+      "symbol": "dom_get_id"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_hash",
+      "symbol": "dom_hash"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_hidden",
+      "symbol": "dom_hidden"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_html",
+      "symbol": "dom_html"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_id",
+      "symbol": "dom_id"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_insert_before",
+      "symbol": "dom_insert_before"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_key",
+      "symbol": "dom_key"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_listen",
+      "symbol": "dom_listen"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_next_sibling",
+      "symbol": "dom_next_sibling"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_number_text",
+      "symbol": "dom_number_text"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_prevent_default",
+      "symbol": "dom_prevent_default"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_query",
+      "symbol": "dom_query"
+    },
+    {
+      "name": "TodoMvcModel.dom_read_json",
+      "symbol": "dom_read_json"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_remove",
+      "symbol": "dom_remove"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_set_checked",
+      "symbol": "dom_set_checked"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_set_value",
+      "symbol": "dom_set_value"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_text",
+      "symbol": "dom_text"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_text_eq",
+      "symbol": "dom_text_eq"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_unlisten",
+      "symbol": "dom_unlisten"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_value",
+      "symbol": "dom_value"
+    },
+    {
+      "name": "TodoMvcModel.dom_write_json",
+      "symbol": "dom_write_json"
+    }
+  ],
+  "keyboard": [
+    {
+      "name": "TodoMvcModel.js_dom.dom_key",
+      "symbol": "dom_key"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_text_eq",
+      "symbol": "dom_text_eq"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_prevent_default",
+      "symbol": "dom_prevent_default"
+    }
+  ],
+  "change": [
+    {
+      "name": "TodoMvcModel.js_dom.dom_closest",
+      "symbol": "dom_closest"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_get_id",
+      "symbol": "dom_get_id"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_checked",
+      "symbol": "dom_checked"
+    }
+  ],
+  "submit": [
+    {
+      "name": "TodoMvcModel.js_dom.dom_prevent_default",
+      "symbol": "dom_prevent_default"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_value",
+      "symbol": "dom_value"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_set_value",
+      "symbol": "dom_set_value"
+    }
+  ],
+  "matches": [
+    {
+      "name": "TodoMvcModel.js_dom.dom_closest",
+      "symbol": "dom_closest"
+    }
+  ],
+  "double-click": [
+    {
+      "name": "TodoMvcModel.js_dom.dom_closest",
+      "symbol": "dom_closest"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_get_id",
+      "symbol": "dom_get_id"
+    },
+    {
+      "name": "TodoMvcModel.dom_write_json",
+      "symbol": "dom_write_json"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_hidden",
+      "symbol": "dom_hidden"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_query",
+      "symbol": "dom_query"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_set_checked",
+      "symbol": "dom_set_checked"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_number_text",
+      "symbol": "dom_number_text"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_text",
+      "symbol": "dom_text"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_attribute",
+      "symbol": "dom_attribute"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_first_child",
+      "symbol": "dom_first_child"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_next_sibling",
+      "symbol": "dom_next_sibling"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_remove",
+      "symbol": "dom_remove"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_create",
+      "symbol": "dom_create"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_id",
+      "symbol": "dom_id"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_append",
+      "symbol": "dom_append"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_insert_before",
+      "symbol": "dom_insert_before"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_set_value",
+      "symbol": "dom_set_value"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_focus",
+      "symbol": "dom_focus"
+    },
+    {
+      "name": "TodoMvcModel.js_dom.dom_html",
+      "symbol": "dom_html"
+    }
+  ]
+}

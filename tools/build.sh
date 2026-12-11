@@ -2,7 +2,7 @@
 set -euo pipefail
 
 app=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-node --test "$app/tools/scanner_unit_freshness.test.mjs" "$app/tools/aeneas_byte_matches.test.mjs" "$app/tools/llbc_u8_switch_tools.test.mjs" "$app/tools/aeneas_unsigned_controls.test.mjs" "$app/tools/aeneas_return_checks.test.mjs" "$app/tools/aeneas_completion.test.mjs" "$app/tools/lean_rejection.test.mjs" "$app/tools/record_rejection_checks.test.mjs" "$app/tools/aeneas_certificate.test.mjs" "$app/tools/loop_rejection_checks.test.mjs" "$app/tools/closed_call_certificate.test.mjs" "$app/tools/aeneas_loop_rejections.test.mjs" "$app/tools/loop_certificate.test.mjs" "$app/tools/product_certificate.test.mjs" "$app/tools/product_alias_checks.test.mjs" "$app/tools/exporter_reuse.test.mjs" "$app/tools/llbc_unsigned_tools.test.mjs" "$app/tools/llbc_unsigned_outputs.test.mjs"
+node --test "$app/tools/scanner_unit_freshness.test.mjs" "$app/tools/aeneas_byte_matches.test.mjs" "$app/tools/llbc_u8_switch_tools.test.mjs" "$app/tools/aeneas_unsigned_controls.test.mjs" "$app/tools/aeneas_vector_checks.test.mjs" "$app/tools/aeneas_enum_checks.test.mjs" "$app/tools/aeneas_return_checks.test.mjs" "$app/tools/aeneas_completion.test.mjs" "$app/tools/lean_rejection.test.mjs" "$app/tools/record_rejection_checks.test.mjs" "$app/tools/aeneas_certificate.test.mjs" "$app/tools/loop_rejection_checks.test.mjs" "$app/tools/closed_call_certificate.test.mjs" "$app/tools/aeneas_loop_rejections.test.mjs" "$app/tools/loop_certificate.test.mjs" "$app/tools/product_certificate.test.mjs" "$app/tools/product_alias_checks.test.mjs" "$app/tools/exporter_reuse.test.mjs" "$app/tools/llbc_unsigned_tools.test.mjs" "$app/tools/llbc_unsigned_outputs.test.mjs"
 node "$app/tools/scanner_slice_refusals.mjs" --self-test
 node --test "$app/tools/todo_shared_browser_fixture.test.mjs"
 node --test "$app/tools/aeneas_scanner_certificate.test.mjs" "$app/tools/aeneas_scanner_controls.test.mjs"
@@ -834,11 +834,12 @@ JS
     LLBC_MODEL_EDIT_LEGACY_SYMBOL='$rust_edit' \
         todo_llbc_ignored \
             scalar_core::render_header:: \
-            llbc_unit::external::apply:: llbc_unit::external::dispatch:: llbc_unit::external::event_source:: \
+            llbc_unit::external::apply:: llbc_unit::external::dispatch:: \
+            llbc_unit::external::event_source::tests:: llbc_unit::external::event_source::arms::tests:: \
             llbc_unit::external::model_append:: llbc_unit::external::render:: llbc_unit::external::render_header:: \
             llbc_unit::external::route:: llbc_unit::external::snapshot:: llbc_unit::external::submit:: \
             llbc_unit::external::change_click:: llbc_unit::external::edits:: \
-            llbc_unit::external::model_edit:: \
+            external_core::model_edit:: \
             original_indexed_removal_matches_standalone_legacy_traces \
             actual_removal_at_a_live_cursor_binds_all_three_captures_and_both_cursor_paths \
             original_change_and_click_preserve_selector_priority_and_live_capture_order
@@ -942,7 +943,11 @@ time (
         check python3 "$2/tools/test_core_counter_validation.py" "$1/dist/counter-core.mjs" "$2/proof/ValidateCoreCounterMain.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasNominal.olean" "$2/proof/AeneasNominal.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasSourceTarget.olean" "$2/proof/AeneasSourceTarget.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasBorrowedText.olean" "$2/proof/AeneasBorrowedText.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasScalar.olean" "$2/proof/AeneasScalar.lean"
+        check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasPrivateDecoders.olean" "$2/proof/AeneasPrivateDecoders.lean"
+        check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasVectorAppend.olean" "$2/proof/AeneasVectorAppend.lean"
+        check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasVectorEmpty.olean" "$2/proof/AeneasVectorEmpty.lean"
         check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasByteSlices.olean" "$2/proof/AeneasByteSlices.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasEncoding.olean" "$2/proof/AeneasEncoding.lean"
         check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasUnsigned.olean" "$2/proof/AeneasUnsigned.lean"
@@ -955,6 +960,10 @@ time (
         check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasFunctionalLoops.olean" "$2/proof/AeneasFunctionalLoops.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasScalarTactics.olean" "$2/proof/AeneasScalarTactics.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/ExportAeneasScalar.olean" "$2/proof/ExportAeneasScalar.lean"
+        if [[ -n ${AENEAS_TODO_SHARED_BROWSER_OUTPUT:-} ]]; then
+            check node "$2/tools/verify_aeneas_todo_clean.mjs" "$1" "$1/original-todo" "$3" \
+                "$(command -v lean)" "$2/target/emitter" "$AENEAS_TODO_PROOF_OUTPUT"
+        fi
         check node "$2/tools/aeneas_return_checks.mjs" "$1" "$2"
         check node "$2/tools/aeneas_single_checks.mjs" "$1" "$2"
         check node "$2/tools/aeneas_loop_export.mjs" "$1" "$2"
@@ -969,6 +978,8 @@ time (
         check python3 "$2/tools/test_aeneas_counter_validation.py" "$1/dist/counter-aeneas.mjs" "$2/proof/ValidateAeneasCounterMain.lean"
         check python3 "$2/tools/verify_compilation_unit.py" "$1" "$2" "$3"
         check node "$2/tools/aeneas_unsigned.mjs" "$1" "$2" "$3"
+        check node "$2/tools/aeneas_vector_empty.mjs" "$1" "$2" "$3" "$2/target/emitter/debug/scalar-unit-emit" "$2/target/emitter/debug/scalar-unit-check"
+        check node "$2/tools/aeneas_todo_constructor.mjs" "$1" "$2" "$3" "$2/target/emitter/debug/scalar-unit-emit" "$2/target/emitter/debug/scalar-unit-check"
         check node "$2/tools/aeneas_byte_matches.mjs" "$1" "$2" "$3"
         check node "$2/tools/export_names.mjs" "$1" "$2"
         check node "$2/tools/aeneas_records.mjs" "$1" "$2" "$3"
@@ -995,6 +1006,10 @@ if [[ -z $todo_shared_browser_output ]]; then
 fi
 node "$app/tools/todo_shared_browser_fixture.mjs" "$app" "$original_todo" "$todo_shared_browser_output"
 echo "Shared TodoMVC browser fixture: $todo_shared_browser_output"
+if [[ -n ${AENEAS_TODO_SHARED_BROWSER_OUTPUT:-} ]]; then
+    node "$app/tools/todo_shared_browser_fixture.mjs" "$app" "$original_todo" \
+        "$AENEAS_TODO_SHARED_BROWSER_OUTPUT" aeneas
+fi
 
 mkdir -p "$app/dist" "$app/proof/generated"
 cp "$staged/Counter.lean" "$app/proof/generated/Counter.lean"

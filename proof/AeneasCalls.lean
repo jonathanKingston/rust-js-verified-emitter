@@ -18,6 +18,20 @@ noncomputable def evalCalls (calls : CallResolver) (params locals : List Value) 
   | .branch c yes no => match evalCondition params locals c with
       | some b => if b then evalCalls calls params locals yes else evalCalls calls params locals no
       | none => .fail .undef
+  | .matchEnum id subject arms =>
+    evalEnumMatch id (evalExpr params locals subject) (evalEnumArmsCalls calls params locals arms)
+  | .matchOptionalU32 subject present absent =>
+    evalOptionalU32 (evalExpr params locals subject)
+      (fun payload => evalCalls calls params (locals ++ [payload]) present)
+      (fun _ => evalCalls calls params locals absent)
+  | .matchOptionalRecord id fields subject present absent =>
+    evalOptionalRecord id fields (evalExpr params locals subject)
+      (fun value => evalCalls calls params (locals ++ [value]) present)
+      (fun _ => evalCalls calls params locals absent)
+  | .matchEnumResult id tags subject ok err =>
+    evalEnumResult id tags (evalExpr params locals subject)
+      (fun payload => evalCalls calls params (locals ++ [payload]) ok)
+      (fun _ => evalCalls calls params locals err)
   | .bind _ value body => do
       let value ← evalCalls calls params locals value
       evalCalls calls params (locals ++ [value]) body
@@ -26,6 +40,11 @@ noncomputable def evalCalls (calls : CallResolver) (params locals : List Value) 
   | .call callee arguments => match evalArguments params locals arguments with
       | some values => calls callee values
       | none => .fail .undef
+  | .vectorIndex element vector index =>
+    evalVectorIndex element (evalExpr params locals vector) (evalExpr params locals index)
+  | .vectorAppend element vector value =>
+    evalVectorAppend element (evalExpr params locals vector) (evalExpr params locals value)
+  | .text op operand => evalText op (evalExpr params locals operand)
   | .byteSliceGet slice index => match evalExpr params locals slice, evalExpr params locals index with
       | some (.bytes value), some (.usize index) => do return .byte (← Slice.index_usize value index)
       | _, _ => .fail .undef
@@ -45,12 +64,65 @@ noncomputable def evalStepCalls (calls : CallResolver) (params locals : List Val
   | .branch c yes no => match evalCondition params locals c with
       | some b => if b then evalStepCalls calls params locals yes else evalStepCalls calls params locals no
       | none => .fail .undef
+  | .matchOptionalRecord id fields subject present absent =>
+    evalOptionalRecord id fields (evalExpr params locals subject)
+      (fun value => evalStepCalls calls params (locals ++ [value]) present)
+      (fun _ => evalStepCalls calls params locals absent)
   | .bind _ value body => do
       let value ← evalCalls calls params locals value
       evalStepCalls calls params (locals ++ [value]) body
   | .panic => .fail .panic
   | .assertFail => .fail .assertionFailure
+noncomputable def evalEnumArmsCalls (calls : CallResolver) (params locals : List Value) :
+    List (Nat × Tree) → List (Nat × (Unit → Result Value))
+  | [] => []
+  | (tag, arm) :: rest =>
+    (tag, fun _ => evalCalls calls params locals arm) :: evalEnumArmsCalls calls params locals rest
 end
+
+theorem bind_enumResult_cases {α β γ : Type}
+    (value : Aeneas.Std.core.result.Result α Unit)
+    (yes : α → Result β) (no : Unit → Result β) (next : β → Result γ) :
+    Aeneas.Std.bind (core.result.Result.casesOn (motive := fun _ => Result β) value yes no) next =
+      core.result.Result.casesOn (motive := fun _ => Result γ) value
+        (fun payload => Aeneas.Std.bind (yes payload) next)
+        (fun error => Aeneas.Std.bind (no error) next) := by
+  cases value <;> rfl
+
+-- Vector append proofs expose the mapped fields of an encoded vector.
+theorem evalVectorLength_mapped {α : Type} (element : VectorElement)
+    (encode : α → Value) (vector : alloc.vec.Vec α) :
+    evalVectorLength element (.vector element (vector.val.map encode)) =
+      some (.usize (alloc.vec.Vec.len vector)) :=
+  evalVectorLength_encodeVector element encode vector
+
+-- Match the result effect before encoding the selected element. In particular,
+-- failure carries the same bounds error and never runs a continuation.
+theorem evalVectorIndex_mapped {α : Type} (element : VectorElement)
+    (encode : α → Value) (vector : alloc.vec.Vec α) (index : Usize) :
+    evalVectorIndex element (some (.vector element (vector.val.map encode))) (some (.usize index)) =
+      Aeneas.Std.bind (alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice α) vector index)
+        (fun value => .ok (encode value)) := by
+  rw [alloc.vec.Vec.index_slice_index]
+  by_cases inside : index.val < vector.val.length
+  · simp [evalVectorIndex, List.length_map, vector.property, alloc.vec.Vec.index_usize, inside,
+      Aeneas.Std.bind_ok]
+  · simp [evalVectorIndex, List.length_map, vector.property, alloc.vec.Vec.index_usize, inside,
+      Aeneas.Std.bind_fail]
+
+theorem evalVectorIndex_encodeVector {α : Type} (element : VectorElement)
+    (encode : α → Value) (vector : alloc.vec.Vec α) (index : Usize) :
+    evalVectorIndex element (some (encodeVector element encode vector)) (some (.usize index)) =
+      Aeneas.Std.bind (alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice α) vector index)
+        (fun value => .ok (encode value)) :=
+  evalVectorIndex_mapped element encode vector index
+
+theorem bind_option_record_cases {α β γ : Type}
+    (value : Option α) (absent : Result β) (present : α → Result β) (next : β → Result γ) :
+    Aeneas.Std.bind (Option.rec (motive := fun _ => Result β) absent present value) next =
+      Option.rec (motive := fun _ => Result γ) (Aeneas.Std.bind absent next)
+        (fun payload => Aeneas.Std.bind (present payload) next) value := by
+  cases value <;> rfl
 
 def declarationJSON (entry : String × List Scalar × Scalar × Tree) : String :=
   let (callee, params, result, body) := entry
@@ -78,6 +150,15 @@ def documentWithSourceTarget (target : AeneasSourceTarget.Header)
     (if records.isEmpty then "" else ",\"records\":[" ++ String.intercalate "," layouts ++ "]") ++
     ",\"functions\":[" ++ String.intercalate "," (entries.map declarationJSON) ++ "]}"
 
+abbrev HostedSignature := String × String × List Scalar × Scalar
+
+def hostedSignatureJSON (entry : HostedSignature) : String :=
+  let (callee, externalName, argumentTypes, returnType) := entry
+  "{\"name\":\"" ++ callee ++ "\",\"symbol\":\"" ++ externalName ++
+    "\",\"parameters\":[" ++ String.intercalate "," (argumentTypes.map encodeScalar) ++
+    "],\"result\":" ++ encodeScalar returnType ++ "}"
+
+
 theorem call_reads_saved_arguments (calls : CallResolver) (params locals : List Value)
     (callee : String) (arguments : List ScalarExpr) (values : List Value)
     (read : evalArguments params locals arguments = some values) :
@@ -100,3 +181,35 @@ end AeneasScalar
 #print axioms AeneasScalar.call_reads_saved_arguments
 #print axioms AeneasScalar.calls_match_encoded_option
 #print axioms AeneasScalar.call_failure_skips_continuation
+
+namespace AeneasScalar
+-- New nominal layouts are optional. Existing record/scalar and pointer-aware
+-- document encoders retain their exact original bytes when there are no enums.
+def enumLayoutJSON (entry : String × List Nat) : String :=
+  "{\"name\":\"" ++ entry.1 ++ "\",\"discriminants\":[" ++
+    String.intercalate "," (entry.2.map toString) ++ "]}"
+def documentWithEnumLayouts (target : Option AeneasSourceTarget.Header)
+    (records : List (String × List (String × Scalar)))
+    (enums : List (String × List Nat))
+    (entries : List (String × List Scalar × Scalar × Tree)) : String :=
+  let layouts := records.map (fun (recordName,fields) => "{\"name\":\"" ++ recordName ++ "\",\"fields\":[" ++
+    String.intercalate "," (fields.map (fun (label,ty) => "{\"name\":\"" ++ label ++ "\",\"ty\":" ++ encodeScalar ty ++ "}")) ++ "]}")
+  "{\"version\":1" ++
+    (match target with | none => "" | some header => ",\"source_target\":" ++ AeneasSourceTarget.encode header) ++
+    ",\"enums\":[" ++ String.intercalate "," (enums.map enumLayoutJSON) ++ "]" ++
+    (if records.isEmpty then "" else ",\"records\":[" ++ String.intercalate "," layouts ++ "]") ++
+    ",\"functions\":[" ++ String.intercalate "," (entries.map declarationJSON) ++ "]}"
+-- Build an object prefix from typed fields so exact-byte certificates can
+-- rewrite small chunks before concatenation, with no dynamic string slicing.
+def documentWithHosts (hosts : List HostedSignature) (target : AeneasSourceTarget.Header)
+    (records : List (String × List (String × Scalar)))
+    (enums : List (String × List Nat))
+    (entries : List (String × List Scalar × Scalar × Tree)) : String :=
+  let layouts := records.map (fun (recordName,fields) => "{\"name\":\"" ++ recordName ++ "\",\"fields\":[" ++
+    String.intercalate "," (fields.map (fun (label,ty) => "{\"name\":\"" ++ label ++ "\",\"ty\":" ++ encodeScalar ty ++ "}")) ++ "]}")
+  "{\"version\":1,\"source_target\":" ++ AeneasSourceTarget.encode target ++
+    ",\"hosts\":[" ++ String.intercalate "," (hosts.map hostedSignatureJSON) ++ "]" ++
+    (if enums.isEmpty then "" else ",\"enums\":[" ++ String.intercalate "," (enums.map enumLayoutJSON) ++ "]") ++
+    (if records.isEmpty then "" else ",\"records\":[" ++ String.intercalate "," layouts ++ "]") ++
+    ",\"functions\":[" ++ String.intercalate "," (entries.map declarationJSON) ++ "]}"
+end AeneasScalar

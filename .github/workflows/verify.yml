@@ -18,8 +18,8 @@ jobs:
   verify:
     name: Pinned Linux verification
     runs-on: ubuntu-24.04
-    # The preceding full gate used ~43 minutes before Aeneas record source certificates.
-    timeout-minutes: 75
+    # Includes clean regeneration of all three original Aeneas TodoMVC exports.
+    timeout-minutes: 120
     env:
       CI: "true"
       # This clean job does not reuse Cargo outputs. Avoid debug info and
@@ -113,7 +113,7 @@ jobs:
           export LLBC_ORIGINAL_TODO_REPO="$GITHUB_WORKSPACE/target/original-todo-repo"
           export VALIDATION_PROFILE_JSONL="$RUNNER_TEMP/certificate-timings.jsonl"
           python3 tools/verify.py --aeneas-dir "$AENEAS_DIR" \
-            --chrome "$CHROME" --chrome-no-sandbox \
+            --chrome "$CHROME" --chrome-no-sandbox --aeneas-todo \
             --timings-json "$RUNNER_TEMP/validation-timings.json" \
             2>&1 | tee "$RUNNER_TEMP/compiler-verification.log"
 
@@ -131,5 +131,13 @@ jobs:
             ${{ runner.temp }}/compiler-verification.log
             ${{ runner.temp }}/validation-timings.json
             ${{ runner.temp }}/certificate-timings.jsonl
+            target/browser-fixtures/todo-shared-aeneas/run-*/proof/report.json
+            target/browser-fixtures/todo-shared-aeneas/run-*/proof/*.stdout
+            target/browser-fixtures/todo-shared-aeneas/run-*/proof/*.stderr
+            target/browser-fixtures/todo-shared-aeneas/run-*/proof/scratch/*/report.json
+            target/browser-fixtures/todo-shared-aeneas/run-*/proof/scratch/*/*.stdout
+            target/browser-fixtures/todo-shared-aeneas/run-*/proof/scratch/*/*.stderr
+            target/browser-fixtures/todo-shared-aeneas/run-*/browser/build.json
+            target/browser-fixtures/todo-shared-aeneas/run-*/browser/chromium/*/result.json
           if-no-files-found: ignore
           retention-days: 7

@@ -162,12 +162,20 @@ class FocusedTests(unittest.TestCase):
             stack.enter_context(patch.object(verify, "extract_fixture", return_value=Path("fixture.llbc")))
             refusal = stack.enter_context(patch.object(verify, "verify_rejection"))
             with redirect_stdout(io.StringIO()):
-                verify.verify_all(argparse.Namespace(aeneas_dir=Path("/bundle"), chrome="chrome", chrome_no_sandbox=False))
-            fixture = stages["verify_shared_todo_browser"].call_args.args[2]
+                verify.verify_all(argparse.Namespace(aeneas_dir=Path("/bundle"), chrome="chrome", chrome_no_sandbox=False,
+                                                      aeneas_todo=True))
+            llbc_call, aeneas_call = stages["verify_shared_todo_browser"].call_args_list
+            fixture = llbc_call.args[2]
+            build_env = run.call_args_list[4].kwargs["env"]
+            aeneas_browser = aeneas_call.args[2]
+            self.assertEqual(aeneas_call.args[3], "aeneas")
+            self.assertEqual(aeneas_browser.parent.parent, root / "target/browser-fixtures/todo-shared-aeneas")
+            self.assertEqual(build_env["AENEAS_TODO_SHARED_BROWSER_OUTPUT"], str(aeneas_browser))
+            self.assertEqual(build_env["AENEAS_TODO_PROOF_OUTPUT"], str(aeneas_browser.parent / "proof"))
             self.assertTrue(fixture.is_dir())
             self.assertEqual(fixture.parent, root / "target/browser-fixtures/todo-shared-llbc")
             self.assertEqual(run.call_args_list[4].kwargs["env"]["LLBC_TODO_SHARED_BROWSER_OUTPUT"], str(fixture))
-        self.assertEqual(events, helpers)
+        self.assertEqual(events, helpers + ["verify_shared_todo_browser"])
         commands = [call.args[0] for call in run.call_args_list]
         self.assertEqual([c[4] for c in commands[:4]], list(validate.CRATES.values()))
         self.assertEqual(commands[4][:2], ["bash", "tools/build.sh"])

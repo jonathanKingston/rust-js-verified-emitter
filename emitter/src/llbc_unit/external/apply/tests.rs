@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+    external_core::{host, instruction},
     llbc as l, llbc_host_capabilities,
     scalar_core::{RecordContext, optional_drops, owned_text, vectors},
 };
@@ -70,18 +71,16 @@ fn emitted(sites: &Sites, profile: c::PointerWidth) -> String {
         roots: vec![ROOT],
         capabilities: vec![],
     };
-    let model = c::Type::External(c::ExternalType::Record {
-        record: MODEL,
-        access: RO,
-    });
-    let optional = c::Type::External(c::ExternalType::OptionalU32Observation {
-        record: APP,
-        field: sites.render_editing.field,
-    });
-    let apply = lower(
-        sites,
-        APP,
-        MODEL,
+    let layout = ApplyLayout {
+        app: APP,
+        model: MODEL,
+        model_field: sites.render_model.field,
+        editing_field: sites.render_editing.field,
+    };
+    let model = layout.model_type();
+    let optional = layout.editing_type();
+    let apply = lower_live_apply(
+        &layout,
         SAVE,
         RENDER,
         &mut Effects {

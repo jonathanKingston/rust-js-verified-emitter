@@ -1,0 +1,93 @@
+module
+public import Aeneas
+@[expose] public section
+
+namespace AeneasBorrowedText
+open Aeneas.Std
+
+def bytes (view : Str) : ByteArray :=
+  ⟨view.val.toArray.map (fun byte => UInt8.ofNat byte.val)⟩
+
+def decode (view : Str) : Option String :=
+  String.fromUTF8? (bytes view)
+
+theorem decode_exact {view : Str} {text : String} (h : decode view = some text) :
+    text.toByteArray = bytes view := by
+  unfold decode String.fromUTF8? at h
+  split at h
+  · cases h
+    rfl
+  · contradiction
+
+theorem decode_refuses_invalid {view : Str} (h : ¬ (bytes view).IsValidUTF8) :
+    decode view = none := by
+  simp [decode, String.fromUTF8?, h]
+
+theorem toStr_values (text : String) (bound : text.toByteArray.size ≤ U32.max) :
+    (Slice.val (Aeneas.Std.toStr text bound)).map (fun byte => byte.val) =
+      text.toByteArray.toList.map UInt8.toNat := by
+  rw [Aeneas.Std.toStr, Slice.from_val, List.map_map]
+  rfl
+
+def isEmpty (view : Str) : Result Bool :=
+  .ok (view.val.isEmpty)
+
+def toOwned (view : Str) : Result String :=
+  match decode view with
+  | some text => .ok text
+  | none => .fail .undef
+
+-- A Rust String owns valid UTF-8. The canonical view preserves every byte
+-- and uses the source usize bound rather than the narrower literal helper.
+def ownedBytes (text : String) : List U8 :=
+  text.toByteArray.toList.map fun byte => ⟨⟨byte.toNat, byte.toNat_lt⟩⟩
+
+def borrowOwned (text : String) : Result Str :=
+  if fits : (ownedBytes text).length ≤ Usize.max then
+    .ok (Slice.from (ownedBytes text) fits)
+  else
+    .fail .undef
+
+theorem borrowOwned_bytes {text : String} {view : Str}
+    (accepted : borrowOwned text = .ok view) :
+    view.val.map (fun byte => byte.val) = text.toByteArray.toList.map UInt8.toNat := by
+  unfold borrowOwned at accepted
+  split at accepted
+  · rw [← Result.ok_injective accepted, Slice.from_val, ownedBytes, List.map_map]
+    rfl
+  · exact (fail_not_ok accepted).elim
+
+theorem borrowOwned_accepts {text : String}
+    (fits : text.toByteArray.toList.length ≤ Usize.max) :
+    ∃ view, borrowOwned text = .ok view := by
+  have bound : (ownedBytes text).length ≤ Usize.max := by
+    simpa only [ownedBytes, List.length_map] using fits
+  exact ⟨Slice.from _ bound, by simp only [borrowOwned, dite_eq_left bound]⟩
+
+-- Rust char::is_whitespace uses Unicode White_Space, including NEL and
+-- excluding the BOM. Compare code points explicitly to keep the model pinned.
+def whitespace (c : Char) : Bool :=
+  let n := c.toNat
+  (9 ≤ n && n ≤ 13) || n == 32 || n == 133 || n == 160 || n == 5760 ||
+  (8192 ≤ n && n ≤ 8202) || n == 8232 || n == 8233 || n == 8239 ||
+  n == 8287 || n == 12288
+
+def trimString (text : String) : String :=
+  String.ofList ((text.toList.dropWhile whitespace).reverse.dropWhile whitespace).reverse
+
+def trim (view : Str) : Result Str := do
+  let text ← toOwned view
+  let result := trimString text
+  if bound : result.toByteArray.size ≤ U32.max then
+    .ok (Aeneas.Std.toStr result bound)
+  else
+    .fail .undef
+
+end AeneasBorrowedText
+
+#print axioms AeneasBorrowedText.decode_exact
+#print axioms AeneasBorrowedText.decode_refuses_invalid
+#print axioms AeneasBorrowedText.toStr_values
+
+#print axioms AeneasBorrowedText.borrowOwned_bytes
+#print axioms AeneasBorrowedText.borrowOwned_accepts

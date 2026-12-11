@@ -29,6 +29,10 @@ pub(super) struct CheckedBegin {
 }
 
 impl CheckedBegin {
+    pub(super) fn source(&self) -> &begin::Witness {
+        &self.source
+    }
+
     pub(super) fn verify(
         input: &l::Source,
         records: &RecordContext<'_>,
@@ -55,6 +59,10 @@ pub(super) struct CheckedFinish {
 }
 
 impl CheckedFinish {
+    pub(super) fn source(&self) -> &finish::Witness {
+        &self.source
+    }
+
     pub(super) fn verify(
         input: &l::Source,
         records: &RecordContext<'_>,
@@ -97,9 +105,18 @@ pub(super) struct CheckedKeyboard {
     compare: Host,
     prevent: Host,
     source: keyboard::Witness,
+    leaves: [l::Id; 3],
 }
 
 impl CheckedKeyboard {
+    pub(super) fn source(&self) -> &keyboard::Witness {
+        &self.source
+    }
+
+    pub(super) fn leaves(&self) -> [l::Id; 3] {
+        self.leaves
+    }
+
     pub(super) fn verify(
         input: &l::Source,
         records: &RecordContext<'_>,
@@ -109,6 +126,11 @@ impl CheckedKeyboard {
             app: authority.app,
             event: authority.event,
         };
+        let leaves = [
+            authority.key.def_id,
+            authority.compare.def_id,
+            authority.prevent.def_id,
+        ];
         let source = keyboard::check(input, records, authority)?;
         Ok(Self {
             parent,
@@ -116,6 +138,7 @@ impl CheckedKeyboard {
             compare: Host::new(input, source.compare_host)?,
             prevent: Host::new(input, source.prevent_host)?,
             source,
+            leaves,
         })
     }
 }

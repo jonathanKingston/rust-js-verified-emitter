@@ -1,0 +1,77 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Checked Aeneas event arms</title>
+<p id="result">WAITING</p>
+<div id="app"></div>
+<script type="module">
+import * as events from './checked-combined.mjs';
+import {mount, unmount} from './todo-dom.mjs';
+import {start} from './dom-checked.mjs';
+
+const result = document.querySelector('#result');
+const key = 'todos-rust-llbc';
+const tasks = [
+  {id: 1, completed: false, title: 'first'},
+  {id: 2, completed: true, title: 'second'},
+  {id: 3, completed: false, title: 'third'},
+];
+localStorage.setItem(key, JSON.stringify({version: 1, next_id: 4, tasks}));
+const arms = new Map([[0, events.checked_submit], [1, events.checked_change], [2, events.checked_click]]);
+if (events.checked_double_click) arms.set(3, events.checked_double_click);
+if (events.checked_hash_change) arms.set(6, events.checked_hash_change);
+const seen = [];
+let failure;
+const stop = start(mount, (app, tag, raw) => {
+  try {
+    arms.get(tag)(app, raw);
+    seen.push(tag);
+  } catch (error) {
+    failure = error;
+    throw error;
+  }
+}, unmount);
+try {
+  const readRows = () => [...document.querySelectorAll('.todo-list li')];
+  const stored = () => JSON.parse(localStorage.getItem(key));
+  const check = (ok, detail) => { if (!ok) throw failure ?? new Error(detail); };
+  const send = (target, type) => target.dispatchEvent(new Event(type, {bubbles: true, cancelable: true}));
+  const before = readRows();
+  const input = document.querySelector('.new-todo');
+  input.value = '  café 🦀  ';
+  send(input.form, 'submit');
+  const added = readRows();
+  check(added.length === 4 && before.every((row, i) => row === added[i]) && input.value === '', 'submit');
+  check(stored().tasks[3].title === 'café 🦀' && stored().next_id === 5, 'submit persistence');
+  send(added[0].querySelector('.toggle'), 'change');
+  check(stored().tasks[0].completed, 'toggle');
+  send(added[1].querySelector('.destroy'), 'click');
+  check(stored().tasks.map(task => task.id).join(',') === '1,3,4', 'destroy');
+  send(document.querySelector('.clear-completed'), 'click');
+  check(stored().tasks.map(task => task.id).join(',') === '3,4', 'clear completed');
+  check(readRows().every((row, i) => row === added[i + 2]), 'survivor identity');
+  if (arms.has(6)) {
+    send(readRows()[1].querySelector('.toggle'), 'change');
+    const changed = new Promise(resolve => window.addEventListener('hashchange', resolve, {once: true}));
+    window.location.hash = '#/completed';
+    await changed;
+    const filtered = readRows();
+    check(filtered.length === 1 && filtered[0] === added[3], 'hash filter and survivor identity');
+    check(stored().tasks.length === 2, 'hash did not save a filtered subset');
+  }
+  if (arms.has(3)) {
+    const row = readRows()[0];
+    const beforeEdit = JSON.stringify(stored());
+    send(row.querySelector('label'), 'dblclick');
+    check(readRows()[0] === row && row.classList.contains('editing'), 'DoubleClick editing identity');
+    check(document.activeElement === row.querySelector('.edit'), 'DoubleClick focus');
+    check(JSON.stringify(stored()) === beforeEdit, 'DoubleClick must not write storage');
+  }
+  const expected = arms.has(3) ? '0,1,2,2,1,6,3' : arms.has(6) ? '0,1,2,2,1,6' : '0,1,2,2';
+  check(seen.join(',') === expected, 'original handler tags');
+  result.textContent = `COMBINED PASS ${seen.join(',')}`;
+} catch (error) {
+  result.textContent = 'COMBINED FAIL ' + error.stack;
+} finally {
+  stop();
+}
+</script>

@@ -177,6 +177,31 @@ impl Enums {
         Ok(true)
     }
 
+    /// Join an independently admitted layout by its original declaration and tags.
+    pub(crate) fn bind_existing(&mut self, nominal: l::Id, target: c::EnumId) -> Result<()> {
+        let schema = self
+            .schemas
+            .get(&nominal)
+            .ok_or("missing source enum identity")?;
+        let layout = self
+            .layouts
+            .get(target.0)
+            .ok_or("missing target enum layout")?;
+        if !layout.discriminants.iter().copied().eq(schema
+            .as_ref()
+            .map_err(Clone::clone)?
+            .tags
+            .values()
+            .copied())
+            || self.selected.contains_key(&nominal)
+            || self.selected.values().any(|id| *id == target)
+        {
+            return Err("target enum differs from its original checked discriminants".into());
+        }
+        self.selected.insert(nominal, target);
+        Ok(())
+    }
+
     pub(crate) fn layout(&self, adt: &l::Adt) -> Result<Option<c::EnumId>> {
         let Some(_) = self.schema(adt)? else {
             return Ok(None);

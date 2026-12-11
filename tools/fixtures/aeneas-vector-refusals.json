@@ -1,0 +1,63 @@
+{
+  "scope": "Exact initial vector-stage admission captures; Std missing-unfolding is not a text-equivalence claim; synthetic operation case is not Rust extraction",
+  "base": "af283fa2f905972d83541556b452eeca1e532415",
+  "sourceHashes": {
+    "model": "d9e5700f0c38091ca791e1a0f0ca0e8a13a771c692f8b97fbc96183fef8b49b3",
+    "exporter": "0d6eed3a63f13d0c96e170586b772cc6eebeabfacdb346dac8bc1ef50c81e0b9",
+    "rustFixture": "c3d0c1f8ac33abc4df2f0c338bebcce9c1b354c415621a5703318f3bd5bd7788",
+    "llbc": "2a5c6eeff81ba745016cdc1dfa291989ddab7d54fa2ec23de7d7ca14b99ad9cc",
+    "lean": "4f8f57141631698d78b0248b7be9dbac6b0a63a04ff291264aec903cdeda0570",
+    "synthetic": "73decc3d9ad855009992425fefbd9419d498626eb06c932c4689d66a59e20899"
+  },
+  "cases": {
+    "vector_parameter": {
+      "status": 1,
+      "signal": null,
+      "error": null,
+      "stdout": "",
+      "stderr": "uncaught exception: functional vector parameters require a separate decoder\n"
+    },
+    "nested_vector": {
+      "status": 1,
+      "signal": null,
+      "error": null,
+      "stdout": "",
+      "stderr": "uncaught exception: unsupported functional vector element type\n"
+    },
+    "unit_vector": {
+      "status": 1,
+      "signal": null,
+      "error": null,
+      "stdout": "",
+      "stderr": "uncaught exception: unsupported functional vector element type\n"
+    },
+    "pointer_vector": {
+      "status": 1,
+      "signal": null,
+      "error": null,
+      "stdout": "",
+      "stderr": "uncaught exception: unsupported or erased nominal functional type: Aeneas.Std.Usize\n"
+    },
+    "product_vector": {
+      "status": 1,
+      "signal": null,
+      "error": null,
+      "stdout": "",
+      "stderr": "uncaught exception: public product signatures are outside current admission\n"
+    },
+    "text_comparison": {
+      "status": 1,
+      "signal": null,
+      "error": null,
+      "stdout": "",
+      "stderr": "uncaught exception: source has no unfolding theorem\n"
+    },
+    "synthetic_comparison": {
+      "status": 1,
+      "signal": null,
+      "error": null,
+      "stdout": "",
+      "stderr": "uncaught exception: functional string/vector operations require separate lowering\n"
+    }
+  }
+}

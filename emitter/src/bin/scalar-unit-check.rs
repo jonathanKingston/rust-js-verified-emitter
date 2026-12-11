@@ -60,6 +60,16 @@ fn record_json(
         }
     })
 }
+fn parse_hex(hex: &str, malformed: &'static str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    if hex.len() % 2 != 0 || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err(malformed.into());
+    }
+    Ok((0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16))
+        .collect::<Result<Vec<_>, _>>()?)
+}
+
 // Preserve the legacy u32 parser. Newly admitted widths retain their exact
 // unsigned value for Core range checks under the explicit pointer profile.
 fn parse_argument(ty: &Type, text: &str) -> Result<Value, Box<dyn std::error::Error>> {
@@ -77,20 +87,22 @@ fn parse_argument(ty: &Type, text: &str) -> Result<Value, Box<dyn std::error::Er
             let hex = text
                 .strip_prefix("hex:")
                 .ok_or("byte slice argument requires hex: prefix")?;
-            if hex.len() % 2 != 0 || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
-                return Err("malformed byte slice hexadecimal argument".into());
-            }
-            let bytes = (0..hex.len())
-                .step_by(2)
-                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16))
-                .collect::<Result<Vec<_>, _>>()?;
-            Value::bytes(bytes)
+            Value::bytes(parse_hex(hex, "malformed byte slice hexadecimal argument")?)
         }
         Type::Bool => Value::Bool(text.parse()?),
         Type::Unit if text == "unit" => Value::Unit,
         _ => return Err("unsupported diagnostic argument".into()),
     })
 }
+fn parse_borrowed_text(text: &str) -> Result<Value, Box<dyn std::error::Error>> {
+    let hex = text
+        .strip_prefix("str:")
+        .ok_or("string slice argument requires str: prefix")?;
+    let bytes = parse_hex(hex, "malformed string slice hexadecimal argument")?;
+    u32::try_from(bytes.len())?;
+    Ok(Value::Str(String::from_utf8(bytes)?.into()))
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let [frontend, input, manifest]: [String; 3] = env::args()
         .skip(1)
@@ -116,7 +128,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .parameters
             .iter()
             .zip(fields)
-            .map(|(ty, text)| parse_argument(ty, text))
+            .map(|(ty, text)| {
+                if *ty == Type::Str && unit.boundary() == core_ir::Boundary::CheckedRustText {
+                    parse_borrowed_text(text)
+                } else {
+                    parse_argument(ty, text)
+                }
+            })
             .collect::<Result<Vec<_>, _>>()?;
         match unit.execute(FunctionId(id), &arguments, 100_000) {
             Ok(Value::Array(_)) => return Err("arrays require a separate diagnostic ABI".into()),

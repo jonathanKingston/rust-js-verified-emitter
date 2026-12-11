@@ -102,7 +102,7 @@ def verify_browser(chrome, no_sandbox, profile):
 
 
 @timed("shared TodoMVC browser")
-def verify_shared_todo_browser(chrome, no_sandbox, fixture):
+def verify_shared_todo_browser(chrome, no_sandbox, fixture, frontend="llbc"):
     fixture = fixture.resolve()
     report = json.loads((fixture / "build.json").read_text())
     files = report.get("files", {})
@@ -111,7 +111,10 @@ def verify_shared_todo_browser(chrome, no_sandbox, fixture):
                 "browser/todo/index.html", "app-abi/fixture.html", "app-abi/subject.html",
                 "app-abi/fixture.mjs", "app-abi/assertions.mjs"}
     revision = (ROOT / "tools/fixtures/original-todo-revision").read_text().strip()
-    if report.get("complete") is not True or report.get("revision") != revision or not required <= files.keys():
+    if frontend == "aeneas":
+        required.update(("app-abi/host-throw.html", "app-abi/host-throw.mjs"))
+    if (report.get("complete") is not True or report.get("revision") != revision
+            or report.get("frontend", "llbc") != frontend or not required <= files.keys()):
         raise SystemExit(f"Incomplete shared TodoMVC browser fixture at {fixture}")
     for name, expected in files.items():
         path = (fixture / name).resolve()
@@ -129,10 +132,13 @@ def verify_shared_todo_browser(chrome, no_sandbox, fixture):
         thread.start()
         try:
             flags = ["--no-sandbox"] if no_sandbox else []
-            for path, expected, directory in [
+            documents = [
                 ("/browser/todo/test.html", "TODO BROWSER PASS", "ordinary"),
                 ("/app-abi/fixture.html", "APP ABI PASS", "abi"),
-            ]:
+            ]
+            if frontend == "aeneas":
+                documents.append(("/app-abi/host-throw.html", "UNMOUNT HOST THROW PASS", "host-throw"))
+            for path, expected, directory in documents:
                 url = f"http://127.0.0.1:{server.server_port}{path}"
                 subprocess.run(["node", ROOT / "tools/browser_completion.mjs", chrome, url,
                                 expected, "WAITING", evidence / directory, "--activate-page", *flags],
@@ -142,7 +148,7 @@ def verify_shared_todo_browser(chrome, no_sandbox, fixture):
         finally:
             server.shutdown()
             thread.join()
-    print(f"Chromium passed the original TodoMVC browser replay and all 13 ABI comparisons "
+    print(f"Chromium passed the original {frontend} TodoMVC browser replay and all 13 ABI comparisons "
           f"against the existing emitter. CDP evidence at {evidence}", flush=True)
 
 
@@ -650,6 +656,8 @@ def main():
     parser.add_argument("--chrome", required=True)
     parser.add_argument("--chrome-no-sandbox", action="store_true")
     parser.add_argument("--timings-json", type=Path, help="write wall-clock diagnostics, including on failure")
+    parser.add_argument("--aeneas-todo", action="store_true",
+                        help="regenerate and check the original opt-in Aeneas browser app")
     args = parser.parse_args()
     try:
         with TIMINGS.stage("full verification"):
@@ -670,8 +678,14 @@ def verify_all(args):
     shared_todo_runs = ROOT / "target/browser-fixtures/todo-shared-llbc"
     shared_todo_runs.mkdir(parents=True, exist_ok=True)
     shared_todo = Path(tempfile.mkdtemp(prefix="run-", dir=shared_todo_runs))
-    run(["bash", "tools/build.sh", args.aeneas_dir.resolve()],
-        env={**os.environ, "LLBC_TODO_SHARED_BROWSER_OUTPUT": str(shared_todo)})
+    build_env = {**os.environ, "LLBC_TODO_SHARED_BROWSER_OUTPUT": str(shared_todo)}
+    if args.aeneas_todo:
+        aeneas_runs = ROOT / "target/browser-fixtures/todo-shared-aeneas"
+        aeneas_runs.mkdir(parents=True, exist_ok=True)
+        aeneas_todo = Path(tempfile.mkdtemp(prefix="run-", dir=aeneas_runs))
+        build_env.update(AENEAS_TODO_SHARED_BROWSER_OUTPUT=str(aeneas_todo / "browser"),
+                         AENEAS_TODO_PROOF_OUTPUT=str(aeneas_todo / "proof"))
+    run(["bash", "tools/build.sh", args.aeneas_dir.resolve()], env=build_env)
     print("Lean checked scalar emission, LLBC checked addition, scalar branching, Rust model proofs, "
           "the counter JavaScript translation certificate, and the DOM boundary model.", flush=True)
     run(["node", "tools/verify_core_arrays.mjs"])
@@ -738,6 +752,8 @@ def verify_all(args):
         verify_records(bundle, native_env, temp)
         verify_browser(args.chrome, args.chrome_no_sandbox, temp / "profile")
         verify_shared_todo_browser(args.chrome, args.chrome_no_sandbox, shared_todo)
+        if args.aeneas_todo:
+            verify_shared_todo_browser(args.chrome, args.chrome_no_sandbox, aeneas_todo / "browser", "aeneas")
 
 
 if __name__ == "__main__":

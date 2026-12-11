@@ -1,5 +1,5 @@
 //! Declaration text for an admitted shared unit. Runtime JS remains Oxc built.
-use core_ir::{CompilationUnit, ExternalType, RecordAccess, Type, UInt};
+use core_ir::{Boundary, CompilationUnit, ExternalType, RecordAccess, Type, UInt};
 use std::collections::BTreeSet;
 pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
     for export in unit.exports() {
@@ -56,6 +56,9 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
                     }) = t
                 {
                     return Ok(format!("p{index}: {}", ty(Type::Record(*record))?));
+                }
+                if *t == Type::Str && unit.boundary() == Boundary::CheckedRustText {
+                    return Ok(format!("p{index}: string"));
                 }
                 if !matches!(t, Type::UInt(_) | Type::Bool | Type::ByteSlice) {
                     return Err("public declaration requires admitted scalar parameters".into());

@@ -5,6 +5,8 @@ use core_ir::{
 };
 use serde::Deserialize;
 use std::collections::BTreeSet;
+
+pub mod aeneas_live;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ExportSpec {
@@ -15,6 +17,7 @@ struct ExportSpec {
 #[serde(rename_all = "snake_case")]
 enum BoundarySpec {
     CheckedRustScalars,
+    CheckedRustText,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -51,7 +54,8 @@ pub struct HostTargets {
     pub wire_fields: Vec<WireFieldMapping>,
     pub external: Option<ExternalAbi>,
 }
-pub(crate) struct Program {
+/// Raw frontend output. Close and validate it before target generation.
+pub struct Program {
     pub functions: Vec<core_ir::Function>,
     pub records: Vec<core_ir::RecordLayout>,
     pub enums: Vec<core_ir::EnumLayout>,
@@ -73,6 +77,29 @@ pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<Compilat
         _ => return Err("unknown scalar frontend".into()),
     };
     close_program(program, profile, manifest, vec![], None)
+}
+
+/// Link Aeneas's typed opaque calls using the pinned original source
+/// declarations and the caller's generated host table.
+pub fn compile_hosted_aeneas(
+    input: &[u8],
+    manifest: &[u8],
+    authorized: &[u8],
+) -> Result<(CompilationUnit, HostTargets), String> {
+    let manifest = checked_manifest(manifest)?;
+    let artifacts = manifest
+        .source_artifacts
+        .as_ref()
+        .ok_or("hosted Aeneas requires source_artifacts")?;
+    let profile = aeneas_core::source_profile(input, Some(artifacts))?;
+    let source: llbc::Source = serde_json::from_str(&artifacts.llbc)
+        .map_err(|error| format!("Aeneas host source artifact: {error}"))?;
+    let (program, capabilities, targets) =
+        aeneas_core::lower_hosted_program(input, &manifest.roots, &source, authorized)?;
+    Ok((
+        close_program(program, profile, manifest, capabilities, None)?,
+        targets,
+    ))
 }
 
 /// Compile against the caller's authorized, generated host boundary table.
@@ -162,6 +189,9 @@ fn checked_llbc(
     input: &[u8],
     manifest: &Manifest,
 ) -> Result<(llbc::Source, core_ir::PointerWidth), String> {
+    if matches!(manifest.boundary, BoundarySpec::CheckedRustText) {
+        return Err("borrowed text boundary requires Aeneas".into());
+    }
     if manifest.source_artifacts.is_some() {
         return Err("LLBC does not accept Aeneas source_artifacts".into());
     }
@@ -186,6 +216,7 @@ fn close_program(
 ) -> Result<CompilationUnit, String> {
     let boundary = match manifest.boundary {
         BoundarySpec::CheckedRustScalars => Boundary::CheckedRustScalars,
+        BoundarySpec::CheckedRustText => Boundary::CheckedRustText,
     };
     if manifest
         .exports
@@ -202,6 +233,17 @@ fn close_program(
             function: FunctionId(e.function),
         })
         .collect();
+    validate_program(program, profile, boundary, exports, capabilities, external)
+}
+
+fn validate_program(
+    program: Program,
+    profile: core_ir::PointerWidth,
+    boundary: Boundary,
+    exports: Vec<Export>,
+    capabilities: Vec<HostCapability>,
+    external: Option<ExternalAbi>,
+) -> Result<CompilationUnit, String> {
     if let Some(external) = external {
         CompilationUnit::validate_with_external_hosts(
             program.functions,

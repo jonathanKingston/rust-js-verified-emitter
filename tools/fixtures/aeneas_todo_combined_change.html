@@ -1,0 +1,54 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Checked original Aeneas Change arm</title>
+<p id="result">WAITING</p>
+<div id="app"></div>
+<script type="module">
+import {checked_change} from './checked-change.mjs';
+import {mount, unmount} from './todo-dom.mjs';
+import {start} from './dom-checked.mjs';
+
+const result = document.querySelector('#result');
+const key = 'todos-rust-llbc';
+const tasks = [
+  {id: 1, completed: false, title: 'café 🦀'},
+  {id: 4294967294, completed: true, title: 'second'},
+];
+localStorage.setItem(key, JSON.stringify({version: 1, next_id: 4294967295, tasks}));
+let count = 0;
+const stop = start(mount, (app, tag, raw) => {
+  if (tag !== 1) throw new Error(`unexpected event tag ${tag}`);
+  checked_change(app, raw);
+  count++;
+}, unmount);
+try {
+  const rows = [...document.querySelectorAll('.todo-list li')];
+  const all = document.querySelector('.toggle-all');
+  const first = rows[0].querySelector('.toggle');
+  const last = rows[1].querySelector('.toggle');
+  for (const [input, checked, expected] of [
+    [all, true, [true, true]], [all, false, [false, false]],
+    [first, true, [true, false]], [last, true, [true, true]], [first, false, [false, true]],
+  ]) {
+    input.checked = checked;
+    input.dispatchEvent(new Event('change', {bubbles: true}));
+    const updated = [...document.querySelectorAll('.todo-list li')];
+    const stored = JSON.parse(localStorage.getItem(key));
+    if (updated.length !== 2 || rows.some((row, i) => updated[i] !== row)
+        || rows.some((row, i) => row.classList.contains('completed') !== expected[i])
+        || rows.some((row, i) => row.querySelector('.toggle').checked !== expected[i])
+        || document.querySelector('.todo-count strong').textContent !== String(expected.filter(done => !done).length)
+        || stored.version !== 1 || stored.next_id !== 4294967295 || stored.tasks.length !== 2
+        || stored.tasks.some((task, i) => task.id !== tasks[i].id || task.title !== tasks[i].title
+             || task.completed !== expected[i])) {
+      throw new Error('Change changed row identity, counters, titles, or persistence');
+    }
+  }
+  if (count !== 5) throw new Error('incomplete dispatch');
+  result.textContent = 'CHANGE PASS: 2 Set All and 3 individual changes';
+} catch (error) {
+  result.textContent = 'CHANGE FAIL: ' + error.stack;
+} finally {
+  stop();
+}
+</script>

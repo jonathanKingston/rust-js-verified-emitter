@@ -1,5 +1,6 @@
 //! Lower the witnessed title edit on the captured external Model.
-use super::{Effects, RO, RW, Result, U32, call, edge, host, instruction, word};
+use super::{Effects, RO, RW, U32, call, edge, host, instruction, word};
+type Result<T> = std::result::Result<T, String>;
 use crate::{llbc as l, scalar_core::owned_text::projected_mut::edits::model_title::Witness};
 use core_ir as c;
 use std::collections::BTreeMap;
@@ -7,7 +8,7 @@ use std::collections::BTreeMap;
 const BOOL: c::Type = c::Type::Bool;
 const STR: c::Type = c::Type::Str;
 
-pub(super) fn lower(
+pub(crate) fn lower(
     witness: &Witness,
     layouts: &BTreeMap<l::Id, c::RecordId>,
     (app, editing_field): (c::RecordId, usize),

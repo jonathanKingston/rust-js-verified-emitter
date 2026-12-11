@@ -1,5 +1,6 @@
 //! Core bodies for the checked external removal and toggle schedules.
-use super::{Effects, RO, RW, Result, U32, edge, host, instruction, word};
+use super::{Effects, RO, RW, U32, edge, host, instruction, word};
+type Result<T> = std::result::Result<T, String>;
 use crate::{
     llbc as l,
     scalar_core::vectors::bounded_map::indexed_removal::{
@@ -163,7 +164,7 @@ fn parameters<const N: usize>(ids: [usize; N], types: [c::Type; N]) -> Vec<(c::V
     ids.into_iter().map(c::ValueId).zip(types).collect()
 }
 
-pub(super) fn lower_clear(
+pub(crate) fn lower_clear(
     witness: &Clear,
     layouts: &BTreeMap<l::Id, c::RecordId>,
     effects: &mut Effects<'_>,
@@ -237,7 +238,7 @@ pub(super) fn lower_clear(
     })
 }
 
-pub(super) fn lower_change(
+pub(crate) fn lower_change(
     witness: &Change,
     layouts: &BTreeMap<l::Id, c::RecordId>,
     id: c::Type,
@@ -390,7 +391,7 @@ pub(super) fn lower_change(
     })
 }
 
-pub(super) fn lower_wrapper(
+pub(crate) fn lower_wrapper(
     witness: &Wrapper,
     model: c::RecordId,
     change: c::FunctionId,

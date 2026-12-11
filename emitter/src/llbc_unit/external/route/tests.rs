@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    llbc_host_capabilities,
+    llbc as l, llbc_host_capabilities,
     scalar_core::{RecordContext, fieldless_enums, owned_text},
 };
 use backend_js::{CheckedExternalTargets, HostImport};
@@ -89,19 +89,18 @@ fn emitted(sites: &hash_change::Sites, profile: c::PointerWidth) -> String {
     let route = route(
         &sites.routing,
         MODEL,
-        &BTreeMap::from([(sites.routing.enum_type, FILTER)]),
-        &BTreeMap::from([
-            (sites.routing.producer_host, hash),
-            (sites.routing.comparison_hosts[0], equal),
-            (sites.routing.comparison_hosts[1], equal),
-        ]),
+        FILTER,
+        [
+            RouteCall::Host(hash),
+            RouteCall::Host(equal),
+            RouteCall::Host(equal),
+        ],
         &mut Effects {
             function: ROUTE,
             capabilities: &mut capabilities,
             abi: &mut abi,
         },
-    )
-    .unwrap();
+    );
     let arm = clear_and_route(
         sites,
         APP,

@@ -83,6 +83,14 @@ repeatable verification recipe, not a hermetic or bit-reproducible OS image.
   TypeScript declarations, the original browser replay, and matching
   observations for 13 named ABI controls. The production browser check above
   continues to build and run the current checkout.
+- The opt-in Aeneas TodoMVC gate uses that same archived revision and Charon
+  output. It regenerates Lean with the pinned Aeneas release and applies the
+  fixture's exact printer and borrowed-text linkage patches. The gate kernel
+  checks the mount closure, stable storage role, event roles, and ordered drain
+  witnesses, including byte and source forgery controls. It then emits all three
+  exports, checks repeatable JavaScript and declarations, and runs the original
+  Chromium replay, 13 ABI comparisons, and a listener host-exception check.
+  Reports and browser receipts are kept with the CI artifact.
 - Unsupported Rust remainder rejected by the emitter.
 - A real Chromium DOM, npm formatter import, both counter bounds, explicit and
   bounds-check panic paths, and counter clicks after the next event-loop turn.
@@ -109,7 +117,7 @@ source /path/to/empty-toolchain-folder/env.sh
 bash tools/lint_rust.sh
 npm ci --include=dev
 python3 tools/prepare_proof.py "$AENEAS_DIR"
-python3 tools/verify.py --aeneas-dir "$AENEAS_DIR" --chrome "$CHROME" --chrome-no-sandbox
+python3 tools/verify.py --aeneas-dir "$AENEAS_DIR" --chrome "$CHROME" --chrome-no-sandbox --aeneas-todo
 git diff --exit-code -- proof/generated
 ```
 

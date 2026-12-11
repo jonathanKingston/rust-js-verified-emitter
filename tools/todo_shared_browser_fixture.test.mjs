@@ -86,3 +86,20 @@ test("rejects a different source revision before publishing the browser fixture"
     { message: "Shared TodoMVC source revision differs from its pin" });
   await assert.rejects(readFile(join(output, "build.json")), { code: "ENOENT" });
 });
+
+test("Aeneas browser staging requires its own exact module and host-failure fixture", async t => {
+  const { app, staged, output, put } = await fixture(t);
+  await put(staged, "todo-shared-aeneas/roots.json", "Aeneas proof receipt\n");
+  await assert.rejects(stageSharedTodo(app, staged, output, "aeneas"), { code: "ENOENT" });
+  for (const name of ["host-throw.html", "host-throw.mjs"])
+    await put(app, "tools/fixtures/todo-app-abi/" + name, name + "\n");
+  for (const generation of ["first", "repeat"])
+    for (const name of ["todo-dom.mjs", "todo-dom.d.mts"])
+      await put(staged, "todo-shared-aeneas/" + generation + "/" + name, name + " aeneas\n");
+  await stageSharedTodo(app, staged, output, "aeneas");
+  const report = JSON.parse(await readFile(join(output, "build.json"), "utf8"));
+  assert.equal(report.frontend, "aeneas");
+  assert.ok(report.files["app-abi/host-throw.html"]);
+  assert.ok(report.files["app-abi/host-throw.mjs"]);
+  assert.equal(await readFile(join(output, "dist/todo-dom.mjs"), "utf8"), "todo-dom.mjs aeneas\n");
+});
