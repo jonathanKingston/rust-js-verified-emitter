@@ -145,6 +145,9 @@ time (
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/private-reborrow.llbc" \
         -- --crate-name=private_reborrow_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_private_reborrow_fixture.rs
     rustc --edition=2024 -C overflow-checks=on tools/llbc_private_reborrow_native.rs -o "$staged/private-reborrow-native"
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/disjoint-loans.llbc" \
+        -- --crate-name=llbc_disjoint_loans_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_disjoint_loans_fixture.rs
+    rustc --edition=2024 -C overflow-checks=on tools/llbc_disjoint_loans_native.rs -o "$staged/disjoint-loans-native"
     cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter"
     node tools/verify_llbc_vector_length.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/scalar-unit-check" "$staged/vector-length-host.llbc" "$staged/vector-length-native" "$staged"
@@ -157,6 +160,10 @@ time (
     node tools/verify_llbc_private_reborrow.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/examples/private-reborrow-reference" "$staged/private-reborrow.llbc" \
         "$staged/private-reborrow-native" "$staged"
+    cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" --example disjoint-loans-reference
+    node tools/verify_llbc_disjoint_loans.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/examples/disjoint-loans-reference" "$staged/disjoint-loans.llbc" \
+        "$staged/disjoint-loans-native" "$staged"
     cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" --example primitive-host-reference
     cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" --example wire-view-reference
     node tools/verify_llbc_wire_views.mjs "$app/target/emitter/debug/scalar-unit-emit" \
