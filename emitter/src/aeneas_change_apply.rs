@@ -115,6 +115,13 @@ impl RegistryApply {
         files: SourceFiles<'_>,
         registry: &mut Registry<'_>,
     ) -> Result<LinkedChange<'a>, String> {
+        let selectors = ["TodoMvcModel.matches", "TodoMvcModel.target_id"];
+        if selectors
+            .iter()
+            .any(|name| registry.declarations.contains_key(*name))
+        {
+            return Err("Aeneas Change selector declaration is already enrolled".into());
+        }
         let functions = registry.program.functions.len();
         let caps = registry.capabilities.len();
         let imports = registry.targets.imports.len();
@@ -122,9 +129,13 @@ impl RegistryApply {
         let result = (|| {
             let helpers = helpers::append(change, replay, files, registry)?;
             let apply = self.resolve_change_target(change, registry)?;
+            let selector_ids = [helpers.matches, helpers.target];
             let event_constructor = helpers.event;
             let function =
                 crate::llbc_unit::append_change(change, files, helpers, apply, registry)?;
+            registry
+                .declarations
+                .extend(selectors.into_iter().map(str::to_owned).zip(selector_ids));
             Ok(LinkedChange {
                 arm: BoundArm {
                     source: change.arm(),
@@ -157,7 +168,7 @@ impl RegistryApply {
         Ok(function)
     }
 
-    pub(crate) fn resolve_submit_target(
+    pub(crate) fn resolve_registry_target(
         &self,
         files: SourceFiles<'_>,
         (app, model, model_field): (c::RecordId, c::RecordId, usize),
@@ -168,7 +179,7 @@ impl RegistryApply {
                 != (app, model, model_field)
         {
             return Err(
-                "Aeneas Submit needs the original borrowed Apply for its App and Model".into(),
+                "Aeneas event needs the original borrowed Apply for its App and Model".into(),
             );
         }
         self.checked_function(registry)

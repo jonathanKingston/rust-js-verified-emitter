@@ -109,7 +109,7 @@ pub(crate) fn append_submit(
         .copied()
         .ok_or(SOURCE)?;
     let apply =
-        apply.resolve_submit_target(files, (app, model, sites.reservation.field), registry)?;
+        apply.resolve_registry_target(files, (app, model, sites.reservation.field), registry)?;
     let mut abi = registry.targets.external.clone().ok_or(SOURCE)?;
     let query = approved
         .iter()

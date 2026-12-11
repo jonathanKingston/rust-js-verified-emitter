@@ -1,0 +1,207 @@
+use super::*;
+use crate::{
+    aeneas_apply, aeneas_click,
+    aeneas_event_prefix::{Arm, BoundArm, Role},
+    aeneas_indexed_removal, aeneas_submit,
+};
+
+fn append_submit<'a>(
+    dispatch: &'a aeneas_event_prefix::CheckedDispatch,
+    apply: &RegistryApply,
+    files: SourceFiles<'_>,
+    registry: &mut Registry<'_>,
+) -> BoundArm<'a> {
+    let role = input("AENEAS_SUBMIT_ROLE");
+    let trusted_role = input("AENEAS_SUBMIT_ROLE_TRUSTED");
+    let hosts = input("AENEAS_SUBMIT_HOSTS");
+    let trusted_hosts = input("AENEAS_SUBMIT_HOSTS_TRUSTED");
+    aeneas_submit::append(
+        dispatch,
+        Replay {
+            witness: &role,
+            trusted: &trusted_role,
+        },
+        Replay {
+            witness: &hosts,
+            trusted: &trusted_hosts,
+        },
+        apply,
+        files,
+        registry,
+    )
+    .unwrap()
+}
+
+fn assert_dispatch_controls(
+    dispatch: &aeneas_event_prefix::CheckedDispatch,
+    registry: &mut Registry<'_>,
+    arms: &[BoundArm<'_>],
+) {
+    let refuse = |registry: &mut Registry<'_>, arms: &[BoundArm<'_>]| {
+        let before = registry.program.functions.len();
+        let result = dispatch.append_to(registry, arms).unwrap_err();
+        assert_eq!(registry.program.functions.len(), before);
+        assert!(!registry.declarations.contains_key(dispatch.declaration()));
+        assert!(
+            !registry
+                .targets
+                .external
+                .as_ref()
+                .unwrap()
+                .roots
+                .contains(&c::FunctionId(before))
+        );
+        result
+    };
+    assert_eq!(
+        refuse(registry, arms),
+        "Aeneas dispatch requires every independently checked live arm"
+    );
+    let bind = |i: usize| BoundArm {
+        source: arms[i].source,
+        function: arms[i].function,
+    };
+    let invalid = "invalid private Aeneas live arm binding";
+    assert_eq!(refuse(registry, &[bind(0), bind(0)]), invalid);
+    assert_eq!(
+        refuse(
+            registry,
+            &[
+                bind(0),
+                BoundArm {
+                    source: arms[1].source,
+                    function: arms[0].function
+                }
+            ]
+        ),
+        invalid
+    );
+    let role = |tag, literal| Arm {
+        tag,
+        constructor: arms[0].source.constructor.clone(),
+        role: match &arms[0].source.role {
+            Role::Direct { callee, .. } => Role::Direct {
+                callee: callee.clone(),
+                literal,
+            },
+            _ => panic!("original direct action"),
+        },
+    };
+    let unknown = role(u32::MAX, None);
+    let mutated = role(arms[0].source.tag, Some(false));
+    for forged in [&unknown, &mutated] {
+        assert_eq!(
+            refuse(
+                registry,
+                &[BoundArm {
+                    source: forged,
+                    function: arms[0].function
+                }]
+            ),
+            invalid
+        );
+    }
+    let test_id = arms[0].function;
+    let result = registry.program.functions[test_id.0].result;
+    registry.program.functions[test_id.0].result = c::Type::Bool;
+    assert_eq!(refuse(registry, &[bind(0)]), invalid);
+    registry.program.functions[test_id.0].result = result;
+}
+
+#[test]
+#[ignore = "requires pinned unchanged Aeneas and independently checked live Click/Submit/Change inputs"]
+fn existing_click_joins_submit_and_change() {
+    with_live_change(|change, files, mut registry, live_apply, linked_change| {
+        let dispatch = change.checked_dispatch();
+        let submit = append_submit(dispatch, &live_apply, files, &mut registry);
+        let live = input("AENEAS_LIVE_APPLY_WITNESS");
+        let apply = aeneas_apply::prepare(&live, &live, files).unwrap();
+        let removal_bytes = input("AENEAS_COMBINED_REMOVAL_WITNESS");
+        let removal = aeneas_indexed_removal::prepare(
+            &removal_bytes,
+            &removal_bytes,
+            aeneas_set_all::SourceFiles {
+                lean: files.lean,
+                llbc: files.llbc,
+                lean_object: files.lean_object,
+            },
+        )
+        .unwrap();
+        let click = input("AENEAS_COMBINED_CLICK_WITNESS");
+        let trusted = input("AENEAS_COMBINED_CLICK_TRUSTED");
+        let mut wrong: Value = serde_json::from_slice(&click).unwrap();
+        wrong["targetId"] = json!("TodoMvcModel.matches");
+        let wrong = serde_json::to_vec(&wrong).unwrap();
+        assert!(
+            aeneas_click::prepare(&wrong, &trusted, files, dispatch, &apply, &removal).is_err()
+        );
+        assert!(aeneas_click::prepare(&wrong, &wrong, files, dispatch, &apply, &removal).is_err());
+        let click =
+            aeneas_click::prepare(&click, &trusted, files, dispatch, &apply, &removal).unwrap();
+        let before = registry.program.functions.len();
+        let capabilities = registry.capabilities.len();
+        let matches = registry.declarations["TodoMvcModel.matches"];
+        let target = registry.declarations["TodoMvcModel.target_id"];
+        registry
+            .declarations
+            .insert("TodoMvcModel.matches".into(), target);
+        assert!(
+            click
+                .append_with_live_apply(&mut registry, &live_apply, &removal, files)
+                .is_err()
+        );
+        assert_eq!(registry.program.functions.len(), before);
+        assert_eq!(registry.capabilities.len(), capabilities);
+        registry
+            .declarations
+            .insert("TodoMvcModel.matches".into(), matches);
+        // The selector helper identities already checked into this registry
+        // must not be silently overwritten by a second source enrollment.
+        let changes = input("AENEAS_CHANGE_HELPERS_IR");
+        let change_trusted = input("AENEAS_CHANGE_HELPERS_TRUSTED");
+        assert!(
+            live_apply
+                .append_change(
+                    change,
+                    Replay {
+                        witness: &changes,
+                        trusted: &change_trusted
+                    },
+                    files,
+                    &mut registry
+                )
+                .is_err()
+        );
+        assert_eq!(registry.declarations["TodoMvcModel.matches"], matches);
+        assert_eq!(registry.declarations["TodoMvcModel.target_id"], target);
+        let clicked = click
+            .append_with_live_apply(&mut registry, &live_apply, &removal, files)
+            .unwrap();
+        let functions = [
+            submit.function,
+            linked_change.arm.function,
+            clicked.function,
+        ];
+        println!(
+            "Submit {}, Change {}, Click {}, borrowed Apply {}",
+            functions[0].0, functions[1].0, functions[2].0, live_apply.function.0
+        );
+        assert_dispatch_controls(
+            dispatch,
+            &mut registry,
+            &[submit, linked_change.arm, clicked],
+        );
+        emit_arm_probes(
+            registry,
+            &[
+                ("checked_submit", functions[0]),
+                ("checked_change", functions[1]),
+                ("checked_click", functions[2]),
+            ],
+            linked_change.event_constructor,
+            live_apply.layout.app,
+            "checked-combined",
+            PathBuf::from(env::var_os("AENEAS_COMBINED_OUTPUT").unwrap()),
+        );
+    });
+}

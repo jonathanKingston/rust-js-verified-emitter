@@ -4,36 +4,7 @@ use crate::{aeneas_event_prefix::BoundArm, aeneas_submit};
 #[test]
 #[ignore = "requires the pinned mount, Change, Submit and live Apply Aeneas artifacts"]
 fn original_submit_joins_the_change_registry() {
-    with_mounted_change(|change, files, mut registry| {
-        let change_role = input("AENEAS_CHANGE_APPLY_WITNESS");
-        let apply_role = input("AENEAS_LIVE_APPLY_WITNESS");
-        let apply = append_registry(
-            Replay {
-                witness: &change_role,
-                trusted: &change_role,
-            },
-            Replay {
-                witness: &apply_role,
-                trusted: &apply_role,
-            },
-            change,
-            files,
-            &mut registry,
-        )
-        .unwrap();
-        let change_bytes = input("AENEAS_CHANGE_HELPERS_IR");
-        let change_trusted = input("AENEAS_CHANGE_HELPERS_TRUSTED");
-        let linked_change = apply
-            .append_change(
-                change,
-                Replay {
-                    witness: &change_bytes,
-                    trusted: &change_trusted,
-                },
-                files,
-                &mut registry,
-            )
-            .unwrap();
+    with_live_change(|change, files, mut registry, apply, linked_change| {
         let dispatch = change.checked_dispatch();
         let role = input("AENEAS_SUBMIT_ROLE");
         let role_trusted = input("AENEAS_SUBMIT_ROLE_TRUSTED");

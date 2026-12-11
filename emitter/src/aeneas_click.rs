@@ -1,6 +1,7 @@
 //! Join the exact Aeneas Click arm to shared live removal and Apply.
 use crate::{
     aeneas_apply::CheckedApply,
+    aeneas_change_apply::RegistryApply,
     aeneas_core::qualified_rust_path,
     aeneas_drain::{LayoutTables, SourceFiles},
     aeneas_event_prefix::{Arm, BoundArm, CheckedDispatch, Role},
@@ -122,6 +123,49 @@ pub fn prepare<'a>(
 }
 
 impl<'a> CheckedClick<'a> {
+    /// Enroll Click into the registry shared with the other checked arms.
+    /// The original Apply declaration still names the owned mount function.
+    pub fn append_with_live_apply(
+        &self,
+        registry: &mut Registry<'_>,
+        apply: &RegistryApply,
+        removal: &CheckedIndexedRemoval,
+        files: SourceFiles<'_>,
+    ) -> Result<BoundArm<'a>, String> {
+        if !self.plan.artifacts.matches(files)
+            || removal.declaration() != self.plan.remove
+            || removal.clear_declaration() != self.plan.clear
+            || removal
+                .source_change(aeneas_set_all::SourceFiles {
+                    lean: files.lean,
+                    lean_object: files.lean_object,
+                    llbc: files.llbc,
+                })?
+                .model
+                != self.source.model
+        {
+            return Err(SOURCE.into());
+        }
+        let layout = self.apply.live_layout(registry)?;
+        let target = apply.resolve_registry_target(
+            files,
+            (layout.app, layout.model, layout.model_field),
+            registry,
+        )?;
+        let functions = registry.program.functions.len();
+        let capabilities = registry.capabilities.len();
+        let abi = registry.targets.external.clone();
+        let result = removal
+            .append_to(registry)
+            .and_then(|removal| self.append_to(registry, target, removal));
+        if result.is_err() {
+            registry.program.functions.truncate(functions);
+            registry.capabilities.truncate(capabilities);
+            registry.targets.external = abi;
+        }
+        result
+    }
+
     /// Enroll the Click body using ordinary certified Aeneas selectors and
     /// private live operations already enrolled by this compilation.
     pub fn append_to(

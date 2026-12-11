@@ -278,6 +278,49 @@ fn with_mounted_change(run: impl FnOnce(&CheckedChangeSetAll<'_>, SourceFiles<'_
     });
 }
 
+fn with_live_change(
+    run: impl FnOnce(
+        &CheckedChangeSetAll<'_>,
+        SourceFiles<'_>,
+        Registry<'_>,
+        RegistryApply,
+        LinkedChange<'_>,
+    ),
+) {
+    with_mounted_change(|change, files, mut registry| {
+        let change_role = input("AENEAS_CHANGE_APPLY_WITNESS");
+        let apply_role = input("AENEAS_LIVE_APPLY_WITNESS");
+        let apply = append_registry(
+            Replay {
+                witness: &change_role,
+                trusted: &change_role,
+            },
+            Replay {
+                witness: &apply_role,
+                trusted: &apply_role,
+            },
+            change,
+            files,
+            &mut registry,
+        )
+        .unwrap();
+        let changes = input("AENEAS_CHANGE_HELPERS_IR");
+        let trusted = input("AENEAS_CHANGE_HELPERS_TRUSTED");
+        let linked = apply
+            .append_change(
+                change,
+                Replay {
+                    witness: &changes,
+                    trusted: &trusted,
+                },
+                files,
+                &mut registry,
+            )
+            .unwrap();
+        run(change, files, registry, apply, linked);
+    });
+}
+
 #[test]
 #[ignore = "requires the pinned Aeneas mount, dispatch, Change and two Apply witnesses"]
 fn original_change_uses_the_private_live_apply_in_the_owned_mount_registry() {
@@ -648,3 +691,6 @@ fn emit_arm_probes(
 
 #[path = "submit_tests.rs"]
 mod submit;
+
+#[path = "combined_tests.rs"]
+mod combined;
