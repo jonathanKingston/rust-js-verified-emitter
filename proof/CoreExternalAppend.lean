@@ -68,6 +68,36 @@ theorem payload_failure_keeps_selected_identity (capture : Effect σ ε α)
     | (.ok value, next) => (Except.ok (some value), next)) = (Except.error error, failed)
   rw [payloadFailed]
 
+/- An outgoing checked consumer sees the exact observed values after the
+   source-ordered field reads. This model abstracts native JS property reads
+   and the consumer's shape check. -/
+def stageRow (id : Effect σ ε α) (done : Effect σ ε β) (title : Effect σ ε γ)
+    (publish : α → β → γ → Effect σ ε Unit) : Effect σ ε Unit :=
+  bind id fun idValue =>
+    bind done fun doneValue =>
+      bind title fun titleValue => publish idValue doneValue titleValue
+
+theorem failed_title_never_reaches_consumer (done : Effect σ ε β)
+    (title : Effect σ ε γ) (publish : α → β → γ → Effect σ ε Unit)
+    (before indexed observed failed : σ) (id : α) (completed : β) (error : ε)
+    (doneRead : done indexed = (.ok completed, observed))
+    (failure : title observed = (.error error, failed)) :
+    stageRow (fun _ => (.ok id, indexed)) done title publish before =
+      (.error error, failed) := by
+  unfold stageRow bind
+  dsimp only
+  rw [doneRead]
+  dsimp only
+  rw [failure]
+
+theorem consumer_receives_exact_observations
+    (publish : α → β → γ → Effect σ ε Unit)
+    (before indexed observed staged : σ) (id : α) (completed : β) (title : γ) :
+    stageRow (fun _ => (.ok id, indexed)) (fun _ => (.ok completed, observed))
+      (fun _ => (.ok title, staged)) publish before = publish id completed title staged := rfl
+
+#print axioms failed_title_never_reaches_consumer
+#print axioms consumer_receives_exact_observations
 #print axioms observed_null_skips_payload
 #print axioms payload_failure_keeps_selected_identity
 #print axioms append_error_skips_next_read

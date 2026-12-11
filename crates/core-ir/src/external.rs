@@ -23,6 +23,10 @@ pub enum ExternalType {
     U32Observation { record: RecordId, field: usize },
     /// The original null or wrapper observation, with no new guard.
     OptionalU32Observation { record: RecordId, field: usize },
+    /// An unconverted late observation of a declared Bool or String field.
+    DataObservation { record: RecordId, field: usize },
+    /// A fresh array of detached, ordered data rows for a checked consumer.
+    DetachedVector { element: RecordId },
 }
 
 impl ExternalType {
@@ -30,8 +34,9 @@ impl ExternalType {
         match self {
             Self::Record { record, .. }
             | Self::U32Observation { record, .. }
-            | Self::OptionalU32Observation { record, .. } => record,
-            Self::Vector { element, .. } => element,
+            | Self::OptionalU32Observation { record, .. }
+            | Self::DataObservation { record, .. } => record,
+            Self::Vector { element, .. } | Self::DetachedVector { element } => element,
         }
     }
 }
@@ -78,6 +83,11 @@ pub enum ExternalEffect {
         field: usize,
         access: RecordAccess,
     },
+    ReadDataField {
+        record: RecordId,
+        field: usize,
+        access: RecordAccess,
+    },
     ReadOptionalU32Field {
         record: RecordId,
         field: usize,
@@ -114,12 +124,23 @@ pub enum ExternalEffect {
     AppendRecord {
         element: RecordId,
     },
+    /// Allocate a fresh staging array of one nominal record type.
+    EmptyDetachedVector {
+        element: RecordId,
+    },
+    /// Construct an ordered data record and pass it to an authorized checked
+    /// owned-record consumer, preserving any staged observations.
+    CallDetachedRecord {
+        record: RecordId,
+        checked_host: HostCapabilityId,
+    },
     /// Compare zero with an ordinary observation of a readonly capture's length.
     LengthPositive {
         element: RecordId,
     },
-    /// Evaluate the ordinary comparison of a full-width index and the
-    /// readonly capture's currently observed length.
+    /// Compare a readonly capture's observed length with its full-width index.
+    /// A witnessed u32 index may retain its Number representation on either
+    /// pointer profile. General usize inputs retain the profile's full width.
     IndexBelowLength {
         element: RecordId,
     },
@@ -286,6 +307,29 @@ impl ExternalAbi {
                     field,
                 }))
             };
+            let detached_vector =
+                |element| Type::External(ExternalType::DetachedVector { element });
+            let data_matches = |actual, expected, detached| match (actual, expected) {
+                (
+                    Type::External(ExternalType::U32Observation { record, field }),
+                    Type::UInt(UInt::U32),
+                ) => observed_u32(record, field).is_ok(),
+                (
+                    Type::External(ExternalType::DataObservation { record, field }),
+                    ty @ (Type::Bool | Type::String),
+                ) => detached && field_type(record, field) == Some(ty),
+                (actual, expected @ (Type::Bool | Type::UInt(UInt::U32) | Type::String)) => {
+                    actual == expected
+                }
+                (actual, Type::Vector(VectorElement::Record(element))) => {
+                    detached && actual == detached_vector(element)
+                }
+                _ => false,
+            };
+            let index = || match host.parameters.get(1).copied() {
+                Some(ty @ Type::UInt(UInt::Usize | UInt::U32)) => Ok(ty),
+                _ => Err(wrong.clone()),
+            };
             let (parameters, result) = match entry.effect {
                 ExternalEffect::CaptureVector {
                     record: root,
@@ -331,6 +375,22 @@ impl ExternalAbi {
                         return Err(wrong);
                     }
                     (vec![record(parent, access)], observed_u32(parent, field)?)
+                }
+                ExternalEffect::ReadDataField {
+                    record: parent,
+                    field,
+                    access,
+                } => {
+                    if !matches!(field_type(parent, field), Some(Type::Bool | Type::String)) {
+                        return Err(wrong);
+                    }
+                    (
+                        vec![record(parent, access)],
+                        Type::External(ExternalType::DataObservation {
+                            record: parent,
+                            field,
+                        }),
+                    )
                 }
                 ExternalEffect::ReadOptionalU32Field {
                     record: parent,
@@ -398,20 +458,43 @@ impl ExternalAbi {
                     let Some((receiver, fields)) = host.parameters.split_first() else {
                         return Err(wrong);
                     };
-                    if *receiver != vector(element, writable)
+                    let detached = *receiver == detached_vector(element);
+                    if (!detached && *receiver != vector(element, writable))
                         || fields.len() != layout.fields.len()
                         || !fields.iter().zip(&layout.fields).all(|(&actual, field)| {
-                            match (actual, field.ty) {
-                                (
-                                    Type::External(ExternalType::U32Observation { record, field }),
-                                    Type::UInt(UInt::U32),
-                                ) => observed_u32(record, field).is_ok(),
-                                (
-                                    actual,
-                                    expected @ (Type::Bool | Type::UInt(UInt::U32) | Type::String),
-                                ) => actual == expected,
-                                _ => false,
-                            }
+                            !matches!(field.ty, Type::Vector(_))
+                                && data_matches(actual, field.ty, detached)
+                        })
+                    {
+                        return Err(wrong);
+                    }
+                    (host.parameters.clone(), Type::Unit)
+                }
+                ExternalEffect::EmptyDetachedVector { element } => {
+                    let layout = records.get(element.0).ok_or_else(|| wrong.clone())?;
+                    if !layout.fields.iter().all(|field| {
+                        matches!(field.ty, Type::Bool | Type::UInt(UInt::U32) | Type::String)
+                    }) {
+                        return Err(wrong);
+                    }
+                    (vec![], detached_vector(element))
+                }
+                ExternalEffect::CallDetachedRecord {
+                    record,
+                    checked_host,
+                } => {
+                    let layout = records.get(record.0).ok_or_else(|| wrong.clone())?;
+                    let Some((Type::Str, fields)) = host.parameters.split_first() else {
+                        return Err(wrong);
+                    };
+                    if fields.len() != layout.fields.len()
+                        || !fields
+                            .iter()
+                            .zip(&layout.fields)
+                            .all(|(&actual, field)| data_matches(actual, field.ty, true))
+                        || hosts.get(checked_host.0).is_none_or(|checked| {
+                            checked.parameters != [Type::Str, Type::Record(record)]
+                                || checked.result != Type::Unit
                         })
                     {
                         return Err(wrong);
@@ -421,12 +504,11 @@ impl ExternalAbi {
                 ExternalEffect::LengthPositive { element } => {
                     (vec![vector(element, readonly)], Type::Bool)
                 }
-                ExternalEffect::IndexBelowLength { element } => (
-                    vec![vector(element, readonly), Type::UInt(UInt::Usize)],
-                    Type::Bool,
-                ),
+                ExternalEffect::IndexBelowLength { element } => {
+                    (vec![vector(element, readonly), index()?], Type::Bool)
+                }
                 ExternalEffect::IndexRecord { element, access } => (
-                    vec![vector(element, access), Type::UInt(UInt::Usize)],
+                    vec![vector(element, access), index()?],
                     record(element, access),
                 ),
                 ExternalEffect::RemoveFirst { element } => {

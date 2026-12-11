@@ -69,6 +69,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/CoreExternalRemove.lean
     lean -DwarningAsError=true --root=proof proof/CoreExternalRecordCapture.lean
     lean -DwarningAsError=true --root=proof proof/CoreExternalAppend.lean
+    lean -DwarningAsError=true --root=proof proof/CoreExternalVectorIndex.lean
     lean -DwarningAsError=true --root=proof proof/CoreDispatchPrefix.lean
     lean -DwarningAsError=true --root=proof proof/CoreWireRecord.lean
     lean -DwarningAsError=true --root=proof proof/CoreWireLoan.lean

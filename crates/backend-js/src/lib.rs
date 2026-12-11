@@ -713,6 +713,18 @@ fn scalar_into(
                         )));
                         Expr::unit()
                     }
+                    host_imports::Target::ExternalEmptyDetachedVector => Expr::record(vec![]),
+                    host_imports::Target::ExternalCheckedRecord { fields, host } => {
+                        let properties = fields
+                            .iter()
+                            .zip(&arguments[1..])
+                            .map(|(name, value)| (name.clone(), Expr::local(&vars[value])))
+                            .collect();
+                        Expr::call(
+                            Expr::local(host),
+                            vec![Expr::local(&vars[&arguments[0]]), Expr::object(properties)?],
+                        )
+                    }
                     host_imports::Target::ExternalRemoveFirst
                     | host_imports::Target::ExternalIndexRecord => {
                         unreachable!(

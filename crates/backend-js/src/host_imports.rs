@@ -61,6 +61,8 @@ pub(crate) enum Target {
     ExternalU32Write(SchemaField),
     ExternalDataWrite { field: SchemaField, optional: bool },
     ExternalAppendRecord(Vec<String>),
+    ExternalEmptyDetachedVector,
+    ExternalCheckedRecord { fields: Vec<String>, host: Symbol },
     ExternalCheckedField { field: SchemaField, host: Symbol },
 }
 
@@ -137,7 +139,8 @@ pub(crate) fn bind(
     if let Some(external) = external {
         for entry in &external.capabilities {
             if used.contains(&entry.id.0)
-                && let ExternalEffect::CallU32Field { checked_host, .. } = entry.effect
+                && let ExternalEffect::CallU32Field { checked_host, .. }
+                | ExternalEffect::CallDetachedRecord { checked_host, .. } = entry.effect
             {
                 used.insert(checked_host.0);
             }
@@ -241,6 +244,7 @@ pub(crate) fn bind(
                 ExternalEffect::CaptureVector { record, field, .. }
                 | ExternalEffect::CaptureRecord { record, field, .. }
                 | ExternalEffect::ReadU32Field { record, field, .. }
+                | ExternalEffect::ReadDataField { record, field, .. }
                 | ExternalEffect::ReadOptionalU32Field { record, field, .. } => Target::Field(
                     module.admit_schema_field(&unit.records()[record.0].fields[field].name),
                 ),
@@ -267,6 +271,23 @@ pub(crate) fn bind(
                         .map(|field| field.name.clone())
                         .collect(),
                 ),
+                ExternalEffect::EmptyDetachedVector { .. } => Target::ExternalEmptyDetachedVector,
+                ExternalEffect::CallDetachedRecord {
+                    record,
+                    checked_host,
+                } => {
+                    let Some(Target::OwnedRecordImport(host)) = symbols.get(&checked_host.0) else {
+                        return Err(LoweringError::InvalidHostImport(checked_host));
+                    };
+                    Target::ExternalCheckedRecord {
+                        fields: unit.records()[record.0]
+                            .fields
+                            .iter()
+                            .map(|field| field.name.clone())
+                            .collect(),
+                        host: host.clone(),
+                    }
+                }
                 ExternalEffect::LengthPositive { .. } => {
                     Target::ExternalLengthPositive(module.admit_schema_field("length"))
                 }

@@ -642,6 +642,14 @@ fn check_type(
             _ => return Err(ValidationError::UnknownField { record, field }),
         }
     }
+    if let Type::External(ExternalType::DataObservation { record, field }) = ty
+        && !matches!(
+            records[record.0].fields.get(field).map(|field| field.ty),
+            Some(Type::Bool | Type::String)
+        )
+    {
+        return Err(ValidationError::UnknownField { record, field });
+    }
     if let Type::Enum(layout) = ty
         && layout.0 >= enums.len()
     {
