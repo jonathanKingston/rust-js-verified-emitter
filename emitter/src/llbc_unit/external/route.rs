@@ -1,5 +1,5 @@
 //! Lower the ordered option clear, live capture, and checked route policy.
-use super::{Effects, RO, RW, edge, host, instruction};
+use super::{Effects, RO, RW, edge, host, instruction, text};
 use crate::{llbc as l, scalar_core::owned_text::projected_mut::hash_change};
 use core_ir as c;
 use std::collections::BTreeMap;
@@ -35,8 +35,6 @@ fn route(
         &[model, filter],
         c::Type::Unit,
     );
-    let text =
-        |id, label: &str| instruction(id, c::Operation::Literal(c::Value::Str(label.into())));
     let selected = |id, tag| {
         instruction(
             id,

@@ -108,6 +108,28 @@ theorem unknown_selector_keeps_previous (previous : Bool) :
 theorem matching_selector_replaces_previous (previous current : Bool) :
     latestSelection previous (some current) = current := rfl
 
+/- The rendering phase samples the current model and editing field only
+   after the distinct optional save has succeeded. Field reads and host
+   transition behavior remain abstract. -/
+def applyEffects (save : Option (Effect σ ε Unit)) (model : Effect σ ε α)
+    (editing : Effect σ ε β) (render : α → β → Effect σ ε Unit) : Effect σ ε Unit :=
+  let prepare := save.getD fun current => (.ok (), current)
+  bind prepare fun _ =>
+    bind model fun observedModel =>
+      bind editing fun observedEditing => render observedModel observedEditing
+
+theorem failed_save_skips_render (model : Effect σ ε α) (editing : Effect σ ε β)
+    (render : α → β → Effect σ ε Unit) (before afterFailure : σ) (error : ε) :
+    applyEffects (some fun _ => (.error error, afterFailure)) model editing render before =
+      (.error error, afterFailure) := rfl
+
+theorem successful_save_uses_fresh_model (model : Effect σ ε α) (editing : Effect σ ε β)
+    (render : α → β → Effect σ ε Unit) (before afterSave : σ) :
+    applyEffects (some fun _ => (.ok (), afterSave)) model editing render before =
+      applyEffects none model editing render afterSave := rfl
+
+#print axioms failed_save_skips_render
+#print axioms successful_save_uses_fresh_model
 #print axioms unknown_selector_keeps_previous
 #print axioms matching_selector_replaces_previous
 #print axioms failed_title_never_reaches_consumer

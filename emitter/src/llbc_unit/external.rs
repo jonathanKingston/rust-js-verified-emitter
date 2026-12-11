@@ -10,6 +10,8 @@ mod dispatch;
 #[cfg(test)]
 mod model_append;
 #[cfg(test)]
+mod reconcile;
+#[cfg(test)]
 mod render_rows;
 #[cfg(test)]
 mod route;
@@ -89,6 +91,31 @@ fn word(id: usize, value: u32) -> c::Instruction {
             value: value.into(),
         }),
     )
+}
+
+#[cfg(test)]
+fn call(id: usize, function: c::FunctionId, arguments: &[usize]) -> c::Instruction {
+    instruction(
+        id,
+        c::Operation::Call {
+            function,
+            arguments: arguments.iter().copied().map(c::ValueId).collect(),
+        },
+    )
+}
+
+#[cfg(test)]
+fn text(id: usize, value: &str) -> c::Instruction {
+    instruction(id, c::Operation::Literal(c::Value::Str(value.into())))
+}
+
+#[cfg(test)]
+fn params(start: usize, types: &[c::Type]) -> Vec<(c::ValueId, c::Type)> {
+    types
+        .iter()
+        .enumerate()
+        .map(|(i, &ty)| (c::ValueId(start + i), ty))
+        .collect()
 }
 
 pub(super) fn root_type(witness: &Witness, records: &RecordContext<'_>) -> Result<c::Type> {
