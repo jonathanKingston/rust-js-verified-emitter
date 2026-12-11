@@ -340,3 +340,6 @@ pub(in crate::llbc_unit) fn check<'s>(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod double_click_test;
