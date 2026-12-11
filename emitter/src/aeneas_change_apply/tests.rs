@@ -182,7 +182,11 @@ fn check_frozen_apply(change: &CheckedChangeSetAll<'_>, files: SourceFiles<'_>) 
     );
 }
 
-fn with_mounted_registry(files: SourceFiles<'_>, run: impl FnOnce(Registry<'_>)) {
+fn with_mounted_registry(
+    files: SourceFiles<'_>,
+    extra_roots: &[&str],
+    run: impl FnOnce(Registry<'_>),
+) {
     use crate::aeneas_core::{
         self,
         render_replay::{AppendRole, RenderReplay},
@@ -197,7 +201,10 @@ fn with_mounted_registry(files: SourceFiles<'_>, run: impl FnOnce(Registry<'_>))
     let package: Value = serde_json::from_slice(&raw).unwrap();
     let document = &package["private_aeneas_result"];
     let bytes = serde_json::to_vec(document).unwrap();
-    let roots = ["TodoMvcModel.apply".to_owned()];
+    let roots = std::iter::once("TodoMvcModel.apply")
+        .chain(extra_roots.iter().copied())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
     let declarations = std::cell::RefCell::new(BTreeMap::new());
     let roles = [
         AppendRole {
@@ -272,13 +279,17 @@ fn with_mounted_registry(files: SourceFiles<'_>, run: impl FnOnce(Registry<'_>))
     });
 }
 
-fn with_mounted_change(run: impl FnOnce(&CheckedChangeSetAll<'_>, SourceFiles<'_>, Registry<'_>)) {
+fn with_mounted_change(
+    extra_roots: &[&str],
+    run: impl FnOnce(&CheckedChangeSetAll<'_>, SourceFiles<'_>, Registry<'_>),
+) {
     with_change(|change, files| {
-        with_mounted_registry(files, |registry| run(change, files, registry))
+        with_mounted_registry(files, extra_roots, |registry| run(change, files, registry))
     });
 }
 
 fn with_live_change(
+    extra_roots: &[&str],
     run: impl FnOnce(
         &CheckedChangeSetAll<'_>,
         SourceFiles<'_>,
@@ -287,7 +298,7 @@ fn with_live_change(
         LinkedChange<'_>,
     ),
 ) {
-    with_mounted_change(|change, files, mut registry| {
+    with_mounted_change(extra_roots, |change, files, mut registry| {
         let change_role = input("AENEAS_CHANGE_APPLY_WITNESS");
         let apply_role = input("AENEAS_LIVE_APPLY_WITNESS");
         let apply = append_registry(
@@ -324,7 +335,7 @@ fn with_live_change(
 #[test]
 #[ignore = "requires the pinned Aeneas mount, dispatch, Change and two Apply witnesses"]
 fn original_change_uses_the_private_live_apply_in_the_owned_mount_registry() {
-    with_mounted_change(|change, files, mut registry| {
+    with_mounted_change(&[], |change, files, mut registry| {
         let change_replay = input("AENEAS_CHANGE_APPLY_WITNESS");
         let live_replay = input("AENEAS_LIVE_APPLY_WITNESS");
         let trusted_change = Replay {
