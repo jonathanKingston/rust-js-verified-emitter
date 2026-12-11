@@ -804,6 +804,7 @@ unmount({listeners: []});
 TS
     node "$app/node_modules/typescript/bin/tsc" --strict --noEmit --target es2024 \
         --module NodeNext "$staged/todo-shared-lifecycle-consumer.mts"
+    cp "$staged/scalar.mjs" "$original_todo/dist/scalar.mjs"
     "$emitter" "$original_todo/todo-dom.llbc" "$original_todo/dist/todo-dom-legacy.mjs" "$original_todo/dom-bindings.json"
     cp "$original_todo/dist/todo-dom-legacy.mjs" "$original_todo/dist/scoped-todo-view.mjs"
     cat >> "$original_todo/dist/scoped-todo-view.mjs" <<'JS'
@@ -992,7 +993,6 @@ if [[ -z $todo_shared_browser_output ]]; then
     mkdir -p "$app/target/browser-fixtures/todo-shared-llbc"
     todo_shared_browser_output=$(mktemp -d "$app/target/browser-fixtures/todo-shared-llbc/run-XXXXXXXX")
 fi
-cp "$staged/dist/scalar.mjs" "$original_todo/dist/scalar.mjs"
 node "$app/tools/todo_shared_browser_fixture.mjs" "$app" "$original_todo" "$todo_shared_browser_output"
 echo "Shared TodoMVC browser fixture: $todo_shared_browser_output"
 
