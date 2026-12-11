@@ -76,23 +76,8 @@ fn finish<'s>(
     arguments: usize,
 ) -> Result<&'s str> {
     let element = frame.ty(0)?;
-    let option = &query.out["ty"];
-    let switch = &steps.next()?["kind"]["Switch"];
-    let criteria = [0, 1].map(|variant| {
-        json!([{"Untagged":{
-        "kind":{"Discriminant":[option["Untagged"]["Adt"],variant]},
-        "ty":{"Untagged":{"Scalar":{"Integer":{"Signed":"Isize"}}}}
-    }},variant])
-    });
-    require(
-        switch["data"]
-            == json!({"scrutinee":{"Discriminant":query.out},"branches":criteria,"fallback":null}),
-    )?;
-    let Some([none, some]) = switch["branches"].as_array().map(Vec::as_slice) else {
-        return Err(SHAPE.into());
-    };
-    require(rows(none)?.is_empty())?;
-    let mut some = Steps::new(rows(some)?);
+    let [mut none, mut some] = option_arms(steps.next()?, query.out)?;
+    none.done()?;
     let payload = frame.use_(
         some.next()?,
         move_(&project(query.out, json!({"Field":[1,0]}), element)),
@@ -181,4 +166,23 @@ fn query_wrapper(
         frame.end_storage(edge, &[1], &json!("UnwindResume"))?;
     }
     frame.check_scope(frame.root, 1, &[])
+}
+
+pub(super) fn option_arms<'s>(statement: &'s Value, place: &Value) -> Result<[Steps<'s>; 2]> {
+    let option = &place["ty"];
+    let switch = &statement["kind"]["Switch"];
+    let criteria = [0, 1].map(|variant| {
+        json!([{"Untagged":{
+        "kind":{"Discriminant":[option["Untagged"]["Adt"],variant]},
+        "ty":{"Untagged":{"Scalar":{"Integer":{"Signed":"Isize"}}}}
+    }},variant])
+    });
+    require(
+        switch["data"]
+            == json!({"scrutinee":{"Discriminant":place},"branches":criteria,"fallback":null}),
+    )?;
+    let Some([none, some]) = switch["branches"].as_array().map(Vec::as_slice) else {
+        return Err(SHAPE.into());
+    };
+    Ok([Steps::new(rows(none)?), Steps::new(rows(some)?)])
 }

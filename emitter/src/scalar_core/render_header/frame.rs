@@ -191,8 +191,18 @@ impl<'s> Frame<'s> {
     }
 
     pub(super) fn eq(&self, row: &'s Value, left: &Value, right: Value) -> Result<&'s Value> {
+        self.compare(row, "Eq", left, right)
+    }
+
+    pub(super) fn compare(
+        &self,
+        row: &'s Value,
+        op: &str,
+        left: &Value,
+        right: Value,
+    ) -> Result<&'s Value> {
         let (dest, value) = self.assign(row)?;
-        require(dest["ty"] == bool_ty() && *value == json!({"BinaryOp":["Eq",move_(left),right]}))?;
+        require(dest["ty"] == bool_ty() && *value == json!({"BinaryOp":[op,move_(left),right]}))?;
         Ok(dest)
     }
 
@@ -327,6 +337,12 @@ struct Scope {
     initialized: BTreeSet<l::Id>,
 }
 
+#[derive(Default)]
+struct LoopEdges {
+    exit: Option<Scope>,
+    back: Option<Scope>,
+}
+
 impl<'s> Frame<'s> {
     pub(super) fn copy_filter(
         &self,
@@ -355,8 +371,48 @@ impl<'s> Frame<'s> {
             live,
         };
         check_statement_ids(rows, &mut BTreeSet::new())?;
-        self.walk_scope(rows, scope, overwrite)?;
+        self.walk_scope(rows, scope, overwrite, None)?;
         Ok(())
+    }
+
+    pub(super) fn check_single_loop(
+        &self,
+        selected: &Value,
+        arguments: usize,
+        updated: l::Id,
+    ) -> Result<()> {
+        let position = self
+            .root
+            .iter()
+            .position(|row| std::ptr::eq(row, selected))
+            .ok_or(SHAPE)?;
+        let live: BTreeSet<_> = (1..=arguments).collect();
+        let scope = Scope {
+            initialized: live.clone(),
+            live,
+        };
+        check_statement_ids(self.root, &mut BTreeSet::new())?;
+        let entry = self
+            .walk_scope(&self.root[..position], scope, &[], None)?
+            .ok_or(SHAPE)?;
+        let mut edges = LoopEdges::default();
+        require(
+            entry.initialized.contains(&updated)
+                && self
+                    .walk_scope(
+                        rows(&selected["kind"]["Loop"])?,
+                        entry.clone(),
+                        &[updated],
+                        Some(&mut edges),
+                    )?
+                    .is_none()
+                && edges.back.as_ref() == Some(&entry)
+                && edges.exit.as_ref() == Some(&entry),
+        )?;
+        require(
+            self.walk_scope(&self.root[position + 1..], entry, &[], None)?
+                .is_none(),
+        )
     }
 
     fn walk_scope(
@@ -364,6 +420,7 @@ impl<'s> Frame<'s> {
         rows: &[Value],
         mut scope: Scope,
         overwrite: &[l::Id],
+        mut edges: Option<&mut LoopEdges>,
     ) -> Result<Option<Scope>> {
         for (index, row) in rows.iter().enumerate() {
             let kind = &row["kind"];
@@ -392,9 +449,12 @@ impl<'s> Frame<'s> {
                 self.check_reads(&switch["data"], &scope)?;
                 let mut joined = None;
                 for arm in shape(switch["branches"].as_array())? {
-                    if let Some(arm) =
-                        self.walk_scope(self::rows(arm)?, scope.clone(), overwrite)?
-                    {
+                    if let Some(arm) = self.walk_scope(
+                        self::rows(arm)?,
+                        scope.clone(),
+                        overwrite,
+                        edges.as_deref_mut(),
+                    )? {
                         require(joined.as_ref().is_none_or(|prior| prior == &arm))?;
                         joined = Some(arm);
                     }
@@ -408,6 +468,15 @@ impl<'s> Frame<'s> {
                 self.check_reads(observed, &scope)?;
             } else if let Some(mentioned) = kind.get("PlaceMention") {
                 self.check_reads(mentioned, &scope)?;
+            } else if kind == &json!({"Break":0}) || kind == &json!({"Continue":0}) {
+                let edges = edges.as_deref_mut().ok_or(SHAPE)?;
+                let target = if kind.get("Break").is_some() {
+                    &mut edges.exit
+                } else {
+                    &mut edges.back
+                };
+                require(index + 1 == rows.len() && target.replace(scope).is_none())?;
+                return Ok(None);
             } else if kind == "Return" || kind.get("Panic").is_some() {
                 require(index + 1 == rows.len())?;
                 if kind == "Return" {
@@ -448,6 +517,9 @@ fn check_statement_ids(rows: &[Value], seen: &mut BTreeSet<l::Id>) -> Result<()>
     for row in rows {
         require(seen.insert(id(&row["id"])?))?;
         let kind = &row["kind"];
+        if let Some(loop_) = kind.get("Loop") {
+            check_statement_ids(self::rows(loop_)?, seen)?;
+        }
         if let Some(branches) = kind.pointer("/Switch/branches").and_then(Value::as_array) {
             for block in branches {
                 check_statement_ids(self::rows(block)?, seen)?;

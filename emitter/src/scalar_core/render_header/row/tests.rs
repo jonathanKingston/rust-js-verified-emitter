@@ -21,13 +21,13 @@ pub(super) fn named<'s>(source: &'s l::Source, name: &str) -> &'s l::Declaration
 pub(super) fn check_input(
     input: &Value,
     bindings: &[u8],
-    inspect: impl FnOnce(
-        &l::Source,
-        &LiveView<'_>,
-        &Header<'_>,
-        &RecordContext<'_>,
+    inspect: impl for<'s> FnOnce(
+        &'s l::Source,
+        &LiveView<'s>,
+        &Header<'s>,
+        &RecordContext<'s>,
         &Authorities<'_>,
-        Producers<'_>,
+        Producers<'s>,
     ) -> Result<()>,
 ) -> Result<()> {
     let source: l::Source = serde_json::from_value(input.clone()).map_err(|err| err.to_string())?;

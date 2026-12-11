@@ -1,6 +1,8 @@
 //! Source witnesses for the adjacent private row helper bodies.
 use super::*;
 
+pub(crate) mod reconcile;
+
 pub(crate) struct Authorities<'a> {
     pub(crate) header: &'a Hosts,
     pub(crate) create: l::Id,
