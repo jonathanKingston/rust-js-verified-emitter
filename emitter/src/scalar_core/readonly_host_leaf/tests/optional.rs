@@ -12,25 +12,34 @@ const CONSTRUCTOR: &str = "readonly leaf requires the exact local zero-sentinel 
 fn actual_readonly_optional_element_leaves() {
     let input = read(std::env::var_os("LLBC_READONLY_LEAF_ACTUAL").unwrap());
     let bindings = fs::read(std::env::var_os("LLBC_READONLY_LEAF_BINDINGS").unwrap()).unwrap();
-    let render = &input["translated"]["fun_decls"][137];
-    let statement = &render["body"]["Structured"]["body"]["statements"][157];
-    assert_eq!(statement["id"], 4753);
-    assert_eq!(
-        statement["kind"]["Call"]["call"]["func"]["Regular"]["kind"]["Fun"],
-        59
+    let source: l::Source = serde_json::from_value(input.clone()).unwrap();
+    let child = named(&source, "first_element_child").def_id;
+    let render = named(&source, "render");
+    assert!(
+        render.body["Structured"]["body"]["statements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(
+                |statement| statement["kind"]["Call"]["call"]["func"]["Regular"]["kind"]["Fun"]
+                    == child
+            )
     );
-    for (name, host) in [("first_element_child", 35), ("next_element_sibling", 36)] {
+    let helper = named(&source, "optional_element").def_id;
+    let child_leaf = witness(&input, &bindings, "first_element_child").unwrap();
+    let record = child_leaf.receiver;
+    for (name, host) in [
+        ("first_element_child", "dom_first_child"),
+        ("next_element_sibling", "dom_next_sibling"),
+    ] {
         assert_eq!(
             witness(&input, &bindings, name).unwrap(),
             Leaf {
-                receiver: 6,
-                host,
+                receiver: record,
+                host: named(&source, host).def_id,
                 arguments: vec![Input::ReceiverField(0)],
                 static_text_argument: None,
-                result: Output::OptionalRecord {
-                    record: 6,
-                    helper: 20
-                }
+                result: Output::OptionalRecord { record, helper }
             }
         );
     }

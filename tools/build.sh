@@ -55,6 +55,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/CoreOptionalU32.lean
     lean -DwarningAsError=true --root=proof proof/LlbcReadonlyOption.lean
     lean -DwarningAsError=true --root=proof proof/LlbcReadonlyConditional.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcReadonlyOptionalHost.lean
     lean -DwarningAsError=true --root=proof proof/LlbcFreshHostRecord.lean
     lean -DwarningAsError=true --root=proof proof/LlbcHostedEnumSetter.lean
     lean -DwarningAsError=true --root=proof proof/CoreKnownEmptyOption.lean
@@ -397,10 +398,19 @@ time (
         "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$readonly_fixture/$profile.llbc" \
             -- --crate-name=readonly_host_leaf_fixture --crate-type=lib --edition=2024 \
             -C overflow-checks=on "${leaf_target[@]}" tools/llbc_readonly_host_leaf_fixture.rs
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$readonly_fixture/caller-$profile.llbc" \
+            -- --crate-name=readonly_optional_caller --crate-type=lib --edition=2024 \
+            -C overflow-checks=on "${leaf_target[@]}" tools/llbc_readonly_optional_caller_fixture.rs
+        node tools/verify_llbc_readonly_optional_caller.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+            "$readonly_fixture/caller-$profile.llbc" "$readonly_fixture" \
+            "$app/node_modules/typescript/bin/tsc"
     done
     LLBC_READONLY_LEAF_FIXTURE="$readonly_fixture" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
             --lib scalar_core::readonly_host_leaf::tests::fresh_readonly_leaf_identity_and_nonescape -- --ignored
+    LLBC_READONLY_LEAF_ACTUAL="$staged/todo-dom.llbc" LLBC_READONLY_LEAF_BINDINGS="$staged/dom-bindings.json" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib actual_readonly_optional_element_leaves -- --ignored
     readonly_option_fixture="$staged/readonly-option-fixture"
     mkdir "$readonly_option_fixture"
     for profile in host wasm32; do
