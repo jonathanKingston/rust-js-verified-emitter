@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { mount_restore_prefix as restore } from './restore-prefix.mjs';
 
-function read(value, raw = 'fixture') {
+function read(value, raw = 'fixture', parseValue = () => value) {
   const parse = JSON.parse;
   const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   let reads = 0;
@@ -11,10 +11,10 @@ function read(value, raw = 'fixture') {
       getItem(key) {
         assert.equal(key, 'todos-rust-llbc');
         reads++;
-        return raw;
+        return typeof raw === 'function' ? raw() : raw;
       },
     } });
-    JSON.parse = () => value;
+    JSON.parse = parseValue;
     return restore();
   } finally {
     JSON.parse = parse;
@@ -114,6 +114,45 @@ assert(Array.isArray(oversized));
 assert.throws(() => read(live([], () => oversized)), error => error === firstIndex);
 assert.deepEqual(tooWide, ['length','length','0']);
 
+const empty = {tasks:[], next_id:1, filter:0};
+const readError = new Error('unavailable storage');
+let parses = 0;
+assert.deepEqual(read(null, () => { throw readError; }, () => ++parses), empty);
+assert.equal(parses, 0);
+assert.deepEqual(read(null, 'fixture', () => { throw new SyntaxError('malformed JSON'); }), empty);
+assert.deepEqual(read(snapshot(1, 9, [{id: 1, done: false, title: 'wrong nominal wire fields'}])), empty);
+const schemaError = new RangeError('schema getter');
+assert.throws(() => read({
+  get version() { throw schemaError; },
+  get next_id() { assert.fail('schema validation passed failed version'); },
+  get tasks() { assert.fail('storage ran after failed validation'); },
+}), error => error === schemaError);
+
+const selectedRow = task(2, true, ' owned ');
+const selectedRows = [selectedRow];
+const wireTrace = [];
+const guardArray = new Proxy([], { get(_array, key) {
+  wireTrace.push(['guard', key]);
+  if (key === 'length') return 2 ** 32;
+  assert.fail('the guard array was reused for indexing');
+} });
+const selectedArray = new Proxy(selectedRows, { get(array, key, receiver) {
+  wireTrace.push(['lookup', key]);
+  return key === 'length' ? 2 ** 32 : Reflect.get(array, key, receiver);
+} });
+const stopArray = new Proxy([], { get(array, key, receiver) {
+  wireTrace.push(['stop', key]);
+  return Reflect.get(array, key, receiver);
+} });
+let projected = 0;
+const owned = read(live([], () => [guardArray, selectedArray, stopArray][projected++]));
+assert.deepEqual(wireTrace, [['guard', 'length'], ['lookup', 'length'], ['lookup', '0'], ['stop', 'length']]);
+selectedRow.id = 3;
+selectedRow.title = 'wire mutation';
+selectedRows.push(task(7, false, 'more wire data'));
+assert.deepEqual(owned, {tasks:[{id:2, done:true, title:'owned'}], next_id:9, filter:0});
+assert.equal(owned.tasks.length, 1);
+
 const late = new TypeError('fourth task ID');
 const interrupted = [];
 let observations = 0;
@@ -131,4 +170,4 @@ assert.throws(() => read(live(originalArray, () => {
   return throwing;
 })), error => error === late);
 assert.deepEqual(interrupted, ['tasks','tasks','title','id','id','id','completed','id']);
-console.log('Nine native/Oxc stable cases and five live restore controls passed.');
+console.log('Nine native/Oxc stable cases and ten live storage controls passed.');

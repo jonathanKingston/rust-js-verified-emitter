@@ -47,6 +47,19 @@ fn unchanged_mount_wire_restore_prefix_uses_shared_targets() {
         .is_err()
     );
     let checked = prepare(&witness, &witness, inputs).unwrap();
+    let mut stale_bindings = bindings.clone();
+    stale_bindings.push(b' ');
+    assert!(
+        prepare(
+            &witness,
+            &witness,
+            SourceFiles {
+                bindings: &stale_bindings,
+                ..inputs
+            }
+        )
+        .is_err()
+    );
 
     // The layouts, reader, and match are from the retained private app
     // artifact. This registry probe takes its text as a parameter. The checked
@@ -163,6 +176,19 @@ fn unchanged_mount_wire_restore_prefix_uses_shared_targets() {
         bodies[1].parameters,
         [c::Type::WireRecord(records["TodoMvcModel.todo.Snapshot"])]
     );
+    let model = records["TodoMvcModel.todo.Model"];
+    let mut escaped = program.records.clone();
+    escaped[model.0].fields[0].ty = c::Type::WireRecord(records["TodoMvcModel.todo.Snapshot"]);
+    assert_eq!(
+        check_storage(bodies, &capabilities, &escaped, first, model),
+        Err("storage must return a closed owned Model")
+    );
+    let mut escaped = bodies.to_vec();
+    escaped[1].parameters.push(c::Type::Record(model));
+    assert_eq!(
+        check_storage(&escaped, &capabilities, &program.records, first, model),
+        Err("storage helper would import owned model storage")
+    );
     let unit = c::CompilationUnit::validate_with_hosts(
         program.functions,
         vec![c::Export {
@@ -263,6 +289,24 @@ fn unchanged_mount_wire_restore_prefix_uses_shared_targets() {
         .unwrap_err();
     assert!(format!("{failure:?}").contains("fourth ID observation"));
     assert_eq!(late.trace, &host.trace[..15]);
+    let mut failed_read = Host {
+        failed_read: true,
+        ..Host::new(false)
+    };
+    let failure = unit
+        .execute_with_host(first, &[], 2500, &mut storage(), &mut failed_read)
+        .unwrap_err();
+    assert!(format!("{failure:?}").contains("storage reader failure"));
+    assert_eq!(failed_read.trace, ["read"]);
+    let mut forged = Host {
+        wrong_schema: true,
+        ..Host::new(false)
+    };
+    assert!(matches!(
+        unit.execute_with_host(first, &[], 2500, &mut storage(), &mut forged),
+        Err(c::ExecutionError::HostResultShape(_))
+    ));
+    assert_eq!(forged.trace, ["read"]);
 
     let output = PathBuf::from(std::env::var_os("AENEAS_RESTORE_OUTPUT").unwrap());
     fs::write(output.join("restore-prefix.mjs"), emitted.source()).unwrap();
@@ -275,6 +319,8 @@ struct Host {
     next: usize,
     lengths: usize,
     late: bool,
+    failed_read: bool,
+    wrong_schema: bool,
 }
 
 impl Host {
@@ -285,6 +331,8 @@ impl Host {
             next: 0,
             lengths: 0,
             late,
+            failed_read: false,
+            wrong_schema: false,
         }
     }
 }
@@ -303,14 +351,26 @@ impl c::Host for Host {
             (c::Type::OptionalWireRecord(record), [c::Value::Str(key)]) => {
                 assert_eq!(key.as_ref(), "todos-rust-llbc");
                 self.trace.push("read");
+                if self.failed_read {
+                    return Err(c::HostFailure {
+                        message: "storage reader failure".into(),
+                    });
+                }
                 Ok(c::Value::OptionalWireRecord {
-                    record,
+                    record: if self.wrong_schema {
+                        c::RecordId(record.0 + 1)
+                    } else {
+                        record
+                    },
                     token: Some(1),
                 })
             }
             (c::Type::WireVector(element), [c::Value::WireRecord { token: 1, .. }]) => {
                 self.trace.push("tasks");
-                Ok(c::Value::WireVector { element, token: 2 })
+                Ok(c::Value::WireVector {
+                    element,
+                    token: if self.lengths == 1 { 4 } else { 2 },
+                })
             }
             (c::Type::UInt(_), [c::Value::WireRecord { token: 1, .. }])
                 if capability.name.ends_with("/0") =>
@@ -349,10 +409,10 @@ impl c::Host for Host {
     }
 
     fn wire_vector_length(&mut self, _: c::RecordId, token: u64) -> Result<u64, c::HostFailure> {
-        assert_eq!(token, 2);
+        assert_eq!(token, if self.lengths == 1 { 4 } else { 2 });
         self.trace.push("length");
         self.lengths += 1;
-        Ok(u64::from(self.lengths <= 2))
+        Ok(if self.lengths <= 2 { 1u64 << 32 } else { 0 })
     }
 
     fn wire_vector_element(
@@ -361,7 +421,7 @@ impl c::Host for Host {
         token: u64,
         index: u64,
     ) -> Result<u64, c::HostFailure> {
-        assert_eq!((token, index), (2, 0));
+        assert_eq!((token, index), (4, 0));
         self.trace.push("index");
         Ok(3)
     }

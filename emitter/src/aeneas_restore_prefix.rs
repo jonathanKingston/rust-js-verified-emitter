@@ -9,7 +9,9 @@ use core_ir as c;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+mod owned;
 mod relocate;
+pub(crate) use owned::check_storage;
 use relocate::Relocation;
 
 #[derive(Deserialize)]
@@ -244,6 +246,7 @@ impl CheckedRestorePrefix {
             0,
             prefix(reader, restore, empty, snapshot, model, &self.key),
         );
+        check_storage(&bodies, capabilities, layouts.records, first, model)?;
         Ok(bodies)
     }
 }

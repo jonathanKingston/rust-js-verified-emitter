@@ -1,4 +1,5 @@
 use super::*;
+use crate::aeneas_restore_prefix::check_storage;
 
 use std::collections::BTreeSet;
 
@@ -92,7 +93,13 @@ impl FirstRender {
         {
             return Err("mount storage must produce an owned Model on the pinned target");
         }
-        check_storage(&funcs, caps, storage, mount)?;
+        check_storage(
+            &funcs[storage.0..mount.0],
+            caps,
+            unit.records(),
+            storage,
+            roles.model,
+        )?;
         check_scalar_scope(&funcs, caps, roles.route, &self.route_hosts)?;
         check_scalar_scope(&funcs, caps, roles.install, &self.install_hosts)?;
         check_no_save(&funcs, roles.apply, roles.model)
@@ -146,63 +153,6 @@ pub(super) fn check_scalar_scope(
     }
     if observed != expected.iter().map(String::as_str).collect() {
         return Err("pre-render hosts differ from the original scalar capabilities");
-    }
-    Ok(())
-}
-
-pub(super) fn check_storage(
-    funcs: &[c::Function],
-    caps: &[c::HostCapability],
-    storage: c::FunctionId,
-    mount: c::FunctionId,
-) -> Result<(), &'static str> {
-    use c::Operation as Op;
-    let range = storage.0..mount.0;
-    let bodies = funcs.get(range.clone()).ok_or("unknown storage prefix")?;
-    // No owned vector is imported. Its only producers are empty and bounded
-    // append. Transport of those immutable values through local records/CFG
-    // edges adds neither elements nor a mutable alias.
-    for instruction in bodies
-        .iter()
-        .flat_map(|f| &f.blocks)
-        .flat_map(|block| &block.instructions)
-    {
-        match &instruction.operation {
-            Op::Call { function, .. } if range.contains(&function.0) => {}
-            Op::HostCall { capability, .. } => {
-                let cap = caps.get(capability.0).ok_or("unknown storage host")?;
-                let allowed_args = cap
-                    .parameters
-                    .iter()
-                    .all(|ty| scalar(*ty) || matches!(ty, c::Type::WireRecord(_)));
-                let allowed_result = scalar(cap.result)
-                    || matches!(
-                        cap.result,
-                        c::Type::OptionalWireRecord(_) | c::Type::WireVector(_)
-                    );
-                if !allowed_args || !allowed_result {
-                    return Err("storage host would carry owned model storage");
-                }
-            }
-            Op::Copy(_)
-            | Op::Record { .. }
-            | Op::RecordField { .. }
-            | Op::RecordUpdate { .. }
-            | Op::VectorEmpty(_)
-            | Op::VectorAppendWithCapacityTrap { .. }
-            | Op::WireVectorLength(_)
-            | Op::WireVectorIndex { .. }
-            | Op::Cast { .. }
-            | Op::Binary { .. }
-            | Op::Compare { .. }
-            | Op::EnumConstruct { .. }
-            | Op::StringAsStr(_)
-            | Op::StringFromStr(_)
-            | Op::StrTrim(_)
-            | Op::StrIsEmpty(_) => {}
-            Op::Literal(value) if scalar(value.ty()) => {}
-            _ => return Err("storage introduces an unproved owned vector origin"),
-        }
     }
     Ok(())
 }
@@ -327,7 +277,13 @@ pub(super) fn refuse_forged_ownership(
         .unwrap();
     input.result = c::Type::Vector(element);
     assert_eq!(
-        check_storage(&funcs, &aliased, storage, mount),
+        check_storage(
+            &funcs[storage.0..mount.0],
+            &aliased,
+            unit.records(),
+            storage,
+            roles.model,
+        ),
         Err("storage host would carry owned model storage")
     );
 

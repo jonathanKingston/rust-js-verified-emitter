@@ -171,6 +171,20 @@ theorem mounted_apply_with_frozen_renderer
   mount_apply_with_owned_render ownedApplyResolver ownedRenderResolver frozen_renderer_callees
     width app dense rfl rfl
 
+open AeneasMountOwnedComposition in
+noncomputable def firstOwnedRender (owned : OwnedModel) (filter : todo.Filter) : Result Value :=
+  let app : App := ⟨routedModel owned filter, none, alloc.vec.Vec.new js_dom.Listener⟩
+  evalCalls ownedApplyResolver [encodeRecord0 app, Value.boolean false] [] program5
+
+open AeneasMountOwnedComposition in
+theorem first_owned_render_source (width : System.Platform.numBits = 64)
+    (owned : OwnedModel) (filter : todo.Filter) :
+    firstOwnedRender owned filter =
+      (do return Value.unit (← view.render (routedModel owned filter) none)) := by
+  unfold firstOwnedRender
+  rw [mounted_apply_with_frozen_renderer width _ owned.property, apply.eq_def]
+  simp only [Bool.false_eq_true, ↓reduceIte, Aeneas.Std.bind_tc_eq, Aeneas.Std.bind_ok]
+
 open AeneasMountOwnedReplay AeneasMountOwnedComposition in
 theorem original_mount_render_split :
     ∃ finish : todo.Model → Result App,
@@ -206,12 +220,7 @@ theorem mount_owned_render_cut (width : System.Platform.numBits = 64)
     simp only [route_scalar_hosts, Aeneas.Std.bind_assoc, Aeneas.Std.bind_ok]
     rfl
   · intro owned filter
-    let app : App := ⟨routedModel owned filter, none, alloc.vec.Vec.new js_dom.Listener⟩
-    change evalCalls ownedApplyResolver [encodeRecord0 app, Value.boolean false] [] program5 =
-      (do return Value.unit (← view.render app.model app.editing))
-    have dense : app.model.tasks.val.length ≤ U32.max := owned.property
-    rw [mounted_apply_with_frozen_renderer width app dense, apply.eq_def]
-    simp only [Bool.false_eq_true, ↓reduceIte, Aeneas.Std.bind_tc_eq, Aeneas.Std.bind_ok]
+    exact first_owned_render_source width owned filter
 
 #print axioms source_render_split
 #print axioms original_render_body
@@ -220,6 +229,7 @@ theorem mount_owned_render_cut (width : System.Platform.numBits = 64)
 #print axioms mount_apply_with_owned_render
 #print axioms frozen_renderer_callees
 #print axioms mounted_apply_with_frozen_renderer
+#print axioms first_owned_render_source
 #print axioms original_mount_render_split
 #print axioms mount_owned_render_cut
 end AeneasMountRenderContinuation
