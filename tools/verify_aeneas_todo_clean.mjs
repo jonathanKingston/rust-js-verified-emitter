@@ -328,10 +328,10 @@ roleForgery(liveHash, 'AeneasTodoLiveHashChangeReplay', 'AENEAS_LIVE_HASH_WITNES
   /differs from exact checked source roles/);
 
 
-function eventCertificate(label, lines, ledger) {
+function eventCertificate(label, lines, ledger, compile = false) {
   const file = join(eventDir, label + '.lean');
   writeFileSync(file, [...lines, ''].join('\n'), {flag:'wx'});
-  check(label, file, ledger, {cwd:eventDir});
+  check(label, file, ledger, {cwd:eventDir, object:compile ? join(eventDir, label + ".olean") : undefined});
 }
 function roleBytes(prefix, module, forbidden) {
   const header = prefix + '-role-header.json-fragment';
@@ -410,19 +410,18 @@ const doubleProof = [
   'set_option maxRecDepth 32768',
   'open AeneasScalar AeneasCallsArtifact',
   'theorem exact_begin_edit_body : encode program0 = include_str "doubleclick-body.json" := by',
-  '  rw [program_bytes0] <;> rfl', '#print axioms exact_begin_edit_body',
+  '  rw [program_bytes0]', '#print axioms exact_begin_edit_body',
 ];
 env.LEAN_PATH = doubleEnv.LEAN_PATH;
-eventCertificate('DoubleClickSource', doubleProof, "'exact_begin_edit_body'");
-check('DoubleClickSource-object', join(eventDir, 'DoubleClickSource.lean'), "'exact_begin_edit_body'",
-  {cwd:eventDir, object:join(eventDir, 'DoubleClickSource.olean')});
+eventCertificate('DoubleClickSource', doubleProof, "'exact_begin_edit_body'", true);
 eventProof('AeneasTodoDoubleClickLive', 'AeneasTodoDoubleClickLive.target_or_write_failure_precedes_projection');
 const originalBody = read(doubleBody);
 const wrongBody = originalBody.replace('[46,116,111,100,111,45', '[47,116,111,100,111,45');
 assert.notEqual(wrongBody, originalBody);
 writeFileSync(join(eventDir, 'doubleclick-forged.json'), wrongBody, {flag:'wx'});
 const doubleForgery = join(eventDir, 'ForgedDoubleClickBody.lean');
-writeFileSync(doubleForgery, doubleProof.join('\n').replace('doubleclick-body.json', 'doubleclick-forged.json') + '\n',
+writeFileSync(doubleForgery, doubleProof.join('\n').replace('doubleclick-body.json', 'doubleclick-forged.json')
+    .replace('  rw [program_bytes0]', '  rw [program_bytes0]\n  rfl') + '\n',
   {flag:'wx'});
 requireKernelFalseClaim(invoke('forged-doubleclick-body', lean, [...kernel, doubleForgery], {cwd:eventDir}),
   'changed DoubleClick body');
