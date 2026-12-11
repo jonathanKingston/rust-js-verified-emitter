@@ -22,6 +22,12 @@ pub struct DomTokenList {
     raw: u32,
 }
 
+/// A static `NodeList`, such as the one `query_selector_all` returns, valid
+/// within the current browser callback. Read it by index with `item` or `get`.
+pub struct NodeList {
+    raw: u32,
+}
+
 /// A registered listener. Call `remove` to detach it.
 pub struct Listener {
     raw: u32,

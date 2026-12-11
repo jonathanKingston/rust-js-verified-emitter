@@ -28,6 +28,7 @@ impl Target {
             Self::Direct(Receiver::Document) | Self::WindowLocation => (Scope::Free, None),
             Self::Direct(Receiver::QueryRoot) => (Scope::Element, Some("root")),
             Self::Direct(Receiver::TokenList) => (Scope::TokenList, Some("list")),
+            Self::Direct(Receiver::NodeList) => (Scope::NodeList, Some("list")),
             Self::Direct(_) => (Scope::Element, Some("node")),
             _ => (Scope::Event, Some("event")),
         }
@@ -235,6 +236,9 @@ fn resolve_member(
             ResultPolicy::ElementTarget if matches!(native_output, Value::Optional(inner) if **inner == Value::Object("EventTarget")) => {
                 Rust::MaybeElement
             }
+            ResultPolicy::ElementNode if matches!(native_output, Value::Optional(inner) if **inner == Value::Object("Node")) => {
+                Rust::MaybeElement
+            }
             _ => return Err(format!("result policy cannot project {native_output:?}")),
         };
 
@@ -302,6 +306,7 @@ fn argument_type(value: &Value<'_>) -> Result<Rust, String> {
     match value {
         Value::Text => Ok(Rust::Str),
         Value::Bool => Ok(Rust::Bool),
+        Value::U32 => Ok(Rust::U32),
         _ => Err(format!(
             "argument {value:?} needs an explicit Rust projection"
         )),
@@ -314,8 +319,10 @@ fn output_type(value: &Value<'_>) -> Result<Rust, String> {
         Value::Text => Ok(Rust::String),
         Value::Optional(inner) if **inner == Value::Text => Ok(Rust::MaybeString),
         Value::Bool => Ok(Rust::Bool),
+        Value::U32 => Ok(Rust::U32),
         Value::Object("Element") => Ok(Rust::Element),
         Value::Object("DOMTokenList") => Ok(Rust::TokenList),
+        Value::Object("NodeList") => Ok(Rust::NodeList),
         Value::Optional(inner) if **inner == Value::Object("Element") => Ok(Rust::MaybeElement),
         _ => Err(format!(
             "result {value:?} needs an explicit Rust projection"
@@ -501,6 +508,42 @@ mod tests {
             "interface Element { attribute boolean textContent; };",
         )])?;
         assert!(javascript::generate(&incompatible, &bindings).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn indexed_getters_and_unsigned_lengths_project_to_u32()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let idl = Idl::parse(&[(
+            "test.idl",
+            "interface Node {};
+            interface NodeList {
+                getter Node? item(unsigned long index);
+                readonly attribute unsigned long length;
+                readonly attribute long offset;
+            };",
+        )])?;
+        let list = Target::Direct(Receiver::NodeList);
+        let length = resolve(&idl, list, "length", Access::Read, Overrides::NONE)?;
+        assert_eq!(length[0].result, Rust::U32);
+        // js-dom has no Node handle, so a Node? item needs the Element projection.
+        assert!(resolve(&idl, list, "item", Access::Method, Overrides::NONE).is_err());
+        let item = resolve(
+            &idl,
+            list,
+            "item",
+            Access::Method,
+            Overrides {
+                result: ResultPolicy::ElementNode,
+                ..Overrides::NONE
+            },
+        )?;
+        assert_eq!(item[0].params[1], ("index".into(), Rust::U32));
+        assert_eq!(item[0].result, Rust::MaybeElement);
+        let javascript = javascript::generate(&idl, &item)?;
+        assert!(javascript.contains("putElement"));
+        // Signed integers have no projection yet.
+        assert!(resolve(&idl, list, "offset", Access::Read, Overrides::NONE).is_err());
         Ok(())
     }
 

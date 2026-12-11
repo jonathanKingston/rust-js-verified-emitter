@@ -2,6 +2,9 @@
 
 unsafe extern "Rust" {
     safe fn dom_query(root: u32, selector: &str) -> Result<u32, DomError>;
+    safe fn dom_query_all(root: u32, selector: &str) -> Result<u32, DomError>;
+    safe fn dom_node_list_length(list: u32) -> u32;
+    safe fn dom_node_list_item(list: u32, index: u32) -> u32;
     safe fn dom_create(tag: &str) -> Result<u32, DomError>;
     safe fn dom_closest(event: u32, selector: &str) -> Result<u32, DomError>;
     safe fn dom_html(node: u32, html: &str);
@@ -62,6 +65,13 @@ pub fn query_selector(selector: &str) -> Result<Option<Element>, DomError> {
     }
 }
 
+pub fn query_selector_all(selector: &str) -> Result<NodeList, DomError> {
+    match dom_query_all(0, selector) {
+        Ok(raw) => Ok(NodeList { raw }),
+        Err(error) => Err(error),
+    }
+}
+
 pub fn create_element(tag: &str) -> Result<Element, DomError> {
     match dom_create(tag) {
         Ok(raw) => Ok(Element { raw }),
@@ -85,6 +95,13 @@ impl Element {
     pub fn query_selector(&self, selector: &str) -> Result<Option<Element>, DomError> {
         match dom_query(self.raw, selector) {
             Ok(raw) => Ok(optional_element(raw)),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn query_selector_all(&self, selector: &str) -> Result<NodeList, DomError> {
+        match dom_query_all(self.raw, selector) {
+            Ok(raw) => Ok(NodeList { raw }),
             Err(error) => Err(error),
         }
     }
@@ -288,5 +305,19 @@ impl DomTokenList {
 
     pub fn contains(&self, token: &str) -> bool {
         dom_token_list_contains(self.raw, token)
+    }
+}
+
+impl NodeList {
+    pub fn length(&self) -> u32 {
+        dom_node_list_length(self.raw)
+    }
+
+    pub fn item(&self, index: u32) -> Option<Element> {
+        optional_element(dom_node_list_item(self.raw, index))
+    }
+
+    pub fn get(&self, index: u32) -> Option<Element> {
+        optional_element(dom_node_list_item(self.raw, index))
     }
 }

@@ -93,10 +93,13 @@ const capabilities = {
   htmlElement: id => get(id, HTMLElement),
   input,
   tokenList: id => get(id, DOMTokenList),
+  nodeList: id => get(id, NodeList),
   invoke: invokeDomMethod,
   read: (receiver, member) => receiver[member],
   write: writeDomProperty,
   put,
+  // js-dom has no Node handle, so a collection item reaches Rust only as an Element.
+  putElement: value => put(value instanceof Element ? value : null),
   stringify: value => String(value),
   number: value => Number(value),
   optional: value => value === null ? null : { value },

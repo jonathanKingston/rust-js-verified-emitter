@@ -20,6 +20,7 @@ pub enum Rust {
     ElementRef,
     Listener,
     TokenList,
+    NodeList,
 }
 
 impl Rust {
@@ -37,6 +38,7 @@ impl Rust {
             Self::ElementRef => "&Element",
             Self::Listener => "Listener",
             Self::TokenList => "DomTokenList",
+            Self::NodeList => "NodeList",
         }
     }
 
@@ -46,7 +48,8 @@ impl Rust {
             | Self::MaybeElement
             | Self::ElementRef
             | Self::Listener
-            | Self::TokenList => Self::U32,
+            | Self::TokenList
+            | Self::NodeList => Self::U32,
             Self::StaticStr => Self::Str,
             _ => self,
         }
@@ -72,6 +75,7 @@ pub enum Scope {
     Event,
     Listener,
     TokenList,
+    NodeList,
 }
 
 impl Scope {
@@ -97,6 +101,8 @@ pub enum Receiver {
     Input,
     /// A `DOMTokenList` handle such as the one `Element.classList` returns.
     TokenList,
+    /// A `NodeList` handle such as the one `querySelectorAll` returns.
+    NodeList,
 }
 
 impl Receiver {
@@ -111,6 +117,7 @@ impl Receiver {
             Self::Html => "HTMLElement",
             Self::Input => "HTMLInputElement",
             Self::TokenList => "DOMTokenList",
+            Self::NodeList => "NodeList",
         }
     }
 }
@@ -145,6 +152,9 @@ pub enum ResultPolicy {
     IgnoreNode,
     NumericId,
     ElementTarget,
+    /// Project a `Node?` collection item to `Option<Element>`, keeping only
+    /// Elements, since js-dom has no `Node` handle.
+    ElementNode,
 }
 
 #[derive(Clone, Copy)]
@@ -225,7 +235,7 @@ impl Binding {
         let (indent, self_param, handle) = match wrapper.scope {
             Scope::Free => ("", None, None),
             Scope::DefaultRoot => ("", None, Some(DEFAULT_ROOT_HANDLE)),
-            Scope::Element | Scope::Event | Scope::TokenList => {
+            Scope::Element | Scope::Event | Scope::TokenList | Scope::NodeList => {
                 ("    ", Some("&self"), Some("self.raw"))
             }
             Scope::Listener => ("    ", Some("self"), Some("self.raw")),
@@ -264,6 +274,7 @@ impl Binding {
                 Rust::Element => Some(format!("Element {{ {field} }}")),
                 Rust::Listener => Some(format!("Listener {{ {field} }}")),
                 Rust::TokenList => Some(format!("DomTokenList {{ {field} }}")),
+                Rust::NodeList => Some(format!("NodeList {{ {field} }}")),
                 Rust::MaybeElement => Some(format!("optional_element({raw})")),
                 _ => None,
             }
@@ -344,6 +355,7 @@ pub fn rust(bindings: &[Binding]) -> String {
         ("Event", Scope::Event),
         ("Listener", Scope::Listener),
         ("DomTokenList", Scope::TokenList),
+        ("NodeList", Scope::NodeList),
     ]
     .map(|(name, scope)| format!("impl {name} {{\n{}\n}}", wrappers(scope)))
     .join("\n\n");
@@ -363,6 +375,7 @@ pub fn members(bindings: &[Binding]) -> String {
                     Scope::Event => json!("Event"),
                     Scope::Listener => json!("Listener"),
                     Scope::TokenList => json!("DomTokenList"),
+                    Scope::NodeList => json!("NodeList"),
                 };
                 let (interface, member) = binding
                     .idl
