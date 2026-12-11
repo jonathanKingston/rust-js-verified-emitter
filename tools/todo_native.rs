@@ -13,7 +13,8 @@ fn main() {
         let title = parts.next().unwrap();
         let changed = match action {
             4 => {
-                model = todo::restore(&todo::snapshot(&model));
+                let text = todo::encode(&todo::snapshot(&model));
+                model = todo::restore(&todo::decode(&text).unwrap());
                 false
             }
             5 => todo::edit(&mut model, id, title),
@@ -51,4 +52,15 @@ fn check_restore() {
     let mut saved = todo::snapshot(&model);
     saved.version += 1;
     assert_eq!(todo::view(&todo::restore(&saved)).total, 0);
+
+    let mut saved = todo::snapshot(&model);
+    saved.tasks[0].title = String::from("q\"\\\u{1}\t\u{7f}🦀");
+    let text = todo::encode(&saved);
+    assert_eq!(
+        text,
+        "{\"version\":1,\"next_id\":3,\"tasks\":[{\"id\":1,\"completed\":false,\"title\":\"q\\\"\\\\\\u0001\\t\u{7f}🦀\"},{\"id\":2,\"completed\":false,\"title\":\"B\"}]}"
+    );
+    assert_eq!(todo::decode(&text).unwrap().tasks[0].title, saved.tasks[0].title);
+    assert!(todo::decode(&text[..text.len() - 1]).is_none());
+    assert!(todo::decode(&text.replace(":1,", ":01,")).is_none());
 }

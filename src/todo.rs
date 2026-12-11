@@ -74,6 +74,9 @@ pub struct View {
 }
 
 include!("todo_snapshot.rs");
+#[path = "todo_json.rs"]
+mod json;
+pub use json::{decode, encode};
 
 pub fn new_model() -> Model {
     Model {

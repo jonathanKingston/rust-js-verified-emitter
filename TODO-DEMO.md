@@ -42,9 +42,20 @@ removes the task. The selected route comes from the current URL on reload.
 The version-1 `todos-rust-llbc` snapshot stores each `id`, `title` and
 `completed` flag and the next ID. Rust rejects unsupported versions, blank
 titles and invalid or non-increasing IDs. It discards the whole invalid
-snapshot. The generic host reads and writes JSON through localStorage, and
-a storage error leaves the current session usable. The TodoMVC app uses its
-own storage key.
+snapshot. The controller reads and writes it through js-dom's
+`local_storage()` and `Storage::get_item`/`set_item`. A missing storage area,
+a `DomError` such as `QuotaExceededError`, or an unreadable snapshot leaves the
+current session usable. The TodoMVC app uses its own storage key.
+
+`src/todo_json.rs` turns the snapshot into text in Rust. `encode` writes
+exactly what `JSON.stringify` writes for the same record: keys in field order,
+no whitespace, and the same string escapes (`\"`, `\\`, `\b`, `\t`, `\n`,
+`\f`, `\r` and `\u00xx` for other control characters). `decode` reads only
+that form, so other JSON spellings, leading zeros and numbers above
+`u32::MAX` decode as `None`. It uses `strip_prefix`, `strip_suffix` and
+`split_once` rather than byte offsets, so the emitted JavaScript cannot split
+a UTF-8 character. The host's `dom_read_json`/`dom_write_json` and the
+snapshot boundary shape are no longer used by the app.
 
 ## DOM crate
 
@@ -138,6 +149,12 @@ mutable borrows, unsigned integers, Boolean and integer branches, loops and
 concrete `Option` construction, matching, and field projection. JavaScript
 represents `None` as `null` and `Some(v)` as `{ value: v }`. Rust string
 inputs use well-formed Unicode and `str::trim` uses Unicode White_Space.
+Strings also support `String::new`, `String + &str`, `str::replace` with a
+`&str` pattern, `strip_prefix`/`strip_suffix` (to `Option<&str>`) and
+`split_once` (to `Option<(&str, &str)>`, a two-element array whose fields
+read as `[0]` and `[1]`). Matching a well-formed pattern in a well-formed
+string finds the same text in UTF-16 as in UTF-8, and an empty `replace`
+pattern inserts between code points, as in Rust.
 Native fixtures compare edits, bulk actions, snapshots, filtering, Unicode,
 stable task IDs and detached copies against the emitted model.
 

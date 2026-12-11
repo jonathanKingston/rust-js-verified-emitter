@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
-const { clear_completed, dispatch, edit, new_model, restore, set_all, snapshot, view } =
+const { clear_completed, decode, dispatch, edit, encode, new_model, restore, set_all, snapshot, view } =
   await import(process.argv[3] ? pathToFileURL(process.argv[3]) : new URL("../dist/todo.mjs", import.meta.url));
 
 let model = new_model();
@@ -39,7 +39,7 @@ const native = execFileSync(process.argv[2], {
 const emitted = actions.map(([action, id, title], i) => {
   let changed = false;
   if (action === 4) {
-    model = restore(JSON.parse(JSON.stringify(snapshot(model))));
+    model = restore(decode(encode(snapshot(model))).value);
   } else if (action === 5) {
     changed = edit(model, id, title);
   } else if (action === 6) {
@@ -92,3 +92,37 @@ for (const invalid of [
 assert.throws(() => restore({ ...sample, tasks: [{ ...task, completed: 1 }] }), /Invalid Rust value/);
 assert.equal(dispatch(restore({ ...sample, next_id: 0xffffffff }), 0, 0, "No wrap"), false);
 console.log("Todo snapshots passed native/JS replay, copy isolation, and invalid-data recovery.");
+
+// The stored text is exactly JSON.stringify's, and decode reads only that form.
+const chars = ["a", "é", "🦀", "\"", "\\", "/", " ", "\u007f", " ", "u", "0"];
+for (let code = 0; code < 32; code++) chars.push(String.fromCharCode(code));
+const numbers = [0, 1, 9, 10, 99, 100, 429496729, 429496730, 4294967289, 4294967295, 1000000000];
+let seed = 7;
+const next = n => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
+const pick = values => values[next(values.length)];
+for (let round = 0; round < 2000; round++) {
+  const tasks = Array.from({ length: next(4) }, () => ({
+    id: pick(numbers),
+    completed: next(2) === 1,
+    title: Array.from({ length: next(8) }, () => pick(chars)).join(""),
+  }));
+  const value = { version: pick(numbers), next_id: pick(numbers), tasks };
+  const text = JSON.stringify(value);
+  assert.equal(encode(value), text);
+  assert.deepEqual(decode(text), { value });
+}
+const stored = String.raw`{"version":1,"next_id":3,"tasks":[{"id":1,"completed":false,"title":"a\"b\\"},{"id":2,"completed":true,"title":"\n"}]}`;
+assert.deepEqual(decode(stored).value.tasks.map(task => task.title), ['a"b\\', "\n"]);
+for (const invalid of [
+  "", "{}", stored.slice(0, -1), `${stored} `, ` ${stored}`, JSON.stringify(JSON.parse(stored), null, 1),
+  stored.replace('"version":1', '"version":01'),
+  stored.replace('"version":1', '"version":4294967296'),
+  stored.replace('"version":1', '"version":-1'),
+  stored.replace('"version":1', '"version":'),
+  stored.replace("false", "fals"),
+  stored.replace(String.raw`\n`, String.raw`\u000A`),
+  stored.replace(String.raw`\n`, String.raw`\x`),
+  stored.replace('"a', "a"),
+  stored.replace("}]}", "},]}"),
+]) assert.equal(decode(invalid), null, invalid);
+console.log("Todo snapshots encode as JSON.stringify does and decode only that form.");

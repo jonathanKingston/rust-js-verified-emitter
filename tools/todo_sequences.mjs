@@ -76,7 +76,10 @@ for (const seed of [1, 0x12345678, 0xdeadbeef, 0xffffffff]) {
     }
     let actual;
     if (code === 4) {
-      model = api.restore(JSON.parse(JSON.stringify(api.snapshot(model))));
+      const saved = api.snapshot(model);
+      const text = api.encode(saved);
+      assert.equal(text, JSON.stringify(saved), context);
+      model = api.restore(api.decode(text).value);
       actual = false;
     } else if (code === 5) actual = api.edit(model, id, input);
     else if (code === 6) actual = api.set_all(model, id === 1);
