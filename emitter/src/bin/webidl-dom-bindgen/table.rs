@@ -314,6 +314,7 @@ fn output_type(value: &Value<'_>) -> Result<Rust, String> {
         Value::Text => Ok(Rust::String),
         Value::Optional(inner) if **inner == Value::Text => Ok(Rust::MaybeString),
         Value::Bool => Ok(Rust::Bool),
+        Value::UnsignedLong => Ok(Rust::U32),
         Value::Object("Element") => Ok(Rust::Element),
         Value::Object("DOMTokenList") => Ok(Rust::TokenList),
         Value::Optional(inner) if **inner == Value::Object("Element") => Ok(Rust::MaybeElement),
@@ -469,6 +470,24 @@ mod tests {
         assert_eq!(bindings.len(), 1);
         assert_eq!(bindings[0].result, Rust::Bool);
         assert!(resolve(&idl, ELEMENT, "active", Access::Write, Overrides::NONE).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn only_unsigned_long_projects_to_u32() -> Result<(), String> {
+        let idl = Idl::parse(&[(
+            "test.idl",
+            "interface Element {
+                readonly attribute unsigned long size;
+                readonly attribute long offset;
+                readonly attribute unsigned long long total;
+            };",
+        )])?;
+        let bindings = resolve(&idl, ELEMENT, "size", Access::Read, Overrides::NONE)?;
+        assert_eq!(bindings[0].result, Rust::U32);
+        for signed_or_wide in ["offset", "total"] {
+            assert!(resolve(&idl, ELEMENT, signed_or_wide, Access::Read, Overrides::NONE).is_err());
+        }
         Ok(())
     }
 
