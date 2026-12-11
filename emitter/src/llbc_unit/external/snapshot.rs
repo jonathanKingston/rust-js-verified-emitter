@@ -1,6 +1,8 @@
 //! Lower an independently witnessed external traversal and owned host handoff.
 use super::{Effects, RO, U32, edge, host, instruction, word};
+use crate::{llbc as l, scalar_core::vectors::bounded_map::live_snapshot::LiveSnapshot};
 use core_ir as c;
+use std::collections::BTreeMap;
 
 pub(super) struct Layout {
     pub model: c::RecordId,
@@ -12,6 +14,32 @@ pub(super) struct Layout {
     pub done_field: usize,
     pub title_field: usize,
     pub next_id_field: usize,
+}
+
+impl Layout {
+    fn from_source(
+        source: &LiveSnapshot<'_>,
+        records: &BTreeMap<l::Id, c::RecordId>,
+    ) -> super::Result<Self> {
+        let roles = source.roles();
+        let get = |nominal| {
+            records
+                .get(&nominal)
+                .copied()
+                .ok_or("live snapshot requires its exact model, data row and result layouts")
+        };
+        Ok(Self {
+            model: get(roles.model)?,
+            row: get(roles.task)?,
+            saved_row: get(roles.saved_task)?,
+            snapshot: get(roles.snapshot)?,
+            vector_field: roles.input.1,
+            id_field: roles.row_fields[0].field,
+            done_field: roles.row_fields[1].field,
+            title_field: roles.row_fields[2].field,
+            next_id_field: roles.next_id.field,
+        })
+    }
 }
 
 pub(super) fn lower(
@@ -218,7 +246,21 @@ mod tests {
         }
     }
 
-    fn emitted(profile: c::PointerWidth) -> String {
+    fn fixture_layout() -> Layout {
+        Layout {
+            model: MODEL,
+            row: ROW,
+            saved_row: SAVED_ROW,
+            snapshot: SNAPSHOT,
+            vector_field: 0,
+            id_field: 0,
+            done_field: 1,
+            title_field: 2,
+            next_id_field: 1,
+        }
+    }
+
+    fn emitted(profile: c::PointerWidth, layout: Layout, version: u32) -> String {
         let mut capabilities = vec![c::HostCapability {
             name: "write".into(),
             parameters: vec![c::Type::Str, c::Type::Record(SNAPSHOT)],
@@ -229,19 +271,9 @@ mod tests {
             capabilities: vec![],
         };
         let save = lower(
-            Layout {
-                model: MODEL,
-                row: ROW,
-                saved_row: SAVED_ROW,
-                snapshot: SNAPSHOT,
-                vector_field: 0,
-                id_field: 0,
-                done_field: 1,
-                title_field: 2,
-                next_id_field: 1,
-            },
+            layout,
             "fixture",
-            1,
+            version,
             HOST,
             &mut Effects {
                 function: SAVE,
@@ -333,6 +365,38 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the pinned existing full TodoMVC Charon artifact"]
+    fn unchanged_snapshot_roles_bind_into_core() {
+        use crate::scalar_core::vectors::bounded_map::live_snapshot::certify;
+        let file = std::env::var_os("LLBC_LIVE_SNAPSHOT_ACTUAL").unwrap();
+        let source: l::Source = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        let mut candidates = source
+            .translated
+            .fun_decls
+            .iter()
+            .flatten()
+            .filter(|decl| {
+                decl.item_meta.name.last().and_then(l::PathPart::ident) == Some("snapshot")
+            })
+            .filter_map(|decl| certify(&source, decl).ok());
+        let original = candidates.next().expect("checked unchanged snapshot");
+        assert!(candidates.next().is_none());
+        let roles = original.roles();
+        let records = BTreeMap::from([
+            (roles.model, MODEL),
+            (roles.task, ROW),
+            (roles.saved_task, SAVED_ROW),
+            (roles.snapshot, SNAPSHOT),
+        ]);
+        let layout = Layout::from_source(&original, &records).unwrap();
+        assert!(Layout::from_source(&original, &BTreeMap::new()).is_err());
+        assert_eq!(
+            emitted(roles.pointer_width, layout, roles.version_value),
+            emitted(roles.pointer_width, fixture_layout(), 1),
+        );
+    }
+
+    #[test]
     fn snapshot_recaptures_live_index_and_hands_off_after_loop() {
         let node = r#"
             import assert from 'node:assert/strict';
@@ -416,7 +480,7 @@ mod tests {
                 .stdin
                 .take()
                 .unwrap()
-                .write_all(emitted(profile).as_bytes())
+                .write_all(emitted(profile, fixture_layout(), 1).as_bytes())
                 .unwrap();
             assert!(child.wait().unwrap().success());
         }

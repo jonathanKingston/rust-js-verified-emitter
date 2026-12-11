@@ -434,7 +434,14 @@ time (
         "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$bounded_fixture/$profile.llbc" \
             -- --crate-name=bounded_vec_traversal --crate-type=lib --edition=2024 \
             -C overflow-checks=on "${bounded_target[@]}" tools/llbc_bounded_vec_traversal_fixture.rs
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$bounded_fixture/$profile-drop.llbc" \
+            -- --crate-name=bounded_vec_traversal --crate-type=lib --edition=2024 \
+            --cfg external_snapshot_custom_drop -C overflow-checks=on "${bounded_target[@]}" \
+            tools/llbc_bounded_vec_traversal_fixture.rs
     done
+    LLBC_LIVE_SNAPSHOT_ACTUAL="$staged/todo-dom.llbc" LLBC_LIVE_SNAPSHOT_FIXTURE="$bounded_fixture" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib scalar_core::vectors::bounded_map::live_snapshot::tests:: -- --ignored
     LLBC_BOUNDED_VEC_ACTUAL="$staged/todo-dom.llbc" LLBC_BOUNDED_VEC_FIXTURE="$bounded_fixture" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
             --lib checked_direct_append_builds_ordered_rows_through_core_and_oxc -- --ignored
@@ -556,6 +563,9 @@ time (
     LLBC_FRESH_RECORD_FIXTURE="$fresh_record" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
             --lib compiled_owned_snapshot_call -- --ignored
+    LLBC_FRESH_RECORD_ACTUAL="$staged/todo-dom.llbc" LLBC_FRESH_RECORD_BINDINGS="$staged/dom-bindings.json" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib llbc_host_capabilities::fresh_record::tests::actual_ -- --ignored
     value_branch="$staged/readonly-value-branch"
     mkdir "$value_branch"
     rustc --edition=2024 -C overflow-checks=on tools/llbc_readonly_value_branch_native.rs \
@@ -639,9 +649,32 @@ TS
         LLBC_DISPATCH_PREFIX_BINDINGS="$staged/dom-bindings.json" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
             --lib scalar_core::dispatch_prefix::tests -- --ignored
+    LLBC_LIVE_SNAPSHOT_ACTUAL="$staged/todo-dom.llbc" \
     LLBC_DISPATCH_PREFIX_ACTUAL="$staged/todo-dom.llbc" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
             --lib llbc_unit::external:: -- --ignored
+    event_helpers="$staged/event-helpers"
+    mkdir "$event_helpers"
+    for profile in host wasm32; do
+        helper_target=()
+        if [[ "$profile" == wasm32 ]]; then helper_target+=(--target=wasm32-unknown-unknown); fi
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$event_helpers/$profile.llbc" \
+            -- --crate-name=direct_dom_getters --crate-type=lib --edition=2024 \
+            -C overflow-checks=on "${helper_target[@]}" tools/llbc_readonly_dom_getters_fixture.rs
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$event_helpers/hash-$profile.llbc" \
+            -- --crate-name=hash_dispatch_source --crate-type=lib --edition=2024 \
+            -C overflow-checks=on "${helper_target[@]}" tools/llbc_hashchange_source_fixture.rs
+        LLBC_HASHCHANGE_FIXTURE="$event_helpers/hash-$profile.llbc" \
+            cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+                --lib fresh_hashchange_window_is_independent_of_nominal_ids -- --ignored
+    done
+    LLBC_GETTER_ACTUAL="$staged/todo-dom.llbc" LLBC_GETTER_BINDINGS="$staged/dom-bindings.json" \
+        LLBC_GETTER_FIXTURE="$event_helpers" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib scalar_core::readonly_host_leaf::tests::direct_results:: -- --ignored
+    LLBC_HASHCHANGE_ACTUAL="$staged/todo-dom.llbc" LLBC_HASHCHANGE_BINDINGS="$staged/dom-bindings.json" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib original_hashchange_checks_clear_capture_order_comparisons_and_setter -- --ignored
     cat > "$staged/todo-shared-lifecycle.json" <<'JSON'
 {"roots":["mount","unmount"],"exports":[{"name":"mount","function":0},{"name":"unmount","function":1}],"boundary":"checked_rust_scalars"}
 JSON
