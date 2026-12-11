@@ -3,12 +3,14 @@
 //! private kernels require their caller to supply admission.
 mod arrays;
 mod byte_bounds;
+mod host_imports;
+pub use host_imports::HostImport;
 mod record_storage;
 mod unsigned;
 
 use core_ir::{
-    Arithmetic, BlockId, Operation, Overflow, RecordLayout, Terminator, Type, UInt,
-    ValidatedFunction, Value, ValueId,
+    Arithmetic, BlockId, EnumLayout, HostCapabilityId, Operation, Overflow, RecordLayout,
+    Terminator, Type, UInt, ValidatedFunction, Value, ValueId, VectorElement,
 };
 use js_tooling::{Binary, BuildError, Expr, GeneratedModule, ModuleBuilder, Stmt, Symbol};
 use std::{collections::BTreeMap, fmt};
@@ -33,6 +35,8 @@ pub enum LoweringError {
     UnsupportedSignature,
     UnsupportedControlFlow,
     UnsupportedOperation(ValueId),
+    InvalidHostImport(HostCapabilityId),
+    UnsupportedHostSignature(HostCapabilityId),
     Construction(BuildError),
 }
 impl From<BuildError> for LoweringError {
@@ -156,37 +160,68 @@ pub fn lower_scalar_private(
 ) -> Result<PrivateScalarModule, LoweringError> {
     let mut m = ModuleBuilder::new();
     let mut decls = vec![];
-    let entry = scalar_into(&mut m, function, &mut decls, None, &[], None, None)?;
+    let entry = scalar_into(
+        &mut m,
+        function,
+        &mut decls,
+        None,
+        ScalarTables {
+            records: &[],
+            enums: &[],
+            host_symbols: &BTreeMap::new(),
+            scalar_host_guards: None,
+            copies: None,
+        },
+    )?;
     let entry_name = entry.generated_name().to_owned();
     let module = m.finish(decls, vec![])?;
     Ok(PrivateScalarModule { module, entry_name })
-}
-/// Imported host bindings plus the guards applied to their returned values.
-struct HostLinks {
-    imports: Vec<Symbol>,
-    check_u32: Symbol,
-    check_bool: Symbol,
 }
 #[derive(Clone, Copy)]
 struct FunctionLinks<'a> {
     entries: &'a [Symbol],
     entry: &'a Symbol,
 }
+#[derive(Clone, Copy)]
+struct ScalarTables<'a> {
+    records: &'a [RecordLayout],
+    enums: &'a [EnumLayout],
+    host_symbols: &'a BTreeMap<usize, Symbol>,
+    scalar_host_guards: Option<(&'a Symbol, &'a Symbol)>,
+    copies: Option<&'a [Symbol]>,
+}
+
 fn scalar_into(
     m: &mut ModuleBuilder,
     function: &ValidatedFunction,
     decls: &mut Vec<Stmt>,
     links: Option<FunctionLinks<'_>>,
-    records: &[RecordLayout],
-    copies: Option<&[Symbol]>,
-    hosts: Option<&HostLinks>,
+    tables: ScalarTables<'_>,
 ) -> Result<js_tooling::Symbol, LoweringError> {
     use core_ir::{Comparison, Type};
+    let ScalarTables {
+        records,
+        enums,
+        host_symbols,
+        scalar_host_guards,
+        copies,
+    } = tables;
     let ir = function.ir();
     let accepted = |t: Type| {
-        matches!(t, Type::Unit | Type::Bool | Type::UInt(_) | Type::ByteSlice)
-            || matches!(t, Type::Record(id) if id.0 < records.len())
-            || matches!(t, Type::RecordRef { record, .. } if copies.is_some() && record.0 < records.len())
+        matches!(
+            t,
+            Type::Unit
+                | Type::Bool
+                | Type::UInt(_)
+                | Type::ByteSlice
+                | Type::Str
+                | Type::String
+                | Type::Vector(
+                    VectorElement::Bool | VectorElement::UInt(_) | VectorElement::String
+                )
+        ) || matches!(t, Type::Record(id) | Type::OptionalRecord(id) | Type::Vector(VectorElement::Record(id)) if id.0 < records.len())
+            || matches!(t, Type::RecordRef {record,..} if copies.is_some() && record.0 < records.len())
+            || matches!(t, Type::Enum(id) if id.0 < enums.len())
             || arrays::accepted(t)
     };
     if !accepted(ir.result) || ir.parameters.iter().any(|t| !accepted(*t)) {
@@ -228,15 +263,46 @@ fn scalar_into(
                 Operation::RecordField { .. } | Operation::RecordUpdate { .. }
                     if !records.is_empty() => {}
                 Operation::Call { .. } if links.is_some() => {}
+                Operation::HostCall { capability, .. }
+                    if host_symbols.contains_key(&capability.0) => {}
                 ref op if copies.is_some() && record_storage::is_operation(op) => {}
-                Operation::HostCall { .. } if hosts.is_some() => {}
                 Operation::Literal(Value::Unit)
                 | Operation::Literal(Value::Bool(_))
                 | Operation::Literal(Value::UInt { .. })
+                | Operation::Literal(Value::Str(_))
                 | Operation::Copy(_)
                 | Operation::Not(_) => {}
-                Operation::ByteSliceLength(_) | Operation::ByteSliceGet { .. } => {}
-                Operation::Compare { ty, .. } if accepted(ty) && ty != Type::ByteSlice => {}
+                Operation::EnumConstruct {
+                    layout,
+                    discriminant,
+                } if enums
+                    .get(layout.0)
+                    .is_some_and(|layout| layout.discriminants.contains(&discriminant)) => {}
+                Operation::EnumDiscriminant(value)
+                    if function
+                        .value_type(BlockId(index), value)
+                        .is_some_and(|ty| matches!(ty, Type::Enum(id) if id.0 < enums.len())) => {}
+                Operation::VectorEmpty(element) if accepted(Type::Vector(element)) => {}
+                Operation::OptionalRecordNone(record) if accepted(Type::OptionalRecord(record)) => {
+                }
+                Operation::OptionalRecordSome(_) => {}
+                Operation::VectorLength(_)
+                | Operation::ByteSliceLength(_)
+                | Operation::ByteSliceGet { .. }
+                | Operation::StringFromStr(_)
+                | Operation::StringAsStr(_) => {}
+                Operation::Compare { ty, .. }
+                    if accepted(ty)
+                        && !matches!(
+                            ty,
+                            Type::ByteSlice
+                                | Type::Str
+                                | Type::String
+                                | Type::Vector(_)
+                                | Type::OptionalRecord(_)
+                                | Type::Enum(_)
+                                | Type::RecordRef { .. }
+                        ) => {}
                 Operation::Cast { value, target } => {
                     let Some(Type::UInt(source)) = function.value_type(BlockId(index), value)
                     else {
@@ -327,6 +393,7 @@ fn scalar_into(
         match &block.terminator {
             Terminator::Jump(edge) => backward(edge),
             Terminator::Branch { yes, no, .. } => backward(yes) || backward(no),
+            Terminator::MatchOptionalRecord { some, none, .. } => backward(some) || backward(none),
             _ => false,
         }
     });
@@ -469,24 +536,25 @@ fn scalar_into(
                     )
                 }
                 Operation::HostCall {
-                    import,
+                    capability,
                     ref arguments,
                 } => {
-                    let hosts = hosts.expect("host calls admitted only with imports");
                     let call = Expr::call(
-                        Expr::local(&hosts.imports[import.0]),
-                        arguments.iter().map(|v| Expr::local(&vars[v])).collect(),
+                        Expr::local(&host_symbols[&capability.0]),
+                        arguments
+                            .iter()
+                            .map(|value| Expr::local(&vars[value]))
+                            .collect(),
                     );
-                    // Check the returned value before any later use. Unit
-                    // results are discarded: Rust observes only `()`.
-                    let guard = match function.value_type(BlockId(index), i.result) {
-                        Some(Type::UInt(UInt::U32)) => Some(&hosts.check_u32),
-                        Some(Type::Bool) => Some(&hosts.check_bool),
-                        Some(Type::Unit) => None,
-                        _ => unreachable!("validated scalar host result"),
-                    };
-                    match guard {
-                        Some(guard) => {
+                    if let Some((check_u32, check_bool)) = scalar_host_guards {
+                        // Match the existing scalar-host JS boundary exactly.
+                        let guard = match function.value_type(BlockId(index), i.result) {
+                            Some(Type::UInt(UInt::U32)) => Some(check_u32),
+                            Some(Type::Bool) => Some(check_bool),
+                            Some(Type::Unit) => None,
+                            _ => unreachable!("validated scalar host result"),
+                        };
+                        if let Some(guard) = guard {
                             let raw = m.symbol("hostValue")?;
                             body.push(Stmt::constant(&raw, call));
                             body.push(Stmt::expression(Expr::call(
@@ -494,17 +562,31 @@ fn scalar_into(
                                 vec![Expr::local(&raw)],
                             )));
                             Expr::local(&raw)
-                        }
-                        None => {
+                        } else {
                             body.push(Stmt::expression(call));
                             Expr::unit()
                         }
+                    } else {
+                        call
                     }
                 }
+                Operation::EnumConstruct { discriminant, .. } => {
+                    Expr::number(u64::from(discriminant))?
+                }
+                Operation::EnumDiscriminant(value) => Expr::local(&vars[&value]),
+                Operation::VectorEmpty(_) => Expr::record(vec![]),
+                // A private record is always a dense array. `void 0` is
+                // disjoint from that representation and requires no global.
+                Operation::OptionalRecordNone(_) => Expr::unit(),
+                Operation::OptionalRecordSome(value) => Expr::local(&vars[&value]),
                 Operation::Literal(Value::Unit) => Expr::unit(),
                 Operation::Literal(Value::UInt { value, .. }) => unsigned::literal(value)?,
                 Operation::Literal(Value::Bool(b)) => Expr::boolean(b),
-                Operation::Copy(v) => Expr::local(&vars[&v]),
+                Operation::Literal(Value::Str(ref value)) => Expr::string(value.as_ref()),
+                Operation::Copy(v) | Operation::StringFromStr(v) | Operation::StringAsStr(v) => {
+                    Expr::local(&vars[&v])
+                }
+                Operation::VectorLength(vector) => Expr::byte_slice_length(&vars[&vector]),
                 Operation::ByteSliceLength(slice) => Expr::byte_slice_length(&vars[&slice]),
                 Operation::ByteSliceGet {
                     slice,
@@ -574,37 +656,43 @@ fn scalar_into(
             body.push(Stmt::constant(&v, expr));
             vars.insert(i.result, v);
         }
-        let edge = |e: &core_ir::Edge| {
+        let arguments = |edge: &core_ir::Edge, payload: Option<ValueId>| {
+            payload
+                .into_iter()
+                .chain(edge.arguments.iter().copied())
+                .map(|value| Expr::local(&vars[&value]))
+                .collect()
+        };
+        let edge = |edge: &core_ir::Edge, payload| {
             Expr::call(
-                Expr::local(&blocks[&e.target.0]),
-                e.arguments.iter().map(|v| Expr::local(&vars[v])).collect(),
+                Expr::local(&blocks[&edge.target.0]),
+                arguments(edge, payload),
             )
         };
+        let has_payload =
+            |option| Expr::binary(Binary::NotEqual, Expr::local(&vars[&option]), Expr::unit());
         if let Some((_, _, state, incoming)) = &dispatch {
             // Snapshot all operands before replacing the incoming environment.
             // Local block constants remain immutable throughout this transfer.
-            let transfer = |edge: &core_ir::Edge| -> Result<Vec<Stmt>, BuildError> {
+            let transfer = |edge: &core_ir::Edge, payload| -> Result<Vec<Stmt>, BuildError> {
                 Ok(vec![
-                    Stmt::assign(
-                        incoming,
-                        Expr::record(
-                            edge.arguments
-                                .iter()
-                                .map(|v| Expr::local(&vars[v]))
-                                .collect(),
-                        ),
-                    ),
+                    Stmt::assign(incoming, Expr::record(arguments(edge, payload))),
                     Stmt::assign(state, Expr::number(edge.target.0 as u64)?),
                     Stmt::continue_(),
                 ])
             };
             match &block.terminator {
                 Terminator::Return(value) => body.push(Stmt::return_(Expr::local(&vars[value]))),
-                Terminator::Jump(edge) => body.extend(transfer(edge)?),
+                Terminator::Jump(edge) => body.extend(transfer(edge, None)?),
                 Terminator::Branch { condition, yes, no } => body.push(Stmt::if_else(
                     Expr::local(&vars[condition]),
-                    transfer(yes)?,
-                    transfer(no)?,
+                    transfer(yes, None)?,
+                    transfer(no, None)?,
+                )),
+                Terminator::MatchOptionalRecord { option, some, none } => body.push(Stmt::if_else(
+                    has_payload(*option),
+                    transfer(some, Some(*option))?,
+                    transfer(none, None)?,
                 )),
                 Terminator::Trap(core_ir::Trap::Explicit) => body.push(Stmt::rust_panic()),
                 _ => unreachable!("unsupported trap refused"),
@@ -622,11 +710,16 @@ fn scalar_into(
         }
         body.push(match &block.terminator {
             Terminator::Return(v) => Stmt::return_(Expr::local(&vars[v])),
-            Terminator::Jump(e) => Stmt::return_(edge(e)),
+            Terminator::Jump(e) => Stmt::return_(edge(e, None)),
             Terminator::Branch { condition, yes, no } => Stmt::if_else(
                 Expr::local(&vars[condition]),
-                vec![Stmt::return_(edge(yes))],
-                vec![Stmt::return_(edge(no))],
+                vec![Stmt::return_(edge(yes, None))],
+                vec![Stmt::return_(edge(no, None))],
+            ),
+            Terminator::MatchOptionalRecord { option, some, none } => Stmt::if_else(
+                has_payload(*option),
+                vec![Stmt::return_(edge(some, Some(*option)))],
+                vec![Stmt::return_(edge(none, None))],
             ),
             Terminator::Trap(core_ir::Trap::Explicit) => Stmt::rust_panic(),
             _ => unreachable!("unsupported trap refused"),
@@ -652,9 +745,54 @@ fn scalar_into(
     }
 }
 
+// Validated private values only: primitive/enum representations are already
+// canonical. This is output conversion, never public-input admission.
+fn return_expression(
+    ty: Type,
+    value: Expr,
+    records: &[Symbol],
+    vectors: &[(VectorElement, Symbol)],
+) -> Expr {
+    let converter = match ty {
+        Type::Record(id) => Some(&records[id.0]),
+        Type::Vector(element) => Some(
+            &vectors
+                .iter()
+                .find(|(kind, _)| *kind == element)
+                .expect("collected vector return codec")
+                .1,
+        ),
+        _ => None,
+    };
+    match converter {
+        Some(converter) => Expr::call(Expr::local(converter), vec![value]),
+        None => value,
+    }
+}
+
 /// Build an entire scalar ES module in one owned AST/symbol context.
 /// Frontends supply only validated Core functions, exports and boundary policy.
 pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, LoweringError> {
+    let imports: Vec<_> = unit
+        .scalar_host_bindings()
+        .iter()
+        .enumerate()
+        .map(|(index, (specifier, exported_name))| HostImport {
+            capability: HostCapabilityId(index),
+            specifier,
+            exported_name,
+        })
+        .collect();
+    lower_unit_with_host_imports(unit, &imports)
+}
+
+/// Lower primitive calls to authorized ESM exports that already enforce their
+/// declared boundary. Calls occur in Core order and propagate host exceptions.
+/// Structural wire adapters require a separate lowering.
+pub fn lower_unit_with_host_imports(
+    unit: &core_ir::CompilationUnit,
+    imports: &[HostImport<'_>],
+) -> Result<GeneratedModule, LoweringError> {
     let core_ir::Boundary::CheckedRustScalars = unit.boundary();
     if unit.exports().iter().any(|export| {
         let ir = unit.functions()[export.function.0].ir();
@@ -695,12 +833,8 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
         }
     }
     let mut m = ModuleBuilder::new();
+    let host_symbols = host_imports::bind(&mut m, unit, imports)?;
     let mut decls = vec![];
-    let host_imports = unit
-        .hosts()
-        .iter()
-        .map(|host| m.import(&host.module, &host.name, "host"))
-        .collect::<Result<Vec<_>, _>>()?;
     let check_u32 = m.symbol("checkU32")?;
     let u = m.symbol("value")?;
     decls.push(Stmt::function(
@@ -715,11 +849,6 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
         vec![b.clone()],
         vec![Stmt::check_bool(&b)],
     ));
-    let hosts = (!host_imports.is_empty()).then(|| HostLinks {
-        imports: host_imports,
-        check_u32: check_u32.clone(),
-        check_bool: check_bool.clone(),
-    });
     let mut unsigned_guards = BTreeMap::new();
     for export in unit.exports() {
         let function = &unit.functions()[export.function.0];
@@ -743,8 +872,11 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
         })
     });
     let accepted = |ty: Type| {
-        matches!(ty, Type::Unit | Type::Bool | Type::UInt(_))
-            || matches!(ty,Type::Record(id) if id.0<unit.records().len())
+        matches!(
+            ty,
+            Type::Unit | Type::Bool | Type::UInt(_) | Type::String | Type::Vector(_)
+        ) || matches!(ty,Type::Record(id) if id.0<unit.records().len())
+            || matches!(ty,Type::Enum(id) if id.0<unit.enums().len())
     };
     if unit
         .records()
@@ -758,6 +890,27 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
         .iter()
         .map(|_| m.symbol("recordObject"))
         .collect::<Result<Vec<_>, _>>()?;
+    let mut vector_types = vec![];
+    for ty in unit
+        .records()
+        .iter()
+        .flat_map(|record| record.fields.iter().map(|field| field.ty))
+        .chain(
+            unit.exports()
+                .iter()
+                .map(|export| unit.functions()[export.function.0].ir().result),
+        )
+    {
+        if let Type::Vector(element) = ty
+            && !vector_types.contains(&element)
+        {
+            vector_types.push(element);
+        }
+    }
+    let vector_codecs = vector_types
+        .into_iter()
+        .map(|element| Ok((element, m.symbol("vectorArray")?)))
+        .collect::<Result<Vec<_>, BuildError>>()?;
     for (index, layout) in unit.records().iter().enumerate() {
         let argument = m.symbol("record")?;
         let fields = layout
@@ -766,11 +919,7 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
             .enumerate()
             .map(|(field, shape)| {
                 let read = Expr::record_field(Expr::local(&argument), field)?;
-                let value = if let Type::Record(id) = shape.ty {
-                    Expr::call(Expr::local(&conversions[id.0]), vec![read])
-                } else {
-                    read
-                };
+                let value = return_expression(shape.ty, read, &conversions, &vector_codecs);
                 Ok((shape.name.clone(), value))
             })
             .collect::<Result<Vec<_>, BuildError>>()?;
@@ -778,6 +927,30 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
             &conversions[index],
             vec![argument],
             vec![Stmt::return_(Expr::object(fields)?)],
+        ));
+    }
+    for (element, converter) in &vector_codecs {
+        let input = m.symbol("vector")?;
+        let output = m.symbol("array")?;
+        let index = m.numeric_index("index")?;
+        let value = return_expression(
+            element.ty(),
+            Expr::indexed_read(&input, &index),
+            &conversions,
+            &vector_codecs,
+        );
+        decls.push(Stmt::function(
+            converter,
+            vec![input.clone()],
+            vec![
+                Stmt::constant(&output, Expr::record(vec![])),
+                Stmt::for_each_index(
+                    &input,
+                    &index,
+                    vec![Stmt::indexed_write(&output, &index, value)],
+                ),
+                Stmt::return_(Expr::local(&output)),
+            ],
         ));
     }
     let copies = if storage {
@@ -788,6 +961,14 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
         )?)
     } else {
         None
+    };
+    let tables = ScalarTables {
+        records: unit.records(),
+        enums: unit.enums(),
+        host_symbols: &host_symbols,
+        scalar_host_guards: (!unit.scalar_host_bindings().is_empty())
+            .then_some((&check_u32, &check_bool)),
+        copies: copies.as_deref(),
     };
     let entries = if has_calls {
         let entries = unit
@@ -804,31 +985,24 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
                     entries: &entries,
                     entry: &entries[index],
                 }),
-                unit.records(),
-                copies.as_deref(),
-                hosts.as_ref(),
+                tables,
             )?;
         }
         entries
     } else {
         let mut entries = vec![];
         for function in unit.functions() {
-            entries.push(scalar_into(
-                &mut m,
-                function,
-                &mut decls,
-                None,
-                unit.records(),
-                copies.as_deref(),
-                hosts.as_ref(),
-            )?);
+            entries.push(scalar_into(&mut m, function, &mut decls, None, tables)?);
         }
         entries
     };
     let mut exports = vec![];
     for export in unit.exports() {
         let ir = unit.functions()[export.function.0].ir();
-        if ir.result == Type::ByteSlice {
+        if matches!(
+            ir.result,
+            Type::ByteSlice | Type::Str | Type::OptionalRecord(_)
+        ) {
             return Err(LoweringError::UnsupportedSignature);
         }
         let entry = m.symbol("entry")?;
@@ -840,6 +1014,9 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
             let guard = match ty {
                 core_ir::Type::UInt(UInt::U32) => &check_u32,
                 core_ir::Type::Bool => &check_bool,
+                core_ir::Type::Vector(_) | core_ir::Type::Enum(_) => {
+                    return Err(LoweringError::UnsupportedSignature);
+                }
                 core_ir::Type::ByteSlice => {
                     body.push(Stmt::check_byte_slice(&p));
                     arguments.push(Expr::local(&p));
@@ -867,11 +1044,7 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
             params.push(p);
         }
         let result = Expr::call(Expr::local(&entries[export.function.0]), arguments);
-        let result = if let Type::Record(id) = ir.result {
-            Expr::call(Expr::local(&conversions[id.0]), vec![result])
-        } else {
-            result
-        };
+        let result = return_expression(ir.result, result, &conversions, &vector_codecs);
         body.push(Stmt::return_(result));
         decls.push(Stmt::function(&entry, params, body));
         exports.push((export.name.clone(), entry));

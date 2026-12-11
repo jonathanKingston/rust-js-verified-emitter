@@ -547,7 +547,7 @@ def verify_records(bundle, native_env, temp):
     # Exact fresh diagnostic controls captured with the narrow record admission fix.
     for name,diagnostic,source_text in [
         ("record_drop", "trait/destructor implementations on admitted records require separate lowering", 'pub struct Guard { pub count: u32 } impl Drop for Guard {fn drop(&mut self) {}} pub fn make(count:u32)->Guard{Guard{count}}'),
-        ("record_borrow", "scalar Core refuses statement/effect", 'pub struct Guard { pub count: u32 } pub fn make(count:u32)->Guard{let mut value=Guard{count};let reference=&mut value;reference.count+=1;value}'),
+        ("record_borrow", "storage plan refuses whole-record moves or copies", 'pub struct Guard { pub count: u32 } pub fn make(count:u32)->Guard{let mut value=Guard{count};let reference=&mut value;reference.count+=1;value}'),
     ]:
         verify_record_refusal(name, diagnostic, source_text, bundle, native_env, temp)
     print("Fresh record destructor and mutable-borrow source cases refused before output.", flush=True)

@@ -1,5 +1,5 @@
 //! Nominal immutable record layouts and structural value admission.
-use crate::{PointerWidth, Type, Value};
+use crate::{EnumLayout, PointerWidth, Type, Value, VectorElement};
 use std::{collections::BTreeSet, sync::Arc};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct RecordId(pub usize);
@@ -39,6 +39,7 @@ impl RecordValue {
 pub enum RecordError {
     ArrayField { record: RecordId, field: usize },
     ByteSliceField { record: RecordId, field: usize },
+    StringField { record: RecordId, field: usize },
     ReferenceField { record: RecordId, field: usize },
     UnknownRecord(RecordId),
     DuplicateField { record: RecordId, name: String },
@@ -70,6 +71,12 @@ pub(crate) fn validate_layouts(layouts: &[RecordLayout]) -> Result<(), RecordErr
                     field: index,
                 });
             }
+            if field.ty == Type::Str {
+                return Err(RecordError::StringField {
+                    record: RecordId(i),
+                    field: index,
+                });
+            }
             if matches!(field.ty, Type::RecordRef { .. }) {
                 return Err(RecordError::ReferenceField {
                     record: RecordId(i),
@@ -82,7 +89,10 @@ pub(crate) fn validate_layouts(layouts: &[RecordLayout]) -> Result<(), RecordErr
                     name: field.name.clone(),
                 });
             }
-            if let Type::Record(id) = field.ty {
+            if let Type::Record(id)
+            | Type::OptionalRecord(id)
+            | Type::Vector(VectorElement::Record(id)) = field.ty
+            {
                 if id.0 >= layouts.len() {
                     return Err(RecordError::UnknownRecord(id));
                 }
@@ -119,6 +129,7 @@ pub(crate) fn check_value(
     value: &Value,
     expected: Type,
     layouts: &[RecordLayout],
+    enums: &[EnumLayout],
     profile: PointerWidth,
 ) -> Result<(), ValueError> {
     let mut work = vec![(value, expected)];
@@ -144,7 +155,16 @@ pub(crate) fn check_value(
                         .map(|value| (value, Type::UInt(element))),
                 );
             }
-            Value::Record(value) => {
+            Value::Record(value)
+            | Value::OptionalRecord {
+                payload: Some(value),
+                ..
+            } => {
+                if let Type::OptionalRecord(expected) = ty
+                    && expected != value.record_id()
+                {
+                    return Err(ValueError::Shape);
+                }
                 let layout = layouts.get(value.record_id().0).ok_or(ValueError::Shape)?;
                 if layout.fields.len() != value.fields().len() {
                     return Err(ValueError::Shape);
@@ -167,8 +187,27 @@ pub(crate) fn check_value(
                     return Err(ValueError::Range);
                 }
             }
+            Value::Vector { element, elements } => {
+                if elements.len() as u128 >= crate::UInt::Usize.modulus(profile) {
+                    return Err(ValueError::Range);
+                }
+                work.extend(elements.iter().map(|value| (value, element.ty())));
+            }
+            Value::Enum {
+                layout,
+                discriminant,
+            } => {
+                let declared = enums.get(layout.0).ok_or(ValueError::Shape)?;
+                if !declared.discriminants.contains(discriminant) {
+                    return Err(ValueError::Range);
+                }
+            }
             Value::RecordRef(_) => return Err(ValueError::Shape),
-            Value::Bool(_) | Value::Unit => {}
+            Value::OptionalRecord { payload: None, .. }
+            | Value::Str(_)
+            | Value::String(_)
+            | Value::Bool(_)
+            | Value::Unit => {}
         }
     }
     Ok(())

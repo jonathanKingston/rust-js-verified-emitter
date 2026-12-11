@@ -17,10 +17,22 @@ struct Dom {
     throw: bool,
 }
 impl Host for Dom {
-    fn call(&mut self, import: HostId, arguments: &[Value]) -> Result<Value, HostError> {
+    fn call(
+        &mut self,
+        capability: &HostCapability,
+        arguments: &[Value],
+    ) -> Result<Value, HostFailure> {
+        let import = HostId(
+            fixtures::imports()
+                .iter()
+                .position(|entry| entry.capability() == *capability)
+                .unwrap(),
+        );
         self.log.push((import, arguments.to_vec()));
         if self.throw && import == fixtures::APPEND {
-            return Err(HostError("HierarchyRequestError".into()));
+            return Err(HostFailure {
+                message: "HierarchyRequestError".into(),
+            });
         }
         if let Some(value) = self.lie.clone() {
             return Ok(value);
@@ -44,7 +56,13 @@ fn dom(first_child: u32) -> Dom {
 #[test]
 fn host_calls_run_in_program_order_with_checked_results() {
     let unit = fixtures::unit(PointerWidth::Bits64).unwrap();
-    assert_eq!(unit.hosts(), fixtures::imports().as_slice());
+    assert_eq!(
+        unit.host_capabilities(),
+        fixtures::imports()
+            .iter()
+            .map(HostImport::capability)
+            .collect::<Vec<_>>()
+    );
     let mut host = dom(7);
     assert_eq!(
         unit.execute_with_host(FunctionId(0), &[u32v(1), u32v(2)], 100, &mut host),
@@ -74,9 +92,11 @@ fn host_exceptions_and_ill_typed_results_stop_execution() {
     host.throw = true;
     assert_eq!(
         unit.execute_with_host(FunctionId(0), &[u32v(1), u32v(2)], 100, &mut host),
-        Err(ExecutionError::Host {
-            import: fixtures::APPEND,
-            error: HostError("HierarchyRequestError".into()),
+        Err(ExecutionError::HostFailure {
+            capability: fixtures::APPEND,
+            error: HostFailure {
+                message: "HierarchyRequestError".into()
+            },
         })
     );
     assert_eq!(host.log.len(), 2, "no call after the throwing one");
@@ -96,9 +116,10 @@ fn host_exceptions_and_ill_typed_results_stop_execution() {
         host.lie = Some(lie.clone());
         assert_eq!(
             unit.execute_with_host(FunctionId(0), &[u32v(1), u32v(2)], 100, &mut host),
-            Err(ExecutionError::HostResult {
-                import: fixtures::FIRST_CHILD,
-                actual: lie.ty(),
+            Err(if matches!(lie, Value::UInt { ty: UInt::U32, .. }) {
+                ExecutionError::HostResultOutOfRange(fixtures::FIRST_CHILD)
+            } else {
+                ExecutionError::HostResultShape(fixtures::FIRST_CHILD)
             })
         );
     }
@@ -112,7 +133,7 @@ fn host_exceptions_and_ill_typed_results_stop_execution() {
 #[test]
 fn host_signatures_arity_and_types_are_validated() {
     let validate = |function: Function, hosts: Vec<HostImport>| {
-        CompilationUnit::validate_with_hosts(
+        CompilationUnit::validate_with_scalar_host_imports(
             vec![function],
             vec![Export {
                 name: "run".into(),
@@ -121,7 +142,7 @@ fn host_signatures_arity_and_types_are_validated() {
             Boundary::CheckedRustScalars,
             PointerWidth::Bits64,
             vec![],
-            hosts,
+            &hosts,
         )
     };
     // Standalone validation has no host table.
@@ -129,7 +150,7 @@ fn host_signatures_arity_and_types_are_validated() {
         fixtures::move_first()
             .validate(PointerWidth::Bits64)
             .unwrap_err(),
-        ValidationError::UnknownHost(fixtures::FIRST_CHILD)
+        ValidationError::UnknownHostCapability(fixtures::FIRST_CHILD)
     );
     let mut wrong_arity = fixtures::imports();
     wrong_arity[0].parameters.push(Type::Bool);
@@ -137,7 +158,7 @@ fn host_signatures_arity_and_types_are_validated() {
         validate(fixtures::move_first(), wrong_arity),
         Err(UnitError::Function {
             error: ValidationError::HostArity {
-                import: fixtures::FIRST_CHILD,
+                capability: fixtures::FIRST_CHILD,
                 expected: 2,
                 actual: 1,
             },
@@ -162,20 +183,14 @@ fn host_signatures_arity_and_types_are_validated() {
         hosts[0].result = unsupported;
         assert!(matches!(
             validate(fixtures::move_first(), hosts),
-            Err(UnitError::Function {
-                error: ValidationError::UnsupportedHostType(fixtures::FIRST_CHILD),
-                ..
-            })
+            Err(UnitError::InvalidHostImport(fixtures::FIRST_CHILD))
         ));
     }
     let mut unit_argument = fixtures::imports();
     unit_argument[0].parameters[0] = Type::Unit;
     assert!(matches!(
         validate(fixtures::move_first(), unit_argument),
-        Err(UnitError::Function {
-            error: ValidationError::UnsupportedHostType(fixtures::FIRST_CHILD),
-            ..
-        })
+        Err(UnitError::InvalidHostImport(fixtures::FIRST_CHILD))
     ));
     let mut duplicate = fixtures::imports();
     duplicate.push(duplicate[0].clone());

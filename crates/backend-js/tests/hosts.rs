@@ -116,4 +116,13 @@ fn host_calls_need_the_closed_unit_import_table() {
         backend_js::lower_scalar_private(&unit.functions()[0]),
         Err(backend_js::LoweringError::UnsupportedOperation(ValueId(2)))
     ));
+    let substituted = [backend_js::HostImport {
+        capability: fixtures::FIRST_CHILD,
+        specifier: "./substitute.mjs",
+        exported_name: "dom_first_child",
+    }];
+    assert_eq!(
+        backend_js::lower_unit_with_host_imports(&unit, &substituted).unwrap_err(),
+        backend_js::LoweringError::InvalidHostImport(fixtures::FIRST_CHILD),
+    );
 }

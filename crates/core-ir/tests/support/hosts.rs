@@ -27,7 +27,7 @@ fn host(result: usize, import: HostId, arguments: &[usize]) -> Instruction {
     Instruction {
         result: id(result),
         operation: Operation::HostCall {
-            import,
+            capability: import,
             arguments: arguments.iter().copied().map(id).collect(),
         },
     }
@@ -90,7 +90,7 @@ pub fn move_first() -> Function {
 }
 
 pub fn unit(profile: PointerWidth) -> Result<CompilationUnit, UnitError> {
-    CompilationUnit::validate_with_hosts(
+    CompilationUnit::validate_with_scalar_host_imports(
         vec![move_first()],
         vec![Export {
             name: "move_first".into(),
@@ -99,6 +99,6 @@ pub fn unit(profile: PointerWidth) -> Result<CompilationUnit, UnitError> {
         Boundary::CheckedRustScalars,
         profile,
         vec![],
-        imports(),
+        &imports(),
     )
 }

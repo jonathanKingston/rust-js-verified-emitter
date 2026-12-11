@@ -1,13 +1,16 @@
 //! Closed LLBC dependency discovery; the legacy single-function CLI stays separate.
 mod record_traits;
 use crate::{
+    compilation::{HostMapping, Program},
     llbc as l,
+    llbc_host_capabilities::ResolvedCapability,
     scalar_core::{
-        CallSignature, RecordContext, byte_slices, direct_call, lower_raw, scan_with, ty,
+        CallSignature, RecordContext, byte_slices, direct_call, fieldless_enums, host_calls,
+        lower_raw, optional_drops, owned_text, scan_with, storage, ty, vectors,
     },
 };
 use core_ir as c;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, String>;
 /// Selected roots retain their manifest indices. Reachable dependencies are
 /// appended once by declaration ID, including back-edges for recursive groups.
@@ -15,7 +18,16 @@ pub fn lower_unit(
     source: &l::Source,
     roots: &[String],
     profile: c::PointerWidth,
-) -> Result<crate::compilation::Program> {
+) -> Result<Program> {
+    Ok(lower_hosted(source, roots, profile, &[])?.0)
+}
+
+pub(crate) fn lower_hosted(
+    source: &l::Source,
+    roots: &[String],
+    profile: c::PointerWidth,
+    witnesses: &[ResolvedCapability],
+) -> Result<(Program, Vec<c::HostCapability>, Vec<HostMapping>)> {
     let mut declarations = BTreeMap::new();
     for declaration in source.translated.fun_decls.iter().flatten() {
         if declarations
@@ -26,6 +38,38 @@ pub fn lower_unit(
         }
     }
     let byte_intrinsics = byte_slices::identify(source)?;
+    let mut promoted_globals = BTreeMap::new();
+    for global in source.translated.global_decls.iter().flatten() {
+        if promoted_globals.insert(global.def_id, global).is_some() {
+            return Err("duplicate LLBC global identity".into());
+        }
+    }
+    let option = l::option_schema::identify(source)?;
+    let option_declaration = source
+        .translated
+        .type_decls
+        .iter()
+        .flatten()
+        .find(|declaration| Some(declaration.def_id) == option);
+    let hosts: BTreeMap<_, _> = witnesses
+        .iter()
+        .map(|witness| (witness.declaration, witness))
+        .collect();
+    let mut records = RecordContext {
+        host_regions: witnesses
+            .iter()
+            .map(|witness| (witness.declaration, witness.readonly_regions))
+            .collect(),
+        shared_profile: Some(profile),
+        byte_intrinsics,
+        owned_text: owned_text::Intrinsics::identify(source)?,
+        vectors: vectors::Intrinsics::identify(source)?,
+        enums: fieldless_enums::Enums::identify(source),
+        promoted_globals,
+        option_declaration,
+        option_drops: optional_drops::Intrinsics::identify(source, option)?,
+        ..RecordContext::default()
+    };
     let mut order = vec![];
     for root in roots {
         let matches: Vec<_> = declarations
@@ -42,11 +86,47 @@ pub fn lower_unit(
         }
         order.push(matches[0].def_id);
     }
+    // Only selected roots that contain nominal record references enter the
+    // narrower capability planner. Ordinary scalar/slice/owned-text units keep
+    // their unchanged discovery and admission path.
+    let local_records: BTreeSet<_> = source
+        .translated
+        .type_decls
+        .iter()
+        .flatten()
+        .filter(|declaration| {
+            declaration.item_meta.is_local
+                && !declaration.item_meta.is_extern
+                && declaration.src == "Normal"
+                && declaration.kind.get("Struct").is_some()
+        })
+        .map(|declaration| declaration.def_id)
+        .collect();
+    let record_reference = |ty: &l::Type| {
+        matches!(ty, l::Type::Ref(_, inner, _)
+            if matches!(inner.get(), l::Type::Adt(adt)
+                if adt.builtin.is_none() && local_records.contains(&adt.id)))
+    };
+    let needs_storage=order.iter().any(|id| {
+        let declaration=declarations[id];
+        serde_json::from_value::<l::Body>(declaration.body.clone()).ok().is_some_and(|body| {
+            matches!(body,l::Body::Structured(body) if body.locals.locals.iter().any(|local|record_reference(local.ty.get())))
+        })
+    });
+    if needs_storage {
+        let plan = crate::llbc_storage_plan::analyze_for_lowering(source, &order)?;
+        records.storage_plans = plan
+            .functions
+            .into_iter()
+            .map(|p| (p.declaration, p))
+            .collect();
+    }
     let mut ids: BTreeMap<_, _> = order
         .iter()
         .enumerate()
         .map(|(index, id)| (*id, c::FunctionId(index)))
         .collect();
+    let mut used_hosts = BTreeSet::new();
     let mut index = 0;
     while index < order.len() {
         if order.len() > 256 {
@@ -57,7 +137,8 @@ pub fn lower_unit(
             .ok_or("unknown LLBC callee")?;
         if !declaration.item_meta.is_local
             || declaration.item_meta.is_extern
-            || declaration.src != "Normal"
+            || (declaration.src != "Normal"
+                && !records.storage_plans.contains_key(&declaration.def_id))
         {
             return Err("scalar Core requires local normal callees".into());
         }
@@ -66,29 +147,56 @@ pub fn lower_unit(
         else {
             return Err("scalar Core requires structured body".into());
         };
-        scan_with(&body.body, &byte_intrinsics)?;
+        let option_drops = optional_drops::Plan::build(&body, &declaration.body, &records)?;
+        let planned = records.storage_plans.contains_key(&declaration.def_id);
+        scan_with(&body.body, &records, &option_drops, planned)?;
         fn discover(
             block: &l::Block,
             order: &mut Vec<l::Id>,
             ids: &mut BTreeMap<l::Id, c::FunctionId>,
-            intrinsics: &byte_slices::Intrinsics,
+            records: &RecordContext<'_>,
+            used_hosts: &mut BTreeSet<l::Id>,
+            option_drops: &optional_drops::Plan,
+            planned: bool,
         ) -> Result<()> {
             for statement in &block.statements {
                 match &statement.kind {
                     l::StatementKind::Call(call) => {
-                        if byte_slices::intrinsic(call, intrinsics)?.is_some() {
+                        if let Some(id) = host_calls::target(call, records)? {
+                            used_hosts.insert(id);
                             continue;
                         }
-                        let id = direct_call(call)?;
+                        if records.vectors.validate_len_call(call)?
+                            || records.vectors.validate_new_call(call)?
+                            || records.owned_text.validate_from_str_call(call)?
+                            || byte_slices::intrinsic(call, &records.byte_intrinsics)?.is_some()
+                        {
+                            continue;
+                        }
+                        let id = if planned {
+                            storage::discover_call(call)?
+                        } else {
+                            direct_call(call, option_drops.call_has_empty_cleanup(call))?
+                        };
                         if let std::collections::btree_map::Entry::Vacant(entry) = ids.entry(id) {
                             entry.insert(c::FunctionId(order.len()));
                             order.push(id);
                         }
                     }
-                    l::StatementKind::Loop(body) => discover(body, order, ids, intrinsics)?,
+                    l::StatementKind::Loop(body) => {
+                        discover(body, order, ids, records, used_hosts, option_drops, planned)?
+                    }
                     l::StatementKind::Switch(switch) => {
                         for branch in &switch.branches {
-                            discover(branch, order, ids, intrinsics)?;
+                            discover(
+                                branch,
+                                order,
+                                ids,
+                                records,
+                                used_hosts,
+                                option_drops,
+                                planned,
+                            )?;
                         }
                     }
                     _ => {}
@@ -96,14 +204,17 @@ pub fn lower_unit(
             }
             Ok(())
         }
-        discover(&body.body, &mut order, &mut ids, &byte_intrinsics)?;
+        discover(
+            &body.body,
+            &mut order,
+            &mut ids,
+            &records,
+            &mut used_hosts,
+            &option_drops,
+            planned,
+        )?;
         index += 1;
     }
-    let mut records = RecordContext {
-        shared_profile: Some(profile),
-        byte_intrinsics,
-        ..RecordContext::default()
-    };
     let mut types = BTreeMap::new();
     for declaration in source.translated.type_decls.iter().flatten() {
         if types.insert(declaration.def_id, declaration).is_some() {
@@ -116,12 +227,28 @@ pub fn lower_unit(
         records: &mut RecordContext,
         pending: &mut Vec<l::Id>,
     ) -> Result<()> {
-        if ty(t).is_ok() {
+        if let l::Type::Adt(adt) = t
+            && let Some(payload) = records.optional_payload(adt)?
+        {
+            return collect_type(payload.get(), types, records, pending);
+        }
+        if !records.storage_plans.is_empty()
+            && let l::Type::Ref(_, inner, _) = t
+        {
+            return collect_type(inner.get(), types, records, pending);
+        }
+        if let Some(element) = records.vectors.element(t)? {
+            return collect_type(element.get(), types, records, pending);
+        }
+        if ty(t).is_ok() || records.owned_text.is_string(t) {
             return Ok(());
         }
         let l::Type::Adt(adt) = t else {
             return Err("record/scalar frontend refuses reference or unsupported type".into());
         };
+        if records.enums.select(adt)? {
+            return Ok(());
+        }
         if adt.builtin.is_some() || adt.generics.values().any(|v| !v.is_empty()) {
             return Err("unsupported generic or builtin record".into());
         }
@@ -152,11 +279,30 @@ pub fn lower_unit(
             return Err("expected structured body".into());
         };
         let plan = byte_slices::Plan::build(&body, &declaration.body, &records.byte_intrinsics)?;
+        let vector_loans = vectors::length::Plan::build(&body, &declaration.body, &records)?;
         for local in &body.locals.locals {
+            if vector_loans.locals.contains(&local.index) {
+                let l::Type::Ref(_, inner, l::Mutability::Shared) = local.ty.get() else {
+                    return Err("planned Vec loan type mismatch".into());
+                };
+                collect_type(inner.get(), &types, &mut records, &mut pending)?;
+                continue;
+            }
             if plan.locals.contains(&local.index) {
                 continue;
             }
             collect_type(local.ty.get(), &types, &mut records, &mut pending)?;
+        }
+    }
+    for id in &used_hosts {
+        let signature: l::Signature = serde_json::from_value(declarations[id].signature.clone())
+            .map_err(|error| error.to_string())?;
+        for ty in signature
+            .inputs
+            .iter()
+            .chain(std::iter::once(&signature.output))
+        {
+            collect_type(ty.get(), &types, &mut records, &mut pending)?;
         }
     }
     let mut index = 0;
@@ -190,7 +336,7 @@ pub fn lower_unit(
             }
             collect_type(field.ty.get(), &types, &mut records, &mut pending)?;
             let ty = records.ty(field.ty.get())?;
-            if matches!(ty, c::Type::Unit | c::Type::ByteSlice) {
+            if matches!(ty, c::Type::Unit | c::Type::ByteSlice | c::Type::Str) {
                 return Err("record fields must be unsigned/bool or admitted records".into());
             }
             layout.push(c::RecordField {
@@ -276,12 +422,46 @@ pub fn lower_unit(
             ))
         })
         .collect::<Result<BTreeMap<_, _>>>()?;
+    let mut capabilities = vec![];
+    let mut imports = vec![];
+    for id in used_hosts {
+        let witness = hosts[&id];
+        let source: l::Signature = serde_json::from_value(declarations[&id].signature.clone())
+            .map_err(|error| error.to_string())?;
+        let parameters = source
+            .inputs
+            .iter()
+            .map(|ty| records.ty(ty.get()))
+            .collect::<Result<Vec<_>>>()?;
+        let result = records.ty(source.output.get())?;
+        let capability = c::HostCapabilityId(capabilities.len());
+        records.host_signatures.insert(
+            id,
+            host_calls::HostSignature {
+                capability,
+                parameters: parameters.clone(),
+                result,
+            },
+        );
+        capabilities.push(c::HostCapability {
+            name: witness.symbol.clone(),
+            parameters,
+            result,
+        });
+        imports.push(HostMapping {
+            capability,
+            specifier: witness.target_module.clone(),
+            exported_name: witness.target_export.clone(),
+        });
+    }
     let functions = order
         .iter()
         .map(|id| lower_raw(declarations[id], &calls, &records))
         .collect::<Result<Vec<_>>>()?;
-    Ok(crate::compilation::Program {
+    let program = Program {
         functions,
         records: records.layouts,
-    })
+        enums: records.enums.layouts,
+    };
+    Ok((program, capabilities, imports))
 }

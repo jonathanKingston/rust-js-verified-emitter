@@ -47,7 +47,7 @@ fn admitted_dom_members_lower_to_checked_core_imports() {
                 instructions: vec![Instruction {
                     result,
                     operation: Operation::HostCall {
-                        import: HostId(hosts.len()),
+                        capability: HostId(hosts.len()),
                         arguments: ids,
                     },
                 }],
@@ -61,13 +61,13 @@ fn admitted_dom_members_lower_to_checked_core_imports() {
         hosts.push(import);
     }
     assert!(hosts.len() >= 30, "scalar js-dom members stay admitted");
-    let unit = CompilationUnit::validate_with_hosts(
+    let unit = CompilationUnit::validate_with_scalar_host_imports(
         functions,
         exports,
         Boundary::CheckedRustScalars,
         PointerWidth::Bits32,
         vec![],
-        hosts.clone(),
+        &hosts,
     )
     .unwrap();
     let module = backend_js::lower_unit(&unit).unwrap();

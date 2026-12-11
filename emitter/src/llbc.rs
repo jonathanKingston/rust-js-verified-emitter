@@ -1,9 +1,14 @@
 //! Typed subset of Charon 0.1.336's untagged LLBC JSON.
 //! The full AST is version-specific. Only bodies selected for emission are decoded.
 
+pub(crate) mod option_schema;
+
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[allow(dead_code)] // Only shared units resolve generated drop metadata.
+pub(crate) mod generated_destruct;
 
 pub type Id = usize;
 pub type Generics = BTreeMap<String, Vec<Value>>;
@@ -102,6 +107,10 @@ pub struct ItemMeta {
     pub is_local: bool,
     pub is_extern: bool,
     pub lang_item: Option<String>,
+    #[serde(default)]
+    pub diagnostic_item: Value,
+    #[serde(default)]
+    pub opacity: Value,
     pub attr_info: Attributes,
 }
 
@@ -139,6 +148,10 @@ pub struct Attributes {
 
 #[derive(Deserialize)]
 pub struct Signature {
+    #[serde(default)]
+    pub is_unsafe: Value,
+    #[serde(default)]
+    pub abi: Value,
     pub is_variadic: bool,
     pub inputs: Vec<Untagged<Type>>,
     pub output: Untagged<Type>,
@@ -153,6 +166,58 @@ pub struct TypeDeclaration {
     pub kind: Value,
     #[serde(default)]
     pub layout: Value,
+    #[serde(default)]
+    pub src: Value,
+    #[serde(default)]
+    pub ptr_metadata: Value,
+}
+
+pub(crate) fn u32_enum_variants(
+    decl: &TypeDeclaration,
+    adt: &Adt,
+) -> Result<BTreeMap<Id, u32>, String> {
+    let unsupported = "only local fieldless #[repr(u32)] enums are supported";
+    if !decl.item_meta.is_local
+        || adt.builtin.is_some()
+        || adt.generics.values().any(|args| !args.is_empty())
+    {
+        return Err(unsupported.into());
+    }
+
+    let layouts: Vec<TargetLayout> =
+        serde_json::from_value(decl.layout.clone()).map_err(|error| error.to_string())?;
+    if layouts.is_empty()
+        || layouts.iter().any(|entry| {
+            let repr = &entry.value.repr;
+            repr.repr_algo != "Rust"
+                || repr.align_modif.is_some()
+                || repr.transparent
+                || !matches!(&repr.explicit_discr_type, Some(IntegerType::Unsigned(width)) if width == "U32")
+        })
+    {
+        return Err(unsupported.into());
+    }
+
+    let variants: Vec<EnumVariant> =
+        serde_json::from_value(decl.kind.get("Enum").ok_or(unsupported)?.clone())
+            .map_err(|error| error.to_string())?;
+    let mut tags = BTreeSet::new();
+    let mut result = BTreeMap::new();
+    for variant in variants {
+        let IntegerConstant::Unsigned(width, value) = &variant.discriminant else {
+            return Err(unsupported.into());
+        };
+        if !variant.fields.is_empty() || width != "U32" {
+            return Err(unsupported.into());
+        }
+        let tag = value
+            .parse::<u32>()
+            .map_err(|_| "invalid enum discriminant")?;
+        if !tags.insert(tag) || result.insert(variant.id, tag).is_some() {
+            return Err("duplicate enum variant or discriminant".into());
+        }
+    }
+    Ok(result)
 }
 
 #[derive(Deserialize)]
@@ -192,11 +257,20 @@ pub struct Field {
 }
 
 #[derive(Deserialize)]
+#[allow(dead_code)] // The legacy emitter ignores promotion metadata.
 pub struct GlobalDeclaration {
     pub def_id: Id,
     pub global_kind: Value,
     pub ty: Value,
     pub value: Value,
+    #[serde(default)]
+    pub item_meta: Value,
+    #[serde(default)]
+    pub generics: Value,
+    #[serde(default)]
+    pub ptr_metadata: Value,
+    #[serde(default)]
+    pub src: Value,
 }
 
 #[derive(Deserialize)]
@@ -218,7 +292,7 @@ pub enum Type {
     TypeVar(#[allow(dead_code)] Value),
     Scalar(Scalar),
     Adt(Adt),
-    Ref(IgnoredAny, Box<Untagged<Type>>, Mutability),
+    Ref(Value, Box<Untagged<Type>>, Mutability),
     Array(Box<Untagged<Type>>, IgnoredAny, IgnoredAny),
     Slice(Box<Untagged<Type>>, Option<IgnoredAny>),
     #[serde(other)]
@@ -303,7 +377,15 @@ pub enum StatementKind {
     PlaceMention(IgnoredAny),
     Borrowck(Borrowck),
     Assign(Place, Rvalue),
-    Drop { place: Place },
+    Drop {
+        place: Place,
+        #[serde(default)]
+        fn_ptr: Value,
+        #[serde(default)]
+        kind: Value,
+        #[serde(default)]
+        on_unwind: Value,
+    },
     Call(CallStatement),
     Switch(Switch),
     Loop(Block),
@@ -337,6 +419,8 @@ pub enum PlaceKind {
 #[derive(Deserialize)]
 pub struct GlobalRef {
     pub id: Id,
+    #[serde(default)]
+    pub generics: Value,
 }
 
 #[derive(Deserialize)]
@@ -383,7 +467,7 @@ pub enum IntegerConstant {
 
 #[derive(Deserialize)]
 pub enum Rvalue {
-    Use(Operand, IgnoredAny),
+    Use(Operand, Value),
     BinaryOp(BinaryOp, Operand, Operand),
     UnaryOp(UnaryOp, Operand),
     Ref(Borrow),

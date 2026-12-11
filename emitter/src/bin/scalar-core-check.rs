@@ -9,11 +9,27 @@ fn scalar_output(value: Value) -> Result<String, Box<dyn Error>> {
     match value {
         Value::UInt { value, .. } => Ok(value.to_string()),
         Value::Bool(value) => Ok(value.to_string()),
+        Value::Vector { .. } => {
+            Err("scalar-core-check supports only u32/bool results; Vector result refused".into())
+        }
+        Value::Enum { .. } => {
+            Err("scalar-core-check supports only u32/bool results; Enum result refused".into())
+        }
+        Value::OptionalRecord { .. } => Err(
+            "scalar-core-check supports only u32/bool results; optional record result refused"
+                .into(),
+        ),
         Value::ByteSlice(_) => {
             Err("scalar-core-check supports only u32/bool results; ByteSlice result refused".into())
         }
         Value::Array(_) => {
             Err("scalar-core-check supports only u32/bool results; Array result refused".into())
+        }
+        Value::String(_) => {
+            Err("scalar-core-check supports only u32/bool results; String result refused".into())
+        }
+        Value::Str(_) => {
+            Err("scalar-core-check supports only u32/bool results; Str result refused".into())
         }
         Value::RecordRef(_) => {
             Err("scalar-core-check supports only u32/bool results; RecordRef result refused".into())

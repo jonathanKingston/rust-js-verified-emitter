@@ -31,7 +31,8 @@ impl Symbol {
     }
 }
 
-/// An opaque module-owned index binding, usable only after `checked_index`.
+/// An opaque module-owned numeric index binding, usable only after a checked
+/// binding or inside the controlled `for_each_index` body.
 /// There is no unchecked constructor or public access to its internal Symbol.
 /// ```compile_fail
 /// use js_tooling::{ModuleBuilder, NumericIndex};
@@ -120,7 +121,7 @@ impl Expr {
     pub fn byte_slice_length(slice: &Symbol) -> Self {
         Self(ExprKind::ByteSliceLength(slice.clone()))
     }
-    /// The successfully checked Number value, without exposing its binding.
+    /// The checked or controlled-loop Number value, without exposing its binding.
     pub fn index_value(index: &NumericIndex) -> Self {
         Self(ExprKind::IndexValue(index.clone()))
     }
@@ -196,6 +197,7 @@ enum StmtKind {
     CheckedByteIndex(NumericIndex, Symbol, Expr),
     IndexedWrite(Symbol, NumericIndex, Expr),
     While(Expr, Vec<Stmt>),
+    ForEachIndex(Symbol, NumericIndex, Vec<Stmt>),
     Continue,
     Function(Symbol, Vec<Symbol>, Vec<Stmt>),
     Block(Vec<Stmt>),
@@ -314,6 +316,14 @@ impl Stmt {
     }
     pub fn while_(test: Expr, body: Vec<Self>) -> Self {
         Self(StmtKind::While(test, body))
+    }
+    /// Iterate numeric indices of a compiler-owned dense native array, binding
+    /// the opaque token only within the loop body. The loop owns zero/increment;
+    /// its counter is not exposed for assignment. Array shape/length and the
+    /// absence of mutation during traversal are caller facts, not AST proofs.
+    /// No iterator, array method, coercion or overridable global helper is used.
+    pub fn for_each_index(array: &Symbol, index: &NumericIndex, body: Vec<Self>) -> Self {
+        Self(StmtKind::ForEachIndex(array.clone(), index.clone(), body))
     }
     pub fn continue_() -> Self {
         Self(StmtKind::Continue)
@@ -482,6 +492,7 @@ impl ModuleBuilder {
             expected: BTreeMap::new(),
             globals: BTreeSet::new(),
             mutable: BTreeSet::new(),
+            imported: self.imports.iter().map(|(_, _, local)| local.id).collect(),
             loop_depth: 0,
         };
         let mut visible = BTreeSet::new();
@@ -765,6 +776,7 @@ struct Validator<'a> {
     expected: BTreeMap<String, usize>,
     globals: BTreeSet<String>,
     mutable: BTreeSet<usize>,
+    imported: BTreeSet<usize>,
     loop_depth: usize,
 }
 impl Validator<'_> {
@@ -888,6 +900,9 @@ impl Validator<'_> {
                 }
                 StmtKind::IndexedWrite(array, index, value) => {
                     self.reference(array, visible)?;
+                    if self.imported.contains(&array.id) {
+                        return Err(BuildError::ImmutableAssignment(array.name.clone()));
+                    }
                     self.reference(&index.0, visible)?;
                     self.expr(value, visible)?;
                 }
@@ -931,12 +946,28 @@ impl Validator<'_> {
                 }
                 StmtKind::RecordWrite(record, _, value) => {
                     self.reference(record, visible)?;
+                    if self.imported.contains(&record.id) {
+                        return Err(BuildError::ImmutableAssignment(record.name.clone()));
+                    }
                     self.expr(value, visible)?;
                 }
                 StmtKind::While(test, body) => {
                     self.expr(test, visible)?;
                     self.loop_depth += 1;
                     self.statements(body, &mut visible.clone(), in_function)?;
+                    self.loop_depth -= 1;
+                }
+                StmtKind::ForEachIndex(array, index, body) => {
+                    self.reference(array, visible)?;
+                    let mut inner = visible.clone();
+                    self.bind(&index.0, &mut inner)?;
+                    // Condition and the two update references; the controlled
+                    // update is not a user-visible mutable binding capability.
+                    for _ in 0..3 {
+                        self.reference(&index.0, &inner)?;
+                    }
+                    self.loop_depth += 1;
+                    self.statements(body, &mut inner, in_function)?;
                     self.loop_depth -= 1;
                 }
                 StmtKind::Continue => {
@@ -1233,6 +1264,42 @@ fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
             Statement::new_block_statement(SPAN, lower_statements(body, ast), ast),
             ast,
         ),
+        StmtKind::ForEachIndex(array, index, body) => {
+            let Statement::VariableDeclaration(initial) = lower_statement(
+                &Stmt::mutable(&index.0, Expr::number(0).expect("exact zero")),
+                ast,
+            ) else {
+                unreachable!("controlled index initializer")
+            };
+            let Statement::ExpressionStatement(update) = lower_statement(
+                &Stmt::assign(
+                    &index.0,
+                    Expr::binary(
+                        Binary::Add,
+                        Expr::local(&index.0),
+                        Expr::number(1).expect("exact one"),
+                    ),
+                ),
+                ast,
+            ) else {
+                unreachable!("controlled index update")
+            };
+            Statement::new_for_statement(
+                SPAN,
+                Some(ForStatementInit::VariableDeclaration(initial)),
+                Some(lower_expr(
+                    &Expr::binary(
+                        Binary::Less,
+                        Expr::local(&index.0),
+                        Expr::byte_slice_length(array),
+                    ),
+                    ast,
+                )),
+                Some(update.unbox().expression),
+                Statement::new_block_statement(SPAN, lower_statements(body, ast), ast),
+                ast,
+            )
+        }
         StmtKind::Continue => Statement::new_continue_statement(SPAN, None, ast),
         StmtKind::Const(symbol, expr) | StmtKind::Mutable(symbol, expr) => {
             Statement::new_variable_declaration(

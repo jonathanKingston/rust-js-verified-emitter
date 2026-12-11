@@ -56,7 +56,23 @@ pub(crate) fn validate_trait_table(source: &l::Source, records: &RecordContext) 
                 Applicability::Distinct
             }
             l::Type::Adt(adt) => {
-                if adt.builtin.is_none() {
+                let vector = records.vectors.element(ty)?.is_some();
+                let string = records.owned_text.is_string(ty);
+                let text = crate::scalar_core::promoted_str::is_str(ty);
+                if text {
+                    let decl = known_types
+                        .get(&adt.id)
+                        .ok_or("unknown borrowed Str trait type")?;
+                    if decl.item_meta.is_local || decl.item_meta.is_extern
+                        || !matches!(decl.item_meta.name.as_slice(),[l::PathPart::Builtin {builtin:(name,_)}] if name == "Str")
+                        || decl.src != serde_json::json!({"Builtin":"Str"})
+                        || decl.ptr_metadata != "Length"
+                        || decl.generics.values().any(|v|!v.is_empty())
+                        || decl.kind.as_object().is_none_or(|o|o.len()!=1)
+                        || decl.kind["Struct"].as_array().is_none_or(|a| a.len()!=1 || a[0]["ty"] != serde_json::json!({"Untagged":{"Slice":[{"Untagged":{"Scalar":{"Integer":{"Unsigned":"U8"}}}},null]}}))
+                    { return Err("invalid borrowed Str trait declaration".into()); }
+                }
+                if adt.builtin.is_none() && !vector && !string {
                     let declaration = known_types
                         .get(&adt.id)
                         .ok_or("unknown nominal trait type argument")?;
@@ -75,7 +91,10 @@ pub(crate) fn validate_trait_table(source: &l::Source, records: &RecordContext) 
                         );
                     }
                 }
-                if adt.builtin.as_deref().is_some_and(|b| b != "Tuple")
+                if adt
+                    .builtin
+                    .as_deref()
+                    .is_some_and(|b| b != "Tuple" && !text)
                     || adt.generics.keys().any(|k| {
                         !["types", "regions", "const_generics", "trait_refs"].contains(&k.as_str())
                     })
@@ -122,7 +141,11 @@ pub(crate) fn validate_trait_table(source: &l::Source, records: &RecordContext) 
                 .ok_or("missing trait implementation metadata")?,
         )
         .map_err(|_| "malformed trait implementation metadata")?;
-        if entry.get("src") != Some(&serde_json::Value::String("Normal".into()))
+        let generated = entry.get("src") == Some(&serde_json::Value::String("Builtin".into()));
+        if generated {
+            l::generated_destruct::check(source, entry)?;
+        }
+        if (!generated && entry.get("src") != Some(&serde_json::Value::String("Normal".into())))
             || !entry
                 .get("methods")
                 .is_some_and(serde_json::Value::is_array)
@@ -156,7 +179,7 @@ pub(crate) fn validate_trait_table(source: &l::Source, records: &RecordContext) 
             let ty: l::Untagged<l::Type> = serde_json::from_value(argument.clone())
                 .map_err(|_| "malformed trait type argument")?;
             let applicability = classify(ty.get(), records, &known_types)?;
-            if applicability == Applicability::Selected {
+            if applicability == Applicability::Selected && !generated {
                 return Err(
                     "trait/destructor implementations on admitted records require separate lowering"
                         .into(),
@@ -166,7 +189,7 @@ pub(crate) fn validate_trait_table(source: &l::Source, records: &RecordContext) 
                 return Err("opaque trait Self may apply to admitted record".into());
             }
         }
-        if meta.is_local {
+        if meta.is_local && !generated {
             let generics: l::Generics = serde_json::from_value(
                 entry
                     .get("generics")
