@@ -1,0 +1,50 @@
+import assert from'node:assert/strict';import{test}from'node:test';
+import{requireEnumCompletion,requireEnumRefusal}from'./aeneas_enum_checks.mjs';
+// Synthetic accounting fixtures; these strings are not kernel proof evidence.
+const doc={enums:[{name:'Source.Filter',discriminants:[1,9,42]}],functions:[{}]};
+const names=['enum_observe0_0','enum_observe0_1','enum_observe0_2','callee_eq0','source_eq0'];
+const cert=names.map(n=>'theorem '+n+' : True := by trivial\n#print axioms '+n+'\n').join('')+'theorem json_matches : True := by trivial\n#print axioms AeneasCallsArtifact.json_matches\n';
+const stdout=names.map(n=>"'AeneasCallsArtifact."+n+"' depends on axioms: [propext]\n").join('')+"'AeneasCallsArtifact.json_matches' depends on axioms: [propext]\n";
+const result={status:0,signal:null,stdout,stderr:''};
+test('enum whole completion derives all expected facts from explicit tag layouts',()=>{requireEnumCompletion(result,cert,doc);});
+test('missing extra duplicate and moved observation evidence fails closed',()=>{
+ for(const changed of [cert.replace('theorem enum_observe0_1 : True := by trivial\n#print axioms enum_observe0_1\n',''),cert+'theorem enum_observe1_0 : True := by trivial\n#print axioms enum_observe1_0\n',cert.replace('#print axioms enum_observe0_0\n','set_option maxRecDepth 999\n#print axioms enum_observe0_0\n')])assert.throws(()=>requireEnumCompletion(result,changed,doc));
+ for(const changed of [stdout.replace("'AeneasCallsArtifact.enum_observe0_1' depends on axioms: [propext]\n",''),stdout+"'AeneasCallsArtifact.enum_observe0_0' depends on axioms: [propext]\n"])assert.throws(()=>requireEnumCompletion({...result,stdout:changed},cert,doc));
+});
+test('tag corruption process errors quiet0 resource failures and sorry never count',()=>{
+ for(const tags of [[],[1,1],[1,-1],[4294967296],[0.5]])assert.throws(()=>requireEnumCompletion(result,cert,{...doc,enums:[{name:'Source.Filter',discriminants:tags}]}));
+ for(const patch of [{status:1},{signal:'SIGABRT'},{error:new Error('spawn')},{stdout:''},{stderr:'memory_exception: excessive memory'},{stdout:stdout+'sorryAx'}])assert.throws(()=>requireEnumCompletion({...result,...patch},cert,doc));
+});
+test('byte-only mode retains every constructor observation while excluding source claims explicitly',()=>{
+ const source='theorem source_eq0 : True := by trivial\n#print axioms source_eq0\n',line="'AeneasCallsArtifact.source_eq0' depends on axioms: [propext]\n";
+ requireEnumCompletion({...result,stdout:stdout.replace(line,'')},cert.replace(source,''),doc,'bytes','callee-only');
+ assert.throws(()=>requireEnumCompletion({...result,stdout:stdout.replace(line,'')},cert.replace(source,''),doc));
+});
+
+import fs from 'node:fs';
+import {createHash} from 'node:crypto';
+import {requireAeneasExporterRejection} from './lean_rejection.mjs';
+const captured=JSON.parse(fs.readFileSync(new URL('./fixtures/aeneas-enum-refusals.json',import.meta.url)));
+test('actual enum admission captures bind their exact fixture and exporter',()=>{
+ const hash=p=>createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+ assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),captured.exporterSha256);
+ assert.equal(hash(new URL('./fixtures/aeneas-enum-constructor.rs',import.meta.url)),captured.fixtureSha256);
+ for(const [label,row]of Object.entries(captured.cases))requireAeneasExporterRejection(row,label,row.reason);
+});
+test('enum refusal class excludes other diagnostics, process faults and unknown policies',()=>{
+ for(const [label,row]of Object.entries(captured.cases)){
+  for(const patch of[{status:0},{status:2},{status:137},{signal:'SIGABRT'},{error:new Error('spawn')},{stderr:'uncaught exception: other failure\n'},{stderr:row.stderr+'error: proof failed\n'},{stdout:'sorryAx'},{stdout:'memory_exception'},{stdout:'internal Lean error'},{stderr:row.stderr+'maximum recursion depth reached\n'}])assert.throws(()=>requireAeneasExporterRejection({...row,...patch},label,row.reason));
+  for(const reason of[{kind:'functional-enum',reason:'unknown'},{...row.reason,extra:1}])assert.throws(()=>requireAeneasExporterRejection(row,label,reason));
+ }
+});
+
+import os from 'node:os';
+import path from 'node:path';
+test('enum operational refusals require fresh paired outputs before and after',()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'enum-refusal-'));try{
+  const files=[dir+'/unit.json',dir+'/Artifact.lean'],row=captured.cases.record_parameter;
+  requireEnumRefusal('record_parameter','parameters',files,()=>row);
+  fs.writeFileSync(files[0],'stale');assert.throws(()=>requireEnumRefusal('record_parameter','parameters',files,()=>row));fs.unlinkSync(files[0]);
+  assert.throws(()=>requireEnumRefusal('record_parameter','parameters',files,()=>{fs.writeFileSync(files[1],'unexpected');return row;}));
+ }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});

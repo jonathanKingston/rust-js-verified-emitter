@@ -6,6 +6,9 @@ opaque kernel-checked equalities to avoid repeatedly normalizing a complete
 nested IR while checking document bytes. No executable/native decision oracle. -/
 namespace AeneasScalar
 
+theorem encodeExpr_enumLiteral_bytes (id : Nat) (tag : Fin 4294967296) :
+    encodeExpr (.enumLiteral id tag) = "[\"enum_literal\"," ++ toString id ++ "," ++ toString tag.val ++ "]" := rfl
+
 theorem encodeExpr_vectorEmpty_bytes (element : VectorElement) :
     encodeExpr (.vectorEmpty element) = "[\"vector_empty\"," ++ encodeVectorElement element ++ "]" := rfl
 

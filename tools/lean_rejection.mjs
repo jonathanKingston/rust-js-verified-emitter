@@ -56,6 +56,13 @@ export function requireAeneasExporterRejection(result,label,reason) {
       assert.equal(result?.stdout,'',label+': vector admission capture requires empty stdout');
       expected=diagnostics[reason.reason];exact=true;break;
     }
+    case 'functional-enum': {
+      assert.deepEqual(Reflect.ownKeys(reason).sort(),['kind','reason'],label+': invalid enum refusal reason');
+      const diagnostics={parameters:'functional enum parameters require a separate decoder',observer:'functional enum requires a closed U32 discriminant observer'};
+      assert(Object.hasOwn(diagnostics,reason.reason),label+': unknown enum refusal reason');
+      assert.equal(result?.stdout,'',label+': enum admission capture requires empty stdout');
+      expected=diagnostics[reason.reason];exact=true;break;
+    }
     case 'source-no-unfolding':
       assert.deepEqual(Reflect.ownKeys(reason),['kind'],label+': invalid unfolding refusal reason');
       assert.equal(result?.stdout,'',label+': unfolding admission capture requires empty stdout');

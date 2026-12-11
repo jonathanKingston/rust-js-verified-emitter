@@ -87,3 +87,22 @@ theorem call_failure_skips_continuation (calls : CallResolver) (params locals : 
 end AeneasScalar
 #print axioms AeneasScalar.call_reads_saved_arguments
 #print axioms AeneasScalar.call_failure_skips_continuation
+
+namespace AeneasScalar
+-- New nominal layouts are optional. Existing record/scalar and pointer-aware
+-- document encoders retain their exact original bytes when there are no enums.
+def enumLayoutJSON (entry : String × List Nat) : String :=
+  "{\"name\":\"" ++ entry.1 ++ "\",\"discriminants\":[" ++
+    String.intercalate "," (entry.2.map toString) ++ "]}"
+def documentWithEnumLayouts (target : Option AeneasSourceTarget.Header)
+    (records : List (String × List (String × Scalar)))
+    (enums : List (String × List Nat))
+    (entries : List (String × List Scalar × Scalar × Tree)) : String :=
+  let layouts := records.map (fun (recordName,fields) => "{\"name\":\"" ++ recordName ++ "\",\"fields\":[" ++
+    String.intercalate "," (fields.map (fun (label,ty) => "{\"name\":\"" ++ label ++ "\",\"ty\":" ++ encodeScalar ty ++ "}")) ++ "]}")
+  "{\"version\":1" ++
+    (match target with | none => "" | some header => ",\"source_target\":" ++ AeneasSourceTarget.encode header) ++
+    ",\"enums\":[" ++ String.intercalate "," (enums.map enumLayoutJSON) ++ "]" ++
+    (if records.isEmpty then "" else ",\"records\":[" ++ String.intercalate "," layouts ++ "]") ++
+    ",\"functions\":[" ++ String.intercalate "," (entries.map declarationJSON) ++ "]}"
+end AeneasScalar

@@ -22,10 +22,53 @@ private structure RecordInfo where
   erased : Bool := false
   product : Bool := false
   deriving Inhabited
+private structure EnumInfo where
+  declName : Name
+  observer : Name
+  constructors : Array (Name × Nat)
+  deriving Inhabited
+private structure ExportState where
+  records : Array RecordInfo := #[]
+  enums : Array EnumInfo := #[]
 private structure ExportContext where
   nominals : Array Name := #[]
   sourceTarget : Option AeneasSourceTarget.Header := none
-private abbrev ExportM := ReaderT ExportContext (StateT (Array RecordInfo) MetaM)
+private abbrev ExportM := ReaderT ExportContext (StateT ExportState MetaM)
+private def getRecords : ExportM (Array RecordInfo) := return (← get).records
+private def modifyRecords (f : Array RecordInfo → Array RecordInfo) : ExportM Unit :=
+  modify (fun state => {state with records := f state.records})
+private def getEnums : ExportM (Array EnumInfo) := return (← get).enums
+private def admitEnum (e : Expr) (declName : Name) : ExportM Scalar := do
+  if let some id := (← getEnums).findIdx? (·.declName == declName) then return .enumeration id
+  let .inductInfo info ← getConstInfo declName | throwError "expected fieldless enum"
+  unless info.numParams == 0 && info.numIndices == 0 && info.levelParams.isEmpty &&
+      info.type == mkSort (.succ .zero) && !info.ctors.isEmpty && info.ctors.length ≤ 256 do throwError "unsupported functional enum shape"
+  let u32 := mkConst ``Aeneas.Std.U32
+  let instanceType := mkApp2 (mkConst ``Aeneas.Std.Discriminant [.zero,.zero]) e u32
+  let instanceValue ← synthInstance? instanceType
+  let some (.const observer []) := instanceValue.map Expr.consumeMData | throwError "functional enum requires a closed U32 discriminant observer"
+  let mut constructors := #[]
+  let mut seen : List Nat := []
+  for ctor in info.ctors do
+    let ctorInfo ← getConstInfoCtor ctor
+    unless ctorInfo.induct == declName && ctorInfo.numParams == 0 && ctorInfo.numFields == 0 &&
+        ctorInfo.levelParams.isEmpty do
+      throwError "unsupported functional enum constructor"
+    unless ← isDefEq ctorInfo.type e do throwError "functional enum constructor identity mismatch"
+    let read := mkAppN (mkConst ``Aeneas.Std.Discriminant.read_discriminant [.zero,.zero])
+      #[e,u32,mkConst observer,mkConst ctor]
+    let value ← mkAppM ``Aeneas.Std.UScalar.val #[read]
+    let reduced ← withTransparency .all (whnf value)
+    let some tag ← getNatValue? reduced | throwError "functional enum observation did not reduce to a numeral"
+    unless tag < 4294967296 && !seen.contains tag do throwError "duplicate or out-of-range functional enum observation"
+    seen := tag :: seen
+    constructors := constructors.push (ctor,tag)
+  let enums ← getEnums
+  unless enums.size < 256 do throwError "functional enum budget exceeded"
+  unless enums.toList.foldl (fun n info => n + info.constructors.size) 0 + constructors.size ≤ 256 do
+    throwError "functional enum observation budget exceeded"
+  modify (fun state => {state with enums := state.enums.push ⟨declName,observer,constructors⟩})
+  return .enumeration enums.size
 private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
   if fuel == 0 then throwError "functional type depth exceeded"
   let e := e.consumeMData
@@ -36,10 +79,10 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
       let info ← getConstInfo declName
       unless info.levelParams.isEmpty && info.type == mkSort (.succ .zero) && info.value? == some (mkConst ``Unit) do
         throwError "nominal metadata does not describe a monomorphic Unit alias"
-      let records ← get
+      let records ← getRecords
       if let some id := records.findIdx? (·.declName == declName) then return .record id
       unless records.size < 256 do throwError "functional record budget exceeded"
-      modify (·.push ⟨declName, ``Unit.unit, #[], true, true, false⟩)
+      modifyRecords (·.push ⟨declName, ``Unit.unit, #[], true, true, false⟩)
       return .record records.size
   if e == mkConst ``Unit then return .unit
   if ← isDefEq e (mkConst ``Aeneas.Std.U32) then return .u32
@@ -70,7 +113,7 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
     let right ← scalar product.getAppArgs[1]! (fuel-1)
     if let .unit := left then throwError "unsupported unit product component"
     if let .unit := right then throwError "unsupported unit product component"
-    let records ← get
+    let records ← getRecords
     if let some id := records.findIdx? (fun r => r.product && r.fields.size == 2 &&
         encodeScalar r.fields[0]!.ty == encodeScalar left &&
         encodeScalar r.fields[1]!.ty == encodeScalar right) then return .record id
@@ -81,24 +124,25 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
     while env.contains label || records.any (·.declName == label) do
       next := next+1
       label := ("_product" ++ toString next).toName
-    modify (·.push ⟨label, ``Prod.mk,
+    modifyRecords (·.push ⟨label, ``Prod.mk,
       #[⟨"fst", ``Prod.fst, left⟩, ⟨"snd", ``Prod.snd, right⟩], true, false, true⟩)
     return .record records.size
   let .const declName [] := e | throwError "unsupported functional type: {e}"
   let env ← getEnv
-  let some structureInfo := getStructureInfo? env declName
-    | throwError "unsupported or erased nominal functional type: {e}"
+  let some structureInfo := getStructureInfo? env declName | do
+    if let .inductInfo _ ← getConstInfo declName then return ← admitEnum e declName
+    throwError "unsupported or erased nominal functional type: {e}"
   let .inductInfo info ← getConstInfo declName | throwError "expected structure type"
   unless info.numParams == 0 && info.numIndices == 0 && info.levelParams.isEmpty &&
       info.ctors.length == 1 && structureInfo.parentInfo.isEmpty do
     throwError "unsupported generic, inherited functional record: {e}"
-  let records ← get
+  let records ← getRecords
   if let some id := records.findIdx? (·.declName == declName) then
     unless records[id]!.complete do throwError "recursive functional record"
     return .record id
   unless records.size < 256 do throwError "functional record budget exceeded"
   let id := records.size
-  modify (·.push ⟨declName, info.ctors.head!, #[], false, false, false⟩)
+  modifyRecords (·.push ⟨declName, info.ctors.head!, #[], false, false, false⟩)
   let mut fields := #[]
   for index in [:structureInfo.fieldNames.size] do
     let some projection := structureInfo.getProjFn? index | throwError "missing field projection"
@@ -111,10 +155,10 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
     let fieldType ← scalar ty (fuel-1)
     if let .unit := fieldType then throwError "unsupported unit functional field"
     fields := fields.push ⟨label, projection, fieldType⟩
-  modify (fun records => records.set! id ⟨declName, info.ctors.head!, fields, true, false, false⟩)
+  modifyRecords (fun records => records.set! id ⟨declName, info.ctors.head!, fields, true, false, false⟩)
   return .record id
 private def isPlace : ScalarExpr → Bool
-  | .unit | .record _ [] | .vectorEmpty _ | .param _ | .local _ => true
+  | .unit | .record _ [] | .vectorEmpty _ | .enumLiteral .. | .param _ | .local _ => true
   | .field _ _ base => isPlace base
   | _ => false
 -- Reconstruct only the types of already reified immutable operands. Unknown
@@ -133,8 +177,9 @@ private def operandType (ctx : List (Option (ScalarExpr × Scalar))) (value : Sc
     return ty
   | .record id _ => return .record id
   | .vectorEmpty element => return .vector element
+  | .enumLiteral id _ => return .enumeration id
   | .field id index _ =>
-    let some field := (← get)[id]!.fields[index]? | throwError "unknown aggregate field"
+    let some field := (← getRecords)[id]!.fields[index]? | throwError "unknown aggregate field"
     return field.ty
   | .unit => return .unit
   | .literal _ => return .u32
@@ -149,6 +194,7 @@ private def refuseCollectionComparison (ctx : List (Option (ScalarExpr × Scalar
   for value in [left, right] do
     match ← operandType ctx value with
     | .string | .vector _ => throwError "functional string/vector operations require separate lowering"
+    | .enumeration _ => throwError "functional enum operations require separate lowering"
     | _ => pure ()
 -- Retain nominal/type reconstruction before admitting the two fixed widths.
 -- This checks only already reified operands, not general source preservation.
@@ -184,13 +230,22 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
       if let .record actual := value.2 then
         unless actual == id do throwError "nominal expression type mismatch"
       if let .unit := value.2 then
-        if (← get)[id]!.erased then return .record id []
+        if (← getRecords)[id]!.erased then return .record id []
     return value.1
   if let .letE _ ty value body _ := e then
     let ty ← scalar ty
     let value ← expression ctx (fuel-1) value (some ty)
     unless isPlace value do throwError "expression let requires an immutable place"
     return ← expression (some (value,ty) :: ctx) (fuel-1) body expected
+  if let .const constructor [] := e then
+    if let .ctorInfo info ← getConstInfo constructor then
+      if let .enumeration id ← scalar (mkConst info.induct) then
+        let some (_,tag) := (← getEnums)[id]!.constructors.find? (·.1 == constructor)
+          | throwError "unknown functional enum constructor identity"
+        if let some ty := expected then
+          unless ty == .enumeration id do throwError "functional enum nominal mismatch"
+        if bound : tag < 4294967296 then return .enumLiteral id ⟨tag,bound⟩
+        else throwError "functional enum tag out of range"
   if head e ``Aeneas.Std.alloc.vec.Vec.new 1 then
     let .vector element ← scalar (← inferType e)
       | throwError "expected typed Vec::new result"
@@ -199,7 +254,7 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
     return .vectorEmpty element
   if e == mkConst ``Unit.unit then
     if let some (.record id) := expected then
-      if (← get)[id]!.erased then return .record id []
+      if (← getRecords)[id]!.erased then return .record id []
     return .unit
   if e == mkConst ``Bool.true then return .boolean true
   if e == mkConst ``Bool.false then return .boolean false
@@ -246,7 +301,7 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
   if head e ``Prod.mk 4 then
     let .record id ← scalar (mkApp2 (mkConst ``Prod [.zero,.zero]) a[0]! a[1]!)
       | throwError "expected product constructor type"
-    let fields := (← get)[id]!.fields
+    let fields := (← getRecords)[id]!.fields
     return .record id [← expression ctx (fuel-1) a[2]! (some fields[0]!.ty),
       ← expression ctx (fuel-1) a[3]! (some fields[1]!.ty)]
   if head e ``Prod.fst 3 || head e ``Prod.snd 3 then
@@ -258,7 +313,7 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
     if structureName == ``Prod then
       let operand ← expression ctx (fuel-1) base
       let .record id ← operandType ctx operand | throwError "expected product place"
-      let layout := (← get)[id]!
+      let layout := (← getRecords)[id]!
       unless layout.product && index < 2 do throwError "invalid product projection"
       return .field id index operand
     let .record id ← scalar (mkConst structureName) | throwError "expected nominal projection"
@@ -274,7 +329,7 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
     if let .ctorInfo ctor ← getConstInfo declName then
       let .record id ← scalar (mkConst ctor.induct) | throwError "expected record ctor"
       unless a.size == ctor.numFields do throwError "functional ctor field count"
-      let layout := (← get)[id]!
+      let layout := (← getRecords)[id]!
       return .record id (← a.toList.zipIdx.mapM (fun (arg,index) => expression ctx (fuel-1) arg (some layout.fields[index]!.ty)))
   throwError "unsupported scalar expression: {repr e}"
 private partial def proposition (ctx : List (Option (ScalarExpr × Scalar))) (fuel : Nat) (e : Expr) : ExportM ScalarExpr := do
@@ -460,10 +515,12 @@ private def typeTerm : Scalar → String
   | .unit => ".unit" | .u8 => ".u8" | .u32 => ".u32" | .usize => ".usize" | .bytes => ".bytes"
   | .bool => ".bool" | .string => ".string" | .record id => s!"(.record {id})"
   | .vector element => s!"(.vector {elementTerm element})"
+  | .enumeration id => s!"(.enumeration {id})"
 
 private def termExpr : ScalarExpr → String
   | .unit => ".unit"
   | .vectorEmpty element => s!"(.vectorEmpty {elementTerm element})"
+  | .enumLiteral id tag => s!"(.enumLiteral {id} ⟨{tag.val}, by decide⟩)"
   | .param i => s!"(.param {i})"
   | .local i => s!"(.local {i})"
   | .literal v => s!"(.literal ⟨{v.val}, by decide⟩)"
@@ -511,6 +568,7 @@ end
 private partial def typeName (records : Array RecordInfo) : Scalar → String
   | .unit => "Unit" | .u8 => "U8" | .u32 => "U32" | .usize => "Usize" | .bytes => "(Slice U8)" | .bool => "Bool"
   | .string => "_root_.String"
+  | .enumeration id => s!"EnumType{id}"
   | .vector element => "(Aeneas.Std.alloc.vec.Vec " ++ typeName records (elementScalar element) ++ ")"
   | .record id =>
     let record := records[id]!
@@ -524,6 +582,7 @@ private def valueCtor : Scalar → String
   | .bytes => "Value.bytes" | .bool => "Value.boolean" | .string => "Value.string"
   | .record id => s!"encodeRecord{id}"
   | .vector element => "(encodeVector " ++ elementTerm element ++ " " ++ elementValueCtor element ++ ")"
+  | .enumeration id => s!"encodeEnum{id}"
 
 private partial def declaration (e t : Expr) (params : List Scalar := []) (calls := false) : ExportM (List Scalar × Scalar × Tree) := do
   match e.consumeMData, t.consumeMData with
@@ -784,6 +843,7 @@ private partial def decodePattern (records : Array RecordInfo) (ty : Scalar) (st
   if fuel == 0 then throw (IO.userError "record codec depth exceeded")
   match ty with
   | .vector _ => throw (IO.userError "functional vector parameters require a separate decoder")
+  | .enumeration _ => throw (IO.userError "functional enum parameters require a separate decoder")
   | .record id =>
       let record := records[id]!
       let fields ← record.fields.toList.zipIdx |>.mapM (fun (field,index) => decodePattern records field.ty s!"{stem}f{index}" (fuel-1))
@@ -805,6 +865,24 @@ private def codecDefinitions (records : Array RecordInfo) : IO String := do
         emitted := emitted ++ [id]
     if emitted.length == before then throw (IO.userError "cyclic record codecs")
   return code
+private def enumCodecDefinitions (enums : Array EnumInfo) : String := Id.run do
+  let mut code := ""
+  for id in [:enums.size] do
+    let info := enums[id]!
+    code := code ++ s!"abbrev EnumType{id} := _root_.{info.declName}\n" ++
+      s!"def encodeEnum{id} (value : EnumType{id}) : Value := Value.enumeration {id} " ++
+      s!"(@Aeneas.Std.Discriminant.read_discriminant _root_.{info.declName} U32 _root_.{info.observer} value)\n"
+    for index in [:info.constructors.size] do
+      let (constructor,tag) := info.constructors[index]!
+      code := code ++ s!"def enumSource{id}_{tag} : EnumType{id} := _root_.{constructor}\n" ++
+        s!"theorem enum_observe{id}_{index} : encodeEnum{id} _root_.{constructor} = Value.enumeration {id} (U32.ofNatCore {tag} (by decide)) := by rfl\n" ++
+        s!"#print axioms enum_observe{id}_{index}\n"
+  return code
+private def enumLayoutTerms (enums : Array EnumInfo) : String :=
+  "[" ++ String.intercalate "," (enums.toList.map (fun info =>
+    "(" ++ reprStr info.declName.toString ++ ",[" ++
+      String.intercalate "," (info.constructors.toList.map (fun row => toString row.2)) ++ "])")) ++ "]"
+
 private def layoutTerms (records : Array RecordInfo) : String :=
   "[" ++ String.intercalate "," (records.toList.map (fun r => "(" ++ reprStr r.declName.toString ++ ",[" ++
     String.intercalate "," (r.fields.toList.map (fun f => "(" ++ reprStr f.label ++ "," ++ typeTerm f.ty ++ ")")) ++ "])")) ++ "]"
@@ -911,6 +989,7 @@ private def SourceLoopShape.packText (shape : SourceLoopShape) (values : List St
 private partial def sourceOperand (records : Array RecordInfo) (params locals : List String) : ScalarExpr → String
   | .unit => "()"
   | .vectorEmpty element => "(Aeneas.Std.alloc.vec.Vec.new " ++ typeName records (elementScalar element) ++ ")"
+  | .enumLiteral id tag => s!"enumSource{id}_{tag.val}"
   | .param i => params[i]!
   | .local i => locals[i]!
   | .literal n => s!"({n.val}#u32)"
@@ -996,7 +1075,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   let env ← match sourceEnv with
     | some environment => pure environment
     | none => importModules #[{module := moduleText.toName}] {} 0 (loadExts := true)
-  let ((entries,records),_,_) ← ((do
+  let ((entries,state),_,_) ← ((do
     let mut pending := roots
     let mut entries : List ClosedDeclaration := []
     let mut index := 0
@@ -1021,8 +1100,10 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         unless validName dependency do throwError "invalid functional callee callee"
         unless pending.contains dependency do pending := pending ++ [dependency]
       index := index+1
-    return entries : ExportM (List ClosedDeclaration)).run ⟨nominals,sourceTarget⟩ |>.run #[]).toIO
+    return entries : ExportM (List ClosedDeclaration)).run ⟨nominals,sourceTarget⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
+  let records := state.records
+  let enums := state.enums
   for entry in entries.take roots.length do
     if hasProduct records entry.result || entry.parameters.any (hasProduct records) then
       throw (IO.userError "public product signatures are outside current admission")
@@ -1038,8 +1119,17 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     let some owner := env.getModuleIdxFor? record.declName | throw (IO.userError "record has no source owner")
     unless env.header.moduleNames[owner.toNat]? == some moduleText.toName do
       throw (IO.userError "record is outside selected source module")
-  let codecs ← codecDefinitions records
-  let codecNames := (List.range records.size).map (fun id => s!"encodeRecord{id}")
+  for info in enums do
+    unless validName info.declName.toString && validName info.observer.toString &&
+        info.constructors.all (fun row => validName row.1.toString) do
+      throw (IO.userError "unsupported functional enum name")
+    let observedNames := #[info.declName, info.observer] ++ info.constructors.map Prod.fst
+    for observedName in observedNames do
+      let some owner := env.getModuleIdxFor? observedName | throw (IO.userError "enum observation has no source owner")
+      unless env.header.moduleNames[owner.toNat]? == some moduleText.toName do
+        throw (IO.userError "enum observation is outside selected source module")
+  let codecs := enumCodecDefinitions enums ++ (← codecDefinitions records)
+  let codecNames := (List.range records.size).map (fun id => s!"encodeRecord{id}") ++ (enums.toList.zipIdx.flatMap (fun (info,id) => (List.range info.constructors.size).map (fun index => s!"enum_observe{id}_{index}")))
   let layouts := layoutTerms records
   let mut programs := ""
   let loops := entries.any (fun entry => hasLoop entry.tree)
@@ -1091,15 +1181,17 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     documents := documents ++ ["(" ++ reprStr entry.callee ++ ",[" ++ String.intercalate "," (entry.parameters.map typeTerm) ++
       "]," ++ typeTerm entry.result ++ "," ++ program ++ ")"]
   resolver := resolver ++ "  | _, _ => .fail .undef\n"
-  let documentCode := (match sourceTarget with
+  let documentCode := (if enums.isEmpty then (match sourceTarget with
     | none => "documentWithRecords " ++ layouts
-    | some target => "documentWithSourceTarget " ++ AeneasSourceTarget.term target ++ " " ++ layouts) ++
+    | some target => "documentWithSourceTarget " ++ AeneasSourceTarget.term target ++ " " ++ layouts) else
+      "documentWithEnumLayouts " ++ (match sourceTarget with | none => "none" | some target => "(some " ++ AeneasSourceTarget.term target ++ ")") ++ " " ++ layouts ++ " " ++ enumLayoutTerms enums) ++
     " [" ++ String.intercalate "," documents ++ "]"
   let targetProof := match sourceTarget with
     | none => ""
     | some target => "theorem source_target_bytes : AeneasSourceTarget.encode " ++ AeneasSourceTarget.term target ++
       " = " ++ stringTerm (AeneasSourceTarget.encode target) ++ " := by rfl\n"
-  let documentRules := if sourceTarget.isSome then "documentWithSourceTarget,source_target_bytes," else ""
+  let documentRules := (if enums.isEmpty then "" else "documentWithEnumLayouts,enumLayoutJSON,") ++
+    (if sourceTarget.isSome then "documentWithSourceTarget,source_target_bytes," else "")
   let cert := "import " ++ moduleText ++ "\nimport AeneasScalarTactics\nimport AeneasScalarMatcher\nimport AeneasCalls\nimport AeneasEncoding\n" ++ (if loops then "import AeneasFunctionalLoops\n" else "") ++
     "set_option Aeneas.customDoElab false\nset_option maxRecDepth 32768\nset_option maxHeartbeats 4000000\n" ++
     "open Aeneas Aeneas.Std AeneasScalar\nnamespace AeneasCallsArtifact\n" ++ codecs ++ programs ++ resolver ++ proofs ++ encodingState.code ++ byteProofs ++ targetProof ++
@@ -1107,9 +1199,11 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (" := by\n  byte_string_prepare\n  (conv_lhs => simp only [" ++ documentRules ++ "documentWithRecords, documentMany, declarationJSON, List.map, List.isEmpty, encodeScalar," ++ String.intercalate "," byteLemmas ++ "])\n  byte_string_finish\n") ++ "end AeneasCallsArtifact\n" ++ "#print axioms AeneasCallsArtifact.json_matches\n"
   let layoutValues := records.toList.map (fun r => (r.declName.toString,r.fields.toList.map (fun f => (f.label,f.ty))))
   let declarationValues := entries.map (fun e => (e.callee,e.parameters,e.result,e.tree))
-  IO.FS.writeFile output (match sourceTarget with
+  let enumValues := enums.toList.map (fun info => (info.declName.toString,info.constructors.toList.map Prod.snd))
+  IO.FS.writeFile output (if enums.isEmpty then match sourceTarget with
     | none => documentWithRecords layoutValues declarationValues
-    | some target => documentWithSourceTarget target layoutValues declarationValues)
+    | some target => documentWithSourceTarget target layoutValues declarationValues
+    else documentWithEnumLayouts sourceTarget layoutValues enumValues declarationValues)
   IO.FS.writeFile certificate cert
   return 0
 
@@ -1130,15 +1224,17 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
   let env ← match sourceEnv with
     | some environment => pure environment
     | none => importModules #[{module := moduleText.toName}] {} 0 (loadExts := true)
-  let (((params,result,tree,matchers),records),_,_) ← ((do
+  let (((params,result,tree,matchers),state),_,_) ← ((do
     let info ← getConstInfo rootText.toName
     let some value := info.value? | throwError "expected definition"
     let (params,result,tree) ← declaration value info.type
     let mut matchers := []
     for declName in value.getUsedConstants do
       if (← getMatcherInfo? declName).isSome then matchers := matchers ++ [declName]
-    return (params,result,tree,matchers) : ExportM (List Scalar × Scalar × Tree × List Name)).run ⟨#[],none⟩ |>.run #[]).toIO
+    return (params,result,tree,matchers) : ExportM (List Scalar × Scalar × Tree × List Name)).run ⟨#[],none⟩ |>.run {}).toIO
       {fileName := "functional scalar export",fileMap := default} {env := env}
+  let records := state.records
+  unless state.enums.isEmpty do throw (IO.userError "enum exports require --closed-calls whole-unit certificates")
   unless records.isEmpty do throw (IO.userError "record exports require --closed-calls whole-unit certificates")
   let names := params.zipIdx |>.map (fun (_,i) => s!"p{i}")
   let binders := params.zip names |>.map (fun (ty,p) => s!"({p} : {typeName records ty})")
