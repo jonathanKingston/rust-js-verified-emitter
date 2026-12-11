@@ -122,6 +122,20 @@ fn named_local<'a>(input: &'a Value, table: &str, name: &str) -> &'a Value {
     declaration
 }
 
+fn listener_element(input: &Value) -> u64 {
+    let app = named_local(input, "type_decls", "App");
+    let field = app["kind"]["Struct"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|field| field["name"] == "listeners")
+        .expect("original App listener vector");
+    field
+        .pointer("/ty/Untagged/Adt/generics/types/0/Untagged/Adt/id")
+        .and_then(Value::as_u64)
+        .expect("original nominal listener vector element")
+}
+
 fn actual_app_destructor(input: &mut Value) -> &mut Vec<Value> {
     let mount = named_local(input, "fun_decls", "mount");
     let app = named_local(input, "type_decls", "App")["def_id"]
@@ -196,9 +210,7 @@ fn retained_app_drops_model_then_listener_storage_and_preserves_unwind_order() {
         (
             "wire release lacks a closed scalar element and no-custom-drop witness",
             |d| {
-                let listener_id = named_local(d, "type_decls", "Listener")["def_id"]
-                    .as_u64()
-                    .unwrap();
+                let listener_id = listener_element(d);
                 let listener = d["translated"]["type_decls"]
                     .as_array_mut()
                     .unwrap()
@@ -213,9 +225,7 @@ fn retained_app_drops_model_then_listener_storage_and_preserves_unwind_order() {
         (
             "wire release lacks a closed scalar element and no-custom-drop witness",
             |d| {
-                let listener_id = named_local(d, "type_decls", "Listener")["def_id"]
-                    .as_u64()
-                    .unwrap();
+                let listener_id = listener_element(d);
                 let table = d["translated"]["trait_impls"].as_array_mut().unwrap();
                 let mut impl_ = table
                     .iter()
