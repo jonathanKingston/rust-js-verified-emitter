@@ -7,10 +7,12 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { requireLeanRejection, requireLeanSuccess, requireProcessSuccess } from './lean_rejection.mjs';
+import { checkMountLiveObservationJoin } from './aeneas_mount_restore_certificate.mjs';
 
-assert.equal(process.argv.length, 10,
-  'usage: aeneas_mount_restore_prefix.mjs LEAN LEAN_PATH_FILE LINKED_TODODOM LLBC WIRE_HANDOFF PRIVATE_MOUNT_JSON LINKAGE_RECEIPT CARGO_TARGET');
-const [lean, imports, linked, llbc, handoffFile, document, linkage, cargo] = process.argv.slice(2).map(arg => resolve(arg));
+assert([10, 11].includes(process.argv.length),
+  'usage: aeneas_mount_restore_prefix.mjs LEAN LEAN_PATH_FILE LINKED_TODODOM LLBC WIRE_HANDOFF PRIVATE_MOUNT_JSON LINKAGE_RECEIPT CARGO_TARGET [FRESH_SOURCE_PROVENANCE]');
+const [lean, imports, linked, llbc, handoffFile, document, linkage, cargo, provenance] =
+  process.argv.slice(2).map(arg => resolve(arg));
 const root = fileURLToPath(new URL('..', import.meta.url));
 const out = mkdtempSync(join(tmpdir(), 'aeneas-mount-restore-prefix-'));
 const file = name => join(out, name);
@@ -91,5 +93,70 @@ requireProcessSuccess(invoke('oxc-runtime', process.execPath, [file('runtime.mjs
 report.witness = stamp(witness);
 report.javascript = stamp(file('restore-prefix.mjs'));
 report.declarations = stamp(file('restore-prefix.d.mts'));
+if (provenance) {
+  const source = json(provenance);
+  const rust = stamp(join(root, 'src/todo.rs'));
+  assert.equal(source.sourceRust, rust.sha256);
+  assert.equal(source.linkedObject, artifacts.leanObject.sha256);
+  const joined = invoke('source-effect-locations', process.execPath, [
+    join(root, 'tools/aeneas_restore_borrow_match.mjs'), llbc, provenance, file('borrow-match.json'),
+  ]);
+  requireProcessSuccess(joined, 'original source sites and relocated Core effects');
+  writeFileSync(file('source-effect-locations.json'), joined.stdout);
+  const match = JSON.parse(joined.stdout);
+  const live = json(file('live-observations.json'));
+  assert.equal(live.leanObjectSha256, artifacts.leanObject.sha256);
+  assert.equal(live.javascriptSha256, report.javascript.sha256);
+  assert.equal(live.declarationsSha256, report.declarations.sha256);
+  checkMountLiveObservationJoin(source, match, live);
+  const forgedLocation = structuredClone(live);
+  const lookup = forgedLocation.hostFailures.find(attempt => attempt.stop.phase === 'lookup_length');
+  const guard = live.returned.observations.find(observation => observation.phase === 'guard_length');
+  Object.assign(lookup.stop, {llbcSite: guard.llbcSite, core: guard.core});
+  Object.assign(lookup.observations.at(-1), {llbcSite: guard.llbcSite, core: guard.core});
+  assert.throws(() => checkMountLiveObservationJoin(source, match, forgedLocation),
+    /failed observation differs from the source-matched Core location or request/);
+  requireProcessSuccess(invoke('restore-cleanup', 'cargo', ['test', '--locked', '--offline',
+    '--manifest-path', 'emitter/Cargo.toml', '--target-dir', cargo, '--lib',
+    'retained_restore_retires_its_live_private_accumulator_on_wire_exceptions', '--', '--ignored'],
+  {LLBC_MODEL_CLEANUP_RESTORE: llbc}), 'ordered allocation-only restore cleanup');
+
+  const capProof = 'CoreVectorAppend.lean';
+  copyFileSync(join(root, 'proof', capProof), file(capProof));
+  const stable = 'AeneasTodoRestoreObservations.lean';
+  copyFileSync(join(root, 'tools/fixtures', stable), file(stable));
+  const bounded = ['-j1', '-M3072', '-DElab.async=false', '-DwarningAsError=true', '--root=' + out];
+  requireLeanSuccess(invoke('append-operation', lean, [...bounded, '-o', file('CoreVectorAppend.olean'),
+    file(capProof)]), 'checked owned append', 'CoreVectorAppend.capacity_mode_keeps_distinct_failure');
+  requireLeanSuccess(invoke('stable-source', lean, [...bounded, '-o', file('AeneasTodoRestoreObservations.olean'),
+    file(stable)]), 'conditional stable source agreement', 'AeneasTodoRestoreObservations.stable_mount_restore');
+  const certificate = {
+    format: 'aeneas-scoped-mount-restore-conjunction-v1',
+    original: {
+      ...artifacts, rust, checkedHost: stamp(checkedHost), sourceProvenance: stamp(provenance),
+      privateMountDocument: report.document,
+    },
+    stableSource: {
+      theorem: 'AeneasTodoRestoreObservations.stable_mount_restore',
+      sourceEquation: report.witness,
+      proof: stamp(file(stable)),
+      checkedObject: stamp(file('AeneasTodoRestoreObservations.olean')),
+    },
+    orderedLiveEffects: {
+      evaluator: {
+        unit: stamp(join(root, 'crates/core-ir/src/lib.rs')),
+        wire: stamp(join(root, 'crates/core-ir/src/host.rs')),
+      },
+      locations: stamp(file('source-effect-locations.json')),
+      executedPrefixes: stamp(file('live-observations.json')),
+      cleanupCheck: stamp(file('restore-cleanup.stdout')),
+      oxcCheck: stamp(file('oxc-runtime.stdout')),
+      forgedLocationRefused: true,
+    },
+    target: {javascript: report.javascript, declarations: report.declarations},
+  };
+  writeFileSync(file('mount-restore-certificate.json'), JSON.stringify(certificate, null, 2) + '\n');
+  report.conjunctiveCertificate = stamp(file('mount-restore-certificate.json'));
+}
 report.complete = true;
 save();

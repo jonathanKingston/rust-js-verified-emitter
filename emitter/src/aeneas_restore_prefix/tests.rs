@@ -1,8 +1,10 @@
 use super::*;
 
 mod borrow;
+mod live;
 use crate::{aeneas_core::lower_hosted_program, llbc};
 use backend_js::{CheckedWireImport, WireFieldTarget, lower_unit_with_wire_targets};
+use live::{CheckedTrace, Recording, Stop};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
@@ -235,8 +237,15 @@ fn unchanged_mount_wire_restore_prefix_uses_shared_targets() {
     assert_eq!(declarations, crate::declarations::emit(&unit).unwrap());
     assert!(declarations.contains("export function mount_restore_prefix(): $Record1;"));
 
+    let relation = CheckedTrace::new(
+        &unit,
+        &matched,
+        first,
+        records["TodoMvcModel.todo.Snapshot"],
+        records["TodoMvcModel.todo.SavedTask"],
+    );
     let storage = || unit.record_storage();
-    let mut host = Host::default();
+    let mut host = Recording::default();
     let model = unit
         .execute_with_host(first, &[], 2500, &mut storage(), &mut host)
         .unwrap();
@@ -270,7 +279,7 @@ fn unchanged_mount_wire_restore_prefix_uses_shared_targets() {
         )
     );
     assert_eq!(
-        host.trace,
+        host.host.trace,
         [
             "read",
             "version",
@@ -292,11 +301,11 @@ fn unchanged_mount_wire_restore_prefix_uses_shared_targets() {
             "next_id"
         ]
     );
-    for (index, &site) in host.trace.iter().enumerate() {
-        let mut failed = Host {
-            fail_at: Some(index + 1),
-            ..Host::default()
-        };
+    let returned = relation.observe(&host.events, Stop::Return).unwrap();
+    let mut failures = Vec::new();
+    for (index, &site) in host.host.trace.iter().enumerate() {
+        let mut failed = Recording::default();
+        failed.host.fail_at = Some(index + 1);
         let failure = unit
             .execute_with_host(first, &[], 2500, &mut storage(), &mut failed)
             .unwrap_err();
@@ -306,17 +315,23 @@ fn unchanged_mount_wire_restore_prefix_uses_shared_targets() {
             panic!("expected the original observation failure at {site}: {failure:?}")
         };
         assert_eq!(error.message, site);
-        assert_eq!(failed.trace, host.trace[..=index]);
+        assert_eq!(failed.host.trace, host.host.trace[..=index]);
+        failures.push(relation.observe(&failed.events, Stop::HostFailure).unwrap());
     }
-    let mut stale_bound = Host {
-        close_lookup: true,
-        ..Host::default()
-    };
+    let mut stale_bound = Recording::default();
+    stale_bound.host.close_lookup = true;
     assert!(matches!(
         unit.execute_with_host(first, &[], 2500, &mut storage(), &mut stale_bound),
         Err(c::ExecutionError::Trap(c::Trap::IndexOutOfBounds))
     ));
-    assert_eq!(stale_bound.trace, host.trace[..7]);
+    assert_eq!(stale_bound.host.trace, host.host.trace[..7]);
+    let bounds = relation.observe(&stale_bound.events, Stop::Bounds).unwrap();
+    let mut stale = host.events.clone();
+    stale[6]["request"]["receiver"] = json!("2");
+    assert_eq!(
+        relation.observe(&stale, Stop::Return),
+        Err("compiled observation differs from the original typed capture or location"),
+    );
     let mut forged = Host {
         wrong_schema: true,
         ..Host::default()
@@ -329,7 +344,21 @@ fn unchanged_mount_wire_restore_prefix_uses_shared_targets() {
 
     let output = PathBuf::from(std::env::var_os("AENEAS_RESTORE_OUTPUT").unwrap());
     fs::write(output.join("restore-prefix.mjs"), emitted.source()).unwrap();
-    fs::write(output.join("restore-prefix.d.mts"), declarations).unwrap();
+    fs::write(output.join("restore-prefix.d.mts"), &declarations).unwrap();
+    fs::write(
+        output.join("live-observations.json"),
+        serde_json::to_vec_pretty(&json!({
+            "sourceSha256": format!("{:x}", Sha256::digest(&llbc)),
+            "leanSha256": format!("{:x}", Sha256::digest(&lean)),
+            "leanObjectSha256": format!("{:x}", Sha256::digest(&object)),
+            "hostBindingsSha256": format!("{:x}", Sha256::digest(&bindings)),
+            "javascriptSha256": format!("{:x}", Sha256::digest(emitted.source())),
+            "declarationsSha256": format!("{:x}", Sha256::digest(&declarations)),
+            "returned": returned, "hostFailures": failures, "bounds": bounds,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     fs::write(
         output.join("borrow-match.json"),
         serde_json::to_vec_pretty(&json!({
@@ -393,7 +422,7 @@ impl c::Host for Host {
                 self.observe("tasks")?;
                 Ok(c::Value::WireVector {
                     element,
-                    token: if self.lengths == 1 { 4 } else { 2 },
+                    token: [2, 4, 5][self.lengths],
                 })
             }
             (c::Type::UInt(_), [c::Value::WireRecord { token: 1, .. }])
@@ -428,7 +457,7 @@ impl c::Host for Host {
     }
 
     fn wire_vector_length(&mut self, _: c::RecordId, token: u64) -> Result<u64, c::HostFailure> {
-        assert_eq!(token, if self.lengths == 1 { 4 } else { 2 });
+        assert_eq!(token, [2, 4, 5][self.lengths]);
         self.observe("length")?;
         self.lengths += 1;
         Ok(

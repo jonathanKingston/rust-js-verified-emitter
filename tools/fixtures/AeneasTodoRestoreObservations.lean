@@ -162,6 +162,17 @@ theorem stable_restore (saved : todo.Snapshot) : restoreStable saved = todo.rest
       funext fallback
       exact congrFun (congrArg loop (body fallback)) (fallback, 0#u32, 0#u32)
 
+/-- The original Some arm consumes the stable restore result. This equality
+    uses the functional host premise for a stable borrowed Snapshot. The
+    ordered live wire observations have a separate certificate. -/
+theorem stable_mount_restore (saved : todo.Snapshot)
+    (read : dom_read_json (toStr "todos-rust-llbc") = .ok (some saved)) :
+    ∃ resume : todo.Model → Result App,
+      mount = Aeneas.Std.bind (restoreStable saved) resume := by
+  rw [stable_restore, mount.eq_def, read, bind_ok]
+  refine ⟨?resume, ?same⟩
+  case same => rfl
+
 /-- The retained private owned-restore reachability proof supplies the bound.
     The concrete capacity operation agrees with pinned Vec.push there. -/
 theorem stable_append (tasks : alloc.vec.Vec todo.Task) (row : todo.Task)
@@ -175,6 +186,7 @@ theorem stable_append (tasks : alloc.vec.Vec todo.Task) (row : todo.Task)
 
 #print axioms stable_step
 #print axioms stable_restore
+#print axioms stable_mount_restore
 #print axioms stable_append
 #print axioms live_lookup
 #print axioms post_append_id_failure_skips_increment

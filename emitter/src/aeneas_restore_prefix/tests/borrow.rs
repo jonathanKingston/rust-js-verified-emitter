@@ -66,6 +66,23 @@ struct Observation {
     value: usize,
 }
 
+fn runtime_effect(effect: Effect, path: &[(u64, Effect)]) -> Value {
+    let receiver_site = |origin| match origin {
+        Snapshot => 1156,
+        Read(index) => path[index].0,
+        _ => unreachable!("matched wire receiver"),
+    };
+    match effect {
+        Field(receiver, field) => json!({
+            "kind": "field", "receiverSite": receiver_site(receiver), "field": field,
+            "recordRole": if receiver == Snapshot { "snapshot" } else { "row" },
+        }),
+        Length(receiver) => json!({"kind": "length", "receiverSite": receiver_site(receiver)}),
+        Index(receiver) => json!({"kind": "index", "receiverSite": receiver_site(receiver)}),
+        Guard(_) | Append | Advance => Value::Null,
+    }
+}
+
 impl Matcher<'_> {
     fn effect(
         &self,
@@ -287,9 +304,16 @@ fn match_schedule(
             {
                 return Err("restore source and target observations differ");
             }
-            let sites = source.iter().zip(target).map(|((source, _), target)| {
-            json!({"llbcSite": source, "coreBlock": target.block, "coreValue": target.value})
-        }).collect::<Vec<_>>();
+            let sites = source
+                .iter()
+                .zip(target)
+                .map(|((id, effect), target)| {
+                    json!({
+                        "llbcSite": id, "coreBlock": target.block, "coreValue": target.value,
+                        "wireEffect": runtime_effect(*effect, source),
+                    })
+                })
+                .collect::<Vec<_>>();
             Ok(json!({"choices": choices, "continues": continued, "sites": sites}))
         })
         .collect::<Result<Vec<_>, _>>()
