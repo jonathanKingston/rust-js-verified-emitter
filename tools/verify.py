@@ -362,7 +362,7 @@ def verify_numeric_enum(bundle, rust_env, temp):
         (compact, "respond", 1),
         (compact, "respond_remapped", 2),
         (compact, "respond_checked", 2),
-        (ROOT / "dist/todo-app.mjs", "on_event", 1),
+        (ROOT / "dist/todo-app.mjs", "select_filters", 1),
     ]:
         body = re.search(rf"^function \$rust_{name}\([^\n]*\) \{{\n(.*?)^\}}",
                          module.read_text(), re.M | re.S)
