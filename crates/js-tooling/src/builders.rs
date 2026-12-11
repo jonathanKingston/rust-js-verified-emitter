@@ -5,7 +5,7 @@ use oxc::{
     ast::{ast::*, builder::AstBuilder},
     span::{SPAN, SourceType},
     str::Ident,
-    syntax::operator::{BinaryOperator, UnaryOperator},
+    syntax::operator::{BinaryOperator, LogicalOperator, UnaryOperator},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -60,6 +60,12 @@ pub struct SchemaField {
     name: String,
 }
 
+impl SchemaField {
+    pub(crate) fn label(&self) -> &str {
+        &self.name
+    }
+}
+
 pub const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 #[derive(Debug, Clone, Copy)]
@@ -77,6 +83,26 @@ pub enum Binary {
     GreaterEqual,
 }
 
+/// Closed set of JavaScript `typeof` results used by admission predicates.
+#[derive(Debug, Clone, Copy)]
+pub enum Typeof {
+    Boolean,
+    Object,
+    BigInt,
+    String,
+}
+
+impl Typeof {
+    fn spelling(self) -> &'static str {
+        match self {
+            Self::Boolean => "boolean",
+            Self::Object => "object",
+            Self::BigInt => "bigint",
+            Self::String => "string",
+        }
+    }
+}
+
 /// Opaque expression: literals, symbol references, binary operations and calls.
 /// There is no source-snippet constructor.
 /// ```compile_fail
@@ -89,22 +115,28 @@ pub struct Expr(ExprKind);
 enum ExprKind {
     Record(Vec<Expr>),
     RecordField(Box<Expr>, u64),
-    SchemaFieldRead(Symbol, SchemaField),
+    SchemaPathRead(Symbol, Vec<SchemaField>),
+    SchemaPathHasOwn(Symbol, Vec<SchemaField>, SchemaField),
     IndexedRead(Symbol, Symbol),
+    SpliceOne(Symbol, Symbol),
     IndexValue(NumericIndex),
     ByteSliceLength(Symbol),
-    IsInteger(Symbol),
+    IsInteger(Box<Expr>),
+    IsArray(Box<Expr>),
     Object(Vec<(String, Expr)>),
     Unit,
     Null,
     Number(u64),
     BigInt(u128),
-    IsBigInt(Symbol),
+    TypeofIs(Box<Expr>, Typeof),
+    WellFormedText(Symbol),
     NumberFromBigInt(Symbol),
     Bool(bool),
     String(String),
     Local(Symbol),
     Binary(Binary, Box<Expr>, Box<Expr>),
+    Logical(LogicalOperator, Box<Expr>, Box<Expr>),
+    LogicalNot(Box<Expr>),
     Call(Box<Expr>, Vec<Expr>),
 }
 impl Expr {
@@ -154,7 +186,26 @@ impl Expr {
     /// hidden reread. Getters/proxies/prototypes and exceptions remain observable.
     /// The caller supplies schema admission and all type/alias/effect facts.
     pub fn schema_field_read(object: &Symbol, field: &SchemaField) -> Self {
-        Self(ExprKind::SchemaFieldRead(object.clone(), field.clone()))
+        Self::schema_path_read(object, std::slice::from_ref(field))
+    }
+    /// Ordinary literal property reads, rooted in a visible owned binding.
+    /// Each use evaluates every segment again in order; no intermediate value
+    /// is captured or cached. An empty path is just the root binding. Optional
+    /// chaining, coercion, validation and alias/type facts are not supplied.
+    pub fn schema_path_read(object: &Symbol, path: &[SchemaField]) -> Self {
+        Self(ExprKind::SchemaPathRead(object.clone(), path.to_vec()))
+    }
+    /// Dedicated `Object.hasOwn(receiver, literal)` on an ordinary schema path.
+    /// This observes proxy descriptor traps and propagates errors unchanged.
+    /// It does not read the selected property's value or require a plain
+    /// prototype; receiver path getters still execute on each occurrence.
+    /// Object.hasOwn's standard global binding is an explicit ambient dependency.
+    pub fn schema_path_has_own(object: &Symbol, path: &[SchemaField], field: &SchemaField) -> Self {
+        Self(ExprKind::SchemaPathHasOwn(
+            object.clone(),
+            path.to_vec(),
+            field.clone(),
+        ))
     }
     /// A closed null literal, distinct from Rust Unit (`void 0`).
     pub fn null() -> Self {
@@ -187,7 +238,44 @@ impl Expr {
     }
     /// Closed primitive type test on an already bound value.
     pub fn is_bigint(value: &Symbol) -> Self {
-        Self(ExprKind::IsBigInt(value.clone()))
+        Self::typeof_is(Self::local(value), Typeof::BigInt)
+    }
+    /// Compare the result of evaluating one expression with a fixed `typeof` tag.
+    pub fn typeof_is(value: Self, expected: Typeof) -> Self {
+        Self(ExprKind::TypeofIs(Box::new(value), expected))
+    }
+    /// A fixed `Number.isInteger` call with one evaluation of its argument.
+    pub fn is_integer(value: Self) -> Self {
+        Self(ExprKind::IsInteger(Box::new(value)))
+    }
+    /// A fixed `Array.isArray` call with one evaluation of its argument.
+    pub fn is_array(value: Self) -> Self {
+        Self(ExprKind::IsArray(Box::new(value)))
+    }
+    /// Ordinary JavaScript short-circuit conjunction.
+    pub fn logical_and(left: Self, right: Self) -> Self {
+        Self(ExprKind::Logical(
+            LogicalOperator::And,
+            Box::new(left),
+            Box::new(right),
+        ))
+    }
+    /// Ordinary JavaScript short-circuit disjunction.
+    pub fn logical_or(left: Self, right: Self) -> Self {
+        Self(ExprKind::Logical(
+            LogicalOperator::Or,
+            Box::new(left),
+            Box::new(right),
+        ))
+    }
+    /// Check a bound primitive string before its fixed `isWellFormed()` call.
+    /// The standard String prototype method lookup retains normal JS semantics.
+    pub fn well_formed_text(value: &Symbol) -> Self {
+        Self(ExprKind::WellFormedText(value.clone()))
+    }
+    /// Ordinary JavaScript logical negation.
+    pub fn logical_not(value: Self) -> Self {
+        Self(ExprKind::LogicalNot(Box::new(value)))
     }
     /// Fixed Number conversion on a visible value. Typed lowering must first
     /// establish a BigInt input and an exactly representable target range.
@@ -224,7 +312,7 @@ enum StmtKind {
     RecordWrite(Symbol, u64, Expr),
     CheckedIndex(NumericIndex, Expr, u32),
     CheckedByteIndex(NumericIndex, Symbol, Expr),
-    CheckedArrayRead(Symbol, Symbol, Symbol),
+    CheckedWireArray(Symbol, Symbol, Symbol, WireArrayOperation),
     IndexedWrite(Symbol, NumericIndex, Expr),
     While(Expr, Vec<Stmt>),
     ForEachIndex(Symbol, NumericIndex, Vec<Stmt>),
@@ -236,11 +324,18 @@ enum StmtKind {
     Throw(Expr),
     Expression(Expr),
     RustPanic,
+    InvalidRustValue,
     CheckUnsigned(Symbol, NumberAdmission),
     CheckUsizeBigInt(Symbol),
     CheckBool(Symbol),
     CheckByteSlice(Symbol),
 }
+#[derive(Debug, Clone, Copy)]
+enum WireArrayOperation {
+    Read,
+    Remove,
+}
+
 #[derive(Debug, Clone, Copy)]
 enum NumberAdmission {
     U8,
@@ -302,6 +397,16 @@ impl Stmt {
     pub fn check_bool(value: &Symbol) -> Self {
         Self(StmtKind::CheckBool(value.clone()))
     }
+    /// Require the supplied structural predicate at a public Rust boundary.
+    /// Evaluate it once, keeping its property effects and any original exception.
+    /// A false predicate throws the fixed TypeError used by the Rust ABI.
+    pub fn check_rust_value(predicate: Expr) -> Self {
+        Self::if_else(
+            Expr::logical_not(predicate),
+            vec![Self(StmtKind::InvalidRustValue)],
+            vec![],
+        )
+    }
     /// Fixed Rust panic intrinsic; no arbitrary global/constructor access.
     pub fn rust_panic() -> Self {
         Self(StmtKind::RustPanic)
@@ -325,20 +430,32 @@ impl Stmt {
         ))
     }
     /// Bind one element of a captured array after its ordinary length check.
-    /// The caller establishes the array shape and nonnegative Number or BigInt
-    /// index. This compares against length before using the original full-width
-    /// index in one lookup. Property effects and exceptions retain their order.
+    /// Use captured immutable bindings for the array and a nonnegative integer
+    /// Number or BigInt index. The caller supplies the index representation fact.
+    /// The comparison observes `length` once and the lookup uses the original
+    /// index. Property observations can throw and retain their original effects.
     pub fn checked_array_read(destination: &Symbol, array: &Symbol, index: &Symbol) -> Self {
-        Self(StmtKind::CheckedArrayRead(
+        Self(StmtKind::CheckedWireArray(
             destination.clone(),
             array.clone(),
             index.clone(),
+            WireArrayOperation::Read,
         ))
     }
-    /// The caller establishes the wire array shape and index as for
-    /// [Self::checked_array_read].
+    /// Read from a captured wire array using [Self::checked_array_read].
     pub fn checked_wire_array_read(destination: &Symbol, array: &Symbol, index: &Symbol) -> Self {
         Self::checked_array_read(destination, array, index)
+    }
+    /// Bind the removed element after the same captured-operand length check
+    /// as `checked_wire_array_read`. Use one ordinary `array.splice(index, 1)`
+    /// call and one result lookup. The original index reaches the method.
+    pub fn checked_wire_array_remove(destination: &Symbol, array: &Symbol, index: &Symbol) -> Self {
+        Self(StmtKind::CheckedWireArray(
+            destination.clone(),
+            array.clone(),
+            index.clone(),
+            WireArrayOperation::Remove,
+        ))
     }
     /// Write through a checked numeric token. The array binding need not be
     /// mutable: this changes a property, not the binding or token value.
@@ -363,12 +480,10 @@ impl Stmt {
     pub fn while_(test: Expr, body: Vec<Self>) -> Self {
         Self(StmtKind::While(test, body))
     }
-    /// Iterate indices of a compiler-owned dense native array or a primitive
-    /// string (UTF-16 code units), binding
-    /// the opaque token only within the loop body. The loop owns zero/increment;
-    /// its counter is not exposed for assignment. Array shape/length and the
-    /// absence of mutation during traversal are caller facts, not AST proofs.
-    /// No iterator, array method, coercion or overridable global helper is used.
+    /// Iterate numeric indices with a controlled local counter and an ordinary
+    /// `index < array.length` test on every iteration. The opaque index token
+    /// is scoped to the body. Length observations and comparison effects follow
+    /// JavaScript semantics. A dense array or stable length is a caller fact.
     pub fn for_each_index(array: &Symbol, index: &NumericIndex, body: Vec<Self>) -> Self {
         Self(StmtKind::ForEachIndex(array.clone(), index.clone(), body))
     }
@@ -401,6 +516,8 @@ impl Stmt {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BuildError {
     DuplicateProperty(String),
+    EmptyEnumTags,
+    DuplicateEnumTag(u32),
     NonFunctionInGroup,
     InvalidName(String),
     InexactNumber,
@@ -748,7 +865,7 @@ fn checked_index_statements(index: &NumericIndex, source: Expr, upper_bound: u32
             Expr::is_bigint(value),
             wide,
             vec![Stmt::if_else(
-                Expr(ExprKind::IsInteger(value.clone())),
+                Expr::is_integer(Expr::local(value)),
                 bounds(false),
                 vec![Stmt::rust_panic()],
             )],
@@ -788,7 +905,7 @@ fn checked_byte_index_statements(index: &NumericIndex, slice: &Symbol, source: E
             Expr::is_bigint(value),
             wide,
             vec![Stmt::if_else(
-                Expr(ExprKind::IsInteger(value.clone())),
+                Expr::is_integer(Expr::local(value)),
                 bounds(false),
                 vec![Stmt::rust_panic()],
             )],
@@ -796,11 +913,19 @@ fn checked_byte_index_statements(index: &NumericIndex, slice: &Symbol, source: E
     ]
 }
 
-fn checked_array_read_statements(
+fn checked_wire_array_statements(
     destination: &Symbol,
     array: &Symbol,
     index: &Symbol,
+    operation: WireArrayOperation,
 ) -> [Stmt; 2] {
+    let value = match operation {
+        WireArrayOperation::Read => Expr(ExprKind::IndexedRead(array.clone(), index.clone())),
+        WireArrayOperation::Remove => {
+            Expr::record_field(Expr(ExprKind::SpliceOne(array.clone(), index.clone())), 0)
+                .expect("exact zero")
+        }
+    };
     [
         Stmt::if_else(
             Expr::binary(
@@ -811,10 +936,7 @@ fn checked_array_read_statements(
             vec![Stmt::rust_panic()],
             vec![],
         ),
-        Stmt::constant(
-            destination,
-            Expr(ExprKind::IndexedRead(array.clone(), index.clone())),
-        ),
+        Stmt::constant(destination, value),
     ]
 }
 
@@ -855,6 +977,19 @@ impl Validator<'_> {
             .expect("visible symbols were bound") += 1;
         Ok(())
     }
+    fn schema_path(
+        &mut self,
+        object: &Symbol,
+        path: &[SchemaField],
+        visible: &BTreeSet<usize>,
+    ) -> Result<(), BuildError> {
+        for field in path {
+            if !Arc::ptr_eq(self.owner, &field.owner) {
+                return Err(BuildError::ForeignSchemaField);
+            }
+        }
+        self.reference(object, visible)
+    }
     fn expr(&mut self, expr: &Expr, visible: &BTreeSet<usize>) -> Result<(), BuildError> {
         match &expr.0 {
             ExprKind::Record(fields) => {
@@ -870,13 +1005,15 @@ impl Validator<'_> {
                 Ok(())
             }
             ExprKind::RecordField(record, _) => self.expr(record, visible),
-            ExprKind::SchemaFieldRead(object, field) => {
+            ExprKind::SchemaPathRead(object, path) => self.schema_path(object, path, visible),
+            ExprKind::SchemaPathHasOwn(object, path, field) => {
+                self.globals.insert("Object".into());
                 if !Arc::ptr_eq(self.owner, &field.owner) {
                     return Err(BuildError::ForeignSchemaField);
                 }
-                self.reference(object, visible)
+                self.schema_path(object, path, visible)
             }
-            ExprKind::IndexedRead(array, index) => {
+            ExprKind::IndexedRead(array, index) | ExprKind::SpliceOne(array, index) => {
                 self.reference(array, visible)?;
                 self.reference(index, visible)
             }
@@ -884,14 +1021,23 @@ impl Validator<'_> {
             ExprKind::ByteSliceLength(slice) => self.reference(slice, visible),
             ExprKind::IsInteger(value) => {
                 self.globals.insert("Number".into());
+                self.expr(value, visible)
+            }
+            ExprKind::IsArray(value) => {
+                self.globals.insert("Array".into());
+                self.expr(value, visible)
+            }
+            ExprKind::Local(symbol) => self.reference(symbol, visible),
+            ExprKind::TypeofIs(value, _) | ExprKind::LogicalNot(value) => self.expr(value, visible),
+            ExprKind::WellFormedText(value) => {
+                self.reference(value, visible)?;
                 self.reference(value, visible)
             }
-            ExprKind::Local(symbol) | ExprKind::IsBigInt(symbol) => self.reference(symbol, visible),
             ExprKind::NumberFromBigInt(symbol) => {
                 self.globals.insert("Number".into());
                 self.reference(symbol, visible)
             }
-            ExprKind::Binary(_, left, right) => {
+            ExprKind::Binary(_, left, right) | ExprKind::Logical(_, left, right) => {
                 self.expr(left, visible)?;
                 self.expr(right, visible)
             }
@@ -953,7 +1099,7 @@ impl Validator<'_> {
                         in_function,
                     )?;
                 }
-                StmtKind::CheckedArrayRead(destination, array, index) => {
+                StmtKind::CheckedWireArray(destination, array, index, operation) => {
                     for operand in [array, index] {
                         self.owned(operand)?;
                         if self.mutable.contains(&operand.id) || self.imported.contains(&operand.id)
@@ -962,7 +1108,7 @@ impl Validator<'_> {
                         }
                     }
                     self.statements(
-                        &checked_array_read_statements(destination, array, index),
+                        &checked_wire_array_statements(destination, array, index, *operation),
                         visible,
                         in_function,
                     )?;
@@ -977,6 +1123,9 @@ impl Validator<'_> {
                 }
                 StmtKind::RustPanic => {
                     self.globals.insert("Error".into());
+                }
+                StmtKind::InvalidRustValue => {
+                    self.globals.insert("TypeError".into());
                 }
                 StmtKind::CheckUnsigned(value, _) => {
                     // The intrinsic references its argument in three expressions.
@@ -1080,6 +1229,44 @@ impl Validator<'_> {
     }
 }
 
+fn lower_schema_path<'a>(
+    object: &Symbol,
+    path: &[SchemaField],
+    ast: &AstBuilder<'a>,
+) -> Expression<'a> {
+    path.iter()
+        .fold(lower_expr(&Expr::local(object), ast), |receiver, field| {
+            Expression::new_computed_member_expression(
+                SPAN,
+                receiver,
+                lower_expr(&Expr::string(&field.name), ast),
+                false,
+                ast,
+            )
+        })
+}
+fn lower_builtin_predicate<'a>(
+    object: &'static str,
+    method: &'static str,
+    value: &Expr,
+    ast: &AstBuilder<'a>,
+) -> Expression<'a> {
+    Expression::new_call_expression(
+        SPAN,
+        Expression::new_static_member_expression(
+            SPAN,
+            Expression::new_identifier(SPAN, object, ast),
+            IdentifierName::new(SPAN, method, ast),
+            false,
+            ast,
+        ),
+        None,
+        ArenaVec::from_array_in([Argument::from(lower_expr(value, ast))], ast),
+        false,
+        ast,
+    )
+}
+
 fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
     match &expr.0 {
         ExprKind::Record(fields) => Expression::new_array_expression(
@@ -1099,13 +1286,22 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
             false,
             ast,
         ),
-        ExprKind::SchemaFieldRead(object, field) => Expression::new_computed_member_expression(
+        ExprKind::SchemaPathRead(object, path) => lower_schema_path(object, path, ast),
+        ExprKind::SchemaPathHasOwn(object, path, field) => Expression::new_call_expression(
             SPAN,
-            lower_expr(&Expr::local(object), ast),
-            Expression::new_string_literal(
+            Expression::new_static_member_expression(
                 SPAN,
-                oxc::str::JSStr::from_str_in(&field.name, ast),
-                None,
+                Expression::new_identifier(SPAN, "Object", ast),
+                IdentifierName::new(SPAN, "hasOwn", ast),
+                false,
+                ast,
+            ),
+            None,
+            ArenaVec::from_array_in(
+                [
+                    Argument::from(lower_schema_path(object, path, ast)),
+                    Argument::from(lower_expr(&Expr::string(&field.name), ast)),
+                ],
                 ast,
             ),
             false,
@@ -1118,6 +1314,26 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
             false,
             ast,
         ),
+        ExprKind::SpliceOne(array, index) => Expression::new_call_expression(
+            SPAN,
+            Expression::new_static_member_expression(
+                SPAN,
+                lower_expr(&Expr::local(array), ast),
+                IdentifierName::new(SPAN, "splice", ast),
+                false,
+                ast,
+            ),
+            None,
+            ArenaVec::from_array_in(
+                [
+                    Argument::from(lower_expr(&Expr::local(index), ast)),
+                    Argument::from(Expression::new_numeric_literal(SPAN, 1.0, None, ast)),
+                ],
+                ast,
+            ),
+            false,
+            ast,
+        ),
         ExprKind::IndexValue(index) => lower_expr(&Expr::local(&index.0), ast),
         ExprKind::ByteSliceLength(slice) => Expression::new_static_member_expression(
             SPAN,
@@ -1126,20 +1342,8 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
             false,
             ast,
         ),
-        ExprKind::IsInteger(value) => Expression::new_call_expression(
-            SPAN,
-            Expression::new_static_member_expression(
-                SPAN,
-                Expression::new_identifier(SPAN, "Number", ast),
-                IdentifierName::new(SPAN, "isInteger", ast),
-                false,
-                ast,
-            ),
-            None,
-            ArenaVec::from_array_in([Argument::from(lower_expr(&Expr::local(value), ast))], ast),
-            false,
-            ast,
-        ),
+        ExprKind::IsInteger(value) => lower_builtin_predicate("Number", "isInteger", value, ast),
+        ExprKind::IsArray(value) => lower_builtin_predicate("Array", "isArray", value, ast),
         ExprKind::Object(fields) => Expression::new_object_expression(
             SPAN,
             ArenaVec::from_iter_in(
@@ -1176,16 +1380,49 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
             None,
             ast,
         ),
-        ExprKind::IsBigInt(value) => Expression::new_binary_expression(
+        ExprKind::TypeofIs(value, expected) => Expression::new_binary_expression(
             SPAN,
             Expression::new_unary_expression(
                 SPAN,
-                oxc::syntax::operator::UnaryOperator::Typeof,
-                lower_expr(&Expr::local(value), ast),
+                UnaryOperator::Typeof,
+                lower_expr(value, ast),
                 ast,
             ),
             BinaryOperator::StrictEquality,
-            lower_expr(&Expr::string("bigint"), ast),
+            lower_expr(&Expr::string(expected.spelling()), ast),
+            ast,
+        ),
+        ExprKind::Logical(operator, left, right) => Expression::new_logical_expression(
+            SPAN,
+            lower_expr(left, ast),
+            *operator,
+            lower_expr(right, ast),
+            ast,
+        ),
+        ExprKind::WellFormedText(value) => Expression::new_logical_expression(
+            SPAN,
+            lower_expr(&Expr::typeof_is(Expr::local(value), Typeof::String), ast),
+            LogicalOperator::And,
+            Expression::new_call_expression(
+                SPAN,
+                Expression::new_static_member_expression(
+                    SPAN,
+                    lower_expr(&Expr::local(value), ast),
+                    IdentifierName::new(SPAN, "isWellFormed", ast),
+                    false,
+                    ast,
+                ),
+                None,
+                ArenaVec::new_in(ast),
+                false,
+                ast,
+            ),
+            ast,
+        ),
+        ExprKind::LogicalNot(value) => Expression::new_unary_expression(
+            SPAN,
+            UnaryOperator::LogicalNot,
+            lower_expr(value, ast),
             ast,
         ),
         ExprKind::NumberFromBigInt(value) => Expression::new_call_expression(
@@ -1256,9 +1493,9 @@ fn lower_statements<'a>(body: &[Stmt], ast: &AstBuilder<'a>) -> ArenaVec<'a, Sta
                     ast,
                 ));
             }
-            StmtKind::CheckedArrayRead(destination, array, index) => {
+            StmtKind::CheckedWireArray(destination, array, index, operation) => {
                 statements.extend(lower_statements(
-                    &checked_array_read_statements(destination, array, index),
+                    &checked_wire_array_statements(destination, array, index, *operation),
                     ast,
                 ));
             }
@@ -1272,12 +1509,13 @@ fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
         StmtKind::FunctionGroup(_)
         | StmtKind::CheckedIndex(..)
         | StmtKind::CheckedByteIndex(..)
-        | StmtKind::CheckedArrayRead(..) => {
+        | StmtKind::CheckedWireArray(..) => {
             unreachable!("statement expansions are flattened before lowering")
         }
         StmtKind::CheckUnsigned(value, admission) => lower_check_unsigned(value, *admission, ast),
         StmtKind::CheckUsizeBigInt(value) => lower_check_usize_bigint(value, ast),
         StmtKind::CheckBool(value) => lower_check_bool(value, ast),
+        StmtKind::InvalidRustValue => boundary_error("TypeError", "Invalid Rust value", ast),
         StmtKind::CheckByteSlice(value) => lower_check_byte_slice(value, ast),
         StmtKind::RustPanic => Statement::new_throw_statement(
             SPAN,

@@ -12,9 +12,10 @@ use oxc::allocator;
 use oxc::{ast, span, syntax};
 
 mod builders;
+mod record_guard;
 pub use builders::{
     Binary, BuildError, Expr, GeneratedModule, MAX_SAFE_INTEGER, ModuleBuilder, NumericIndex,
-    SchemaField, Stmt, Symbol, validate_export_name,
+    SchemaField, Stmt, Symbol, Typeof, validate_export_name,
 };
 use oxc::{
     allocator::Allocator,
@@ -24,6 +25,7 @@ use oxc::{
     semantic::SemanticBuilder,
     span::{ContentEq, GetSpan, SourceType},
 };
+pub use record_guard::{RecordSchema, SchemaType};
 
 /// The exact direct dependency release; transitive versions live in Cargo.lock.
 pub const OXC_VERSION: &str = "0.162.0";
