@@ -13,6 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 #[path = "byte_loop.rs"]
 mod byte_loop;
 
+#[path = "callbacks.rs"]
+mod callbacks;
+
 #[path = "numeric_enum.rs"]
 mod numeric_enum;
 
@@ -329,6 +332,8 @@ struct Module {
     traits: BTreeMap<Id, TraitDeclaration>,
     trait_impls: Vec<Value>,
     bindings: Bindings,
+    /// Functions reified to function pointers, which the host may call back.
+    callbacks: BTreeSet<Id>,
 }
 
 #[derive(Default)]
@@ -343,7 +348,7 @@ pub fn emit(source: Source, bindings: Bindings) -> Result<(String, String)> {
         return Err("expected Charon 0.1.336 with the Aeneas LLBC preset".into());
     }
     let crate_ = source.translated;
-    Module {
+    let mut module = Module {
         functions: crate_
             .fun_decls
             .into_iter()
@@ -375,8 +380,10 @@ pub fn emit(source: Source, bindings: Bindings) -> Result<(String, String)> {
             .filter(|item| !item.is_null())
             .collect(),
         bindings,
-    }
-    .emit()
+        callbacks: BTreeSet::new(),
+    };
+    module.callbacks = callbacks::targets(&module.functions);
+    module.emit()
 }
 
 impl Module {
@@ -488,8 +495,13 @@ impl Module {
             } else {
                 None
             };
+            let callback = self.callbacks.contains(&decl.def_id);
+            if callback {
+                self.check_callback_target(decl)
+                    .map_err(|err| format!("{name}: {err}"))?;
+            }
             let (code, typing) = FunctionEmitter::new(self, &mut emission, decl)
-                .and_then(|mut emitter| emitter.emit(export))
+                .and_then(|mut emitter| emitter.emit(export, callback))
                 .map_err(|err| format!("{name}: {err}"))?;
             outputs.push(code);
             if let Some(typing) = typing {
@@ -841,6 +853,8 @@ impl<'a> FunctionEmitter<'a> {
                     || ty.i32()
                     || ty.f64()
                     || ty.boolean()
+                    // A JS function reference is immutable, like the fn pointer it lowers.
+                    || matches!(ty, Type::FnPtr(_))
                     || matches!(ty, Type::Adt(adt) if self.module.u32_variants(adt).is_ok()
                         || self.module.is_payload_enum(adt)
                         || (!self.module.bindings.owned_collections && self.module.owned_result(adt)))
@@ -935,6 +949,9 @@ impl<'a> FunctionEmitter<'a> {
             }
             Rvalue::UnaryOp(UnaryOp::Cast(ty), operand) if identity_cast(ty, operand.ty()) => {
                 self.operand(operand)
+            }
+            Rvalue::UnaryOp(UnaryOp::Cast(Type::FnDefToFnPtr), Operand::Const(constant)) => {
+                self.function_pointer(constant.get())
             }
             Rvalue::UnaryOp(UnaryOp::Cast(ty), operand)
                 if converting_cast(ty, operand.ty(), "").is_some() =>
@@ -1166,6 +1183,9 @@ impl<'a> FunctionEmitter<'a> {
     fn host_contract(&self, ty: &Type) -> Result<String> {
         if ty.unit() {
             return Ok("unit".into());
+        }
+        if let Type::FnPtr(binder) = ty {
+            return self.module.callback_contract(&binder.skip_binder);
         }
         if matches!(ty, Type::Ref(_, _, Mutability::Mut)) {
             return Err("mutable references cannot cross the checked host boundary".into());
@@ -1992,7 +2012,9 @@ impl<'a> FunctionEmitter<'a> {
         Ok(())
     }
 
-    fn emit(&mut self, export: Option<&str>) -> Result<(String, Option<String>)> {
+    /// Emit the function. An export, or a callback the host can call,
+    /// checks its arguments on entry.
+    fn emit(&mut self, export: Option<&str>, callback: bool) -> Result<(String, Option<String>)> {
         let Body::Structured(body) = decode(&self.decl.body)? else {
             return Err("only functions with structured LLBC bodies are supported".into());
         };
@@ -2028,7 +2050,7 @@ impl<'a> FunctionEmitter<'a> {
             self.module.function_name(self.decl)?,
             args.join(", ")
         )];
-        let typing = if let Some(export) = export {
+        let typing = if export.is_some() || callback {
             let mut params = Vec::new();
             for (index, arg) in args.iter().enumerate() {
                 let local = lookup(&by_index, index + 1, "parameter")?;
@@ -2103,10 +2125,7 @@ impl<'a> FunctionEmitter<'a> {
             } else {
                 return Err("unsupported public result".into());
             };
-            Some(format!(
-                "export function {export}({}): {ret};",
-                params.join(", ")
-            ))
+            export.map(|export| format!("export function {export}({}): {ret};", params.join(", ")))
         } else {
             None
         };

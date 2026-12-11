@@ -1,34 +1,35 @@
-// Controls for the existing generated scoped listener runtime, not Core lowering.
+// Controls for the generated scoped listener runtime, not Core lowering.
 export function checkDomListenerLifetime(
-  { start, dom_query, dom_listen },
+  { start, dom_query, dom_event_function, dom_add_event_listener },
   target,
 ) {
   const equal = (actual, expected) => {
     if (!Object.is(actual, expected))
       throw Error(`Listener control: ${actual} != ${expected}`);
   };
-  // dom_query returns Rust's Result<u32, DomError> as `{ ok }`.
-  const app_root = () => {
-    const query = dom_query(0, "#app");
-    equal(JSON.stringify(Object.keys(query)), '["ok"]');
-    return query.ok;
+  // Throwing members return Rust's Result<T, DomError> as `{ ok }`.
+  const ok = (result) => {
+    equal(JSON.stringify(Object.keys(result)), '["ok"]');
+    return result.ok;
   };
+  const app_root = () => ok(dom_query(0, "#app"));
+  const listen = (type, handler) =>
+    ok(dom_add_event_listener(app_root(), type, dom_event_function(handler).raw));
   const traces = [];
   const app = { tag: "same owned application" };
   let mounted = false;
   const failure = new Error("intentional unmount failure");
   const stop = start(
     () => {
-      dom_listen(app_root(), "typed-host-queued", 19);
+      listen("typed-host-queued", (state) => {
+        equal(mounted, true);
+        equal(state, app);
+        traces.push("event");
+      });
       target.dispatchEvent(new Event("typed-host-queued"));
       equal(traces.length, 0); // The event is queued while mount owns the frame.
       mounted = true;
       return app;
-    },
-    (state, action) => {
-      equal(mounted, true);
-      equal(state, app);
-      traces.push(action);
     },
     (state) => {
       equal(state, app);
@@ -36,7 +37,7 @@ export function checkDomListenerLifetime(
       throw failure;
     },
   );
-  equal(traces.join(","), "19");
+  equal(traces.join(","), "event");
   let caught;
   try {
     stop();
@@ -44,29 +45,15 @@ export function checkDomListenerLifetime(
     caught = error;
   }
   equal(caught, failure);
-  equal(traces.join(","), "19,unmount");
+  equal(traces.join(","), "event,unmount");
   stop(); // Stopping twice never repeats unmount, even after it threw.
   target.dispatchEvent(new Event("typed-host-queued"));
-  equal(traces.join(","), "19,unmount"); // finally disposed every listener.
+  equal(traces.join(","), "event,unmount"); // finally disposed every listener.
 
   let first = 0;
   let second = 0;
-  const listen = (action) =>
-    dom_listen(app_root(), "typed-host-isolated", action);
-  const stopFirst = start(
-    () => listen(1),
-    () => {
-      first++;
-    },
-    () => {},
-  );
-  const stopSecond = start(
-    () => listen(2),
-    () => {
-      second++;
-    },
-    () => {},
-  );
+  const stopFirst = start(() => listen("typed-host-isolated", () => { first++; }), () => {});
+  const stopSecond = start(() => listen("typed-host-isolated", () => { second++; }), () => {});
   try {
     target.dispatchEvent(new Event("typed-host-isolated"));
     equal(first, 1);
