@@ -188,6 +188,40 @@ successful pinned translation of the raw-vector path. The test fixture,
 including the partial-translation refusal, is replayed by
 `tools/aeneas_todo_owned_view.mjs`.
 
+## Conditional Vec::remove certificate
+
+The retained listener loop and both task deletion paths in `click`
+call the same opaque `Vec::remove` with their own nominal element types
+and the standard Global allocator. The pinned Aeneas library provides checked indexing
+and insertion. The native Rust removal delegates to `try_remove`,
+checks the full index against the old length before touching storage,
+moves out the original element, shifts the suffix with overlapping
+copy, and then shortens the vector.
+
+Including only the original method in the pinned Charon extraction
+makes Aeneas fail with “Can't copy a mutable borrow” at the
+`try_remove` call. Including both original bodies also fails in
+`Vec::len` at the original length field read, before the unsafe shift
+can be verified. Both failed translations emit partial files with proof
+placeholders. The executable prerequisite is a checked binding for
+the original method or a successful proof of the receiver borrow,
+length, and raw copy path.
+
+The conditional Lean fixture uses the shared full-width lookup for the
+removed element and checks the ordered prefix and suffix. It unfolds
+the real unmount step to establish removal before unlisten, including
+failure before the consumer. It also checks that a completed task uses
+the observed updated vector, that an open task advances without
+removal, and that cleanup failure skips `click`'s `apply` call. A
+controlled failed consumer retains the shifted state in the existing
+Core host-step model. Native Rust separately checks the original
+container and backing storage across successes and failures.
+
+The replay checks the existing LLBC unmount receipt and its exact
+outputs for the same retained input. That authority is scoped to
+remove-first on a captured writable field. Both unchanged Aeneas
+root probes still refuse the opaque declaration.
+
 ## Vector length checks
 
 The genuine Rust fixture checks scalar and record vector lengths and a
