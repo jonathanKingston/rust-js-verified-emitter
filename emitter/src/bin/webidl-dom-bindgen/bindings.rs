@@ -28,6 +28,7 @@ pub enum Rust {
     NodeList,
     HtmlCollection,
     MaybeKeyboardEvent,
+    MaybeMouseEvent,
     DomRect,
 }
 
@@ -53,6 +54,7 @@ impl Rust {
             Self::NodeList => "NodeList",
             Self::HtmlCollection => "HtmlCollection",
             Self::MaybeKeyboardEvent => "Option<KeyboardEvent>",
+            Self::MaybeMouseEvent => "Option<MouseEvent>",
             Self::DomRect => "DomRect",
         }
     }
@@ -69,6 +71,7 @@ impl Rust {
             | Self::NodeList
             | Self::HtmlCollection
             | Self::MaybeKeyboardEvent
+            | Self::MaybeMouseEvent
             | Self::DomRect => Self::U32,
             Self::StaticStr => Self::Str,
             _ => self,
@@ -101,6 +104,7 @@ pub enum Scope {
     /// names the window, as `Window.raw` always is.
     WindowTarget,
     KeyboardEvent,
+    MouseEvent,
     TokenList,
     Storage,
     NodeList,
@@ -220,6 +224,10 @@ pub enum Plan {
     Write(Receiver, &'static str, Arguments),
     Closest(&'static str),
     KeyboardRead(&'static str),
+    /// Read a MouseEvent attribute. `true` projects a `double` to `i32`, as
+    /// web-sys binds the CSSOM View coordinates. Every `i32` is read with
+    /// ToInt32.
+    MouseRead(&'static str, bool),
     /// Narrow an event handle to the named Event subinterface, as web-sys
     /// `dyn_ref` does, keeping the same handle when the event is one.
     EventCast(&'static str),
@@ -312,6 +320,7 @@ impl Binding {
             Scope::Element
             | Scope::Event
             | Scope::KeyboardEvent
+            | Scope::MouseEvent
             | Scope::TokenList
             | Scope::Storage
             | Scope::NodeList
@@ -361,6 +370,7 @@ impl Binding {
                 Rust::DomRect => Some(format!("DomRect {{ {field} }}")),
                 Rust::MaybeElement => Some(format!("optional_element({raw})")),
                 Rust::MaybeKeyboardEvent => Some(format!("optional_keyboard_event({raw})")),
+                Rust::MaybeMouseEvent => Some(format!("optional_mouse_event({raw})")),
                 _ => None,
             }
         };
@@ -440,6 +450,7 @@ pub fn rust(bindings: &[Binding]) -> String {
         ("Event", Scope::Event),
         ("Window", Scope::Window),
         ("KeyboardEvent", Scope::KeyboardEvent),
+        ("MouseEvent", Scope::MouseEvent),
         ("DomTokenList", Scope::TokenList),
         ("Storage", Scope::Storage),
         ("NodeList", Scope::NodeList),
@@ -464,6 +475,7 @@ pub fn members(bindings: &[Binding]) -> String {
                     Scope::Event => json!("Event"),
                     Scope::Window | Scope::WindowTarget => json!("Window"),
                     Scope::KeyboardEvent => json!("KeyboardEvent"),
+                    Scope::MouseEvent => json!("MouseEvent"),
                     Scope::TokenList => json!("DomTokenList"),
                     Scope::Storage => json!("Storage"),
                     Scope::NodeList => json!("NodeList"),
