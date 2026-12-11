@@ -960,6 +960,10 @@ time (
         check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasFunctionalLoops.olean" "$2/proof/AeneasFunctionalLoops.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasScalarTactics.olean" "$2/proof/AeneasScalarTactics.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/ExportAeneasScalar.olean" "$2/proof/ExportAeneasScalar.lean"
+        if [[ -n ${AENEAS_TODO_SHARED_BROWSER_OUTPUT:-} ]]; then
+            check node "$2/tools/verify_aeneas_todo_clean.mjs" "$1" "$1/original-todo" "$3" \
+                "$(command -v lean)" "$2/target/emitter" "$AENEAS_TODO_PROOF_OUTPUT"
+        fi
         check node "$2/tools/aeneas_return_checks.mjs" "$1" "$2"
         check node "$2/tools/aeneas_single_checks.mjs" "$1" "$2"
         check node "$2/tools/aeneas_loop_export.mjs" "$1" "$2"
@@ -1002,6 +1006,10 @@ if [[ -z $todo_shared_browser_output ]]; then
 fi
 node "$app/tools/todo_shared_browser_fixture.mjs" "$app" "$original_todo" "$todo_shared_browser_output"
 echo "Shared TodoMVC browser fixture: $todo_shared_browser_output"
+if [[ -n ${AENEAS_TODO_SHARED_BROWSER_OUTPUT:-} ]]; then
+    node "$app/tools/todo_shared_browser_fixture.mjs" "$app" "$original_todo" \
+        "$AENEAS_TODO_SHARED_BROWSER_OUTPUT" aeneas
+fi
 
 mkdir -p "$app/dist" "$app/proof/generated"
 cp "$staged/Counter.lean" "$app/proof/generated/Counter.lean"

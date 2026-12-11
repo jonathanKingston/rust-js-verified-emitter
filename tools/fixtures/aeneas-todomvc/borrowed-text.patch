@@ -1,0 +1,17 @@
+--- generated.lean
++++ checked.lean
+@@ -4,0 +5 @@
++public import AeneasBorrowedText
+@@ -31 +32 @@
+-axiom core.str.Str.is_empty : Str → Result Bool
++def core.str.Str.is_empty : Str → Result Bool := AeneasBorrowedText.isEmpty
+@@ -38 +39 @@
+-axiom core.str.Str.trim : Str → Result Str
++def core.str.Str.trim : Str → Result Str := AeneasBorrowedText.trim
+@@ -45 +46 @@
+-axiom alloc.string.String.as_str : String → Result Str
++def alloc.string.String.as_str : String → Result Str := AeneasBorrowedText.borrowOwned
+@@ -53,2 +54 @@
+-axiom alloc.string.String.Insts.CoreConvertFromShared0Str.from
+-  : Str → Result String
++def alloc.string.String.Insts.CoreConvertFromShared0Str.from : Str → Result String := AeneasBorrowedText.toOwned

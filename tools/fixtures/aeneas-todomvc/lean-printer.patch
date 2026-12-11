@@ -1,0 +1,69 @@
+--- generated.lean
++++ checked.lean
+@@ -584 +584 @@
+-  let b ← core.str.Str.is_empty title
++  let b ← (core.str.Str.is_empty title : Result Bool)
+@@ -745 +745 @@
+-  let b ← core.str.Str.is_empty title
++  let b ← (core.str.Str.is_empty title : Result Bool)
+@@ -987 +987 @@
+-        let b ← core.str.Str.is_empty title
++        let b ← (core.str.Str.is_empty title : Result Bool)
+@@ -1142 +1142 @@
+-  let b ← js_dom.text_eq value (toStr "#/active")
++  let b ← (js_dom.text_eq value (toStr "#/active") : Result Bool)
+@@ -1148 +1148 @@
+-      let b1 ← js_dom.text_eq value (toStr "#/completed")
++      let b1 ← (js_dom.text_eq value (toStr "#/completed") : Result Bool)
+@@ -1183,3 +1183,3 @@
+-  view.select_filter (toStr "a[href=\'#/\']") all
+-  view.select_filter (toStr "a[href=\'#/active\']") active
+-  view.select_filter (toStr "a[href=\'#/completed\']") completed
++  view.select_filter (toStr "a[href='#/']") all
++  view.select_filter (toStr "a[href='#/active']") active
++  view.select_filter (toStr "a[href='#/completed']") completed
+@@ -1261 +1261 @@
+-    "\n<div class="view">\n  <input class="toggle" type="checkbox">\n  <label></label>\n  <button class="destroy" type="button" aria-label="Delete todo"></button>\n</div>\n<input class="edit" aria-label="Edit todo" autocomplete="off">\n")
++    "\n<div class=\"view\">\n  <input class=\"toggle\" type=\"checkbox\">\n  <label></label>\n  <button class=\"destroy\" type=\"button\" aria-label=\"Delete todo\"></button>\n</div>\n<input class=\"edit\" aria-label=\"Edit todo\" autocomplete=\"off\">\n")
+@@ -1374,3 +1374,4 @@
+-  let b ← if page.total = 0#u32
+-            then ok false
+-            else ok (page.active = 0#u32)
++  let b ←
++    (if page.total = 0#u32
++     then ok false
++     else ok (page.active = 0#u32) : Result Bool)
+@@ -1446 +1447 @@
+-    let b ← «matches» event (toStr ".toggle")
++    let b ← («matches» event (toStr ".toggle") : Result Bool)
+@@ -1461 +1462 @@
+-    let b ← js_dom.Element.checked toggle
++    let b ← (js_dom.Element.checked toggle : Result Bool)
+@@ -1469 +1470 @@
+-  let b ← «matches» event (toStr ".clear-completed")
++  let b ← («matches» event (toStr ".clear-completed") : Result Bool)
+@@ -1476 +1477 @@
+-    let b1 ← «matches» event (toStr ".destroy")
++    let b1 ← («matches» event (toStr ".destroy") : Result Bool)
+@@ -1494 +1495 @@
+-  let b ← «matches» event (toStr ".todo-list label")
++  let b ← («matches» event (toStr ".todo-list label") : Result Bool)
+@@ -1511,3 +1512,3 @@
+-      match o with
+-      | none => ok false
+-      | some target => ok (target = id)
++      (match o with
++       | none => ok false
++       | some target => ok (target = id) : Result Bool)
+@@ -1542 +1543 @@
+-    let b ← «matches» event (toStr ".edit")
++    let b ← («matches» event (toStr ".edit") : Result Bool)
+@@ -1547 +1548 @@
+-      let b1 ← js_dom.text_eq s (toStr "Enter")
++      let b1 ← (js_dom.text_eq s (toStr "Enter") : Result Bool)
+@@ -1553 +1554 @@
+-        let b2 ← js_dom.text_eq s (toStr "Escape")
++        let b2 ← (js_dom.text_eq s (toStr "Escape") : Result Bool)
+@@ -1568 +1569 @@
+-    "\n<section class="todoapp" aria-label="Todo list">\n  <header class="header">\n    <h1>todos</h1>\n    <form><input class="new-todo" placeholder="What needs to be done?" aria-label="New todo" autocomplete="off" autofocus></form>\n  </header>\n  <main class="main" id="main" hidden>\n    <input class="toggle-all" id="toggle-all" type="checkbox">\n    <label for="toggle-all">Mark all as complete</label>\n    <ul class="todo-list"></ul>\n  </main>\n  <footer class="footer" id="footer" hidden>\n    <span class="todo-count"><strong></strong><span></span></span>\n    <ul class="filters">\n      <li><a href="#/">All</a></li>\n      <li><a href="#/active">Active</a></li>\n      <li><a href="#/completed">Completed</a></li>\n    </ul>\n    <button class="clear-completed" type="button" hidden>Clear completed</button>\n  </footer>\n</section>\n<footer class="info"><p>Double-click to edit a todo</p></footer>\n")
++    "\n<section class=\"todoapp\" aria-label=\"Todo list\">\n  <header class=\"header\">\n    <h1>todos</h1>\n    <form><input class=\"new-todo\" placeholder=\"What needs to be done?\" aria-label=\"New todo\" autocomplete=\"off\" autofocus></form>\n  </header>\n  <main class=\"main\" id=\"main\" hidden>\n    <input class=\"toggle-all\" id=\"toggle-all\" type=\"checkbox\">\n    <label for=\"toggle-all\">Mark all as complete</label>\n    <ul class=\"todo-list\"></ul>\n  </main>\n  <footer class=\"footer\" id=\"footer\" hidden>\n    <span class=\"todo-count\"><strong></strong><span></span></span>\n    <ul class=\"filters\">\n      <li><a href=\"#/\">All</a></li>\n      <li><a href=\"#/active\">Active</a></li>\n      <li><a href=\"#/completed\">Completed</a></li>\n    </ul>\n    <button class=\"clear-completed\" type=\"button\" hidden>Clear completed</button>\n  </footer>\n</section>\n<footer class=\"info\"><p>Double-click to edit a todo</p></footer>\n")

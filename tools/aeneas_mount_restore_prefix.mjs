@@ -26,13 +26,14 @@ console.log(out);
 
 const handoff = json(handoffFile);
 const bindings = handoff.approvedBindings.path;
-const checkedHost = join(dirname(handoff.browserResults), 'web/dist/dom-checked.mjs');
+const fresh = handoff.kind === 'fresh-original-todomvc';
+const checkedHost = fresh ? handoff.hostModule.path : join(dirname(handoff.browserResults), 'web/dist/dom-checked.mjs');
 const leanSource = join(linked, 'TodoDomLinked.lean');
 const leanObject = join(linked, 'TodoDomLinked.olean');
 const pinned = json(linkage).linkedTodoDom;
 const artifacts = {lean: stamp(leanSource), leanObject: stamp(leanObject), llbc: stamp(llbc), bindings: stamp(bindings)};
 const target = json(document).private_aeneas_result.source_target;
-assert(json(handoff.browserResults).passed);
+if (!fresh) assert(json(handoff.browserResults).passed);
 assert.equal(stamp(checkedHost).sha256, handoff.hostModule.sha256);
 assert.equal(artifacts.bindings.sha256, handoff.approvedBindings.sha256);
 assert.equal(artifacts.llbc.sha256, handoff.fullAppLlbc.sha256);
