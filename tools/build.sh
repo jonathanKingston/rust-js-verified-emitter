@@ -648,16 +648,20 @@ TS
     LLBC_DISPATCH_PREFIX_ACTUAL="$staged/todo-dom.llbc" LLBC_DISPATCH_PREFIX_FIXTURE="$dispatch_prefix" \
         LLBC_DISPATCH_PREFIX_BINDINGS="$staged/dom-bindings.json" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
-            --lib scalar_core::dispatch_prefix::tests -- --ignored
-    LLBC_LIVE_SNAPSHOT_ACTUAL="$staged/todo-dom.llbc" \
-    LLBC_APPLY_BINDINGS="$staged/dom-bindings.json" \
-    LLBC_HASHCHANGE_ACTUAL="$staged/todo-dom.llbc" \
-    LLBC_HASHCHANGE_BINDINGS="$staged/dom-bindings.json" \
-    LLBC_DISPATCH_PREFIX_ACTUAL="$staged/todo-dom.llbc" \
+            --lib scalar_core::dispatch_prefix:: -- --ignored
+    todo_llbc_ignored() {
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
-            --lib llbc_unit::external:: -- --ignored --skip view_exact_source_lowering --skip set_all::
+            --lib -- --ignored "$@"
+    }
+
     event_helpers="$staged/event-helpers"
-    mkdir "$event_helpers" "$event_helpers/"{closest,submit,view}
+    mkdir "$event_helpers" "$event_helpers/"{closest,submit,view,edit-begin,edit-finish,edit-keyboard,model-title}
+    edit_sources=(edit-begin edit-finish edit-keyboard model-title)
+    for fixture in "${edit_sources[@]}"; do
+        rustc --test --edition=2024 -C overflow-checks=on \
+            "tools/llbc_${fixture//-/_}_fixture.rs" -o "$event_helpers/$fixture/native"
+        "$event_helpers/$fixture/native"
+    done
     for profile in host wasm32; do
         helper_target=()
         if [[ "$profile" == wasm32 ]]; then helper_target+=(--target=wasm32-unknown-unknown); fi
@@ -685,6 +689,24 @@ TS
         "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$event_helpers/view/$profile-drop.llbc" \
             -- --crate-name=live_view_source --crate-type=lib --edition=2024 \
             --cfg live_view_custom_drop -C overflow-checks=on "${helper_target[@]}" tools/llbc_live_view_fixture.rs
+        for fixture in "${edit_sources[@]}"; do
+            crate_name=${fixture//-/_}
+            "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$event_helpers/$fixture/$profile.llbc" \
+                -- --crate-name="$crate_name" --crate-type=lib --edition=2024 \
+                -C overflow-checks=on "${helper_target[@]}" "tools/llbc_${crate_name}_fixture.rs"
+        done
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$event_helpers/indexed-removal-$profile.llbc" \
+            -- --crate-name=indexed_removal_source --crate-type=lib --edition=2024 \
+            -C overflow-checks=on "${helper_target[@]}" tools/llbc_indexed_removal_source_fixture.rs
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$event_helpers/change-click-$profile.llbc" \
+            -- --crate-name=change_click_source --crate-type=lib --edition=2024 \
+            -C overflow-checks=on "${helper_target[@]}" tools/llbc_change_click_source_fixture.rs
+        LLBC_INDEXED_REMOVAL_FIXTURE="$event_helpers/indexed-removal-$profile.llbc" \
+        LLBC_CHANGE_CLICK_FIXTURE="$event_helpers/change-click-$profile.llbc" \
+            todo_llbc_ignored \
+                fresh_removal_and_toggle_have_the_same_source_effect_dependencies \
+                fresh_indexed_removal_matches_native_histories \
+                fresh_change_click_keeps_the_same_qualified_branch_dependencies
         LLBC_SET_ALL_FIXTURE="$event_helpers/set-all-$profile.llbc" \
             cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
                 --lib fresh_set_all -- --ignored
@@ -718,6 +740,10 @@ TS
     LLBC_LIVE_VIEW_ACTUAL="$staged/todo-dom.llbc" LLBC_LIVE_VIEW_FIXTURE="$event_helpers/view" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
             --lib scalar_core::vectors::bounded_map::live_view::tests -- --ignored
+    LLBC_EDIT_SOURCE_ACTUAL="$staged/todo-dom.llbc" LLBC_EDIT_SOURCE_BINDINGS="$staged/dom-bindings.json" \
+    LLBC_EDIT_SOURCE_FIXTURES="$event_helpers/edit-begin" LLBC_EDIT_FINISH_FIXTURES="$event_helpers/edit-finish" \
+    LLBC_EDIT_KEY_FIXTURES="$event_helpers/edit-keyboard" LLBC_EDIT_MODEL_FIXTURES="$event_helpers/model-title" \
+        todo_llbc_ignored scalar_core::owned_text::projected_mut::edits::
     cat > "$staged/todo-shared-lifecycle.json" <<'JSON'
 {"roots":["mount","unmount"],"exports":[{"name":"mount","function":0},{"name":"unmount","function":1}],"boundary":"checked_rust_scalars"}
 JSON
@@ -744,6 +770,29 @@ JS
     LLBC_SET_ALL_ACTUAL="$staged/todo-dom.llbc" LLBC_SET_ALL_LEGACY="$staged/todo-dom.mjs" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
             --lib unchanged_set_all -- --ignored
+    node tools/scoped_todo_render_reference.mjs "$staged/todo-dom.mjs" "$staged/scoped-todo-render.mjs"
+    # These private source and target fixtures share the exact full extraction.
+    # Keep the test filters scoped to these cohorts as whole-app tests evolve.
+    LLBC_RENDER_HEADER_ACTUAL="$staged/todo-dom.llbc" LLBC_RENDER_HEADER_BINDINGS="$staged/dom-bindings.json" \
+    LLBC_RENDER_HEADER_LEGACY="$staged/scoped-todo-render.mjs" LLBC_RENDER_ACTUAL_LEGACY="$staged/todo-dom.mjs" \
+    LLBC_LIVE_SNAPSHOT_ACTUAL="$staged/todo-dom.llbc" LLBC_APPLY_BINDINGS="$staged/dom-bindings.json" \
+    LLBC_HASHCHANGE_ACTUAL="$staged/todo-dom.llbc" LLBC_HASHCHANGE_BINDINGS="$staged/dom-bindings.json" \
+    LLBC_DISPATCH_PREFIX_ACTUAL="$staged/todo-dom.llbc" \
+    LLBC_SUBMIT_RESERVATION_ACTUAL="$staged/todo-dom.llbc" LLBC_SUBMIT_BINDINGS_ACTUAL="$staged/dom-bindings.json" \
+    LLBC_INDEXED_REMOVAL_ACTUAL="$staged/todo-dom.llbc" LLBC_INDEXED_REMOVAL_LEGACY="$staged/todo-dom.mjs" \
+    LLBC_CHANGE_CLICK_ACTUAL="$staged/todo-dom.llbc" LLBC_CHANGE_CLICK_BINDINGS="$staged/dom-bindings.json" \
+    LLBC_CHANGE_CLICK_LEGACY="$staged/todo-dom.mjs" \
+    LLBC_EDITS_ACTUAL="$staged/todo-dom.llbc" LLBC_EDITS_BINDINGS="$staged/dom-bindings.json" \
+    LLBC_EDITS_LEGACY="$staged/todo-dom.mjs" \
+        todo_llbc_ignored \
+            scalar_core::render_header:: \
+            llbc_unit::external::apply:: llbc_unit::external::dispatch:: llbc_unit::external::event_source:: \
+            llbc_unit::external::model_append:: llbc_unit::external::render:: llbc_unit::external::render_header:: \
+            llbc_unit::external::route:: llbc_unit::external::snapshot:: llbc_unit::external::submit:: \
+            llbc_unit::external::change_click:: llbc_unit::external::edits:: \
+            original_indexed_removal_matches_standalone_legacy_traces \
+            actual_removal_at_a_live_cursor_binds_all_three_captures_and_both_cursor_paths \
+            original_change_and_click_preserve_selector_priority_and_live_capture_order
     python3 tools/test_dom_signature.py "$emitter" "$staged/todo-dom.llbc" "$staged/dom-bindings.json"
     (
         cd "$staged"
