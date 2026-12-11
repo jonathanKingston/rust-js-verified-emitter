@@ -165,6 +165,51 @@ pub(crate) fn qualified_rust_path(
         .then(|| format!("{namespace}.{}", parts.join(".")))
 }
 
+/// Inherent method names in Lean retain the checked Rust receiver path.
+pub(crate) fn qualified_rust_declaration(
+    namespace: &str,
+    source: &llbc::Source,
+    id: llbc::Id,
+) -> Option<String> {
+    let decl = source.translated.fun_decls.get(id)?.as_ref()?;
+    if decl.def_id != id {
+        return None;
+    }
+    let path = &decl.item_meta.name;
+    let crate_name = &source.translated.crate_name;
+    if !decl
+        .src
+        .as_object()
+        .is_some_and(|src| src.contains_key("InherentImpl"))
+    {
+        return qualified_rust_path(namespace, crate_name, path);
+    }
+    let receiver_id = usize::try_from(
+        decl.src
+            .pointer("/InherentImpl/self_ty/Untagged/Adt/id")?
+            .as_u64()?,
+    )
+    .ok()?;
+    let receiver = source.translated.type_decls.get(receiver_id)?.as_ref()?;
+    let [module @ .., llbc::PathPart::Other(_), method] = path.as_slice() else {
+        return None;
+    };
+    let [receiver_module @ .., _] = receiver.item_meta.name.as_slice() else {
+        return None;
+    };
+    if receiver.def_id != receiver_id
+        || !module
+            .iter()
+            .map(llbc::PathPart::ident)
+            .eq(receiver_module.iter().map(llbc::PathPart::ident))
+        || module.iter().any(|part| part.ident().is_none())
+    {
+        return None;
+    }
+    let receiver = qualified_rust_path(namespace, crate_name, &receiver.item_meta.name)?;
+    Some(format!("{receiver}.{}", method.ident()?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -8,7 +8,9 @@ mod host_calls;
 pub(crate) mod render_replay;
 mod source_provenance;
 mod wire_shapes;
-pub(crate) use source_provenance::{SourceArtifacts, qualified_rust_path, source_profile};
+pub(crate) use source_provenance::{
+    SourceArtifacts, qualified_rust_declaration, qualified_rust_path, source_profile,
+};
 use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, String>;
 #[derive(Deserialize, Clone, Copy)]
@@ -1180,6 +1182,9 @@ pub(crate) fn lower_hosted_program(
 pub(crate) fn lower_change_helpers(
     bytes: &[u8],
     files: crate::aeneas_drain::SourceFiles<'_>,
+    namespace: &str,
+    declarations: &[String; 7],
+    records: &[String; 2],
 ) -> Result<(
     crate::compilation::Program,
     Vec<c::HostCapability>,
@@ -1194,38 +1199,18 @@ pub(crate) fn lower_change_helpers(
     let inner =
         serde_json::to_vec(&envelope.private_aeneas_result).map_err(|error| error.to_string())?;
     let (doc, source, lean) = scoped_host_source(&inner, files)?;
-    let declarations = [
-        "TodoMvcModel.matches",
-        "TodoMvcModel.target_id",
-        "TodoMvcModel.js_dom.Element.checked",
-        "TodoMvcModel.js_dom.Event.from_host",
-        "TodoMvcModel.js_dom.Event.closest",
-        "TodoMvcModel.js_dom.Element.id",
-        "TodoMvcModel.js_dom.optional_element",
-    ];
-    if !doc
-        .functions
-        .iter()
-        .map(|f| f.name.as_str())
-        .eq(declarations)
-        || !doc
-            .records
-            .iter()
-            .map(|r| r.name.as_str())
-            .eq(["TodoMvcModel.js_dom.Event", "TodoMvcModel.js_dom.Element"])
+    if !doc.functions.iter().map(|f| &f.name).eq(declarations)
+        || !doc.records.iter().map(|r| &r.name).eq(records)
         || !doc.enums.is_empty()
     {
         return Err("Aeneas Change helpers differ from the original declaration inventory".into());
     }
-    let roots = declarations[..4]
-        .iter()
-        .map(|name| (*name).to_owned())
-        .collect::<Vec<_>>();
-    host_calls::check_dependency_sources(&doc, &source, files.bindings, "TodoMvcModel", lean)?;
-    let mut linked = host_calls::link(&doc, &source, files.bindings, &roots)?;
+    let roots = &declarations[..4];
+    host_calls::check_dependency_sources(&doc, &source, files.bindings, namespace, lean)?;
+    let mut linked = host_calls::link(&doc, &source, files.bindings, roots)?;
     let program = lower_document(
         &doc,
-        &roots,
+        roots,
         &mut linked,
         Features::ChangeHelpers,
         #[cfg(test)]
@@ -1234,38 +1219,28 @@ pub(crate) fn lower_change_helpers(
     Ok((program, linked.capabilities, linked.targets))
 }
 
-pub(crate) fn lower_submit_hosts(
+/// Check named ordinary dependency definitions from a verified live caller.
+pub(crate) fn lower_ordinary_event_hosts(
     bytes: &[u8],
     files: crate::aeneas_drain::SourceFiles<'_>,
+    namespace: &str,
+    declarations: &[String],
+    records: &[String],
 ) -> Result<(Vec<c::HostCapability>, crate::compilation::HostTargets)> {
     let (doc, source, lean) = scoped_host_source(bytes, files)?;
-    let declarations = [
-        "TodoMvcModel.js_dom.Event.prevent_default",
-        "TodoMvcModel.js_dom.Element.value",
-        "TodoMvcModel.js_dom.Element.set_value",
-    ];
-    if !doc
-        .functions
-        .iter()
-        .map(|f| f.name.as_str())
-        .eq(declarations)
-        || !doc
-            .records
-            .iter()
-            .map(|r| r.name.as_str())
-            .eq(["TodoMvcModel.js_dom.Event", "TodoMvcModel.js_dom.Element"])
+    if !doc.functions.iter().map(|f| &f.name).eq(declarations)
+        || !doc.records.iter().map(|r| &r.name).eq(records)
         || !doc.enums.is_empty()
     {
         return Err(
-            "Aeneas Submit host helpers differ from the original declaration inventory".into(),
+            "Aeneas event host helpers differ from the original declaration inventory".into(),
         );
     }
-    let roots = declarations.map(str::to_owned);
-    host_calls::check_dependency_sources(&doc, &source, files.bindings, "TodoMvcModel", lean)?;
-    let mut linked = host_calls::link(&doc, &source, files.bindings, &roots)?;
+    host_calls::check_dependency_sources(&doc, &source, files.bindings, namespace, lean)?;
+    let mut linked = host_calls::link(&doc, &source, files.bindings, declarations)?;
     lower_document(
         &doc,
-        &roots,
+        declarations,
         &mut linked,
         Features::Hosted,
         #[cfg(test)]

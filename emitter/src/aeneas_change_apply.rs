@@ -115,7 +115,7 @@ impl RegistryApply {
         files: SourceFiles<'_>,
         registry: &mut Registry<'_>,
     ) -> Result<LinkedChange<'a>, String> {
-        let selectors = ["TodoMvcModel.matches", "TodoMvcModel.target_id"];
+        let selectors = change.selector_declarations();
         if selectors
             .iter()
             .any(|name| registry.declarations.contains_key(*name))
@@ -129,7 +129,7 @@ impl RegistryApply {
         let result = (|| {
             let helpers = helpers::append(change, replay, files, registry)?;
             let apply = self.resolve_change_target(change, registry)?;
-            let selector_ids = [helpers.matches, helpers.target];
+            let selector_ids = [helpers.matches, helpers.target, helpers.closest];
             let event_constructor = helpers.event;
             let function =
                 crate::llbc_unit::append_change(change, files, helpers, apply, registry)?;
@@ -249,8 +249,8 @@ pub fn append_registry(
         Some(c::Type::Record(model)) => model,
         _ => return Err(SOURCE.into()),
     };
-    if let Some(id) = registry.declarations.get(identity.apply) {
-        if registry
+    if let Some(id) = registry.declarations.get(identity.apply)
+        && (registry
             .targets
             .external
             .as_ref()
@@ -258,10 +258,9 @@ pub fn append_registry(
             || registry.program.functions.get(id.0).is_none_or(|body| {
                 body.parameters != [c::Type::Record(app), c::Type::Bool]
                     || body.result != c::Type::Unit
-            })
-        {
-            return Err("Aeneas mount Apply requires its own original owned declaration".into());
-        }
+            }))
+    {
+        return Err("Aeneas mount Apply requires its own original owned declaration".into());
     }
     let functions = registry.program.functions.len();
     let capabilities = registry.capabilities.len();

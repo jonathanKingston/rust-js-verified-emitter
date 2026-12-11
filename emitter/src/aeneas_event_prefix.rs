@@ -288,8 +288,8 @@ pub fn prepare_dispatch(
 /// Produced by separately checking the live arm for this entire source role.
 /// `function` is the finalized `[RW App, Event] -> Unit` adapter.
 pub struct BoundArm<'a> {
-    pub source: &'a Arm,
-    pub function: c::FunctionId,
+    pub(crate) source: &'a Arm,
+    pub(crate) function: c::FunctionId,
 }
 
 impl CheckedDispatch {

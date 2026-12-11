@@ -2,7 +2,7 @@
 use super::{Graph, Result, check};
 use crate::{
     aeneas_change_apply::RegistryApply,
-    aeneas_core::{lower_submit_hosts, qualified_rust_path},
+    aeneas_core::{lower_ordinary_event_hosts, qualified_rust_declaration, qualified_rust_path},
     aeneas_drain::SourceFiles,
     aeneas_submit::SubmitRole,
     compilation::aeneas_live::{Registry, enroll_ordinary_imports, resolve_ordinary_host},
@@ -34,8 +34,9 @@ pub(crate) fn append_submit(
     let submit = &source.arms.submit;
     let sites = &submit.checked.source;
     let prefix = &source.dispatch.prefix;
+    let (namespace, _) = role.root.split_once('.').ok_or(SOURCE)?;
     let name = |path: &[l::PathPart]| {
-        qualified_rust_path("TodoMvcModel", &original.translated.crate_name, path)
+        qualified_rust_path(namespace, &original.translated.crate_name, path)
     };
     let nominal = |id: l::Id| {
         let declaration = original.translated.type_decls.get(id)?.as_ref()?;
@@ -136,7 +137,23 @@ pub(crate) fn append_submit(
         query,
         record(source.header.element)?,
     )?;
-    let (caps, targets) = lower_submit_hosts(host_witness, files)?;
+    let roots = [
+        sites.prevent.function,
+        sites.value.function,
+        sites.clear.function,
+    ]
+    .map(|id| qualified_rust_declaration(namespace, &original, id).ok_or(SOURCE));
+    let [prevent_fn, value_fn, clear_fn] = roots;
+    let (caps, targets) = lower_ordinary_event_hosts(
+        host_witness,
+        files,
+        namespace,
+        &[prevent_fn?, value_fn?, clear_fn?],
+        &[
+            nominal(prefix.event_nominal).ok_or(SOURCE)?,
+            nominal(source.header.element).ok_or(SOURCE)?,
+        ],
+    )?;
     let expected = [prevent, value, clear].map(|id| {
         approved
             .iter()

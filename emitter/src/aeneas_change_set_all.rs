@@ -1,6 +1,6 @@
 //! Authenticate the private Set All role at the original live Change call.
 use crate::{
-    aeneas_core::qualified_rust_path,
+    aeneas_core::{qualified_rust_declaration, qualified_rust_path},
     aeneas_drain::{LayoutTables, SourceFiles},
     aeneas_event_prefix::{Arm, CheckedDispatch, Role},
     aeneas_restore_prefix::Artifacts,
@@ -61,6 +61,8 @@ pub struct CheckedChangeSetAll<'a> {
     apply: String,
     closest: CheckedHost,
     checked: CheckedHost,
+    helper_declarations: [String; 7],
+    helper_records: [String; 2],
 }
 
 struct CheckedHost {
@@ -108,25 +110,6 @@ impl CheckedHost {
         .map(|_| ())
         .map_err(|error| format!("{}: {error}", self.signature.name))
     }
-}
-
-fn closest_name(source: &l::Source, site: &ChangeSetAllSite, owner: &str) -> Option<String> {
-    let decl = source.translated.fun_decls.get(site.closest)?.as_ref()?;
-    let event = source.translated.type_decls.get(site.event)?.as_ref()?;
-    let [crate_name, l::PathPart::Other(_), method] = decl.item_meta.name.as_slice() else {
-        return None;
-    };
-    let path = &event.item_meta.name;
-    if decl.def_id != site.closest
-        || event.def_id != site.event
-        || crate_name.ident()? != path.first()?.ident()?
-        || decl.src["InherentImpl"]["self_ty"]["Untagged"]["Adt"]["id"].as_u64()?
-            != u64::try_from(site.event).ok()?
-    {
-        return None;
-    }
-    let receiver = qualified_rust_path(owner, &source.translated.crate_name, path)?;
-    Some(format!("{receiver}.{}", method.ident()?))
 }
 
 /// Bind an independently replayed Change role to the dispatch and indexed
@@ -179,7 +162,8 @@ pub fn prepare<'a>(
         || !matching_name(site.caller, &plan.caller)
         || !matching_name(site.apply, &plan.apply)
         || !matching_name(site.checked_host, &plan.checked)
-        || closest_name(&source, &site, owner).as_deref() != Some(&plan.closest)
+        || qualified_rust_declaration(owner, &source, site.closest).as_deref()
+            != Some(&plan.closest)
         || site.selector.as_bytes() != plan.selector
     {
         return Err(SOURCE.into());
@@ -192,6 +176,23 @@ pub fn prepare<'a>(
         .filter(|decl| decl.def_id == site.model)
         .ok_or(SOURCE)?;
     let model = qualify(&model_decl.item_meta.name).ok_or(SOURCE)?;
+    let [matches, target, checked, event, closest, id, optional] = site
+        .helpers
+        .map(|id| qualified_rust_declaration(owner, &source, id).ok_or(SOURCE));
+    let helper_declarations = [
+        matches?, target?, checked?, event?, closest?, id?, optional?,
+    ];
+    let [event, element] = [site.event, site.element].map(|id| {
+        source
+            .translated
+            .type_decls
+            .get(id)
+            .and_then(Option::as_ref)
+            .filter(|decl| decl.def_id == id)
+            .and_then(|decl| qualify(&decl.item_meta.name))
+            .ok_or(SOURCE)
+    });
+    let helper_records = [event?, element?];
     let mut closest = None;
     let mut checked = None;
     for host in approved {
@@ -210,6 +211,8 @@ pub fn prepare<'a>(
         site,
         artifacts: witness.artifacts,
         model,
+        helper_declarations,
+        helper_records,
         apply: plan.apply,
         closest: CheckedHost::new(closest, vec![U32, c::Type::Str], U32),
         checked: CheckedHost::new(checked, vec![U32], c::Type::Bool),
@@ -229,7 +232,11 @@ impl CheckedChangeSetAll<'_> {
         Ok((self.dispatch.declaration(), &self.apply, &self.site))
     }
 
-    #[cfg(test)]
+    pub(crate) fn selector_declarations(&self) -> [&str; 3] {
+        let [matches, target, _, _, closest, ..] = &self.helper_declarations;
+        [matches, target, closest]
+    }
+
     pub(crate) fn checked_dispatch(&self) -> &CheckedDispatch {
         self.dispatch
     }

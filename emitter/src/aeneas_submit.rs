@@ -22,7 +22,7 @@ struct Witness {
 #[serde(deny_unknown_fields)]
 pub(crate) struct SubmitRole {
     format: String,
-    root: String,
+    pub(crate) root: String,
     tag: u32,
     pub(crate) caller: String,
     pub(crate) app: String,

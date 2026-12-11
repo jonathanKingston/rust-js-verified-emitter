@@ -183,7 +183,11 @@ pub(super) fn lower(
     dispatch::lower(prefix, app, event, &selected)
 }
 
-fn pass_boolean(inputs: [c::Type; 2], callee: c::FunctionId, value: bool) -> c::Function {
+pub(super) fn pass_boolean(
+    inputs: [c::Type; 2],
+    callee: c::FunctionId,
+    value: bool,
+) -> c::Function {
     c::Function {
         parameters: inputs.to_vec(),
         result: c::Type::Unit,

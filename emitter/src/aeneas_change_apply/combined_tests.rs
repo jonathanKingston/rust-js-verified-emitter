@@ -326,3 +326,175 @@ fn emit_combined(checkpoint: Checkpoint) {
         },
     );
 }
+
+#[test]
+#[ignore = "requires all original Lean event roles and the checked ordinary app registry"]
+fn unchanged_on_event_exports_all_seven_checked_arms() {
+    use crate::aeneas_on_event::{EventReplays, append};
+
+    fn replay((witness, trusted): &(Vec<u8>, Vec<u8>)) -> Replay<'_> {
+        Replay { witness, trusted }
+    }
+
+    fn reject(
+        change: &CheckedChangeSetAll<'_>,
+        registry: &mut Registry<'_>,
+        replay: EventReplays<'_>,
+        files: SourceFiles<'_>,
+    ) {
+        let snapshot = |registry: &Registry<'_>| {
+            (
+                registry.program.functions.len(),
+                registry.capabilities.len(),
+                registry.targets.imports.len(),
+                format!("{:?}", registry.targets.external),
+                registry.declarations.clone(),
+            )
+        };
+        let before = snapshot(registry);
+        assert!(append(change, replay, files, registry).is_err());
+        assert_eq!(snapshot(registry), before);
+    }
+
+    let roots = ["TodoMvcModel.js_dom.hash", "TodoMvcModel.js_dom.text_eq"];
+    with_mounted_change(&roots, |change, files, mut registry| {
+        let named = |path, trusted| (input(path), input(trusted));
+        let retained = |path| named(path, path);
+        let change_apply = retained("AENEAS_CHANGE_APPLY_WITNESS");
+        let change_helpers = named("AENEAS_CHANGE_HELPERS_IR", "AENEAS_CHANGE_HELPERS_TRUSTED");
+        let apply = retained("AENEAS_LIVE_APPLY_WITNESS");
+        let submit = named("AENEAS_SUBMIT_ROLE", "AENEAS_SUBMIT_ROLE_TRUSTED");
+        let submit_hosts = named("AENEAS_SUBMIT_HOSTS", "AENEAS_SUBMIT_HOSTS_TRUSTED");
+        let click = named(
+            "AENEAS_COMBINED_CLICK_WITNESS",
+            "AENEAS_COMBINED_CLICK_TRUSTED",
+        );
+        let removal = retained("AENEAS_COMBINED_REMOVAL_WITNESS");
+        let double = retained("AENEAS_COMBINED_DOUBLE_PRIVATE");
+        let double_body = retained("AENEAS_COMBINED_DOUBLE_BODY");
+        let finish = named(
+            "AENEAS_COMBINED_FINISH_WITNESS",
+            "AENEAS_COMBINED_FINISH_TRUSTED",
+        );
+        let hosts = named(
+            "AENEAS_COMBINED_KEYDOWN_HOSTS",
+            "AENEAS_COMBINED_KEYDOWN_HOSTS_TRUSTED",
+        );
+        let title = retained("AENEAS_COMBINED_TITLE_WITNESS");
+        let hash = named(
+            "AENEAS_COMBINED_HASH_WITNESS",
+            "AENEAS_COMBINED_HASH_TRUSTED",
+        );
+        let roles = EventReplays {
+            change_apply: replay(&change_apply),
+            change_helpers: replay(&change_helpers),
+            apply: replay(&apply),
+            submit: replay(&submit),
+            submit_hosts: replay(&submit_hosts),
+            click: replay(&click),
+            removal: replay(&removal),
+            double_click: replay(&double),
+            double_click_body: replay(&double_body),
+            finish_keyboard: replay(&finish),
+            keydown_hosts: replay(&hosts),
+            title_edit: replay(&title),
+            hash_change: replay(&hash),
+        };
+
+        let mut stale = files;
+        stale.lean_object = b"stale Lean object";
+        reject(change, &mut registry, roles, stale);
+        for (field, value) in [
+            ("saveOnFocusOut", json!(false)),
+            ("editSelector", json!(".toggle")),
+            ("keys", json!(["Escape", "Enter"])),
+            ("focusTag", json!(5)),
+            ("edit", json!("TodoMvcModel.todo.remove")),
+            ("apply", json!("TodoMvcModel.save")),
+            ("closest", json!("TodoMvcModel.matches")),
+        ] {
+            let mut forged: Value = serde_json::from_slice(&finish.0).unwrap();
+            forged["role"][field] = value;
+            let forged = serde_json::to_vec(&forged).unwrap();
+            reject(
+                change,
+                &mut registry,
+                EventReplays {
+                    finish_keyboard: Replay {
+                        witness: &forged,
+                        trusted: &finish.1,
+                    },
+                    ..roles
+                },
+                files,
+            );
+            reject(
+                change,
+                &mut registry,
+                EventReplays {
+                    finish_keyboard: Replay {
+                        witness: &forged,
+                        trusted: &forged,
+                    },
+                    ..roles
+                },
+                files,
+            );
+        }
+        reject(
+            change,
+            &mut registry,
+            EventReplays {
+                keydown_hosts: roles.submit_hosts,
+                ..roles
+            },
+            files,
+        );
+        let original_hash = registry.declarations.remove(roots[0]).unwrap();
+        reject(change, &mut registry, roles, files);
+        registry
+            .declarations
+            .insert(roots[0].to_owned(), original_hash);
+
+        let owned = registry.declarations["TodoMvcModel.apply"];
+        let start = registry.program.functions.len();
+        let root = append(change, roles, files, &mut registry).unwrap();
+        assert_eq!(registry.declarations["TodoMvcModel.apply"], owned);
+        assert_eq!(registry.declarations["TodoMvcModel.on_event"], root);
+        assert!(root.0 > start);
+        reject(change, &mut registry, roles, files);
+        let abi = registry.targets.external.clone().unwrap();
+        assert_eq!(abi.roots, [root]);
+        println!(
+            "on_event Core root {}, owned Apply {}, base functions {}",
+            root.0, owned.0, start
+        );
+        println!(
+            "Checked dispatch tags {:?}",
+            change
+                .checked_dispatch()
+                .arms()
+                .iter()
+                .map(|arm| arm.tag)
+                .collect::<Vec<_>>()
+        );
+        let unit = c::CompilationUnit::validate_with_external_hosts(
+            registry.program.functions,
+            vec![c::Export {
+                name: "on_event".into(),
+                function: root,
+            }],
+            registry.profile,
+            registry.program.records,
+            registry.program.enums,
+            registry.capabilities,
+            abi,
+        )
+        .unwrap();
+        let js = emit(&unit, &registry.targets);
+        let declarations = crate::declarations::emit(&unit).unwrap();
+        let output = PathBuf::from(env::var_os("AENEAS_COMBINED_OUTPUT").unwrap());
+        fs::write(output.join("on_event.mjs"), js).unwrap();
+        fs::write(output.join("on_event.d.mts"), declarations).unwrap();
+    });
+}

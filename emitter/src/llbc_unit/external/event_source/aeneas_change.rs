@@ -55,10 +55,7 @@ pub(crate) fn append_change(
     let model = *nominal_ids.get(&site.model).ok_or(GRAPH)?;
     let app = *nominal_ids.get(&site.app).ok_or(GRAPH)?;
     let event = c::Type::Record(*nominal_ids.get(&site.event).ok_or(GRAPH)?);
-    let element = *registry
-        .record_ids
-        .get(crate::aeneas_change_set_all::helpers::ELEMENT)
-        .ok_or(GRAPH)?;
+    let element = *nominal_ids.get(&site.element).ok_or(GRAPH)?;
     let sig = |id: c::FunctionId, input: &[c::Type], result| {
         registry
             .program

@@ -8,8 +8,6 @@ use crate::{
 use core_ir as c;
 
 const HELPERS: &str = "Aeneas Change helpers differ from their checked source and import roles";
-pub(crate) const EVENT: &str = "TodoMvcModel.js_dom.Event";
-pub(crate) const ELEMENT: &str = "TodoMvcModel.js_dom.Element";
 
 pub(crate) struct BoundHelpers {
     pub(crate) matches: c::FunctionId,
@@ -25,12 +23,19 @@ pub(crate) fn append(
     files: SourceFiles<'_>,
     registry: &mut Registry<'_>,
 ) -> Result<BoundHelpers, String> {
-    change.apply_site(files)?;
+    let (root, _, _) = change.apply_site(files)?;
+    let (namespace, _) = root.split_once('.').ok_or(HELPERS)?;
     if replay.witness != replay.trusted || registry.profile != c::PointerWidth::Bits64 {
         return Err(HELPERS.into());
     }
-    let (mut program, caps, targets) = aeneas_core::lower_change_helpers(replay.witness, files)?;
-    let layouts = [EVENT, ELEMENT].map(|name| {
+    let (mut program, caps, targets) = aeneas_core::lower_change_helpers(
+        replay.witness,
+        files,
+        namespace,
+        &change.helper_declarations,
+        &change.helper_records,
+    )?;
+    let layouts = change.helper_records.each_ref().map(|name| {
         let id = *registry.record_ids.get(name).ok_or(HELPERS)?;
         if registry
             .record_ids
