@@ -1,4 +1,5 @@
 //! Closed LLBC dependency discovery; the legacy single-function CLI stays separate.
+pub(crate) mod aeneas_change_apply;
 pub(crate) mod aeneas_restore;
 mod external;
 pub(crate) use external::append_aeneas_renderer;

@@ -371,6 +371,12 @@ pub(in crate::llbc_unit) fn check<'s>(
 /// Only the selected Change branch. The complete source checker has
 /// already authenticated its capture, host read, mutation, and Apply order.
 pub(crate) struct ChangeSetAllSite {
+    pub(crate) app: l::Id,
+    pub(crate) snapshot: l::Id,
+    pub(crate) write: l::Id,
+    pub(crate) render: l::Id,
+    pub(crate) editing_field: usize,
+    pub(crate) key: String,
     pub(crate) caller: l::Id,
     pub(crate) dispatch: l::Id,
     pub(crate) capture: l::Id,
@@ -409,6 +415,12 @@ pub(crate) fn check_change_set_all_site(
     let closest =
         readonly_host_leaf::check(source, graph.get(change.closest.call.function)?, &records)?;
     Ok(ChangeSetAllSite {
+        app: event.dispatch.prefix.record,
+        snapshot: event.apply.write.producer,
+        write: event.apply.write.host,
+        render: event.apply.render_function,
+        editing_field: event.apply.render_editing.field,
+        key: event.apply.key,
         caller: arm.declaration,
         dispatch: direct.statement,
         capture: change.all.capture,

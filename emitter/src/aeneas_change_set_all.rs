@@ -53,6 +53,7 @@ pub struct CheckedChangeSetAll<'a> {
     arm: &'a Arm,
     mutation: &'a CheckedSetAll,
     site: ChangeSetAllSite,
+    artifacts: Artifacts,
     model: String,
     apply: String,
     closest: CheckedHost,
@@ -193,6 +194,7 @@ pub fn prepare<'a>(
         arm,
         mutation,
         site,
+        artifacts: witness.artifacts,
         model,
         apply: plan.apply,
         closest: CheckedHost::new(closest, vec![U32, c::Type::Str], U32),
@@ -201,6 +203,18 @@ pub fn prepare<'a>(
 }
 
 impl CheckedChangeSetAll<'_> {
+    pub(crate) fn apply_site(
+        &self,
+        files: SourceFiles<'_>,
+    ) -> Result<(&str, &str, &ChangeSetAllSite), String> {
+        if !self.artifacts.matches(files) {
+            return Err(
+                "Aeneas Change and Apply require the same source and host artifacts".into(),
+            );
+        }
+        Ok((self.dispatch.declaration(), &self.apply, &self.site))
+    }
+
     pub fn arm(&self) -> &Arm {
         self.arm
     }
