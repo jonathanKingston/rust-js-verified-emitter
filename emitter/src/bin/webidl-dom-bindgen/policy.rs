@@ -151,6 +151,7 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
             ..DEFAULT
         },
     )?;
+    select(Direct(Element), "textContent", Read, DEFAULT)?;
     select(
         Direct(Element),
         "textContent",
@@ -352,12 +353,13 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
     )?;
 
     // The numeric helpers hide the native attribute name from the Rust API.
+    // They are `data_id` rather than `id` because `id` is Element.id in web-sys.
     select(
         Direct(Element),
         "setAttribute",
         Method,
         Overrides {
-            rust_name: Some("set_id"),
+            rust_name: Some("set_data_id"),
             abi_name: Some("dom_id"),
             adapter: Some(ArgumentAdapter {
                 rust_inputs: &[("id", Rust::U32)],
@@ -371,7 +373,7 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         "getAttribute",
         Method,
         Overrides {
-            rust_name: Some("id"),
+            rust_name: Some("data_id"),
             abi_name: Some("dom_get_id"),
             adapter: Some(ArgumentAdapter {
                 rust_inputs: &[],
@@ -423,6 +425,25 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
     )?;
 
     select(Direct(Element), "tagName", Read, DEFAULT)?;
+    // `dom_id` already carries the numeric data-id helper.
+    select(
+        Direct(Element),
+        "id",
+        Read,
+        Overrides {
+            abi_name: Some("dom_element_id"),
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(Element),
+        "id",
+        Write,
+        Overrides {
+            abi_name: Some("dom_set_element_id"),
+            ..DEFAULT
+        },
+    )?;
     select(Direct(Element), "className", Property, DEFAULT)?;
     select(
         Direct(Element),
@@ -522,18 +543,24 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
             ..DEFAULT
         },
     )?;
-    select(Direct(Input), "checked", Property, DEFAULT)?;
-    select(Direct(Input), "value", Property, DEFAULT)?;
-    select(
-        Direct(Html),
-        "focus",
-        Method,
-        Overrides {
-            arity: Some(0),
-            throws: true,
-            ..DEFAULT
-        },
-    )?;
+    // js-dom has one Element handle, so HTMLInputElement members sit on it
+    // without the dyn_into cast web-sys needs.
+    for member in ["checked", "value", "disabled", "placeholder"] {
+        select(Direct(Input), member, Property, DEFAULT)?;
+    }
+    select(Direct(Input), "select", Method, DEFAULT)?;
+    for member in ["focus", "blur"] {
+        select(
+            Direct(Html),
+            member,
+            Method,
+            Overrides {
+                arity: Some(0),
+                throws: true,
+                ..DEFAULT
+            },
+        )?;
+    }
     select(KeyboardEvent, "key", Read, DEFAULT)?;
     select(Event, "preventDefault", Method, DEFAULT)?;
     select(Event, "stopPropagation", Method, DEFAULT)?;
