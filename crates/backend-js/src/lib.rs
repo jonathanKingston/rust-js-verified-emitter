@@ -8,8 +8,8 @@ mod record_storage;
 mod unsigned;
 
 use core_ir::{
-    Arithmetic, BlockId, EnumLayout, HostCapabilityId, Operation, Overflow, RecordLayout,
-    Terminator, Type, UInt, ValidatedFunction, Value, ValueId, VectorElement,
+    Arithmetic, BlockId, EnumLayout, HostCapabilityId, Operation, OptionPayload, Overflow,
+    RecordLayout, Terminator, Type, UInt, ValidatedFunction, Value, ValueId, VectorElement,
 };
 use js_tooling::{Binary, BuildError, Expr, GeneratedModule, ModuleBuilder, Stmt, Symbol};
 use std::{collections::BTreeMap, fmt};
@@ -221,6 +221,7 @@ fn scalar_into(
         ) || matches!(t, Type::Record(id) | Type::OptionalRecord(id) | Type::Vector(VectorElement::Record(id)) if id.0 < records.len())
             || matches!(t, Type::RecordRef {record,..} if copies.is_some() && record.0 < records.len())
             || matches!(t, Type::Enum(id) if id.0 < enums.len())
+            || matches!(t, Type::Option(payload) if option_payload(payload, records.len(), enums.len()))
             || (host_symbols.wire
                 && matches!(t, Type::WireRecord(id) | Type::OptionalWireRecord(id) | Type::WireVector(id) if id.0 < records.len()))
     };
@@ -263,6 +264,8 @@ fn scalar_into(
                 Operation::OptionalRecordNone(record) if accepted(Type::OptionalRecord(record)) => {
                 }
                 Operation::OptionalRecordSome(_) => {}
+                Operation::OptionNone(payload) if accepted(Type::Option(payload)) => {}
+                Operation::OptionSome(_) => {}
                 Operation::WireVectorLength(_) | Operation::WireVectorIndex { .. }
                     if host_symbols.wire => {}
                 Operation::VectorLength(_)
@@ -270,15 +273,16 @@ fn scalar_into(
                 | Operation::ByteSliceGet { .. }
                 | Operation::StringFromStr(_)
                 | Operation::StringAsStr(_) => {}
+                // Validated text equality is content equality; JS `===` on
+                // well-formed strings agrees with Rust's UTF-8 `==`.
                 Operation::Compare { ty, .. }
                     if accepted(ty)
                         && !matches!(
                             ty,
                             Type::ByteSlice
-                                | Type::Str
-                                | Type::String
                                 | Type::Vector(_)
                                 | Type::OptionalRecord(_)
+                                | Type::Option(_)
                                 | Type::Enum(_)
                                 | Type::RecordRef { .. }
                         ) => {}
@@ -494,6 +498,12 @@ fn scalar_into(
                 // disjoint from that representation and requires no global.
                 Operation::OptionalRecordNone(_) => Expr::unit(),
                 Operation::OptionalRecordSome(value) => Expr::local(&vars[&value]),
+                // The default emitter's Option layout: exact null, or a fresh
+                // wrapper whose own `value` is the payload.
+                Operation::OptionNone(_) => Expr::null(),
+                Operation::OptionSome(value) => {
+                    Expr::object(vec![("value".into(), Expr::local(&vars[&value]))])?
+                }
                 Operation::Literal(Value::Unit) => Expr::unit(),
                 Operation::Literal(Value::UInt { value, .. }) => unsigned::literal(value)?,
                 Operation::Literal(Value::Bool(b)) => Expr::boolean(b),
@@ -579,7 +589,7 @@ fn scalar_into(
                 .map(|value| {
                     if matches!(
                         function.value_type(BlockId(index), value),
-                        Some(Type::OptionalWireRecord(_))
+                        Some(Type::OptionalWireRecord(_) | Type::Option(_))
                     ) {
                         // Only the selected Some edge projects the checked wrapper.
                         let field = m.admit_schema_field("value");
@@ -603,7 +613,7 @@ fn scalar_into(
                 Expr::local(&vars[&option]),
                 if matches!(
                     function.value_type(BlockId(index), option),
-                    Some(Type::OptionalWireRecord(_))
+                    Some(Type::OptionalWireRecord(_) | Type::Option(_))
                 ) {
                     Expr::null()
                 } else {
@@ -685,6 +695,19 @@ fn scalar_into(
     }
 }
 
+/// Option payloads with a JS representation here. Nominal IDs must exist.
+fn option_payload(payload: OptionPayload, records: usize, enums: usize) -> bool {
+    match payload {
+        OptionPayload::Record(id) => id.0 < records,
+        OptionPayload::Enum(id) => id.0 < enums,
+        OptionPayload::Unit
+        | OptionPayload::Bool
+        | OptionPayload::UInt(_)
+        | OptionPayload::Str
+        | OptionPayload::String => true,
+    }
+}
+
 // Validated private values only: primitive/enum representations are already
 // canonical. This is output conversion, never public-input admission.
 fn return_expression(
@@ -692,9 +715,17 @@ fn return_expression(
     value: Expr,
     records: &[Symbol],
     vectors: &[(VectorElement, Symbol)],
+    options: &[(OptionPayload, Symbol)],
 ) -> Expr {
     let converter = match ty {
         Type::Record(id) => Some(&records[id.0]),
+        Type::Option(payload) => Some(
+            &options
+                .iter()
+                .find(|(kind, _)| *kind == payload)
+                .expect("collected option return codec")
+                .1,
+        ),
         Type::Vector(element) => Some(
             &vectors
                 .iter()
@@ -818,6 +849,8 @@ fn lower_with_targets(
             Type::Unit | Type::Bool | Type::UInt(_) | Type::String | Type::Vector(_)
         ) || matches!(ty,Type::Record(id) if id.0<unit.records().len())
             || matches!(ty,Type::Enum(id) if id.0<unit.enums().len())
+            || matches!(ty, Type::Option(payload) if payload != OptionPayload::Str
+                && option_payload(payload, unit.records().len(), unit.enums().len()))
     };
     if unit
         .records()
@@ -852,6 +885,27 @@ fn lower_with_targets(
         .into_iter()
         .map(|element| Ok((element, m.symbol("vectorArray")?)))
         .collect::<Result<Vec<_>, BuildError>>()?;
+    let mut option_types = vec![];
+    for ty in unit
+        .records()
+        .iter()
+        .flat_map(|record| record.fields.iter().map(|field| field.ty))
+        .chain(
+            unit.exports()
+                .iter()
+                .map(|export| unit.functions()[export.function.0].ir().result),
+        )
+    {
+        if let Type::Option(payload) = ty
+            && !option_types.contains(&payload)
+        {
+            option_types.push(payload);
+        }
+    }
+    let option_codecs = option_types
+        .into_iter()
+        .map(|payload| Ok((payload, m.symbol("optionObject")?)))
+        .collect::<Result<Vec<_>, BuildError>>()?;
     for (index, layout) in unit.records().iter().enumerate() {
         let argument = m.symbol("record")?;
         let fields = layout
@@ -860,7 +914,8 @@ fn lower_with_targets(
             .enumerate()
             .map(|(field, shape)| {
                 let read = Expr::record_field(Expr::local(&argument), field)?;
-                let value = return_expression(shape.ty, read, &conversions, &vector_codecs);
+                let value =
+                    return_expression(shape.ty, read, &conversions, &vector_codecs, &option_codecs);
                 Ok((shape.name.clone(), value))
             })
             .collect::<Result<Vec<_>, BuildError>>()?;
@@ -879,6 +934,7 @@ fn lower_with_targets(
             Expr::indexed_read(&input, &index),
             &conversions,
             &vector_codecs,
+            &option_codecs,
         );
         decls.push(Stmt::function(
             converter,
@@ -891,6 +947,31 @@ fn lower_with_targets(
                     vec![Stmt::indexed_write(&output, &index, value)],
                 ),
                 Stmt::return_(Expr::local(&output)),
+            ],
+        ));
+    }
+    // Every public Option is a fresh `null | { value }`, never a private
+    // wrapper that Core or record storage may still hold.
+    for (payload, converter) in &option_codecs {
+        let input = m.symbol("option")?;
+        let field = m.admit_schema_field("value");
+        let value = return_expression(
+            payload.ty(),
+            Expr::schema_field_read(&input, &field),
+            &conversions,
+            &vector_codecs,
+            &option_codecs,
+        );
+        decls.push(Stmt::function(
+            converter,
+            vec![input.clone()],
+            vec![
+                Stmt::if_else(
+                    Expr::is_null(&input),
+                    vec![Stmt::return_(Expr::null())],
+                    vec![],
+                ),
+                Stmt::return_(Expr::object(vec![("value".into(), value)])?),
             ],
         ));
     }
@@ -940,7 +1021,10 @@ fn lower_with_targets(
         let ir = unit.functions()[export.function.0].ir();
         if matches!(
             ir.result,
-            Type::ByteSlice | Type::Str | Type::OptionalRecord(_)
+            Type::ByteSlice
+                | Type::Str
+                | Type::OptionalRecord(_)
+                | Type::Option(OptionPayload::Str)
         ) {
             return Err(LoweringError::UnsupportedSignature);
         }
@@ -983,7 +1067,13 @@ fn lower_with_targets(
             params.push(p);
         }
         let result = Expr::call(Expr::local(&entries[export.function.0]), arguments);
-        let result = return_expression(ir.result, result, &conversions, &vector_codecs);
+        let result = return_expression(
+            ir.result,
+            result,
+            &conversions,
+            &vector_codecs,
+            &option_codecs,
+        );
         body.push(Stmt::return_(result));
         decls.push(Stmt::function(&entry, params, body));
         exports.push((export.name.clone(), entry));

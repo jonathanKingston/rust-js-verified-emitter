@@ -197,7 +197,8 @@ impl RecordStorage {
                     | Value::String(_)
                     | Value::Vector { .. }
                     | Value::Enum { .. }
-                    | Value::OptionalRecord { .. }) => Field::Scalar(scalar.clone()),
+                    | Value::OptionalRecord { .. }
+                    | Value::Option { .. }) => Field::Scalar(scalar.clone()),
                 });
             }
             self.nodes[slot].fields = fields;
@@ -299,7 +300,8 @@ impl RecordStorage {
             | Value::String(_)
             | Value::Vector { .. }
             | Value::Enum { .. }
-            | Value::OptionalRecord { .. }) => Field::Scalar(scalar),
+            | Value::OptionalRecord { .. }
+            | Value::Option { .. }) => Field::Scalar(scalar),
         };
         self.nodes[handle.slot].fields[field] = field_value;
         Ok(())

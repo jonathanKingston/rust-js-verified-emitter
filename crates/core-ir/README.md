@@ -250,3 +250,22 @@ layout and the concrete representation of the host identity.
 A wire vector retains the identity of a captured host array and the nominal
 type of its elements. Length and indexed reads are separate ordered host
 observations. A prior length read cannot justify reusing a later bounds check.
+
+## General `Option<T>` and text equality
+
+`Type::Option(OptionPayload)` is a general owned `Option<T>` whose payload is
+Unit, Boolean, an unsigned width, `Str`, `String`, a nominal enum or a nominal
+record. Nested options and references are not payloads. `OptionNone(payload)`
+and `OptionSome(value)` construct it; the Some payload type is the operand's
+validated type. `MatchOptionalRecord` also matches it: the Some successor
+receives the payload before its explicit operands. Options are not compared.
+Records may hold owned options but not `Option<&str>`.
+
+The Oxc backend uses the default emitter's layout: exact `null`, or a fresh
+`{ value }` wrapper. Public results are re-wrapped so a caller never shares a
+private wrapper, and record payloads convert to their public objects. Public
+Option parameters and `Option<&str>` results stay refused. A checked host
+capability may return `?bool`, `?u32` or `?text` in the same layout.
+
+`Str` and `String` admit `==`/`!=` by content (JS `===` on well-formed
+strings), not ordering. No Lean model covers these operations yet.

@@ -64,7 +64,10 @@ pub(crate) fn validate_layouts(layouts: &[RecordLayout]) -> Result<(), RecordErr
                     field: index,
                 });
             }
-            if field.ty == Type::Str {
+            if matches!(
+                field.ty,
+                Type::Str | Type::Option(crate::OptionPayload::Str)
+            ) {
                 return Err(RecordError::StringField {
                     record: RecordId(i),
                     field: index,
@@ -90,6 +93,7 @@ pub(crate) fn validate_layouts(layouts: &[RecordLayout]) -> Result<(), RecordErr
             }
             if let Type::Record(id)
             | Type::OptionalRecord(id)
+            | Type::Option(crate::OptionPayload::Record(id))
             | Type::Vector(VectorElement::Record(id)) = field.ty
             {
                 if id.0 >= layouts.len() {
@@ -184,11 +188,16 @@ pub(crate) fn check_value(
                     return Err(ValueError::Range);
                 }
             }
+            Value::Option {
+                payload,
+                value: Some(value),
+            } => work.push((value, payload.ty())),
             Value::RecordRef(_) => return Err(ValueError::Shape),
             Value::WireRecord { .. }
             | Value::WireVector { .. }
             | Value::OptionalWireRecord { .. }
             | Value::OptionalRecord { payload: None, .. }
+            | Value::Option { value: None, .. }
             | Value::Str(_)
             | Value::String(_)
             | Value::Bool(_)

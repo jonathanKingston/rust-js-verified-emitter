@@ -114,6 +114,14 @@ fn type_text(ty: Type, aliases: &[String], unit: &CompilationUnit) -> Result<Str
         Type::OptionalRecord(_) => {
             return Err("public optional record declarations are refused".into());
         }
+        // The default emitter's Option declaration and layout.
+        Type::Option(payload) => format!(
+            "null | {{ value: {} }}",
+            match payload.ty() {
+                Type::Unit => "undefined".into(),
+                inner => type_text(inner, aliases, unit)?,
+            }
+        ),
         Type::Unit => "void".into(),
         Type::WireRecord(_) | Type::OptionalWireRecord(_) | Type::WireVector(_) => {
             return Err("public declaration does not support host wire records".into());

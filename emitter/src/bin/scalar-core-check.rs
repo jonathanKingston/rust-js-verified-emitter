@@ -16,6 +16,7 @@ fn scalar_output(value: Value) -> Result<String, Box<dyn Error>> {
             Err("scalar-core-check supports only u32/bool results; Enum result refused".into())
         }
         Value::OptionalRecord { .. }
+        | Value::Option { .. }
         | Value::WireRecord { .. }
         | Value::WireVector { .. }
         | Value::OptionalWireRecord { .. } => Err(

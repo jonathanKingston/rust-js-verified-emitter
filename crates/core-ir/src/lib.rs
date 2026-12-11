@@ -52,6 +52,45 @@ impl VectorElement {
     }
 }
 
+/// Payload of a general `Option<T>`. Nested options and references are not
+/// payloads; nominal record and enum identities are checked against the unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionPayload {
+    Unit,
+    Bool,
+    UInt(UInt),
+    Str,
+    String,
+    Enum(EnumId),
+    Record(RecordId),
+}
+impl OptionPayload {
+    pub fn ty(self) -> Type {
+        match self {
+            Self::Unit => Type::Unit,
+            Self::Bool => Type::Bool,
+            Self::UInt(width) => Type::UInt(width),
+            Self::Str => Type::Str,
+            Self::String => Type::String,
+            Self::Enum(id) => Type::Enum(id),
+            Self::Record(id) => Type::Record(id),
+        }
+    }
+    /// The payload descriptor for a value type, if `Option<ty>` is admitted.
+    pub fn of(ty: Type) -> Option<Self> {
+        Some(match ty {
+            Type::Unit => Self::Unit,
+            Type::Bool => Self::Bool,
+            Type::UInt(width) => Self::UInt(width),
+            Type::Str => Self::Str,
+            Type::String => Self::String,
+            Type::Enum(id) => Self::Enum(id),
+            Type::Record(id) => Self::Record(id),
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Type {
     /// Read-only borrowed bytes; public inputs retain the existing u32 length cap.
@@ -64,6 +103,8 @@ pub enum Type {
     Vector(VectorElement),
     /// Private optional value with a nominal immutable record payload.
     OptionalRecord(RecordId),
+    /// General `Option<T>`: the default emitter's `null | { value: T }`.
+    Option(OptionPayload),
     /// An opaque borrowed record identity owned by a checked host.
     WireRecord(RecordId),
     /// An opaque host array containing records of the given nominal element type.
@@ -92,6 +133,10 @@ pub enum Value {
     OptionalRecord {
         record: RecordId,
         payload: Option<RecordValue>,
+    },
+    Option {
+        payload: OptionPayload,
+        value: Option<Arc<Value>>,
     },
     WireRecord {
         record: RecordId,
@@ -138,6 +183,7 @@ impl Value {
             Self::String(_) => Type::String,
             Self::Vector { element, .. } => Type::Vector(*element),
             Self::OptionalRecord { record, .. } => Type::OptionalRecord(*record),
+            Self::Option { payload, .. } => Type::Option(*payload),
             Self::WireRecord { record, .. } => Type::WireRecord(*record),
             Self::WireVector { element, .. } => Type::WireVector(*element),
             Self::OptionalWireRecord { record, .. } => Type::OptionalWireRecord(*record),
@@ -156,6 +202,11 @@ impl Value {
         match self {
             Self::UInt { ty, value } => u128::from(*value) < ty.modulus(profile),
             Self::Str(_) | Self::Bool(_) | Self::Unit => true,
+            Self::Option { value: None, .. } => true,
+            Self::Option {
+                payload,
+                value: Some(value),
+            } => value.ty() == payload.ty() && value.in_range(profile),
             // Owned and aggregate values require typed construction operations.
             Self::ByteSlice(_)
             | Self::String(_)
@@ -224,6 +275,10 @@ pub enum Operation {
     },
     OptionalRecordNone(RecordId),
     OptionalRecordSome(ValueId),
+    /// `None` of a general `Option<T>`.
+    OptionNone(OptionPayload),
+    /// `Some(value)`; the payload type is the operand's validated type.
+    OptionSome(ValueId),
     StringFromStr(ValueId),
     StringAsStr(ValueId),
     ByteSliceLength(ValueId),
@@ -319,7 +374,8 @@ pub enum Terminator {
         no: Edge,
     },
     /// The Some successor receives a typed payload before its explicit operands.
-    /// The None successor receives only its explicit operands.
+    /// The None successor receives only its explicit operands. This matches
+    /// optional records, optional wire records and general `Option<T>`.
     MatchOptionalRecord {
         option: ValueId,
         some: Edge,
@@ -375,6 +431,8 @@ pub enum ValidationError {
     ExpectedVector(ValueId),
     ExpectedWireVector(ValueId),
     ExpectedOptionalRecord(ValueId),
+    /// The operand's type cannot be an `Option` payload.
+    OptionPayload(ValueId),
     OptionalPayloadType {
         target: BlockId,
         expected: Type,
@@ -510,6 +568,7 @@ impl Function {
                     let payload = match lookup(&local, *option)? {
                         Type::OptionalRecord(id) => Type::Record(id),
                         Type::OptionalWireRecord(id) => Type::WireRecord(id),
+                        Type::Option(payload) => payload.ty(),
                         _ => return Err(ValidationError::ExpectedOptionalRecord(*option)),
                     };
                     edge(some, Some(payload))?;
@@ -537,6 +596,7 @@ fn check_type(
     if let Type::Record(id)
     | Type::RecordRef { record: id, .. }
     | Type::OptionalRecord(id)
+    | Type::Option(OptionPayload::Record(id))
     | Type::WireRecord(id)
     | Type::WireVector(id)
     | Type::OptionalWireRecord(id)
@@ -546,7 +606,7 @@ fn check_type(
             .get(id.0)
             .ok_or(ValidationError::UnknownRecord(id))?;
     }
-    if let Type::Enum(layout) = ty
+    if let Type::Enum(layout) | Type::Option(OptionPayload::Enum(layout)) = ty
         && layout.0 >= enums.len()
     {
         return Err(ValidationError::UnknownEnum(layout));
@@ -666,6 +726,11 @@ fn operation_type(
             };
             expect(local, index, Type::UInt(UInt::Usize))?;
             Type::WireRecord(element)
+        }
+        Operation::OptionNone(payload) => Type::Option(payload),
+        Operation::OptionSome(value) => {
+            let ty = lookup(local, value)?;
+            Type::Option(OptionPayload::of(ty).ok_or(ValidationError::OptionPayload(value))?)
         }
         Operation::OptionalRecordNone(record) => Type::OptionalRecord(record),
         Operation::OptionalRecordSome(value) => {
@@ -870,10 +935,9 @@ fn operation_type(
             if matches!(
                 ty,
                 Type::ByteSlice
-                    | Type::Str
-                    | Type::String
                     | Type::Vector(_)
                     | Type::OptionalRecord(_)
+                    | Type::Option(_)
                     | Type::OptionalWireRecord(_)
                     | Type::WireRecord(_)
                     | Type::WireVector(_)
@@ -883,7 +947,8 @@ fn operation_type(
             ) {
                 return Err(ValidationError::InvalidComparison);
             }
-            if matches!(ty, Type::Bool | Type::Unit)
+            // Text compares by content: equal UTF-8 is equal UTF-16.
+            if matches!(ty, Type::Bool | Type::Unit | Type::Str | Type::String)
                 && !matches!(op, Comparison::Equal | Comparison::NotEqual)
             {
                 return Err(ValidationError::InvalidComparison);
@@ -1081,6 +1146,7 @@ impl ValidatedFunction {
                 Terminator::MatchOptionalRecord { option, some, none } => {
                     let payload = match &frame.values[option] {
                         Value::OptionalRecord { payload, .. } => payload.clone().map(Value::Record),
+                        Value::Option { value, .. } => value.as_deref().cloned(),
                         Value::OptionalWireRecord { record, token } => {
                             token.map(|token| Value::WireRecord {
                                 record: *record,
@@ -1189,6 +1255,7 @@ fn integer(value: &Value) -> u128 {
         | Value::String(_)
         | Value::Vector { .. }
         | Value::OptionalRecord { .. }
+        | Value::Option { .. }
         | Value::OptionalWireRecord { .. }
         | Value::WireRecord { .. }
         | Value::WireVector { .. }
@@ -1209,6 +1276,7 @@ fn boolean(value: &Value) -> bool {
         | Value::String(_)
         | Value::Vector { .. }
         | Value::OptionalRecord { .. }
+        | Value::Option { .. }
         | Value::OptionalWireRecord { .. }
         | Value::WireRecord { .. }
         | Value::WireVector { .. }
@@ -1343,6 +1411,17 @@ fn evaluate(
                 value: elements.len() as u64,
             }
         }
+        Operation::OptionNone(payload) => Value::Option {
+            payload,
+            value: None,
+        },
+        Operation::OptionSome(value) => {
+            let value = values[&value].clone();
+            Value::Option {
+                payload: OptionPayload::of(value.ty()).expect("validated option payload"),
+                value: Some(Arc::new(value)),
+            }
+        }
         Operation::OptionalRecordNone(record) => Value::OptionalRecord {
             record,
             payload: None,
@@ -1465,11 +1544,22 @@ fn evaluate(
         } => {
             let (a, b) = match ty {
                 Type::Unit => (0, 0),
+                Type::Str | Type::String => {
+                    let text = |id: &ValueId| match &values[id] {
+                        Value::Str(text) | Value::String(text) => Arc::clone(text),
+                        _ => unreachable!("validated text operand"),
+                    };
+                    let equal = text(&left) == text(&right);
+                    return Ok(Value::Bool(match op {
+                        Comparison::Equal => equal,
+                        Comparison::NotEqual => !equal,
+                        _ => unreachable!("validated text equality"),
+                    }));
+                }
                 Type::ByteSlice
-                | Type::Str
-                | Type::String
                 | Type::Vector(_)
                 | Type::OptionalRecord(_)
+                | Type::Option(_)
                 | Type::OptionalWireRecord(_)
                 | Type::WireRecord(_)
                 | Type::WireVector(_)

@@ -16,6 +16,11 @@ fn record_json(
                 .collect::<Result<_, _>>()?,
         ),
         Value::Enum { discriminant, .. } => (*discriminant).into(),
+        // The default emitter's `null | { value }` layout.
+        Value::Option { value: None, .. } => serde_json::Value::Null,
+        Value::Option {
+            value: Some(value), ..
+        } => serde_json::json!({ "value": record_json(unit, value)? }),
         Value::OptionalRecord { .. }
         | Value::WireRecord { .. }
         | Value::WireVector { .. }
@@ -117,6 +122,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Ok(Value::Unit) => println!("unit"),
             Ok(
                 value @ (Value::Record(_)
+                | Value::Option { .. }
                 | Value::String(_)
                 | Value::Vector { .. }
                 | Value::Enum { .. }),
