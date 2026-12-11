@@ -651,11 +651,13 @@ TS
             --lib scalar_core::dispatch_prefix::tests -- --ignored
     LLBC_LIVE_SNAPSHOT_ACTUAL="$staged/todo-dom.llbc" \
     LLBC_APPLY_BINDINGS="$staged/dom-bindings.json" \
+    LLBC_HASHCHANGE_ACTUAL="$staged/todo-dom.llbc" \
+    LLBC_HASHCHANGE_BINDINGS="$staged/dom-bindings.json" \
     LLBC_DISPATCH_PREFIX_ACTUAL="$staged/todo-dom.llbc" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
-            --lib llbc_unit::external:: -- --ignored
+            --lib llbc_unit::external:: -- --ignored --skip view_exact_source_lowering --skip set_all::
     event_helpers="$staged/event-helpers"
-    mkdir "$event_helpers" "$event_helpers/closest"
+    mkdir "$event_helpers" "$event_helpers/"{closest,submit,view}
     for profile in host wasm32; do
         helper_target=()
         if [[ "$profile" == wasm32 ]]; then helper_target+=(--target=wasm32-unknown-unknown); fi
@@ -670,7 +672,22 @@ TS
             -C overflow-checks=on "${helper_target[@]}" tools/llbc_event_closest_fixture.rs
         "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$event_helpers/apply-$profile.llbc" \
             -- --crate-name=conditional_apply --crate-type=lib --edition=2024 \
-            -C overflow-checks=on "${helper_target[@]}" tools/llbc_apply_source_fixture.rs
+            --cfg retain_saved_task_release -C overflow-checks=on "${helper_target[@]}" tools/llbc_apply_source_fixture.rs
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$event_helpers/submit/$profile.llbc" \
+            -- --crate-name=submit_source --crate-type=lib --edition=2024 \
+            -C overflow-checks=on "${helper_target[@]}" tools/llbc_submit_source_fixture.rs
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$event_helpers/set-all-$profile.llbc" \
+            -- --crate-name=set_all_source --crate-type=lib --edition=2024 \
+            -C overflow-checks=on "${helper_target[@]}" tools/llbc_set_all_source_fixture.rs
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$event_helpers/view/$profile.llbc" \
+            -- --crate-name=live_view_source --crate-type=lib --edition=2024 \
+            -C overflow-checks=on "${helper_target[@]}" tools/llbc_live_view_fixture.rs
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$event_helpers/view/$profile-drop.llbc" \
+            -- --crate-name=live_view_source --crate-type=lib --edition=2024 \
+            --cfg live_view_custom_drop -C overflow-checks=on "${helper_target[@]}" tools/llbc_live_view_fixture.rs
+        LLBC_SET_ALL_FIXTURE="$event_helpers/set-all-$profile.llbc" \
+            cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+                --lib fresh_set_all -- --ignored
         LLBC_APPLY_WINDOW_FIXTURE="$event_helpers/apply-$profile.llbc" \
             cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
                 --lib fresh_apply_recipe_does_not_depend_on_nominal_or_statement_ids -- --ignored
@@ -693,6 +710,14 @@ TS
         LLBC_APPLY_WINDOW_BINDINGS="$staged/dom-bindings.json" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
             --lib unchanged_apply_separates_save_model_from_fresh_render_model_and_editing -- --ignored
+    LLBC_SUBMIT_RESERVATION_ACTUAL="$staged/todo-dom.llbc" \
+        LLBC_SUBMIT_BINDINGS_ACTUAL="$staged/dom-bindings.json" \
+        LLBC_SUBMIT_WITNESS_FIXTURE="$event_helpers/submit" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib unchanged_and_fresh_submit_source_schedule -- --ignored
+    LLBC_LIVE_VIEW_ACTUAL="$staged/todo-dom.llbc" LLBC_LIVE_VIEW_FIXTURE="$event_helpers/view" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib scalar_core::vectors::bounded_map::live_view::tests -- --ignored
     cat > "$staged/todo-shared-lifecycle.json" <<'JSON'
 {"roots":["mount","unmount"],"exports":[{"name":"mount","function":0},{"name":"unmount","function":1}],"boundary":"checked_rust_scalars"}
 JSON
@@ -709,6 +734,16 @@ TS
     node "$app/node_modules/typescript/bin/tsc" --strict --noEmit --target es2024 \
         --module NodeNext "$staged/todo-shared-lifecycle-consumer.mts"
     "$emitter" "$staged/todo-dom.llbc" "$staged/todo-dom.mjs" "$staged/dom-bindings.json"
+    cp "$staged/todo-dom.mjs" "$staged/scoped-todo-view.mjs"
+    cat >> "$staged/scoped-todo-view.mjs" <<'JS'
+export { $rust_view as scoped_view };
+JS
+    LLBC_LIVE_VIEW_ACTUAL="$staged/todo-dom.llbc" LLBC_LIVE_VIEW_TEST_LEGACY="$staged/scoped-todo-view.mjs" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib view_exact_source_lowering_agrees_with_unchanged_legacy -- --ignored
+    LLBC_SET_ALL_ACTUAL="$staged/todo-dom.llbc" LLBC_SET_ALL_LEGACY="$staged/todo-dom.mjs" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib unchanged_set_all -- --ignored
     python3 tools/test_dom_signature.py "$emitter" "$staged/todo-dom.llbc" "$staged/dom-bindings.json"
     (
         cd "$staged"
