@@ -26,20 +26,20 @@
     }
   },
   "loadedReplay": {
-    "exporterSha256": "ebb145b9f63d9e249c072d8dcff8febd7f5bcb43f9d5582c20828dd532cf780f",
+    "exporterSha256": "6788beb75395cd71bd6e5682fc3734a5fefcf0542883af90db8467e011e2e628",
     "cases": {
       "record_parameter": {
         "status": 1,
         "signal": null,
-        "driver": "/Volumes/RemoteWork/codex-rust-js-builds/2026-12-11/aeneas-shared-todo-host/lean-loop-option-stage.SAndzxgj/enum-refusals-b/record_parameter_probe.lean",
-        "stdout": "/Volumes/RemoteWork/codex-rust-js-builds/2026-12-11/aeneas-shared-todo-host/lean-loop-option-stage.SAndzxgj/enum-refusals-b/record_parameter_probe.lean:4:0: error: functional enum parameters require a separate decoder\n",
+        "driver": "/Volumes/RemoteWork/codex-rust-js-builds/2026-12-11/aeneas-shared-todo-host/lean-aggregate-stage.R44kD7XN/enum-refusals/record_parameter_probe.lean",
+        "stdout": "/Volumes/RemoteWork/codex-rust-js-builds/2026-12-11/aeneas-shared-todo-host/lean-aggregate-stage.R44kD7XN/enum-refusals/record_parameter_probe.lean:4:0: error: functional enum parameters require a separate decoder\n",
         "stderr": ""
       },
       "payload": {
         "status": 1,
         "signal": null,
-        "driver": "/Volumes/RemoteWork/codex-rust-js-builds/2026-12-11/aeneas-shared-todo-host/lean-loop-option-stage.SAndzxgj/enum-refusals-b/payload_probe.lean",
-        "stdout": "/Volumes/RemoteWork/codex-rust-js-builds/2026-12-11/aeneas-shared-todo-host/lean-loop-option-stage.SAndzxgj/enum-refusals-b/payload_probe.lean:4:0: error: functional enum requires a closed U32 discriminant observer\n",
+        "driver": "/Volumes/RemoteWork/codex-rust-js-builds/2026-12-11/aeneas-shared-todo-host/lean-aggregate-stage.R44kD7XN/enum-refusals/payload_probe.lean",
+        "stdout": "/Volumes/RemoteWork/codex-rust-js-builds/2026-12-11/aeneas-shared-todo-host/lean-aggregate-stage.R44kD7XN/enum-refusals/payload_probe.lean:4:0: error: functional enum requires a closed U32 discriminant observer\n",
         "stderr": ""
       }
     }

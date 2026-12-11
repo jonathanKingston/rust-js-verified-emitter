@@ -80,3 +80,15 @@ elab "scalar_decoder_sound" value:ident decoded:ident decoder:ident : tactic => 
   evalTactic (← `(tactic| all_goals split at $decoded:ident <;> simp_all))
   if (← getGoals).isEmpty then return
   evalTactic (← `(tactic| all_goals cases $decoded:ident <;> rfl))
+
+/-- Invert an aggregate decoder with partial, checked field decoders. The
+number of splits is bounded by the generated shape, and field soundness
+lemmas reconstruct the original input without assuming it was well formed. -/
+elab "scalar_composite_decoder_sound" value:ident decoded:ident decoder:ident budget:num
+    "[" rules:ident,* "]" : tactic => do
+  evalTactic (← `(tactic| cases $value:ident <;> simp_all [$decoder:ident]))
+  for _ in [:budget.getNat] do
+    if (← getGoals).isEmpty then return
+    evalTactic (← `(tactic| all_goals try (split at $decoded:ident <;> simp_all)))
+  unless (← getGoals).isEmpty do
+    evalTactic (← `(tactic| all_goals grind only [$[$rules:ident],*]))

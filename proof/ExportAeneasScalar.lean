@@ -1152,6 +1152,7 @@ private structure SourceLoopProof where
   initial : List ScalarExpr
   step : LoopStep
   matchers : List Name
+  textCalls : List Name
 
 -- Pinned Aeneas emits one named local body helper per loop header. Discover it
 -- from the elaborated callback and its Result/ControlFlow type, never from a
@@ -1204,12 +1205,16 @@ private def reifyLoopHeader (moduleName : Name) (parameters : List Scalar)
   let some equation ← getUnfoldEqnFor? helper (nonRec := true) | throwError "loop body has no unfolding theorem"
   let body ← equationBody helper (← getConstInfo equation).type
   let mut matchers := []
+  let mut textCalls := []
   for used in body.getUsedConstants do
     if (← getMatcherInfo? used).isSome then matchers := matchers ++ [used]
+    if (← read).borrowedText && (← borrowedTextCall used).isSome then
+      unless validName used.toString do throwError "invalid borrowed text source name"
+      textCalls := textCalls ++ [used]
   let step ← reifyLoopStep shape result ctx count 64 (mkAppN body normalized).headBeta
   let initial ← flattenLoopValue shape outer 64 args[3]!
   return (.loop result shape.types initial step,
-    ⟨shape, helper, equation, operands, result, initial, step, matchers⟩)
+    ⟨shape, helper, equation, operands, result, initial, step, matchers, textCalls⟩)
 
 -- Keep ordinary scalar export unchanged. Closed units may additionally admit
 -- pinned Aeneas named loop headers, with proof metadata retained for the
@@ -1279,11 +1284,22 @@ private structure ClosedDeclaration where
   textCalls : List Name
   loopInfo : Option SourceLoopProof
 
--- Decode only exact aggregate layouts when resolving actual source calls.
+private structure DecodeCheck where
+  binder : String
+  input : String
+  decoder : String
+
+private def DecodeCheck.source (check : DecodeCheck) : String :=
+  check.decoder ++ " " ++ check.input
+
+private def DecodeCheck.binding (check : DecodeCheck) : String :=
+  s!"let some {check.binder} := {check.source} | .fail .undef"
+
+-- Reuse exact aggregate decoding for actual calls and functional loop results.
 private structure ParameterPlan where
   pattern : String
   source : String
-  checks : List String := []
+  checks : List DecodeCheck := []
   recordCodecs : List Nat := []
   vectorCodecs : List VectorElement := []
   enumCodecs : List Nat := []
@@ -1314,7 +1330,7 @@ private partial def parameterPlan (records : Array RecordInfo) (ty : Scalar) (st
       pattern := raw
       source := stem
       optionalRecordCodecs := [id]
-      checks := [s!"let some {stem} := {optionalRecordDecoderName id} {raw} | .fail .undef"] }
+      checks := [⟨stem, raw, optionalRecordDecoderName id⟩] }
   | .vector element =>
       unless privateVectors do
         throw (IO.userError "functional vector parameters require a separate decoder")
@@ -1323,7 +1339,7 @@ private partial def parameterPlan (records : Array RecordInfo) (ty : Scalar) (st
         pattern := raw
         source := stem
         vectorCodecs := [element]
-        checks := [s!"let some {stem} := {vectorDecoderName element} {raw} | .fail .undef"] }
+        checks := [⟨stem, raw, vectorDecoderName element⟩] }
   | .enumeration id =>
       unless privateEnums do
         throw (IO.userError "functional enum parameters require a separate decoder")
@@ -1332,7 +1348,7 @@ private partial def parameterPlan (records : Array RecordInfo) (ty : Scalar) (st
         pattern := raw
         source := stem
         enumCodecs := [id]
-        checks := [s!"let some {stem} := {enumDecoderName id} {raw} | .fail .undef"] }
+        checks := [⟨stem, raw, enumDecoderName id⟩] }
   | .record id =>
       let record := records[id]!
       let fields ← record.fields.toList.zipIdx |>.mapM (fun (field,index) =>
@@ -1346,6 +1362,12 @@ private partial def parameterPlan (records : Array RecordInfo) (ty : Scalar) (st
         enumCodecs := fields.flatMap (·.enumCodecs)
         optionalRecordCodecs := fields.flatMap (·.optionalRecordCodecs) }
   | _ => return {pattern := s!"({valueCtor ty} {stem})", source := stem}
+
+private def aggregateRoundtripRules (plans : List ParameterPlan) : List String :=
+  (plans.flatMap (·.recordCodecs)).eraseDups.map (fun id => s!"encodeRecord{id}") ++
+    (plans.flatMap (·.vectorCodecs)).eraseDups.map (fun element => vectorDecoderName element ++ "_roundtrip") ++
+    (plans.flatMap (·.enumCodecs)).eraseDups.map (fun id => enumDecoderName id ++ "_roundtrip") ++
+    (plans.flatMap (·.optionalRecordCodecs)).eraseDups.map (fun id => optionalRecordDecoderName id ++ "_roundtrip")
 
 private def decodePattern (records : Array RecordInfo) (ty : Scalar) (stem : String) :
     IO (String × String) := do
@@ -1695,7 +1717,8 @@ private partial def sourceOperand (records : Array RecordInfo) (params locals : 
   | .strLiteral text _ => "(Aeneas.Std.toStr " ++ strLiteralArguments text ++ ")"
 
 private def loopProofText (records : Array RecordInfo) (index : Nat) (parameters : List Scalar)
-    (program source equation : String) (loopInfo : SourceLoopProof) (simps : List String) : IO String := do
+    (program source equation : String) (loopInfo : SourceLoopProof) (plan : ParameterPlan)
+    (simps : List String) : IO String := do
   let suffix := toString index
   let stateName := "loopState" ++ suffix
   let sourceName := "loopSource" ++ suffix
@@ -1715,18 +1738,28 @@ private def loopProofText (records : Array RecordInfo) (index : Nat) (parameters
   let callback := sourceName ++ " " ++ String.intercalate " " names
   let initial := (loopInfo.shape.packText (loopInfo.initial.map (sourceOperand records names []))).1
   let encode := valueCtor loopInfo.result
-  let (decodePattern, decoded) ← decodePattern records loopInfo.result "result"
+  let decoded := plan.checks.foldr (fun check rest =>
+    s!"(match {check.source} with | some {check.binder} => {rest} | none => none)") ("some " ++ plan.source)
+  let finish := if plan.checks.isEmpty then "rfl\n" else
+    "simp only [" ++ String.intercalate "," (decoder :: aggregateRoundtripRules [plan]) ++ "]\n"
+  let soundRules := (plan.recordCodecs.map (fun id => s!"encodeRecord{id}")) ++
+    (plan.checks.map (fun check => check.decoder ++ "_sound")).eraseDups
+  let sound := if plan.checks.isEmpty then
+      match loopInfo.result with
+      | .record _ => "  scalar_decoder_sound value decoded " ++ decoder ++ "\n"
+      | _ => "  cases value <;> simp_all [" ++ decoder ++ "]\n"
+    else
+      s!"  scalar_composite_decoder_sound value decoded {decoder} {plan.checks.length+1} [" ++
+        String.intercalate "," soundRules ++ "]\n"
   let step := termStep loopInfo.step
   let definitions :=
     s!"def {stateName} (state : {stateType}) : List Value :=\n  match state with | {pattern} => {packed}\n" ++
     s!"noncomputable def {sourceName} " ++ String.intercalate " " sourceBinders ++ s!" : {stateType} → Result (ControlFlow {stateType} {typeName records loopInfo.result}) :=\n  fun {pattern} => _root_.{loopInfo.helper} " ++ String.intercalate " " args ++ "\n" ++
-    s!"def {decoder} : Value → Option {typeName records loopInfo.result}\n  | {decodePattern} => some {decoded}\n  | _ => none\n" ++
+    s!"def {decoder} : Value → Option {typeName records loopInfo.result}\n  | {plan.pattern} => {decoded}\n  | _ => none\n" ++
     s!"theorem {decoder}_roundtrip (value : {typeName records loopInfo.result}) : {decoder} ({encode} value) = some value := by\n" ++
-      calleeProof records [(loopInfo.result,"value")] ++
-    s!"theorem {decoder}_sound (value : Value) (result : {typeName records loopInfo.result}) (decoded : {decoder} value = some result) : {encode} result = value := by\n" ++
-      (match loopInfo.result with
-      | .record _ => "  scalar_decoder_sound value decoded " ++ decoder ++ "\n"
-      | _ => "  cases value <;> simp_all [" ++ decoder ++ "]\n")
+      calleeProof records [(loopInfo.result,"value")] (finish := finish) ++
+    s!"theorem {decoder}_sound (value : Value) (result : {typeName records loopInfo.result}) (decoded : {decoder} value = some result) : {encode} result = value := by\n" ++ sound ++
+      (if plan.checks.isEmpty then "" else s!"#print axioms {decoder}_roundtrip\n#print axioms {decoder}_sound\n")
   let matcherCode := if loopInfo.matchers.isEmpty then "" else
     "  simp only [" ++ sourceName ++ "]\n  scalar_expand_matchers _root_." ++ loopInfo.helper.toString ++ "\n"
   let stepProof := s!"theorem loopStep_eq{index} {binderText} : ∀ current,\n" ++
@@ -1887,9 +1920,12 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     parameterPlan records ty s!"p{index}" privateVectors privateEnums (optionalRecords := hostWireRecords)
   let hostPlans ← hosted.mapM fun (_, _, parameters, _) =>
     parameters.zipIdx |>.mapM fun (ty, index) => parameterPlan records ty s!"h{index}" true false
-  let decodedVectors := ((plans ++ hostPlans).flatten.flatMap (·.vectorCodecs)).eraseDups
-  let decodedEnums := (plans.flatten.flatMap (·.enumCodecs)).eraseDups
-  let decodedOptions := (plans.flatten.flatMap (·.optionalRecordCodecs)).eraseDups
+  let loopPlans ← entries.mapM fun entry => entry.loopInfo.mapM fun info =>
+    parameterPlan records info.result "result" privateVectors privateEnums (optionalRecords := hostWireRecords)
+  let decoderPlans := plans.flatten ++ loopPlans.filterMap id
+  let decodedVectors := ((decoderPlans ++ hostPlans.flatten).flatMap (·.vectorCodecs)).eraseDups
+  let decodedEnums := (decoderPlans.flatMap (·.enumCodecs)).eraseDups
+  let decodedOptions := (decoderPlans.flatMap (·.optionalRecordCodecs)).eraseDups
   let expandedVectorProofs := privateNestedOptionalRecord || (vectorAppend && (privateVectorLength || privateVectorIndex))
   let privateRoundtrip :=
     decodedVectors.map (fun element => vectorDecoderName element ++ "_roundtrip") ++
@@ -1914,7 +1950,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   for ((calleeText, _, _, result), hostPlan) in hosted.zip hostPlans do
     let patterns := String.intercalate "," (hostPlan.map (·.pattern))
     let unpacked := String.intercalate " " (hostPlan.map (·.source))
-    let checks := hostPlan.flatMap (·.checks)
+    let checks := (hostPlan.flatMap (·.checks)).map DecodeCheck.binding
     let unpack := if checks.isEmpty then " " else "\n    " ++ String.intercalate "\n    " checks ++ "\n    "
     resolver := resolver ++ "  | " ++ reprStr calleeText ++ ", [" ++ patterns ++ "] => do" ++ unpack ++
       "return " ++ valueCtor result ++ " (← _root_." ++ calleeText ++ " " ++ unpacked ++ ")\n"
@@ -1922,7 +1958,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   let mut byteProofs := ""
   let mut encodingState : EncodingState := {}
   let mut byteLemmas : List String := []
-  for ((entry,parameters),i) in (entries.zip plans).zipIdx do
+  for (((entry,parameters),loopPlan),i) in ((entries.zip plans).zip loopPlans).zipIdx do
     let program := s!"program{i}"
     programs := programs ++ s!"def {program} : Tree := {term entry.tree}\n"
     let names := entry.parameters.zipIdx |>.map (fun (_,j) => s!"p{j}")
@@ -1930,25 +1966,21 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     let values := entry.parameters.zip names |>.map (fun (ty,p) => s!"{valueCtor ty} {p}")
     let source := "_root_." ++ entry.callee ++ " " ++ String.intercalate " " names
     let decodedSource := "_root_." ++ entry.callee ++ " " ++ String.intercalate " " (parameters.map (·.source))
-    let checks := parameters.flatMap (·.checks)
+    let checks := (parameters.flatMap (·.checks)).map DecodeCheck.binding
     let checkedReturn := "return " ++ valueCtor entry.result ++ " (← " ++ decodedSource ++ ")\n"
     resolver := resolver ++ "  | " ++ reprStr entry.callee ++ ", [" ++ String.intercalate "," (parameters.map (·.pattern)) ++
       "] => do" ++ (if checks.isEmpty then " " else "\n    " ++ String.intercalate "\n    " checks ++ "\n    ") ++ checkedReturn
-    let roundtripRules := (parameters.flatMap (·.vectorCodecs)).eraseDups.map
-      (fun element => vectorDecoderName element ++ "_roundtrip") ++
-      (parameters.flatMap (·.enumCodecs)).eraseDups.map (fun id => enumDecoderName id ++ "_roundtrip") ++
-      (parameters.flatMap (·.optionalRecordCodecs)).eraseDups.map (fun id => optionalRecordDecoderName id ++ "_roundtrip")
     let calleeFinish := if checks.isEmpty then "rfl\n" else
-      "simp only [" ++ String.intercalate "," (["calls"] ++
-        (parameters.flatMap (·.recordCodecs)).eraseDups.map (fun id => s!"encodeRecord{id}") ++ roundtripRules) ++ "]\n"
+      "simp only [" ++ String.intercalate "," ("calls" :: aggregateRoundtripRules parameters) ++ "]\n"
     let observationRules := (List.range enums.size).flatMap (fun id =>
       [s!"enum_tag{id}", s!"readEnum{id}"])
-    let textAliases := entry.textCalls.filterMap fun aliasDecl =>
+    let textCalls := (entry.textCalls ++ (entry.loopInfo.map (·.textCalls)).getD []).eraseDups
+    let textAliases := textCalls.filterMap fun aliasDecl =>
       if aliasDecl.getPrefix.toString == "AeneasBorrowedText" then none else some ("_root_." ++ aliasDecl.toString)
     let simps := [program,"calls","evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue",
       "Aeneas.Std.lift","massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.u8_cases","AeneasScalar.unit_eta"] ++
       codecNames ++ observationRules ++
-      (if entry.textCalls.isEmpty then [] else "evalText" :: textAliases) ++
+      (if textCalls.isEmpty then [] else "evalText" :: textAliases) ++
       privateRoundtrip ++ mappedVectorRules ++
       (if hosted.isEmpty then [] else decodedVectors.map (fun element => vectorDecoderName element ++ "_empty")) ++
       (if privateVectorIndex then
@@ -1981,8 +2013,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       " : calls " ++ reprStr entry.callee ++ " [" ++ String.intercalate "," values ++
       "] = (do return " ++ valueCtor entry.result ++ " (← " ++ source ++ ")) := by\n" ++ calleeProof records (entry.parameters.zip names) (finish := calleeFinish) ++
       "#print axioms callee_eq" ++ toString i ++ "\n"
-    if let some loopInfo := entry.loopInfo then
-      proofs := proofs ++ (← loopProofText records i entry.parameters program source entry.equation.toString loopInfo simps)
+    if let (some loopInfo, some plan) := (entry.loopInfo, loopPlan) then
+      proofs := proofs ++ (← loopProofText records i entry.parameters program source entry.equation.toString loopInfo plan simps)
     else
       -- Use metadata-based delta expansion, avoiding unstable auxiliary names
       -- in generated simp syntax. Every resulting proof is kernel checked.
