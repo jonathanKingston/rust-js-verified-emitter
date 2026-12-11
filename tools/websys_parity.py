@@ -33,6 +33,7 @@ CHAINS = {
     "DOMTokenList": ["DomTokenList"],
     "NodeList": ["NodeList"],
     "HTMLCollection": ["HtmlCollection"],
+    "DOMRect": ["DomRect", "DomRectReadOnly"],
     "Event": ["Event"],
     "KeyboardEvent": ["KeyboardEvent", "UiEvent", "Event"],
     "Location": ["Location"],

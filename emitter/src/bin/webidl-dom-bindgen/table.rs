@@ -33,6 +33,7 @@ impl Target {
             Self::Direct(Receiver::Storage) => (Scope::Storage, Some("storage")),
             Self::Direct(Receiver::NodeList) => (Scope::NodeList, Some("list")),
             Self::Direct(Receiver::HtmlCollection) => (Scope::HtmlCollection, Some("collection")),
+            Self::Direct(Receiver::DomRect) => (Scope::DomRect, Some("rect")),
             Self::Direct(_) => (Scope::Element, Some("node")),
             Self::KeyboardEvent => (Scope::KeyboardEvent, Some("event")),
             _ => (Scope::Event, Some("event")),
@@ -369,6 +370,7 @@ fn output_type(value: &Value<'_>) -> Result<Rust, String> {
         Value::Object("Storage") => Ok(Rust::Storage),
         Value::Object("NodeList") => Ok(Rust::NodeList),
         Value::Object("HTMLCollection") => Ok(Rust::HtmlCollection),
+        Value::Object("DOMRect") => Ok(Rust::DomRect),
         Value::Optional(inner) if **inner == Value::Object("Element") => Ok(Rust::MaybeElement),
         _ => Err(format!(
             "result {value:?} needs an explicit Rust projection"
@@ -403,6 +405,34 @@ mod tests {
     use crate::{bindings, javascript};
 
     const ELEMENT: Target = Target::Direct(Receiver::Element);
+
+    #[test]
+    fn inherit_attribute_redeclares_one_ancestor() -> Result<(), String> {
+        let idl = Idl::parse(&[(
+            "geometry.idl",
+            "interface DOMRectReadOnly {
+                readonly attribute unrestricted double x;
+                readonly attribute unrestricted double top;
+            };
+            interface DOMRect : DOMRectReadOnly {
+                inherit attribute unrestricted double x;
+            };
+            interface Shadow : DOMRectReadOnly {
+                attribute unrestricted double x;
+            };",
+        )])?;
+        let rect = Target::Direct(Receiver::DomRect);
+        let x = resolve(&idl, rect, "x", Access::Property, Overrides::NONE)?;
+        assert_eq!(x.len(), 2);
+        assert_eq!(
+            x[1].params,
+            vec![("rect".into(), Rust::U32), ("value".into(), Rust::F64)]
+        );
+        assert!(resolve(&idl, rect, "top", Access::Write, Overrides::NONE).is_err());
+        assert!(idl.member("DOMRectReadOnly", "x").is_ok());
+        assert!(idl.member("Shadow", "x").is_err());
+        Ok(())
+    }
 
     #[test]
     fn numbers_project_to_i32_and_f64() -> Result<(), String> {

@@ -27,6 +27,7 @@ pub enum Rust {
     NodeList,
     HtmlCollection,
     MaybeKeyboardEvent,
+    DomRect,
 }
 
 impl Rust {
@@ -51,6 +52,7 @@ impl Rust {
             Self::NodeList => "NodeList",
             Self::HtmlCollection => "HtmlCollection",
             Self::MaybeKeyboardEvent => "Option<KeyboardEvent>",
+            Self::DomRect => "DomRect",
         }
     }
 
@@ -65,7 +67,8 @@ impl Rust {
             | Self::MaybeStorage
             | Self::NodeList
             | Self::HtmlCollection
-            | Self::MaybeKeyboardEvent => Self::U32,
+            | Self::MaybeKeyboardEvent
+            | Self::DomRect => Self::U32,
             Self::StaticStr => Self::Str,
             _ => self,
         }
@@ -97,6 +100,7 @@ pub enum Scope {
     Storage,
     NodeList,
     HtmlCollection,
+    DomRect,
 }
 
 impl Scope {
@@ -130,6 +134,8 @@ pub enum Receiver {
     NodeList,
     /// A live `HTMLCollection` handle such as `Element.children`.
     HtmlCollection,
+    /// A `DOMRect` handle such as the one `getBoundingClientRect` returns.
+    DomRect,
 }
 
 impl Receiver {
@@ -148,6 +154,7 @@ impl Receiver {
             Self::Storage => "Storage",
             Self::NodeList => "NodeList",
             Self::HtmlCollection => "HTMLCollection",
+            Self::DomRect => "DOMRect",
         }
     }
 }
@@ -287,7 +294,8 @@ impl Binding {
             | Scope::TokenList
             | Scope::Storage
             | Scope::NodeList
-            | Scope::HtmlCollection => ("    ", Some("&self"), Some("self.raw")),
+            | Scope::HtmlCollection
+            | Scope::DomRect => ("    ", Some("&self"), Some("self.raw")),
             Scope::Listener => ("    ", Some("self"), Some("self.raw")),
         };
         let args = &self.params[usize::from(handle.is_some())..];
@@ -328,6 +336,7 @@ impl Binding {
                 Rust::MaybeStorage => Some(format!("optional_storage({raw})")),
                 Rust::NodeList => Some(format!("NodeList {{ {field} }}")),
                 Rust::HtmlCollection => Some(format!("HtmlCollection {{ {field} }}")),
+                Rust::DomRect => Some(format!("DomRect {{ {field} }}")),
                 Rust::MaybeElement => Some(format!("optional_element({raw})")),
                 Rust::MaybeKeyboardEvent => Some(format!("optional_keyboard_event({raw})")),
                 _ => None,
@@ -413,6 +422,7 @@ pub fn rust(bindings: &[Binding]) -> String {
         ("Storage", Scope::Storage),
         ("NodeList", Scope::NodeList),
         ("HtmlCollection", Scope::HtmlCollection),
+        ("DomRect", Scope::DomRect),
     ]
     .map(|(name, scope)| format!("impl {name} {{\n{}\n}}", wrappers(scope)))
     .join("\n\n");
@@ -436,6 +446,7 @@ pub fn members(bindings: &[Binding]) -> String {
                     Scope::Storage => json!("Storage"),
                     Scope::NodeList => json!("NodeList"),
                     Scope::HtmlCollection => json!("HtmlCollection"),
+                    Scope::DomRect => json!("DomRect"),
                 };
                 let (interface, member) = binding
                     .idl

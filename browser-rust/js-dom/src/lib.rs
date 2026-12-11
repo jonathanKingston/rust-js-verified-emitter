@@ -47,6 +47,12 @@ pub struct HtmlCollection {
     raw: u32,
 }
 
+/// A `DOMRect`, such as an element's `get_bounding_client_rect()`, valid
+/// within the current browser callback.
+pub struct DomRect {
+    raw: u32,
+}
+
 /// A registered listener. Call `remove` to detach it.
 pub struct Listener {
     raw: u32,

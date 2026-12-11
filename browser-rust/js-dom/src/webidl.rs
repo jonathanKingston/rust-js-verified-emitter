@@ -99,6 +99,19 @@ unsafe extern "Rust" {
     safe fn dom_bubbles(event: u32) -> bool;
     safe fn dom_cancelable(event: u32) -> bool;
     safe fn dom_default_prevented(event: u32) -> bool;
+    safe fn dom_get_bounding_client_rect(node: u32) -> u32;
+    safe fn dom_rect_x(rect: u32) -> f64;
+    safe fn dom_rect_set_x(rect: u32, value: f64);
+    safe fn dom_rect_y(rect: u32) -> f64;
+    safe fn dom_rect_set_y(rect: u32, value: f64);
+    safe fn dom_rect_width(rect: u32) -> f64;
+    safe fn dom_rect_set_width(rect: u32, value: f64);
+    safe fn dom_rect_height(rect: u32) -> f64;
+    safe fn dom_rect_set_height(rect: u32, value: f64);
+    safe fn dom_rect_top(rect: u32) -> f64;
+    safe fn dom_rect_right(rect: u32) -> f64;
+    safe fn dom_rect_bottom(rect: u32) -> f64;
+    safe fn dom_rect_left(rect: u32) -> f64;
     safe fn dom_event_type(event: u32) -> String;
     safe fn dom_target(event: u32) -> u32;
     safe fn dom_current_target(event: u32) -> u32;
@@ -448,6 +461,10 @@ impl Element {
         dom_offset_height(self.raw)
     }
 
+    pub fn get_bounding_client_rect(&self) -> DomRect {
+        DomRect { raw: dom_get_bounding_client_rect(self.raw) }
+    }
+
     pub fn listen(&self, kind: &str, action: u32) -> Listener {
         Listener { raw: dom_listen(self.raw, kind, action) }
     }
@@ -615,5 +632,55 @@ impl HtmlCollection {
 
     pub fn get_with_index(&self, index: u32) -> Option<Element> {
         optional_element(dom_collection_item(self.raw, index))
+    }
+}
+
+impl DomRect {
+    pub fn x(&self) -> f64 {
+        dom_rect_x(self.raw)
+    }
+
+    pub fn set_x(&self, value: f64) {
+        dom_rect_set_x(self.raw, value);
+    }
+
+    pub fn y(&self) -> f64 {
+        dom_rect_y(self.raw)
+    }
+
+    pub fn set_y(&self, value: f64) {
+        dom_rect_set_y(self.raw, value);
+    }
+
+    pub fn width(&self) -> f64 {
+        dom_rect_width(self.raw)
+    }
+
+    pub fn set_width(&self, value: f64) {
+        dom_rect_set_width(self.raw, value);
+    }
+
+    pub fn height(&self) -> f64 {
+        dom_rect_height(self.raw)
+    }
+
+    pub fn set_height(&self, value: f64) {
+        dom_rect_set_height(self.raw, value);
+    }
+
+    pub fn top(&self) -> f64 {
+        dom_rect_top(self.raw)
+    }
+
+    pub fn right(&self) -> f64 {
+        dom_rect_right(self.raw)
+    }
+
+    pub fn bottom(&self) -> f64 {
+        dom_rect_bottom(self.raw)
+    }
+
+    pub fn left(&self) -> f64 {
+        dom_rect_left(self.raw)
     }
 }
