@@ -89,6 +89,11 @@ pub(super) fn local_loop(
                             value,
                             l::Rvalue::Use(..) | l::Rvalue::BinaryOp(..) | l::Rvalue::UnaryOp(..)
                         ) => {}
+                l::StatementKind::Assign(target, _)
+                    if !matches!(target.kind, l::PlaceKind::Local(_)) =>
+                {
+                    return Err("storage plan refuses drop/loop or unsupported effect".into());
+                }
                 l::StatementKind::Borrowck(l::Borrowck::FakeRead(_)) => {}
                 // The exact readonly-Option caller witness supplies the
                 // retained statement identities before CFG lowering.
