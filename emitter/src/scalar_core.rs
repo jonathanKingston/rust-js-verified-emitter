@@ -206,7 +206,7 @@ pub(crate) fn selected_call(
         return Ok(id);
     }
     if storage {
-        storage::discover_call(call)
+        storage::discover_call(call, empty_cleanup)
     } else {
         direct_call(call, empty_cleanup)
     }
@@ -896,7 +896,13 @@ impl Lower<'_> {
                 wire_views::check_borrow(b)?;
                 self.read_place(&b.place, env, out)
             }
-            l::Rvalue::Ref(b) if self.storage_plan.is_some() => self.storage_borrow(b, env, out),
+            l::Rvalue::Ref(b)
+                if self.storage_plan.is_some()
+                    && matches!(self.records.ty(b.place.ty.get()), Ok(c::Type::Record(_))) =>
+            {
+                self.storage_borrow(b, env, out)
+            }
+
             l::Rvalue::Ref(b) if self.records.shared_profile.is_some() => {
                 if self.records.vectors.element(b.place.ty.get())?.is_some() {
                     vectors::length::check_borrow(b, self.records)?;
@@ -1483,9 +1489,6 @@ fn scan_at(
             l::StatementKind::Assign(_, l::Rvalue::Ref(b)) if records.is_wire(b.place.ty.get()) => {
                 wire_views::check_borrow(b)?;
             }
-            l::StatementKind::Assign(_, l::Rvalue::Ref(b)) if storage => {
-                crate::llbc_storage_plan::validate_unit_metadata(b)?;
-            }
             l::StatementKind::Assign(_, l::Rvalue::Ref(b))
                 if records.shared_profile.is_some()
                     && records.vectors.element(b.place.ty.get())?.is_some() =>
@@ -1505,6 +1508,9 @@ fn scan_at(
                 if !intrinsics.is_empty() && byte_slices::borrow_candidate(b) =>
             {
                 byte_slices::reborrow(b)?;
+            }
+            l::StatementKind::Assign(_, l::Rvalue::Ref(b)) if storage => {
+                crate::llbc_storage_plan::validate_unit_metadata(b)?;
             }
             l::StatementKind::Drop {
                 place,

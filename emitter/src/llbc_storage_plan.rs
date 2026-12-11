@@ -4,6 +4,7 @@
 use crate::llbc as l;
 mod owner_liveness;
 mod reservation;
+pub(crate) mod split;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, String>;
@@ -257,9 +258,14 @@ fn signature(d: &l::Declaration) -> Result<(Vec<Shape>, Shape)> {
 /// Structural planning only; shared lowering additionally requires the stricter policy.
 /// Success is structural readiness, not borrow checking or translation validity.
 pub fn analyze(source: &l::Source, roots: &[l::Id]) -> Result<StoragePlan> {
-    analyze_impl(source, roots, false)
+    analyze_impl(source, roots, false, &BTreeMap::new())
 }
-fn analyze_impl(source: &l::Source, roots: &[l::Id], disjoint: bool) -> Result<StoragePlan> {
+fn analyze_impl(
+    source: &l::Source,
+    roots: &[l::Id],
+    disjoint: bool,
+    mixed: &BTreeMap<l::Id, usize>,
+) -> Result<StoragePlan> {
     if source.has_errors
         || source.charon_version != "0.1.336"
         || source.translated.preset != "Aeneas"
@@ -327,12 +333,8 @@ fn analyze_impl(source: &l::Source, roots: &[l::Id], disjoint: bool) -> Result<S
         else {
             return Err("requires structured body".into());
         };
-        let mut locals = BTreeMap::new();
-        for local in &body.locals.locals {
-            if locals.insert(local.index, shape(local.ty.get())?).is_some() {
-                return Err("duplicate local".into());
-            }
-        }
+        let scope = split::Scope::for_body(&body, &d.body, mixed.get(&id).copied())?;
+        let locals = &scope.locals;
         if body.locals.arg_count != parameters.len()
             || locals.get(&0) != Some(&result)
             || parameters
@@ -366,7 +368,7 @@ fn analyze_impl(source: &l::Source, roots: &[l::Id], disjoint: bool) -> Result<S
         {
             crate::scalar_core::lower(d).map_err(|e| format!("scalar dependency: {e}"))?;
         } else {
-            inspect(&body.body, &locals, &layouts, &decls, &mut plan, disjoint)?;
+            inspect(&scope, &layouts, &decls, &mut plan, disjoint)?;
         }
         queue.extend(plan.callees.iter().copied());
         plans.push(plan);
@@ -421,18 +423,18 @@ fn collect_layout(
 }
 
 fn inspect(
-    block: &l::Block,
-    locals: &BTreeMap<l::Id, Shape>,
+    scope: &split::Scope<'_>,
     layouts: &BTreeMap<l::Id, Vec<Shape>>,
     decls: &BTreeMap<l::Id, &l::Declaration>,
     plan: &mut FunctionPlan,
     disjoint: bool,
 ) -> Result<()> {
-    let mut initialized: BTreeSet<_> = (1..=plan.parameters.len()).collect();
+    let locals = &scope.locals;
+    let mut initialized = scope.inputs.clone();
     let mut references: BTreeMap<l::Id, StoragePlace> = BTreeMap::new();
     let mut pending = None;
     let mut returned = false;
-    for (position, s) in block.statements.iter().enumerate() {
+    for (position, s) in (scope.offset..).zip(scope.statements) {
         if returned {
             return Err("statement after return".into());
         }
@@ -743,7 +745,15 @@ fn inspect(
 /// call; one fresh disjoint local readonly argument may be prepared alongside it.
 /// No public references, arbitrary aliases, callbacks or reentrant calls.
 pub(crate) fn analyze_for_lowering(source: &l::Source, roots: &[l::Id]) -> Result<StoragePlan> {
-    let plan = analyze_impl(source, roots, true)?;
+    analyze_for_lowering_with_suffixes(source, roots, &BTreeMap::new())
+}
+
+pub(crate) fn analyze_for_lowering_with_suffixes(
+    source: &l::Source,
+    roots: &[l::Id],
+    mixed: &BTreeMap<l::Id, usize>,
+) -> Result<StoragePlan> {
+    let plan = analyze_impl(source, roots, true, mixed)?;
     let declarations: BTreeMap<_, _> = source
         .translated
         .fun_decls
@@ -776,15 +786,21 @@ pub(crate) fn analyze_for_lowering(source: &l::Source, roots: &[l::Id]) -> Resul
         let count = declaration.body["Structured"]["bound_body_regions"]
             .as_u64()
             .ok_or("storage admission requires body region metadata")?;
+        let scope = split::Scope::for_body(
+            &body,
+            &declaration.body,
+            mixed.get(&function.declaration).copied(),
+        )?;
         for local in &body.locals.locals {
-            if let l::Type::Ref(region, _, _) = local.ty.get()
+            if scope.locals.contains_key(&local.index)
+                && let l::Type::Ref(region, _, _) = local.ty.get()
                 && (!matches!(region.as_object(),Some(o) if o.len()==1)
                     || region["Body"].as_u64().is_none_or(|n| n >= count))
             {
                 return Err("storage local region is unknown or out of scope".into());
             }
         }
-        reservation::check(function, &body, count, &declarations)?;
+        reservation::check(function, &scope, count, &declarations)?;
     }
     fn visit(
         id: l::Id,
