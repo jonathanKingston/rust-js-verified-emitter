@@ -46,7 +46,9 @@ time (
     diff -u proof/TodoSnapshot.lean "$staged/TodoSnapshot.lean"
     lean -DwarningAsError=true --root=proof -o "$staged/CoreScalar.olean" proof/CoreScalar.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
-        lean -DwarningAsError=true --root=proof proof/ScalarBitOps.lean
+        lean -DwarningAsError=true --root=proof -o "$staged/ScalarBitOps.olean" proof/ScalarBitOps.lean
+    LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
+        lean -DwarningAsError=true --root=proof proof/ScalarWrapping.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof -o "$staged/CoreUnsignedValues.olean" proof/CoreUnsignedValues.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
