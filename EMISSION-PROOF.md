@@ -94,8 +94,10 @@ checked against the Rust bindings during the build. Both modules are tested
 against BigInt for the same 49 operand pairs, including overflow.
 
 The scanner's guard recovery and adjacent comparison forwarding are conservative
-Rust-emitter transformations outside the Lean theorems. They do not extend the
-formal guarantee to emitted scanner control flow. Their syntactic preconditions,
+Rust-emitter transformations outside the Lean theorems. The general rewrites are
+not proved. The scanner text they produce is translation validated instead: a
+Lean certificate parses the shipped module and proves its loop computes the
+scanner's byte-level state machine (see TRANSLATION-VALIDATION.md). Their syntactic preconditions,
 stable typed-array contract and differential/order regression checks are described
 in SCANNER.md. The same scanner LLBC still feeds both direct JavaScript emission
 and Aeneas; ScannerBounds.lean and all existing proof checks remain unchanged.
@@ -161,6 +163,46 @@ belongs to Some. This boundary assumes Charon's LLBC variant interpretation
 and JavaScript's null comparison, property read and record semantics. Node
 checks the emitted nested Option representation. Chromium exercises the
 nullable DOM lookup path in the real app.
+
+## Enums with payloads
+
+`proof/LlbcEnum.lean` checks the layout of local enums outside the fieldless
+`#[repr(u32)]` subset. A variant lowers to `{ $tag: "Name", field: value }`,
+with positional fields under Charon's `_0`, `_1`, … names. For well-formed
+declarations (distinct variant names, distinct field keys), the proof shows that
+the emitted `switch (x.$tag)` picks the arm, or the fallback, that Rust's
+`match` picks, that each field read returns the constructor's payload, and that
+distinct values lower to distinct objects. The tag key cannot be a field name
+because it is not a Rust identifier, which a `decide` check states. The proof
+writes the emitter's tag key, the build rejects stale bindings, and a mutation
+to the field-like key `_tag` is rejected.
+
+The emitter checks variant names and field keys are identifiers, refuses
+`__proto__`, generic and foreign enums, and resolves every label and projection
+against the declaration. Public enum inputs pass a generated guard that accepts
+only own `$tag` and field properties of the lowered shape. Node compares
+native Rust with the emitted module (`tools/payload_enum.mjs`).
+
+## Result and `?`
+
+`proof/LlbcResult.lean` checks general `Result<T, E>` values, which use the
+`{ ok: T } | { err: E }` layout of host results, and the lowering of `?`.
+`lowering_preserves_match` shows the emitted `Object.hasOwn(x, "ok")` test
+selects Rust's arm with the right payload, and `lower_injective` that Ok and
+Err stay distinct. `try_lowering_correct` covers `?`: Rust's
+`match Try::branch(r) { Continue(t) => rest(t), Break(e) => return from_residual(e) }`
+equals the emitted code, where `branch` is the identity, `Continue` reads
+`x.ok`, the residual is `x` itself and `from_residual` builds
+`{ err: from(x.err) }`, for every value and conversion, provided the rest of the
+function is lowered correctly. A mutation that stores Err under the Ok key is
+rejected.
+
+The emitter admits `?` only for `ControlFlow<Result<!, E>, T>` from
+`core::ops::control_flow`, checks the type arguments of `branch` and
+`from_residual` against their operands, and accepts the reflexive
+`impl<T> From<T> for T` (lowered to the identity) or a local non-generic
+`impl From<E> for F` (calling its `from`). Node compares native Rust with the
+emitted module (`tools/result_try.mjs`).
 
 ## Readable TodoMVC bundle
 
