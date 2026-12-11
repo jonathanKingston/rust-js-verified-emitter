@@ -39,6 +39,7 @@ time (
     RUSTUP_TOOLCHAIN="$toolchain" cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter"
     target/emitter/debug/webidl-dom-bindgen node_modules/@webref/idl "$staged"
     diff -u browser-rust/js-dom/src/webidl.rs "$staged/webidl.rs"
+    python3 tools/websys_parity.py "$staged/dom-idl-members.json"
     python3 tools/gen_todo_snapshot.py schemas/todo_snapshot.json "$staged"
     diff -u src/todo_snapshot.rs "$staged/todo_snapshot.rs"
     diff -u proof/TodoSnapshot.lean "$staged/TodoSnapshot.lean"
@@ -86,6 +87,14 @@ time (
         exit 1
     fi
     python3 tools/test_option_mapping.py proof/LlbcOption.lean
+    lean -DwarningAsError=true --run proof/LlbcEnum.lean > "$staged/enum_bindings.rs"
+    if ! diff -u emitter/src/enum_bindings.rs "$staged/enum_bindings.rs"; then
+        echo "Emitter enum bindings differ from the Lean-checked mapping." >&2
+        exit 1
+    fi
+    python3 tools/test_enum_mapping.py proof/LlbcEnum.lean
+    lean -DwarningAsError=true proof/LlbcResult.lean
+    python3 tools/test_result_mapping.py proof/LlbcResult.lean
     lean -DwarningAsError=true --root=proof -o "$staged/BrowserPlatform.olean" proof/BrowserPlatform.lean
     lean -DwarningAsError=true --root=proof -o "$staged/BrowserWire.olean" proof/BrowserWire.lean
     lean -DwarningAsError=true --root=proof -o "$staged/TodoSnapshot.olean" proof/TodoSnapshot.lean
@@ -149,6 +158,11 @@ time (
 "$aeneas/aeneas" -backend lean "$staged/counter.llbc" -dest "$staged" -namespace CounterModel
 "$aeneas/aeneas" -backend lean "$staged/scanner.llbc" -dest "$staged" -namespace MarkdownModel
 "$aeneas/aeneas" -backend lean "$staged/generics.llbc" -dest "$staged" -namespace GenericsModel
+"$aeneas/aeneas" -backend lean "$staged/todo.llbc" -dest "$staged/Todo" -namespace TodoModel -split-files
+# The filled-in externals must declare exactly what Aeneas left open.
+diff -u <(sed -n 's/^axiom \([^ ]*\).*/\1/p' "$staged/Todo/FunsExternal_Template.lean") \
+    <(sed -n -E 's/^(opaque|def) ([^ ]*).*/\2/p' "$app/proof/TodoFunsExternal.lean")
+cp "$app/proof/TodoFunsExternal.lean" "$staged/Todo/FunsExternal.lean"
 mkdir -p "$staged/proof/generated" "$staged/dist"
 for artifact in "${artifacts[@]}"; do
     if [[ $artifact != counter-aeneas.* ]]; then mv "$staged/$artifact" "$staged/dist/"; fi
@@ -163,7 +177,7 @@ time (
         export LEAN_PATH="$1${LEAN_PATH:+:$LEAN_PATH}"
         check lean -DwarningAsError=true --root="$1" -o "$1/Counter.olean" "$1/Counter.lean"
         check lean -DwarningAsError=true --root="$1" -o "$1/Scanner.olean" "$1/Scanner.lean"
-        check lean -DwarningAsError=true --root="$2/proof" "$2/proof/ScannerBounds.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/ScannerBounds.olean" "$2/proof/ScannerBounds.lean"
         check lean -DwarningAsError=true --root="$1" -o "$1/Generics.olean" "$1/Generics.lean"
         check lean -DwarningAsError=true --root="$2/proof" "$2/proof/GenericsDispatch.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/Bounded.olean" "$2/proof/Bounded.lean"
@@ -174,10 +188,16 @@ time (
         check python3 "$2/tools/test_validation.py" "$1/dist/counter.mjs" "$2/proof/ValidateCounterMain.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsLoops.olean" "$2/proof/JsLoops.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/ScannerJs.olean" "$2/proof/ScannerJs.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/ScannerSpec.olean" "$2/proof/ScannerSpec.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/ScannerValidation.olean" "$2/proof/ScannerValidation.lean"
         check lean -DwarningAsError=true --run "$2/proof/ValidateScannerMain.lean" \
             "$1/dist/scanner.mjs" "$1/proof/generated/ScannerArtifact.lean"
         check lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/ScannerArtifact.lean"
         check python3 "$2/tools/test_scanner_validation.py" "$1/dist/scanner.mjs" "$2/proof/ValidateScannerMain.lean"
+        check lean -DwarningAsError=true --root="$1" -o "$1/Todo/Types.olean" "$1/Todo/Types.lean"
+        check lean -DwarningAsError=true --root="$1" -o "$1/Todo/FunsExternal.olean" "$1/Todo/FunsExternal.lean"
+        check lean -DwarningAsError=true --root="$1" -o "$1/Todo/Funs.olean" "$1/Todo/Funs.lean"
+        check lean -DwarningAsError=true --root="$2/proof" "$2/proof/TodoInvariants.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/ScalarCounterSyntax.olean" "$2/proof/ScalarCounterSyntax.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/CoreCounterValidation.olean" "$2/proof/CoreCounterValidation.lean"
         check lean -DwarningAsError=true --run "$2/proof/ValidateCoreCounterMain.lean" \
