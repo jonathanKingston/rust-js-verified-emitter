@@ -120,6 +120,16 @@ impl Host for Oracle<'_> {
         capability: &HostCapability,
         arguments: &[Value],
     ) -> Result<Value, HostFailure> {
+        if let ("open_saved", [Value::Str(label)]) = (capability.name.as_str(), arguments) {
+            assert_eq!(label.as_ref(), "route-start");
+            let Type::OptionalWireRecord(record) = capability.result else {
+                panic!("incorrect saved-state capability");
+            };
+            return Ok(Value::OptionalWireRecord {
+                record,
+                token: None,
+            });
+        }
         let (event, result) = match (capability.name.as_str(), arguments) {
             ("read" | "get_owned_text", []) => ("read", Value::String(self.text.into())),
             ("compare" | "equal_text", [Value::Str(left), Value::Str(right)]) => {
@@ -179,7 +189,19 @@ fn verify_core(unit: &CompilationUnit) {
                 })
             );
         } else {
-            assert_eq!(outcome, Ok(number(expected.parse().unwrap())));
+            let expected: u32 = expected.parse().unwrap();
+            if matches!(unit.functions()[0].ir().result, Type::Record(_)) {
+                let Value::Record(result) = outcome.unwrap() else {
+                    panic!("missing route record");
+                };
+                let [stamp, Value::Enum { discriminant, .. }] = result.fields() else {
+                    panic!("incorrect route state fields");
+                };
+                assert_eq!(*stamp, number(10));
+                assert_eq!(*discriminant, expected);
+            } else {
+                assert_eq!(outcome, Ok(number(u64::from(expected))));
+            }
         }
     }
 }
@@ -320,5 +342,39 @@ fn extracted_route_emits_a_validated_host_graph() {
                 .as_deref(),
             Some("scalar Core refuses call unwind effects")
         );
+    }
+}
+
+#[test]
+#[ignore = "requires pinned Charon source for both private route profiles"]
+fn extracted_hosted_route_preserves_mutable_suffix() {
+    let manifest = br#"{
+        "roots":["run_route"],
+        "exports":[{"name":"run_route","function":0}],
+        "boundary":"checked_rust_scalars"
+    }"#;
+    let mut bindings: serde_json::Value = serde_json::from_slice(super::FIXTURE_BINDINGS).unwrap();
+    bindings["imports"]["open_saved"] = serde_json::json!(["./fixture-host.mjs", "open_saved"]);
+    bindings["host_signatures"]["open_saved"] = serde_json::json!([["text"], "?{value:u32}"]);
+    let bindings = serde_json::to_vec(&bindings).unwrap();
+    let stage = std::path::PathBuf::from(std::env::var_os("LLBC_ROUTE_STORAGE_FIXTURES").unwrap());
+    for (name, profile) in [
+        ("host", PointerWidth::Bits64),
+        ("wasm32", PointerWidth::Bits32),
+    ] {
+        let input = fs::read(stage.join(format!("route-storage-{name}.llbc"))).unwrap();
+        let (unit, _) =
+            llbc_emit_js::compilation::compile_hosted_llbc_wire(&input, manifest, &bindings)
+                .unwrap();
+        assert_eq!(unit.profile(), profile);
+        let writes = unit
+            .functions()
+            .iter()
+            .flat_map(|function| &function.ir().blocks)
+            .flat_map(|block| &block.instructions)
+            .filter(|row| matches!(row.operation, Operation::RecordWrite { field: 1, .. }))
+            .count();
+        assert_eq!(writes, 1);
+        verify_core(&unit);
     }
 }

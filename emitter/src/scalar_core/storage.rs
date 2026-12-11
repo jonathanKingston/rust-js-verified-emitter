@@ -37,6 +37,11 @@ impl Lower<'_> {
         let Some(plan) = self.storage_plan else {
             return Ok(None);
         };
+        // A witnessed shared String loan has an immutable value carrier.
+        // The ordinary place path checks its original reference annotation.
+        if matches!(p.kind, l::PlaceKind::Local(id) if self.text_views.loans.contains(&id)) {
+            return Ok(None);
+        }
         let ty = self.records.ty(p.ty.get())?;
         match &p.kind {
             l::PlaceKind::Local(id) => {

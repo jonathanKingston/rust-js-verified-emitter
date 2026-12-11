@@ -8,8 +8,13 @@ type Tags = BTreeMap<l::Id, u32>;
 
 struct Schema {
     tags: Tags,
-    copy: bool,
+    copy: Option<CopyImplementation>,
     owner_crate: Option<String>,
+}
+
+struct CopyImplementation {
+    id: u64,
+    trait_id: l::Id,
 }
 
 #[derive(Default)]
@@ -70,7 +75,32 @@ impl Enums {
     }
 
     pub(crate) fn checked_copy_layout(&self, adt: &l::Adt) -> Result<bool> {
-        Ok(self.schema(adt)?.is_some_and(|schema| schema.copy))
+        Ok(self
+            .schema(adt)?
+            .is_some_and(|schema| schema.copy.is_some()))
+    }
+
+    pub(crate) fn require_copy_operand(&self, ty: &l::Type, witness: &Value) -> Result<l::Id> {
+        let wrong = || "storage requires the checked nominal enum Copy operand".to_owned();
+        let l::Type::Adt(adt_type) = ty else {
+            return Err(wrong());
+        };
+        let implementation = self
+            .schema(adt_type)?
+            .and_then(|schema| schema.copy.as_ref())
+            .ok_or_else(wrong)?;
+        if *witness
+            != json!({"Untagged":{
+                "kind":{"TraitImpl":{"id":implementation.id,"generics":type_args(json!([]))}},
+                "trait_decl_ref":{
+                    "id":implementation.trait_id,
+                    "generics":type_args(json!([adt(adt_type.id)]))
+                }
+            }})
+        {
+            return Err(wrong());
+        }
+        Ok(adt_type.id)
     }
 
     /// Admit an inherent method through the ordinary closed value-call path.
@@ -323,7 +353,7 @@ fn nominal_self(arguments: &[Value], id: l::Id) -> bool {
         == Some(id)
 }
 
-fn check_traits(source: &l::Source, id: l::Id) -> Result<bool> {
+fn check_traits(source: &l::Source, id: l::Id) -> Result<Option<CopyImplementation>> {
     let copy_trait = standard_trait(source, "Copy", &["core", "marker", "Copy"])?;
     let drop_trait = standard_trait(source, "Drop", &["core", "ops", "drop", "Drop"])?;
     let entries = source
@@ -340,7 +370,7 @@ fn check_traits(source: &l::Source, id: l::Id) -> Result<bool> {
         .collect();
     let mut implementation_ids = BTreeSet::new();
     let self_type = adt(id);
-    let mut copy = false;
+    let mut copy = None;
     for entry in entries.iter().filter(|entry| !entry.is_null()) {
         let own_id = entry["def_id"]
             .as_u64()
@@ -389,7 +419,7 @@ fn check_traits(source: &l::Source, id: l::Id) -> Result<bool> {
             || (exact_copy
                 && (arguments.len() != 1
                     || methods.is_none_or(|methods| !methods.is_empty())
-                    || copy))
+                    || copy.is_some()))
         {
             return Err(if exact_copy {
                 "fieldless enum requires one exact local Copy implementation"
@@ -398,7 +428,12 @@ fn check_traits(source: &l::Source, id: l::Id) -> Result<bool> {
             }
             .into());
         }
-        copy |= exact_copy;
+        if exact_copy {
+            copy = Some(CopyImplementation {
+                id: own_id,
+                trait_id: reference.id,
+            });
+        }
     }
     // A retained Drop method must also be refused if its implementation entry was omitted.
     if let Some(trait_id) = drop_trait {

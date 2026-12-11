@@ -261,7 +261,7 @@ pub(crate) struct CallSignature {
     pub result: c::Type,
 }
 
-fn local_place_occurrences(v: &serde_json::Value, id: l::Id) -> usize {
+pub(crate) fn local_place_occurrences(v: &serde_json::Value, id: l::Id) -> usize {
     match v {
         serde_json::Value::Object(o) => {
             usize::from(o.len() == 1 && o.get("Local") == Some(&serde_json::json!(id)))

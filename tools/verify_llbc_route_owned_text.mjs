@@ -5,15 +5,17 @@ import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {requireLeanRejection, requireProcessSuccess} from './lean_rejection.mjs';
 
-const [emitter, source, native, stage] = process.argv.slice(2);
+const [emitter, source, native, stage, mode = 'text', tsc] = process.argv.slice(2);
+const storage = mode === 'storage';
+const exported = storage ? 'run_route' : 'select_route';
 assert(stage, 'expected EMITTER INPUT.llbc NATIVE STAGE');
 const output = mkdtempSync(join(stage, 'llbc-route-owned-text-'));
 const manifest = join(output, 'unit.json');
 const bindings = join(output, 'bindings.json');
 const host = join(output, 'fixture-host.mjs');
 writeFileSync(manifest, JSON.stringify({
-    roots: ['select_route'],
-    exports: [{name: 'select_route', function: 0}],
+    roots: [exported],
+    exports: [{name: exported, function: 0}],
     boundary: 'checked_rust_scalars',
 }));
 const authorization = {
@@ -28,10 +30,15 @@ const authorization = {
         other_text_callback: [['text', 'text'], 'bool'],
     },
 };
+if (storage) {
+    authorization.imports.open_saved = ['./fixture-host.mjs', 'open_saved'];
+    authorization.host_signatures.open_saved = [['text'], '?{value:u32}'];
+}
 writeFileSync(bindings, JSON.stringify(authorization));
 writeFileSync(host, [
     'let fixture;',
     'export function setFixture(value) { fixture = value; }',
+    "export function open_saved(label) { if (label !== 'route-start') throw new Error(label); return null; }",
     'export function get_owned_text() { return fixture.read(); }',
     'export function equal_text(left, right) { return fixture.compare(left, right); }',
     'export function other_text_callback() { throw new Error("unexpected callback"); }',
@@ -51,12 +58,27 @@ const js = readFileSync(module, 'utf8');
 const declaration = readFileSync(join(output, 'unit.d.mts'), 'utf8');
 assert.equal(js, readFileSync(repeat, 'utf8'));
 assert.equal(declaration, readFileSync(join(output, 'repeat.d.mts'), 'utf8'));
-assert.equal(declaration, 'export function select_route(): number;\n');
+if (storage) {
+    assert(declaration.includes('"filter": 0 | 1 | 2'));
+    assert(declaration.endsWith('export function run_route(): $Record0;\n'));
+    const consumer = join(output, 'consumer.mts');
+    writeFileSync(consumer, [
+        "import {run_route} from './unit.mjs';",
+        'const state: {stamp: number; filter: 0 | 1 | 2} = run_route();',
+        '// @ts-expect-error other numeric tags are outside the admitted enum',
+        'state.filter = 3;',
+    ].join('\n'));
+    requireProcessSuccess(spawnSync(process.execPath, [
+        tsc, '--strict', '--noEmit', '--target', 'ES2022', '--module', 'NodeNext', consumer,
+    ], {encoding: 'utf8', timeout: 30000}), 'private route TypeScript');
+} else {
+    assert.equal(declaration, 'export function select_route(): number;\n');
+}
 assert.match(js, /get_owned_text/);
 assert.match(js, /equal_text/);
 assert.doesNotMatch(js, /other_text_callback/);
 
-const {select_route} = await import(pathToFileURL(module));
+const {[exported]: runRoute} = await import(pathToFileURL(module));
 const {setFixture} = await import(pathToFileURL(host));
 const active = '#/active';
 const completed = '#/completed';
@@ -73,7 +95,8 @@ for (const [text, failAt, expected, trace] of cases) {
     const oracle = spawnSync(native, [text, failAt], {encoding: 'utf8', timeout: 30000});
     requireProcessSuccess(oracle, 'native route text');
     assert.equal(oracle.stderr, '');
-    assert.equal(oracle.stdout, expected + '\n' + trace.join(',') + '\n');
+    const value = storage && expected !== 'failure' ? '10:' + expected : expected;
+    assert.equal(oracle.stdout, value + '\n' + trace.join(',') + '\n');
 
     const error = new TypeError('original failure');
     const seen = [];
@@ -90,8 +113,9 @@ for (const [text, failAt, expected, trace] of cases) {
             return left === right;
         },
     });
-    if (expected === 'failure') assert.throws(select_route, cause => cause === error);
-    else assert.equal(select_route(), Number(expected));
+    if (expected === 'failure') assert.throws(runRoute, cause => cause === error);
+    else if (storage) assert.deepEqual(runRoute(), {stamp: 10, filter: Number(expected)});
+    else assert.equal(runRoute(), Number(expected));
     assert.deepEqual(seen, trace);
 }
 
@@ -133,7 +157,7 @@ const controls = [
 ];
 for (const [label, diagnostic, mutate] of controls) {
     const doc = structuredClone(original);
-    const root = named(doc, 'select_route');
+    const root = named(doc, storage ? 'route' : 'select_route');
     const compare = named(doc, 'same_text').def_id;
     const call = findCall(root.body.Structured.body.statements, compare);
     assert(call, 'expected original text call');
@@ -143,7 +167,20 @@ for (const [label, diagnostic, mutate] of controls) {
     writeFileSync(changed, JSON.stringify(doc));
     refuse(label, diagnostic, changed);
 }
-refuse('without-opt-in', 'scalar Core refuses call unwind effects', source, bindings, false);
+if (storage) {
+    const brokenCopy = structuredClone(original);
+    const statements = named(brokenCopy, 'route').body.Structured.body.statements;
+    const target = named(brokenCopy, 'set_filter').def_id;
+    const call = statements.findIndex(statement =>
+        statement.kind.Call?.call.func.Regular.kind.Fun === target);
+    assert(call > 0);
+    statements[call - 1].kind.Assign[1].Use[0].Copy[1].Untagged.kind.TraitImpl.id = 50000;
+    const changed = join(output, 'bad-enum-copy.llbc');
+    writeFileSync(changed, JSON.stringify(brokenCopy));
+    refuse('bad-enum-copy', 'storage requires the checked nominal enum Copy operand', changed);
+} else {
+    refuse('without-opt-in', 'scalar Core refuses call unwind effects', source, bindings, false);
+}
 const unauthorized = structuredClone(authorization);
 delete unauthorized.imports.equal_text;
 delete unauthorized.host_signatures.equal_text;
