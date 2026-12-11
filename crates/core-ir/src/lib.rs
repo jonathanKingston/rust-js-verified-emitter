@@ -55,6 +55,22 @@ impl VectorElement {
 /// Maximum length of an owned vector produced by shared append.
 pub const VECTOR_APPEND_MAX_LENGTH: u32 = u32::MAX;
 
+/// Inclusive Unicode White_Space ranges used by Rust's `char::is_whitespace`.
+/// All admitted whitespace scalars fit in one UTF-16 code unit. The JS target
+/// uses these ranges and tests the complete alphabet against native Rust.
+pub const RUST_WHITE_SPACE_RANGES: [(char, char); 10] = [
+    ('\u{0009}', '\u{000D}'),
+    ('\u{0020}', '\u{0020}'),
+    ('\u{0085}', '\u{0085}'),
+    ('\u{00A0}', '\u{00A0}'),
+    ('\u{1680}', '\u{1680}'),
+    ('\u{2000}', '\u{200A}'),
+    ('\u{2028}', '\u{2029}'),
+    ('\u{202F}', '\u{202F}'),
+    ('\u{205F}', '\u{205F}'),
+    ('\u{3000}', '\u{3000}'),
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Type {
     /// Read-only borrowed bytes; public inputs retain the existing u32 length cap.
@@ -243,6 +259,10 @@ pub enum Operation {
     OptionalU32Some(ValueId),
     StringFromStr(ValueId),
     StringAsStr(ValueId),
+    /// Borrow the substring with Rust's Unicode whitespace removed at both edges.
+    StrTrim(ValueId),
+    /// Check whether the borrowed UTF-8 contents are empty.
+    StrIsEmpty(ValueId),
     ByteSliceLength(ValueId),
     ByteSliceGet {
         slice: ValueId,
@@ -710,6 +730,14 @@ fn operation_type(
         Operation::StringAsStr(string) => {
             expect(local, string, Type::String)?;
             Type::Str
+        }
+        Operation::StrTrim(view) => {
+            expect(local, view, Type::Str)?;
+            Type::Str
+        }
+        Operation::StrIsEmpty(view) => {
+            expect(local, view, Type::Str)?;
+            Type::Bool
         }
         Operation::ByteSliceLength(slice) => {
             expect(local, slice, Type::ByteSlice)?;
@@ -1430,6 +1458,18 @@ fn evaluate(
                 unreachable!("validated owned string");
             };
             Value::Str(Arc::clone(contents))
+        }
+        Operation::StrTrim(view) => {
+            let Value::Str(contents) = &values[&view] else {
+                unreachable!("validated UTF-8 view");
+            };
+            Value::Str(contents.trim().into())
+        }
+        Operation::StrIsEmpty(view) => {
+            let Value::Str(contents) = &values[&view] else {
+                unreachable!("validated UTF-8 view");
+            };
+            Value::Bool(contents.is_empty())
         }
         Operation::ByteSliceLength(slice) => {
             let Value::ByteSlice(bytes) = &values[&slice] else {

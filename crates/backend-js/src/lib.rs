@@ -5,6 +5,7 @@ mod byte_bounds;
 mod host_imports;
 pub use host_imports::{CheckedWireImport, HostImport, WireFieldTarget};
 mod record_storage;
+mod text;
 mod unsigned;
 
 use core_ir::{
@@ -262,6 +263,8 @@ fn scalar_into(
     let mut add = false;
     let mut sub = false;
     let mut vector_append = false;
+
+    let mut trim = false;
     let mut casts = std::collections::BTreeSet::new();
     for (index, b) in ir.blocks.iter().enumerate() {
         if b.parameters.iter().any(|(_, ty)| !accepted(*ty)) {
@@ -305,7 +308,9 @@ fn scalar_into(
                 | Operation::ByteSliceLength(_)
                 | Operation::ByteSliceGet { .. }
                 | Operation::StringFromStr(_)
-                | Operation::StringAsStr(_) => {}
+                | Operation::StringAsStr(_)
+                | Operation::StrIsEmpty(_) => {}
+                Operation::StrTrim(_) => trim = true,
                 Operation::Compare { ty, .. }
                     if accepted(ty)
                         && !matches!(
@@ -390,6 +395,11 @@ fn scalar_into(
             helpers.insert(subtract, f);
         }
     }
+    let trim_helper = if trim {
+        Some(text::trim_helper(m, decls)?)
+    } else {
+        None
+    };
     let mut cast_helpers = BTreeMap::new();
     for kind in casts {
         let symbol = m.symbol("unsignedCast")?;
@@ -546,6 +556,13 @@ fn scalar_into(
                 Operation::Literal(Value::Str(ref value)) => Expr::string(value.as_ref()),
                 Operation::Copy(v) | Operation::StringFromStr(v) | Operation::StringAsStr(v) => {
                     Expr::local(&vars[&v])
+                }
+                Operation::StrTrim(value) => Expr::call(
+                    Expr::local(trim_helper.as_ref().expect("trim helper required")),
+                    vec![Expr::local(&vars[&value])],
+                ),
+                Operation::StrIsEmpty(value) => {
+                    Expr::binary(Binary::Equal, Expr::local(&vars[&value]), Expr::string(""))
                 }
                 Operation::VectorLength(vector) | Operation::WireVectorLength(vector) => {
                     Expr::byte_slice_length(&vars[&vector])
