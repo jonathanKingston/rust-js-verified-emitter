@@ -5,6 +5,10 @@ unsafe extern "Rust" {
     safe fn dom_query_all(root: u32, selector: &str) -> Result<u32, DomError>;
     safe fn dom_node_list_length(list: u32) -> u32;
     safe fn dom_node_list_item(list: u32, index: u32) -> u32;
+    safe fn dom_elements_by_class_name(root: u32, class_names: &str) -> u32;
+    safe fn dom_children(node: u32) -> u32;
+    safe fn dom_collection_length(collection: u32) -> u32;
+    safe fn dom_collection_item(collection: u32, index: u32) -> u32;
     safe fn dom_create(tag: &str) -> Result<u32, DomError>;
     safe fn dom_closest(event: u32, selector: &str) -> Result<u32, DomError>;
     safe fn dom_html(node: u32, html: &str);
@@ -40,6 +44,8 @@ unsafe extern "Rust" {
     safe fn dom_token_list_toggle(list: u32, token: &str) -> Result<bool, DomError>;
     safe fn dom_token_list_toggle_with_force(list: u32, token: &str, force: bool) -> Result<bool, DomError>;
     safe fn dom_token_list_contains(list: u32, token: &str) -> bool;
+    safe fn dom_token_list_length(list: u32) -> u32;
+    safe fn dom_token_list_item(list: u32, index: u32) -> Option<String>;
     safe fn dom_hidden(node: u32, value: bool);
     safe fn dom_checked(node: u32) -> bool;
     safe fn dom_set_checked(node: u32, value: bool);
@@ -70,6 +76,10 @@ pub fn query_selector_all(selector: &str) -> Result<NodeList, DomError> {
         Ok(raw) => Ok(NodeList { raw }),
         Err(error) => Err(error),
     }
+}
+
+pub fn get_elements_by_class_name(class_names: &str) -> HtmlCollection {
+    HtmlCollection { raw: dom_elements_by_class_name(0, class_names) }
 }
 
 pub fn create_element(tag: &str) -> Result<Element, DomError> {
@@ -104,6 +114,14 @@ impl Element {
             Ok(raw) => Ok(NodeList { raw }),
             Err(error) => Err(error),
         }
+    }
+
+    pub fn get_elements_by_class_name(&self, class_names: &str) -> HtmlCollection {
+        HtmlCollection { raw: dom_elements_by_class_name(self.raw, class_names) }
+    }
+
+    pub fn children(&self) -> HtmlCollection {
+        HtmlCollection { raw: dom_children(self.raw) }
     }
 
     pub fn set_inner_html(&self, html: &'static str) {
@@ -306,6 +324,18 @@ impl DomTokenList {
     pub fn contains(&self, token: &str) -> bool {
         dom_token_list_contains(self.raw, token)
     }
+
+    pub fn length(&self) -> u32 {
+        dom_token_list_length(self.raw)
+    }
+
+    pub fn item(&self, index: u32) -> Option<String> {
+        dom_token_list_item(self.raw, index)
+    }
+
+    pub fn get(&self, index: u32) -> Option<String> {
+        dom_token_list_item(self.raw, index)
+    }
 }
 
 impl NodeList {
@@ -319,5 +349,19 @@ impl NodeList {
 
     pub fn get(&self, index: u32) -> Option<Element> {
         optional_element(dom_node_list_item(self.raw, index))
+    }
+}
+
+impl HtmlCollection {
+    pub fn length(&self) -> u32 {
+        dom_collection_length(self.raw)
+    }
+
+    pub fn item(&self, index: u32) -> Option<Element> {
+        optional_element(dom_collection_item(self.raw, index))
+    }
+
+    pub fn get_with_index(&self, index: u32) -> Option<Element> {
+        optional_element(dom_collection_item(self.raw, index))
     }
 }

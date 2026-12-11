@@ -15,6 +15,7 @@ const CAPABILITIES: &[&str] = &[
     "input",
     "tokenList",
     "nodeList",
+    "htmlCollection",
     "invoke",
     "read",
     "write",
@@ -88,6 +89,7 @@ fn receiver(kind: Receiver, params: &[Symbol], caps: &Capabilities) -> Expr {
         Receiver::Input => "input",
         Receiver::TokenList => "tokenList",
         Receiver::NodeList => "nodeList",
+        Receiver::HtmlCollection => "htmlCollection",
     };
     call(caps, name, vec![Expr::local(&params[0])])
 }
@@ -308,6 +310,7 @@ fn result_type(ty: Rust) -> Result<Value<'static>, String> {
         Rust::Element => Ok(Value::Object("Element")),
         Rust::TokenList => Ok(Value::Object("DOMTokenList")),
         Rust::NodeList => Ok(Value::Object("NodeList")),
+        Rust::HtmlCollection => Ok(Value::Object("HTMLCollection")),
         Rust::MaybeElement => Ok(optional(Value::Object("Element"))),
         _ => Err("result needs an explicit native projection".into()),
     }
@@ -316,7 +319,11 @@ fn result_type(ty: Rust) -> Result<Value<'static>, String> {
 /// Name the capability that turns a native result into its Rust wire form.
 fn lifter(result: Rust) -> Option<&'static str> {
     match result {
-        Rust::Element | Rust::MaybeElement | Rust::TokenList | Rust::NodeList => Some("put"),
+        Rust::Element
+        | Rust::MaybeElement
+        | Rust::TokenList
+        | Rust::NodeList
+        | Rust::HtmlCollection => Some("put"),
         // Rust receives `Option<String>` as the emitter's `null` or `{ value }` form.
         Rust::MaybeString => Some("optional"),
         _ => None,

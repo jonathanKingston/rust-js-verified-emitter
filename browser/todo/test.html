@@ -284,6 +284,23 @@ try {
     equal(nativeBox.firstElementChild.tagName, "EM");
     // querySelectorAll returns a static list.
     equal(dom.dom_node_list_length(matches), 2);
+    // children is live.
+    const kids = dom.dom_children(box);
+    equal(dom.dom_collection_length(kids), 1);
+    equal(dom.dom_tag_name(dom.dom_collection_item(kids, 0)), "EM");
+    equal(dom.dom_collection_item(kids, 1), 0);
+    equal(dom.dom_collection_item(kids, 4294967295), 0);
+    ok(dom.dom_append(box, first));
+    equal(dom.dom_collection_length(kids), 2);
+    equal(dom.dom_tag_name(dom.dom_collection_item(kids, 1)), "SPAN");
+    let wrongCollection = false;
+    try {
+      dom.dom_collection_length(matches);
+    } catch (error) {
+      wrongCollection = error instanceof TypeError;
+    }
+    equal(wrongCollection, true);
+    ok(dom.dom_remove_child(box, first));
     equal(dom.dom_parent(first), 0);
     equal(err(dom.dom_remove_child(box, first)), "NotFoundError");
     dom.dom_replace_children(box, first);
@@ -349,6 +366,17 @@ try {
     dom.dom_set_class_name(flag, "a b");
     equal(dom.dom_token_list_contains(classes, "b"), true);
     dom.dom_set_class_name(flag, "雪 hidden");
+    equal(dom.dom_token_list_length(classes), 2);
+    equal(dom.dom_token_list_item(classes, 0).value, "雪");
+    equal(dom.dom_token_list_item(classes, 1).value, "hidden");
+    equal(dom.dom_token_list_item(classes, 2), null);
+    const marked = dom.dom_elements_by_class_name(root, "hidden 雪");
+    equal(dom.dom_collection_length(marked), 1);
+    equal(dom.dom_contains(flag, dom.dom_collection_item(marked, 0)), true);
+    equal(dom.dom_collection_length(dom.dom_elements_by_class_name(0, "雪")), 1);
+    ok(dom.dom_token_list_remove(classes, "雪"));
+    equal(dom.dom_collection_length(marked), 0);
+    ok(dom.dom_token_list_add(classes, "雪"));
     equal(err(dom.dom_token_list_add(classes, "two words")), "InvalidCharacterError");
     equal(err(dom.dom_toggle_attribute(flag, "")), "InvalidCharacterError");
     equal(err(dom.dom_matches(flag, "[")), "SyntaxError");

@@ -29,6 +29,7 @@ impl Target {
             Self::Direct(Receiver::QueryRoot) => (Scope::Element, Some("root")),
             Self::Direct(Receiver::TokenList) => (Scope::TokenList, Some("list")),
             Self::Direct(Receiver::NodeList) => (Scope::NodeList, Some("list")),
+            Self::Direct(Receiver::HtmlCollection) => (Scope::HtmlCollection, Some("collection")),
             Self::Direct(_) => (Scope::Element, Some("node")),
             _ => (Scope::Event, Some("event")),
         }
@@ -323,6 +324,7 @@ fn output_type(value: &Value<'_>) -> Result<Rust, String> {
         Value::Object("Element") => Ok(Rust::Element),
         Value::Object("DOMTokenList") => Ok(Rust::TokenList),
         Value::Object("NodeList") => Ok(Rust::NodeList),
+        Value::Object("HTMLCollection") => Ok(Rust::HtmlCollection),
         Value::Optional(inner) if **inner == Value::Object("Element") => Ok(Rust::MaybeElement),
         _ => Err(format!(
             "result {value:?} needs an explicit Rust projection"
