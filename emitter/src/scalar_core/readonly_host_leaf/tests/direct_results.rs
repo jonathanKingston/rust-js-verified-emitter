@@ -365,17 +365,31 @@ fn observe(path: &Path, bindings: &[u8], is_actual: bool) {
     }
     source_controls(&bytes, &source, &ctx);
     if is_actual {
+        let event = manifest(&["on_event"]);
+        let (unit, targets) =
+            llbc_emit_js::compilation::compile_hosted_llbc_external(&bytes, &event, bindings)
+                .expect("the event root enrolls its checked dependencies without mount");
+        assert_eq!(unit.exports()[0].name, "on_event");
+        assert_eq!(targets.external.unwrap().roots, [FunctionId(0)]);
+
+        let mut missing: Value = serde_json::from_slice(bindings).unwrap();
+        for key in ["imports", "host_signatures"] {
+            assert!(
+                missing[key]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("dom_focus")
+                    .is_some()
+            );
+        }
         let refused = llbc_emit_js::compilation::compile_hosted_llbc_external(
             &bytes,
-            &manifest(&["on_event"]),
-            bindings,
+            &event,
+            &serde_json::to_vec(&missing).unwrap(),
         )
         .err()
-        .expect("the public event root is still outside this lane");
-        assert_eq!(
-            refused,
-            "external removal requires its exact public writable record root"
-        );
+        .expect("the event root must have the original checked focus host");
+        assert_eq!(refused, "unauthorized host symbol");
     }
     runtime(&leaf_unit(&source, ctx));
 }

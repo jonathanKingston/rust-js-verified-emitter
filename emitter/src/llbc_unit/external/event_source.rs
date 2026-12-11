@@ -92,13 +92,29 @@ impl Source<'_> {
         ]
     }
 
-    pub(super) fn renderer_hosts(&self) -> [l::Id; 4] {
+    pub(super) fn renderer_hosts(&self) -> [l::Id; 20] {
         let route = &self.route.routing;
         [
             route.producer_host,
             route.comparison_hosts[0],
             route.comparison_hosts[1],
             self.apply.write.host,
+            self.header.hidden[0].host,
+            self.header.hidden[1].host,
+            self.header.hidden[2].host,
+            self.header.toggle.host,
+            self.header.number.host,
+            self.header.suffix.host,
+            self.header.filters.set_attribute_host,
+            self.header.list.host,
+            self.rows.new.create.host,
+            self.rows.new.set_id.host,
+            self.rows.new.set_markup.host,
+            self.rows.update.class.host,
+            self.rows.update.checked.host,
+            self.rows.update.label_text.host,
+            self.rows.update.edit_value.host,
+            self.rows.update.focus.host,
         ]
     }
 
