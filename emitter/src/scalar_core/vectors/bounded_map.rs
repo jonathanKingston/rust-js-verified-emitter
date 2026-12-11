@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 mod cleanup;
 pub(crate) mod conditional_map;
+pub(crate) mod indexed_removal;
 pub(crate) mod live_snapshot;
 pub(crate) mod live_view;
 pub(crate) mod observations;

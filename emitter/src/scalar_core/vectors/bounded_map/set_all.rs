@@ -4,7 +4,7 @@
 use super::*;
 use crate::scalar_core::readonly_host_leaf;
 
-mod index_mut;
+pub(super) mod index_mut;
 
 const TRAVERSAL: &str =
     "mutable Vec traversal requires the original checked cursor and conditional field write";

@@ -6,7 +6,7 @@ use crate::scalar_core::byte_slices;
 const INDEX: &str =
     "mutable Vec traversal requires its exact standard Vec IndexMut and inherited Index";
 
-pub(super) fn check(
+pub(in crate::scalar_core::vectors::bounded_map) fn check(
     source: &l::Source,
     vectors: &Intrinsics,
     row: Row<'_>,
