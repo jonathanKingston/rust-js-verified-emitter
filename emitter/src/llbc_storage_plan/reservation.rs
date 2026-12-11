@@ -84,17 +84,12 @@ fn read_places(value: &l::Rvalue) -> Vec<&l::Place> {
 }
 pub(super) fn check(
     function: &FunctionPlan,
-    body: &l::StructuredBody,
+    scope: &split::Scope<'_>,
     count: u64,
     declarations: &BTreeMap<l::Id, &l::Declaration>,
 ) -> Result<()> {
-    let locals: BTreeMap<_, _> = body
-        .locals
-        .locals
-        .iter()
-        .map(|l| Ok((l.index, shape(l.ty.get())?)))
-        .collect::<Result<_>>()?;
-    let mut owners = super::owner_liveness::OwnerLiveness::new(body)?;
+    let locals = &scope.locals;
+    let mut owners = super::owner_liveness::OwnerLiveness::new(locals);
     let mut origins: BTreeMap<_, _> = function
         .parameters
         .iter()
@@ -107,7 +102,7 @@ pub(super) fn check(
     let mut reconstructed = BTreeSet::new();
     let mut writable: Option<Loan> = None;
     let mut readonly: Option<Loan> = None;
-    for (position, statement) in body.body.statements.iter().enumerate() {
+    for (position, statement) in (scope.offset..).zip(scope.statements) {
         owners.check(statement)?;
         let used: Vec<_> = match &statement.kind {
             l::StatementKind::Assign(p, r) => std::iter::once(p).chain(read_places(r)).collect(),

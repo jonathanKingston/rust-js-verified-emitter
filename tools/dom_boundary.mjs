@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { checkDomStorageBoundary } from "./dom_storage_boundary_checks.mjs";
-import { on_event } from "../dist/todo-dom.mjs";
+import { unmount } from "../dist/todo-dom.mjs";
 import { dom_hash, dom_read_json, dom_text_eq, dom_write_json } from "../dist/dom-checked.mjs";
 
 assert.equal(dom_text_eq("🦀", "🦀"), true);
@@ -54,14 +54,18 @@ console.log("Lean-generated DOM guards rejected forged host results, malformed s
 
 const model = { tasks: [], next_id: 1, filter: 0 };
 const app = { model, editing: { value: 8 }, listeners: [] };
-for (const unknown of [7, 99, 0xffffffff]) {
-  assert.equal(on_event(app, unknown, 0), undefined);
-  assert.deepEqual(app.editing, { value: 8 });
+// Host callbacks are typed: the exported entry guards reject forged app state,
+// including listener handles that are not u32 Function records.
+for (const forged of [
+  { ...app, editing: 8 },
+  { ...app, model: { ...model, filter: 9 } },
+  { ...app, listeners: [{ raw: -1 }] },
+  { ...app, listeners: [7] },
+  "app",
+]) {
+  assert.throws(() => unmount(forged), /Invalid Rust value/);
 }
-assert.throws(() => on_event({ ...app, editing: 8 }, 7, 0), /Invalid Rust value/);
-assert.throws(() => on_event({ ...app, model: { ...model, filter: 9 } }, 7, 0), /Invalid Rust value/);
-assert.throws(() => on_event(app, "submit", 0), /Expected a Rust u32/);
-console.log("The callback kept numeric action codes and ignores unknown u32 values.");
+console.log("The unmount entry guard rejected forged app state and listener handles.");
 
 checkDomStorageBoundary({ dom_read_json, dom_write_json });
 console.log("Typed storage boundary preserves None, identity, errors, getter order and signed zero.");

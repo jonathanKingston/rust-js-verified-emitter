@@ -20,7 +20,8 @@ pub enum Rust {
     Element,
     MaybeElement,
     ElementRef,
-    Listener,
+    /// A `&Function` callback handle, as web-sys takes `&js_sys::Function`.
+    FunctionRef,
     TokenList,
     Storage,
     MaybeStorage,
@@ -45,7 +46,7 @@ impl Rust {
             Self::Element => "Element",
             Self::MaybeElement => "Option<Element>",
             Self::ElementRef => "&Element",
-            Self::Listener => "Listener",
+            Self::FunctionRef => "&Function",
             Self::TokenList => "DomTokenList",
             Self::Storage => "Storage",
             Self::MaybeStorage => "Option<Storage>",
@@ -61,7 +62,7 @@ impl Rust {
             Self::Element
             | Self::MaybeElement
             | Self::ElementRef
-            | Self::Listener
+            | Self::FunctionRef
             | Self::TokenList
             | Self::Storage
             | Self::MaybeStorage
@@ -94,8 +95,12 @@ pub enum Scope {
     DefaultRoot,
     Element,
     Event,
+    /// A `Window` method whose native call needs no receiver handle.
+    Window,
+    /// A `Window` method on an ABI that takes an event target, where `0`
+    /// names the window, as `Window.raw` always is.
+    WindowTarget,
     KeyboardEvent,
-    Listener,
     TokenList,
     Storage,
     NodeList,
@@ -107,6 +112,7 @@ impl Scope {
     fn group(self) -> Self {
         match self {
             Self::DefaultRoot => Self::Free,
+            Self::WindowTarget => Self::Window,
             _ => self,
         }
     }
@@ -222,11 +228,26 @@ pub enum Plan {
     /// Read an `EventTarget?` attribute and keep it only when it is an Element.
     EventElement(&'static str),
     Hash(&'static str),
+    /// Add a callback listener. The runtime keeps the registration so that
+    /// stopping the application removes it.
     Listen {
         add: &'static str,
         remove: &'static str,
     },
-    Unlisten,
+    Unlisten {
+        remove: &'static str,
+    },
+    /// Schedule a callback on the window, such as `setTimeout`. The runtime
+    /// cancels it if the application stops first.
+    Schedule {
+        set: &'static str,
+        clear: &'static str,
+        timeout: bool,
+    },
+    Cancel {
+        set: &'static str,
+        clear: &'static str,
+    },
     TextEq,
 }
 
@@ -296,7 +317,9 @@ impl Binding {
             | Scope::NodeList
             | Scope::HtmlCollection
             | Scope::DomRect => ("    ", Some("&self"), Some("self.raw")),
-            Scope::Listener => ("    ", Some("self"), Some("self.raw")),
+            Scope::Window => ("    ", Some("&self"), None),
+            // `window()` makes a `Window` whose handle is the window's `0`.
+            Scope::WindowTarget => ("    ", Some("&self"), Some("self.raw")),
         };
         let args = &self.params[usize::from(handle.is_some())..];
         let params = self_param
@@ -312,7 +335,7 @@ impl Binding {
             .into_iter()
             .map(String::from)
             .chain(args.iter().map(|(name, ty)| {
-                if *ty == Rust::ElementRef {
+                if matches!(ty, Rust::ElementRef | Rust::FunctionRef) {
                     format!("{name}.raw")
                 } else {
                     name.clone()
@@ -330,7 +353,6 @@ impl Binding {
             };
             match self.result {
                 Rust::Element => Some(format!("Element {{ {field} }}")),
-                Rust::Listener => Some(format!("Listener {{ {field} }}")),
                 Rust::TokenList => Some(format!("DomTokenList {{ {field} }}")),
                 Rust::Storage => Some(format!("Storage {{ {field} }}")),
                 Rust::MaybeStorage => Some(format!("optional_storage({raw})")),
@@ -416,8 +438,8 @@ pub fn rust(bindings: &[Binding]) -> String {
     let methods = [
         ("Element", Scope::Element),
         ("Event", Scope::Event),
+        ("Window", Scope::Window),
         ("KeyboardEvent", Scope::KeyboardEvent),
-        ("Listener", Scope::Listener),
         ("DomTokenList", Scope::TokenList),
         ("Storage", Scope::Storage),
         ("NodeList", Scope::NodeList),
@@ -440,8 +462,8 @@ pub fn members(bindings: &[Binding]) -> String {
                     Scope::Free | Scope::DefaultRoot => Value::Null,
                     Scope::Element => json!("Element"),
                     Scope::Event => json!("Event"),
+                    Scope::Window | Scope::WindowTarget => json!("Window"),
                     Scope::KeyboardEvent => json!("KeyboardEvent"),
-                    Scope::Listener => json!("Listener"),
                     Scope::TokenList => json!("DomTokenList"),
                     Scope::Storage => json!("Storage"),
                     Scope::NodeList => json!("NodeList"),

@@ -34,21 +34,15 @@ fn inputs(value: &l::Rvalue) -> Vec<&l::Place> {
     }
 }
 impl OwnerLiveness {
-    pub(super) fn new(body: &l::StructuredBody) -> Result<Self> {
-        Ok(Self {
-            owned: body
-                .locals
-                .locals
+    pub(super) fn new(locals: &BTreeMap<l::Id, Shape>) -> Self {
+        Self {
+            owned: locals
                 .iter()
-                .filter_map(|local| match shape(local.ty.get()) {
-                    Ok(Shape::Record(_)) => Some(Ok(local.index)),
-                    Ok(_) => None,
-                    Err(e) => Some(Err(e)),
-                })
-                .collect::<Result<_>>()?,
+                .filter_map(|(&id, shape)| matches!(shape, Shape::Record(_)).then_some(id))
+                .collect(),
             active: BTreeMap::new(),
             references: BTreeMap::new(),
-        })
+        }
     }
     pub(super) fn check(&self, statement: &l::Statement) -> Result<()> {
         let places: Vec<_> = match &statement.kind {
