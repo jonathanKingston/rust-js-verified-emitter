@@ -2,12 +2,16 @@
 pub(crate) mod byte_slices;
 mod cfg;
 pub(crate) mod fieldless_enums;
+pub(crate) mod fresh_host_records;
 pub(crate) mod host_calls;
+pub(crate) mod literal_panic;
 mod moved_vectors;
 pub(crate) mod optional_drops;
-mod optional_records;
+pub(crate) mod optional_records;
 pub(crate) mod owned_text;
 pub(crate) mod promoted_str;
+pub(crate) mod readonly_host_leaf;
+pub(crate) mod readonly_option;
 pub(crate) mod storage;
 mod switch_plan;
 pub(crate) mod text_calls;
@@ -21,6 +25,11 @@ use core_ir as c;
 use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, String>;
 type Env = BTreeMap<l::Id, (c::ValueId, c::Type)>;
+
+pub(crate) fn validate_bool_switch(switch: &l::Switch) -> Result<()> {
+    switch_plan::validate(switch, c::Type::Bool).map(|_| ())
+}
+
 fn unit_adt(adt: &l::Adt) -> bool {
     adt.builtin.as_deref() == Some("Tuple") && adt.generics.values().all(Vec::is_empty)
 }
@@ -55,7 +64,17 @@ pub(crate) struct RecordContext<'source> {
     pub layouts: Vec<c::RecordLayout>,
     pub byte_intrinsics: byte_slices::Intrinsics,
     pub owned_text: owned_text::Intrinsics,
+    pub hosted_text: BTreeMap<l::Id, owned_text::host_window::Contract>,
+    pub readonly_field_text: BTreeMap<l::Id, owned_text::view::readonly_field::Contract<'source>>,
+    pub literal_panic: literal_panic::Plan,
     pub vectors: vectors::Intrinsics,
+    // Register only after the enclosing storage/ABI analysis establishes the
+    // observation's private dense input and length premise.
+    pub private_vec_observations:
+        BTreeMap<l::Id, vectors::bounded_map::observations::Observations<'source>>,
+    pub private_field_observations: BTreeMap<l::Id, vectors::private_observation::Witness<'source>>,
+    pub conditional_vec_producers:
+        BTreeMap<l::Id, vectors::bounded_map::observations::ConditionalObservation<'source>>,
     pub enums: fieldless_enums::Enums,
     pub option_declaration: Option<&'source l::TypeDeclaration>,
     pub option_drops: optional_drops::Intrinsics,
@@ -65,12 +84,47 @@ pub(crate) struct RecordContext<'source> {
     pub storage_releases: wire_drop::Releases,
     pub wire_callees: BTreeMap<l::Id, Result<wire_views::Callee>>,
     pub text_callees: BTreeMap<l::Id, Result<text_calls::Callee>>,
+    pub readonly_host_leaves: BTreeMap<l::Id, readonly_host_leaf::Leaf>,
     pub wire_fields: BTreeMap<(c::RecordId, usize), c::HostCapabilityId>,
+    pub fresh_host_records: BTreeMap<l::Id, Vec<fresh_host_records::Witness>>,
     pub host_regions: BTreeMap<l::Id, usize>,
     pub host_signatures: BTreeMap<l::Id, host_calls::HostSignature>,
     pub promoted_globals: BTreeMap<l::Id, &'source l::GlobalDeclaration>,
 }
 impl RecordContext<'_> {
+    pub(crate) fn bounded_vector_producer(&self, id: l::Id) -> bool {
+        self.private_vec_observations.contains_key(&id)
+            || self.conditional_vec_producers.contains_key(&id)
+    }
+
+    pub(crate) fn private_vectors<'body>(
+        &self,
+        declaration: &l::Declaration,
+        body: &'body l::StructuredBody,
+    ) -> Result<vectors::bounded_map::observations::Bound<'body>> {
+        if let Some(witness) = self.conditional_vec_producers.get(&declaration.def_id) {
+            if self.wire_scope || self.shared_profile != Some(witness.pointer_width()) {
+                return Err(
+                    "conditional Vec producer requires the checked private pointer profile".into(),
+                );
+            }
+            return witness.bind(body, &declaration.body);
+        }
+        if let Some(witness) = self.private_field_observations.get(&declaration.def_id) {
+            if self.wire_scope {
+                return Err("private Vec field observations refuse wire functions".into());
+            }
+            return witness.bind(body, &declaration.body);
+        }
+        if let Some(witness) = self.private_vec_observations.get(&declaration.def_id) {
+            if self.wire_scope || self.shared_profile != Some(witness.pointer_width()) {
+                return Err("private Vec observations require the checked pointer profile".into());
+            }
+            return witness.bind(body, &declaration.body);
+        }
+        Ok(Default::default())
+    }
+
     pub fn adt(&self, adt: &l::Adt) -> Result<c::RecordId> {
         if adt.builtin.is_some() || adt.generics.values().any(|v| !v.is_empty()) {
             return Err("record requires a nongeneric named type".into());
@@ -79,6 +133,15 @@ impl RecordContext<'_> {
             .get(&adt.id)
             .copied()
             .ok_or_else(|| "unknown LLBC record identity".into())
+    }
+    pub(crate) fn wire_field_type(ty: c::Type) -> Option<c::Type> {
+        match ty {
+            c::Type::Vector(c::VectorElement::Record(element)) => {
+                Some(c::Type::WireVector(element))
+            }
+            c::Type::UInt(c::UInt::U32) | c::Type::Bool | c::Type::String => Some(ty),
+            _ => None,
+        }
     }
     pub fn ty(&self, t: &l::Type) -> Result<c::Type> {
         if let Some(element) = self.vectors.element(t)? {
@@ -222,7 +285,7 @@ pub(crate) fn selected_call(
     }
 }
 
-fn cleanup_free_call(call: &l::CallStatement) -> Result<()> {
+pub(crate) fn cleanup_free_call(call: &l::CallStatement) -> Result<()> {
     let Some((last, prefix)) = call.on_unwind.statements.split_last() else {
         return Err("scalar call requires explicit unwind resume".into());
     };
@@ -250,7 +313,7 @@ pub(crate) struct CallSignature {
     pub result: c::Type,
 }
 
-fn local_place_occurrences(v: &serde_json::Value, id: l::Id) -> usize {
+pub(crate) fn local_place_occurrences(v: &serde_json::Value, id: l::Id) -> usize {
     match v {
         serde_json::Value::Object(o) => {
             usize::from(o.len() == 1 && o.get("Local") == Some(&serde_json::json!(id)))
@@ -261,6 +324,30 @@ fn local_place_occurrences(v: &serde_json::Value, id: l::Id) -> usize {
         serde_json::Value::Array(a) => a.iter().map(|v| local_place_occurrences(v, id)).sum(),
         _ => 0,
     }
+}
+
+pub(crate) fn parameter_types(
+    signature: &l::Signature,
+    storage: Option<&crate::llbc_storage_plan::FunctionPlan>,
+    records: &RecordContext<'_>,
+) -> Result<Vec<c::Type>> {
+    signature
+        .inputs
+        .iter()
+        .enumerate()
+        .map(|(index, input)| {
+            if storage.is_some_and(|plan| {
+                matches!(
+                    plan.parameters.get(index),
+                    Some(crate::llbc_storage_plan::Shape::SharedOptionalU32(_))
+                )
+            }) {
+                Ok(c::Type::Option(c::OptionPayload::UInt(c::UInt::U32)))
+            } else {
+                records.ty(input.get())
+            }
+        })
+        .collect()
 }
 
 pub(crate) fn lower_raw(
@@ -291,22 +378,112 @@ pub(crate) fn lower_raw(
         return Err("scalar Core requires structured body".into());
     };
     let slice_plan = byte_slices::Plan::build(&body, &decl.body, &records.byte_intrinsics)?;
-    let vector_appends = vector_appends::Sites::bind(&body.body, storage_plan)?;
-    let vector_loans = vectors::length::Plan::build(&body, &decl.body, records, &vector_appends)?;
+    let mut vector_appends = vector_appends::Sites::bind(&body, &decl.body, records, storage_plan)?;
+    let option_captures = readonly_option::Captures::bind(&body.body, &decl.body, storage_plan)?;
+    let fresh_sites = records
+        .fresh_host_records
+        .get(&decl.def_id)
+        .map_or(&[][..], Vec::as_slice);
+    let fresh_records = fresh_host_records::Bound::bind(&body.body, &decl.body, fresh_sites)?;
+    let optional_parameters: BTreeSet<_> = storage_plan
+        .into_iter()
+        .flat_map(|plan| plan.parameters.iter().enumerate())
+        .filter_map(|(index, shape)| {
+            matches!(shape, crate::llbc_storage_plan::Shape::SharedOptionalU32(_))
+                .then_some(index + 1)
+        })
+        .collect();
+    let private_vectors = records.private_vectors(decl, &body)?;
+    if (private_vectors.input.is_some() || private_vectors.owned_input.is_some())
+        && storage_plan.is_none()
+    {
+        return Err("private Vec observations require planned private storage".into());
+    }
+    if let Some(site) = &private_vectors.append {
+        vector_appends.bind_direct(site)?;
+    }
+    let vector_loans = vectors::length::Plan::build_with_private(
+        &body,
+        &decl.body,
+        records,
+        &vector_appends,
+        private_vectors,
+    )?;
+    let mut option_drops = if vector_loans.private.append.is_some() {
+        optional_drops::Plan::bounded_traversal(&vector_loans.private)
+    } else {
+        optional_drops::Plan::build(&body, &decl.body, records, storage_plan)?
+    };
+    option_drops.bind_private_observations(&vector_loans.private);
+    option_drops.bind_fresh_record(&fresh_records);
+    let text_views = if let Some(loan) = vector_loans.private.text_loan {
+        owned_text::view::Plan::bounded_traversal(loan)
+    } else if let Some(contract) = records.hosted_text.get(&decl.def_id) {
+        option_drops.bind_host_text(contract.verify_body(
+            &body,
+            &decl.body,
+            records,
+            &vector_loans.index,
+        )?)
+    } else if let Some(contract) = records.readonly_field_text.get(&decl.def_id) {
+        if records.wire_scope {
+            return Err("private String field cannot mix with wire storage".into());
+        }
+        contract.check_plan(&decl.body, storage_plan)?;
+        owned_text::view::Plan::build_for_readonly_field(
+            &body,
+            &decl.body,
+            records,
+            &vector_loans.index,
+            contract,
+        )?
+    } else {
+        owned_text::view::Plan::build(&body, &decl.body, records, &vector_loans.index)?
+    };
     let mut locals = BTreeMap::new();
     for local in &body.locals.locals {
         if locals
             .insert(
                 local.index,
-                if vector_appends.is_loan_local(local.index) {
+                if optional_parameters.contains(&local.index) {
+                    c::Type::Option(c::OptionPayload::UInt(c::UInt::U32))
+                } else if option_captures.needs_marker(local.index)
+                    || vector_appends.is_loan_local(local.index)
+                    || fresh_records.marker(local.index)
+                {
                     c::Type::Unit // Source-only marker, never emitted as a value.
+                } else if records.literal_panic.erased_local(local.index) {
+                    // Only the witnessed constructor and terminal panic use it.
+                    // Preserve local lifetime markers without admitting fmt values.
+                    c::Type::Unit
                 } else if slice_plan.locals.contains(&local.index) {
                     c::Type::UInt(c::UInt::U8)
+                } else if text_views.loans.contains(&local.index) {
+                    c::Type::String
                 } else if vector_loans.locals.contains(&local.index) {
                     let l::Type::Ref(_, inner, l::Mutability::Shared) = local.ty.get() else {
                         return Err("planned Vec loan type mismatch".into());
                     };
-                    records.ty(inner.get())?
+                    vector_loans.local_type(local.index, inner.get(), records)?
+                } else if vector_loans.private.element(local.index) {
+                    let l::Type::Ref(_, referent, l::Mutability::Shared) = local.ty.get() else {
+                        return Err(
+                            "private Vec element local requires checked readonly type".into()
+                        );
+                    };
+                    let ty = records.ty(referent.get())?;
+                    if !matches!(ty, c::Type::Record(_)) {
+                        return Err(
+                            "private Vec element local requires a nominal record value".into()
+                        );
+                    }
+                    ty
+                } else if let Some(element) = vector_loans.index.element_type(local.index) {
+                    let record = *records
+                        .ids
+                        .get(&element)
+                        .ok_or("unknown checked wire element layout")?;
+                    c::Type::WireRecord(record)
                 } else {
                     records.ty(local.ty.get())?
                 },
@@ -316,16 +493,11 @@ pub(crate) fn lower_raw(
             return Err("duplicate LLBC local".into());
         }
     }
-    let inputs: Vec<_> = signature
-        .inputs
-        .iter()
-        .map(|t| records.ty(t.get()))
-        .collect::<Result<_>>()?;
+    let inputs = parameter_types(&signature, storage_plan, records)?;
     let output = records.ty(signature.output.get())?;
     if body.locals.arg_count != inputs.len() || locals.get(&0) != Some(&output) {
         return Err("LLBC scalar signature/locals mismatch".into());
     }
-    let option_drops = optional_drops::Plan::build(&body, &decl.body, records, storage_plan)?;
     if storage_plan.is_none()
         && locals
             .values()
@@ -333,15 +505,30 @@ pub(crate) fn lower_raw(
     {
         return Err("source references require a plan for this declaration".into());
     }
-    if storage_plan.is_some() {
-        scan_with_vector_appends(&body.body, records, &option_drops, true, &vector_appends)?;
-    } else if records.shared_profile.is_none() {
+    if storage_plan.is_none() && fresh_sites.is_empty() && records.shared_profile.is_none() {
         scan(&body.body)?;
     } else {
-        scan_with(&body.body, records, &option_drops, false)?;
+        scan_with_sites(
+            &body.body,
+            records,
+            &option_drops,
+            storage_plan.is_some(),
+            SourceSites {
+                appends: &vector_appends,
+                option_captures: &option_captures,
+                fresh_records: &fresh_records,
+            },
+            Some(&vector_loans.index),
+        )?;
     }
     wire_lifetime::validate(&body, &decl.body, records)?;
-    let moved_vectors = moved_vectors::Plan::build(&body, &decl.body, records, &option_drops)?;
+    let moved_vectors = if vector_loans.private.append.is_some() {
+        // The closed traversal checks its terminal and row moves by operand
+        // identity. The straight-line fallback must not rediscover them.
+        Default::default()
+    } else {
+        moved_vectors::Plan::build(&body, &decl.body, records, &option_drops)?
+    };
     let mut lower = Lower {
         storage_plan,
         type_only: true,
@@ -349,6 +536,22 @@ pub(crate) fn lower_raw(
         moved_vectors,
         vector_loans,
         vector_appends,
+        option_captures,
+        option_call_moves: BTreeMap::new(),
+        option_source_locals: body
+            .locals
+            .locals
+            .iter()
+            .filter_map(|local| match local.ty.get() {
+                l::Type::Adt(adt) if matches!(locals[&local.index], c::Type::OptionalRecord(_)) => {
+                    Some((local.index, adt))
+                }
+                _ => None,
+            })
+            .collect(),
+        fresh_records,
+        optional_parameters,
+        text_views,
         option_drops,
         locals,
         next: 0,
@@ -376,6 +579,14 @@ pub(crate) fn lower_raw(
     }
     lower.blocks.push(None);
     if cfg::contains_loop(&body.body) {
+        for local in &body.locals.locals {
+            if let l::Type::Adt(adt) = local.ty.get()
+                && records.enums.is_candidate(adt)
+                && !records.enums.checked_copy_layout(adt)?
+            {
+                return Err("move-only fieldless enum in loop-bearing source is refused".into());
+            }
+        }
         cfg::lower(&mut lower, &body.body, env, params)?;
     } else {
         lower.path(body.body.statements.iter().collect(), env, params, 0)?;
@@ -397,8 +608,14 @@ struct Lower<'a> {
     type_only: bool,
     slice_plan: byte_slices::Plan,
     moved_vectors: moved_vectors::Plan,
-    vector_loans: vectors::length::Plan,
+    vector_loans: vectors::length::Plan<'a>,
     vector_appends: vector_appends::Sites<'a>,
+    option_captures: readonly_option::Captures<'a>,
+    option_call_moves: BTreeMap<*const l::CallStatement, optional_records::OwnershipMove>,
+    option_source_locals: BTreeMap<l::Id, &'a l::Adt>,
+    fresh_records: fresh_host_records::Bound<'a>,
+    optional_parameters: BTreeSet<l::Id>,
+    text_views: owned_text::view::Plan,
     option_drops: optional_drops::Plan,
     records: &'a RecordContext<'a>,
     calls: &'a BTreeMap<l::Id, CallSignature>,
@@ -417,32 +634,24 @@ impl Lower<'_> {
     fn preflight(&mut self, statements: &[l::Statement]) -> Result<()> {
         let mut environment: Env = self
             .locals
-            .iter()
-            .map(|(&id, &ty)| {
-                let actual = if self
-                    .storage_plan
-                    .is_some_and(|p| p.storage_locals.contains(&id))
-                {
-                    match ty {
-                        c::Type::Record(record) => c::Type::RecordRef {
-                            record,
-                            access: c::RecordAccess::ReadWrite,
-                        },
-                        _ => ty,
-                    }
-                } else {
-                    ty
-                };
-                (id, (c::ValueId(id), actual))
-            })
+            .keys()
+            .map(|&id| (id, (c::ValueId(id), self.local_value_type(id))))
             .collect();
         for statement in statements {
             match &statement.kind {
-                l::StatementKind::Assign(..) if self.vector_appends.is_reservation(statement) => {}
+                l::StatementKind::Assign(..)
+                    if self.vector_appends.is_reservation(statement)
+                        || self.option_captures.erases(statement)
+                        || self.fresh_records.assignment(statement) => {}
                 l::StatementKind::Assign(place, value) => {
                     let mut discarded = vec![];
-                    let (value, ty) = self.rvalue(value, &environment, &mut discarded)?;
-                    self.write_place(place, value, ty, &mut environment, &mut discarded)?;
+                    self.assign(
+                        place,
+                        value,
+                        self.vector_loans.wire_member_move(statement),
+                        &mut environment,
+                        &mut discarded,
+                    )?;
                 }
                 l::StatementKind::Borrowck(l::Borrowck::FakeRead(place)) => {
                     if !self.storage_fake_read(place, &environment)? {
@@ -454,6 +663,7 @@ impl Lower<'_> {
                         return Err("unknown storage local".into());
                     }
                 }
+                l::StatementKind::Call(call) if self.records.literal_panic.constructor(call) => {}
                 l::StatementKind::Call(call) => {
                     let mut out = vec![];
                     if !self.vector_append_effect(call, &mut environment, &mut out)? {
@@ -465,6 +675,13 @@ impl Lower<'_> {
                     self.vacuous_drop(statement, place, &mut environment)?
                 }
                 l::StatementKind::Switch(switch) => {
+                    if self.enum_dispatch_plan(switch)?.is_some() {
+                        self.switch_subject(switch, &environment, &mut vec![])?;
+                        for branch in &switch.branches {
+                            self.preflight(&branch.statements)?;
+                        }
+                        continue;
+                    }
                     let l::Scrutinee::Value(subject) = &switch.data.scrutinee else {
                         let plan = self.optional_match(switch)?;
                         self.preflight(&plan.none.statements)?;
@@ -484,6 +701,89 @@ impl Lower<'_> {
         }
         Ok(())
     }
+    fn private_enum_sites(
+        &self,
+        switch: &l::Switch,
+    ) -> Option<&vectors::bounded_map::observations::ConditionalSites<'_>> {
+        self.vector_loans
+            .private
+            .conditional
+            .as_ref()
+            .filter(|sites| std::ptr::eq(sites.switch, switch))
+    }
+
+    fn enum_dispatch_plan(&self, switch: &l::Switch) -> Result<Option<switch_plan::SwitchPlan>> {
+        if let Some(sites) = self.private_enum_sites(switch) {
+            let mut cases = sites.cases.clone();
+            let (_, fallback) = cases.pop().ok_or("private enum has no checked cases")?;
+            return Ok(Some(switch_plan::SwitchPlan::Unsigned {
+                kind: c::UInt::U32,
+                cases,
+                fallback,
+            }));
+        }
+        switch_plan::fieldless(switch, &self.records.enums)
+    }
+
+    fn switch_subject(
+        &mut self,
+        switch: &l::Switch,
+        env: &Env,
+        out: &mut Vec<c::Instruction>,
+    ) -> Result<(c::ValueId, c::Type)> {
+        match &switch.data.scrutinee {
+            l::Scrutinee::Value(operand) => self.operand(operand, env, out),
+            l::Scrutinee::Discriminant(place) if self.enum_dispatch_plan(switch)?.is_some() => {
+                let (value, ty) = self.read_place(place, env, out)?;
+                if !matches!(ty, c::Type::Enum(_)) {
+                    return Err("private selector requires its nominal enum".into());
+                }
+                Ok((
+                    self.push(c::Operation::EnumDiscriminant(value), out),
+                    c::Type::UInt(c::UInt::U32),
+                ))
+            }
+            _ => Err("scalar Core refuses discriminant switch".into()),
+        }
+    }
+
+    fn traversal_clone(
+        &mut self,
+        call: &l::CallStatement,
+        env: &Env,
+        out: &mut Vec<c::Instruction>,
+    ) -> Result<(c::ValueId, c::Type)> {
+        self.check_unwind_storage(call)?;
+        let [l::Operand::Move(place)] = call.call.args.as_slice() else {
+            return Err("private clone requires its original readonly argument".into());
+        };
+        let (value, ty) = self.read_place(place, env, out)?;
+        let c::Type::Record(record) = ty else {
+            return Err("private clone requires a checked nominal record".into());
+        };
+        let layout = &self.records.layouts[record.0];
+        if layout.fields.iter().map(|f| f.ty).collect::<Vec<_>>()
+            != [c::Type::UInt(c::UInt::U32), c::Type::Bool, c::Type::String]
+            || self.locate(&call.dest)?.2 != ty
+        {
+            return Err("private clone no longer has its checked row layout".into());
+        }
+        let mut fields = (0..3)
+            .map(|field| {
+                self.push(
+                    c::Operation::RecordField {
+                        record: value,
+                        field,
+                    },
+                    out,
+                )
+            })
+            .collect::<Vec<_>>();
+        let view = self.push(c::Operation::StringAsStr(fields[2]), out);
+        fields[2] = self.push(c::Operation::StringFromStr(view), out);
+        Ok((self.push(c::Operation::Record { record, fields }, out), ty))
+    }
+
     // The original-source preflight and actual lowering share these exact
     // signature/place/constant/unwind checks. Actual operand reads still use
     // the live environment and can reject uninitialized values.
@@ -493,8 +793,60 @@ impl Lower<'_> {
         env: &Env,
         out: &mut Vec<c::Instruction>,
     ) -> Result<(c::ValueId, c::Type)> {
-        if let Some(target) = host_calls::target(call, self.records)? {
+        if self.option_drops.traversal_clone(call) {
+            return self.traversal_clone(call, env, out);
+        }
+        if let Some(target) = self.option_drops.host_text_target(call) {
             return self.host_call(call, target, env, out);
+        }
+        if let Some(target) = host_calls::target_with_cleanup(
+            call,
+            self.records,
+            self.fresh_records.owner(call).is_some(),
+        )? {
+            return self.host_call(call, target, env, out);
+        }
+        if self.vector_loans.private.index(call) {
+            // The intrinsic identity and instantiation check is common to both
+            // lanes. The body witness establishes this receiver's private scope.
+            if !self.records.vectors.validate_wire_index(call)? {
+                return Err("private Vec index lost its checked source operation".into());
+            }
+            let [l::Operand::Move(receiver), index] = call.call.args.as_slice() else {
+                return Err("private Vec index requires a moved readonly receiver".into());
+            };
+            self.check_unwind_storage(call)?;
+            let (vector, vector_type) = self.read_place(receiver, env, out)?;
+            let c::Type::Vector(c::VectorElement::Record(record)) = vector_type else {
+                return Err("private Vec index requires a checked owned vector value".into());
+            };
+            let (index, index_type) = self.operand(index, env, out)?;
+            let result = c::Type::Record(record);
+            if index_type != c::Type::UInt(c::UInt::Usize) || self.locate(&call.dest)?.2 != result {
+                return Err("private Vec index mismatched index or element type".into());
+            }
+            return Ok((
+                self.push(c::Operation::VectorIndex { vector, index }, out),
+                result,
+            ));
+        }
+        if self.records.vectors.validate_wire_index(call)? {
+            let [receiver, index] = call.call.args.as_slice() else {
+                unreachable!("checked Vec index shape");
+            };
+            let (vector, vector_type) = self.operand(receiver, env, out)?;
+            let c::Type::WireVector(element) = vector_type else {
+                return Err("wire Vec::index requires a checked vector".into());
+            };
+            let (index, index_type) = self.operand(index, env, out)?;
+            let result = c::Type::WireRecord(element);
+            if index_type != c::Type::UInt(c::UInt::Usize) || self.locate(&call.dest)?.2 != result {
+                return Err("wire Vec::index mismatched index or element type".into());
+            }
+            return Ok((
+                self.push(c::Operation::WireVectorIndex { vector, index }, out),
+                result,
+            ));
         }
         if self.records.vectors.validate_len_call(call)? {
             let [l::Operand::Move(place)] = call.call.args.as_slice() else {
@@ -506,14 +858,17 @@ impl Lower<'_> {
             if !self.vector_loans.locals.contains(&id) {
                 return Err("unplanned Vec::len loan".into());
             }
-            let (value, ty) = self.read_place(place, env, out)?;
-            if !matches!(ty, c::Type::Vector(_)) {
-                return Err("Vec::len operand is not a vector".into());
+            let private = self.vector_loans.private.length(call);
+            if private {
+                self.check_unwind_storage(call)?;
             }
-            return Ok((
-                self.push(c::Operation::VectorLength(value), out),
-                c::Type::UInt(c::UInt::Usize),
-            ));
+            let (value, ty) = self.read_place(place, env, out)?;
+            let length = match ty {
+                c::Type::Vector(_) => c::Operation::VectorLength(value),
+                c::Type::WireVector(_) if !private => c::Operation::WireVectorLength(value),
+                _ => return Err("Vec::len operand is not a vector".into()),
+            };
+            return Ok((self.push(length, out), c::Type::UInt(c::UInt::Usize)));
         }
         if self
             .records
@@ -527,7 +882,57 @@ impl Lower<'_> {
             let result = self.push(c::Operation::VectorEmpty(element), out);
             return Ok((result, c::Type::Vector(element)));
         }
-        if self.records.owned_text.validate_from_str_call(call)? {
+        let checked_cleanup = self.option_drops.call_has_elidable_cleanup(call);
+        if self
+            .records
+            .owned_text
+            .validate_as_str_call(call, checked_cleanup)?
+        {
+            self.check_unwind_storage(call)?;
+            let [l::Operand::Move(receiver)] = call.call.args.as_slice() else {
+                return Err("String::as_str requires one moved shared loan".into());
+            };
+            if !matches!(receiver.kind,l::PlaceKind::Local(id) if self.text_views.loans.contains(&id))
+            {
+                return Err("String::as_str requires a planned local loan".into());
+            }
+            let (value, ty) = self.read_place(receiver, env, out)?;
+            if ty != c::Type::String || self.locate(&call.dest)?.2 != c::Type::Str {
+                return Err("String::as_str operand/destination type mismatch".into());
+            }
+            return Ok((
+                self.push(c::Operation::StringAsStr(value), out),
+                c::Type::Str,
+            ));
+        }
+        if let Some(method) = self
+            .records
+            .owned_text
+            .validate_str_method(call, checked_cleanup)?
+        {
+            use owned_text::view::method::Method;
+            self.check_unwind_storage(call)?;
+            let [l::Operand::Move(input)] = call.call.args.as_slice() else {
+                unreachable!("checked scoped str method")
+            };
+            if !self.text_views.includes_method(input, &call.dest) {
+                return Err("str method requires a planned shared String view".into());
+            }
+            let (value, ty) = self.read_place(input, env, out)?;
+            let (operation, result) = match method {
+                Method::Trim => (c::Operation::StrTrim(value), c::Type::Str),
+                Method::IsEmpty => (c::Operation::StrIsEmpty(value), c::Type::Bool),
+            };
+            if ty != c::Type::Str || self.locate(&call.dest)?.2 != result {
+                return Err("str method source or destination type mismatch".into());
+            }
+            return Ok((self.push(operation, out), result));
+        }
+        if self
+            .records
+            .owned_text
+            .validate_from_str_call(call, checked_cleanup)?
+        {
             self.check_unwind_storage(call)?;
             let [argument] = call.call.args.as_slice() else {
                 return Err("String::from operand arity mismatch".into());
@@ -601,13 +1006,33 @@ impl Lower<'_> {
         if call.call.args.len() != signature.parameters.len() {
             return Err("LLBC call argument arity mismatch".into());
         }
+        if self.type_only
+            && let Some(transfer) = self.optional_call_move(call, signature)?
+        {
+            self.option_call_moves
+                .insert(std::ptr::from_ref(call), transfer);
+        }
+        let transfers_option = self
+            .option_call_moves
+            .contains_key(&std::ptr::from_ref(call));
         let arguments = call
             .call
             .args
             .iter()
             .zip(&signature.parameters)
-            .map(|(argument, expected)| {
-                let (value, actual) = self.operand(argument, env, out)?;
+            .enumerate()
+            .map(|(slot, (argument, expected))| {
+                let (value, actual) = if let Some(field) = self.option_captures.field(call, slot) {
+                    self.storage_read(field, env, out)?
+                        .ok_or("readonly Option requires checked private capture storage")?
+                } else if transfers_option
+                    && matches!(expected, c::Type::OptionalRecord(_))
+                    && let l::Operand::Move(place) = argument
+                {
+                    self.read_place(place, env, out)?
+                } else {
+                    self.operand(argument, env, out)?
+                };
                 if actual != *expected {
                     return Err("LLBC call argument type mismatch".into());
                 }
@@ -651,16 +1076,69 @@ impl Lower<'_> {
             return Ok((id, vec![], c::Type::UInt(c::UInt::U8)));
         }
         if let l::PlaceKind::Local(id) = p.kind
+            && self.text_views.loans.contains(&id)
+        {
+            if !matches!(p.ty.get(), l::Type::Ref(_, inner, l::Mutability::Shared)
+                if self.records.owned_text.is_string(inner.get()))
+                || self.locals.get(&id) != Some(&c::Type::String)
+            {
+                return Err("planned String loan type mismatch".into());
+            }
+            return Ok((id, vec![], c::Type::String));
+        }
+        if let l::PlaceKind::Local(id) = p.kind
             && self.vector_loans.locals.contains(&id)
         {
             let l::Type::Ref(_, inner, l::Mutability::Shared) = p.ty.get() else {
                 return Err("planned Vec loan type mismatch".into());
             };
-            let expected = self.records.ty(inner.get())?;
+            let expected = self
+                .vector_loans
+                .local_type(id, inner.get(), self.records)?;
             if self.locals.get(&id) != Some(&expected) {
                 return Err("planned Vec loan type mismatch".into());
             }
             return Ok((id, vec![], expected));
+        }
+        if let l::PlaceKind::Local(id) = p.kind
+            && self.vector_loans.private.element(id)
+        {
+            let l::Type::Ref(region, referent, l::Mutability::Shared) = p.ty.get() else {
+                return Err("private Vec element requires its checked readonly type".into());
+            };
+            let ty = self.records.ty(referent.get())?;
+            if !wire_views::body_region(region, self.body_regions)
+                || !matches!(ty, c::Type::Record(_))
+                || self.locals.get(&id) != Some(&ty)
+            {
+                return Err("private Vec element has a mismatched nominal layout".into());
+            }
+            return Ok((id, vec![], ty));
+        }
+        if let l::PlaceKind::Local(id) = p.kind
+            && let Some(element) = self.vector_loans.index.element_type(id)
+        {
+            if !matches!(p.ty.get(),l::Type::Ref(r,inner,l::Mutability::Shared)
+                if wire_views::body_region(r,self.body_regions)
+                    && matches!(inner.get(),l::Type::Adt(adt) if adt.id==element))
+            {
+                return Err("wire Vec element local requires its checked shared type".into());
+            }
+            return Ok((id, vec![], self.locals[&id]));
+        }
+        if let l::PlaceKind::Projection(reference, l::Projection::Deref) = &p.kind
+            && let l::PlaceKind::Local(id) = reference.kind
+            && (self.vector_loans.index.element_type(id).is_some()
+                || self.vector_loans.private.element(id))
+        {
+            if !matches!(reference.ty.get(), l::Type::Ref(_,inner,l::Mutability::Shared)
+                if wire_views::same_record(inner.get(),p.ty.get()))
+            {
+                return Err(
+                    "wire Vec element dereference requires the matched nominal type".into(),
+                );
+            }
+            return self.locate(reference);
         }
         let expected = self.records.ty(p.ty.get())?;
         match &p.kind {
@@ -709,12 +1187,31 @@ impl Lower<'_> {
             _ => Err("record frontend refuses references or unsupported projections".into()),
         }
     }
+    fn optional_snapshot_local(&self, place: &l::Place) -> Option<l::Id> {
+        let l::PlaceKind::Projection(base, l::Projection::Deref) = &place.kind else {
+            return None;
+        };
+        let l::PlaceKind::Local(local) = base.kind else {
+            return None;
+        };
+        (self.optional_parameters.contains(&local)
+            && self.records.ty(place.ty.get())
+                == Ok(c::Type::Option(c::OptionPayload::UInt(c::UInt::U32))))
+        .then_some(local)
+    }
+
     fn read_place(
         &mut self,
         p: &l::Place,
         env: &Env,
         out: &mut Vec<c::Instruction>,
     ) -> Result<(c::ValueId, c::Type)> {
+        if let Some(local) = self.optional_snapshot_local(p) {
+            return env
+                .get(&local)
+                .copied()
+                .ok_or_else(|| "uninitialized readonly Option parameter".into());
+        }
         if let Some(value) = self.storage_read(p, env, out)? {
             return Ok(value);
         }
@@ -726,16 +1223,10 @@ impl Lower<'_> {
             let [field] = path.as_slice() else {
                 return Err("nested wire record reads require a separate checked view".into());
             };
-            let capability = *self
-                .records
-                .wire_fields
-                .get(&(record, *field))
-                .ok_or("unsupported wire record field layout")?;
-            let read = c::Operation::HostCall {
-                capability,
-                arguments: vec![value],
-            };
-            return Ok((self.push(read, out), ty));
+            if matches!(ty, c::Type::Vector(_)) {
+                return Err("wire Vec field requires a planned length loan".into());
+            }
+            return self.read_wire_field(record, *field, value, ty, out);
         }
         for field in path {
             value = self.push(
@@ -748,6 +1239,162 @@ impl Lower<'_> {
         }
         Ok((value, ty))
     }
+    fn assign(
+        &mut self,
+        destination: &l::Place,
+        rvalue: &l::Rvalue,
+        member_move: Option<l::Id>,
+        env: &mut Env,
+        out: &mut Vec<c::Instruction>,
+    ) -> Result<()> {
+        if let Some(transfer) = self.optional_local_move(destination, rvalue)? {
+            let &(value, ty) = env
+                .get(&transfer.source)
+                .ok_or("private Option record move requires a live source")?;
+            if ty != transfer.ty {
+                return Err("private Option record move has an inconsistent source value".into());
+            }
+            if !self.type_only {
+                if env.contains_key(&transfer.destination) {
+                    return Err(optional_records::LIVE_DESTINATION.into());
+                }
+                env.remove(&transfer.source);
+            }
+            env.insert(transfer.destination, (value, ty));
+            return Ok(());
+        }
+        if self.storage_owned_return(destination, rvalue, env, out)? {
+            return Ok(());
+        }
+        let (value, ty) = self.rvalue(rvalue, member_move, env, out)?;
+        if !self.type_only {
+            match rvalue {
+                l::Rvalue::Use(operand, _) | l::Rvalue::UnaryOp(_, operand) => {
+                    self.consume_enum_moves(std::slice::from_ref(operand), env)?;
+                    self.consume_traversal_moves(std::slice::from_ref(operand), env)?;
+                }
+                l::Rvalue::Aggregate(_, operands) => {
+                    self.consume_enum_moves(operands, env)?;
+                    self.consume_traversal_moves(operands, env)?;
+                }
+                _ => {}
+            }
+        }
+        if !self.type_only
+            && let Some(source) = member_move
+            && env.remove(&source).is_none()
+        {
+            return Err("wire accumulator member move requires a live source".into());
+        }
+        self.write_place(destination, value, ty, env, out)
+    }
+    fn read_wire_field(
+        &mut self,
+        record: c::RecordId,
+        field: usize,
+        receiver: c::ValueId,
+        ty: c::Type,
+        out: &mut Vec<c::Instruction>,
+    ) -> Result<(c::ValueId, c::Type)> {
+        let capability = *self
+            .records
+            .wire_fields
+            .get(&(record, field))
+            .ok_or("unsupported wire record field layout")?;
+        let read = c::Operation::HostCall {
+            capability,
+            arguments: vec![receiver],
+        };
+        Ok((self.push(read, out), ty))
+    }
+
+    fn capture_private_vector(
+        &mut self,
+        place: &l::Place,
+        env: &Env,
+        out: &mut Vec<c::Instruction>,
+    ) -> Result<(c::ValueId, c::Type)> {
+        if let Some((owner, field)) = self.vector_loans.private.owned_input {
+            let l::PlaceKind::Projection(base, l::Projection::Field(None, ordinal)) = &place.kind
+            else {
+                return Err("private Vec capture requires its checked owned field".into());
+            };
+            if *ordinal != field || !matches!(base.kind, l::PlaceKind::Local(id) if id == owner) {
+                return Err("private Vec capture lost its checked owned local".into());
+            }
+            let (value, ty) = self.read_place(place, env, out)?;
+            if !matches!(ty, c::Type::Vector(c::VectorElement::Record(_))) {
+                return Err("private owned Vec capture requires its nominal element type".into());
+            }
+            return Ok((value, ty));
+        }
+        let Some((owner, field)) = self.vector_loans.private.input else {
+            return Err("missing private vector input".into());
+        };
+        let l::PlaceKind::Projection(base, l::Projection::Field(None, ordinal)) = &place.kind
+        else {
+            return Err("private Vec capture requires its checked field".into());
+        };
+        let l::PlaceKind::Projection(receiver, l::Projection::Deref) = &base.kind else {
+            return Err("private Vec capture requires inherited readonly storage".into());
+        };
+        let Some(&(
+            value,
+            c::Type::RecordRef {
+                record,
+                access: c::RecordAccess::ReadOnly,
+            },
+        )) = env.get(&owner)
+        else {
+            return Err("private Vec capture requires initialized readonly storage".into());
+        };
+        let ty = self.records.ty(place.ty.get())?;
+        if owner == 0
+            || *ordinal != field
+            || !matches!(receiver.kind, l::PlaceKind::Local(actual) if actual == owner)
+            || self.records.ty(base.ty.get())? != c::Type::Record(record)
+            || !matches!(ty, c::Type::Vector(c::VectorElement::Record(_)))
+            || self
+                .records
+                .layouts
+                .get(record.0)
+                .and_then(|layout| layout.fields.get(field))
+                .map(|f| f.ty)
+                != Some(ty)
+        {
+            return Err("private Vec capture field or nominal type mismatch".into());
+        }
+        Ok((
+            self.push(
+                c::Operation::RecordRead {
+                    record: value,
+                    field,
+                },
+                out,
+            ),
+            ty,
+        ))
+    }
+
+    fn capture_wire_vector(
+        &mut self,
+        place: &l::Place,
+        env: &Env,
+        out: &mut Vec<c::Instruction>,
+    ) -> Result<(c::ValueId, c::Type)> {
+        let (root, path, owned) = self.locate(place)?;
+        let [field] = path.as_slice() else {
+            return Err("wire Vec field requires one checked field".into());
+        };
+        let Some(&(value, c::Type::WireRecord(record))) = env.get(&root) else {
+            return Err("wire Vec field requires an initialized checked record".into());
+        };
+        let c::Type::Vector(c::VectorElement::Record(element)) = owned else {
+            return Err("wire vectors require nominal record elements".into());
+        };
+        self.read_wire_field(record, *field, value, c::Type::WireVector(element), out)
+    }
+
     fn write_place(
         &mut self,
         p: &l::Place,
@@ -831,22 +1478,31 @@ impl Lower<'_> {
         {
             return Err("host call operand arity or destination type mismatch".into());
         }
-        let arguments = call
-            .call
-            .args
-            .iter()
-            .zip(&signature.parameters)
-            .map(|(operand, &expected)| {
-                if expected == c::Type::Str {
-                    host_calls::check_text_operand(operand, self.body_regions)?;
-                }
-                let (value, actual) = self.operand(operand, env, out)?;
-                if actual != expected {
-                    return Err("host call operand type mismatch".into());
-                }
-                Ok(value)
-            })
-            .collect::<Result<_>>()?;
+        let arguments =
+            call.call
+                .args
+                .iter()
+                .zip(&signature.parameters)
+                .enumerate()
+                .map(|(slot, (operand, &expected))| {
+                    if expected == c::Type::Str {
+                        host_calls::check_text_operand(operand, self.body_regions)?;
+                    }
+                    let (value, actual) = if matches!(expected, c::Type::Record(_)) {
+                        let owner =
+                            self.fresh_records.owner(call).filter(|_| slot == 1).ok_or(
+                                "owned host input requires its checked fresh source record",
+                            )?;
+                        self.read_place(owner, env, out)?
+                    } else {
+                        self.operand(operand, env, out)?
+                    };
+                    if actual != expected {
+                        return Err("host call operand type mismatch".into());
+                    }
+                    Ok(value)
+                })
+                .collect::<Result<_>>()?;
         let value = self.push(
             c::Operation::HostCall {
                 capability: signature.capability,
@@ -875,6 +1531,22 @@ impl Lower<'_> {
         match o {
             l::Operand::Copy(p, _) | l::Operand::Move(p) => {
                 if let l::Type::Adt(adt) = p.ty.get()
+                    && self.records.enums.is_candidate(adt)
+                    && !self.records.enums.checked_copy_layout(adt)?
+                {
+                    match o {
+                        l::Operand::Copy(..) => {
+                            return Err("source Copy requires a fieldless enum Copy witness".into());
+                        }
+                        l::Operand::Move(_) if !matches!(p.kind, l::PlaceKind::Local(_)) => {
+                            return Err(
+                                "move-only fieldless enum requires a direct local operand".into()
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                if let l::Type::Adt(adt) = p.ty.get()
                     && self.records.is_optional(adt)
                     && !self.records.copyable_option(adt)?
                 {
@@ -886,12 +1558,15 @@ impl Lower<'_> {
                 {
                     return Err("copies of records are outside the admitted source subset".into());
                 }
-                if self.records.owned_text.is_string(p.ty.get()) {
+                if self.records.owned_text.is_string(p.ty.get())
+                    && !self.vector_loans.private.transfers(o)
+                {
                     // The constructor can produce a return value. Source moves
                     // still require validation against initialization and drops.
                     return Err("owned String operands require source move analysis".into());
                 }
                 if self.records.vectors.element(p.ty.get())?.is_some()
+                    && !self.vector_loans.private.transfers(o)
                     && !matches!((o,&p.kind),(l::Operand::Move(_),l::PlaceKind::Local(id)) if self.moved_vectors.contains(*id))
                 {
                     return Err("owned Vec operands require source move analysis".into());
@@ -909,13 +1584,45 @@ impl Lower<'_> {
     fn rvalue(
         &mut self,
         r: &l::Rvalue,
+        member_move: Option<l::Id>,
         env: &Env,
         out: &mut Vec<c::Instruction>,
     ) -> Result<(c::ValueId, c::Type)> {
         match r {
+            l::Rvalue::Ref(b) if self.records.owned_text.is_string(b.place.ty.get()) => {
+                self.read_place(&b.place, env, out)
+            }
+            l::Rvalue::Ref(b) if self.vector_loans.private.forwards(b) => {
+                let (value, ty) = self.read_place(&b.place, env, out)?;
+                let c::Type::Record(record) = ty else {
+                    return Err("private Vec forwarding requires its indexed record value".into());
+                };
+                let access = c::RecordAccess::ReadOnly;
+                Ok((
+                    self.push(c::Operation::RecordAllocate { value, access }, out),
+                    c::Type::RecordRef { record, access },
+                ))
+            }
+            l::Rvalue::Ref(b) if self.vector_loans.private.capture(b) => {
+                self.capture_private_vector(&b.place, env, out)
+            }
+            l::Rvalue::Ref(b)
+                if self.vector_loans.private.reborrow(b)
+                    || self.vector_loans.index.is_reborrow(b) =>
+            {
+                wire_views::check_borrow(b)?;
+                self.read_place(&b.place, env, out)
+            }
             l::Rvalue::Ref(b) if self.records.is_wire(b.place.ty.get()) => {
                 wire_views::check_borrow(b)?;
                 self.read_place(&b.place, env, out)
+            }
+            l::Rvalue::Ref(b)
+                if self.records.vectors.element(b.place.ty.get())?.is_some()
+                    && vectors::length::wire_field(&b.place, self.records, self.body_regions)? =>
+            {
+                vectors::length::check_borrow(b, self.records)?;
+                self.capture_wire_vector(&b.place, env, out)
             }
             l::Rvalue::Ref(b)
                 if self.storage_plan.is_some()
@@ -923,7 +1630,6 @@ impl Lower<'_> {
             {
                 self.storage_borrow(b, env, out)
             }
-
             l::Rvalue::Ref(b) if self.records.shared_profile.is_some() => {
                 if self.records.vectors.element(b.place.ty.get())?.is_some() {
                     vectors::length::check_borrow(b, self.records)?;
@@ -1037,7 +1743,15 @@ impl Lower<'_> {
                     .iter()
                     .zip(fields)
                     .map(|(operand, field)| {
-                        let (value, ty) = self.operand(operand, env, out)?;
+                        let (value, ty) = match (field.ty, operand) {
+                            (c::Type::String, l::Operand::Move(place))
+                                if matches!(place.kind, l::PlaceKind::Local(id)
+                                    if member_move == Some(id)) =>
+                            {
+                                self.read_place(place, env, out)?
+                            }
+                            _ => self.operand(operand, env, out)?,
+                        };
                         if ty != field.ty {
                             return Err("LLBC record aggregate field type mismatch".into());
                         }
@@ -1295,7 +2009,49 @@ impl Lower<'_> {
         if !self.moved_vectors.contains(id) && !self.option_drops.is_elidable_drop(statement) {
             return Err("conditional Vec drop is not proved vacuous after one record move".into());
         }
+        if !self.type_only
+            && self.vector_loans.private.vacated_drop(statement)
+            && env.contains_key(&id)
+        {
+            return Err("bounded traversal drop still owns its source value".into());
+        }
         env.remove(&id);
+        Ok(())
+    }
+
+    fn consume_traversal_moves(&self, operands: &[l::Operand], env: &mut Env) -> Result<()> {
+        for operand in operands {
+            if self.vector_loans.private.transfers(operand) {
+                let l::Operand::Move(l::Place {
+                    kind: l::PlaceKind::Local(id),
+                    ..
+                }) = operand
+                else {
+                    return Err("bounded traversal requires a direct local move".into());
+                };
+                if env.remove(id).is_none() {
+                    return Err("bounded traversal move requires initialized ownership".into());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn consume_enum_moves(&self, operands: &[l::Operand], env: &mut Env) -> Result<()> {
+        for operand in operands {
+            if let l::Operand::Move(place) = operand
+                && let l::Type::Adt(adt) = place.ty.get()
+                && self.records.enums.is_candidate(adt)
+                && !self.records.enums.checked_copy_layout(adt)?
+            {
+                let l::PlaceKind::Local(id) = place.kind else {
+                    return Err("move-only fieldless enum requires a direct local operand".into());
+                };
+                if env.remove(&id).is_none() {
+                    return Err("move-only fieldless enum requires a live owned local".into());
+                }
+            }
+        }
         Ok(())
     }
     fn effect(
@@ -1305,6 +2061,8 @@ impl Lower<'_> {
         out: &mut Vec<c::Instruction>,
     ) -> Result<()> {
         match &s.kind {
+            l::StatementKind::PlaceMention(_)
+                if self.option_captures.erases(s) || self.option_drops.traversal_mention(s) => {}
             l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id) => {
                 if !self.locals.contains_key(id) {
                     return Err("unknown storage local".into());
@@ -1321,20 +2079,60 @@ impl Lower<'_> {
                     }
                 }
             }
-            l::StatementKind::Assign(..) if self.vector_appends.is_reservation(s) => {}
+            l::StatementKind::Assign(..)
+                if self.vector_appends.is_reservation(s)
+                    || self.option_captures.erases(s)
+                    || self.fresh_records.assignment(s) => {}
             l::StatementKind::Assign(place, value) => {
-                let (v, t) = self.rvalue(value, env, out)?;
-                self.write_place(place, v, t, env, out)?;
+                self.assign(
+                    place,
+                    value,
+                    self.vector_loans.wire_member_move(s),
+                    env,
+                    out,
+                )?;
             }
+            l::StatementKind::Call(call) if self.records.literal_panic.constructor(call) => {}
             l::StatementKind::Call(call) => {
                 if self.vector_append_effect(call, env, out)? {
                     return Ok(());
                 }
                 let (value, result) = self.call(call, env, out)?;
+                if self.option_drops.traversal_clone(call) {
+                    let [l::Operand::Move(place)] = call.call.args.as_slice() else {
+                        return Err("private clone requires its original readonly argument".into());
+                    };
+                    let l::PlaceKind::Local(local) = place.kind else {
+                        return Err("private clone requires its original local loan".into());
+                    };
+                    env.remove(&local)
+                        .ok_or("private clone requires a live row loan")?;
+                    self.write_place(&call.dest, value, result, env, out)?;
+                    return Ok(());
+                }
+                self.consume_enum_moves(&call.call.args, env)?;
+                if let Some(transfer) = self.option_call_moves.get(&std::ptr::from_ref(call)) {
+                    for source in &transfer.sources {
+                        env.remove(source);
+                    }
+                    if transfer
+                        .destination
+                        .is_some_and(|destination| env.contains_key(&destination))
+                    {
+                        return Err(optional_records::LIVE_DESTINATION.into());
+                    }
+                }
                 self.write_place(&call.dest, value, result, env, out)?;
                 if self.storage_plan.is_some() {
-                    for argument in &call.call.args {
+                    for (slot, argument) in call.call.args.iter().enumerate() {
+                        if self.option_captures.field(call, slot).is_some() {
+                            continue;
+                        }
                         if let l::Operand::Move(place) = argument
+                            && !matches!(place.kind, l::PlaceKind::Local(id)
+                                if self.text_views.loans.contains(&id)
+                                    || self.fresh_records.marker(id)
+                                    || self.vector_loans.private.vector_loans.contains(&id))
                             && matches!(self.records.ty(place.ty.get())?, c::Type::RecordRef { .. })
                         {
                             let l::PlaceKind::Local(id) = place.kind else {
@@ -1366,10 +2164,18 @@ impl Lower<'_> {
                 | l::StatementKind::Assign(..)
                 | l::StatementKind::Drop { .. }
                 | l::StatementKind::Call(_) => self.effect(s, &mut env, &mut out)?,
+                l::StatementKind::PlaceMention(_)
+                    if self.option_captures.erases(s) || self.option_drops.traversal_mention(s) =>
+                {
+                    self.effect(s, &mut env, &mut out)?;
+                }
                 l::StatementKind::Switch(switch) => {
-                    let l::Scrutinee::Value(scrutinee) = &switch.data.scrutinee else {
+                    let enum_plan = self.enum_dispatch_plan(switch)?;
+                    if matches!(switch.data.scrutinee, l::Scrutinee::Discriminant(_))
+                        && enum_plan.is_none()
+                    {
                         let plan = self.optional_match(switch)?;
-                        let (option, _) = self.read_place(plan.option, &env, &mut out)?;
+                        let (option, option_type) = self.read_place(plan.option, &env, &mut out)?;
                         let suffix = &sequence[position + 1..];
                         let none_sequence = plan
                             .none
@@ -1378,7 +2184,9 @@ impl Lower<'_> {
                             .chain(suffix.iter().copied())
                             .collect();
                         let none = self.child(none_sequence, &env)?;
-                        env.remove(&plan.option_local);
+                        if option_type != c::Type::Option(c::OptionPayload::UInt(c::UInt::U32)) {
+                            env.remove(&plan.option_local);
+                        }
                         let some_sequence =
                             plan.some.iter().chain(suffix.iter().copied()).collect();
                         let some =
@@ -1389,9 +2197,13 @@ impl Lower<'_> {
                             terminator: c::Terminator::MatchOptionalRecord { option, some, none },
                         });
                         return Ok(());
+                    }
+                    let (condition, ty) = self.switch_subject(switch, &env, &mut out)?;
+                    let dispatch = match enum_plan {
+                        Some(plan) => plan,
+                        None => switch_plan::validate(switch, ty)?,
                     };
-                    let (condition, t) = self.operand(scrutinee, &env, &mut out)?;
-                    let arms = match switch_plan::validate(switch, t)? {
+                    let arms = match dispatch {
                         plan @ switch_plan::SwitchPlan::Unsigned { .. } => {
                             return self.integer_switch(
                                 switch,
@@ -1427,6 +2239,14 @@ impl Lower<'_> {
                     });
                     return Ok(());
                 }
+                l::StatementKind::Panic(panic) if self.records.literal_panic.panic(panic) => {
+                    self.blocks[index] = Some(c::Block {
+                        parameters,
+                        instructions: out,
+                        terminator: c::Terminator::Trap(c::Trap::Explicit),
+                    });
+                    return Ok(());
+                }
                 l::StatementKind::Return => {
                     let result = env.get(&0).ok_or("uninitialized return local")?.0;
                     self.blocks[index] = Some(c::Block {
@@ -1451,6 +2271,7 @@ pub(crate) fn scan(block: &l::Block) -> Result<()> {
         &RecordContext::default(),
         &optional_drops::Plan::default(),
         false,
+        None,
     )
 }
 pub(crate) fn scan_with(
@@ -1458,18 +2279,38 @@ pub(crate) fn scan_with(
     records: &RecordContext<'_>,
     option_drops: &optional_drops::Plan,
     storage: bool,
+    wire_index: Option<&vectors::index::Plan>,
 ) -> Result<()> {
-    scan_with_vector_appends(block, records, option_drops, storage, &Default::default())
+    scan_with_sites(
+        block,
+        records,
+        option_drops,
+        storage,
+        SourceSites {
+            appends: &Default::default(),
+            option_captures: &Default::default(),
+            fresh_records: &Default::default(),
+        },
+        wire_index,
+    )
 }
 
-pub(crate) fn scan_with_vector_appends(
+#[derive(Clone, Copy)]
+pub(crate) struct SourceSites<'plan, 'body> {
+    pub(crate) appends: &'plan vector_appends::Sites<'body>,
+    pub(crate) option_captures: &'plan readonly_option::Captures<'body>,
+    pub(crate) fresh_records: &'plan fresh_host_records::Bound<'body>,
+}
+
+pub(crate) fn scan_with_sites(
     block: &l::Block,
     records: &RecordContext<'_>,
     option_drops: &optional_drops::Plan,
     storage: bool,
-    appends: &vector_appends::Sites<'_>,
+    sites: SourceSites<'_, '_>,
+    wire_index: Option<&vectors::index::Plan>,
 ) -> Result<()> {
-    scan_at(block, 0, records, option_drops, storage, appends)
+    scan_at(block, 0, records, option_drops, storage, sites, wire_index)
 }
 fn scan_at(
     block: &l::Block,
@@ -1477,7 +2318,8 @@ fn scan_at(
     records: &RecordContext<'_>,
     option_drops: &optional_drops::Plan,
     storage: bool,
-    appends: &vector_appends::Sites<'_>,
+    sites: SourceSites<'_, '_>,
+    wire_index: Option<&vectors::index::Plan>,
 ) -> Result<()> {
     let intrinsics = &records.byte_intrinsics;
     let mut returned = false;
@@ -1494,6 +2336,9 @@ fn scan_at(
             l::StatementKind::StorageLive(_)
             | l::StatementKind::StorageDead(_)
             | l::StatementKind::Borrowck(l::Borrowck::FakeRead(_)) => {}
+            l::StatementKind::PlaceMention(_)
+                if sites.option_captures.erases(statement)
+                    || option_drops.traversal_mention(statement) => {}
             l::StatementKind::Assign(
                 _,
                 l::Rvalue::Aggregate(l::Aggregate::Adt(adt, None, None), values),
@@ -1536,10 +2381,27 @@ fn scan_at(
             ) => {}
             l::StatementKind::Switch(switch) => {
                 for branch in &switch.branches {
-                    scan_at(branch, depth, records, option_drops, storage, appends)?;
+                    scan_at(
+                        branch,
+                        depth,
+                        records,
+                        option_drops,
+                        storage,
+                        sites,
+                        wire_index,
+                    )?;
                 }
             }
-            l::StatementKind::Assign(..) if appends.is_reservation(statement) => {}
+            l::StatementKind::Assign(..)
+                if sites.appends.is_reservation(statement)
+                    || sites.fresh_records.assignment(statement) => {}
+            l::StatementKind::Assign(_, l::Rvalue::Ref(b))
+                if records.owned_text.is_string(b.place.ty.get()) => {}
+            l::StatementKind::Assign(_, l::Rvalue::Ref(b))
+                if wire_index.is_some_and(|plan| plan.is_reborrow(b)) =>
+            {
+                wire_views::check_borrow(b)?;
+            }
             l::StatementKind::Assign(_, l::Rvalue::Ref(b)) if records.is_wire(b.place.ty.get()) => {
                 wire_views::check_borrow(b)?;
             }
@@ -1575,15 +2437,34 @@ fn scan_at(
                 || records
                     .vectors
                     .validate_drop_metadata(place, fn_ptr, kind)? => {}
-            l::StatementKind::Call(call) if appends.field(call).is_some() => {}
+            l::StatementKind::Call(call)
+                if sites.appends.field(call).is_some() || option_drops.traversal_clone(call) => {}
+            l::StatementKind::Call(call) if records.literal_panic.constructor(call) => {}
+            l::StatementKind::Call(call) if option_drops.host_text_target(call).is_some() => {}
             l::StatementKind::Call(call) => {
                 if !records.vectors.validate_len_call(call)?
+                    && !records.vectors.validate_wire_index(call)?
                     && !records
                         .vectors
                         .validate_new_call(call, option_drops.call_has_elidable_cleanup(call))?
-                    && !records.owned_text.validate_from_str_call(call)?
+                    && !records.owned_text.validate_from_str_call(
+                        call,
+                        option_drops.call_has_elidable_cleanup(call),
+                    )?
+                    && !records
+                        .owned_text
+                        .validate_as_str_call(call, option_drops.call_has_elidable_cleanup(call))?
+                    && records
+                        .owned_text
+                        .validate_str_method(call, option_drops.call_has_elidable_cleanup(call))?
+                        .is_none()
                     && byte_slices::intrinsic(call, intrinsics)?.is_none()
-                    && host_calls::target(call, records)?.is_none()
+                    && host_calls::target_with_cleanup(
+                        call,
+                        records,
+                        sites.fresh_records.owner(call).is_some(),
+                    )?
+                    .is_none()
                 {
                     selected_call(
                         call,
@@ -1594,15 +2475,22 @@ fn scan_at(
                     )?;
                 }
             }
-            l::StatementKind::Loop(body) => {
-                scan_at(body, depth + 1, records, option_drops, storage, appends)?
-            }
+            l::StatementKind::Loop(body) => scan_at(
+                body,
+                depth + 1,
+                records,
+                option_drops,
+                storage,
+                sites,
+                wire_index,
+            )?,
             l::StatementKind::Break(level) | l::StatementKind::Continue(level) => {
                 if *level >= depth {
                     return Err("loop jump has no target".into());
                 }
                 returned = true;
             }
+            l::StatementKind::Panic(panic) if records.literal_panic.panic(panic) => returned = true,
             l::StatementKind::Return => returned = true,
             _ => return Err("scalar Core refuses statement/effect".into()),
         }
@@ -1666,6 +2554,12 @@ mod dispatch_tests {
             slice_plan: byte_slices::Plan::default(),
             vector_loans: Default::default(),
             vector_appends: Default::default(),
+            option_captures: Default::default(),
+            option_call_moves: Default::default(),
+            option_source_locals: Default::default(),
+            fresh_records: Default::default(),
+            optional_parameters: Default::default(),
+            text_views: Default::default(),
             moved_vectors: moved_vectors::Plan::default(),
             option_drops: optional_drops::Plan::default(),
             calls: &BTreeMap::new(),

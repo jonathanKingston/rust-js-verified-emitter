@@ -94,6 +94,22 @@ impl OptionPayload {
 /// Maximum length of an owned vector produced by shared append.
 pub const VECTOR_APPEND_MAX_LENGTH: u32 = u32::MAX;
 
+/// Inclusive Unicode White_Space ranges used by Rust's `char::is_whitespace`.
+/// All admitted whitespace scalars fit in one UTF-16 code unit. The JS target
+/// uses these ranges and tests the complete alphabet against native Rust.
+pub const RUST_WHITE_SPACE_RANGES: [(char, char); 10] = [
+    ('\u{0009}', '\u{000D}'),
+    ('\u{0020}', '\u{0020}'),
+    ('\u{0085}', '\u{0085}'),
+    ('\u{00A0}', '\u{00A0}'),
+    ('\u{1680}', '\u{1680}'),
+    ('\u{2000}', '\u{200A}'),
+    ('\u{2028}', '\u{2029}'),
+    ('\u{202F}', '\u{202F}'),
+    ('\u{205F}', '\u{205F}'),
+    ('\u{3000}', '\u{3000}'),
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Type {
     Array {
@@ -269,6 +285,7 @@ pub enum Comparison {
 pub enum Trap {
     IndexOutOfBounds,
     Overflow,
+    VectorCapacity,
     Underflow,
     DivisionByZero,
     Explicit,
@@ -284,6 +301,11 @@ pub enum Operation {
     VectorEmpty(VectorElement),
     /// Number of elements of an already validated owned vector.
     VectorLength(ValueId),
+    /// Bounds-checked value read of an owned immutable vector.
+    VectorIndex {
+        vector: ValueId,
+        index: ValueId,
+    },
     /// Observe the current length of a captured host array.
     WireVectorLength(ValueId),
     /// Check the current length against the full-width index, then read the element.
@@ -295,6 +317,12 @@ pub enum Operation {
     /// vector stays unchanged. Owned append results are capped at the maximum
     /// length representable by a dense array in the shared JS backend.
     VectorAppend {
+        vector: ValueId,
+        value: ValueId,
+    },
+    /// The same value operation, with a distinct failure at the array limit.
+    /// Frontends use this when the source boundary exposes array capacity.
+    VectorAppendWithCapacityTrap {
         vector: ValueId,
         value: ValueId,
     },
@@ -320,6 +348,10 @@ pub enum Operation {
         index: ValueId,
         value: ValueId,
     },
+    /// Borrow the substring with Rust's Unicode whitespace removed at both edges.
+    StrTrim(ValueId),
+    /// Check whether the borrowed UTF-8 contents are empty.
+    StrIsEmpty(ValueId),
     ByteSliceLength(ValueId),
     ByteSliceGet {
         slice: ValueId,
@@ -771,6 +803,13 @@ fn operation_type(
             }
             Type::UInt(UInt::Usize)
         }
+        Operation::VectorIndex { vector, index } => {
+            let Type::Vector(element) = lookup(local, vector)? else {
+                return Err(ValidationError::ExpectedVector(vector));
+            };
+            expect(local, index, Type::UInt(UInt::Usize))?;
+            element.ty()
+        }
         Operation::WireVectorLength(vector) => {
             if !matches!(lookup(local, vector)?, Type::WireVector(_)) {
                 return Err(ValidationError::ExpectedWireVector(vector));
@@ -789,7 +828,8 @@ fn operation_type(
             let ty = lookup(local, value)?;
             Type::Option(OptionPayload::of(ty).ok_or(ValidationError::OptionPayload(value))?)
         }
-        Operation::VectorAppend { vector, value } => {
+        Operation::VectorAppend { vector, value }
+        | Operation::VectorAppendWithCapacityTrap { vector, value } => {
             let Type::Vector(element) = lookup(local, vector)? else {
                 return Err(ValidationError::ExpectedVector(vector));
             };
@@ -841,6 +881,14 @@ fn operation_type(
             expect(local, index, Type::UInt(UInt::Usize))?;
             expect(local, value, Type::UInt(element))?;
             Type::Array { element, length }
+        }
+        Operation::StrTrim(view) => {
+            expect(local, view, Type::Str)?;
+            Type::Str
+        }
+        Operation::StrIsEmpty(view) => {
+            expect(local, view, Type::Str)?;
+            Type::Bool
         }
         Operation::ByteSliceLength(slice) => {
             expect(local, slice, Type::ByteSlice)?;
@@ -1551,6 +1599,17 @@ fn evaluate(
                 value: elements.len() as u64,
             }
         }
+        Operation::VectorIndex { vector, index } => {
+            let Value::Vector { elements, .. } = &values[&vector] else {
+                unreachable!("validated vector operand");
+            };
+            let index = integer(&values[&index]);
+            if index >= elements.len() as u128 {
+                return Err(Trap::IndexOutOfBounds);
+            }
+            // The full-width comparison makes the native index conversion lossless.
+            elements[index as usize].clone()
+        }
         Operation::OptionNone(payload) => Value::Option {
             payload,
             value: None,
@@ -1562,12 +1621,17 @@ fn evaluate(
                 value: Some(Arc::new(value)),
             }
         }
-        Operation::VectorAppend { vector, value } => {
+        Operation::VectorAppend { vector, value }
+        | Operation::VectorAppendWithCapacityTrap { vector, value } => {
             let Value::Vector { element, elements } = &values[&vector] else {
                 unreachable!("validated vector operand");
             };
             if elements.len() as u128 >= u128::from(VECTOR_APPEND_MAX_LENGTH) {
-                return Err(Trap::Overflow);
+                let trap = match op {
+                    Operation::VectorAppendWithCapacityTrap { .. } => Trap::VectorCapacity,
+                    _ => Trap::Overflow,
+                };
+                return Err(trap);
             }
             let mut result = elements.to_vec();
             result.push(values[&value].clone());
@@ -1613,6 +1677,18 @@ fn evaluate(
                 unreachable!("validated owned string");
             };
             Value::Str(Arc::clone(contents))
+        }
+        Operation::StrTrim(view) => {
+            let Value::Str(contents) = &values[&view] else {
+                unreachable!("validated UTF-8 view");
+            };
+            Value::Str(contents.trim().into())
+        }
+        Operation::StrIsEmpty(view) => {
+            let Value::Str(contents) = &values[&view] else {
+                unreachable!("validated UTF-8 view");
+            };
+            Value::Bool(contents.is_empty())
         }
         Operation::ByteSliceLength(slice) => {
             let Value::ByteSlice(bytes) = &values[&slice] else {

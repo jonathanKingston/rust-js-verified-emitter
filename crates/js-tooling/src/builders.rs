@@ -224,7 +224,7 @@ enum StmtKind {
     RecordWrite(Symbol, u64, Expr),
     CheckedIndex(NumericIndex, Expr, u32),
     CheckedByteIndex(NumericIndex, Symbol, Expr),
-    CheckedWireArrayRead(Symbol, Symbol, Symbol),
+    CheckedArrayRead(Symbol, Symbol, Symbol),
     IndexedWrite(Symbol, NumericIndex, Expr),
     While(Expr, Vec<Stmt>),
     ForEachIndex(Symbol, NumericIndex, Vec<Stmt>),
@@ -236,6 +236,7 @@ enum StmtKind {
     Throw(Expr),
     Expression(Expr),
     RustPanic,
+    ArrayCapacityPanic,
     CheckUnsigned(Symbol, NumberAdmission),
     CheckUsizeBigInt(Symbol),
     CheckBool(Symbol),
@@ -306,6 +307,10 @@ impl Stmt {
     pub fn rust_panic() -> Self {
         Self(StmtKind::RustPanic)
     }
+    /// Raise the engine's native RangeError for an unrepresentable array length.
+    pub fn array_capacity_panic() -> Self {
+        Self(StmtKind::ArrayCapacityPanic)
+    }
     /// Evaluate source once, admit a primitive integer Number/BigInt in
     /// 0..upper_bound using full-width bounds, then normalize BigInt to Number.
     /// Invalid indices throw the fixed Rust panic without coercion. This binds
@@ -324,17 +329,21 @@ impl Stmt {
             source,
         ))
     }
-    /// Bind one element of a captured wire array after its ordinary length check.
-    /// Use captured immutable bindings for the array and a nonnegative integer
-    /// Number or BigInt index. The caller supplies the index representation fact.
-    /// The comparison observes `length` once and the lookup uses the original
-    /// index. Property observations can throw and retain their original effects.
-    pub fn checked_wire_array_read(destination: &Symbol, array: &Symbol, index: &Symbol) -> Self {
-        Self(StmtKind::CheckedWireArrayRead(
+    /// Bind one element of a captured array after its ordinary length check.
+    /// The caller establishes the array shape and nonnegative Number or BigInt
+    /// index. This compares against length before using the original full-width
+    /// index in one lookup. Property effects and exceptions retain their order.
+    pub fn checked_array_read(destination: &Symbol, array: &Symbol, index: &Symbol) -> Self {
+        Self(StmtKind::CheckedArrayRead(
             destination.clone(),
             array.clone(),
             index.clone(),
         ))
+    }
+    /// The caller establishes the wire array shape and index as for
+    /// [Self::checked_array_read].
+    pub fn checked_wire_array_read(destination: &Symbol, array: &Symbol, index: &Symbol) -> Self {
+        Self::checked_array_read(destination, array, index)
     }
     /// Write through a checked numeric token. The array binding need not be
     /// mutable: this changes a property, not the binding or token value.
@@ -359,7 +368,8 @@ impl Stmt {
     pub fn while_(test: Expr, body: Vec<Self>) -> Self {
         Self(StmtKind::While(test, body))
     }
-    /// Iterate numeric indices of a compiler-owned dense native array, binding
+    /// Iterate indices of a compiler-owned dense native array or a primitive
+    /// string (UTF-16 code units), binding
     /// the opaque token only within the loop body. The loop owns zero/increment;
     /// its counter is not exposed for assignment. Array shape/length and the
     /// absence of mutation during traversal are caller facts, not AST proofs.
@@ -867,7 +877,7 @@ fn checked_byte_index_statements(index: &NumericIndex, slice: &Symbol, source: E
     ]
 }
 
-fn checked_wire_array_read_statements(
+fn checked_array_read_statements(
     destination: &Symbol,
     array: &Symbol,
     index: &Symbol,
@@ -1024,7 +1034,7 @@ impl Validator<'_> {
                         in_function,
                     )?;
                 }
-                StmtKind::CheckedWireArrayRead(destination, array, index) => {
+                StmtKind::CheckedArrayRead(destination, array, index) => {
                     for operand in [array, index] {
                         self.owned(operand)?;
                         if self.mutable.contains(&operand.id) || self.imported.contains(&operand.id)
@@ -1033,7 +1043,7 @@ impl Validator<'_> {
                         }
                     }
                     self.statements(
-                        &checked_wire_array_read_statements(destination, array, index),
+                        &checked_array_read_statements(destination, array, index),
                         visible,
                         in_function,
                     )?;
@@ -1046,6 +1056,7 @@ impl Validator<'_> {
                     self.reference(&index.0, visible)?;
                     self.expr(value, visible)?;
                 }
+                StmtKind::ArrayCapacityPanic => {}
                 StmtKind::RustPanic => {
                     self.globals.insert("Error".into());
                 }
@@ -1327,9 +1338,9 @@ fn lower_statements<'a>(body: &[Stmt], ast: &AstBuilder<'a>) -> ArenaVec<'a, Sta
                     ast,
                 ));
             }
-            StmtKind::CheckedWireArrayRead(destination, array, index) => {
+            StmtKind::CheckedArrayRead(destination, array, index) => {
                 statements.extend(lower_statements(
-                    &checked_wire_array_read_statements(destination, array, index),
+                    &checked_array_read_statements(destination, array, index),
                     ast,
                 ));
             }
@@ -1343,13 +1354,30 @@ fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
         StmtKind::FunctionGroup(_)
         | StmtKind::CheckedIndex(..)
         | StmtKind::CheckedByteIndex(..)
-        | StmtKind::CheckedWireArrayRead(..) => {
+        | StmtKind::CheckedArrayRead(..) => {
             unreachable!("statement expansions are flattened before lowering")
         }
         StmtKind::CheckUnsigned(value, admission) => lower_check_unsigned(value, *admission, ast),
         StmtKind::CheckUsizeBigInt(value) => lower_check_usize_bigint(value, ast),
         StmtKind::CheckBool(value) => lower_check_bool(value, ast),
         StmtKind::CheckByteSlice(value) => lower_check_byte_slice(value, ast),
+        StmtKind::ArrayCapacityPanic => Statement::new_expression_statement(
+            SPAN,
+            Expression::new_assignment_expression(
+                SPAN,
+                oxc::syntax::operator::AssignmentOperator::Assign,
+                AssignmentTarget::new_static_member_expression(
+                    SPAN,
+                    lower_expr(&Expr::record(vec![]), ast),
+                    IdentifierName::new(SPAN, "length", ast),
+                    false,
+                    ast,
+                ),
+                Expression::new_numeric_literal(SPAN, f64::from(u32::MAX) + 1.0, None, ast),
+                ast,
+            ),
+            ast,
+        ),
         StmtKind::RustPanic => Statement::new_throw_statement(
             SPAN,
             Expression::new_new_expression(

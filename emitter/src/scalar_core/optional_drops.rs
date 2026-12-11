@@ -133,7 +133,7 @@ impl Intrinsics {
         Ok(())
     }
 
-    fn check_double_unwind(
+    pub(super) fn check_double_unwind(
         &self,
         cleanup: &Value,
         locals: &BTreeMap<l::Id, &l::Type>,
@@ -141,34 +141,45 @@ impl Intrinsics {
         let panic = self
             .panic_in_cleanup
             .ok_or("missing panic-in-cleanup provenance")?;
-        let expected = json!({"UnwindTerminate":["InCleanup",{"id":panic,
-            "generics":{"regions":[],"types":[],"const_generics":[],"trait_refs":[]}
-        }]});
-        let (last, prefix) = cleanup["statements"]
-            .as_array()
-            .and_then(|statements| statements.split_last())
-            .ok_or("missing known empty Option cleanup termination")?;
-        let mut dead = BTreeSet::new();
-        if last["kind"] != expected
-            || !prefix.iter().all(|statement| {
-                let kind = &statement["kind"];
-                kind.as_object().is_some_and(|kind| kind.len() == 1)
-                    && kind["StorageDead"]
-                        .as_u64()
-                        .and_then(|id| l::Id::try_from(id).ok())
-                        .is_some_and(|id| locals.contains_key(&id) && dead.insert(id))
-            })
-        {
-            return Err("known empty Option cleanup termination mismatch".into());
-        }
-        Ok(())
+        check_cleanup_termination(cleanup, locals, panic)
     }
+}
+
+pub(super) fn check_cleanup_termination(
+    cleanup: &Value,
+    locals: &BTreeMap<l::Id, &l::Type>,
+    panic: l::Id,
+) -> Result<()> {
+    let expected = json!({"UnwindTerminate":["InCleanup",{"id":panic,
+        "generics":{"regions":[],"types":[],"const_generics":[],"trait_refs":[]}
+    }]});
+    let (last, prefix) = cleanup["statements"]
+        .as_array()
+        .and_then(|statements| statements.split_last())
+        .ok_or("missing known empty Option cleanup termination")?;
+    let mut dead = BTreeSet::new();
+    if last["kind"] != expected
+        || !prefix.iter().all(|statement| {
+            let kind = &statement["kind"];
+            kind.as_object().is_some_and(|kind| kind.len() == 1)
+                && kind["StorageDead"]
+                    .as_u64()
+                    .and_then(|id| l::Id::try_from(id).ok())
+                    .is_some_and(|id| locals.contains_key(&id) && dead.insert(id))
+        })
+    {
+        return Err("known empty Option cleanup termination mismatch".into());
+    }
+    Ok(())
 }
 
 #[derive(Default)]
 pub(crate) struct Plan {
     calls: BTreeSet<*const l::CallStatement>,
     drops: BTreeSet<*const l::Statement>,
+    host_text_targets: BTreeMap<*const l::CallStatement, l::Id>,
+    traversal_mention: Option<*const l::Statement>,
+    traversal_clone: Option<*const l::CallStatement>,
 }
 
 type Empty<'a> = BTreeMap<l::Id, &'a l::Adt>;
@@ -212,7 +223,65 @@ impl Plan {
                 storage,
             )?;
         }
+        let (calls, drops) =
+            super::wire_drop::Cleanup::build(body, raw, records)?.into_quiet_sites();
+        plan.calls.extend(calls);
+        plan.drops.extend(drops);
         Ok(plan)
+    }
+
+    pub(crate) fn bind_fresh_record(&mut self, source: &super::fresh_host_records::Bound<'_>) {
+        let (calls, drops) = source.cleanup_sites();
+        self.calls.extend(calls);
+        self.drops.extend(drops);
+    }
+
+    pub(crate) fn bounded_traversal(
+        bound: &super::vectors::bounded_map::observations::Bound<'_>,
+    ) -> Self {
+        let mut plan = Self::default();
+        plan.bind_private_observations(bound);
+        plan
+    }
+
+    pub(crate) fn bind_private_observations(
+        &mut self,
+        bound: &super::vectors::bounded_map::observations::Bound<'_>,
+    ) {
+        self.calls
+            .extend(bound.quiet_calls.iter().map(|&call| ptr::from_ref(call)));
+        self.drops.extend(
+            bound
+                .vacated_drops
+                .iter()
+                .map(|&statement| ptr::from_ref(statement)),
+        );
+        if let Some(sites) = &bound.conditional {
+            self.traversal_mention = Some(ptr::from_ref(sites.mention));
+            self.traversal_clone = Some(ptr::from_ref(sites.clone_call));
+        }
+    }
+
+    pub(super) fn traversal_mention(&self, statement: &l::Statement) -> bool {
+        self.traversal_mention == Some(ptr::from_ref(statement))
+    }
+
+    pub(crate) fn traversal_clone(&self, call: &l::CallStatement) -> bool {
+        self.traversal_clone == Some(ptr::from_ref(call))
+    }
+
+    pub(crate) fn bind_host_text(
+        &mut self,
+        mut proof: super::owned_text::host_window::Plan,
+    ) -> super::owned_text::view::Plan {
+        self.drops.insert(proof.normal_drop);
+        self.calls.append(&mut proof.call_unwinds);
+        self.host_text_targets.append(&mut proof.host_targets);
+        proof.into_text_views()
+    }
+
+    pub(crate) fn host_text_target(&self, call: &l::CallStatement) -> Option<l::Id> {
+        self.host_text_targets.get(&ptr::from_ref(call)).copied()
     }
 
     pub(crate) fn call_has_elidable_cleanup(&self, call: &l::CallStatement) -> bool {
@@ -354,7 +423,11 @@ impl Plan {
                 _ => {}
             }
             let moved = if let l::StatementKind::Assign(destination, value) = &statement.kind {
-                witness.product_move(destination, value, original)?
+                let retired_owner = storage
+                    .and_then(|plan| plan.owned_return)
+                    .filter(|exit| exit.statement == position)
+                    .map(|exit| exit.owner);
+                witness.product_move(destination, value, original, retired_owner)?
             } else {
                 None
             };
@@ -415,7 +488,7 @@ pub(super) fn check_moved_vector_unwind(
     Err("conditional Vec drop requires an exact unwind resume".into())
 }
 
-fn borrowed_locals(block: &l::Block) -> BTreeSet<l::Id> {
+pub(super) fn borrowed_locals(block: &l::Block) -> BTreeSet<l::Id> {
     fn collect(block: &l::Block, found: &mut BTreeSet<l::Id>) {
         for statement in &block.statements {
             match &statement.kind {
@@ -476,6 +549,7 @@ impl Witness<'_, '_> {
         destination: &l::Place,
         value: &'a l::Rvalue,
         original: &Value,
+        retired_owner: Option<l::Id>,
     ) -> Result<Option<(l::Id, &'a l::Adt)>> {
         let (l::PlaceKind::Local(dest), l::Type::Adt(written)) =
             (&destination.kind, destination.ty.get())
@@ -487,7 +561,13 @@ impl Witness<'_, '_> {
         }
         let operands = match value {
             l::Rvalue::Use(operand @ l::Operand::Move(_), mode) if mode == "Yes" => {
-                return Ok(self.moved_product(*dest, operand, Some(written), original));
+                return Ok(self.moved_product(
+                    *dest,
+                    operand,
+                    Some(written),
+                    original,
+                    retired_owner,
+                ));
             }
             l::Rvalue::Aggregate(l::Aggregate::Adt(option, Some(SOME_TAG), None), fields)
                 if self.records.is_optional(option)
@@ -498,7 +578,7 @@ impl Witness<'_, '_> {
                 let Some(l::Type::Adt(expected)) = payload.as_ref().map(l::Untagged::get) else {
                     return Ok(None);
                 };
-                return Ok(self.moved_product(*dest, operand, Some(expected), original));
+                return Ok(self.moved_product(*dest, operand, Some(expected), original, None));
             }
             l::Rvalue::Aggregate(l::Aggregate::Adt(record, None, None), fields)
                 if record == written && record.builtin.is_none() =>
@@ -511,7 +591,7 @@ impl Witness<'_, '_> {
         // A unique Move of this whole local vacates it only on the normal edge.
         let mut moves = operands
             .iter()
-            .filter_map(|operand| self.moved_product(*dest, operand, None, original));
+            .filter_map(|operand| self.moved_product(*dest, operand, None, original, None));
         let first = moves.next();
         Ok(first.filter(|_| moves.next().is_none()))
     }
@@ -522,6 +602,7 @@ impl Witness<'_, '_> {
         operand: &'a l::Operand,
         expected: Option<&l::Adt>,
         original: &Value,
+        retired_owner: Option<l::Id>,
     ) -> Option<(l::Id, &'a l::Adt)> {
         let l::Operand::Move(source) = operand else {
             return None;
@@ -530,7 +611,7 @@ impl Witness<'_, '_> {
             return None;
         };
         (*id != dest
-            && !self.borrowed.contains(id)
+            && (!self.borrowed.contains(id) || retired_owner == Some(*id))
             && self.records.option_drops.products.contains_key(&adt.id)
             && expected.is_none_or(|ty| ty == adt)
             && self.local_type(*id, adt)

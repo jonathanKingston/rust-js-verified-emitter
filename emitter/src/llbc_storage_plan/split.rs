@@ -57,6 +57,7 @@ fn local_mentions(raw: &Value, locals: &mut BTreeSet<l::Id>, storage_markers: bo
 pub(super) struct Scope<'a> {
     pub(super) statements: &'a [l::Statement],
     pub(super) offset: usize,
+    pub(super) fallthrough: bool,
     pub(super) locals: BTreeMap<l::Id, Shape>,
     pub(super) inputs: BTreeSet<l::Id>,
     pub(super) field_types: FieldTypes<'a>,
@@ -69,7 +70,10 @@ impl<'a> Scope<'a> {
         start: Option<usize>,
         wire_records: &BTreeSet<l::Id>,
         field_types: FieldTypes<'a>,
+        hosted_text: Option<&HostedTextSuffix>,
+        erased_panic_locals: &BTreeSet<l::Id>,
     ) -> Result<Self> {
+        let start = start.or_else(|| hosted_text.map(|proof| proof.start));
         let mut inputs: BTreeSet<_> = (1..=body.locals.arg_count).collect();
         let mut selected = None;
         let offset = start.unwrap_or(0);
@@ -91,14 +95,30 @@ impl<'a> Scope<'a> {
             for statement in &originals[..offset] {
                 local_mentions(&statement["kind"], &mut prefix, false);
             }
-            for statement in &originals[offset..] {
-                local_mentions(&statement["kind"], &mut suffix, true);
-                local_mentions(&statement["kind"], &mut active_suffix, false);
+            for (position, statement) in (offset..).zip(&originals[offset..]) {
+                if hosted_text.is_some_and(|proof| proof.ignored.contains(&position)) {
+                    continue;
+                }
+                let kind = &statement["kind"];
+                if hosted_text.is_some_and(|proof| proof.call == position) {
+                    for key in ["call", "dest"] {
+                        local_mentions(&kind["Call"][key], &mut suffix, true);
+                        local_mentions(&kind["Call"][key], &mut active_suffix, false);
+                    }
+                } else {
+                    local_mentions(kind, &mut suffix, true);
+                    local_mentions(kind, &mut active_suffix, false);
+                }
             }
             for local in &body.locals.locals {
                 if prefix.contains(&local.index) && active_suffix.contains(&local.index) {
-                    let owned_value = match shape(local.ty.get()) {
+                    let owned_value = match shaped(local.ty.get(), field_types) {
                         Ok(Shape::Bool | Shape::U32) => true,
+                        Ok(Shape::Enum(_))
+                            if hosted_text.is_some_and(|proof| proof.enum_value == local.index) =>
+                        {
+                            true
+                        }
                         Ok(Shape::Record(id))
                             if !wire_records.contains(&id)
                                 && !body.body.statements[offset..].iter().any(|statement| {
@@ -133,6 +153,9 @@ impl<'a> Scope<'a> {
             if !indices.insert(local.index) {
                 return Err("duplicate local".into());
             }
+            if erased_panic_locals.contains(&local.index) {
+                continue;
+            }
             if selected
                 .as_ref()
                 .is_none_or(|selected| selected.contains(&local.index))
@@ -143,6 +166,7 @@ impl<'a> Scope<'a> {
         Ok(Self {
             statements: &body.body.statements[offset..],
             offset,
+            fallthrough: false,
             locals,
             inputs,
             field_types,

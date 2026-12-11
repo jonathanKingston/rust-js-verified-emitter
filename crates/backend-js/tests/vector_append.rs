@@ -27,11 +27,19 @@ fn append_function(element: VectorElement, argument: Type) -> Function {
 
 #[test]
 fn owned_append_retains_snapshot_and_public_vector_inputs_remain_refused() {
-    for profile in [PointerWidth::Bits32, PointerWidth::Bits64] {
+    for (profile, capacity_trap) in [PointerWidth::Bits32, PointerWidth::Bits64]
+        .into_iter()
+        .flat_map(|profile| [false, true].map(|capacity_trap| (profile, capacity_trap)))
+    {
         let element = VectorElement::UInt(UInt::U32);
-        let function = append_function(element, element.ty())
-            .validate(profile)
-            .unwrap();
+        let mut ir = append_function(element, element.ty());
+        if capacity_trap {
+            ir.blocks[0].instructions[0].operation = Operation::VectorAppendWithCapacityTrap {
+                vector: ValueId(0),
+                value: ValueId(1),
+            };
+        }
+        let function = ir.clone().validate(profile).unwrap();
         let n = |value| Value::UInt {
             ty: UInt::U32,
             value,
@@ -74,10 +82,29 @@ fn owned_append_retains_snapshot_and_public_vector_inputs_remain_refused() {
             // A synthetic trusted physical length covers the rejection before
             // traversal. No fixture allocates 2^32-1 Rust elements.
             const full = Object.freeze(new Array(0xffffffff));
-            assert.throws(() => append(full, 1), {name:'Error', message:'Rust panic'});
+            if (process.argv[1] === 'native') {
+                let observed;
+                try {
+                    new Array(0xffffffff).push(1);
+                } catch (error) {
+                    observed = error;
+                }
+                assert(observed instanceof RangeError);
+                assert.throws(() => append(full, 1), {
+                    name: observed.name, message: observed.message
+                });
+                assert.equal(Object.hasOwn(full, '4294967295'), false);
+            } else {
+                assert.throws(() => append(full, 1), {name:'Error', message:'Rust panic'});
+            }
         "#;
         let mut node = Command::new("node")
-            .args(["--input-type=module", "--eval", controls])
+            .args([
+                "--input-type=module",
+                "--eval",
+                controls,
+                if capacity_trap { "native" } else { "rust" },
+            ])
             .stdin(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -95,7 +122,7 @@ fn owned_append_retains_snapshot_and_public_vector_inputs_remain_refused() {
         );
 
         let unit = CompilationUnit::validate(
-            vec![append_function(element, element.ty())],
+            vec![ir],
             vec![Export {
                 name: "append".into(),
                 function: FunctionId(0),

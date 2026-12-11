@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { requireLeanRejection } from './lean_rejection.mjs';
+import { requireLeanRejection, requireProcessSuccess } from './lean_rejection.mjs';
 
 const [emitter, llbc, native, stage] = process.argv.slice(2);
 assert(emitter && llbc && native && stage, 'expected EMITTER INPUT.llbc NATIVE STAGE');
@@ -93,3 +93,34 @@ for (const [label, reason, mutate] of controls) {
   refuse(label, input, reason);
 }
 console.log('LLBC fieldless enums: fresh Rust/Oxc parity and seven exact refusals');
+
+
+select(['dispatch']);
+const dispatchFile = join(directory, 'dispatch.mjs');
+requireProcessSuccess(compile(llbc, dispatchFile), 'nominal enum dispatch');
+const nativeDispatch = spawnSync(native, ['dispatch'], {encoding: 'utf8'});
+requireProcessSuccess(nativeDispatch, 'native enum dispatch');
+const {dispatch} = await import(pathToFileURL(dispatchFile));
+assert.deepEqual([dispatch(0), dispatch(1), dispatch(0xffffffff)],
+  nativeDispatch.stdout.trim().split(' ').map(Number));
+
+for (const [label, reason, mutate] of [
+  ['foreign-discriminant', 'fieldless switch tag disagrees with its nominal subject',
+    data => { data.branches[0][0].Untagged.kind.Discriminant[0].id = 1000000; }],
+  ['bad-discriminant', 'unknown fieldless enum variant',
+    data => { data.branches[0][0].Untagged.kind.Discriminant[1] = 1000000; }],
+  ['missing-discriminant', 'fieldless switch fallback disagrees with its admitted tags',
+    data => { data.branches.pop(); data.fallback = null; }],
+]) {
+  const changed = structuredClone(source);
+  const declaration = changed.translated.fun_decls.find(function_ =>
+    function_?.item_meta.name.at(-1)?.Ident?.[0] === 'dispatch');
+  const data = declaration.body.Structured.body.statements.find(statement =>
+    statement.kind.Switch?.data?.scrutinee?.Discriminant).kind.Switch.data;
+  assert(data.branches.length >= 2);
+  mutate(data);
+  const input = join(directory, label + '.llbc');
+  writeFileSync(input, JSON.stringify(changed));
+  refuse(label, input, reason);
+}
+console.log('LLBC nominal fieldless dispatch: grouped native/Oxc arms and three refusals');

@@ -1,6 +1,7 @@
-//! Checked LLBC Option<Record> constructors and immediate Some payload binding.
-use super::{Lower, RecordContext, Result, c, l};
+//! Checked LLBC Option typing and immediate record payload binding.
+use super::{CallSignature, Lower, RecordContext, Result, c, l};
 use crate::option_bindings::{NONE_TAG, SOME_TAG};
+use std::collections::BTreeSet;
 
 impl RecordContext<'_> {
     pub(crate) fn is_optional(&self, adt: &l::Adt) -> bool {
@@ -59,6 +60,22 @@ impl RecordContext<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct LocalMove {
+    pub(super) source: l::Id,
+    pub(super) destination: l::Id,
+    pub(super) ty: c::Type,
+}
+
+pub(super) const LIVE_DESTINATION: &str =
+    "private Option record move requires a definitely vacant destination";
+
+#[derive(Clone)]
+pub(super) struct OwnershipMove {
+    pub(super) sources: BTreeSet<l::Id>,
+    pub(super) destination: Option<l::Id>,
+}
+
 pub(super) struct Match<'a> {
     pub option: &'a l::Place,
     pub option_local: l::Id,
@@ -68,6 +85,114 @@ pub(super) struct Match<'a> {
 }
 
 impl Lower<'_> {
+    pub(super) fn optional_call_move(
+        &self,
+        call: &l::CallStatement,
+        signature: &CallSignature,
+    ) -> Result<Option<OwnershipMove>> {
+        let mut sources = BTreeSet::new();
+        for (argument, &expected) in call.call.args.iter().zip(&signature.parameters) {
+            if !matches!(expected, c::Type::OptionalRecord(_)) {
+                continue;
+            }
+            let l::Operand::Move(place) = argument else {
+                return Err("private Option record call requires a direct local Move".into());
+            };
+            if call.call.safety != "Inherit" {
+                return Err("private Option record call requires inherited Rust safety".into());
+            }
+            if !sources.insert(self.optional_call_place(place, expected)?) {
+                return Err("private Option record call moves the same source twice".into());
+            }
+        }
+        if sources.is_empty() {
+            return Ok(None);
+        }
+        let destination = if matches!(signature.result, c::Type::OptionalRecord(_)) {
+            Some(self.optional_call_place(&call.dest, signature.result)?)
+        } else {
+            None
+        };
+        Ok(Some(OwnershipMove {
+            sources,
+            destination,
+        }))
+    }
+
+    fn optional_call_place(&self, place: &l::Place, expected: c::Type) -> Result<l::Id> {
+        let (l::PlaceKind::Local(id), l::Type::Adt(adt)) = (&place.kind, place.ty.get()) else {
+            return Err("private Option record call requires a direct owned local".into());
+        };
+        let payload = self.records.optional_payload(adt)?;
+        if self.option_source_locals.get(id) != Some(&adt)
+            || self.locals.get(id) != Some(&expected)
+            || !matches!(payload.as_ref().map(l::Untagged::get),
+                Some(l::Type::Adt(record)) if record.generics.len() == 4
+                    && ["regions", "types", "const_generics", "trait_refs"].iter()
+                        .all(|key| record.generics.get(*key).is_some_and(Vec::is_empty)))
+        {
+            return Err("private Option record call requires the same nominal type".into());
+        }
+        Ok(*id)
+    }
+
+    pub(super) fn optional_local_move(
+        &self,
+        destination: &l::Place,
+        value: &l::Rvalue,
+    ) -> Result<Option<LocalMove>> {
+        let l::Rvalue::Use(operand, mode) = value else {
+            return Ok(None);
+        };
+        let optional_record = |ty: &l::Type| -> Result<Option<c::Type>> {
+            let l::Type::Adt(adt) = ty else {
+                return Ok(None);
+            };
+            if !self.records.is_optional(adt) {
+                return Ok(None);
+            }
+            let ty = self.records.ty(ty)?;
+            Ok(matches!(ty, c::Type::OptionalRecord(_)).then_some(ty))
+        };
+        let target_type = optional_record(destination.ty.get())?;
+        let source_type = match operand {
+            l::Operand::Move(place) | l::Operand::Copy(place, _) => {
+                optional_record(place.ty.get())?
+            }
+            l::Operand::Const(value) => optional_record(value.get().ty.get())?,
+        };
+        if target_type.is_none() && source_type.is_none() {
+            return Ok(None);
+        }
+        let l::Operand::Move(source) = operand else {
+            return Err("private Option record assignment requires a direct local Move".into());
+        };
+        let (l::PlaceKind::Local(src), l::PlaceKind::Local(dst)) =
+            (&source.kind, &destination.kind)
+        else {
+            return Err("private Option record assignment requires a direct local Move".into());
+        };
+        let Some(ty) = source_type else {
+            return Err("private Option record move requires the same nominal type".into());
+        };
+        if Some(ty) != target_type
+            || !matches!((source.ty.get(), destination.ty.get()),
+                (l::Type::Adt(source), l::Type::Adt(destination)) if source == destination)
+            || self.locals.get(src) != Some(&ty)
+            || self.locals.get(dst) != Some(&ty)
+        {
+            return Err("private Option record move requires the same nominal type".into());
+        }
+        if mode != "Yes" || src == dst {
+            return Err("private Option record move requires distinct checked locals".into());
+        }
+        Ok(Some(LocalMove {
+            source: *src,
+            destination: *dst,
+            ty,
+        }))
+    }
+
     pub(super) fn optional_match<'a>(&self, switch: &'a l::Switch) -> Result<Match<'a>> {
         let l::Scrutinee::Discriminant(option) = &switch.data.scrutinee else {
             return Err("optional record requires a discriminant switch".into());
@@ -78,21 +203,39 @@ impl Lower<'_> {
         if !self.records.is_optional(adt) {
             return Err("scalar Core refuses discriminant switch".into());
         }
-        let l::PlaceKind::Local(option_local) = option.kind else {
-            return Err("optional record matching requires a direct local".into());
+        let captured = self.optional_snapshot_local(option);
+        let (option_local, option_type) = match (&option.kind, captured) {
+            (l::PlaceKind::Local(id), None) if !self.optional_parameters.contains(id) => {
+                (*id, self.locate(option)?.2)
+            }
+            (_, Some(id)) => (id, c::Type::Option(c::OptionPayload::UInt(c::UInt::U32))),
+            _ => return Err("optional record matching requires a direct local".into()),
         };
-        let payload_type = match self.locate(option)?.2 {
+        let payload_type = match option_type {
             c::Type::OptionalRecord(record) => c::Type::Record(record),
             c::Type::OptionalWireRecord(record) => c::Type::WireRecord(record),
             c::Type::Option(payload) => payload.ty(),
             _ => return Err("optional record match type mismatch".into()),
         };
         let (none, some) = optional_arms(switch, adt)?;
-        let binding = some_binding(&switch.branches[some], option_local, adt)?;
+        let copy_u32 = option_type == c::Type::Option(c::OptionPayload::UInt(c::UInt::U32));
+        let binding = payload_binding(
+            &switch.branches[some],
+            option_local,
+            adt,
+            copy_u32,
+            |source| {
+                if captured.is_some() {
+                    self.optional_snapshot_local(source) == captured
+                } else {
+                    matches!(source.kind, l::PlaceKind::Local(id) if id == option_local)
+                }
+            },
+        )?;
         if self.records.ty(binding.payload.ty.get())? != payload_type
             || self.locate(binding.target)?.2 != payload_type
         {
-            return Err(BAD_SOME_BINDING.into());
+            return Err(binding_refusal(copy_u32).into());
         }
         Ok(Match {
             option,
@@ -104,51 +247,71 @@ impl Lower<'_> {
     }
 }
 
-const BAD_SOME_BINDING: &str = "Some arm requires an immediate move of its nominal record payload";
+fn binding_refusal(copy_u32: bool) -> &'static str {
+    if copy_u32 {
+        "Some arm requires an immediate copy of its u32 payload"
+    } else {
+        "Some arm requires an immediate move of its nominal record payload"
+    }
+}
 
-pub(super) struct SomeBinding<'a> {
+pub(crate) struct SomeBinding<'a> {
     pub destination: l::Id,
     pub target: &'a l::Place,
     pub payload: &'a l::Place,
     pub rest: &'a [l::Statement],
 }
 
-pub(super) fn some_binding<'a>(
+pub(crate) fn some_binding<'a>(
     block: &'a l::Block,
     option_local: l::Id,
     adt: &l::Adt,
 ) -> Result<SomeBinding<'a>> {
+    payload_binding(
+        block,
+        option_local,
+        adt,
+        false,
+        |source| matches!(source.kind, l::PlaceKind::Local(id) if id == option_local),
+    )
+}
+
+fn payload_binding<'a>(
+    block: &'a l::Block,
+    option_local: l::Id,
+    adt: &l::Adt,
+    copy_u32: bool,
+    matches_subject: impl FnOnce(&l::Place) -> bool,
+) -> Result<SomeBinding<'a>> {
+    let refusal = binding_refusal(copy_u32);
     let [storage, binding, rest @ ..] = block.statements.as_slice() else {
-        return Err(BAD_SOME_BINDING.into());
+        return Err(refusal.into());
     };
     let l::StatementKind::StorageLive(destination) = storage.kind else {
-        return Err(BAD_SOME_BINDING.into());
+        return Err(refusal.into());
     };
-    // A scalar payload is Copy, so the binding copies rather than moves it.
-    let payload = match &binding.kind {
-        l::StatementKind::Assign(target, l::Rvalue::Use(l::Operand::Move(payload), mode)) => {
-            (target, payload, mode)
-        }
-        l::StatementKind::Assign(target, l::Rvalue::Use(l::Operand::Copy(payload, _), mode))
-            if matches!(payload.ty.get(), l::Type::Scalar(_)) =>
-        {
-            (target, payload, mode)
-        }
-        _ => return Err(BAD_SOME_BINDING.into()),
+    let l::StatementKind::Assign(target, l::Rvalue::Use(operand, mode)) = &binding.kind else {
+        return Err(refusal.into());
     };
-    let (target, payload, mode) = payload;
+    let payload = match (copy_u32, operand) {
+        (false, l::Operand::Move(place)) | (true, l::Operand::Copy(place, _)) => place,
+        (false, l::Operand::Copy(place, _)) if matches!(place.ty.get(), l::Type::Scalar(_)) => {
+            place
+        }
+        _ => return Err(refusal.into()),
+    };
     let l::PlaceKind::Projection(source, l::Projection::Field(Some(SOME_TAG), 0)) = &payload.kind
     else {
-        return Err(BAD_SOME_BINDING.into());
+        return Err(refusal.into());
     };
     if destination == 0
         || destination == option_local
         || mode != "Yes"
         || !matches!(target.kind, l::PlaceKind::Local(id) if id == destination)
-        || !matches!(source.kind, l::PlaceKind::Local(id) if id == option_local)
+        || !matches_subject(source)
         || !matches!(source.ty.get(), l::Type::Adt(source) if source == adt)
     {
-        return Err(BAD_SOME_BINDING.into());
+        return Err(refusal.into());
     }
     Ok(SomeBinding {
         destination,
@@ -158,7 +321,7 @@ pub(super) fn some_binding<'a>(
     })
 }
 
-pub(super) fn optional_arms(switch: &l::Switch, adt: &l::Adt) -> Result<(usize, usize)> {
+pub(crate) fn optional_arms(switch: &l::Switch, adt: &l::Adt) -> Result<(usize, usize)> {
     if switch.branches.len() != 2
         || switch.data.fallback.is_some()
         || switch.data.branches.len() != 2

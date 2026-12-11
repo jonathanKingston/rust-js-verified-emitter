@@ -33,10 +33,33 @@ struct Address {
     ty: c::Type,
 }
 impl Lower<'_> {
+    pub(super) fn local_value_type(&self, local: l::Id) -> c::Type {
+        let declared = self.locals[&local];
+        if let c::Type::Record(record) = declared
+            && self
+                .storage_plan
+                .is_some_and(|plan| plan.storage_locals.contains(&local))
+        {
+            return c::Type::RecordRef {
+                record,
+                access: c::RecordAccess::ReadWrite,
+            };
+        }
+        declared
+    }
+
     fn storage_address(&self, p: &l::Place) -> Result<Option<Address>> {
         let Some(plan) = self.storage_plan else {
             return Ok(None);
         };
+        // A witnessed shared String loan has an immutable value carrier.
+        // The ordinary place path checks its original reference annotation.
+        if matches!(p.kind, l::PlaceKind::Local(id) if self.text_views.loans.contains(&id)
+            || self.vector_loans.private.vector_loans.contains(&id)
+            || self.vector_loans.private.element(id))
+        {
+            return Ok(None);
+        }
         let ty = self.records.ty(p.ty.get())?;
         match &p.kind {
             l::PlaceKind::Local(id) => {
@@ -234,6 +257,41 @@ impl Lower<'_> {
         }
         Ok(Some((value, actual)))
     }
+    pub(super) fn storage_owned_return(
+        &mut self,
+        destination: &l::Place,
+        rvalue: &l::Rvalue,
+        env: &mut Env,
+        out: &mut Vec<c::Instruction>,
+    ) -> Result<bool> {
+        // The split forbids carrying local 0 from the prelude. The checked
+        // suffix admits only this terminal assignment to local 0.
+        let Some(exit) = self.storage_plan.and_then(|plan| plan.owned_return) else {
+            return Ok(false);
+        };
+        let l::Rvalue::Use(l::Operand::Move(source), mode) = rvalue else {
+            return Ok(false);
+        };
+        if !matches!(destination.kind, l::PlaceKind::Local(0))
+            || !matches!(source.kind, l::PlaceKind::Local(id) if id == exit.owner)
+        {
+            return Ok(false);
+        }
+        let (record, access) = self.storage_base(exit.owner)?;
+        let ty = c::Type::Record(record);
+        if mode != "Yes" || self.locate(source)?.2 != ty || self.locate(destination)?.2 != ty {
+            return Err("owned storage return does not match the checked record type".into());
+        }
+        let Some((handle, actual)) = env.remove(&exit.owner) else {
+            return Err("owned storage return requires an initialized handle".into());
+        };
+        if actual != (c::Type::RecordRef { record, access }) {
+            return Err("owned storage return requires the checked owner handle".into());
+        }
+        let value = self.push(c::Operation::RecordSnapshot(handle), out);
+        self.write_place(destination, value, ty, env, out)?;
+        Ok(true)
+    }
     pub(super) fn storage_write(
         &mut self,
         p: &l::Place,
@@ -312,6 +370,36 @@ impl Lower<'_> {
         env: &Env,
         out: &mut Vec<c::Instruction>,
     ) -> Result<(c::ValueId, c::Type)> {
+        if let l::PlaceKind::Local(local) = borrow.place.kind
+            && self
+                .storage_plan
+                .is_some_and(|plan| plan.readonly_payloads.contains(&local))
+        {
+            crate::llbc_storage_plan::validate_unit_metadata(borrow)?;
+            if !matches!(borrow.kind, l::BorrowKind::Shared) {
+                return Err("owned Option payload requires a checked shared loan".into());
+            }
+            let (value, ty) = self.read_place(&borrow.place, env, out)?;
+            let c::Type::Record(record) = ty else {
+                return Err("owned Option payload requires its nominal record".into());
+            };
+            let reference = c::Type::RecordRef {
+                record,
+                access: c::RecordAccess::ReadOnly,
+            };
+            let result = if self.type_only {
+                self.fresh()
+            } else {
+                self.push(
+                    c::Operation::RecordAllocate {
+                        value,
+                        access: c::RecordAccess::ReadOnly,
+                    },
+                    out,
+                )
+            };
+            return Ok((result, reference));
+        }
         if self.type_only {
             return self.storage_type_borrow(borrow);
         }
