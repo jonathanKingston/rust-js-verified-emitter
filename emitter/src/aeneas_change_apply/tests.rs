@@ -165,7 +165,7 @@ fn check_frozen_apply(change: &CheckedChangeSetAll<'_>, files: SourceFiles<'_>) 
 
     let manifest = br#"{"roots":["mount","on_event","unmount"],"exports":[{"name":"mount","function":0},{"name":"on_event","function":1},{"name":"unmount","function":2}],"boundary":"checked_rust_scalars"}"#;
     let (baseline, baseline_targets) =
-        compilation::compile_hosted_llbc_external(&llbc, manifest, &bindings).unwrap();
+        compilation::compile_hosted_llbc_external(llbc, manifest, bindings).unwrap();
     let js = emit(checked.unit(), checked.targets());
     assert_eq!(js.as_bytes(), emit(&baseline, &baseline_targets).as_bytes());
     let declarations = crate::declarations::emit(checked.unit()).unwrap();
