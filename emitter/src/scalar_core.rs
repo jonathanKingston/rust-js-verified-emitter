@@ -94,15 +94,7 @@ impl RecordContext<'_> {
             && !unit_adt(adt)
         {
             if self.is_optional(adt) {
-                let record = self.optional_record(adt)?;
-                let payload = self
-                    .optional_payload(adt)?
-                    .ok_or("missing Option payload")?;
-                return Ok(if self.is_wire(payload.get()) {
-                    c::Type::OptionalWireRecord(record)
-                } else {
-                    c::Type::OptionalRecord(record)
-                });
+                return self.optional_type(adt);
             }
             if let Some(layout) = self.enums.layout(adt)? {
                 return Ok(c::Type::Enum(layout));
@@ -927,28 +919,38 @@ impl Lower<'_> {
             l::Rvalue::Aggregate(l::Aggregate::Adt(adt, Some(variant), None), values)
                 if self.records.is_optional(adt) =>
             {
-                let record = self.records.optional_record(adt)?;
-                if self
-                    .records
-                    .optional_payload(adt)?
-                    .is_some_and(|ty| self.records.is_wire(ty.get()))
-                {
-                    return Err("wire option construction requires a checked host result".into());
-                }
+                let option = self.records.optional_type(adt)?;
+                let (none, some, payload_type): (_, fn(c::ValueId) -> c::Operation, _) =
+                    match option {
+                        c::Type::OptionalU32 => (
+                            c::Operation::OptionalU32None,
+                            c::Operation::OptionalU32Some,
+                            c::Type::UInt(c::UInt::U32),
+                        ),
+                        c::Type::OptionalRecord(record) => (
+                            c::Operation::OptionalRecordNone(record),
+                            c::Operation::OptionalRecordSome,
+                            c::Type::Record(record),
+                        ),
+                        c::Type::OptionalWireRecord(_) => {
+                            return Err(
+                                "wire option construction requires a checked host result".into()
+                            );
+                        }
+                        _ => unreachable!("checked Option type"),
+                    };
                 let op = match (*variant, values.as_slice()) {
-                    (crate::option_bindings::NONE_TAG, []) => {
-                        c::Operation::OptionalRecordNone(record)
-                    }
+                    (crate::option_bindings::NONE_TAG, []) => none,
                     (crate::option_bindings::SOME_TAG, [payload]) => {
                         let (value, ty) = self.operand(payload, env, out)?;
-                        if ty != c::Type::Record(record) {
+                        if ty != payload_type {
                             return Err("optional record constructor payload type mismatch".into());
                         }
-                        c::Operation::OptionalRecordSome(value)
+                        some(value)
                     }
                     _ => return Err("optional record constructor variant or arity mismatch".into()),
                 };
-                Ok((self.push(op, out), c::Type::OptionalRecord(record)))
+                Ok((self.push(op, out), option))
             }
             l::Rvalue::Aggregate(l::Aggregate::Adt(adt, Some(variant), None), values)
                 if self.records.enums.is_candidate(adt) =>
@@ -999,7 +1001,16 @@ impl Lower<'_> {
                     .iter()
                     .zip(fields)
                     .map(|(operand, field)| {
-                        let (value, ty) = self.operand(operand, env, out)?;
+                        let (value, ty) = match (field.ty, operand) {
+                            // A direct temporary of this checked Copy payload can
+                            // enter its owned field without any source destructor.
+                            (c::Type::OptionalU32, l::Operand::Move(place))
+                                if matches!(place.kind, l::PlaceKind::Local(_)) =>
+                            {
+                                self.read_place(place, env, out)?
+                            }
+                            _ => self.operand(operand, env, out)?,
+                        };
                         if ty != field.ty {
                             return Err("LLBC record aggregate field type mismatch".into());
                         }
