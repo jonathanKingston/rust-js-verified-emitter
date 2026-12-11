@@ -10,6 +10,7 @@ pub(crate) mod conditional_map;
 pub(crate) mod live_snapshot;
 pub(crate) mod live_view;
 pub(crate) mod observations;
+pub(crate) mod set_all;
 use cleanup::Drops;
 
 const SHAPE: &str = "bounded Vec traversal source shape mismatch";
