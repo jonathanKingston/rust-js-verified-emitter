@@ -29,15 +29,16 @@ fn owned_vector_and_enum_fields_have_exact_result_declarations() {
                     },
                 ),
                 instruction(2, Operation::VectorEmpty(counts)),
+                instruction(3, Operation::OptionalU32None),
                 instruction(
-                    3,
+                    4,
                     Operation::Record {
                         record: model,
-                        fields: vec![ValueId(0), ValueId(1), ValueId(2)],
+                        fields: vec![ValueId(0), ValueId(1), ValueId(2), ValueId(3)],
                     },
                 ),
             ],
-            terminator: Terminator::Return(ValueId(3)),
+            terminator: Terminator::Return(ValueId(4)),
         }],
     };
     for (profile, counts) in [
@@ -73,6 +74,10 @@ fn owned_vector_and_enum_fields_have_exact_result_declarations() {
                             name: "counts".into(),
                             ty: Type::Vector(VectorElement::UInt(UInt::Usize)),
                         },
+                        RecordField {
+                            name: "editing".into(),
+                            ty: Type::OptionalU32,
+                        },
                     ],
                 },
             ],
@@ -84,7 +89,7 @@ fn owned_vector_and_enum_fields_have_exact_result_declarations() {
         assert_eq!(
             llbc_emit_js::declarations::emit(&unit).unwrap(),
             format!(
-                "type $Record0 = {{ \"title\": string }};\ntype $Record1 = {{ \"tasks\": Array<$Record0>; \"filter\": 8 | 0 | 4294967295; \"counts\": Array<{counts}> }};\nexport function model(): $Record1;\n"
+                "type $Record0 = {{ \"title\": string }};\ntype $Record1 = {{ \"tasks\": Array<$Record0>; \"filter\": 8 | 0 | 4294967295; \"counts\": Array<{counts}>; \"editing\": null | {{ value: number }} }};\nexport function model(): $Record1;\n"
             )
         );
     }
@@ -121,4 +126,31 @@ fn owned_result_support_keeps_enum_and_vector_parameters_private() {
             "public declaration requires admitted scalar parameters"
         );
     }
+}
+
+#[test]
+fn direct_public_optional_u32_results_remain_refused() {
+    let function = Function {
+        parameters: vec![],
+        result: Type::OptionalU32,
+        blocks: vec![Block {
+            parameters: vec![],
+            instructions: vec![instruction(0, Operation::OptionalU32None)],
+            terminator: Terminator::Return(ValueId(0)),
+        }],
+    };
+    let unit = CompilationUnit::validate(
+        vec![function],
+        vec![Export {
+            name: "optional".into(),
+            function: FunctionId(0),
+        }],
+        Boundary::CheckedRustScalars,
+        PointerWidth::Bits64,
+    )
+    .unwrap();
+    assert_eq!(
+        llbc_emit_js::declarations::emit(&unit).unwrap_err(),
+        "direct public optional u32 results are refused",
+    );
 }

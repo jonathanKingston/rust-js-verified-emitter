@@ -16,6 +16,8 @@ fn record_json(
                 .collect::<Result<_, _>>()?,
         ),
         Value::Enum { discriminant, .. } => (*discriminant).into(),
+        Value::OptionalU32(None) => serde_json::Value::Null,
+        Value::OptionalU32(Some(value)) => serde_json::json!({"value": value}),
         Value::OptionalRecord { .. }
         | Value::WireRecord { .. }
         | Value::WireVector { .. }
@@ -130,6 +132,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 | Value::OptionalWireRecord { .. },
             ) => {
                 return Err("optional record results require a separate diagnostic ABI".into());
+            }
+            Ok(Value::OptionalU32(_)) => {
+                return Err("optional u32 results require a record field".into());
             }
             Ok(Value::ByteSlice(_)) => {
                 return Err("byte slice results require a separate diagnostic ABI".into());

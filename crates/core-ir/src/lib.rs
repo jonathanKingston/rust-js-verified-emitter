@@ -64,6 +64,8 @@ pub enum Type {
     Vector(VectorElement),
     /// Private optional value with a nominal immutable record payload.
     OptionalRecord(RecordId),
+    /// Owned optional u32. Its payload has no reference identity.
+    OptionalU32,
     /// An opaque borrowed record identity owned by a checked host.
     WireRecord(RecordId),
     /// An opaque host array containing records of the given nominal element type.
@@ -93,6 +95,7 @@ pub enum Value {
         record: RecordId,
         payload: Option<RecordValue>,
     },
+    OptionalU32(Option<u32>),
     WireRecord {
         record: RecordId,
         token: u64,
@@ -138,6 +141,7 @@ impl Value {
             Self::String(_) => Type::String,
             Self::Vector { element, .. } => Type::Vector(*element),
             Self::OptionalRecord { record, .. } => Type::OptionalRecord(*record),
+            Self::OptionalU32(_) => Type::OptionalU32,
             Self::WireRecord { record, .. } => Type::WireRecord(*record),
             Self::WireVector { element, .. } => Type::WireVector(*element),
             Self::OptionalWireRecord { record, .. } => Type::OptionalWireRecord(*record),
@@ -161,6 +165,7 @@ impl Value {
             | Self::String(_)
             | Self::Vector { .. }
             | Self::OptionalRecord { .. }
+            | Self::OptionalU32(_)
             | Self::OptionalWireRecord { .. }
             | Self::WireRecord { .. }
             | Self::WireVector { .. }
@@ -224,6 +229,8 @@ pub enum Operation {
     },
     OptionalRecordNone(RecordId),
     OptionalRecordSome(ValueId),
+    OptionalU32None,
+    OptionalU32Some(ValueId),
     StringFromStr(ValueId),
     StringAsStr(ValueId),
     ByteSliceLength(ValueId),
@@ -667,6 +674,11 @@ fn operation_type(
             expect(local, index, Type::UInt(UInt::Usize))?;
             Type::WireRecord(element)
         }
+        Operation::OptionalU32None => Type::OptionalU32,
+        Operation::OptionalU32Some(value) => {
+            expect(local, value, Type::UInt(UInt::U32))?;
+            Type::OptionalU32
+        }
         Operation::OptionalRecordNone(record) => Type::OptionalRecord(record),
         Operation::OptionalRecordSome(value) => {
             let Type::Record(record) = lookup(local, value)? else {
@@ -874,6 +886,7 @@ fn operation_type(
                     | Type::String
                     | Type::Vector(_)
                     | Type::OptionalRecord(_)
+                    | Type::OptionalU32
                     | Type::OptionalWireRecord(_)
                     | Type::WireRecord(_)
                     | Type::WireVector(_)
@@ -1189,6 +1202,7 @@ fn integer(value: &Value) -> u128 {
         | Value::String(_)
         | Value::Vector { .. }
         | Value::OptionalRecord { .. }
+        | Value::OptionalU32(_)
         | Value::OptionalWireRecord { .. }
         | Value::WireRecord { .. }
         | Value::WireVector { .. }
@@ -1209,6 +1223,7 @@ fn boolean(value: &Value) -> bool {
         | Value::String(_)
         | Value::Vector { .. }
         | Value::OptionalRecord { .. }
+        | Value::OptionalU32(_)
         | Value::OptionalWireRecord { .. }
         | Value::WireRecord { .. }
         | Value::WireVector { .. }
@@ -1343,6 +1358,10 @@ fn evaluate(
                 value: elements.len() as u64,
             }
         }
+        Operation::OptionalU32None => Value::OptionalU32(None),
+        Operation::OptionalU32Some(value) => {
+            Value::OptionalU32(Some(integer(&values[&value]) as u32))
+        }
         Operation::OptionalRecordNone(record) => Value::OptionalRecord {
             record,
             payload: None,
@@ -1470,6 +1489,7 @@ fn evaluate(
                 | Type::String
                 | Type::Vector(_)
                 | Type::OptionalRecord(_)
+                | Type::OptionalU32
                 | Type::OptionalWireRecord(_)
                 | Type::WireRecord(_)
                 | Type::WireVector(_)
