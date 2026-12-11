@@ -1,7 +1,7 @@
 use weedle::{
     Definition, Definitions, Parse,
     argument::{Argument, ArgumentList},
-    interface::InterfaceMember,
+    interface::{InterfaceMember, Special},
     mixin::MixinMember,
     types::{
         FloatingPointType, IntegerType, NonAnyType, ReturnType, SingleType, Type, UnionMemberType,
@@ -20,6 +20,8 @@ pub enum Value<'a> {
     Double,
     /// Web IDL `unrestricted double`, exactly a JavaScript number.
     UnrestrictedDouble,
+    /// Web IDL `unsigned long`, which web-sys and js-dom project to `u32`.
+    UnsignedLong,
     Object(&'a str),
     Optional(Box<Self>),
     Union(Vec<Self>),
@@ -231,7 +233,11 @@ impl<'a> Candidate<'_, 'a> {
     fn signature(self) -> Result<Signature<'a>, String> {
         match self {
             Self::Interface(InterfaceMember::Operation(op))
-                if op.modifier.is_none() && op.special.is_none() =>
+                // A named indexed getter such as `NodeList.item` is also an
+                // ordinary operation under its own name.
+                if op.modifier.is_none()
+                    && op.identifier.is_some()
+                    && matches!(op.special, None | Some(Special::Getter(_))) =>
             {
                 Ok(method(&op.args.body, &op.return_type))
             }
@@ -303,9 +309,14 @@ fn single<'a>(ty: &NonAnyType<'a>) -> Value<'a> {
         NonAnyType::USVString(ty) => optional(Value::Text, ty.q_mark.is_some()),
         NonAnyType::Boolean(ty) => optional(Value::Bool, ty.q_mark.is_some()),
         NonAnyType::Integer(ty) => match &ty.type_ {
-            IntegerType::Long(long) if long.unsigned.is_none() => {
-                optional(Value::Long, ty.q_mark.is_some())
-            }
+            IntegerType::Long(long) => optional(
+                if long.unsigned.is_some() {
+                    Value::UnsignedLong
+                } else {
+                    Value::Long
+                },
+                ty.q_mark.is_some(),
+            ),
             _ => Value::Other,
         },
         NonAnyType::FloatingPoint(ty) => match &ty.type_ {
