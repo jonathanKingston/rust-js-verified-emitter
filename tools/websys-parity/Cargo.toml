@@ -1,0 +1,15 @@
+# Pins the web-sys release whose generated bindings js-dom is checked against.
+# Nothing here is built: tools/websys_parity.py only reads web-sys's sources.
+[package]
+name = "websys-parity"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+web-sys = "=0.3.107"
+
+[workspace]

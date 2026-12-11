@@ -284,3 +284,45 @@ order, captured child identity and absent `value`. A test-only producer companio
 calls the unchanged checked producer before exposing the alias hook; all module,
 companion and generated authority-table bytes are recorded. This is not a full
 Snapshot codec, Rust/LLBC admission, restore implementation or TodoMVC milestone.
+
+## Private immutable arrays (prepared backend stage)
+
+The general lowering path also accepts flat `Core::Array { element, length }`
+values of U8/U32/Usize in private kernels and closed calls. Elements keep the
+existing scalar representations: Numbers for U8/U32/usize32; canonical Numbers
+through `2^53-1` and BigInts above that for usize64. Private callers must supply
+dense arrays with the exact validated shape and canonical element values.
+There is no public array parameter/result ABI, source admission, slice/vector
+semantics, array-valued record field or mutable-array storage policy here.
+
+The backend refuses any array length above `u32::MAX`, including unused/dead
+block parameters, results and ArrayLength operands. This is a backend limit of
+the constant-bound NumericIndex interface; Core's profile-dependent u64 length
+contract is unchanged. The dedicated `lower_checked_u32_add` subset stays narrow.
+
+Array construction emits a dense array literal; immutable Copy shares it.
+ArrayLength emits the validated static length. Get checks its full usize index
+through the opaque NumericIndex API before a property read. SetCopy checks the
+index before allocation/copying, copies the dense payload into a fresh array,
+and writes only that fresh array. Its private helper uses a checked numeric
+index on each read/write; empty copies execute no loop-body check. Helpers are
+selected by static length only when needed. No prototype methods, raw dynamic
+keys or raw source fragments are used. Operand evaluation and traps stay in
+Core instruction order, including unused operations. Number `-0` is preserved
+when elements are copied or replaced; the mathematical Core value model does
+not distinguish signed zero.
+
+The new tests are handbuilt validated Core compared with the reference
+interpreter and generated Node modules, not Rust extraction. They cover widths,
+profiles, closed calls, cyclic array transfers, snapshot immutability, full-width
+bounds before conversion/copy reads, empty arrays, error ordering and refusals.
+Complete backend tests (32 integration cases) and strict all-target Clippy passed.
+Both scalar-only unsigned fixture profiles remain byte-identical to the retained
+baseline. The shared Node adapter and focused pinned Chromium158 document passed all four
+scalar lanes, including explicit usize32/64 profiles. These are correctness
+checks, not timing measurements. The build/verify hooks are prepared; a complete
+integrated gate remains for the owning integration branch. Existing CoreArrays model laws describe
+immutable get/set and failure-before-conversion. No new array semantics were
+introduced to justify duplicate model lemmas. Actual TypeFact preservation,
+private shape/alias discipline, native JavaScript operations and Oxc printing
+remain open proof bridges.

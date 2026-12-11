@@ -52,8 +52,51 @@ impl VectorElement {
     }
 }
 
+/// Payload of a general `Option<T>`. Nested options and references are not
+/// payloads; nominal record and enum identities are checked against the unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionPayload {
+    Unit,
+    Bool,
+    UInt(UInt),
+    Str,
+    String,
+    Enum(EnumId),
+    Record(RecordId),
+}
+impl OptionPayload {
+    pub fn ty(self) -> Type {
+        match self {
+            Self::Unit => Type::Unit,
+            Self::Bool => Type::Bool,
+            Self::UInt(width) => Type::UInt(width),
+            Self::Str => Type::Str,
+            Self::String => Type::String,
+            Self::Enum(id) => Type::Enum(id),
+            Self::Record(id) => Type::Record(id),
+        }
+    }
+    /// The payload descriptor for a value type, if `Option<ty>` is admitted.
+    pub fn of(ty: Type) -> Option<Self> {
+        Some(match ty {
+            Type::Unit => Self::Unit,
+            Type::Bool => Self::Bool,
+            Type::UInt(width) => Self::UInt(width),
+            Type::Str => Self::Str,
+            Type::String => Self::String,
+            Type::Enum(id) => Self::Enum(id),
+            Type::Record(id) => Self::Record(id),
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Type {
+    Array {
+        element: UInt,
+        length: u64,
+    },
     /// Read-only borrowed bytes; public inputs retain the existing u32 length cap.
     ByteSlice,
     /// Immutable UTF-8 text, currently used only by private string lowering.
@@ -64,6 +107,8 @@ pub enum Type {
     Vector(VectorElement),
     /// Private optional value with a nominal immutable record payload.
     OptionalRecord(RecordId),
+    /// General `Option<T>`: the default emitter's `null | { value: T }`.
+    Option(OptionPayload),
     /// An opaque borrowed record identity owned by a checked host.
     WireRecord(RecordId),
     /// An opaque host array containing records of the given nominal element type.
@@ -82,6 +127,7 @@ pub enum Type {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
+    Array(ArrayValue),
     ByteSlice(Arc<[u8]>),
     Str(Arc<str>),
     String(Arc<str>),
@@ -92,6 +138,10 @@ pub enum Value {
     OptionalRecord {
         record: RecordId,
         payload: Option<RecordValue>,
+    },
+    Option {
+        payload: OptionPayload,
+        value: Option<Arc<Value>>,
     },
     WireRecord {
         record: RecordId,
@@ -119,6 +169,11 @@ pub enum Value {
     Bool(bool),
 }
 impl Value {
+    /// Raw aggregate constructor; function argument admission validates every
+    /// element and its profile-specific range before reference execution.
+    pub fn array(element: UInt, elements: Vec<Value>) -> Self {
+        Self::Array(ArrayValue::new(element, elements))
+    }
     pub fn bytes(bytes: Vec<u8>) -> Self {
         Self::ByteSlice(bytes.into())
     }
@@ -133,11 +188,16 @@ impl Value {
     }
     pub fn ty(&self) -> Type {
         match self {
+            Self::Array(value) => Type::Array {
+                element: value.element_type(),
+                length: value.length(),
+            },
             Self::ByteSlice(_) => Type::ByteSlice,
             Self::Str(_) => Type::Str,
             Self::String(_) => Type::String,
             Self::Vector { element, .. } => Type::Vector(*element),
             Self::OptionalRecord { record, .. } => Type::OptionalRecord(*record),
+            Self::Option { payload, .. } => Type::Option(*payload),
             Self::WireRecord { record, .. } => Type::WireRecord(*record),
             Self::WireVector { element, .. } => Type::WireVector(*element),
             Self::OptionalWireRecord { record, .. } => Type::OptionalWireRecord(*record),
@@ -156,8 +216,14 @@ impl Value {
         match self {
             Self::UInt { ty, value } => u128::from(*value) < ty.modulus(profile),
             Self::Str(_) | Self::Bool(_) | Self::Unit => true,
+            Self::Option { value: None, .. } => true,
+            Self::Option {
+                payload,
+                value: Some(value),
+            } => value.ty() == payload.ty() && value.in_range(profile),
             // Owned and aggregate values require typed construction operations.
-            Self::ByteSlice(_)
+            Self::Array(_)
+            | Self::ByteSlice(_)
             | Self::String(_)
             | Self::Vector { .. }
             | Self::OptionalRecord { .. }
@@ -224,8 +290,26 @@ pub enum Operation {
     },
     OptionalRecordNone(RecordId),
     OptionalRecordSome(ValueId),
+    /// `None` of a general `Option<T>`.
+    OptionNone(OptionPayload),
+    /// `Some(value)`; the payload type is the operand's validated type.
+    OptionSome(ValueId),
     StringFromStr(ValueId),
     StringAsStr(ValueId),
+    Array {
+        element: UInt,
+        values: Vec<ValueId>,
+    },
+    ArrayLength(ValueId),
+    ArrayGet {
+        array: ValueId,
+        index: ValueId,
+    },
+    ArraySetCopy {
+        array: ValueId,
+        index: ValueId,
+        value: ValueId,
+    },
     ByteSliceLength(ValueId),
     ByteSliceGet {
         slice: ValueId,
@@ -319,7 +403,8 @@ pub enum Terminator {
         no: Edge,
     },
     /// The Some successor receives a typed payload before its explicit operands.
-    /// The None successor receives only its explicit operands.
+    /// The None successor receives only its explicit operands. This matches
+    /// optional records, optional wire records and general `Option<T>`.
     MatchOptionalRecord {
         option: ValueId,
         some: Edge,
@@ -342,6 +427,8 @@ pub struct Function {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ValidationError {
+    ExpectedArray(ValueId),
+    ArrayLengthOutOfRange(u64),
     ExpectedRecordReference(ValueId),
     ReadOnlyReference(ValueId),
     ExpectedScalarField {
@@ -375,6 +462,8 @@ pub enum ValidationError {
     ExpectedVector(ValueId),
     ExpectedWireVector(ValueId),
     ExpectedOptionalRecord(ValueId),
+    /// The operand's type cannot be an `Option` payload.
+    OptionPayload(ValueId),
     OptionalPayloadType {
         target: BlockId,
         expected: Type,
@@ -436,7 +525,14 @@ impl Function {
         enums: &Arc<[EnumLayout]>,
         capabilities: &[HostCapability],
     ) -> Result<ValidatedFunction, ValidationError> {
-        let check_type = |ty| check_type(ty, records, enums);
+        let check_type = |ty: Type| -> Result<(), ValidationError> {
+            if let Type::Array { length, .. } = ty
+                && u128::from(length) >= UInt::Usize.modulus(profile)
+            {
+                return Err(ValidationError::ArrayLengthOutOfRange(length));
+            }
+            check_type(ty, records, enums)
+        };
         check_type(self.result)?;
         for ty in &self.parameters {
             check_type(*ty)?;
@@ -510,6 +606,7 @@ impl Function {
                     let payload = match lookup(&local, *option)? {
                         Type::OptionalRecord(id) => Type::Record(id),
                         Type::OptionalWireRecord(id) => Type::WireRecord(id),
+                        Type::Option(payload) => payload.ty(),
                         _ => return Err(ValidationError::ExpectedOptionalRecord(*option)),
                     };
                     edge(some, Some(payload))?;
@@ -537,6 +634,7 @@ fn check_type(
     if let Type::Record(id)
     | Type::RecordRef { record: id, .. }
     | Type::OptionalRecord(id)
+    | Type::Option(OptionPayload::Record(id))
     | Type::WireRecord(id)
     | Type::WireVector(id)
     | Type::OptionalWireRecord(id)
@@ -546,7 +644,7 @@ fn check_type(
             .get(id.0)
             .ok_or(ValidationError::UnknownRecord(id))?;
     }
-    if let Type::Enum(layout) = ty
+    if let Type::Enum(layout) | Type::Option(OptionPayload::Enum(layout)) = ty
         && layout.0 >= enums.len()
     {
         return Err(ValidationError::UnknownEnum(layout));
@@ -586,6 +684,15 @@ fn expect(
         });
     }
     Ok(())
+}
+fn array_type(
+    local: &BTreeMap<ValueId, Type>,
+    value: ValueId,
+) -> Result<(UInt, u64), ValidationError> {
+    match lookup(local, value)? {
+        Type::Array { element, length } => Ok((element, length)),
+        _ => Err(ValidationError::ExpectedArray(value)),
+    }
 }
 fn reference_type(
     local: &BTreeMap<ValueId, Type>,
@@ -667,6 +774,11 @@ fn operation_type(
             expect(local, index, Type::UInt(UInt::Usize))?;
             Type::WireRecord(element)
         }
+        Operation::OptionNone(payload) => Type::Option(payload),
+        Operation::OptionSome(value) => {
+            let ty = lookup(local, value)?;
+            Type::Option(OptionPayload::of(ty).ok_or(ValidationError::OptionPayload(value))?)
+        }
         Operation::OptionalRecordNone(record) => Type::OptionalRecord(record),
         Operation::OptionalRecordSome(value) => {
             let Type::Record(record) = lookup(local, value)? else {
@@ -681,6 +793,37 @@ fn operation_type(
         Operation::StringAsStr(string) => {
             expect(local, string, Type::String)?;
             Type::Str
+        }
+        Operation::Array {
+            element,
+            ref values,
+        } => {
+            for value in values {
+                expect(local, *value, Type::UInt(element))?;
+            }
+            Type::Array {
+                element,
+                length: u64::try_from(values.len()).expect("32/64-bit host length fits Core u64"),
+            }
+        }
+        Operation::ArrayLength(array) => {
+            array_type(local, array)?;
+            Type::UInt(UInt::Usize)
+        }
+        Operation::ArrayGet { array, index } => {
+            let (element, _) = array_type(local, array)?;
+            expect(local, index, Type::UInt(UInt::Usize))?;
+            Type::UInt(element)
+        }
+        Operation::ArraySetCopy {
+            array,
+            index,
+            value,
+        } => {
+            let (element, length) = array_type(local, array)?;
+            expect(local, index, Type::UInt(UInt::Usize))?;
+            expect(local, value, Type::UInt(element))?;
+            Type::Array { element, length }
         }
         Operation::ByteSliceLength(slice) => {
             expect(local, slice, Type::ByteSlice)?;
@@ -723,7 +866,11 @@ fn operation_type(
             let ty = storage_field_type(records, id, field)?;
             if matches!(
                 ty,
-                Type::ByteSlice | Type::Str | Type::Record(_) | Type::RecordRef { .. }
+                Type::Array { .. }
+                    | Type::ByteSlice
+                    | Type::Str
+                    | Type::Record(_)
+                    | Type::RecordRef { .. }
             ) {
                 return Err(ValidationError::ExpectedScalarField { record: id, field });
             }
@@ -869,11 +1016,11 @@ fn operation_type(
         } => {
             if matches!(
                 ty,
-                Type::ByteSlice
-                    | Type::Str
-                    | Type::String
+                Type::Array { .. }
+                    | Type::ByteSlice
                     | Type::Vector(_)
                     | Type::OptionalRecord(_)
+                    | Type::Option(_)
                     | Type::OptionalWireRecord(_)
                     | Type::WireRecord(_)
                     | Type::WireVector(_)
@@ -883,7 +1030,8 @@ fn operation_type(
             ) {
                 return Err(ValidationError::InvalidComparison);
             }
-            if matches!(ty, Type::Bool | Type::Unit)
+            // Text compares by content: equal UTF-8 is equal UTF-16.
+            if matches!(ty, Type::Bool | Type::Unit | Type::Str | Type::String)
                 && !matches!(op, Comparison::Equal | Comparison::NotEqual)
             {
                 return Err(ValidationError::InvalidComparison);
@@ -1081,6 +1229,7 @@ impl ValidatedFunction {
                 Terminator::MatchOptionalRecord { option, some, none } => {
                     let payload = match &frame.values[option] {
                         Value::OptionalRecord { payload, .. } => payload.clone().map(Value::Record),
+                        Value::Option { value, .. } => value.as_deref().cloned(),
                         Value::OptionalWireRecord { record, token } => {
                             token.map(|token| Value::WireRecord {
                                 record: *record,
@@ -1184,11 +1333,13 @@ impl<'a> Frame<'a> {
 fn integer(value: &Value) -> u128 {
     match value {
         Value::UInt { value, .. } => u128::from(*value),
-        Value::ByteSlice(_)
+        Value::Array(_)
+        | Value::ByteSlice(_)
         | Value::Str(_)
         | Value::String(_)
         | Value::Vector { .. }
         | Value::OptionalRecord { .. }
+        | Value::Option { .. }
         | Value::OptionalWireRecord { .. }
         | Value::WireRecord { .. }
         | Value::WireVector { .. }
@@ -1204,11 +1355,13 @@ fn integer(value: &Value) -> u128 {
 fn boolean(value: &Value) -> bool {
     match value {
         Value::Bool(value) => *value,
-        Value::ByteSlice(_)
+        Value::Array(_)
+        | Value::ByteSlice(_)
         | Value::Str(_)
         | Value::String(_)
         | Value::Vector { .. }
         | Value::OptionalRecord { .. }
+        | Value::Option { .. }
         | Value::OptionalWireRecord { .. }
         | Value::WireRecord { .. }
         | Value::WireVector { .. }
@@ -1299,6 +1452,44 @@ fn evaluate(
     profile: PointerWidth,
 ) -> Result<Value, Trap> {
     Ok(match *op {
+        Operation::Array {
+            element,
+            values: ref operands,
+        } => Value::array(
+            element,
+            operands.iter().map(|id| values[id].clone()).collect(),
+        ),
+        Operation::ArrayLength(id) => {
+            let Value::Array(array) = &values[&id] else {
+                unreachable!("validated array")
+            };
+            Value::UInt {
+                ty: UInt::Usize,
+                value: array.length(),
+            }
+        }
+        Operation::ArrayGet { array, index } => {
+            let Value::Array(array) = &values[&array] else {
+                unreachable!("validated array")
+            };
+            let Value::UInt { value: index, .. } = &values[&index] else {
+                unreachable!("validated usize index")
+            };
+            array.get(*index)?
+        }
+        Operation::ArraySetCopy {
+            array,
+            index,
+            value,
+        } => {
+            let Value::Array(array) = &values[&array] else {
+                unreachable!("validated array")
+            };
+            let Value::UInt { value: index, .. } = &values[&index] else {
+                unreachable!("validated usize index")
+            };
+            Value::Array(array.set_copy(*index, &values[&value])?)
+        }
         Operation::Record { record, ref fields } => {
             Value::record(record, fields.iter().map(|id| values[id].clone()).collect())
         }
@@ -1341,6 +1532,17 @@ fn evaluate(
             Value::UInt {
                 ty: UInt::Usize,
                 value: elements.len() as u64,
+            }
+        }
+        Operation::OptionNone(payload) => Value::Option {
+            payload,
+            value: None,
+        },
+        Operation::OptionSome(value) => {
+            let value = values[&value].clone();
+            Value::Option {
+                payload: OptionPayload::of(value.ty()).expect("validated option payload"),
+                value: Some(Arc::new(value)),
             }
         }
         Operation::OptionalRecordNone(record) => Value::OptionalRecord {
@@ -1465,11 +1667,23 @@ fn evaluate(
         } => {
             let (a, b) = match ty {
                 Type::Unit => (0, 0),
-                Type::ByteSlice
-                | Type::Str
-                | Type::String
+                Type::Str | Type::String => {
+                    let text = |id: &ValueId| match &values[id] {
+                        Value::Str(text) | Value::String(text) => Arc::clone(text),
+                        _ => unreachable!("validated text operand"),
+                    };
+                    let equal = text(&left) == text(&right);
+                    return Ok(Value::Bool(match op {
+                        Comparison::Equal => equal,
+                        Comparison::NotEqual => !equal,
+                        _ => unreachable!("validated text equality"),
+                    }));
+                }
+                Type::Array { .. }
+                | Type::ByteSlice
                 | Type::Vector(_)
                 | Type::OptionalRecord(_)
+                | Type::Option(_)
                 | Type::OptionalWireRecord(_)
                 | Type::WireRecord(_)
                 | Type::WireVector(_)
@@ -1509,4 +1723,8 @@ mod storage;
 pub use storage::{RecordAccess, RecordHandle, RecordStorage, StorageError};
 
 mod host;
-pub use host::{Host, HostCapability, HostCapabilityError, HostCapabilityId, HostFailure};
+pub use host::{
+    ContractError, Host, HostCapability, HostCapabilityError, HostCapabilityId, HostFailure,
+};
+mod arrays;
+pub use arrays::ArrayValue;

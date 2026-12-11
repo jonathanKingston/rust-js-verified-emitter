@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { requireLeanRejection, requireProcessSuccess } from './lean_rejection.mjs';
 
@@ -15,6 +15,8 @@ writeFileSync(manifest, JSON.stringify({
   boundary: 'checked_rust_scalars',
 }));
 copyFileSync(checkedModule, join(out, 'dom-checked.mjs'));
+// The checked module imports the generated Web IDL bindings beside it.
+copyFileSync(join(dirname(checkedModule), 'dom-idl.mjs'), join(out, 'dom-idl.mjs'));
 const run = (command, args) => spawnSync(command, args, { encoding: 'utf8' });
 const compile = (input, output, table = bindings) =>
   run(emitter, ['llbc',input,manifest,output,...(table ? ['--host-bindings',table] : [])]);

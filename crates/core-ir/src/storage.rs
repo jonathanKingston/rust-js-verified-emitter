@@ -183,7 +183,8 @@ impl RecordStorage {
                         pending.push((child_slot, child.clone()));
                         Field::Record(child_slot)
                     }
-                    Value::ByteSlice(_)
+                    Value::Array(_)
+                    | Value::ByteSlice(_)
                     | Value::Str(_)
                     | Value::RecordRef(_)
                     | Value::WireRecord { .. }
@@ -197,7 +198,8 @@ impl RecordStorage {
                     | Value::String(_)
                     | Value::Vector { .. }
                     | Value::Enum { .. }
-                    | Value::OptionalRecord { .. }) => Field::Scalar(scalar.clone()),
+                    | Value::OptionalRecord { .. }
+                    | Value::Option { .. }) => Field::Scalar(scalar.clone()),
                 });
             }
             self.nodes[slot].fields = fields;
@@ -284,7 +286,8 @@ impl RecordStorage {
         let ty = self.field_type(handle, field)?;
         self.check(&value, ty)?;
         let field_value = match value {
-            Value::ByteSlice(_)
+            Value::Array(_)
+            | Value::ByteSlice(_)
             | Value::Str(_)
             | Value::RecordRef(_)
             | Value::WireRecord { .. }
@@ -299,7 +302,8 @@ impl RecordStorage {
             | Value::String(_)
             | Value::Vector { .. }
             | Value::Enum { .. }
-            | Value::OptionalRecord { .. }) => Field::Scalar(scalar),
+            | Value::OptionalRecord { .. }
+            | Value::Option { .. }) => Field::Scalar(scalar),
         };
         self.nodes[handle.slot].fields[field] = field_value;
         Ok(())

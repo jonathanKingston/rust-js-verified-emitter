@@ -230,7 +230,7 @@ fn private_string_values_cross_cfg_edges_and_closed_calls() {
     }
 }
 #[test]
-fn public_strings_record_fields_and_comparisons_remain_refused() {
+fn public_strings_record_fields_and_text_ordering_remain_refused() {
     for profile in [PointerWidth::Bits32, PointerWidth::Bits64] {
         for function in [
             literal("private"),
@@ -270,7 +270,7 @@ fn public_strings_record_fields_and_comparisons_remain_refused() {
                         1,
                         Operation::Compare {
                             ty: Type::Str,
-                            op: Comparison::Equal,
+                            op: Comparison::Less,
                             left: v(0),
                             right: v(0),
                         },
@@ -279,6 +279,7 @@ fn public_strings_record_fields_and_comparisons_remain_refused() {
                 terminator: Terminator::Return(v(1)),
             }],
         };
+        // Text admits content equality only; ordering stays refused.
         assert!(compared.validate(profile).is_err());
         let record = CompilationUnit::validate_with_records(
             vec![unit_control()],

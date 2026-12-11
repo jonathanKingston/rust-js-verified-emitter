@@ -12,7 +12,19 @@ assert.throws(() => dom_text_eq("x", "x", "extra"), /expected arity/);
 globalThis.window = { location: { hash: true } };
 assert.throws(dom_hash, /expected text/);
 window.location.hash = "#/active";
-assert.equal(dom_hash(), "#/active");
+assert.deepEqual(dom_hash(), { ok: "#/active" });
+// A DOMException reaches Rust as Err(DomError); other errors still throw.
+globalThis.DOMException ??= class DOMException extends Error {};
+Object.defineProperty(window.location, "hash", {
+  get() { throw new DOMException("blocked", "SecurityError"); },
+  configurable: true,
+});
+assert.deepEqual(dom_hash(), { err: { name: "SecurityError" } });
+Object.defineProperty(window.location, "hash", {
+  get() { throw new RangeError("not a DOM error"); },
+  configurable: true,
+});
+assert.throws(dom_hash, RangeError);
 
 let stored = '{ "version": 1, "next_id": 2, "tasks": [{"id":1,"completed":true,"title":"🦀"}] }';
 globalThis.localStorage = {
@@ -21,11 +33,21 @@ globalThis.localStorage = {
 };
 const good = dom_read_json("test").value;
 assert.equal(good.tasks[0].title, "🦀");
+dom_write_json("test", good);
+assert.deepEqual(JSON.parse(stored), good);
+const validStorage = stored;
 for (const bad of [NaN, -1, 0.5, 0x100000000, "1"]) {
   assert.throws(() => dom_write_json("test", { ...good, next_id: bad }), /expected u32/);
 }
-assert.throws(() => dom_write_json("test", { ...good, tasks: Array(1) }), /expected record/);
-assert.equal(dom_read_json("test").value.next_id, 2);
+for (const [tasks, diagnostic] of [
+  [Array(1), /expected record/],
+  [[{ id: 1, completed: true }], /expected record/],
+  [[{ ...good.tasks[0], title: "\ud800" }], /expected text/],
+]) {
+  assert.throws(() => dom_write_json("test", { ...good, tasks }), diagnostic);
+}
+assert.equal(stored, validStorage);
+assert.deepEqual(dom_read_json("test").value, good);
 stored = '{"version":1,"next_id":2,"tasks":[{"id":1,"completed":0,"title":"x"}]}';
 assert.equal(dom_read_json("test"), null);
 console.log("Lean-generated DOM guards rejected forged host results, malformed snapshots, and invalid arguments.");

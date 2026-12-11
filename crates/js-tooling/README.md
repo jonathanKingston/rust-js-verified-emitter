@@ -48,9 +48,13 @@ ID, so equal hints never shadow or capture each other. Export names are separate
 validated aliases; they do not create lexical bindings. String input is always
 literal data and Oxc handles escaping.
 
-No raw AST/source constructor, snippets, arbitrary global references, imports,
+No raw AST/source constructor, snippets, arbitrary global references,
 member access, assignments, loops, async/generators or eval construct is exposed.
-Future host imports/intrinsics need their own explicit policy. Generated functions
+`ModuleBuilder::import(specifier, name, hint)` is the only import form: one named
+binding from a relative `./`/`../` `.mjs`/`.js` path of plain ASCII segments,
+bound to a fresh hygienic local before the body. Bare packages, URLs, queries,
+quotes and repeated (specifier, name) pairs refuse. Imported bindings count in
+the scope report like any other module binding. Generated functions
 may receive callbacks as parameters; this API is not a hostile-code sandbox.
 `Binary` operations are JavaScript operations, **not checked Rust arithmetic**.
 Typed Core IR and overflow semantics belong to later PRs.
