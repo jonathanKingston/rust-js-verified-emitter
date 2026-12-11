@@ -3,7 +3,7 @@ use crate::{
     ExecutionError, Function, PointerWidth, Signature, Type, ValidatedFunction, ValidationError,
     Value,
 };
-use crate::{RecordError, RecordLayout};
+use crate::{Host, HostImport, RecordError, RecordLayout};
 use std::{collections::BTreeSet, sync::Arc};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FunctionId(pub usize);
@@ -24,6 +24,7 @@ pub struct CompilationUnit {
     exports: Vec<Export>,
     boundary: Boundary,
     records: Arc<[RecordLayout]>,
+    hosts: Arc<[HostImport]>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnitError {
@@ -43,6 +44,9 @@ pub enum UnitError {
     UnknownFunction(FunctionId),
     DuplicateExport(String),
     EmptyExport,
+    /// Host module specifiers and binding names must be non-empty, and one
+    /// (module, name) pair is imported at most once.
+    InvalidHostImport(crate::HostId),
 }
 impl std::fmt::Display for UnitError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -68,8 +72,30 @@ impl CompilationUnit {
         profile: PointerWidth,
         records: Vec<RecordLayout>,
     ) -> Result<Self, UnitError> {
+        Self::validate_with_hosts(functions, exports, boundary, profile, records, vec![])
+    }
+    /// Validate a closed unit that may also call typed whole-module host imports.
+    /// Host signatures are restricted to the scalar host ABI (u32/bool/unit).
+    pub fn validate_with_hosts(
+        functions: Vec<Function>,
+        exports: Vec<Export>,
+        boundary: Boundary,
+        profile: PointerWidth,
+        records: Vec<RecordLayout>,
+        hosts: Vec<HostImport>,
+    ) -> Result<Self, UnitError> {
         crate::records::validate_layouts(&records).map_err(UnitError::Records)?;
         let records: Arc<[RecordLayout]> = records.into();
+        let mut seen = BTreeSet::new();
+        for (index, host) in hosts.iter().enumerate() {
+            if host.module.is_empty()
+                || host.name.is_empty()
+                || !seen.insert((host.module.as_str(), host.name.as_str()))
+            {
+                return Err(UnitError::InvalidHostImport(crate::HostId(index)));
+            }
+        }
+        let hosts: Arc<[HostImport]> = hosts.into();
         let signatures: Vec<_> = functions
             .iter()
             .map(|f| Signature {
@@ -81,7 +107,7 @@ impl CompilationUnit {
             .into_iter()
             .enumerate()
             .map(|(index, f)| {
-                f.validate_in(profile, &signatures, &records)
+                f.validate_in(profile, &signatures, &records, &hosts)
                     .map_err(|error| UnitError::Function {
                         function: FunctionId(index),
                         error,
@@ -101,6 +127,27 @@ impl CompilationUnit {
         let mut storage = self.record_storage();
         self.execute_in_storage(function, arguments, fuel, &mut storage)
     }
+    /// Execute with a reference host for this unit's imports. Each returned
+    /// value is checked against its import's declared result type.
+    pub fn execute_with_host(
+        &self,
+        function: FunctionId,
+        arguments: &[Value],
+        fuel: usize,
+        host: &mut dyn Host,
+    ) -> Result<Value, ExecutionError> {
+        let mut storage = self.record_storage();
+        self.functions
+            .get(function.0)
+            .ok_or(ExecutionError::UnknownFunction(function))?
+            .execute_in(
+                arguments,
+                Some(&self.functions),
+                Some(fuel),
+                Some(&mut storage),
+                Some(host),
+            )
+    }
     /// Ordered writes remain in this caller-owned context after any execution error.
     pub fn execute_in_storage(
         &self,
@@ -115,7 +162,13 @@ impl CompilationUnit {
         self.functions
             .get(function.0)
             .ok_or(ExecutionError::UnknownFunction(function))?
-            .execute_in(arguments, Some(&self.functions), Some(fuel), Some(storage))
+            .execute_in(
+                arguments,
+                Some(&self.functions),
+                Some(fuel),
+                Some(storage),
+                None,
+            )
     }
     pub fn new(
         functions: Vec<ValidatedFunction>,
@@ -123,13 +176,16 @@ impl CompilationUnit {
         boundary: Boundary,
     ) -> Result<Self, UnitError> {
         if let Some(index) = functions.iter().position(|f| {
-            if !f.records.is_empty() {
+            if !f.records.is_empty() || !f.hosts.is_empty() {
                 return true;
             }
             f.ir().blocks.iter().any(|b| {
-                b.instructions
-                    .iter()
-                    .any(|i| matches!(i.operation, crate::Operation::Call { .. }))
+                b.instructions.iter().any(|i| {
+                    matches!(
+                        i.operation,
+                        crate::Operation::Call { .. } | crate::Operation::HostCall { .. }
+                    )
+                })
             })
         }) {
             return Err(UnitError::RequiresRawValidation(FunctionId(index)));
@@ -170,11 +226,13 @@ impl CompilationUnit {
             }
         }
         let records = Arc::clone(&functions[0].records);
+        let hosts = Arc::clone(&functions[0].hosts);
         Ok(Self {
             functions,
             exports,
             boundary,
             records,
+            hosts,
         })
     }
     /// All admitted members use this one explicit target pointer width.
@@ -188,6 +246,9 @@ impl CompilationUnit {
     }
     pub fn records(&self) -> &[RecordLayout] {
         &self.records
+    }
+    pub fn hosts(&self) -> &[HostImport] {
+        &self.hosts
     }
     pub fn functions(&self) -> &[ValidatedFunction] {
         &self.functions
@@ -262,6 +323,41 @@ mod tests {
             exports.clone(),
             Boundary::CheckedRustScalars,
             PointerWidth::Bits64,
+        )
+        .unwrap();
+        assert!(matches!(
+            CompilationUnit::new(unit.functions, exports, Boundary::CheckedRustScalars),
+            Err(UnitError::RequiresRawValidation(FunctionId(0)))
+        ));
+    }
+    #[test]
+    fn host_units_cannot_be_repackaged_without_their_import_table() {
+        let raw = Function {
+            parameters: vec![],
+            result: Type::Unit,
+            blocks: vec![crate::Block {
+                parameters: vec![],
+                instructions: vec![crate::Instruction {
+                    result: crate::ValueId(0),
+                    operation: crate::Operation::HostCall {
+                        import: crate::HostId(0),
+                        arguments: vec![],
+                    },
+                }],
+                terminator: crate::Terminator::Return(crate::ValueId(0)),
+            }],
+        };
+        let exports = vec![Export {
+            name: "run".into(),
+            function: FunctionId(0),
+        }];
+        let unit = CompilationUnit::validate_with_hosts(
+            vec![raw],
+            exports.clone(),
+            Boundary::CheckedRustScalars,
+            PointerWidth::Bits64,
+            vec![],
+            vec![HostImport::from_contract("./host.mjs", "tick", &[], "unit").unwrap()],
         )
         .unwrap();
         assert!(matches!(

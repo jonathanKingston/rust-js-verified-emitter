@@ -156,6 +156,7 @@ def calls : List Call := [
   ⟨"dom_set_class_name", [.u32, .text], .unit, .generated⟩,
   ⟨"dom_matches", [.u32, .text], .result .bool, .generated⟩,
   ⟨"dom_contains", [.u32, .u32], .bool, .generated⟩,
+  ⟨"dom_get_hidden", [.u32], .bool, .generated⟩,
   ⟨"dom_hidden", [.u32, .bool], .unit, .generated⟩,
   ⟨"dom_checked", [.u32], .bool, .generated⟩,
   ⟨"dom_set_checked", [.u32, .bool], .unit, .generated⟩,

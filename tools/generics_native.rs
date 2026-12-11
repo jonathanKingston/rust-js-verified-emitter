@@ -19,6 +19,13 @@ fn evaluate(operation: &str, args: &[&str]) -> String {
         "sides_total" => sides_total().to_string(),
         "repeated" => repeated(unsigned(0), unsigned(1)).to_string(),
         "chosen_total" => chosen_total(boolean(0), unsigned(1), unsigned(2)).to_string(),
+        "swapped_left" => swapped_left(unsigned(0), unsigned(1)).to_string(),
+        "swapped_flag" => swapped_flag(boolean(0), boolean(1)).to_string(),
+        "make_pair" => {
+            let pair = make_pair(int(0), int(1));
+            format!("{},{}", pair.left, pair.right)
+        }
+        "tiles" => tiles(unsigned(0), boolean(1)).to_string(),
         _ => panic!("unknown operation {operation}"),
     }
 }

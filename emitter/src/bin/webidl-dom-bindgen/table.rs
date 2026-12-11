@@ -51,7 +51,9 @@ impl Target {
                 policy.call_arguments(),
                 policy.result,
             )),
-            (Self::Direct(receiver), Access::Read) => Ok(Plan::Read(receiver, member)),
+            (Self::Direct(receiver), Access::Read) => {
+                Ok(Plan::Read(receiver, member, policy.result))
+            }
             (Self::Direct(receiver), Access::Write) => {
                 Ok(Plan::Write(receiver, member, policy.call_arguments()))
             }
@@ -243,6 +245,7 @@ fn resolve_member(
             ResultPolicy::Nullable if *native_output == Value::Object("Storage") => {
                 Rust::MaybeStorage
             }
+            ResultPolicy::BoolUnion if native_output.bool_union() => Rust::Bool,
             ResultPolicy::ElementNode if matches!(native_output, Value::Optional(inner) if **inner == Value::Object("Node")) => {
                 Rust::MaybeElement
             }
@@ -552,6 +555,41 @@ mod tests {
         assert_eq!(bindings[0].params[0], ("storage".into(), Rust::U32));
         assert_eq!(bindings[0].result, Rust::MaybeString);
         assert!(resolve(&idl, storage, "call", Access::Method, Overrides::NONE).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn boolean_unions_read_as_bool_only_by_policy() -> Result<(), Box<dyn std::error::Error>> {
+        let source = "interface Element {
+            attribute (boolean or unrestricted double or DOMString)? hidden;
+            attribute (double or DOMString) width;
+        };";
+        let idl = Idl::parse(&[("test.idl", source)])?;
+        let read = |member, result| {
+            resolve(
+                &idl,
+                ELEMENT,
+                member,
+                Access::Read,
+                Overrides {
+                    result,
+                    ..Overrides::NONE
+                },
+            )
+        };
+        assert!(read("hidden", ResultPolicy::Native).is_err());
+        assert!(read("width", ResultPolicy::BoolUnion).is_err());
+        let bindings = read("hidden", ResultPolicy::BoolUnion)?;
+        assert_eq!(bindings[0].result, Rust::Bool);
+        let module = javascript::generate(&idl, &bindings)?;
+        assert!(module.contains("truthy"));
+
+        // The generated reader still checks the attribute it is given.
+        let plain = Idl::parse(&[(
+            "test.idl",
+            "interface Element { attribute boolean hidden; };",
+        )])?;
+        assert!(javascript::generate(&plain, &bindings).is_err());
         Ok(())
     }
 

@@ -458,13 +458,139 @@ pub fn run(translated: &mut Value) -> Result<()> {
     while let Some(id) = pass.pending.pop_front() {
         pass.process(id, id >= next_id)?;
     }
+    let mut decls: Vec<Value> = pass
+        .decls
+        .into_values()
+        .filter(|decl| !(local(decl) && generic(decl)))
+        .collect();
+    let mut types = Types::new(translated);
+    for decl in &mut decls {
+        if local(decl) {
+            types.rewrite(&mut decl["signature"])?;
+            types.rewrite(&mut decl["body"])?;
+        }
+    }
+    types.finish(translated)?;
     // Charon indexes `fun_decls` by id; dropped generic originals become null.
     let mut slots = vec![Value::Null; pass.next_id];
-    for (id, decl) in pass.decls {
-        if !(local(&decl) && generic(&decl)) {
-            slots[id] = decl;
-        }
+    for decl in decls {
+        let id = id(&decl).expect("indexed");
+        slots[id] = decl;
     }
     translated["fun_decls"] = Value::Array(slots);
     Ok(())
+}
+
+/// Monomorphic copies of local generic structs, one per argument list.
+struct Types {
+    decls: BTreeMap<Id, Value>,
+    instances: BTreeMap<String, Id>,
+    pending: Vec<Id>,
+    next_id: Id,
+}
+
+impl Types {
+    fn new(translated: &mut Value) -> Self {
+        let decls: BTreeMap<Id, Value> = translated["type_decls"]
+            .as_array_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|decl| Some((Id::try_from(decl["def_id"].as_u64()?).ok()?, decl)))
+            .collect();
+        let next_id = decls.keys().next_back().map_or(0, |id| id + 1);
+        Self {
+            decls,
+            instances: BTreeMap::new(),
+            pending: Vec::new(),
+            next_id,
+        }
+    }
+
+    /// Replace each reference to a local generic struct with its instance.
+    fn rewrite(&mut self, node: &mut Value) -> Result<()> {
+        match node {
+            Value::Object(fields) => {
+                if fields.len() == 3
+                    && fields.get("builtin") == Some(&Value::Null)
+                    && let Some(id) = fields
+                        .get("id")
+                        .and_then(Value::as_u64)
+                        .and_then(|id| Id::try_from(id).ok())
+                    && let Some(decl) = self.decls.get(&id)
+                    && local(decl)
+                    && generic(decl)
+                {
+                    let generics = fields.get("generics").cloned().unwrap_or(Value::Null);
+                    let instance = self.instance(id, &generics)?;
+                    fields.insert("id".into(), json!(instance));
+                    fields.insert("generics".into(), empty_generics());
+                    return Ok(());
+                }
+                for value in fields.values_mut() {
+                    self.rewrite(value)?;
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    self.rewrite(item)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn instance(&mut self, id: Id, generics: &Value) -> Result<Id> {
+        let key = format!("{id}:{}", erase_regions(generics));
+        if let Some(instance) = self.instances.get(&key) {
+            return Ok(*instance);
+        }
+        if self.instances.len() == INSTANCE_LIMIT {
+            return Err(format!(
+                "more than {INSTANCE_LIMIT} generic struct instances"
+            ));
+        }
+        let decl = &self.decls[&id];
+        let args =
+            Arguments::from_value(generics).map_err(|err| format!("{}: {err}", name(decl)))?;
+        if decl["generics"]["const_generics"]
+            .as_array()
+            .is_some_and(|args| !args.is_empty())
+        {
+            return Err(format!(
+                "{}: const generics are outside the subset",
+                name(decl)
+            ));
+        }
+        let instance = self.next_id;
+        self.next_id += 1;
+        let mut copy = decl.clone();
+        copy["def_id"] = json!(instance);
+        copy["generics"] = json!({
+            "regions": [], "types": [], "const_generics": [], "trait_clauses": [],
+            "outlives": [], "trait_type_constraints": []
+        });
+        copy["kind"] = substitute(&decl["kind"], &args, false)?;
+        self.decls.insert(instance, copy);
+        self.instances.insert(key, instance);
+        self.pending.push(instance);
+        Ok(instance)
+    }
+
+    fn finish(mut self, translated: &mut Value) -> Result<()> {
+        // Field types of an instance can name further generic structs.
+        while let Some(id) = self.pending.pop() {
+            let mut kind = self.decls.get_mut(&id).expect("queued")["kind"].take();
+            let result = self.rewrite(&mut kind);
+            self.decls.get_mut(&id).expect("queued")["kind"] = kind;
+            result?;
+        }
+        let mut slots = vec![Value::Null; self.next_id];
+        for (id, decl) in self.decls {
+            slots[id] = decl;
+        }
+        translated["type_decls"] = Value::Array(slots);
+        Ok(())
+    }
 }
