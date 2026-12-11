@@ -1,0 +1,30 @@
+pub struct Saved {
+    pub value: u32,
+}
+unsafe extern "Rust" {
+    safe fn open_saved(key: &str) -> Option<Saved>;
+}
+pub struct Cell {
+    pub value: u32,
+}
+pub struct State {
+    pub cell: Cell,
+    pub stable: u32,
+}
+impl Cell {
+    fn change(&mut self, delta: u32) {
+        self.value += delta;
+    }
+}
+pub fn observe_and_update(delta: u32) -> u32 {
+    let observed = match open_saved("wire-and-storage") {
+        Some(saved) => saved.value,
+        None => 23,
+    };
+    let mut state = State {
+        cell: Cell { value: observed },
+        stable: 0,
+    };
+    state.cell.change(delta);
+    state.cell.value + state.stable
+}
