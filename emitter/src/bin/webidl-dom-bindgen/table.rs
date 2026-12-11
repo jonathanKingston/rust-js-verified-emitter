@@ -304,6 +304,7 @@ fn output_type(value: &Value<'_>) -> Result<Rust, String> {
     match value {
         Value::Unit => Ok(Rust::Unit),
         Value::Text => Ok(Rust::String),
+        Value::Optional(inner) if **inner == Value::Text => Ok(Rust::MaybeString),
         Value::Bool => Ok(Rust::Bool),
         Value::Object("Element") => Ok(Rust::Element),
         Value::Object("DOMTokenList") => Ok(Rust::TokenList),
@@ -417,6 +418,11 @@ mod tests {
                 "Element findEntry(boolean includeHidden);",
                 ("include_hidden", Rust::Bool),
                 Rust::Element,
+            ),
+            (
+                "DOMString? findEntry(DOMString entryName);",
+                ("entry_name", Rust::Str),
+                Rust::MaybeString,
             ),
         ] {
             let source = format!("interface Element {{ {declaration} }};");

@@ -12,6 +12,7 @@ pub enum Rust {
     Str,
     StaticStr,
     String,
+    MaybeString,
     Element,
     MaybeElement,
     ElementRef,
@@ -28,6 +29,7 @@ impl Rust {
             Self::Str => "&str",
             Self::StaticStr => "&'static str",
             Self::String => "String",
+            Self::MaybeString => "Option<String>",
             Self::Element => "Element",
             Self::MaybeElement => "Option<Element>",
             Self::ElementRef => "&Element",
@@ -54,6 +56,7 @@ impl Rust {
             Self::Bool => "bool",
             Self::Str | Self::StaticStr | Self::String => "text",
             Self::Unit => "unit",
+            Self::MaybeString => "?text",
             _ => unreachable!("handle projections have scalar wire types"),
         }
     }

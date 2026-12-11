@@ -88,6 +88,7 @@ const capabilities = {
   put,
   stringify: value => String(value),
   number: value => Number(value),
+  optional: value => value === null ? null : { value },
   eventClosest: (id, selector, targetMember, closestMember) => {
     const target = eventProperty(id, Event.prototype, targetMember);
     return target instanceof Element ? target[closestMember](selector) : null;
