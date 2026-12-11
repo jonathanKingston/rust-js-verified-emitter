@@ -15,7 +15,7 @@ unsafe extern "Rust" {
     safe fn dom_previous_sibling(node: u32) -> u32;
     safe fn dom_parent(node: u32) -> u32;
     safe fn dom_remove_child(parent: u32, child: u32);
-    safe fn dom_replace_children_with_node_1(parent: u32, child: u32);
+    safe fn dom_replace_children(parent: u32, child: u32);
     safe fn dom_clear_children(parent: u32);
     safe fn dom_remove(node: u32);
     safe fn dom_attribute(node: u32, name: &str, value: &str);
@@ -115,7 +115,7 @@ impl Element {
     }
 
     pub fn replace_children_with_node_1(&self, child: &Element) {
-        dom_replace_children_with_node_1(self.raw, child.raw);
+        dom_replace_children(self.raw, child.raw);
     }
 
     pub fn replace_children_with_node_0(&self) {
