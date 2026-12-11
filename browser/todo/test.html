@@ -241,6 +241,40 @@ try {
     equal(dom_value(dom.dom_first_child(root)), "form 🦀");
     equal(dom.dom_get_id(dom.dom_next_sibling(input)), 7);
     equal(dom.dom_next_sibling(handle), 0);
+    equal(dom.dom_get_id(dom.dom_last_child(root)), 7);
+    equal(dom_value(dom.dom_previous_sibling(handle)), "form 🦀");
+    equal(dom.dom_previous_sibling(input), 0);
+    equal(dom.dom_get_id(dom.dom_parent(handle)), 42);
+    equal(dom.dom_parent(root) !== 0, true);
+    equal(dom.dom_parent(dom.dom_create("p")), 0);
+
+    const box = dom.dom_create("div");
+    dom.dom_id(box, 9);
+    dom.dom_append(root, box);
+    const nativeBox = fixture.lastElementChild;
+    const first = dom.dom_create("span");
+    const second = dom.dom_create("em");
+    dom.dom_append(box, first);
+    dom.dom_append(box, second);
+    equal(dom.dom_get_id(dom.dom_parent(first)), 9);
+    dom.dom_remove_child(box, first);
+    equal(nativeBox.firstElementChild.tagName, "EM");
+    equal(dom.dom_parent(first), 0);
+    let notFound = false;
+    try {
+      dom.dom_remove_child(box, first);
+    } catch (error) {
+      notFound = error instanceof DOMException && error.name === "NotFoundError";
+    }
+    equal(notFound, true);
+    dom.dom_replace_children(box, first);
+    equal(nativeBox.children.length, 1);
+    equal(nativeBox.firstElementChild.tagName, "SPAN");
+    equal(dom.dom_parent(second), 0);
+    dom.dom_clear_children(box);
+    equal(nativeBox.childNodes.length, 0);
+    dom.dom_remove_child(root, box);
+    equal(fixture.children.length, 2);
     dom.dom_set_checked(input, true);
     equal(dom.dom_checked(input), true);
     dom.dom_hidden(input, true);
