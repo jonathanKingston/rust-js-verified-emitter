@@ -319,6 +319,10 @@ fn operand(
     }
 }
 fn signature(d: &l::Declaration) -> Result<(Vec<Shape>, Shape)> {
+    signature_with(d, FieldTypes::default())
+}
+
+fn signature_with(d: &l::Declaration, fields: FieldTypes<'_>) -> Result<(Vec<Shape>, Shape)> {
     empty_except_regions(&d.generics)?;
     let s: l::Signature =
         serde_json::from_value(d.signature.clone()).map_err(|e| format!("signature: {e}"))?;
@@ -328,9 +332,9 @@ fn signature(d: &l::Declaration) -> Result<(Vec<Shape>, Shape)> {
     Ok((
         s.inputs
             .iter()
-            .map(|t| shape(t.get()))
+            .map(|t| shaped(t.get(), fields))
             .collect::<Result<_>>()?,
-        shape(s.output.get())?,
+        shaped(s.output.get(), fields)?,
     ))
 }
 /// Structural planning only; shared lowering additionally requires the stricter policy.
@@ -866,7 +870,15 @@ fn inspect(
                 empty_except_regions(&f.generics)?;
                 let l::FunctionKind::Fun(id) = f.kind;
                 let d = decls.get(&id).ok_or("missing private callee")?;
-                let (args, result) = signature(d)?;
+                let text_only = scope.field_types.hosted
+                    && crate::scalar_core::text_calls::describe(d)
+                        .transpose()?
+                        .is_some();
+                let (args, result) = if text_only {
+                    signature_with(d, scope.field_types)?
+                } else {
+                    signature(d)?
+                };
                 if args.len() != call.call.args.len() {
                     return Err("private call arity mismatch".into());
                 }
@@ -896,7 +908,10 @@ fn inspect(
                 let destination = place(&call.dest, scope, layouts)?;
                 if destination.dereference
                     || !destination.fields.is_empty()
-                    || !matches!(destination.shape, Shape::U32 | Shape::Bool | Shape::Unit)
+                    || !(matches!(destination.shape, Shape::U32 | Shape::Bool | Shape::Unit)
+                        || text_only
+                            && matches!(destination.shape, Shape::Record(_))
+                            && !initialized.contains(&destination.local))
                 {
                     return Err("call destination requires scalar/unit local".into());
                 }
@@ -925,7 +940,11 @@ fn inspect(
                 }
                 initialized.insert(destination.local);
                 pending = None;
-                plan.callees.insert(id);
+                // A closed text helper takes no storage loan. The full unit
+                // still discovers it and validates all original calls and types.
+                if !text_only {
+                    plan.callees.insert(id);
+                }
             }
             l::StatementKind::Drop { place, .. }
                 if scope.field_types.hosted
