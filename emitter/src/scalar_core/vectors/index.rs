@@ -423,6 +423,15 @@ impl Plan {
         raw: &Value,
         records: &RecordContext<'_>,
     ) -> Result<Self> {
+        Self::build_with_private(body, raw, records, &Default::default())
+    }
+
+    pub(crate) fn build_with_private(
+        body: &l::StructuredBody,
+        raw: &Value,
+        records: &RecordContext<'_>,
+        private: &super::bounded_map::observations::Bound<'_>,
+    ) -> Result<Self> {
         let count = raw["Structured"]["bound_body_regions"]
             .as_u64()
             .unwrap_or(0);
@@ -433,7 +442,7 @@ impl Plan {
                 let l::StatementKind::Call(call) = &statement.kind else {
                     continue;
                 };
-                if !records.vectors.validate_wire_index(call)? {
+                if private.index(call) || !records.vectors.validate_wire_index(call)? {
                     continue;
                 }
                 let (result, reborrow, record) = check_scope(

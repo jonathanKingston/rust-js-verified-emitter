@@ -6,6 +6,7 @@ use crate::scalar_core::owned_text;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 mod cleanup;
+pub(crate) mod observations;
 use cleanup::Drops;
 
 const SHAPE: &str = "bounded Vec traversal source shape mismatch";
@@ -27,7 +28,10 @@ pub(crate) struct Witness {
     pub(crate) counter: l::Id,
     pub(crate) traversal: Site,
     pub(crate) initializer: Site,
+    pub(crate) length_loan: Site,
     pub(crate) length: Site,
+    pub(crate) index_loan: Site,
+    pub(crate) element_loan: Site,
     pub(crate) index: Site,
     pub(crate) title_view: Site,
     pub(crate) title_copy: Site,
@@ -329,7 +333,10 @@ pub(crate) fn check(
         counter,
         traversal: site(*loop_)?,
         initializer: site(*new)?,
+        length_loan: site(*length_loan)?,
         length: site(*length_call)?,
+        index_loan: site(*index_loan)?,
+        element_loan: site(*item_loan)?,
         index: site(*index_call)?,
         title_view: site(*view)?,
         title_copy: site(*copy_title)?,

@@ -97,13 +97,14 @@ fn vector_allocator(id: l::Id) -> Value {
 }
 
 #[derive(Default)]
-pub(crate) struct Plan {
+pub(crate) struct Plan<'body> {
     pub(crate) locals: BTreeSet<l::Id>,
     wire_locals: BTreeSet<l::Id>,
     pub(crate) index: super::index::Plan,
+    pub(crate) private: super::bounded_map::observations::Bound<'body>,
     cleanup: super::super::wire_drop::Cleanup,
 }
-impl Plan {
+impl<'body> Plan<'body> {
     pub(crate) fn local_type(
         &self,
         id: l::Id,
@@ -123,12 +124,24 @@ impl Plan {
     }
 
     pub(crate) fn build(
-        body: &l::StructuredBody,
+        body: &'body l::StructuredBody,
         raw: &Value,
         records: &RecordContext<'_>,
         appends: &super::super::vector_appends::Sites<'_>,
     ) -> Result<Self> {
+        Self::build_with_private(body, raw, records, appends, Default::default())
+    }
+
+    pub(crate) fn build_with_private(
+        body: &'body l::StructuredBody,
+        raw: &Value,
+        records: &RecordContext<'_>,
+        appends: &super::super::vector_appends::Sites<'_>,
+        private: super::bounded_map::observations::Bound<'body>,
+    ) -> Result<Self> {
         let mut plan = Self {
+            locals: private.vector_loans.clone(),
+            private,
             cleanup: super::super::wire_drop::Cleanup::build(body, raw, records)?,
             ..Self::default()
         };
@@ -149,6 +162,8 @@ impl Plan {
             for (i, s) in block.statements.iter().enumerate() {
                 match &s.kind {
                     l::StatementKind::Assign(..) if appends.is_reservation(s) => {}
+                    l::StatementKind::Assign(_, l::Rvalue::Ref(b))
+                        if plan.private.capture(b) || plan.private.output_reservation(b) => {}
                     l::StatementKind::Assign(dest, l::Rvalue::Ref(b))
                         if records.vectors.element(b.place.ty.get())?.is_some() =>
                     {
@@ -238,9 +253,11 @@ impl Plan {
             &mut plan,
             (appends, &index_loans),
         )?;
-        plan.index = super::index::Plan::build(body, raw, records)?;
-        plan.locals.extend(index_loans.iter().copied());
-        plan.wire_locals.extend(index_loans);
+        plan.index = super::index::Plan::build_with_private(body, raw, records, &plan.private)?;
+        for loan in index_loans.difference(&plan.private.vector_loans) {
+            plan.locals.insert(*loan);
+            plan.wire_locals.insert(*loan);
+        }
         Ok(plan)
     }
 }

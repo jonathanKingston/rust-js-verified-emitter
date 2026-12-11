@@ -67,6 +67,10 @@ pub(crate) struct RecordContext<'source> {
     pub hosted_text: BTreeMap<l::Id, owned_text::host_window::Contract>,
     pub literal_panic: literal_panic::Plan,
     pub vectors: vectors::Intrinsics,
+    // Register only after the enclosing storage/ABI analysis establishes the
+    // observation's private dense input and length premise.
+    pub private_vec_observations:
+        BTreeMap<l::Id, vectors::bounded_map::observations::Observations<'source>>,
     pub enums: fieldless_enums::Enums,
     pub option_declaration: Option<&'source l::TypeDeclaration>,
     pub option_drops: optional_drops::Intrinsics,
@@ -341,7 +345,25 @@ pub(crate) fn lower_raw(
                 .then_some(index + 1)
         })
         .collect();
-    let vector_loans = vectors::length::Plan::build(&body, &decl.body, records, &vector_appends)?;
+    let private_vectors = if let Some(checked) = records.private_vec_observations.get(&decl.def_id)
+    {
+        if storage_plan.is_none()
+            || records.shared_profile != Some(checked.pointer_width())
+            || records.wire_scope
+        {
+            return Err("private Vec observations require planned private storage".into());
+        }
+        checked.bind(&body, &decl.body)?
+    } else {
+        Default::default()
+    };
+    let vector_loans = vectors::length::Plan::build_with_private(
+        &body,
+        &decl.body,
+        records,
+        &vector_appends,
+        private_vectors,
+    )?;
     let mut option_drops = optional_drops::Plan::build(&body, &decl.body, records, storage_plan)?;
     option_drops.bind_fresh_record(&fresh_records);
     let text_views = if let Some(contract) = records.hosted_text.get(&decl.def_id) {
@@ -379,6 +401,19 @@ pub(crate) fn lower_raw(
                         return Err("planned Vec loan type mismatch".into());
                     };
                     vector_loans.local_type(local.index, inner.get(), records)?
+                } else if vector_loans.private.element(local.index) {
+                    let l::Type::Ref(_, referent, l::Mutability::Shared) = local.ty.get() else {
+                        return Err(
+                            "private Vec element local requires checked readonly type".into()
+                        );
+                    };
+                    let ty = records.ty(referent.get())?;
+                    if !matches!(ty, c::Type::Record(_)) {
+                        return Err(
+                            "private Vec element local requires a nominal record value".into()
+                        );
+                    }
+                    ty
                 } else if let Some(element) = vector_loans.index.element_type(local.index) {
                     let record = *records
                         .ids
@@ -499,7 +534,7 @@ struct Lower<'a> {
     type_only: bool,
     slice_plan: byte_slices::Plan,
     moved_vectors: moved_vectors::Plan,
-    vector_loans: vectors::length::Plan,
+    vector_loans: vectors::length::Plan<'a>,
     vector_appends: vector_appends::Sites<'a>,
     option_captures: readonly_option::Captures<'a>,
     fresh_records: fresh_host_records::Bound<'a>,
@@ -612,6 +647,30 @@ impl Lower<'_> {
         )? {
             return self.host_call(call, target, env, out);
         }
+        if self.vector_loans.private.index(call) {
+            // The intrinsic identity and instantiation check is common to both
+            // lanes. The body witness establishes this receiver's private scope.
+            if !self.records.vectors.validate_wire_index(call)? {
+                return Err("private Vec index lost its checked source operation".into());
+            }
+            let [l::Operand::Move(receiver), index] = call.call.args.as_slice() else {
+                return Err("private Vec index requires a moved readonly receiver".into());
+            };
+            self.check_unwind_storage(call)?;
+            let (vector, vector_type) = self.read_place(receiver, env, out)?;
+            let c::Type::Vector(c::VectorElement::Record(record)) = vector_type else {
+                return Err("private Vec index requires a checked owned vector value".into());
+            };
+            let (index, index_type) = self.operand(index, env, out)?;
+            let result = c::Type::Record(record);
+            if index_type != c::Type::UInt(c::UInt::Usize) || self.locate(&call.dest)?.2 != result {
+                return Err("private Vec index mismatched index or element type".into());
+            }
+            return Ok((
+                self.push(c::Operation::VectorIndex { vector, index }, out),
+                result,
+            ));
+        }
         if self.records.vectors.validate_wire_index(call)? {
             let [receiver, index] = call.call.args.as_slice() else {
                 unreachable!("checked Vec index shape");
@@ -640,10 +699,14 @@ impl Lower<'_> {
             if !self.vector_loans.locals.contains(&id) {
                 return Err("unplanned Vec::len loan".into());
             }
+            let private = self.vector_loans.private.length(call);
+            if private {
+                self.check_unwind_storage(call)?;
+            }
             let (value, ty) = self.read_place(place, env, out)?;
             let length = match ty {
                 c::Type::Vector(_) => c::Operation::VectorLength(value),
-                c::Type::WireVector(_) => c::Operation::WireVectorLength(value),
+                c::Type::WireVector(_) if !private => c::Operation::WireVectorLength(value),
                 _ => return Err("Vec::len operand is not a vector".into()),
             };
             return Ok((self.push(length, out), c::Type::UInt(c::UInt::Usize)));
@@ -865,6 +928,21 @@ impl Lower<'_> {
             return Ok((id, vec![], expected));
         }
         if let l::PlaceKind::Local(id) = p.kind
+            && self.vector_loans.private.element(id)
+        {
+            let l::Type::Ref(region, referent, l::Mutability::Shared) = p.ty.get() else {
+                return Err("private Vec element requires its checked readonly type".into());
+            };
+            let ty = self.records.ty(referent.get())?;
+            if !wire_views::body_region(region, self.body_regions)
+                || !matches!(ty, c::Type::Record(_))
+                || self.locals.get(&id) != Some(&ty)
+            {
+                return Err("private Vec element has a mismatched nominal layout".into());
+            }
+            return Ok((id, vec![], ty));
+        }
+        if let l::PlaceKind::Local(id) = p.kind
             && let Some(element) = self.vector_loans.index.element_type(id)
         {
             if !matches!(p.ty.get(),l::Type::Ref(r,inner,l::Mutability::Shared)
@@ -877,7 +955,8 @@ impl Lower<'_> {
         }
         if let l::PlaceKind::Projection(reference, l::Projection::Deref) = &p.kind
             && let l::PlaceKind::Local(id) = reference.kind
-            && self.vector_loans.index.element_type(id).is_some()
+            && (self.vector_loans.index.element_type(id).is_some()
+                || self.vector_loans.private.element(id))
         {
             if !matches!(reference.ty.get(), l::Type::Ref(_,inner,l::Mutability::Shared)
                 if wire_views::same_record(inner.get(),p.ty.get()))
@@ -1026,6 +1105,60 @@ impl Lower<'_> {
             arguments: vec![receiver],
         };
         Ok((self.push(read, out), ty))
+    }
+
+    fn capture_private_vector(
+        &mut self,
+        place: &l::Place,
+        env: &Env,
+        out: &mut Vec<c::Instruction>,
+    ) -> Result<(c::ValueId, c::Type)> {
+        let Some((owner, field)) = self.vector_loans.private.input else {
+            return Err("missing private vector input".into());
+        };
+        let l::PlaceKind::Projection(base, l::Projection::Field(None, ordinal)) = &place.kind
+        else {
+            return Err("private Vec capture requires its checked field".into());
+        };
+        let l::PlaceKind::Projection(receiver, l::Projection::Deref) = &base.kind else {
+            return Err("private Vec capture requires inherited readonly storage".into());
+        };
+        let Some(&(
+            value,
+            c::Type::RecordRef {
+                record,
+                access: c::RecordAccess::ReadOnly,
+            },
+        )) = env.get(&owner)
+        else {
+            return Err("private Vec capture requires initialized readonly storage".into());
+        };
+        let ty = self.records.ty(place.ty.get())?;
+        if owner == 0
+            || *ordinal != field
+            || !matches!(receiver.kind, l::PlaceKind::Local(actual) if actual == owner)
+            || self.records.ty(base.ty.get())? != c::Type::Record(record)
+            || !matches!(ty, c::Type::Vector(c::VectorElement::Record(_)))
+            || self
+                .records
+                .layouts
+                .get(record.0)
+                .and_then(|layout| layout.fields.get(field))
+                .map(|f| f.ty)
+                != Some(ty)
+        {
+            return Err("private Vec capture field or nominal type mismatch".into());
+        }
+        Ok((
+            self.push(
+                c::Operation::RecordRead {
+                    record: value,
+                    field,
+                },
+                out,
+            ),
+            ty,
+        ))
     }
 
     fn capture_wire_vector(
@@ -1239,7 +1372,13 @@ impl Lower<'_> {
             l::Rvalue::Ref(b) if self.records.owned_text.is_string(b.place.ty.get()) => {
                 self.read_place(&b.place, env, out)
             }
-            l::Rvalue::Ref(b) if self.vector_loans.index.is_reborrow(b) => {
+            l::Rvalue::Ref(b) if self.vector_loans.private.capture(b) => {
+                self.capture_private_vector(&b.place, env, out)
+            }
+            l::Rvalue::Ref(b)
+                if self.vector_loans.private.reborrow(b)
+                    || self.vector_loans.index.is_reborrow(b) =>
+            {
                 wire_views::check_borrow(b)?;
                 self.read_place(&b.place, env, out)
             }

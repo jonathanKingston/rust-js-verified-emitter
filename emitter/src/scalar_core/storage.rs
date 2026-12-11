@@ -39,7 +39,10 @@ impl Lower<'_> {
         };
         // A witnessed shared String loan has an immutable value carrier.
         // The ordinary place path checks its original reference annotation.
-        if matches!(p.kind, l::PlaceKind::Local(id) if self.text_views.loans.contains(&id)) {
+        if matches!(p.kind, l::PlaceKind::Local(id) if self.text_views.loans.contains(&id)
+            || self.vector_loans.private.vector_loans.contains(&id)
+            || self.vector_loans.private.element(id))
+        {
             return Ok(None);
         }
         let ty = self.records.ty(p.ty.get())?;
