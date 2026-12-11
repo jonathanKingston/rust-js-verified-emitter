@@ -1,0 +1,52 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Original TodoMVC ABI differential</title>
+<p id="result">WAITING</p>
+<pre id="evidence"></pre>
+<script type="module">
+const result = document.querySelector("#result");
+const evidence = document.querySelector("#evidence");
+
+async function observe(backend) {
+  const frame = document.createElement("iframe");
+  frame.src = "/app-abi/subject.html?backend=" + backend;
+  try {
+    const loaded = new Promise(resolve => frame.addEventListener("load", resolve, { once: true }));
+    document.body.append(frame);
+    await loaded;
+    const body = frame.contentDocument;
+    const record = await new Promise((resolve, reject) => {
+      const collect = () => {
+        const text = body.querySelector("#result")?.textContent;
+        if (!text || text === "WAITING") return;
+        observer.disconnect();
+        if (text === "APP ABI PASS") resolve(body.querySelector("#evidence").textContent);
+        else reject(new Error(backend + ": " + text));
+      };
+      const observer = new MutationObserver(collect);
+      observer.observe(body, { subtree: true, childList: true, characterData: true });
+      collect();
+    });
+    const { records } = JSON.parse(record);
+    if (!Array.isArray(records) || records.length !== 13 || !records.every(row => row.passed === true)) {
+      throw new Error(backend + " did not pass all 13 ABI controls");
+    }
+    return record;
+  } finally {
+    frame.remove();
+  }
+}
+
+try {
+  const legacy = await observe("legacy");
+  const shared = await observe("shared");
+  if (legacy !== shared) {
+    evidence.textContent = JSON.stringify({ legacy: JSON.parse(legacy), shared: JSON.parse(shared) }, null, 2);
+    throw new Error("Shared TodoMVC ABI observations differ from the existing emitter");
+  }
+  evidence.textContent = shared;
+  result.textContent = "APP ABI PASS";
+} catch (error) {
+  result.textContent = error.stack;
+}
+</script>

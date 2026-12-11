@@ -8,10 +8,14 @@ const browserFiles = [
   "browser/todo/index.html",
   "browser/todo/app.css",
   "tools/dom_listener_lifetime_checks.mjs",
+];
+const packageFiles = [
   "node_modules/todomvc-common/base.css",
   "node_modules/todomvc-app-css/index.css",
 ];
+const abiFiles = ["fixture.html", "subject.html", "fixture.mjs", "assertions.mjs"];
 const runtimeFiles = {
+  "dist/todo-dom-legacy.mjs": "dist/todo-dom-legacy.mjs",
   "dist/dom-checked.mjs": "dist/dom-checked.mjs",
   "dist/scalar.mjs": "dist/scalar.mjs",
   // index.html uses this route. Serve the generated entry itself so the
@@ -22,6 +26,11 @@ const generatedFiles = ["todo-dom.mjs", "todo-dom.d.mts"];
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 
 export async function stageSharedTodo(app, staged, output) {
+  const revision = (await readFile(join(staged, "source-revision"), "utf8")).trim();
+  const pinned = (await readFile(join(app, "tools/fixtures/original-todo-revision"), "utf8")).trim();
+  if (!/^[0-9a-f]{40}$/.test(revision) || revision !== pinned) {
+    throw new Error("Shared TodoMVC source revision differs from its pin");
+  }
   const inputs = {};
   for (const name of ["todo-dom.llbc", "dom-bindings.json", "todo-shared-llbc/roots.json"]) {
     const bytes = await readFile(join(staged, name));
@@ -31,7 +40,13 @@ export async function stageSharedTodo(app, staged, output) {
 
   const assets = new Map();
   for (const name of browserFiles) {
+    assets.set(name, await readFile(join(staged, "source", name)));
+  }
+  for (const name of packageFiles) {
     assets.set(name, await readFile(join(app, name)));
+  }
+  for (const name of abiFiles) {
+    assets.set("app-abi/" + name, await readFile(join(app, "tools/fixtures/todo-app-abi", name)));
   }
   for (const [name, source] of Object.entries(runtimeFiles)) {
     assets.set(name, await readFile(join(staged, source)));
@@ -55,7 +70,7 @@ export async function stageSharedTodo(app, staged, output) {
   }
   await writeFile(
     join(output, "build.json"),
-    JSON.stringify({ complete: true, inputs, files }, null, 2) + "\n",
+    JSON.stringify({ complete: true, revision, inputs, files }, null, 2) + "\n",
     { flag: "wx" },
   );
 }
