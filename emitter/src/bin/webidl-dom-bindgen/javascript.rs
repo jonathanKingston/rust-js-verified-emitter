@@ -17,6 +17,7 @@ const CAPABILITIES: &[&str] = &[
     "storage",
     "nodeList",
     "htmlCollection",
+    "domRect",
     "invoke",
     "read",
     "write",
@@ -96,6 +97,7 @@ fn receiver(kind: Receiver, params: &[Symbol], caps: &Capabilities) -> Expr {
         Receiver::Storage => "storage",
         Receiver::NodeList => "nodeList",
         Receiver::HtmlCollection => "htmlCollection",
+        Receiver::DomRect => "domRect",
     };
     call(caps, name, vec![Expr::local(&params[0])])
 }
@@ -364,6 +366,7 @@ fn result_type(ty: Rust) -> Result<Value<'static>, String> {
         Rust::MaybeStorage => Ok(Value::Object("Storage")),
         Rust::NodeList => Ok(Value::Object("NodeList")),
         Rust::HtmlCollection => Ok(Value::Object("HTMLCollection")),
+        Rust::DomRect => Ok(Value::Object("DOMRect")),
         Rust::MaybeElement => Ok(optional(Value::Object("Element"))),
         _ => Err("result needs an explicit native projection".into()),
     }
@@ -378,7 +381,8 @@ fn lifter(result: Rust) -> Option<&'static str> {
         | Rust::Storage
         | Rust::MaybeStorage
         | Rust::NodeList
-        | Rust::HtmlCollection => Some("put"),
+        | Rust::HtmlCollection
+        | Rust::DomRect => Some("put"),
         // Rust receives `Option<String>` as the emitter's `null` or `{ value }` form.
         Rust::MaybeString => Some("optional"),
         _ => None,

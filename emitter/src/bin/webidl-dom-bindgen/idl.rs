@@ -1,7 +1,7 @@
 use weedle::{
     Definition, Definitions, Parse,
     argument::{Argument, ArgumentList},
-    interface::{InterfaceMember, Special},
+    interface::{InterfaceMember, Special, StringifierOrInheritOrStatic},
     mixin::MixinMember,
     types::{
         FloatingPointType, IntegerType, NonAnyType, ReturnType, SingleType, Type, UnionMemberType,
@@ -162,12 +162,30 @@ impl<'a> Idl<'a> {
                     .map(Candidate::Mixin),
             );
         }
-        let matching = direct.chain(mixed).filter_map(|candidate| {
-            let name = candidate.name()?;
-            (name == member).then_some((name, candidate))
-        });
+        let mut matching = direct
+            .chain(mixed)
+            .filter_map(|candidate| {
+                let name = candidate.name()?;
+                (name == member).then_some((name, candidate))
+            })
+            .peekable();
         let qualified = format!("{receiver}.{member}");
-        let (name, candidate) = exactly_one(matching, &qualified)?;
+        // `inherit attribute` redeclares exactly one ancestor attribute, and
+        // lineage order puts the most derived declaration first.
+        let (name, candidate) = match matching.peek() {
+            Some((_, first)) if first.inherits() => {
+                let first = matching.next().ok_or("missing inherited attribute")?;
+                let ancestor = exactly_one(matching, &qualified)?;
+                if !matches!(
+                    ancestor.1,
+                    Candidate::Interface(InterfaceMember::Attribute(_))
+                ) {
+                    return Err(format!("{qualified}: inherit needs an ancestor attribute"));
+                }
+                first
+            }
+            _ => exactly_one(matching, &qualified)?,
+        };
         let signature = candidate
             .signature()
             .map_err(|err| format!("{qualified}: {err}"))?;
@@ -244,6 +262,11 @@ impl<'a> Candidate<'_, 'a> {
         }
     }
 
+    fn inherits(&self) -> bool {
+        matches!(self, Self::Interface(InterfaceMember::Attribute(attr))
+            if matches!(attr.modifier, Some(StringifierOrInheritOrStatic::Inherit(_))))
+    }
+
     fn signature(self) -> Result<Signature<'a>, String> {
         match self {
             // A named getter, setter or deleter such as `Storage.getItem` is
@@ -258,7 +281,13 @@ impl<'a> Candidate<'_, 'a> {
             Self::Mixin(MixinMember::Operation(op)) if op.stringifier.is_none() => {
                 Ok(method(&op.args.body, &op.return_type))
             }
-            Self::Interface(InterfaceMember::Attribute(attr)) if attr.modifier.is_none() => {
+            Self::Interface(InterfaceMember::Attribute(attr))
+                if attr.modifier.is_none()
+                    || matches!(
+                        attr.modifier,
+                        Some(StringifierOrInheritOrStatic::Inherit(_))
+                    ) =>
+            {
                 Ok(Signature::Attribute {
                     value: type_value(&attr.type_.type_),
                     readonly: attr.readonly.is_some(),
