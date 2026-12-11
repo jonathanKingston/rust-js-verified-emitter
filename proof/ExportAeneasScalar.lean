@@ -1299,6 +1299,7 @@ private def DecodeCheck.binding (check : DecodeCheck) : String :=
 private structure ParameterPlan where
   pattern : String
   source : String
+  patternIsBinding : Bool := false
   checks : List DecodeCheck := []
   recordCodecs : List Nat := []
   vectorCodecs : List VectorElement := []
@@ -1329,6 +1330,7 @@ private partial def parameterPlan (records : Array RecordInfo) (ty : Scalar) (st
     return {
       pattern := raw
       source := stem
+      patternIsBinding := true
       optionalRecordCodecs := [id]
       checks := [⟨stem, raw, optionalRecordDecoderName id⟩] }
   | .vector element =>
@@ -1338,6 +1340,7 @@ private partial def parameterPlan (records : Array RecordInfo) (ty : Scalar) (st
       return {
         pattern := raw
         source := stem
+        patternIsBinding := true
         vectorCodecs := [element]
         checks := [⟨stem, raw, vectorDecoderName element⟩] }
   | .enumeration id =>
@@ -1347,6 +1350,7 @@ private partial def parameterPlan (records : Array RecordInfo) (ty : Scalar) (st
       return {
         pattern := raw
         source := stem
+        patternIsBinding := true
         enumCodecs := [id]
         checks := [⟨stem, raw, enumDecoderName id⟩] }
   | .record id =>
@@ -1752,10 +1756,12 @@ private def loopProofText (records : Array RecordInfo) (index : Nat) (parameters
       s!"  scalar_composite_decoder_sound value decoded {decoder} {plan.checks.length+1} [" ++
         String.intercalate "," soundRules ++ "]\n"
   let step := termStep loopInfo.step
+  -- Binding patterns already pass every value to the checked decoder.
+  let unmatched := if plan.patternIsBinding then "" else "  | _ => none\n"
   let definitions :=
     s!"def {stateName} (state : {stateType}) : List Value :=\n  match state with | {pattern} => {packed}\n" ++
     s!"noncomputable def {sourceName} " ++ String.intercalate " " sourceBinders ++ s!" : {stateType} → Result (ControlFlow {stateType} {typeName records loopInfo.result}) :=\n  fun {pattern} => _root_.{loopInfo.helper} " ++ String.intercalate " " args ++ "\n" ++
-    s!"def {decoder} : Value → Option {typeName records loopInfo.result}\n  | {plan.pattern} => {decoded}\n  | _ => none\n" ++
+    s!"def {decoder} : Value → Option {typeName records loopInfo.result}\n  | {plan.pattern} => {decoded}\n" ++ unmatched ++
     s!"theorem {decoder}_roundtrip (value : {typeName records loopInfo.result}) : {decoder} ({encode} value) = some value := by\n" ++
       calleeProof records [(loopInfo.result,"value")] (finish := finish) ++
     s!"theorem {decoder}_sound (value : Value) (result : {typeName records loopInfo.result}) (decoded : {decoder} value = some result) : {encode} result = value := by\n" ++ sound ++
