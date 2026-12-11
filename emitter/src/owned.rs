@@ -4,18 +4,27 @@ use super::*;
 #[derive(PartialEq, Eq)]
 pub(super) enum OwnedType {
     Number,
+    I32,
+    F64,
     Bool,
     Text,
     NumericEnum(Vec<u32>),
     List(Box<Self>),
     Option(Box<Self>),
     Record(Id, Vec<(String, Self)>),
+    /// The `()` success of a `Result`.
+    Unit,
+    /// `Result<T, E>` as `{ ok: T }` or `{ err: E }`.
+    Result(Box<Self>, Box<Self>),
 }
+
+pub(super) const OK_KEY: &str = "ok";
+pub(super) const ERR_KEY: &str = "err";
 
 impl OwnedType {
     pub(super) fn typescript(&self) -> String {
         match self {
-            Self::Number => "number".into(),
+            Self::Number | Self::I32 | Self::F64 => "number".into(),
             Self::Bool => "boolean".into(),
             Self::Text => "string".into(),
             Self::NumericEnum(tags) => tags
@@ -25,6 +34,12 @@ impl OwnedType {
                 .join(" | "),
             Self::List(item) => format!("Array<{}>", item.typescript()),
             Self::Option(item) => format!("{NONE_VALUE} | {{ {PAYLOAD}: {} }}", item.typescript()),
+            Self::Unit => "undefined".into(),
+            Self::Result(ok, err) => format!(
+                "{{ {OK_KEY}: {} }} | {{ {ERR_KEY}: {} }}",
+                ok.typescript(),
+                err.typescript()
+            ),
             Self::Record(_, fields) => {
                 let fields = fields
                     .iter()
@@ -39,6 +54,8 @@ impl OwnedType {
     pub(super) fn contract(&self) -> Result<String> {
         Ok(match self {
             Self::Number => "u32".into(),
+            Self::I32 => "i32".into(),
+            Self::F64 => "f64".into(),
             Self::Bool => "bool".into(),
             Self::Text => "text".into(),
             Self::NumericEnum(_) => {
@@ -46,6 +63,8 @@ impl OwnedType {
             }
             Self::List(item) => format!("[{}]", item.contract()?),
             Self::Option(item) => format!("?{}", item.contract()?),
+            Self::Unit => "unit".into(),
+            Self::Result(ok, err) => format!("result({},{})", ok.contract()?, err.contract()?),
             Self::Record(_, fields) => {
                 let fields = fields
                     .iter()
@@ -61,6 +80,7 @@ impl OwnedType {
         match self {
             Self::Text | Self::List(_) => true,
             Self::Option(item) => item.uses_validation_helpers(),
+            Self::Result(ok, err) => ok.uses_validation_helpers() || err.uses_validation_helpers(),
             Self::Record(_, fields) => fields
                 .iter()
                 .any(|(_, field)| field.uses_validation_helpers()),
@@ -73,6 +93,10 @@ impl OwnedType {
             Self::Number => {
                 format!("Number.isInteger({value}) && {value} >= 0 && {value} <= 0xffffffff")
             }
+            Self::I32 => format!(
+                "Number.isInteger({value}) && {value} >= -0x80000000 && {value} <= 0x7fffffff && !Object.is({value}, -0)"
+            ),
+            Self::F64 => format!("typeof {value} === \"number\""),
             Self::Bool => format!("typeof {value} === \"boolean\""),
             Self::Text => format!("$text({value})"),
             Self::NumericEnum(tags) => {
@@ -94,6 +118,14 @@ impl OwnedType {
                 let inner = item.predicate(&format!("{value}.{PAYLOAD}"), depth);
                 format!(
                     "({value} === {NONE_VALUE} || (typeof {value} === \"object\" && !Array.isArray({value}) && Object.hasOwn({value}, \"{PAYLOAD}\") && {inner}))"
+                )
+            }
+            Self::Unit => format!("{value} === undefined"),
+            Self::Result(ok, err) => {
+                let ok = ok.predicate(&format!("{value}.{OK_KEY}"), depth);
+                let err = err.predicate(&format!("{value}.{ERR_KEY}"), depth);
+                format!(
+                    "({value} !== null && typeof {value} === \"object\" && !Array.isArray({value}) && Object.keys({value}).length === 1 && (Object.hasOwn({value}, \"{OK_KEY}\") ? {ok} : Object.hasOwn({value}, \"{ERR_KEY}\") && {err}))"
                 )
             }
             Self::Record(_, fields) => {
@@ -143,6 +175,12 @@ impl Module {
         if ty.unsigned("U32") {
             return Ok(OwnedType::Number);
         }
+        if ty.i32() {
+            return Ok(OwnedType::I32);
+        }
+        if ty.f64() {
+            return Ok(OwnedType::F64);
+        }
         if ty.boolean() {
             return Ok(OwnedType::Bool);
         }
@@ -165,6 +203,9 @@ impl Module {
             } else {
                 OwnedType::List(item)
             });
+        }
+        if self.is_result(adt) && self.result_enum(adt).is_err() {
+            return self.owned_result_type(adt, depth);
         }
         if adt.builtin.is_some() || adt.generics.values().any(|args| !args.is_empty()) {
             return Err("unsupported owned record".into());
@@ -194,6 +235,21 @@ impl Module {
             })
             .collect::<Result<_>>()?;
         Ok(OwnedType::Record(adt.id, fields))
+    }
+
+    pub(super) fn owned_result_type(&self, adt: &Adt, depth: usize) -> Result<OwnedType> {
+        let Some([ok, err]) = adt.generics.get("types").map(Vec::as_slice) else {
+            return Err("expected Result<T, E>".into());
+        };
+        let ok: Untagged<Type> = decode(ok)?;
+        let err: Untagged<Type> = decode(err)?;
+        let ok = if ok.get().unit() {
+            OwnedType::Unit
+        } else {
+            self.owned_type_at(ok.get(), depth - 1)?
+        };
+        let err = self.owned_type_at(err.get(), depth - 1)?;
+        Ok(OwnedType::Result(Box::new(ok), Box::new(err)))
     }
 
     pub(super) fn owned_reference(&self, ty: &Type) -> bool {
