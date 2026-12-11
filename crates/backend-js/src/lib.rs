@@ -153,10 +153,16 @@ pub fn lower_scalar_private(
 ) -> Result<PrivateScalarModule, LoweringError> {
     let mut m = ModuleBuilder::new();
     let mut decls = vec![];
-    let entry = scalar_into(&mut m, function, &mut decls, None, &[])?;
+    let entry = scalar_into(&mut m, function, &mut decls, None, &[], None)?;
     let entry_name = entry.generated_name().to_owned();
     let module = m.finish(decls, vec![])?;
     Ok(PrivateScalarModule { module, entry_name })
+}
+/// Imported host bindings plus the guards applied to their returned values.
+struct HostLinks {
+    imports: Vec<Symbol>,
+    check_u32: Symbol,
+    check_bool: Symbol,
 }
 #[derive(Clone, Copy)]
 struct FunctionLinks<'a> {
@@ -169,6 +175,7 @@ fn scalar_into(
     decls: &mut Vec<Stmt>,
     links: Option<FunctionLinks<'_>>,
     records: &[RecordLayout],
+    hosts: Option<&HostLinks>,
 ) -> Result<js_tooling::Symbol, LoweringError> {
     use core_ir::{Comparison, Type};
     let ir = function.ir();
@@ -192,6 +199,7 @@ fn scalar_into(
                 Operation::RecordField { .. } | Operation::RecordUpdate { .. }
                     if !records.is_empty() => {}
                 Operation::Call { .. } if links.is_some() => {}
+                Operation::HostCall { .. } if hosts.is_some() => {}
                 Operation::Literal(Value::Unit)
                 | Operation::Literal(Value::Bool(_))
                 | Operation::Literal(Value::UInt { .. })
@@ -367,6 +375,39 @@ fn scalar_into(
                         arguments.iter().map(|v| Expr::local(&vars[v])).collect(),
                     )
                 }
+                Operation::HostCall {
+                    import,
+                    ref arguments,
+                } => {
+                    let hosts = hosts.expect("host calls admitted only with imports");
+                    let call = Expr::call(
+                        Expr::local(&hosts.imports[import.0]),
+                        arguments.iter().map(|v| Expr::local(&vars[v])).collect(),
+                    );
+                    // Check the returned value before any later use. Unit
+                    // results are discarded: Rust observes only `()`.
+                    let guard = match function.value_type(BlockId(index), i.result) {
+                        Some(Type::UInt(UInt::U32)) => Some(&hosts.check_u32),
+                        Some(Type::Bool) => Some(&hosts.check_bool),
+                        Some(Type::Unit) => None,
+                        _ => unreachable!("validated scalar host result"),
+                    };
+                    match guard {
+                        Some(guard) => {
+                            let raw = m.symbol("hostValue")?;
+                            body.push(Stmt::constant(&raw, call));
+                            body.push(Stmt::expression(Expr::call(
+                                Expr::local(guard),
+                                vec![Expr::local(&raw)],
+                            )));
+                            Expr::local(&raw)
+                        }
+                        None => {
+                            body.push(Stmt::expression(call));
+                            Expr::unit()
+                        }
+                    }
+                }
                 Operation::Literal(Value::Unit) => Expr::unit(),
                 Operation::Literal(Value::UInt { value, .. }) => unsigned::literal(value)?,
                 Operation::Literal(Value::Bool(b)) => Expr::boolean(b),
@@ -524,6 +565,11 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
     let core_ir::Boundary::CheckedRustScalars = unit.boundary();
     let mut m = ModuleBuilder::new();
     let mut decls = vec![];
+    let host_imports = unit
+        .hosts()
+        .iter()
+        .map(|host| m.import(&host.module, &host.name, "host"))
+        .collect::<Result<Vec<_>, _>>()?;
     let check_u32 = m.symbol("checkU32")?;
     let u = m.symbol("value")?;
     decls.push(Stmt::function(
@@ -538,6 +584,11 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
         vec![b.clone()],
         vec![Stmt::check_bool(&b)],
     ));
+    let hosts = (!host_imports.is_empty()).then(|| HostLinks {
+        imports: host_imports,
+        check_u32: check_u32.clone(),
+        check_bool: check_bool.clone(),
+    });
     let mut unsigned_guards = BTreeMap::new();
     for export in unit.exports() {
         let function = &unit.functions()[export.function.0];
@@ -614,6 +665,7 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
                     entry: &entries[index],
                 }),
                 unit.records(),
+                hosts.as_ref(),
             )?;
         }
         entries
@@ -626,6 +678,7 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
                 &mut decls,
                 None,
                 unit.records(),
+                hosts.as_ref(),
             )?);
         }
         entries

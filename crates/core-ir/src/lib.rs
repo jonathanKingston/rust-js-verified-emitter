@@ -168,6 +168,12 @@ pub enum Operation {
         function: FunctionId,
         arguments: Vec<ValueId>,
     },
+    /// Call a typed whole-module host import. Arguments are evaluated before
+    /// the call; the result is checked against the import's declared type.
+    HostCall {
+        import: HostId,
+        arguments: Vec<ValueId>,
+    },
     Literal(Value),
     Copy(ValueId),
     Not(ValueId),
@@ -243,6 +249,13 @@ pub enum ValidationError {
         field: usize,
     },
     UnknownFunction(FunctionId),
+    UnknownHost(HostId),
+    HostArity {
+        import: HostId,
+        expected: usize,
+        actual: usize,
+    },
+    UnsupportedHostType(HostId),
     CallArity {
         function: FunctionId,
         expected: usize,
@@ -280,6 +293,7 @@ pub struct ValidatedFunction {
     function: Function,
     profile: PointerWidth,
     records: Arc<[RecordLayout]>,
+    hosts: Arc<[HostImport]>,
     types: Vec<BTreeMap<ValueId, Type>>,
 }
 impl Function {
@@ -288,13 +302,14 @@ impl Function {
     /// Cyclic edges preserve typed transfers but do not establish termination.
     /// Reference execution uses an explicit budget; calls require closed-unit validation.
     pub fn validate(self, profile: PointerWidth) -> Result<ValidatedFunction, ValidationError> {
-        self.validate_in(profile, &[], &Arc::from([]))
+        self.validate_in(profile, &[], &Arc::from([]), &Arc::from([]))
     }
     fn validate_in(
         self,
         profile: PointerWidth,
         signatures: &[Signature],
         records: &Arc<[RecordLayout]>,
+        hosts: &Arc<[HostImport]>,
     ) -> Result<ValidatedFunction, ValidationError> {
         let check_type = |ty: Type| -> Result<(), ValidationError> {
             if let Type::Record(id) | Type::RecordRef { record: id, .. } = ty {
@@ -327,8 +342,14 @@ impl Function {
                 bind(&mut defined, &mut local, id, ty)?;
             }
             for instruction in &block.instructions {
-                let ty =
-                    operation_type(&instruction.operation, &local, profile, signatures, records)?;
+                let ty = operation_type(
+                    &instruction.operation,
+                    &local,
+                    profile,
+                    signatures,
+                    records,
+                    hosts,
+                )?;
                 check_type(ty)?;
                 bind(&mut defined, &mut local, instruction.result, ty)?;
             }
@@ -361,6 +382,7 @@ impl Function {
             function: self,
             profile,
             records: Arc::clone(records),
+            hosts: Arc::clone(hosts),
             types,
         })
     }
@@ -426,6 +448,7 @@ fn operation_type(
     profile: PointerWidth,
     signatures: &[Signature],
     records: &[RecordLayout],
+    hosts: &[HostImport],
 ) -> Result<Type, ValidationError> {
     Ok(match *op {
         Operation::ByteSliceLength(slice) => {
@@ -570,6 +593,33 @@ fn operation_type(
             }
             signature.result
         }
+        Operation::HostCall {
+            import,
+            ref arguments,
+        } => {
+            let host = hosts
+                .get(import.0)
+                .ok_or(ValidationError::UnknownHost(import))?;
+            if !host::host_type(host.result, true)
+                || host
+                    .parameters
+                    .iter()
+                    .any(|ty| !host::host_type(*ty, false))
+            {
+                return Err(ValidationError::UnsupportedHostType(import));
+            }
+            if arguments.len() != host.parameters.len() {
+                return Err(ValidationError::HostArity {
+                    import,
+                    expected: host.parameters.len(),
+                    actual: arguments.len(),
+                });
+            }
+            for (&argument, &ty) in arguments.iter().zip(&host.parameters) {
+                expect(local, argument, ty)?;
+            }
+            host.result
+        }
         Operation::Literal(ref value) => {
             if !value.in_range(profile) {
                 return Err(ValidationError::LiteralOutOfRange);
@@ -625,6 +675,17 @@ pub enum ExecutionError {
     Storage(StorageError),
     UnknownFunction(FunctionId),
     CallContextRequired(FunctionId),
+    HostContextRequired(HostId),
+    /// The host threw; the exception propagates unchanged.
+    Host {
+        import: HostId,
+        error: HostError,
+    },
+    /// The host returned a value outside the import's declared result type.
+    HostResult {
+        import: HostId,
+        actual: Type,
+    },
     StepLimit,
     ArgumentCount,
     ArgumentShape {
@@ -664,7 +725,7 @@ impl ValidatedFunction {
         self.profile
     }
     pub fn execute(&self, arguments: &[Value]) -> Result<Value, ExecutionError> {
-        self.execute_in(arguments, None, None, None)
+        self.execute_in(arguments, None, None, None, None)
     }
     /// Bounded reference execution, including cyclic control. A step is one instruction or terminator.
     pub fn execute_with_fuel(
@@ -672,7 +733,7 @@ impl ValidatedFunction {
         arguments: &[Value],
         fuel: usize,
     ) -> Result<Value, ExecutionError> {
-        self.execute_in(arguments, None, Some(fuel), None)
+        self.execute_in(arguments, None, Some(fuel), None, None)
     }
     fn execute_in<'a>(
         &'a self,
@@ -680,6 +741,7 @@ impl ValidatedFunction {
         functions: Option<&'a [ValidatedFunction]>,
         mut fuel: Option<usize>,
         mut storage: Option<&mut RecordStorage>,
+        mut host: Option<&mut dyn Host>,
     ) -> Result<Value, ExecutionError> {
         let mut stack = vec![Frame::new(self, arguments, None, storage.as_deref())?];
         loop {
@@ -714,6 +776,29 @@ impl ValidatedFunction {
                         Some(return_to),
                         storage.as_deref(),
                     )?);
+                } else if let Operation::HostCall { import, arguments } = &instruction.operation {
+                    let host = host
+                        .as_deref_mut()
+                        .ok_or(ExecutionError::HostContextRequired(*import))?;
+                    let declared = frame.function.hosts[import.0].result;
+                    let arguments: Vec<_> = arguments
+                        .iter()
+                        .map(|id| frame.values[id].clone())
+                        .collect();
+                    let value =
+                        host.call(*import, &arguments)
+                            .map_err(|error| ExecutionError::Host {
+                                import: *import,
+                                error,
+                            })?;
+                    // Exact typed check: no coercion, and integers stay in range.
+                    if value.ty() != declared || !value.in_range(frame.function.profile) {
+                        return Err(ExecutionError::HostResult {
+                            import: *import,
+                            actual: value.ty(),
+                        });
+                    }
+                    frame.values.insert(instruction.result, value);
                 } else {
                     let value = if let Some(result) = evaluate_storage(
                         &instruction.operation,
@@ -968,6 +1053,7 @@ fn evaluate(
         | Operation::RecordSnapshot(_)
         | Operation::RecordShare(_) => unreachable!("storage uses explicit context dispatcher"),
         Operation::Call { .. } => unreachable!("calls use the explicit frame dispatcher"),
+        Operation::HostCall { .. } => unreachable!("host calls use the explicit host dispatcher"),
         Operation::ByteSliceLength(slice) => {
             let Value::ByteSlice(bytes) = &values[&slice] else {
                 unreachable!("validated byte slice")
@@ -1069,6 +1155,9 @@ fn evaluate(
         }
     })
 }
+
+mod host;
+pub use host::{ContractError, Host, HostError, HostId, HostImport};
 
 mod unit;
 pub use unit::{Boundary, CompilationUnit, Export, FunctionId, UnitError};

@@ -160,6 +160,29 @@ step simulation, recursive termination, source resolution or any native JS/Oxc
 bridge. Tests include independent native Rust controls and invalid contexts.
 
 
+## Typed host imports
+
+`HostImport { module, name, parameters, result }` declares a whole-module
+foreign function, and `Operation::HostCall { import: HostId, arguments }` calls
+it. `CompilationUnit::validate_with_hosts` validates the import table with the
+functions: each (module, name) pair appears once, arguments must match the
+declared arity and types, and signatures are limited to the scalar host ABI
+(`u32` and `bool` arguments; `u32`, `bool` or `unit` results). Standalone
+validation has no import table and refuses host calls; host-calling handles
+cannot be repackaged through `CompilationUnit::new`.
+
+`HostImport::from_contract` reads the default emitter's host contract spelling
+(the same strings `webidl-dom-bindgen` writes to `dom-idl-signatures.json`).
+`text`, `?text` and `result(T,E)` contracts refuse with `ContractError`, which
+names the Core capability they still need: strings, Option layouts, or tagged
+unions plus strings for `DomError`.
+
+`unit.execute_with_host(function, arguments, fuel, host)` runs against a
+reference `Host`. Host calls happen in program order, a host error stops
+execution unchanged, and every returned value is checked exactly against the
+declared result type before the program observes it. Without a host, the first
+host call returns `ExecutionError::HostContextRequired`.
+
 ## Immutable nominal records and validation facts
 
 `CompilationUnit::validate_with_records` consumes raw functions and an ordered
