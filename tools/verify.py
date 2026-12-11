@@ -484,6 +484,7 @@ def verify_todo(bundle, rust_env, temp):
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
          "tools/todo_native.rs", "-o", native], env=rust_env)
     llbc = extract_fixture("todo", bundle, rust_env, temp, ROOT / "src/todo.rs")
+    json_llbc = extract_fixture("todo_json_fixture", bundle, rust_env, temp)
     # All currently supported local-output modes, plus the actual shipped module.
     # New output modes should extend this matrix when they land.
     modules = [("shipped", ROOT / "dist/todo.mjs")]
@@ -507,6 +508,10 @@ def verify_todo(bundle, rust_env, temp):
             continue
         run(command)
         modules.append((name, module))
+        json_module = temp / f"todo-json-{name}.mjs"
+        run([ROOT / "target/emitter/debug/llbc-emit-js", json_llbc, json_module, bindings])
+        print(f"Checking todo snapshot JSON profile: {name}", flush=True)
+        run(["node", "tools/todo_json.mjs", json_module])
     for name, module in modules:
         print(f"Checking todo output profile: {name}", flush=True)
         run(["node", "tools/todo.mjs", native, module])

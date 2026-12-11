@@ -175,6 +175,36 @@ impl Module {
             .is_ok_and(|element| element.get().unsigned("U32") || element.get().i32())
     }
 
+    /// `Option<&str>`.
+    fn optional_str(&self, ty: &Type) -> bool {
+        matches!(ty, Type::Adt(adt) if self.is_option(adt)
+            && self.option_item(adt).is_some_and(|item| item.get().borrowed_str()))
+    }
+
+    /// `Option<(&str, &str)>`, the result of `str::split_once`.
+    fn optional_str_pair(&self, ty: &Type) -> bool {
+        let Type::Adt(adt) = ty else { return false };
+        let Some(item) = self.option_item(adt) else {
+            return false;
+        };
+        let Type::Adt(pair) = item.get() else {
+            return false;
+        };
+        self.is_option(adt)
+            && pair.builtin.as_deref() == Some("Tuple")
+            && matches!(pair.generics.get("types").map(Vec::as_slice), Some([first, second])
+            if [first, second].into_iter().all(|item| {
+                decode::<Untagged<Type>>(item).is_ok_and(|item| item.get().borrowed_str())
+            }))
+    }
+
+    fn option_item(&self, adt: &Adt) -> Option<Untagged<Type>> {
+        let [item] = adt.generics.get("types")?.as_slice() else {
+            return None;
+        };
+        decode(item).ok()
+    }
+
     fn is_string(&self, ty: &Type) -> bool {
         matches!(ty, Type::Adt(adt) if self.std_type(adt, "alloc", "string", "String"))
     }
@@ -369,6 +399,55 @@ impl FunctionEmitter<'_> {
                 if borrowed_str(text.ty()) && module.is_string(dest) =>
             {
                 args[0].clone()
+            }
+            (Some("alloc"), Some("string"), "new", []) if module.is_string(dest) => "\"\"".into(),
+            // `String + &str` consumes the left string, so concatenation is exact.
+            (Some("alloc"), Some("string"), "add", [left, right])
+                if module.is_string(left.ty())
+                    && borrowed_str(right.ty())
+                    && module.is_string(dest) =>
+            {
+                format!("({} + {})", args[0], args[1])
+            }
+            (Some("alloc"), Some("str"), "replace", [text, from, to])
+                if borrowed_str(text.ty())
+                    && borrowed_str(from.ty())
+                    && borrowed_str(to.ty())
+                    && module.is_string(dest) =>
+            {
+                self.emission.helpers.insert(Helper::Patterns);
+                format!("$replace({}, {}, {})", args[0], args[1], args[2])
+            }
+            // Matching a well-formed pattern in a well-formed string finds the
+            // same text in UTF-16 as in UTF-8, so these never split a character.
+            (Some("core"), Some("str"), "strip_prefix" | "strip_suffix", [text, pattern])
+                if borrowed_str(text.ty())
+                    && borrowed_str(pattern.ty())
+                    && module.optional_str(dest) =>
+            {
+                let (test, rest) = if name == "strip_prefix" {
+                    (
+                        "startsWith",
+                        format!("{}.slice({}.length)", args[0], args[1]),
+                    )
+                } else {
+                    (
+                        "endsWith",
+                        format!("{0}.slice(0, {0}.length - {1}.length)", args[0], args[1]),
+                    )
+                };
+                format!(
+                    "({}.{test}({}) ? {SOME_PREFIX}{rest}{SOME_SUFFIX} : {NONE_VALUE})",
+                    args[0], args[1]
+                )
+            }
+            (Some("core"), Some("str"), "split_once", [text, pattern])
+                if borrowed_str(text.ty())
+                    && borrowed_str(pattern.ty())
+                    && module.optional_str_pair(dest) =>
+            {
+                self.emission.helpers.insert(Helper::Patterns);
+                format!("$splitOnce({}, {})", args[0], args[1])
             }
             (Some("alloc"), Some("string"), "as_str", [text])
                 if matches!(text.ty(), Type::Ref(_, base, Mutability::Shared) if module.is_string(base.get()))

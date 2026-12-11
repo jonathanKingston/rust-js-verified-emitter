@@ -65,6 +65,7 @@ export function requireAeneasExporterRejection(result,label,reason) {
     case 'checked-arithmetic-u32': expected='checked arithmetic is currently limited to u32';exact=true;break;
     case 'unsupported-matcher-shape': expected='unsupported scalar matcher shape';exact=true;break;
     case 'public-product-signature': expected='public product signatures are outside current admission';exact=true;break;
+    case 'option-parameter': expected='Aeneas option parameters are outside current admission';exact=true;break;
     case 'nominal-unit-alias':
       assert.equal(result?.stdout,'',label+': registered alias refusal requires captured empty stdout');
       expected='nominal metadata does not describe a monomorphic Unit alias';exact=true;break;

@@ -1,18 +1,18 @@
 // The standalone model also exports a numeric replay API.
+mod json;
 #[allow(dead_code)]
 #[path = "../../../src/todo.rs"]
 mod todo;
 mod view;
 
-use js_dom::{self as dom, Element, Event, Function};
+use js_dom::{self as dom, Element, Event, Function, Storage};
+use json::{decode, encode};
 use todo::{
-    Filter, Model, Snapshot, clear_completed, edit, new_model, restore, set_all, set_filter,
-    snapshot,
+    Filter, Model, clear_completed, edit, new_model, restore, set_all, set_filter, snapshot,
 };
 
-unsafe extern "Rust" {
-    safe fn dom_read_json(key: &str) -> Option<Snapshot>;
-    safe fn dom_write_json(key: &str, value: &Snapshot);
+fn storage_key() -> &'static str {
+    "todos-rust-llbc"
 }
 
 pub struct App {
@@ -41,9 +41,64 @@ fn route(model: &mut Model) {
     set_filter(model, filter);
 }
 
-fn apply(app: &App, save: bool) {
-    if save {
-        dom_write_json("todos-rust-llbc", &snapshot(&app.model));
+/// `localStorage`, or `None` where the browser withholds it.
+#[expect(
+    clippy::manual_unwrap_or_default,
+    reason = "Result::unwrap_or_default is outside the emitter subset"
+)]
+fn storage() -> Option<Storage> {
+    match dom::local_storage() {
+        Ok(storage) => storage,
+        Err(_) => None,
+    }
+}
+
+/// Read the saved tasks. Unavailable storage or an unreadable snapshot starts
+/// an empty list.
+#[expect(
+    clippy::manual_unwrap_or_default,
+    reason = "Result::unwrap_or_default is outside the emitter subset"
+)]
+fn load() -> Model {
+    let text = match storage() {
+        Some(storage) => match storage.get_item(storage_key()) {
+            Ok(text) => text,
+            Err(_) => None,
+        },
+        None => None,
+    };
+    let saved = match text {
+        Some(text) => decode(text.as_str()),
+        None => None,
+    };
+    match saved {
+        Some(saved) => restore(&saved),
+        None => new_model(),
+    }
+}
+
+/// Save the tasks. A storage error, such as a full quota, leaves the current
+/// session usable.
+#[expect(
+    clippy::single_match,
+    reason = "Charon lowers if let to an Option switch with a fallback, outside the emitter subset"
+)]
+fn save(model: &Model) {
+    match storage() {
+        Some(storage) => {
+            let text = encode(&snapshot(model));
+            match storage.set_item(storage_key(), text.as_str()) {
+                Ok(()) => {}
+                Err(_) => {}
+            }
+        }
+        None => {}
+    }
+}
+
+fn apply(app: &App, save_tasks: bool) {
+    if save_tasks {
+        save(&app.model);
     }
     view::render(&app.model, &app.editing);
 }
@@ -234,12 +289,8 @@ fn listen(app: &mut App, root: &Element, kind: &str, handler: fn(&mut App, Event
 }
 
 pub fn mount() -> App {
-    let model = match dom_read_json("todos-rust-llbc") {
-        Some(saved) => restore(&saved),
-        None => new_model(),
-    };
     let mut app = App {
-        model,
+        model: load(),
         editing: None,
         listeners: Vec::new(),
     };

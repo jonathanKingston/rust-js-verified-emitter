@@ -109,6 +109,10 @@ impl Type {
         matches!(self, Self::Slice(element, None) if element.get().unsigned("U8"))
     }
 
+    fn borrowed_str(&self) -> bool {
+        matches!(self, Self::Ref(_, target, Mutability::Shared) if target.get().builtin("Str"))
+    }
+
     fn borrowed_bytes(&self) -> bool {
         matches!(self, Self::Ref(_, target, Mutability::Shared) if target.get().byte_slice())
     }
@@ -322,6 +326,7 @@ enum Helper {
     FloatCast,
     Text,
     Push,
+    Patterns,
 }
 
 impl Helper {
@@ -435,6 +440,17 @@ function $f64_to_u32(value) {
 }"#
             }
             Self::Push => "function $push(array, item) {\n  array.push(item);\n}",
+            // Rust inserts an empty pattern's replacement between characters,
+            // not between UTF-16 code units.
+            Self::Patterns => {
+                r#"function $replace(text, from, to) {
+  return from === "" ? to + Array.from(text, char => char + to).join("") : text.split(from).join(to);
+}
+function $splitOnce(text, pattern) {
+  const at = text.indexOf(pattern);
+  return at < 0 ? null : { value: [text.slice(0, at), text.slice(at + pattern.length)] };
+}"#
+            }
             Self::Text => {
                 r#"const $utf8 = new TextEncoder();
 function $text(value) {
@@ -945,6 +961,14 @@ impl<'a> FunctionEmitter<'a> {
                     return Err("invalid Result success projection".into());
                 }
                 self.place(base, false)
+            }
+            // The `(&str, &str)` pair from `str::split_once` is a JS array.
+            PlaceKind::Projection(base, Projection::Field(None, index @ (0 | 1)))
+                if !writing
+                    && matches!(base.ty.get(), Type::Adt(pair) if pair.builtin.as_deref() == Some("Tuple"))
+                    && place.ty.get().borrowed_str() =>
+            {
+                Ok(format!("{}[{index}]", self.place(base, false)?))
             }
             PlaceKind::Projection(base, Projection::Field(None, index)) => {
                 let Type::Adt(adt) = base.ty.get() else {
