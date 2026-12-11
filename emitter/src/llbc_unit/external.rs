@@ -1,7 +1,7 @@
 //! Lower the exact witnessed external collection loop as ordered Core effects.
 use super::Result;
 use crate::{
-    external_core::{self, DrainLayout, Effects},
+    external_core::{self, DrainLayout, Effects, call, edge, host, instruction},
     scalar_core::{RecordContext, vectors::external_remove::Witness},
 };
 use core_ir as c;
@@ -33,30 +33,6 @@ const RO: c::RecordAccess = c::RecordAccess::ReadOnly;
 
 pub(super) const U32: c::Type = c::Type::UInt(c::UInt::U32);
 
-fn instruction(id: usize, operation: c::Operation) -> c::Instruction {
-    c::Instruction {
-        result: c::ValueId(id),
-        operation,
-    }
-}
-
-fn host(id: usize, capability: c::HostCapabilityId, arguments: &[usize]) -> c::Instruction {
-    instruction(
-        id,
-        c::Operation::HostCall {
-            capability,
-            arguments: arguments.iter().copied().map(c::ValueId).collect(),
-        },
-    )
-}
-
-fn edge(target: usize, arguments: &[usize]) -> c::Edge {
-    c::Edge {
-        target: c::BlockId(target),
-        arguments: arguments.iter().copied().map(c::ValueId).collect(),
-    }
-}
-
 fn word(id: usize, value: u32) -> c::Instruction {
     instruction(
         id,
@@ -64,16 +40,6 @@ fn word(id: usize, value: u32) -> c::Instruction {
             ty: c::UInt::U32,
             value: value.into(),
         }),
-    )
-}
-
-fn call(id: usize, function: c::FunctionId, arguments: &[usize]) -> c::Instruction {
-    instruction(
-        id,
-        c::Operation::Call {
-            function,
-            arguments: arguments.iter().copied().map(c::ValueId).collect(),
-        },
     )
 }
 

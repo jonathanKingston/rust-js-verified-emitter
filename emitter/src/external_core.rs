@@ -1,8 +1,10 @@
 //! Shared Core lowering for checked external effects.
 use core_ir as c;
 
+mod apply;
 mod bool_map;
 mod dispatch;
+pub(crate) use apply::{ApplyLayout, lower_live_apply};
 pub(crate) use bool_map::{BoolMapLayout, lower_conditional_bool_map};
 pub(crate) use dispatch::lower_dispatch;
 
@@ -34,6 +36,44 @@ impl Effects<'_> {
             .push(c::ExternalCapability { id, effect });
         id
     }
+}
+
+pub(crate) fn instruction(id: usize, operation: c::Operation) -> c::Instruction {
+    c::Instruction {
+        result: c::ValueId(id),
+        operation,
+    }
+}
+
+pub(crate) fn host(
+    id: usize,
+    capability: c::HostCapabilityId,
+    arguments: &[usize],
+) -> c::Instruction {
+    instruction(
+        id,
+        c::Operation::HostCall {
+            capability,
+            arguments: arguments.iter().copied().map(c::ValueId).collect(),
+        },
+    )
+}
+
+pub(crate) fn edge(target: usize, arguments: &[usize]) -> c::Edge {
+    c::Edge {
+        target: c::BlockId(target),
+        arguments: arguments.iter().copied().map(c::ValueId).collect(),
+    }
+}
+
+pub(crate) fn call(id: usize, function: c::FunctionId, arguments: &[usize]) -> c::Instruction {
+    instruction(
+        id,
+        c::Operation::Call {
+            function,
+            arguments: arguments.iter().copied().map(c::ValueId).collect(),
+        },
+    )
 }
 
 pub(crate) struct DrainLayout {
