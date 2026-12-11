@@ -109,10 +109,106 @@ assert.deepEqual(observed, [
 assert.throws(() => save('\ud800', 1), {name: 'TypeError', message: 'Expected a Rust string slice'});
 assert.throws(() => save('', 4294967296), {name: 'RangeError', message: 'Expected a Rust u32'});
 assert.equal(observed.length, 2);
+
+const reader = 'TodoMvcModel.dom_read_json';
+const readRoot = 'TodoMvcModel.HostedFixture.read';
+const recordElement = {record: 1};
+const shape = ['u32', 'u32', {vector: recordElement, item: {record: 1, fields: ['u32', 'bool', 'string']}}];
+const subscript = ['cast', 'usize', ['param', 1]];
+const rows = ['field', 0, 2, ['local', 1]];
+const read = structuredClone(doc);
+read.hosts.push({name: reader, symbol: 'dom_read_json', parameters: ['str'], result: {optional_record: 0}});
+read.functions.push({
+  name: readRoot, parameters: ['str', 'u32'], result: 'u32',
+  body: ['bind', {optional_record: 0}, ['call', reader, [['param', 0]]],
+    ['match_optional_record', 0, shape, ['local', 0],
+      ['branch', ['less', subscript, ['vector_length', recordElement, rows]],
+        ['bind', {record: 1}, ['vector_index', recordElement, rows, subscript], ['ret', ['field', 1, 0, ['local', 2]]]],
+        ['ret', ['literal', 0]]],
+      ['ret', ['literal', 0]]]],
+});
+const readManifest = {...manifest, roots: [root, readRoot], exports: [...manifest.exports, {name: 'read', function: 1}]};
+requireProcessSuccess(emit('wire', read, readManifest), 'authorized live snapshot reader and owned writer');
+requireProcessSuccess(emit('wire-repeat', read, readManifest), 'repeat live snapshot');
+for (const extension of ['.mjs', '.d.mts'])
+  assert.deepEqual(readFileSync(path('wire' + extension)), readFileSync(path('wire-repeat' + extension)));
+function refuseWire(name, mutate, diagnostic) {
+  const candidate = structuredClone(read);
+  mutate(candidate);
+  requireLeanRejection(emit(name, candidate, readManifest), name, diagnostic);
+  assert(!existsSync(path(name + '.mjs')) && !existsSync(path(name + '.d.mts')));
+}
+refuseWire('wrong-wire-result', candidate => { candidate.hosts[1].result.optional_record = 1; }, untrusted);
+refuseWire('wrong-wire-item-shape', candidate => {
+  candidate.functions[1].body[3][2][2].item.fields[1] = 'u32';
+}, 'scalar unit refused: functional optional record layout mismatch');
+refuseWire('escaping-wire-result', candidate => {
+  candidate.functions[1].result = {optional_record: 0};
+  candidate.functions[1].body = ['call', reader, [['param', 0]]];
+}, 'scalar unit refused: functional wire values cannot leave their producing function');
+
+const wire = await import(pathToFileURL(path('wire.mjs')));
+const originalParse = JSON.parse;
+const trace = [];
+const late = new TypeError('late getter');
+const task = id => ({id, completed: false, title: 'row'});
+try {
+  globalThis.localStorage.getItem = key => {
+    trace.push(['getItem', key]);
+    if (key === 'denied') throw new Error('storage unavailable');
+    return key === 'missing' ? null : 'test snapshot';
+  };
+  const rowA = [task(3)], rowB = [task(42)];
+  let calls = 0;
+  JSON.parse = () => ({
+    version: 1,
+    next_id: 44,
+    get tasks() {
+      trace.push(['tasks', ++calls]);
+      return calls <= 5 ? rowA : rowB;
+    },
+  });
+  assert.equal(wire.read('missing', 0), 0);
+  assert.equal(wire.read('denied', 0), 0);
+  assert.equal(wire.read('present', 0), 42);
+  assert.deepEqual(trace.splice(0), [
+    ['getItem', 'missing'], ['getItem', 'denied'], ['getItem', 'present'],
+    ...[1, 2, 3, 4, 5, 6, 7].map(call => ['tasks', call]),
+  ]);
+
+  calls = 0;
+  JSON.parse = () => ({
+    version: 1,
+    next_id: 44,
+    get tasks() { return ++calls < 7 ? rowA : []; },
+  });
+  assert.throws(() => wire.read('changed length', 0), {name: 'Error', message: 'Rust panic'});
+  assert.equal(calls, 7);
+
+  calls = 0;
+  JSON.parse = () => ({
+    version: 1,
+    next_id: 44,
+    get tasks() {
+      if (++calls === 7) throw late;
+      return rowA;
+    },
+  });
+  assert.throws(() => wire.read('late', 0), error => error === late);
+  assert.equal(calls, 7);
+  calls = 0;
+  assert.equal(wire.read('far', 4294967295), 0);
+  assert.equal(calls, 6);
+  assert.equal(wire.save('mixed', 123), undefined);
+  assert.deepEqual(observed.at(-1), ['mixed', '{"version":1,"next_id":123,"tasks":[]}']);
+} finally {
+  JSON.parse = originalParse;
+}
+
 write('report.json', {
   complete: true,
   fixture: 'synthetic functional body using original authorized source declaration and checked browser host',
-  artifacts: Object.fromEntries(['first.mjs', 'first.d.mts'].map(name => [name, digest(readFileSync(path(name)))])),
-  checkedSource: digest(leanSource), originalLlbc: digest(llbcSource), observed, refusalCases: 8,
+  artifacts: Object.fromEntries(['first.mjs', 'first.d.mts', 'wire.mjs', 'wire.d.mts'].map(name => [name, digest(readFileSync(path(name)))])),
+  checkedSource: digest(leanSource), originalLlbc: digest(llbcSource), observed, refusalCases: 11,
 });
 console.log(out);

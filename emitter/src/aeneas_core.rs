@@ -5,6 +5,7 @@ use serde::Deserialize;
 use serde_json::Value;
 mod host_calls;
 mod source_provenance;
+mod wire_shapes;
 pub(crate) use source_provenance::{SourceArtifacts, source_profile};
 use std::collections::BTreeMap;
 type Result<T> = std::result::Result<T, String>;
@@ -66,6 +67,7 @@ enum Scalar {
     Named(Primitive),
     Record { record: usize },
     Vector { vector: Element },
+    OptionalRecord { optional_record: usize },
     Enumeration { r#enum: usize },
 }
 impl Scalar {
@@ -74,6 +76,9 @@ impl Scalar {
             Self::Named(ty) => ty.core(),
             Self::Record { record } => c::Type::Record(c::RecordId(record)),
             Self::Vector { vector } => c::Type::Vector(vector.core()),
+            Self::OptionalRecord { optional_record } => {
+                c::Type::OptionalRecord(c::RecordId(optional_record))
+            }
             Self::Enumeration { r#enum } => c::Type::Enum(c::EnumId(r#enum)),
         }
     }
@@ -148,13 +153,17 @@ impl Mode {
         }
     }
 }
+type WireFields = BTreeMap<(c::RecordId, usize), c::HostCapabilityId>;
+
 struct Lower<'a> {
     calls: &'a BTreeMap<String, (c::FunctionId, c::Type)>,
     hosts: &'a BTreeMap<String, host_calls::Binding>,
+    wire_fields: &'a WireFields,
     records: &'a [c::RecordLayout],
     next: usize,
     blocks: Vec<Option<c::Block>>,
     joins: Vec<Vec<usize>>,
+    wire_results: BTreeMap<usize, c::Type>,
     loops: Vec<LoopInfo>,
     signature: Vec<c::Type>,
     budget: usize,
@@ -324,13 +333,46 @@ impl Lower<'_> {
                     .ok_or("unknown functional record field")?
                     .ty;
                 let (record, base_type) = self.expression(base, frame, out)?;
-                if base_type != c::Type::Record(c::RecordId(id)) {
-                    return Err("functional projection nominal type mismatch".into());
-                }
-                Ok((
-                    self.push(out, c::Operation::RecordField { record, field }),
-                    ty,
-                ))
+                let id = c::RecordId(id);
+                let (operation, result) = match base_type {
+                    c::Type::Record(actual) if actual == id => {
+                        (c::Operation::RecordField { record, field }, ty)
+                    }
+                    c::Type::WireRecord(actual) if actual == id => {
+                        let capability = *self
+                            .wire_fields
+                            .get(&(id, field))
+                            .ok_or("unapproved functional wire record projection")?;
+                        let result = crate::scalar_core::wire_field_type(ty)
+                            .ok_or("unsupported functional wire record field")?;
+                        (
+                            c::Operation::HostCall {
+                                capability,
+                                arguments: vec![record],
+                            },
+                            result,
+                        )
+                    }
+                    _ => return Err("functional projection nominal type mismatch".into()),
+                };
+                Ok((self.push(out, operation), result))
+            }
+            ("vector_length", [element, vector]) => {
+                let element: Element = serde_json::from_value(element.clone())
+                    .map_err(|_| "unsupported vector length element type")?;
+                let (vector, actual) = self.expression(vector, frame, out)?;
+                let operation = match (element.core(), actual) {
+                    (expected, c::Type::Vector(actual)) if expected == actual => {
+                        c::Operation::VectorLength(vector)
+                    }
+                    (c::VectorElement::Record(expected), c::Type::WireVector(actual))
+                        if expected == actual =>
+                    {
+                        c::Operation::WireVectorLength(vector)
+                    }
+                    _ => return Err("functional vector length element type mismatch".into()),
+                };
+                Ok((self.push(out, operation), c::Type::UInt(c::UInt::Usize)))
             }
             ("not", [a]) => {
                 let (value, _) = self.expression(a, frame, out)?;
@@ -398,6 +440,27 @@ impl Lower<'_> {
             }
         }
     }
+    fn finish_wire_value(
+        &mut self,
+        index: usize,
+        value: c::ValueId,
+        frame: &[(c::ValueId, c::Type)],
+        exit: Exit,
+        ty: c::Type,
+    ) -> Result<c::Terminator> {
+        let Exit::Join { slot, .. } = exit else {
+            return Err("functional wire values cannot leave their producing function".into());
+        };
+        if self
+            .wire_results
+            .insert(slot, ty)
+            .is_some_and(|old| old != ty)
+        {
+            return Err("functional wire join layout mismatch".into());
+        }
+        Ok(self.finish_value(index, value, frame, exit))
+    }
+
     fn fill(
         &mut self,
         index: usize,
@@ -423,10 +486,60 @@ impl Lower<'_> {
                 );
                 self.finish_value(index, value, &frame, exit)
             }
+            ("vector_index", [element, vector, subscript]) => {
+                let exit = mode.value()?;
+                let element: Element = serde_json::from_value(element.clone())
+                    .map_err(|_| "unsupported vector index element type")?;
+                let (vector, actual) = self.expression(vector, &frame, &mut out)?;
+                let (index_value, index_type) = self.expression(subscript, &frame, &mut out)?;
+                if index_type != c::Type::UInt(c::UInt::Usize) {
+                    return Err("functional vector index requires usize".into());
+                }
+                match (element.core(), actual) {
+                    (expected, c::Type::Vector(actual)) if expected == actual => {
+                        let value = self.push(
+                            &mut out,
+                            c::Operation::VectorIndex {
+                                vector,
+                                index: index_value,
+                            },
+                        );
+                        self.finish_value(index, value, &frame, exit)
+                    }
+                    (c::VectorElement::Record(expected), c::Type::WireVector(actual))
+                        if expected == actual =>
+                    {
+                        let value = self.push(
+                            &mut out,
+                            c::Operation::WireVectorIndex {
+                                vector,
+                                index: index_value,
+                            },
+                        );
+                        self.finish_wire_value(
+                            index,
+                            value,
+                            &frame,
+                            exit,
+                            c::Type::WireRecord(actual),
+                        )?
+                    }
+                    _ => return Err("functional vector index element type mismatch".into()),
+                }
+            }
             ("ret", [a]) => {
                 let exit = mode.value()?;
-                let (value, _) = self.expression(a, &frame, &mut out)?;
-                self.finish_value(index, value, &frame, exit)
+                let (value, ty) = self.expression(a, &frame, &mut out)?;
+                if matches!(
+                    ty,
+                    c::Type::WireRecord(_)
+                        | c::Type::OptionalWireRecord(_)
+                        | c::Type::WireVector(_)
+                ) {
+                    self.finish_wire_value(index, value, &frame, exit, ty)?
+                } else {
+                    self.finish_value(index, value, &frame, exit)
+                }
             }
             ("done", [a]) => {
                 let Mode::Step(id) = mode else {
@@ -540,7 +653,13 @@ impl Lower<'_> {
                     }
                 };
                 let result = self.push(&mut out, operation);
-                self.finish_value(index, result, &frame, exit)
+                if let Some(host) = self.hosts.get(name)
+                    && matches!(host.result, c::Type::OptionalWireRecord(_))
+                {
+                    self.finish_wire_value(index, result, &frame, exit, host.result)?
+                } else {
+                    self.finish_value(index, result, &frame, exit)
+                }
             }
             ("panic" | "assert_fail", []) => c::Terminator::Trap(c::Trap::Explicit),
             ("branch", [condition, y, n]) => {
@@ -557,6 +676,39 @@ impl Lower<'_> {
                 };
                 c::Terminator::Branch { condition, yes, no }
             }
+            ("match_optional_record", [id, field_types, subject, present, absent]) => {
+                let id = usize::try_from(id.as_u64().ok_or("expected optional record ID")?)
+                    .map_err(|_| "optional record ID overflow")?;
+                let id = c::RecordId(id);
+                if !wire_shapes::optional_fields(field_types, id, self.records, 8) {
+                    return Err("functional optional record layout mismatch".into());
+                }
+                let (option, option_type) = self.expression(subject, &frame, &mut out)?;
+                let payload = match option_type {
+                    c::Type::OptionalRecord(actual) if id == actual => c::Type::Record(id),
+                    c::Type::OptionalWireRecord(actual) if id == actual => c::Type::WireRecord(id),
+                    _ => return Err("functional optional record nominal type mismatch".into()),
+                };
+                let arguments: Vec<_> = frame.iter().map(|v| v.0).collect();
+                let mut types: Vec<_> = frame.iter().map(|v| v.1).collect();
+                let none = c::Edge {
+                    target: c::BlockId(self.block(absent, &types, mode)?),
+                    arguments: arguments.clone(),
+                };
+                types.push(payload);
+                let present = self.block(present, &types, mode)?;
+                // Aeneas adds the payload after the captured locals. Core sends it first.
+                self.blocks[present]
+                    .as_mut()
+                    .ok_or("unfinished optional branch")?
+                    .parameters
+                    .rotate_right(1);
+                let some = c::Edge {
+                    target: c::BlockId(present),
+                    arguments,
+                };
+                c::Terminator::MatchOptionalRecord { option, some, none }
+            }
             ("bind", [ty, value, body]) => {
                 let ty: Scalar =
                     serde_json::from_value(ty.clone()).map_err(|_| "unsupported bind type")?;
@@ -564,13 +716,34 @@ impl Lower<'_> {
                 self.joins.push(vec![]);
                 let captured = frame.len();
                 let mut types: Vec<_> = frame.iter().map(|v| v.1).collect();
-                types.push(ty.core());
                 self.fill(
                     index,
                     value,
                     frame,
                     Mode::Value(Exit::Join { slot, captured }),
                 )?;
+                let ty = ty.core();
+                let carrier = match self.wire_results.remove(&slot) {
+                    None => ty,
+                    Some(wire) => {
+                        let matches = match (ty, wire) {
+                            (c::Type::Record(a), c::Type::WireRecord(b))
+                            | (c::Type::OptionalRecord(a), c::Type::OptionalWireRecord(b)) => {
+                                a == b
+                            }
+                            (
+                                c::Type::Vector(c::VectorElement::Record(a)),
+                                c::Type::WireVector(b),
+                            ) => a == b,
+                            _ => false,
+                        };
+                        if !matches {
+                            return Err("functional wire bind layout mismatch".into());
+                        }
+                        wire
+                    }
+                };
+                types.push(carrier);
                 let target = self.block(body, &types, mode)?;
                 for block in self.joins[slot].clone() {
                     let c::Terminator::Jump(edge) = &mut self.blocks[block]
@@ -687,7 +860,7 @@ pub(crate) fn lower_program(bytes: &[u8], roots: &[String]) -> Result<crate::com
     if !doc.hosts.is_empty() {
         return Err("functional hosts require explicit authorization".into());
     }
-    lower_document(&doc, roots, &BTreeMap::new())
+    lower_document(&doc, roots, &mut host_calls::Linked::default())
 }
 
 pub(crate) fn lower_hosted_program(
@@ -701,13 +874,9 @@ pub(crate) fn lower_hosted_program(
     crate::compilation::HostTargets,
 )> {
     let doc = document(bytes)?;
-    let host_calls::Linked {
-        calls,
-        capabilities,
-        targets,
-    } = host_calls::link(&doc, source, authorized, roots)?;
-    let program = lower_document(&doc, roots, &calls)?;
-    Ok((program, capabilities, targets))
+    let mut linked = host_calls::link(&doc, source, authorized, roots)?;
+    let program = lower_document(&doc, roots, &mut linked)?;
+    Ok((program, linked.capabilities, linked.targets))
 }
 
 fn document(bytes: &[u8]) -> Result<Document> {
@@ -722,7 +891,7 @@ fn document(bytes: &[u8]) -> Result<Document> {
 fn lower_document(
     doc: &Document,
     roots: &[String],
-    hosts: &BTreeMap<String, host_calls::Binding>,
+    linked: &mut host_calls::Linked,
 ) -> Result<crate::compilation::Program> {
     if doc.enums.len() > 256 {
         return Err("functional enum budget exceeded".into());
@@ -761,6 +930,13 @@ fn lower_document(
             Ok(c::RecordLayout { fields })
         })
         .collect::<Result<Vec<_>>>()?;
+    let hosts = &linked.calls;
+    let wire_fields = crate::wire_targets::enroll(
+        &records,
+        &linked.wire_roots,
+        &mut linked.capabilities,
+        &mut linked.targets,
+    )?;
     let enums = doc
         .enums
         .iter()
@@ -802,7 +978,7 @@ fn lower_document(
                     .ok_or("expected functional callee name")?
                     .into(),
             ),
-            ("branch", [_, yes, no]) => {
+            ("branch", [_, yes, no]) | ("match_optional_record", [_, _, _, yes, no]) => {
                 dependencies(yes, remaining - 1, found)?;
                 dependencies(no, remaining - 1, found)?;
             }
@@ -817,6 +993,7 @@ fn lower_document(
             )
             | ("continue", [_])
             | ("add" | "sub" | "byte_slice_get", [_, _])
+            | ("vector_index", [_, _, _])
             | ("panic" | "assert_fail", []) => {}
             _ => return Err("unsupported Aeneas result/effect node".into()),
         }
@@ -886,12 +1063,14 @@ fn lower_document(
                 calls: &calls,
                 hosts,
                 records: &records,
+                wire_fields: &wire_fields,
                 next: 0,
                 blocks: vec![],
                 signature,
                 budget: 127,
                 expression_budget: 4096,
                 joins: vec![],
+                wire_results: BTreeMap::new(),
                 loops: vec![],
             };
             lower.block(&d.body, &lower.signature.clone(), Mode::Value(Exit::Return))?;

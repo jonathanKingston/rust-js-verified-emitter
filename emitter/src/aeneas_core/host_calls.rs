@@ -20,6 +20,7 @@ pub(super) struct Declaration {
 
 pub(super) struct Binding {
     pub(super) capability: c::HostCapabilityId,
+    pub(super) result: c::Type,
 }
 
 #[derive(Default)]
@@ -27,6 +28,7 @@ pub(super) struct Linked {
     pub(super) calls: BTreeMap<String, Binding>,
     pub(super) capabilities: Vec<c::HostCapability>,
     pub(super) targets: HostTargets,
+    pub(super) wire_roots: Vec<c::RecordId>,
 }
 
 const HOST: &str = "Aeneas host call requires the original authorized declaration and signature";
@@ -54,6 +56,30 @@ fn name_matches(qualified: &str, namespace: &str, rust: &[l::PathPart]) -> bool 
 }
 
 impl Source<'_> {
+    fn check_result(
+        &self,
+        functional: c::Type,
+        rust: &l::Type,
+        witness: &llbc_host_capabilities::SchemaWitness,
+    ) -> Result<c::Type> {
+        match functional {
+            c::Type::OptionalRecord(record) if witness.contract.starts_with("?{") => {
+                let l::Type::Adt(option) = rust else {
+                    return Err(HOST.into());
+                };
+                let declaration = self.records.get(&option.id).ok_or(HOST)?;
+                let payload = l::option_schema::payload(declaration, option)?.ok_or(HOST)?;
+                self.check_type(c::Type::Record(record), payload.get(), 8)?;
+                Ok(c::Type::OptionalWireRecord(record))
+            }
+            c::Type::Unit | c::Type::Bool | c::Type::UInt(c::UInt::U32) | c::Type::String => {
+                self.check_type(functional, rust, 8)?;
+                Ok(functional)
+            }
+            _ => Err(HOST.into()),
+        }
+    }
+
     fn check_type(&self, functional: c::Type, rust: &l::Type, depth: usize) -> Result<()> {
         let next = depth.checked_sub(1).ok_or(HOST)?;
         let exact = match (functional, rust) {
@@ -151,16 +177,8 @@ pub(super) fn link(
         if spec.parameters.len() != signature.inputs.len() {
             return Err(HOST.into());
         }
-        let result = spec.result.core();
-        // Structural and wire results need their own source and lifetime
-        // witness. This lane only imports ordinary scalar results and Unit.
-        if !matches!(
-            result,
-            c::Type::Unit | c::Type::Bool | c::Type::UInt(c::UInt::U32) | c::Type::String
-        ) {
-            return Err(HOST.into());
-        }
-        metadata.check_type(result, signature.output.get(), 8)?;
+        let result =
+            metadata.check_result(spec.result.core(), signature.output.get(), &witness.result)?;
         let mut owned = false;
         let mut parameters = Vec::with_capacity(spec.parameters.len());
         for (functional, original) in spec.parameters.iter().zip(signature.inputs) {
@@ -194,8 +212,16 @@ pub(super) fn link(
         });
         linked
             .calls
-            .insert(spec.name.clone(), Binding { capability });
-        let targets = if owned {
+            .insert(spec.name.clone(), Binding { capability, result });
+        let targets = if let c::Type::OptionalWireRecord(record) = result {
+            if owned {
+                return Err(HOST.into());
+            }
+            if !linked.wire_roots.contains(&record) {
+                linked.wire_roots.push(record);
+            }
+            &mut linked.targets.wire_imports
+        } else if owned {
             &mut linked.targets.owned_imports
         } else {
             &mut linked.targets.imports

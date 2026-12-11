@@ -57,6 +57,14 @@ fn unsigned(width: &str) -> Result<c::UInt> {
     }
 }
 
+pub(crate) fn wire_field_type(ty: c::Type) -> Option<c::Type> {
+    match ty {
+        c::Type::Vector(c::VectorElement::Record(element)) => Some(c::Type::WireVector(element)),
+        c::Type::UInt(c::UInt::U32) | c::Type::Bool | c::Type::String => Some(ty),
+        _ => None,
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct RecordContext<'source> {
     pub storage_plans: BTreeMap<l::Id, crate::llbc_storage_plan::FunctionPlan>,
@@ -135,15 +143,6 @@ impl RecordContext<'_> {
             .get(&adt.id)
             .copied()
             .ok_or_else(|| "unknown LLBC record identity".into())
-    }
-    pub(crate) fn wire_field_type(ty: c::Type) -> Option<c::Type> {
-        match ty {
-            c::Type::Vector(c::VectorElement::Record(element)) => {
-                Some(c::Type::WireVector(element))
-            }
-            c::Type::UInt(c::UInt::U32) | c::Type::Bool | c::Type::String => Some(ty),
-            _ => None,
-        }
     }
     pub fn ty(&self, t: &l::Type) -> Result<c::Type> {
         if let Some(element) = self.vectors.element(t)? {

@@ -9,7 +9,7 @@ mod wire_index_fixture;
 #[cfg(test)]
 mod wire_vector_fixture;
 use crate::{
-    compilation::{HostMapping, HostTargets, Program, WireFieldMapping},
+    compilation::{HostMapping, HostTargets, Program},
     llbc as l,
     llbc_host_capabilities::{ResolvedCapability, fresh_record},
     scalar_core::{
@@ -1095,41 +1095,12 @@ fn lower_configured<'source>(
         .iter()
         .filter_map(|(nominal, &record)| records.wire_records.contains(nominal).then_some(record))
         .collect();
-    let elements: BTreeSet<_> = wire_roots
-        .iter()
-        .flat_map(|record| {
-            records.layouts[record.0].fields.iter().filter_map(|field| {
-                let c::Type::Vector(c::VectorElement::Record(element)) = field.ty else {
-                    return None;
-                };
-                (!wire_roots.contains(&element)).then_some(element)
-            })
-        })
-        .collect();
-    for (record, vector_fields) in wire_roots
-        .into_iter()
-        .map(|record| (record, true))
-        .chain(elements.into_iter().map(|record| (record, false)))
-    {
-        for (field, layout) in records.layouts[record.0].fields.iter().enumerate() {
-            let Some(result) = RecordContext::wire_field_type(layout.ty) else {
-                continue;
-            };
-            if !vector_fields && matches!(result, c::Type::WireVector(_)) {
-                continue;
-            }
-            let capability = c::HostCapabilityId(capabilities.len());
-            capabilities.push(c::HostCapability {
-                name: format!("@wire/{}/{field}", record.0),
-                parameters: vec![c::Type::WireRecord(record)],
-                result,
-            });
-            records.wire_fields.insert((record, field), capability);
-            targets
-                .wire_fields
-                .push(WireFieldMapping { capability, field });
-        }
-    }
+    records.wire_fields = crate::wire_targets::enroll(
+        &records.layouts,
+        &wire_roots,
+        &mut capabilities,
+        &mut targets,
+    )?;
     if !external.is_empty() || !events.is_empty() {
         targets.external = Some(c::ExternalAbi {
             roots: vec![],

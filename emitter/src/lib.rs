@@ -9,6 +9,7 @@ pub mod option_bindings;
 pub mod scalar_core;
 
 mod llbc_unit;
+mod wire_targets;
 
 pub mod declarations;
 
