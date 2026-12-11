@@ -620,6 +620,57 @@ fn scalar_into(
                         Expr::local(host),
                         vec![Expr::schema_field_read(&vars[&arguments[0]], field)],
                     ),
+                    host_imports::Target::ExternalU32Equal => Expr::binary(
+                        Binary::Equal,
+                        Expr::local(&vars[&arguments[0]]),
+                        Expr::local(&vars[&arguments[1]]),
+                    ),
+                    host_imports::Target::ExternalU32CheckedAdd => {
+                        // This reproduces the existing JavaScript scalar
+                        // helper on a late external value. It cannot grant a
+                        // typed u32 fact about the observed value or result.
+                        let sum = m.symbol("checkedSum")?;
+                        body.push(Stmt::constant(
+                            &sum,
+                            Expr::binary(
+                                Binary::Add,
+                                Expr::local(&vars[&arguments[0]]),
+                                Expr::local(&vars[&arguments[1]]),
+                            ),
+                        ));
+                        body.push(Stmt::if_else(
+                            Expr::binary(
+                                Binary::Greater,
+                                Expr::local(&sum),
+                                Expr::number(u64::from(u32::MAX))?,
+                            ),
+                            vec![Stmt::rust_panic()],
+                            vec![],
+                        ));
+                        Expr::local(&sum)
+                    }
+                    host_imports::Target::ExternalU32Write(field) => {
+                        body.push(Stmt::schema_field_write(
+                            &vars[&arguments[0]],
+                            field,
+                            Expr::local(&vars[&arguments[1]]),
+                        ));
+                        Expr::unit()
+                    }
+                    host_imports::Target::ExternalAppendRecord(fields) => {
+                        let element = m.symbol("appendElement")?;
+                        let properties = fields
+                            .iter()
+                            .zip(&arguments[1..])
+                            .map(|(name, value)| (name.clone(), Expr::local(&vars[value])))
+                            .collect();
+                        body.push(Stmt::constant(&element, Expr::object(properties)?));
+                        body.push(Stmt::expression(Expr::array_push_one(
+                            &vars[&arguments[0]],
+                            Expr::local(&element),
+                        )));
+                        Expr::unit()
+                    }
                     host_imports::Target::ExternalRemoveFirst => {
                         unreachable!("external removal emits an ordered statement sequence")
                     }

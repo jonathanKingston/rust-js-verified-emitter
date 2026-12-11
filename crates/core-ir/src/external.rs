@@ -18,12 +18,15 @@ pub enum ExternalType {
         element: RecordId,
         access: RecordAccess,
     },
+    /// An ordinary late property value. The layout identifies a declared
+    /// u32 field, while the host owns the unconverted observed value.
+    U32Observation { record: RecordId, field: usize },
 }
 
 impl ExternalType {
     pub(crate) fn layout(self) -> RecordId {
         match self {
-            Self::Record { record, .. } => record,
+            Self::Record { record, .. } | Self::U32Observation { record, .. } => record,
             Self::Vector { element, .. } => element,
         }
     }
@@ -66,10 +69,37 @@ pub enum ExternalEffect {
         parent_access: RecordAccess,
         access: RecordAccess,
     },
+    ReadU32Field {
+        record: RecordId,
+        field: usize,
+        access: RecordAccess,
+    },
+    EqualsU32 {
+        record: RecordId,
+        field: usize,
+    },
+    CheckedAddU32 {
+        record: RecordId,
+        field: usize,
+    },
+    WriteU32Field {
+        record: RecordId,
+        field: usize,
+    },
+    /// Construct one nominal element from its declared fields and invoke
+    /// the captured vector's native append method. An observed u32 field may
+    /// supply another declared u32 field without normalizing its value.
+    AppendRecord {
+        element: RecordId,
+    },
     /// Compare zero with an ordinary observation of a readonly capture's length.
-    LengthPositive { element: RecordId },
+    LengthPositive {
+        element: RecordId,
+    },
     /// Check zero against a writable capture's fresh length, then remove in place.
-    RemoveFirst { element: RecordId },
+    RemoveFirst {
+        element: RecordId,
+    },
     /// Observe the removed record's field inside an approved checked host call.
     /// The observed value never becomes a typed Core scalar on its own.
     CallU32Field {
@@ -161,7 +191,6 @@ impl ExternalAbi {
             return Err(ExternalAbiError::NoRoots);
         }
         let mut roots = BTreeSet::new();
-        let mut layouts = BTreeSet::new();
         for &id in &self.roots {
             let function = functions
                 .get(id.0)
@@ -184,7 +213,6 @@ impl ExternalAbi {
             {
                 return Err(ExternalAbiError::InvalidRoot(id));
             }
-            layouts.insert(*record);
         }
 
         let mut effects = BTreeSet::new();
@@ -204,7 +232,16 @@ impl ExternalAbi {
             let vector = |element, access| Type::External(ExternalType::Vector { element, access });
             let readonly = RecordAccess::ReadOnly;
             let writable = RecordAccess::ReadWrite;
-            let (parameter, result) = match entry.effect {
+            let observed_u32 = |record, field| {
+                if field_type(record, field) != Some(Type::UInt(UInt::U32)) {
+                    return Err(wrong.clone());
+                }
+                Ok(Type::External(ExternalType::U32Observation {
+                    record,
+                    field,
+                }))
+            };
+            let (parameters, result) = match entry.effect {
                 ExternalEffect::CaptureVector {
                     record: root,
                     field,
@@ -215,10 +252,16 @@ impl ExternalAbi {
                     else {
                         return Err(wrong);
                     };
-                    if !layouts.contains(&root) {
-                        return Err(wrong);
-                    }
-                    (record(root, writable), vector(element, access))
+                    let parent_access = match host.parameters.as_slice() {
+                        [
+                            Type::External(ExternalType::Record {
+                                record,
+                                access: RecordAccess::ReadOnly,
+                            }),
+                        ] if *record == root && access == readonly => readonly,
+                        _ => writable,
+                    };
+                    (vec![record(root, parent_access)], vector(element, access))
                 }
                 ExternalEffect::CaptureRecord {
                     record: parent,
@@ -232,13 +275,64 @@ impl ExternalAbi {
                     if parent_access == readonly && access == writable {
                         return Err(wrong);
                     }
-                    (record(parent, parent_access), record(child, access))
+                    (vec![record(parent, parent_access)], record(child, access))
+                }
+                ExternalEffect::ReadU32Field {
+                    record: parent,
+                    field,
+                    access,
+                } => (vec![record(parent, access)], observed_u32(parent, field)?),
+                ExternalEffect::EqualsU32 {
+                    record: parent,
+                    field,
+                } => (
+                    vec![observed_u32(parent, field)?, Type::UInt(UInt::U32)],
+                    Type::Bool,
+                ),
+                ExternalEffect::CheckedAddU32 {
+                    record: parent,
+                    field,
+                } => {
+                    let raw = observed_u32(parent, field)?;
+                    (vec![raw, Type::UInt(UInt::U32)], raw)
+                }
+                ExternalEffect::WriteU32Field {
+                    record: parent,
+                    field,
+                } => (
+                    vec![record(parent, writable), observed_u32(parent, field)?],
+                    Type::Unit,
+                ),
+                ExternalEffect::AppendRecord { element } => {
+                    let layout = records.get(element.0).ok_or_else(|| wrong.clone())?;
+                    let Some((receiver, fields)) = host.parameters.split_first() else {
+                        return Err(wrong);
+                    };
+                    if *receiver != vector(element, writable)
+                        || fields.len() != layout.fields.len()
+                        || !fields.iter().zip(&layout.fields).all(|(&actual, field)| {
+                            match (actual, field.ty) {
+                                (
+                                    Type::External(ExternalType::U32Observation { record, field }),
+                                    Type::UInt(UInt::U32),
+                                ) => observed_u32(record, field).is_ok(),
+                                (
+                                    actual,
+                                    expected @ (Type::Bool | Type::UInt(UInt::U32) | Type::String),
+                                ) => actual == expected,
+                                _ => false,
+                            }
+                        })
+                    {
+                        return Err(wrong);
+                    }
+                    (host.parameters.clone(), Type::Unit)
                 }
                 ExternalEffect::LengthPositive { element } => {
-                    (vector(element, readonly), Type::Bool)
+                    (vec![vector(element, readonly)], Type::Bool)
                 }
                 ExternalEffect::RemoveFirst { element } => {
-                    (vector(element, writable), record(element, readonly))
+                    (vec![vector(element, writable)], record(element, readonly))
                 }
                 ExternalEffect::CallU32Field {
                     record: row,
@@ -253,10 +347,10 @@ impl ExternalAbi {
                     {
                         return Err(wrong);
                     }
-                    (record(row, readonly), Type::Unit)
+                    (vec![record(row, readonly)], Type::Unit)
                 }
             };
-            if host.parameters != [parameter] || host.result != result {
+            if host.parameters != parameters || host.result != result {
                 return Err(wrong);
             }
         }

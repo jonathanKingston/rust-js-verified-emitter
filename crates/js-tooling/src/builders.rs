@@ -118,6 +118,7 @@ enum ExprKind {
     SchemaPathRead(Symbol, Vec<SchemaField>),
     SchemaPathHasOwn(Symbol, Vec<SchemaField>, SchemaField),
     IndexedRead(Symbol, Symbol),
+    ArrayPushOne(Symbol, Box<Expr>),
     SpliceOne(Symbol, Symbol),
     IndexValue(NumericIndex),
     ByteSliceLength(Symbol),
@@ -161,6 +162,11 @@ impl Expr {
     /// ```
     pub fn indexed_read(array: &Symbol, index: &NumericIndex) -> Self {
         Self(ExprKind::IndexedRead(array.clone(), index.0.clone()))
+    }
+    /// Invoke the captured object's ordinary push method with one value.
+    /// The method lookup, receiver, mutation and any exception belong to JS.
+    pub fn array_push_one(array: &Symbol, value: Self) -> Self {
+        Self(ExprKind::ArrayPushOne(array.clone(), Box::new(value)))
     }
     /// Read only the fixed `length` property of a caller-admitted byte view.
     /// View shape, ordinary-property semantics and stability remain caller facts.
@@ -310,6 +316,7 @@ enum StmtKind {
     Mutable(Symbol, Expr),
     Assign(Symbol, Expr),
     RecordWrite(Symbol, u64, Expr),
+    SchemaFieldWrite(Symbol, SchemaField, Expr),
     CheckedIndex(NumericIndex, Expr, u32),
     CheckedByteIndex(NumericIndex, Symbol, Expr),
     CheckedWireArray(Symbol, Symbol, Symbol, WireArrayOperation),
@@ -481,6 +488,15 @@ impl Stmt {
         let index = u64::try_from(field).map_err(|_| BuildError::InexactNumber)?;
         Expr::number(index)?;
         Ok(Self(StmtKind::RecordWrite(record.clone(), index, value)))
+    }
+    /// An ordinary assignment to an admitted field on a visible local object.
+    /// Getters, setters, proxies and thrown values retain native JS semantics.
+    pub fn schema_field_write(record: &Symbol, field: &SchemaField, value: Expr) -> Self {
+        Self(StmtKind::SchemaFieldWrite(
+            record.clone(),
+            field.clone(),
+            value,
+        ))
     }
     pub fn while_(test: Expr, body: Vec<Self>) -> Self {
         Self(StmtKind::While(test, body))
@@ -1018,6 +1034,10 @@ impl Validator<'_> {
                 }
                 self.schema_path(object, path, visible)
             }
+            ExprKind::ArrayPushOne(array, value) => {
+                self.reference(array, visible)?;
+                self.expr(value, visible)
+            }
             ExprKind::IndexedRead(array, index) | ExprKind::SpliceOne(array, index) => {
                 self.reference(array, visible)?;
                 self.reference(index, visible)
@@ -1168,6 +1188,13 @@ impl Validator<'_> {
                     }
                     self.expr(expr, visible)?;
                 }
+                StmtKind::SchemaFieldWrite(record, field, value) => {
+                    self.schema_path(record, std::slice::from_ref(field), visible)?;
+                    if self.imported.contains(&record.id) {
+                        return Err(BuildError::ImmutableAssignment(record.name.clone()));
+                    }
+                    self.expr(value, visible)?;
+                }
                 StmtKind::RecordWrite(record, _, value) => {
                     self.reference(record, visible)?;
                     if self.imported.contains(&record.id) {
@@ -1310,6 +1337,20 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
                 ],
                 ast,
             ),
+            false,
+            ast,
+        ),
+        ExprKind::ArrayPushOne(array, value) => Expression::new_call_expression(
+            SPAN,
+            Expression::new_static_member_expression(
+                SPAN,
+                lower_expr(&Expr::local(array), ast),
+                IdentifierName::new(SPAN, "push", ast),
+                false,
+                ast,
+            ),
+            None,
+            ArenaVec::from_array_in([Argument::from(lower_expr(value, ast))], ast),
             false,
             ast,
         ),
@@ -1583,6 +1624,23 @@ fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
                     SPAN,
                     lower_expr(&Expr::local(array), ast),
                     lower_expr(&Expr::local(&index.0), ast),
+                    false,
+                    ast,
+                ),
+                lower_expr(value, ast),
+                ast,
+            ),
+            ast,
+        ),
+        StmtKind::SchemaFieldWrite(record, field, value) => Statement::new_expression_statement(
+            SPAN,
+            Expression::new_assignment_expression(
+                SPAN,
+                oxc::syntax::operator::AssignmentOperator::Assign,
+                AssignmentTarget::new_computed_member_expression(
+                    SPAN,
+                    lower_expr(&Expr::local(record), ast),
+                    lower_expr(&Expr::string(field.label()), ast),
                     false,
                     ast,
                 ),

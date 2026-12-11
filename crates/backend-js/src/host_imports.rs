@@ -53,6 +53,10 @@ pub(crate) enum Target {
     Field(SchemaField),
     ExternalLengthPositive(SchemaField),
     ExternalRemoveFirst,
+    ExternalU32Equal,
+    ExternalU32CheckedAdd,
+    ExternalU32Write(SchemaField),
+    ExternalAppendRecord(Vec<String>),
     ExternalCheckedField { field: SchemaField, host: Symbol },
 }
 
@@ -231,8 +235,21 @@ pub(crate) fn bind(
             }
             let target = match entry.effect {
                 ExternalEffect::CaptureVector { record, field, .. }
-                | ExternalEffect::CaptureRecord { record, field, .. } => Target::Field(
+                | ExternalEffect::CaptureRecord { record, field, .. }
+                | ExternalEffect::ReadU32Field { record, field, .. } => Target::Field(
                     module.admit_schema_field(&unit.records()[record.0].fields[field].name),
+                ),
+                ExternalEffect::EqualsU32 { .. } => Target::ExternalU32Equal,
+                ExternalEffect::CheckedAddU32 { .. } => Target::ExternalU32CheckedAdd,
+                ExternalEffect::WriteU32Field { record, field } => Target::ExternalU32Write(
+                    module.admit_schema_field(&unit.records()[record.0].fields[field].name),
+                ),
+                ExternalEffect::AppendRecord { element } => Target::ExternalAppendRecord(
+                    unit.records()[element.0]
+                        .fields
+                        .iter()
+                        .map(|field| field.name.clone())
+                        .collect(),
                 ),
                 ExternalEffect::LengthPositive { .. } => {
                     Target::ExternalLengthPositive(module.admit_schema_field("length"))

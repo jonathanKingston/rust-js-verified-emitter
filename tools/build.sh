@@ -67,6 +67,9 @@ time (
     lean -DwarningAsError=true --root=proof proof/CoreVacantSlots.lean
     lean -DwarningAsError=true --root=proof proof/CoreHostCall.lean
     lean -DwarningAsError=true --root=proof proof/CoreExternalRemove.lean
+    lean -DwarningAsError=true --root=proof proof/CoreExternalRecordCapture.lean
+    lean -DwarningAsError=true --root=proof proof/CoreExternalAppend.lean
+    lean -DwarningAsError=true --root=proof proof/CoreDispatchPrefix.lean
     lean -DwarningAsError=true --root=proof proof/CoreWireRecord.lean
     lean -DwarningAsError=true --root=proof proof/CoreWireLoan.lean
     lean -DwarningAsError=true --root=proof proof/CoreWireDrop.lean
@@ -619,6 +622,22 @@ TS
     node tools/verify_llbc_external_unmount.mjs "$app/target/emitter/debug/scalar-unit-emit" "$external_unmount" \
         "$external_unmount/native" "$staged/todo-dom.llbc" "$staged/dom-bindings.json" \
         "$staged/dom-checked.mjs" "$app/node_modules/typescript/bin/tsc"
+    dispatch_prefix="$staged/dispatch-prefix"
+    mkdir "$dispatch_prefix"
+    for profile in host wasm32; do
+        dispatch_target=()
+        if [[ "$profile" == wasm32 ]]; then dispatch_target+=(--target=wasm32-unknown-unknown); fi
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$dispatch_prefix/$profile.llbc" \
+            -- --crate-name=dispatch_prefix_fixture --crate-type=lib --edition=2024 \
+            -C overflow-checks=on "${dispatch_target[@]}" tools/llbc_dispatch_prefix_fixture.rs
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$dispatch_prefix/$profile-drop.llbc" \
+            -- --crate-name=dispatch_prefix_fixture --crate-type=lib --edition=2024 --cfg drop_pulse \
+            -C overflow-checks=on "${dispatch_target[@]}" tools/llbc_dispatch_prefix_fixture.rs
+    done
+    LLBC_DISPATCH_PREFIX_ACTUAL="$staged/todo-dom.llbc" LLBC_DISPATCH_PREFIX_FIXTURE="$dispatch_prefix" \
+        LLBC_DISPATCH_PREFIX_BINDINGS="$staged/dom-bindings.json" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib scalar_core::dispatch_prefix::tests -- --ignored
     cat > "$staged/todo-shared-lifecycle.json" <<'JSON'
 {"roots":["mount","unmount"],"exports":[{"name":"mount","function":0},{"name":"unmount","function":1}],"boundary":"checked_rust_scalars"}
 JSON
