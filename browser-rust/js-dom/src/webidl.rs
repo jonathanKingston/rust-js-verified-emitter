@@ -3,17 +3,25 @@
 unsafe extern "Rust" {
     safe fn dom_query(root: u32, selector: &str) -> Result<u32, DomError>;
     safe fn dom_create(tag: &str) -> Result<u32, DomError>;
+    safe fn dom_get_element_by_id(element_id: &str) -> u32;
     safe fn dom_closest(event: u32, selector: &str) -> Result<u32, DomError>;
     safe fn dom_html(node: u32, html: &str);
     safe fn dom_text(node: u32, text: &str);
     safe fn dom_number_text(node: u32, number: u32);
     safe fn dom_append(parent: u32, child: u32) -> Result<(), DomError>;
+    safe fn dom_prepend(parent: u32, child: u32) -> Result<(), DomError>;
+    safe fn dom_before(node: u32, sibling: u32) -> Result<(), DomError>;
+    safe fn dom_after(node: u32, sibling: u32) -> Result<(), DomError>;
+    safe fn dom_replace_with(node: u32, replacement: u32) -> Result<(), DomError>;
     safe fn dom_insert_before(parent: u32, child: u32, next: u32) -> Result<(), DomError>;
     safe fn dom_first_child(node: u32) -> u32;
     safe fn dom_next_sibling(node: u32) -> u32;
     safe fn dom_last_child(node: u32) -> u32;
     safe fn dom_previous_sibling(node: u32) -> u32;
     safe fn dom_parent(node: u32) -> u32;
+    safe fn dom_child_element_count(node: u32) -> u32;
+    safe fn dom_has_child_nodes(node: u32) -> bool;
+    safe fn dom_is_connected(node: u32) -> bool;
     safe fn dom_remove_child(parent: u32, child: u32) -> Result<(), DomError>;
     safe fn dom_replace_children(parent: u32, child: u32);
     safe fn dom_clear_children(parent: u32);
@@ -69,6 +77,10 @@ pub fn create_element(tag: &str) -> Result<Element, DomError> {
     }
 }
 
+pub fn get_element_by_id(element_id: &str) -> Option<Element> {
+    optional_element(dom_get_element_by_id(element_id))
+}
+
 pub fn hash() -> Result<String, DomError> {
     dom_hash()
 }
@@ -105,6 +117,22 @@ impl Element {
         dom_append(self.raw, child.raw)
     }
 
+    pub fn prepend_with_node_1(&self, child: &Element) -> Result<(), DomError> {
+        dom_prepend(self.raw, child.raw)
+    }
+
+    pub fn before_with_node_1(&self, sibling: &Element) -> Result<(), DomError> {
+        dom_before(self.raw, sibling.raw)
+    }
+
+    pub fn after_with_node_1(&self, sibling: &Element) -> Result<(), DomError> {
+        dom_after(self.raw, sibling.raw)
+    }
+
+    pub fn replace_with_with_node_1(&self, replacement: &Element) -> Result<(), DomError> {
+        dom_replace_with(self.raw, replacement.raw)
+    }
+
     pub fn insert_before(&self, child: &Element, next: &Element) -> Result<(), DomError> {
         dom_insert_before(self.raw, child.raw, next.raw)
     }
@@ -127,6 +155,18 @@ impl Element {
 
     pub fn parent_element(&self) -> Option<Element> {
         optional_element(dom_parent(self.raw))
+    }
+
+    pub fn child_element_count(&self) -> u32 {
+        dom_child_element_count(self.raw)
+    }
+
+    pub fn has_child_nodes(&self) -> bool {
+        dom_has_child_nodes(self.raw)
+    }
+
+    pub fn is_connected(&self) -> bool {
+        dom_is_connected(self.raw)
     }
 
     pub fn remove_child(&self, child: &Element) -> Result<(), DomError> {

@@ -296,6 +296,7 @@ fn result_type(ty: Rust) -> Result<Value<'static>, String> {
     match ty {
         Rust::Unit => Ok(Value::Unit),
         Rust::Bool => Ok(Value::Bool),
+        Rust::U32 => Ok(Value::UnsignedLong),
         Rust::String => Ok(Value::Text),
         Rust::MaybeString => Ok(optional(Value::Text)),
         Rust::Element => Ok(Value::Object("Element")),

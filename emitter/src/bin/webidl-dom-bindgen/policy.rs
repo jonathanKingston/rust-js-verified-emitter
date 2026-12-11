@@ -40,6 +40,7 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
             ..DEFAULT
         },
     )?;
+    select(Direct(Document), "getElementById", Method, DEFAULT)?;
     select(
         EventClosest,
         "closest",
@@ -105,6 +106,54 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
             ..DEFAULT
         },
     )?;
+    // The variadic `(Node or DOMString)...` insertions take one node, like
+    // web-sys `*_with_node_1`.
+    for (member, rust_name, abi_name, receiver_name, argument_names) in [
+        (
+            "prepend",
+            "prepend_with_node_1",
+            "dom_prepend",
+            Some("parent"),
+            &["child"],
+        ),
+        (
+            "before",
+            "before_with_node_1",
+            "dom_before",
+            None,
+            &["sibling"],
+        ),
+        (
+            "after",
+            "after_with_node_1",
+            "dom_after",
+            None,
+            &["sibling"],
+        ),
+        (
+            "replaceWith",
+            "replace_with_with_node_1",
+            "dom_replace_with",
+            None,
+            &["replacement"],
+        ),
+    ] {
+        select(
+            Direct(Element),
+            member,
+            Method,
+            Overrides {
+                rust_name: Some(rust_name),
+                abi_name: Some(abi_name),
+                receiver_name,
+                argument_names,
+                argument_types: &[(0, Rust::ElementRef)],
+                arity: Some(1),
+                throws: true,
+                ..DEFAULT
+            },
+        )?;
+    }
     select(
         Direct(Element),
         "insertBefore",
@@ -163,6 +212,9 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
             ..DEFAULT
         },
     )?;
+    select(Direct(Element), "childElementCount", Read, DEFAULT)?;
+    select(Direct(Element), "hasChildNodes", Method, DEFAULT)?;
+    select(Direct(Element), "isConnected", Read, DEFAULT)?;
     select(
         Direct(Element),
         "removeChild",

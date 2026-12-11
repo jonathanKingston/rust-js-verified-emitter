@@ -277,6 +277,45 @@ try {
     ok(dom.dom_remove_child(root, box));
     equal(fixture.children.length, 2);
 
+    const tree = ok(dom.dom_create("ul"));
+    dom.dom_id(tree, 11);
+    ok(dom.dom_attribute(tree, "id", "idl-tree"));
+    equal(dom.dom_is_connected(tree), false);
+    equal(dom.dom_has_child_nodes(tree), false);
+    equal(dom.dom_child_element_count(tree), 0);
+    equal(dom.dom_get_element_by_id("idl-tree"), 0);
+    ok(dom.dom_append(root, tree));
+    equal(dom.dom_is_connected(tree), true);
+    equal(dom.dom_get_id(dom.dom_get_element_by_id("idl-tree")), 11);
+    const item = (label) => {
+      const li = ok(dom.dom_create("li"));
+      dom.dom_number_text(li, label);
+      return li;
+    };
+    const head = item(1);
+    const middle = item(2);
+    const tail = item(3);
+    ok(dom.dom_append(tree, middle));
+    ok(dom.dom_prepend(tree, head));
+    ok(dom.dom_after(middle, tail));
+    ok(dom.dom_before(head, item(0)));
+    const nativeTree = fixture.lastElementChild;
+    equal(nativeTree.textContent, "0123");
+    equal(dom.dom_child_element_count(tree), 4);
+    equal(dom.dom_has_child_nodes(tree), true);
+    ok(dom.dom_replace_with(middle, item(9)));
+    equal(nativeTree.textContent, "0193");
+    equal(dom.dom_parent(middle), 0);
+    equal(err(dom.dom_prepend(head, tree)), "HierarchyRequestError");
+    equal(err(dom.dom_before(head, tree)), "HierarchyRequestError");
+    equal(err(dom.dom_after(head, tree)), "HierarchyRequestError");
+    equal(err(dom.dom_replace_with(head, tree)), "HierarchyRequestError");
+    equal(nativeTree.textContent, "0193");
+    dom.dom_remove(tree);
+    equal(dom.dom_is_connected(tree), false);
+    equal(dom.dom_get_element_by_id("idl-tree"), 0);
+    equal(fixture.children.length, 2);
+
     const flag = ok(dom.dom_create("div"));
     ok(dom.dom_append(root, flag));
     const nativeFlag = fixture.lastElementChild;

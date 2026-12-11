@@ -3,7 +3,7 @@ use weedle::{
     argument::{Argument, ArgumentList},
     interface::InterfaceMember,
     mixin::MixinMember,
-    types::{NonAnyType, ReturnType, SingleType, Type, UnionMemberType, UnionType},
+    types::{IntegerType, NonAnyType, ReturnType, SingleType, Type, UnionMemberType, UnionType},
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -11,6 +11,8 @@ pub enum Value<'a> {
     Unit,
     Text,
     Bool,
+    /// Web IDL `unsigned long`, which web-sys and js-dom project to `u32`.
+    UnsignedLong,
     Object(&'a str),
     Optional(Box<Self>),
     Union(Vec<Self>),
@@ -285,6 +287,12 @@ fn single<'a>(ty: &NonAnyType<'a>) -> Value<'a> {
         NonAnyType::DOMString(ty) => optional(Value::Text, ty.q_mark.is_some()),
         NonAnyType::USVString(ty) => optional(Value::Text, ty.q_mark.is_some()),
         NonAnyType::Boolean(ty) => optional(Value::Bool, ty.q_mark.is_some()),
+        NonAnyType::Integer(ty) => match &ty.type_ {
+            IntegerType::Long(long) if long.unsigned.is_some() => {
+                optional(Value::UnsignedLong, ty.q_mark.is_some())
+            }
+            _ => Value::Other,
+        },
         NonAnyType::Identifier(ty) => optional(Value::Object(ty.type_.0), ty.q_mark.is_some()),
         _ => Value::Other,
     }
