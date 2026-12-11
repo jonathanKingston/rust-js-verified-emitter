@@ -146,3 +146,69 @@ for (const [label, reason, mutate] of mutations) {
   refuse(label, reason, input);
 }
 console.log(`LLBC Option<u32>: ${expected.length} native/Core/Oxc comparisons, TypeScript, and ${boundary.length + mutations.length} exact refusals`);
+
+
+const switchRoots = ['read_editing', 'read_editing_twice'];
+const matchManifest = manifest('private-match', switchRoots);
+const matchOutput = join(directory, 'private-match.mjs');
+const matches = [[false, 0], [false, maximum], [true, 0], [true, 7], [true, maximum]];
+const matched = [23, 23, 0, 7, maximum];
+const nativeInput = ['read', 'twice'].flatMap(root =>
+  matches.map(args => [root, ...args].join(':'))).join('\n') + '\n';
+const referenceInput = switchRoots.flatMap((_, index) =>
+  matches.map(args => [index, ...args].join(' '))).join('\n') + '\n';
+const nativeMatch = spawnSync(native, [], { encoding: 'utf8', input: nativeInput });
+requireProcessSuccess(nativeMatch, 'native private Option<u32> switch');
+const referenceMatch = spawnSync(check, ['llbc', llbc, matchManifest], {
+  encoding: 'utf8', input: referenceInput,
+});
+requireProcessSuccess(referenceMatch, 'Core private Option<u32> switch');
+assert.equal(referenceMatch.stdout, nativeMatch.stdout);
+assert.deepEqual(nativeMatch.stdout.trim().split('\n').map(Number), [...matched, ...matched]);
+const matchTranslation = compile(llbc, matchManifest, matchOutput);
+requireProcessSuccess(matchTranslation, 'Oxc private Option<u32> switch');
+const matchModule = await import(pathToFileURL(matchOutput));
+for (const name of switchRoots) {
+  assert.deepEqual(matches.map(args => matchModule[name](...args)), matched);
+  assert(Object.is(matchModule[name](true, -0), -0));
+}
+assert.equal(readFileSync(join(directory, 'private-match.d.mts'), 'utf8'), [
+  'export function read_editing(p0: boolean, p1: number): number;',
+  'export function read_editing_twice(p0: boolean, p1: number): number;',
+  '',
+].join('\n'));
+
+function optionalSwitch(document) {
+  const root = document.translated.fun_decls.find(item => item?.item_meta.name.at(-1)?.Ident?.[0] === 'read_editing');
+  const dispatch = root.body.Structured.body.statements
+    .map(statement => statement.kind.Switch)
+    .find(value => value?.data.scrutinee.Discriminant);
+  assert(dispatch, 'missing pinned private Option switch');
+  const some = dispatch.data.branches.find(([tag]) => tag.Untagged.kind.Discriminant[1] === 1)[1];
+  const binding = dispatch.branches[some].statements[1].kind.Assign[1].Use;
+  assert(binding[0].Copy, 'pinned Some payload must copy');
+  return { dispatch, binding };
+}
+const badCopy = 'Some arm requires an immediate copy of its u32 payload';
+const switchMutations = [
+  ['unsupported-some-move', badCopy, ({binding}) => {
+    binding[0] = { Move: binding[0].Copy[0] };
+  }],
+  ['wrong-some-field', badCopy, ({binding}) => {
+    binding[0].Copy[0].kind.Projection[1].Field[1] = 1;
+  }],
+  ['wrong-some-assignment-mode', badCopy, ({binding}) => {
+    binding[1] = 'No';
+  }],
+  ['forged-switch-tag', 'optional record discriminant identity or arm mismatch', ({dispatch}) => {
+    dispatch.data.branches[0][0].Untagged.kind.Discriminant[0].id = 1000000;
+  }],
+];
+for (const [label, reason, mutate] of switchMutations) {
+  const document = structuredClone(source);
+  mutate(optionalSwitch(document));
+  const input = join(directory, label + '.llbc');
+  writeFileSync(input, JSON.stringify(document));
+  refuse(label, reason, input, 'read_editing');
+}
+console.log(`LLBC private Option<u32> switch: ${matches.length * switchRoots.length} native/Core/Oxc comparisons and ${switchMutations.length} exact refusals`);

@@ -355,6 +355,12 @@ pub enum Terminator {
         yes: Edge,
         no: Edge,
     },
+    /// The Some successor receives a u32 before its explicit operands.
+    MatchOptionalU32 {
+        option: ValueId,
+        some: Edge,
+        none: Edge,
+    },
     /// The Some successor receives a typed payload before its explicit operands.
     /// The None successor receives only its explicit operands.
     MatchOptionalRecord {
@@ -542,6 +548,11 @@ impl Function {
                     expect(&local, *condition, Type::Bool)?;
                     edge(yes, None)?;
                     edge(no, None)?;
+                }
+                Terminator::MatchOptionalU32 { option, some, none } => {
+                    expect(&local, *option, Type::OptionalU32)?;
+                    edge(some, Some(Type::UInt(UInt::U32)))?;
+                    edge(none, None)?;
                 }
                 Terminator::MatchOptionalRecord { option, some, none } => {
                     let payload = match lookup(&local, *option)? {
@@ -1136,6 +1147,17 @@ impl ValidatedFunction {
                     };
                     (edge, None)
                 }
+                Terminator::MatchOptionalU32 { option, some, none } => match frame.values[option] {
+                    Value::OptionalU32(Some(value)) => (
+                        some,
+                        Some(Value::UInt {
+                            ty: UInt::U32,
+                            value: value.into(),
+                        }),
+                    ),
+                    Value::OptionalU32(None) => (none, None),
+                    _ => unreachable!("validated optional u32"),
+                },
                 Terminator::MatchOptionalRecord { option, some, none } => {
                     let payload = match &frame.values[option] {
                         Value::OptionalRecord { payload, .. } => payload.clone().map(Value::Record),

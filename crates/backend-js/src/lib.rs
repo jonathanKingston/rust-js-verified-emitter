@@ -420,7 +420,8 @@ fn scalar_into(
         match &block.terminator {
             Terminator::Jump(edge) => backward(edge),
             Terminator::Branch { yes, no, .. } => backward(yes) || backward(no),
-            Terminator::MatchOptionalRecord { some, none, .. } => backward(some) || backward(none),
+            Terminator::MatchOptionalRecord { some, none, .. }
+            | Terminator::MatchOptionalU32 { some, none, .. } => backward(some) || backward(none),
             _ => false,
         }
     });
@@ -696,7 +697,8 @@ fn scalar_into(
                     transfer(yes, None)?,
                     transfer(no, None)?,
                 )),
-                Terminator::MatchOptionalRecord { option, some, none } => body.push(Stmt::if_else(
+                Terminator::MatchOptionalRecord { option, some, none }
+                | Terminator::MatchOptionalU32 { option, some, none } => body.push(Stmt::if_else(
                     has_payload(*option),
                     transfer(some, Some(*option))?,
                     transfer(none, None)?,
@@ -723,7 +725,8 @@ fn scalar_into(
                 vec![Stmt::return_(edge(yes, None))],
                 vec![Stmt::return_(edge(no, None))],
             ),
-            Terminator::MatchOptionalRecord { option, some, none } => Stmt::if_else(
+            Terminator::MatchOptionalRecord { option, some, none }
+            | Terminator::MatchOptionalU32 { option, some, none } => Stmt::if_else(
                 has_payload(*option),
                 vec![Stmt::return_(edge(some, Some(*option)))],
                 vec![Stmt::return_(edge(none, None))],

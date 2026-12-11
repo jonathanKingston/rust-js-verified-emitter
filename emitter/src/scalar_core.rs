@@ -1687,7 +1687,7 @@ impl Lower<'_> {
                 l::StatementKind::Switch(switch) => {
                     let l::Scrutinee::Value(scrutinee) = &switch.data.scrutinee else {
                         let plan = self.optional_match(switch)?;
-                        let (option, _) = self.read_place(plan.option, &env, &mut out)?;
+                        let (option, option_type) = self.read_place(plan.option, &env, &mut out)?;
                         let suffix = &sequence[position + 1..];
                         let none_sequence = plan
                             .none
@@ -1696,7 +1696,9 @@ impl Lower<'_> {
                             .chain(suffix.iter().copied())
                             .collect();
                         let none = self.child(none_sequence, &env)?;
-                        env.remove(&plan.option_local);
+                        if option_type != c::Type::OptionalU32 {
+                            env.remove(&plan.option_local);
+                        }
                         let some_sequence =
                             plan.some.iter().chain(suffix.iter().copied()).collect();
                         let some =
@@ -1704,7 +1706,11 @@ impl Lower<'_> {
                         self.blocks[index] = Some(c::Block {
                             parameters,
                             instructions: out,
-                            terminator: c::Terminator::MatchOptionalRecord { option, some, none },
+                            terminator: if option_type == c::Type::OptionalU32 {
+                                c::Terminator::MatchOptionalU32 { option, some, none }
+                            } else {
+                                c::Terminator::MatchOptionalRecord { option, some, none }
+                            },
                         });
                         return Ok(());
                     };

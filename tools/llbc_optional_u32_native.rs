@@ -6,6 +6,18 @@ use std::io::{self, BufRead};
 fn main() {
     for input in io::stdin().lock().lines() {
         let input = input.unwrap();
+        if let Some((operation, args)) = input.split_once(':') {
+            let (present, value) = args.split_once(':').unwrap();
+            let present = present.parse().unwrap();
+            let value = value.parse().unwrap();
+            let result = match operation {
+                "read" => fixture::read_editing(present, value),
+                "twice" => fixture::read_editing_twice(present, value),
+                _ => unreachable!("unknown test operation"),
+            };
+            println!("{result}");
+            continue;
+        }
         let editing = match input.as_str() {
             "none" => fixture::owned_editing(),
             "zero" => fixture::owned_zero(),
