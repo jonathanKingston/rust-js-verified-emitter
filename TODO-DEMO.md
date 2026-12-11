@@ -58,7 +58,7 @@ checked operations. Native event accessors check events across browser windows. 
 
 The build derives 25 entries in the `js-dom` binding table from selected Web IDL
 members and adds a Rust text equality helper. The resolver reads
-`dom.idl`, `html.idl` and `uievents.idl` from `@webref/idl@3.86.0` and finds
+`dom.idl`, `html.idl`, `uievents.idl` and `cssom-view.idl` from `@webref/idl@3.86.0` and finds
 members on base interfaces, partial declarations and included mixins. The
 same table drives all 52 foreign declarations, the public Rust wrappers and Oxc
 dispatch. The build compares the generated ABI with the Lean host contract.
@@ -113,6 +113,17 @@ callback with the application state. The host records the listeners, timers
 and frames that are still registered, and stopping the application removes or
 cancels them. Rust callbacks are named functions. Closure literals are refused
 by the emitter, even when they capture nothing.
+
+Options dictionaries and their enums are generated from Web IDL with web-sys's
+names: `AddEventListenerOptions` (`capture`, `once`, `passive`),
+`EventListenerOptions` and `ScrollIntoViewOptions` with `ScrollBehavior`,
+`ScrollLogicalPosition` and `ScrollIntoViewContainer`. A dictionary has
+`new()` and `set_*` setters, which take `&mut self` where web-sys takes
+`&self`. Each member crosses the host ABI as one `u32`: `0` leaves it out, so
+the browser default applies, and `k` picks the `k`-th allowed value, with
+`false` before `true` and enum values in Web IDL order. The host builds the
+native dictionary from those codes and rejects any other code. Listener
+removal and cleanup match on the capture flag, as the DOM does.
 
 TodoMVC's typed storage adapter uses [the snapshot schema](schemas/todo_snapshot.json).
 The schema generates the Rust records, Lean decoder and ABI shape, and

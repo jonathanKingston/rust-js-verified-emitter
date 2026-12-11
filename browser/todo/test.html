@@ -406,6 +406,63 @@ try {
   equal(delivered.join(","), "key:fixture,window:fixture");
   stopFixture();
 
+  // Options dictionaries: 0 leaves a member out, k picks its k-th value.
+  // A capture listener runs before the target's own listener, `once` runs a
+  // single time, and removal and stop() match on capture as the DOM does.
+  const order = [];
+  const target2 = fixture.firstElementChild;
+  target2.addEventListener("js-dom-options", () => order.push("target"));
+  const stopOptions = start(() => {
+    const root = ok(dom_query(0, "#idl-fixture"));
+    const capture = dom.dom_event_function(() => order.push("capture"));
+    const once = dom.dom_event_function(() => order.push("once"));
+    const bubble = dom.dom_event_function(() => order.push("bubble"));
+    ok(dom.dom_add_event_listener_with_options(root, "js-dom-options", capture.raw, 2, 0, 0));
+    ok(dom.dom_add_event_listener_with_options(root, "js-dom-options", once.raw, 0, 2, 1));
+    ok(dom.dom_add_event_listener_with_options(root, "js-dom-options", bubble.raw, 1, 0, 0));
+    for (const codes of [[3, 0, 0], [0, 0, 7]]) {
+      try {
+        dom.dom_add_event_listener_with_options(root, "js-dom-options", bubble.raw, ...codes);
+        throw new Error("Expected a dictionary rejection");
+      } catch (error) {
+        equal(error instanceof TypeError, true);
+      }
+    }
+    return { capture, bubble };
+  }, () => {});
+  const fire = () => target2.dispatchEvent(new Event("js-dom-options", { bubbles: true }));
+  fire();
+  equal(order.join(","), "capture,target,once,bubble");
+  order.length = 0;
+  fire();
+  equal(order.join(","), "capture,target,bubble");
+  order.length = 0;
+  start(() => {
+    const root = ok(dom_query(0, "#idl-fixture"));
+    const capture = dom.dom_event_function(() => order.push("capture"));
+    // Removing without capture leaves the capture listener in place.
+    ok(dom.dom_remove_event_listener(root, "js-dom-options", capture.raw));
+  }, () => {})();
+  stopOptions();
+  fire();
+  equal(order.join(","), "target");
+  const scrolled = [];
+  const nativeScroll = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function (arg) { scrolled.push(arg); };
+  try {
+    start(() => {
+      const node = ok(dom_query(0, "#idl-fixture"));
+      dom.dom_scroll_into_view(node);
+      dom.dom_scroll_into_view_with_bool(node, false);
+      dom.dom_scroll_into_view_with_options(node, 3, 2, 0, 0);
+      dom.dom_scroll_into_view_with_options(node, 0, 0, 4, 1);
+    }, () => {})();
+  } finally {
+    Element.prototype.scrollIntoView = nativeScroll;
+  }
+  equal(JSON.stringify(scrolled),
+    '[null,false,{"behavior":"smooth","block":"center"},{"inline":"nearest","container":"all"}]');
+
   // Timers and animation frames run timer callbacks with the state, and
   // cleared handles never run. Headless virtual time does not reliably
   // render frames, so a fake frame clock stands in for the window's.

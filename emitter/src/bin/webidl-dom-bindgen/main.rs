@@ -1,5 +1,6 @@
 //! Generate the checked js-dom surface from pinned DOM, HTML and UI Events IDL.
 mod bindings;
+mod dictionary;
 mod idl;
 mod javascript;
 mod policy;
@@ -15,7 +16,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .map_err(|_| "usage: webidl-dom-bindgen WEBREF_DIRECTORY OUTPUT_DIRECTORY")?;
 
     let input = Path::new(&input);
-    let sources = ["dom.idl", "html.idl", "uievents.idl"].map(|name| {
+    let sources = ["dom.idl", "html.idl", "uievents.idl", "cssom-view.idl"].map(|name| {
         fs::read_to_string(input.join(name)).map(|source| (name, idl::normalize(name, &source)))
     });
     let sources = sources.into_iter().collect::<Result<Vec<_>, _>>()?;
@@ -25,11 +26,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         .collect::<Vec<_>>();
     let idl = idl::Idl::parse(&sources)?;
     let bindings = policy::bindings(&idl)?;
+    let dictionaries = policy::DICTIONARIES
+        .iter()
+        .map(|spec| dictionary::resolve(&idl, spec))
+        .collect::<Result<Vec<_>, _>>()?;
     let javascript = javascript::generate(&idl, &bindings)?;
 
     let output = Path::new(&output);
     fs::create_dir_all(output)?;
-    fs::write(output.join("webidl.rs"), bindings::rust(&bindings))?;
+    fs::write(
+        output.join("webidl.rs"),
+        bindings::rust(&bindings, &dictionaries),
+    )?;
     fs::write(
         output.join("dom-idl-signatures.json"),
         bindings::contracts(&bindings),

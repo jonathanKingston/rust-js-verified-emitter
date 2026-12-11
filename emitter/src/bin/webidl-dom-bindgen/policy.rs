@@ -1,9 +1,29 @@
 //! Select the current js-dom surface and preserve its Rust API and host ABI.
 use crate::{
     bindings::{Arg::*, Binding, Plan, Receiver::*, ResultPolicy, Rust, Scope},
+    dictionary::Spec,
     idl::Idl,
     table::{self, Access::*, ArgumentAdapter, Overrides, Target::*},
 };
+
+pub const EVENT_LISTENER_OPTIONS: Spec = Spec {
+    name: "EventListenerOptions",
+    members: &["capture"],
+};
+/// `signal` needs an `AbortSignal` handle, which js-dom does not have yet.
+pub const ADD_EVENT_LISTENER_OPTIONS: Spec = Spec {
+    name: "AddEventListenerOptions",
+    members: &["capture", "once", "passive"],
+};
+pub const SCROLL_INTO_VIEW_OPTIONS: Spec = Spec {
+    name: "ScrollIntoViewOptions",
+    members: &["behavior", "block", "inline", "container"],
+};
+pub const DICTIONARIES: [&Spec; 3] = [
+    &EVENT_LISTENER_OPTIONS,
+    &ADD_EVENT_LISTENER_OPTIONS,
+    &SCROLL_INTO_VIEW_OPTIONS,
+];
 
 pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
     const DEFAULT: Overrides = Overrides::NONE;
@@ -386,6 +406,36 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
             ..DEFAULT
         },
     )?;
+    // CSSOM View now returns a promise, which web-sys's `()` drops.
+    for (rust_name, abi_name, arity, argument_types) in [
+        ("scroll_into_view", "dom_scroll_into_view", 0, &[][..]),
+        (
+            "scroll_into_view_with_bool",
+            "dom_scroll_into_view_with_bool",
+            1,
+            &[(0, Rust::Bool)][..],
+        ),
+        (
+            "scroll_into_view_with_scroll_into_view_options",
+            "dom_scroll_into_view_with_options",
+            1,
+            &[(0, Rust::Dictionary(&SCROLL_INTO_VIEW_OPTIONS))][..],
+        ),
+    ] {
+        select(
+            Direct(Element),
+            "scrollIntoView",
+            Method,
+            Overrides {
+                rust_name: Some(rust_name),
+                abi_name: Some(abi_name),
+                argument_types,
+                arity: Some(arity),
+                result: ResultPolicy::Discard,
+                ..DEFAULT
+            },
+        )?;
+    }
     select(KeyboardEvent, "key", Read, DEFAULT)?;
     select(Event, "preventDefault", Method, DEFAULT)?;
     select(Event, "stopPropagation", Method, DEFAULT)?;
@@ -433,6 +483,7 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         idl,
         "addEventListener",
         "removeEventListener",
+        (&ADD_EVENT_LISTENER_OPTIONS, &EVENT_LISTENER_OPTIONS),
     )?);
     bindings.extend(table::resolve_timer_pair(
         idl,

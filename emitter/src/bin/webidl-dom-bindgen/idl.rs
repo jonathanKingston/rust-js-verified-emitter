@@ -150,6 +150,70 @@ impl<'a> Idl<'a> {
         Ok(Member { name, signature })
     }
 
+    /// The type of a dictionary member, found on the dictionary or the
+    /// dictionaries it inherits from.
+    pub fn dictionary_member(&self, dictionary: &str, member: &str) -> Result<Value<'a>, String> {
+        let mut next = Some(dictionary);
+        let mut seen = Vec::new();
+        while let Some(name) = next {
+            if seen.contains(&name) {
+                return Err(format!("dictionary inheritance cycle at {name}"));
+            }
+            seen.push(name);
+            let primary = exactly_one(
+                self.0.iter().filter_map(|definition| match definition {
+                    Definition::Dictionary(dict) if dict.identifier.0 == name => Some(dict),
+                    _ => None,
+                }),
+                name,
+            )?;
+            let partials = self.0.iter().filter_map(|definition| match definition {
+                Definition::PartialDictionary(dict) if dict.identifier.0 == name => {
+                    Some(&dict.members.body)
+                }
+                _ => None,
+            });
+            let mut found = std::iter::once(&primary.members.body)
+                .chain(partials)
+                .flatten()
+                .filter(|item| item.identifier.0 == member);
+            if let Some(item) = found.next() {
+                if found.next().is_some() {
+                    return Err(format!(
+                        "expected exactly one definition for {name}.{member}"
+                    ));
+                }
+                if item.required.is_some() {
+                    return Err(format!("{name}.{member} is required"));
+                }
+                return Ok(type_value(&item.type_));
+            }
+            next = primary
+                .inheritance
+                .as_ref()
+                .map(|parent| parent.identifier.0);
+        }
+        Err(format!("{dictionary} has no member {member}"))
+    }
+
+    /// The values of a Web IDL enum, in declaration order.
+    pub fn enum_values(&self, name: &str) -> Result<Vec<&'a str>, String> {
+        let definition = exactly_one(
+            self.0.iter().filter_map(|definition| match definition {
+                Definition::Enum(item) if item.identifier.0 == name => Some(item),
+                _ => None,
+            }),
+            name,
+        )?;
+        Ok(definition
+            .values
+            .body
+            .list
+            .iter()
+            .map(|variant| variant.value.0)
+            .collect())
+    }
+
     fn lineage(&self, first: &'a str) -> Result<Vec<&'a str>, String> {
         let mut lineage = Vec::new();
         let mut next = Some(first);
