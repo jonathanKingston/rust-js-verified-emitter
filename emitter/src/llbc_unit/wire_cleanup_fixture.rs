@@ -304,7 +304,7 @@ fn closed_wire_observations_retire_an_unborrowed_occupied_model() {
 
 #[test]
 #[ignore = "requires the exact retained TodoMVC LLBC"]
-fn retained_model_glue_is_allocation_only_and_restore_keeps_its_loan_boundary() {
+fn retained_restore_retires_its_live_private_accumulator_on_wire_exceptions() {
     let file = std::env::var_os("LLBC_MODEL_CLEANUP_RESTORE").unwrap();
     let source: l::Source = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
     assert!(!source.has_errors);
@@ -358,8 +358,8 @@ fn retained_model_glue_is_allocation_only_and_restore_keeps_its_loan_boundary() 
     let l::Body::Structured(body) = serde_json::from_value(restore.body.clone()).unwrap() else {
         panic!("structured restore")
     };
-    // The source loan and view can be checked independently of the occupied
-    // Model catch. Executable lowering still needs that separate witness.
+    // These witnesses cover the original lazy accesses and one occupied
+    // Model cleanup. They do not authorize the projected append.
     let loan = super::vectors::index::check_loans_independently(&body, &restore.body, &records)
         .expect("exact retained index and element uses");
     assert!(loan.element_type(15).is_some());
@@ -367,16 +367,108 @@ fn retained_model_glue_is_allocation_only_and_restore_keeps_its_loan_boundary() 
     let text = super::owned_text::view::Plan::build(&body, &restore.body, &records, &loan)
         .expect("exact retained conditional String view");
     assert!(text.loans.contains(&23));
-    assert_eq!(
-        super::vectors::length::Plan::build(&body, &restore.body, &records, &Default::default())
-            .err()
-            .as_deref(),
-        Some("wire Vec::len refuses unwind effects")
+    super::vectors::index::Plan::build(&body, &restore.body, &records)
+        .expect("occupied private Model on the original wire index unwind");
+    let wire =
+        crate::scalar_core::wire_drop::Cleanup::build(&body, &restore.body, &records).unwrap();
+    let cleanup = super::optional_drops::Plan::build(&body, &restore.body, &records, None).unwrap();
+    fn collect<'a>(block: &'a l::Block, calls: &mut Vec<&'a l::CallStatement>) {
+        for statement in &block.statements {
+            match &statement.kind {
+                l::StatementKind::Call(call) => calls.push(call),
+                l::StatementKind::Switch(switch) => {
+                    for branch in &switch.branches {
+                        collect(branch, calls);
+                    }
+                }
+                l::StatementKind::Loop(block) => collect(block, calls),
+                _ => {}
+            }
+        }
+    }
+    let mut calls = vec![];
+    collect(&body.body, &mut calls);
+    let mut checked = vec![];
+    let mut observations = vec![];
+    for call in calls {
+        let l::Function::Regular(target) = &call.call.func;
+        let l::FunctionKind::Fun(id) = target.kind;
+        if matches!(id, 159 | 170) && wire.certified(&call.on_unwind).unwrap() {
+            observations.push(id);
+        }
+        if cleanup.call_has_elidable_cleanup(call) {
+            checked.push(id);
+        }
+    }
+    assert_eq!(observations, [159, 170]);
+    assert_eq!(checked, [143, 166, 167, 165]);
+
+    const LOOP: &str = concat!(
+        "/Structured/body/statements/8/kind/Switch/branches/1/statements/6",
+        "/kind/Switch/branches/1/statements/12/kind/Loop/statements"
     );
-    assert_eq!(
-        super::vectors::index::Plan::build(&body, &restore.body, &records)
-            .err()
-            .as_deref(),
-        Some("wire Vec::index refuses unwind effects")
-    );
+    const REFUSAL: &str = "wire Vec::index refuses unwind effects";
+    type Control = (&'static str, fn(&mut Vec<Json>));
+    fn row(rows: &mut [Json], id: u64) -> &mut Json {
+        rows.iter_mut().find(|row| row["id"] == id).unwrap()
+    }
+    fn dropped_model(rows: &mut [Json]) -> &mut Json {
+        &mut row(rows, 3311)["kind"]["Call"]["on_unwind"]["statements"][0]["kind"]["Drop"]
+    }
+    let controls: &[Control] = &[
+        (REFUSAL, |rows| {
+            dropped_model(rows)["place"]["kind"]["Local"] = json!(0);
+        }),
+        (REFUSAL, |rows| {
+            let backedge = rows.iter().position(|row| row["id"] == 3467).unwrap();
+            rows.insert(backedge, json!({"id":7000,"kind":{"StorageDead":7}}));
+        }),
+        (REFUSAL, |rows| {
+            let destination = &mut row(rows, 3398)["kind"]["Assign"][1]["Ref"]["place"];
+            destination["kind"]["Projection"][1]["Field"][1] = json!(1);
+        }),
+        (REFUSAL, |rows| {
+            row(rows, 3398)["kind"]["Assign"][1]["Ref"]["kind"] = json!("Shared");
+        }),
+        (REFUSAL, |rows| {
+            row(rows, 3451)["kind"]["Call"]["call"]["func"]["Regular"]["kind"]["Fun"] = json!(7000);
+        }),
+        (REFUSAL, |rows| {
+            let insert = rows.iter().position(|row| row["id"] == 3454).unwrap();
+            rows.insert(insert, json!({"id":7000,"kind":{"StorageLive":33}}));
+            rows.swap(insert, insert - 1);
+        }),
+        (
+            "wire release requires exact generated drop instantiation",
+            |rows| {
+                dropped_model(rows)["fn_ptr"]["kind"]["Fun"] = json!(7000);
+            },
+        ),
+        (
+            "private loop wire cleanup requires identical ordered storage ends",
+            |rows| {
+                dropped_model(rows)["on_unwind"]["statements"]
+                    .as_array_mut()
+                    .unwrap()
+                    .swap(0, 1);
+            },
+        ),
+        ("known empty Option cleanup termination mismatch", |rows| {
+            dropped_model(rows)["on_unwind"]["statements"][2]["kind"]["UnwindTerminate"][1]["id"] =
+                json!(7000);
+        }),
+    ];
+    for (diagnostic, change) in controls {
+        let mut original = restore.body.clone();
+        change(original.pointer_mut(LOOP).unwrap().as_array_mut().unwrap());
+        let l::Body::Structured(body) = serde_json::from_value(original.clone()).unwrap() else {
+            panic!("structured restore control");
+        };
+        assert_eq!(
+            super::vectors::index::Plan::build(&body, &original, &records)
+                .err()
+                .as_deref(),
+            Some(*diagnostic)
+        );
+    }
 }

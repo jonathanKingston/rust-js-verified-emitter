@@ -9,7 +9,12 @@ mod cleanup;
 pub(crate) use cleanup::Cleanup;
 
 #[derive(Default)]
-pub(crate) struct Releases(BTreeMap<l::Id, Result<l::Id>>);
+pub(crate) struct Releases(BTreeMap<l::Id, Result<Release>>);
+
+struct Release {
+    glue: l::Id,
+    fields: Vec<l::Untagged<l::Type>>,
+}
 
 impl Releases {
     #[allow(dead_code)] // Only shared-unit discovery supplies host wire identities.
@@ -43,10 +48,23 @@ impl Releases {
                 .map(|&id| {
                     let ty = json!({"Untagged":{"Adt":{"id":id,"builtin":null,
                 "generics":arguments(json!([]),json!([]))}}});
-                    let glue = check
+                    let release = check
                         .product(id, &ty, &mut BTreeSet::new())
-                        .map(|glue| glue.def_id);
-                    (id, glue)
+                        .and_then(|glue| {
+                            let fields = check
+                                .product_fields(id)?
+                                .iter()
+                                .map(|field| {
+                                    serde_json::from_value(field["ty"].clone())
+                                        .map_err(|_| "invalid wire release field type".into())
+                                })
+                                .collect::<Result<_>>()?;
+                            Ok(Release {
+                                glue: glue.def_id,
+                                fields,
+                            })
+                        });
+                    (id, release)
                 })
                 .collect(),
         )
@@ -54,6 +72,16 @@ impl Releases {
 
     pub(super) fn candidate(&self, id: l::Id) -> bool {
         self.0.contains_key(&id)
+    }
+
+    pub(super) fn field(&self, owner: l::Id, index: usize) -> Option<&l::Type> {
+        self.0
+            .get(&owner)?
+            .as_ref()
+            .ok()?
+            .fields
+            .get(index)
+            .map(l::Untagged::get)
     }
 
     pub(crate) fn accepts(
@@ -71,7 +99,7 @@ impl Releases {
         {
             return Err("wire release requires the exact nominal product type".into());
         }
-        let glue = *glue.as_ref().map_err(String::clone)?;
+        let glue = glue.as_ref().map_err(String::clone)?.glue;
         check_pointer(pointer, kind, "Conditional", glue, json!([]), bound)?;
         Ok(true)
     }

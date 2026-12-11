@@ -223,6 +223,8 @@ impl Plan {
                 storage,
             )?;
         }
+        plan.calls
+            .extend(super::wire_drop::Cleanup::build(body, raw, records)?.into_text_calls());
         Ok(plan)
     }
 

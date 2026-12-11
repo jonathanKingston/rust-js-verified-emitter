@@ -1,7 +1,7 @@
 //! Narrow source ownership facts for an occupied private product on the
 //! exceptional edge of a checked wire length or index observation.
 use super::{RecordContext, Result, l};
-use crate::scalar_core::{local_place_occurrences, optional_drops::borrowed_locals};
+use crate::scalar_core::local_place_occurrences;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -9,7 +9,12 @@ use std::{
 };
 
 #[derive(Default)]
-pub(crate) struct Cleanup(BTreeMap<*const l::Block, Result<()>>);
+pub(crate) struct Cleanup {
+    edges: BTreeMap<*const l::Block, Result<()>>,
+    text_calls: BTreeSet<*const l::CallStatement>,
+}
+
+mod loop_owner;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Allocation {
@@ -25,6 +30,7 @@ struct Witness<'a, 'source> {
     owned: BTreeSet<l::Id>,
     locals: BTreeMap<l::Id, &'a l::Type>,
     bound: u64,
+    reservations: BTreeMap<*const l::Statement, l::Id>,
 }
 
 impl Cleanup {
@@ -37,15 +43,15 @@ impl Cleanup {
         if !records.wire_scope {
             return Ok(plan);
         }
-        // Do not infer a reference death from a Rust borrow's last apparent use.
-        // This first rule applies only to products never borrowed in this function.
-        let borrowed = borrowed_locals(&body.body);
         let locals: BTreeMap<_, _> = body
             .locals
             .locals
             .iter()
             .map(|local| (local.index, local.ty.get()))
             .collect();
+        // The only permitted alias is a lexically retired projected Vec
+        // reservation. Any other borrow still excludes the entire owner.
+        let (borrowed, reservations) = loop_owner::borrows(body, raw, records, &locals);
         let owned = locals
             .iter()
             .filter_map(|(&id, &ty)| {
@@ -68,19 +74,45 @@ impl Cleanup {
             owned,
             locals,
             bound: original["bound_body_regions"].as_u64().unwrap_or(0),
+            reservations,
         };
         plan.walk(&body.body, &original["body"], &witness, &mut Live::new())?;
         Ok(plan)
     }
 
     pub(crate) fn certified(&self, block: &l::Block) -> Result<bool> {
-        self.0
+        self.edges
             .get(&ptr::from_ref(block))
             .map(|result| {
                 result.as_ref().map_err(String::clone)?;
                 Ok(true)
             })
             .unwrap_or(Ok(false))
+    }
+
+    pub(crate) fn into_text_calls(self) -> BTreeSet<*const l::CallStatement> {
+        self.text_calls
+    }
+
+    fn record(
+        &mut self,
+        call: &l::CallStatement,
+        witness: &Witness<'_, '_>,
+        live: &Live,
+        loop_carried: bool,
+    ) -> Result<()> {
+        if let Some(result) = witness.cleanup(call, live, loop_carried) {
+            let text = &witness.records.owned_text;
+            if result.is_ok()
+                && (text.validate_as_str_call(call, true)?
+                    || text.validate_str_method(call, true)?.is_some()
+                    || text.validate_from_str_call(call, true)?)
+            {
+                self.text_calls.insert(ptr::from_ref(call));
+            }
+            self.edges.insert(ptr::from_ref(&call.on_unwind), result);
+        }
+        Ok(())
     }
 
     fn walk(
@@ -112,9 +144,7 @@ impl Cleanup {
                     // fresh ownership only on the ordinary successor.
                     let kind = &raw["kind"]["Call"];
                     forget_accessed(live, &kind["call"]);
-                    if let Some(result) = witness.cleanup(call, live) {
-                        self.0.insert(ptr::from_ref(&call.on_unwind), result);
-                    }
+                    self.record(call, witness, live, false)?;
                     let fresh = witness.fresh(&call.dest, live);
                     forget_accessed(live, &kind["dest"]);
                     if let Some(id) = fresh {
@@ -151,8 +181,16 @@ impl Cleanup {
                     live.clear();
                 }
                 l::StatementKind::Loop(body) => {
-                    // Back-edge ownership requires a separate dataflow proof.
-                    self.walk(body, &raw["kind"]["Loop"], witness, &mut Live::new())?;
+                    let original = &raw["kind"]["Loop"];
+                    self.walk(body, original, witness, &mut Live::new())?;
+                    for (&owner, &phase) in live.iter() {
+                        if phase == Allocation::Initialized
+                            && let Some(proof) = loop_owner::prove(body, original, witness, owner)?
+                        {
+                            self.edges.extend(proof.edges);
+                            self.text_calls.extend(proof.text_calls);
+                        }
+                    }
                     live.clear();
                 }
                 _ => forget_accessed(live, raw),
@@ -182,7 +220,12 @@ impl Witness<'_, '_> {
         (live.get(&id) == Some(&Allocation::LiveUninitialized)).then_some(id)
     }
 
-    fn cleanup(&self, call: &l::CallStatement, live: &Live) -> Option<Result<()>> {
+    fn cleanup(
+        &self,
+        call: &l::CallStatement,
+        live: &Live,
+        loop_carried: bool,
+    ) -> Option<Result<()>> {
         let (last, prefix) = call.on_unwind.statements.split_last()?;
         if !matches!(last.kind, l::StatementKind::UnwindResume) {
             return None;
@@ -221,7 +264,30 @@ impl Witness<'_, '_> {
                     }
                     self.records
                         .option_drops
-                        .check_double_unwind(on_unwind, &self.locals)
+                        .check_double_unwind(on_unwind, &self.locals)?;
+                    if loop_carried {
+                        let nested = on_unwind["statements"]
+                            .as_array()
+                            .and_then(|statements| statements.split_last())
+                            .map(|(_, ends)| ends)
+                            .ok_or("missing private loop cleanup termination")?;
+                        if lifetimes
+                            .iter()
+                            .map(|statement| match statement.kind {
+                                l::StatementKind::StorageDead(id) => Some(id as u64),
+                                _ => None,
+                            })
+                            .ne(nested
+                                .iter()
+                                .map(|statement| statement["kind"]["StorageDead"].as_u64()))
+                        {
+                            return Err(
+                                "private loop wire cleanup requires identical ordered storage ends"
+                                    .into(),
+                            );
+                        }
+                    }
+                    Ok(())
                 }),
         )
     }
