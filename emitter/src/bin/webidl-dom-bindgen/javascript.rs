@@ -14,6 +14,7 @@ const CAPABILITIES: &[&str] = &[
     "htmlElement",
     "input",
     "tokenList",
+    "domRect",
     "invoke",
     "read",
     "write",
@@ -86,6 +87,7 @@ fn receiver(kind: Receiver, params: &[Symbol], caps: &Capabilities) -> Expr {
         Receiver::Html => "htmlElement",
         Receiver::Input => "input",
         Receiver::TokenList => "tokenList",
+        Receiver::DomRect => "domRect",
     };
     call(caps, name, vec![Expr::local(&params[0])])
 }
@@ -320,6 +322,7 @@ fn result_type(ty: Rust) -> Result<Value<'static>, String> {
         Rust::MaybeString => Ok(optional(Value::Text)),
         Rust::Element => Ok(Value::Object("Element")),
         Rust::TokenList => Ok(Value::Object("DOMTokenList")),
+        Rust::DomRect => Ok(Value::Object("DOMRect")),
         Rust::MaybeElement => Ok(optional(Value::Object("Element"))),
         _ => Err("result needs an explicit native projection".into()),
     }
@@ -328,7 +331,7 @@ fn result_type(ty: Rust) -> Result<Value<'static>, String> {
 /// Name the capability that turns a native result into its Rust wire form.
 fn lifter(result: Rust) -> Option<&'static str> {
     match result {
-        Rust::Element | Rust::MaybeElement | Rust::TokenList => Some("put"),
+        Rust::Element | Rust::MaybeElement | Rust::TokenList | Rust::DomRect => Some("put"),
         // Rust receives `Option<String>` as the emitter's `null` or `{ value }` form.
         Rust::MaybeString => Some("optional"),
         _ => None,

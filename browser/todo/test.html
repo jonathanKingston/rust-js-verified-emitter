@@ -375,6 +375,36 @@ try {
     equal(dom.dom_offset_top(tall), 0);
     equal(dom.dom_offset_left(tall), 0);
     equal(dom.dom_get_id(dom.dom_offset_parent(tall)), 5);
+    const rect = dom.dom_get_bounding_client_rect(scroller);
+    const nativeRect = nativeScroller.getBoundingClientRect();
+    equal(dom.dom_rect_width(rect), 56);
+    equal(dom.dom_rect_height(rect), 46);
+    for (const side of ["x", "y", "top", "right", "bottom", "left"]) {
+      equal(dom[`dom_rect_${side}`](rect), nativeRect[side]);
+    }
+    equal(dom.dom_rect_right(rect), dom.dom_rect_left(rect) + 56);
+    dom.dom_rect_set_x(rect, -0.5);
+    equal(Object.is(dom.dom_rect_x(rect), -0.5), true);
+    equal(dom.dom_rect_left(rect), -0.5);
+    dom.dom_rect_set_width(rect, NaN);
+    equal(Number.isNaN(dom.dom_rect_width(rect)), true);
+    dom.dom_rect_set_y(rect, -Infinity);
+    equal(dom.dom_rect_top(rect), -Infinity);
+    dom.dom_rect_set_height(rect, 1.25);
+    equal(dom.dom_rect_height(rect), 1.25);
+    equal(nativeScroller.getBoundingClientRect().width, 56);
+    try {
+      dom.dom_rect_x(scroller);
+      throw new Error("Expected a DOMRect handle rejection");
+    } catch (error) {
+      equal(error instanceof TypeError, true);
+    }
+    try {
+      dom.dom_rect_set_x(rect, "1");
+      throw new Error("Expected an f64 rejection");
+    } catch (error) {
+      equal(error instanceof TypeError, true);
+    }
     dom.dom_remove(scroller);
     equal(dom.dom_offset_parent(tall), 0);
     equal(dom.dom_offset_top(tall), 0);

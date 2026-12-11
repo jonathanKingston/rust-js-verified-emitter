@@ -93,6 +93,7 @@ const capabilities = {
   htmlElement: id => get(id, HTMLElement),
   input,
   tokenList: id => get(id, DOMTokenList),
+  domRect: id => get(id, DOMRect),
   invoke: invokeDomMethod,
   read: (receiver, member) => receiver[member],
   write: writeDomProperty,

@@ -419,6 +419,39 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
     ] {
         select(Direct(Html), member, Read, DEFAULT)?;
     }
+    // getBoundingClientRect hands Rust a DomRect handle, as in web-sys.
+    select(Direct(Element), "getBoundingClientRect", Method, DEFAULT)?;
+    for (member, abi_name, setter) in [
+        ("x", "dom_rect_x", Some("dom_rect_set_x")),
+        ("y", "dom_rect_y", Some("dom_rect_set_y")),
+        ("width", "dom_rect_width", Some("dom_rect_set_width")),
+        ("height", "dom_rect_height", Some("dom_rect_set_height")),
+        ("top", "dom_rect_top", None),
+        ("right", "dom_rect_right", None),
+        ("bottom", "dom_rect_bottom", None),
+        ("left", "dom_rect_left", None),
+    ] {
+        select(
+            Direct(DomRect),
+            member,
+            Read,
+            Overrides {
+                abi_name: Some(abi_name),
+                ..DEFAULT
+            },
+        )?;
+        if let Some(abi_name) = setter {
+            select(
+                Direct(DomRect),
+                member,
+                Write,
+                Overrides {
+                    abi_name: Some(abi_name),
+                    ..DEFAULT
+                },
+            )?;
+        }
+    }
     select(
         Direct(Html),
         "focus",

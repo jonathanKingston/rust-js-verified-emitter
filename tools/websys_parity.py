@@ -31,6 +31,7 @@ CHAINS = {
     "HTMLInputElement": ["HtmlInputElement", "HtmlElement", "Element", "Node", "EventTarget"],
     "Document": ["Document", "Node", "EventTarget"],
     "DOMTokenList": ["DomTokenList"],
+    "DOMRect": ["DomRect", "DomRectReadOnly"],
     "Event": ["Event"],
     "KeyboardEvent": ["KeyboardEvent", "UiEvent", "Event"],
     "Location": ["Location"],
