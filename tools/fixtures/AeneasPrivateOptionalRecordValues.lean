@@ -59,7 +59,7 @@ theorem missing_field_refused :
 
 theorem constructor_refuses_a_nonrecord :
     evalExpr [.uint 1#u32] [] (.optionalRecordSome 0 [.u32, .bool] (.param 0)) = none := by
-  simp [evalExpr, optionalRecordPayloadMatches]
+  simp [evalExpr, optionalRecordPayloadMatches, optionalRecordFieldMatches]
 
 #print axioms some_zero_is_present
 #print axioms ordinary_none_is_absent
