@@ -12,6 +12,7 @@ struct ExportSpec {
 #[serde(rename_all = "snake_case")]
 enum BoundarySpec {
     CheckedRustScalars,
+    CheckedRustText,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -75,6 +76,10 @@ pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<Compilat
     };
     let boundary = match manifest.boundary {
         BoundarySpec::CheckedRustScalars => Boundary::CheckedRustScalars,
+        BoundarySpec::CheckedRustText if frontend == "aeneas" => Boundary::CheckedRustText,
+        BoundarySpec::CheckedRustText => {
+            return Err("borrowed text boundary requires Aeneas".into());
+        }
     };
     if manifest
         .exports

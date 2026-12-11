@@ -590,7 +590,7 @@ fn return_expression(
 /// Build an entire scalar ES module in one owned AST/symbol context.
 /// Frontends supply only validated Core functions, exports and boundary policy.
 pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, LoweringError> {
-    let core_ir::Boundary::CheckedRustScalars = unit.boundary();
+    let accepts_text = unit.boundary() == core_ir::Boundary::CheckedRustText;
     let mut m = ModuleBuilder::new();
     let mut decls = vec![];
     let check_u32 = m.symbol("checkU32")?;
@@ -762,6 +762,12 @@ pub fn lower_unit(unit: &core_ir::CompilationUnit) -> Result<GeneratedModule, Lo
                 core_ir::Type::Bool => &check_bool,
                 core_ir::Type::Vector(_) | core_ir::Type::Enum(_) => {
                     return Err(LoweringError::UnsupportedSignature);
+                }
+                core_ir::Type::Str if accepts_text => {
+                    body.push(Stmt::check_borrowed_text(&p));
+                    arguments.push(Expr::local(&p));
+                    params.push(p);
+                    continue;
                 }
                 core_ir::Type::ByteSlice => {
                     body.push(Stmt::check_byte_slice(&p));

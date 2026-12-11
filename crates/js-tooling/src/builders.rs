@@ -210,6 +210,7 @@ enum StmtKind {
     CheckUsizeBigInt(Symbol),
     CheckBool(Symbol),
     CheckByteSlice(Symbol),
+    CheckBorrowedText(Symbol),
 }
 #[derive(Debug, Clone, Copy)]
 enum NumberAdmission {
@@ -268,6 +269,10 @@ impl Stmt {
     /// length <= u32::MAX. No copy, native-brand or prototype strengthening.
     pub fn check_byte_slice(value: &Symbol) -> Self {
         Self(StmtKind::CheckByteSlice(value.clone()))
+    }
+    /// Admit a primitive, well-formed string whose UTF-8 byte count fits in u32.
+    pub fn check_borrowed_text(value: &Symbol) -> Self {
+        Self(StmtKind::CheckBorrowedText(value.clone()))
     }
     pub fn check_bool(value: &Symbol) -> Self {
         Self(StmtKind::CheckBool(value.clone()))
@@ -817,6 +822,13 @@ impl Validator<'_> {
                     self.globals
                         .extend(["Uint8Array".into(), "TypeError".into()]);
                 }
+                StmtKind::CheckBorrowedText(value) => {
+                    for _ in 0..4 {
+                        self.reference(value, visible)?;
+                    }
+                    self.globals
+                        .extend(["TextEncoder".into(), "TypeError".into()]);
+                }
                 StmtKind::CheckBool(value) => {
                     self.reference(value, visible)?;
                     self.globals.insert("TypeError".into());
@@ -1074,6 +1086,7 @@ fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
         }
         StmtKind::CheckUnsigned(value, admission) => lower_check_unsigned(value, *admission, ast),
         StmtKind::CheckUsizeBigInt(value) => lower_check_usize_bigint(value, ast),
+        StmtKind::CheckBorrowedText(value) => lower_check_borrowed_text(value, ast),
         StmtKind::CheckBool(value) => lower_check_bool(value, ast),
         StmtKind::CheckByteSlice(value) => lower_check_byte_slice(value, ast),
         StmtKind::RustPanic => Statement::new_throw_statement(
@@ -1348,6 +1361,96 @@ fn lower_check_byte_slice<'a>(value: &Symbol, ast: &AstBuilder<'a>) -> Statement
                 [boundary_error(
                     "TypeError",
                     "Expected a Rust byte slice",
+                    ast,
+                )],
+                ast,
+            ),
+            ast,
+        ),
+        None,
+        ast,
+    )
+}
+fn lower_check_borrowed_text<'a>(value: &Symbol, ast: &AstBuilder<'a>) -> Statement<'a> {
+    use oxc::syntax::operator::LogicalOperator::{And, Or};
+
+    let local = || lower_expr(&Expr::local(value), ast);
+    let member = |base, key| {
+        Expression::new_static_member_expression(
+            SPAN,
+            base,
+            IdentifierName::new(SPAN, key, ast),
+            false,
+            ast,
+        )
+    };
+    let not_string = Expression::new_binary_expression(
+        SPAN,
+        Expression::new_unary_expression(SPAN, UnaryOperator::Typeof, local(), ast),
+        BinaryOperator::StrictInequality,
+        lower_expr(&Expr::string("string"), ast),
+        ast,
+    );
+    let well_formed = Expression::new_call_expression(
+        SPAN,
+        member(local(), "isWellFormed"),
+        None,
+        ArenaVec::new_in(ast),
+        false,
+        ast,
+    );
+    let malformed =
+        Expression::new_unary_expression(SPAN, UnaryOperator::LogicalNot, well_formed, ast);
+    // At most three UTF-8 bytes per UTF-16 code unit in well-formed text.
+    // Ordinary arguments need no allocation to check the bound.
+    let exceeds = |length, max: u32| {
+        Expression::new_binary_expression(
+            SPAN,
+            length,
+            BinaryOperator::GreaterThan,
+            Expression::new_numeric_literal(SPAN, f64::from(max), None, ast),
+            ast,
+        )
+    };
+    let needs_byte_count = exceeds(member(local(), "length"), u32::MAX / 3);
+    let encoder = Expression::new_new_expression(
+        SPAN,
+        Expression::new_identifier(SPAN, "TextEncoder", ast),
+        None,
+        ArenaVec::new_in(ast),
+        ast,
+    );
+    let bytes = Expression::new_call_expression(
+        SPAN,
+        member(encoder, "encode"),
+        None,
+        ArenaVec::from_array_in([Argument::from(local())], ast),
+        false,
+        ast,
+    );
+    let oversized = Expression::new_logical_expression(
+        SPAN,
+        needs_byte_count,
+        And,
+        exceeds(member(bytes, "length"), u32::MAX),
+        ast,
+    );
+    let invalid = Expression::new_logical_expression(
+        SPAN,
+        Expression::new_logical_expression(SPAN, not_string, Or, malformed, ast),
+        Or,
+        oversized,
+        ast,
+    );
+    Statement::new_if_statement(
+        SPAN,
+        invalid,
+        Statement::new_block_statement(
+            SPAN,
+            ArenaVec::from_array_in(
+                [boundary_error(
+                    "TypeError",
+                    "Expected a Rust string slice",
                     ast,
                 )],
                 ast,
