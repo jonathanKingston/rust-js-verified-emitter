@@ -12,25 +12,55 @@ fn parameters(regions: Value) -> Value {
     json!({"regions":regions,"types":[{"index":0,"name":"T","variance":"Unknown"},{"index":1,"name":"A","variance":"Unknown"}],"const_generics":[],"trait_clauses":[],"outlives":[],"trait_type_constraints":[]})
 }
 pub(super) fn check_declaration(id: l::Id, d: &l::Declaration) -> Result<()> {
+    check_standard_vec_method(id, d, StandardVecMethod::Len)
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum StandardVecMethod {
+    Len,
+    Remove,
+}
+
+pub(super) fn check_standard_vec_method(
+    id: l::Id,
+    d: &l::Declaration,
+    method: StandardVecMethod,
+) -> Result<()> {
     let var = json!({"Untagged":{"TypeVar":{"Free":0}}});
     let bound = json!({"Untagged":{"TypeVar":{"Bound":[0,0]}}});
-    let ty = vector(id, var);
+    let usize_type = json!({"Untagged":{"Scalar":{"Integer":{"Unsigned":"Usize"}}}});
+    let ty = vector(id, var.clone());
+    let (name, inputs, output) = match method {
+        StandardVecMethod::Len => (
+            "len",
+            json!([{"Untagged":{"Ref":[{"Var":{"Free":0}},ty,"Shared"]}}]),
+            usize_type,
+        ),
+        StandardVecMethod::Remove => (
+            "remove",
+            json!([{"Untagged":{"Ref":[{"Var":{"Free":0}},ty,"Mut"]}}, usize_type]),
+            var,
+        ),
+    };
     let mut generics = parameters(
         json!([{"index":0,"name":null,"variance":"Covariant","mutability":"Unknown","late_bound":true}]),
     );
     generics["outlives"] = json!((0..2).map(|n| json!({"regions":[],"outlives":[],"skip_binder":[{"Lub":{"Untagged":{"TypeVar":{"Free":n}}}},{"Var":{"Free":0}}]})).collect::<Vec<_>>());
     let expected_impl = json!({"Impl":{"Ty":{"params":parameters(json!([])),"skip_binder":vector(id,bound),"kind":"InherentImplBlock"}}});
-    if !candidate(d)
+    if !matches!(d.item_meta.name.as_slice(), [a,b,l::PathPart::Other(value),m]
+        if a.ident()==Some("alloc") && b.ident()==Some("vec") && m.ident()==Some(name)
+            && value == &expected_impl)
         || d.item_meta.is_local
         || d.item_meta.is_extern
         || d.body != "Opaque"
-        || !matches!(&d.item_meta.name[2],l::PathPart::Other(value) if value == &expected_impl)
         || d.src != json!({"InherentImpl":{"self_ty":ty}})
         || d.signature
-            != json!({"is_unsafe":false,"abi":"Rust","is_variadic":false,"inputs":[{"Untagged":{"Ref":[{"Var":{"Free":0}},ty,"Shared"]}}],"output":{"Untagged":{"Scalar":{"Integer":{"Unsigned":"Usize"}}}}})
+            != json!({"is_unsafe":false,"abi":"Rust","is_variadic":false,"inputs":inputs,"output":output})
         || serde_json::to_value(&d.generics).ok() != Some(generics)
     {
-        return Err("Vec::len declaration identity or signature mismatch".into());
+        return Err(format!(
+            "Vec::{name} declaration identity or signature mismatch"
+        ));
     }
     Ok(())
 }
