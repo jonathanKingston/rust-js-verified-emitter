@@ -59,6 +59,26 @@ theorem checked_call_error_preserves_removal
       (fun _ _ => (.ok removed, committed)) (fun _ s => (.error error, s)) state =
         (.error error, committed) := rfl
 
+def scopedEntry (guardApp : Effect σ ε κ) (guardCode guardHandle : Effect σ ε Unit)
+    (privateCall : κ → Effect σ ε Unit) : Effect σ ε Unit :=
+  bind guardApp fun app =>
+    bind guardCode fun _ =>
+      bind guardHandle fun _ =>
+        privateCall app
+
+theorem checked_entry_preserves_guard_order (guardHandle : Effect σ ε Unit)
+    (privateCall : κ → Effect σ ε Unit) (app : κ) (start guarded failed : σ) (error : ε) :
+    scopedEntry (fun _ => (.ok app, guarded)) (fun _ => (.error error, failed))
+      guardHandle privateCall start = (.error error, failed) := rfl
+
+theorem checked_entry_passes_same_identity (privateCall : κ → Effect σ ε Unit)
+    (app : κ) (start final : σ) :
+    scopedEntry (fun _ => (.ok app, start)) (fun _ => (.ok (), start))
+      (fun _ => (.ok (), final)) privateCall start = privateCall app final := rfl
+
+#print axioms checked_entry_preserves_guard_order
+#print axioms checked_entry_passes_same_identity
+
 #print axioms false_length_skips_writable_capture
 #print axioms positive_length_uses_a_fresh_writable_capture
 #print axioms bounds_error_precedes_splice

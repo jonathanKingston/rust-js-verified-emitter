@@ -1,8 +1,8 @@
 //! Opt-in external identities and the closed host effects which can observe them.
 //! Values carry host tokens. They do not grant access to the private Core heap.
 use crate::{
-    Export, Function, FunctionId, HostCapability, HostCapabilityId, RecordAccess, RecordId,
-    RecordLayout, Type, UInt, VectorElement,
+    Export, Function, FunctionId, HostCapability, HostCapabilityId, Operation, RecordAccess,
+    RecordId, RecordLayout, Type, UInt, VectorElement,
 };
 use std::{collections::BTreeSet, fmt};
 
@@ -105,6 +105,43 @@ impl ExternalAbi {
             .map(|entry| entry.effect)
     }
 
+    /// A checked external root can pass a live capability to a private
+    /// function expecting that capability. Public entry wrappers still guard
+    /// their arguments, so an internal call cannot bypass a public wrapper.
+    pub(crate) fn private_functions(
+        &self,
+        functions: &[Function],
+        exports: &[Export],
+    ) -> BTreeSet<usize> {
+        let public: BTreeSet<_> = exports.iter().map(|export| export.function.0).collect();
+        let mut private = BTreeSet::new();
+        let mut pending: Vec<_> = self.roots.iter().map(|root| root.0).collect();
+        while let Some(index) = pending.pop() {
+            for operation in functions[index].blocks.iter().flat_map(|block| {
+                block
+                    .instructions
+                    .iter()
+                    .map(|instruction| &instruction.operation)
+            }) {
+                let Operation::Call { function, .. } = operation else {
+                    continue;
+                };
+                if !public.contains(&function.0)
+                    && functions.get(function.0).is_some_and(|callee| {
+                        callee
+                            .parameters
+                            .iter()
+                            .any(|ty| matches!(ty, Type::External(_)))
+                    })
+                    && private.insert(function.0)
+                {
+                    pending.push(function.0);
+                }
+            }
+        }
+        private
+    }
+
     pub(crate) fn validate(
         &self,
         functions: &[Function],
@@ -126,12 +163,14 @@ impl ExternalAbi {
                     record,
                     access: RecordAccess::ReadWrite,
                 }),
+                scalars @ ..,
             ] = function.parameters.as_slice()
             else {
                 return Err(ExternalAbiError::InvalidRoot(id));
             };
             if !roots.insert(id.0)
                 || function.result != Type::Unit
+                || scalars.iter().any(|ty| *ty != Type::UInt(UInt::U32))
                 || records.get(record.0).is_none()
                 || !exports.iter().any(|export| export.function == id)
             {

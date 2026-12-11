@@ -459,3 +459,71 @@ fn external_identity_cannot_escape_the_root_as_data_or_an_internal_argument() {
         }
     );
 }
+
+fn delegating_fixture() -> Fixture {
+    let mut fixture = fixture();
+    let word = Type::UInt(UInt::U32);
+    let public = Function {
+        parameters: vec![ROOT_TYPE, word, word],
+        result: Type::Unit,
+        blocks: vec![Block {
+            parameters: vec![
+                (ValueId(0), ROOT_TYPE),
+                (ValueId(1), word),
+                (ValueId(2), word),
+            ],
+            instructions: vec![Instruction {
+                result: ValueId(3),
+                operation: Operation::Call {
+                    function: FunctionId(1),
+                    arguments: vec![ValueId(0)],
+                },
+            }],
+            terminator: Terminator::Return(ValueId(3)),
+        }],
+    };
+    fixture.functions.insert(0, public);
+    fixture
+}
+
+#[test]
+fn checked_scalar_entry_can_forward_a_live_handle_to_an_unexported_callee() {
+    let unit = delegating_fixture().validate().unwrap();
+    let mut host = Script::default();
+    let word = |value| Value::UInt {
+        ty: UInt::U32,
+        value,
+    };
+    assert_eq!(
+        unit.execute_with_host(
+            FunctionId(0),
+            &[handle(ROOT_TYPE, 81), word(7), word(u32::MAX.into())],
+            100,
+            &mut unit.record_storage(),
+            &mut host,
+        ),
+        Ok(Value::Unit)
+    );
+    assert!(host.committed);
+    assert_eq!(host.events[0], ("capture_read".into(), 81));
+
+    let mut public_helper = delegating_fixture();
+    public_helper.exports.push(Export {
+        name: "helper".into(),
+        function: FunctionId(1),
+    });
+    assert_eq!(
+        public_helper.validate().unwrap_err(),
+        UnitError::Function {
+            function: FunctionId(0),
+            error: ValidationError::ExternalReferenceEscape,
+        },
+    );
+
+    let mut wrong_root = delegating_fixture();
+    wrong_root.functions[0].parameters[2] = Type::Bool;
+    assert_eq!(
+        wrong_root.validate().unwrap_err(),
+        UnitError::External(ExternalAbiError::InvalidRoot(FunctionId(0))),
+    );
+}

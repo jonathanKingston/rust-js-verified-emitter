@@ -157,11 +157,17 @@ impl CompilationUnit {
         }
         host::validate_capabilities(&capabilities, &records, &enums, external.as_ref())
             .map_err(UnitError::Host)?;
+        let private_external = external
+            .as_ref()
+            .map(|abi| abi.private_functions(&functions, &exports))
+            .unwrap_or_default();
         let signatures: Vec<_> = functions
             .iter()
-            .map(|f| Signature {
+            .enumerate()
+            .map(|(index, f)| Signature {
                 parameters: f.parameters.clone(),
                 result: f.result,
+                private_external: private_external.contains(&index),
             })
             .collect();
         let functions = functions
@@ -177,7 +183,7 @@ impl CompilationUnit {
                     &records,
                     &enums,
                     &capabilities,
-                    external_root,
+                    external_root || private_external.contains(&index),
                 )
                 .map_err(|error| UnitError::Function {
                     function: FunctionId(index),

@@ -50,6 +50,10 @@ fn layout(fields: &[(&str, Type)]) -> RecordLayout {
 }
 
 fn unit_with_item_id(ty: Type) -> CompilationUnit {
+    external_unit(ty, false)
+}
+
+fn external_unit(ty: Type, private_callee: bool) -> CompilationUnit {
     let record = |record, access| Type::External(ExternalType::Record { record, access });
     let vector = |access| {
         Type::External(ExternalType::Vector {
@@ -121,8 +125,29 @@ fn unit_with_item_id(ty: Type) -> CompilationUnit {
         result,
     })
     .collect();
+    let mut functions = vec![function];
+    if private_callee {
+        functions.insert(
+            0,
+            Function {
+                parameters: vec![root, U32, U32],
+                result: Type::Unit,
+                blocks: vec![Block {
+                    parameters: vec![(ValueId(0), root), (ValueId(1), U32), (ValueId(2), U32)],
+                    instructions: vec![Instruction {
+                        result: ValueId(3),
+                        operation: Operation::Call {
+                            function: FunctionId(1),
+                            arguments: vec![ValueId(0)],
+                        },
+                    }],
+                    terminator: Terminator::Return(ValueId(3)),
+                }],
+            },
+        );
+    }
     CompilationUnit::validate_with_external_hosts(
-        vec![function],
+        functions,
         vec![Export {
             name: "unmount".into(),
             function: ROOT,
@@ -415,4 +440,43 @@ export function dom_unlisten(raw) {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn checked_objects_and_scalar_arguments_are_validated_before_private_calls() {
+    let mut host = sink(SINK);
+    host.specifier = "data:text/javascript,export function dom_unlisten() {}";
+    let output =
+        lower_unit_with_external_targets(&external_unit(U32, true), &[host], &[], None, targets())
+            .unwrap();
+    let controls = r#"
+        import assert from 'node:assert/strict';
+        let source = '';
+        for await (const chunk of process.stdin) source += chunk;
+        const module = await import('data:text/javascript,' + encodeURIComponent(source));
+        assert.deepEqual(Object.keys(module), ['unmount']);
+        const listeners = [{raw: 26}];
+        const app = {model: {tasks: [], next_id: 1, filter: 0}, editing: null, listeners};
+        const guardError = new Error('structural guard first');
+        assert.throws(() => module.unmount({get model(){throw guardError;}}, -1, -1),
+            error => error === guardError);
+        for (const scalar of [[-1, 0], [0, 0x100000000], [0, '1']]) {
+            assert.throws(() => module.unmount(app, ...scalar),
+                {name: 'RangeError', message: 'Expected a Rust u32'});
+            assert.deepEqual(listeners, [{raw: 26}]);
+        }
+        assert.equal(module.unmount(app, -0, 0xffffffff), undefined);
+        assert.deepEqual(listeners, []);
+    "#;
+    let mut node = Command::new("node")
+        .args(["--input-type=module", "--eval", controls])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    node.stdin
+        .take()
+        .unwrap()
+        .write_all(output.source().as_bytes())
+        .unwrap();
+    assert!(node.wait().unwrap().success());
 }

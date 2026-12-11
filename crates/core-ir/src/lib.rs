@@ -496,10 +496,10 @@ impl Function {
         records: &Arc<[RecordLayout]>,
         enums: &Arc<[EnumLayout]>,
         capabilities: &[HostCapability],
-        external_root: bool,
+        external_scope: bool,
     ) -> Result<ValidatedFunction, ValidationError> {
         let check_type = |ty| {
-            if matches!(ty, Type::External(_)) && !external_root {
+            if matches!(ty, Type::External(_)) && !external_scope {
                 return Err(ValidationError::ExternalReferenceScope);
             }
             check_type(ty, records, enums)
@@ -921,10 +921,11 @@ fn operation_type(
                 .get(function.0)
                 .ok_or(ValidationError::UnknownFunction(function))?;
             if matches!(signature.result, Type::External(_))
-                || signature
-                    .parameters
-                    .iter()
-                    .any(|ty| matches!(ty, Type::External(_)))
+                || !signature.private_external
+                    && signature
+                        .parameters
+                        .iter()
+                        .any(|ty| matches!(ty, Type::External(_)))
             {
                 return Err(ValidationError::ExternalReferenceEscape);
             }
@@ -1248,6 +1249,7 @@ impl ValidatedFunction {
 struct Signature {
     parameters: Vec<Type>,
     result: Type,
+    private_external: bool,
 }
 struct Frame<'a> {
     function: &'a ValidatedFunction,

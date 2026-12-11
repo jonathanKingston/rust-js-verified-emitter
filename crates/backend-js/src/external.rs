@@ -60,7 +60,7 @@ pub(crate) fn schemas(
     abi.roots
         .iter()
         .map(|&id| {
-            let Some(([Type::External(ExternalType::Record { record, .. })], Type::Unit)) =
+            let Some(([Type::External(ExternalType::Record { record, .. }), ..], Type::Unit)) =
                 unit.signature(id)
             else {
                 return Err(LoweringError::InvalidExternalTargets);
