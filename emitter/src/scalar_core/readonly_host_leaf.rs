@@ -170,7 +170,7 @@ fn raw_u32() -> Value {
     json!({"Untagged":{"Scalar":{"Integer":{"Unsigned":"U32"}}}})
 }
 
-fn copy_u32(source: &l::Source) -> Result<Value> {
+pub(super) fn copy_u32(source: &l::Source) -> Result<Value> {
     let wrong = || "readonly leaf requires exact primitive u32 Copy provenance".to_owned();
     let mut traits = source
         .translated
