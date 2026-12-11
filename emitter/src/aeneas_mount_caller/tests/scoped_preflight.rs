@@ -32,7 +32,7 @@ fn check_scope(assembly: Assembly) {
     let lean_object = read("AENEAS_MOUNT_OBJECT");
     let llbc = read("AENEAS_MOUNT_LLBC");
     let bindings = read("AENEAS_MOUNT_BINDINGS");
-    let rust = include_bytes!("../../../../src/todo.rs");
+    let rust = read("AENEAS_MOUNT_RUST");
     let source = aeneas_drain::SourceFiles {
         lean: &lean,
         lean_object: &lean_object,
@@ -69,7 +69,7 @@ fn check_scope(assembly: Assembly) {
         },
         storage_certificate: trusted(&cert),
         first_render: trusted(&first_render),
-        rust,
+        rust: &rust,
         checked_host: &checked_host,
         source_provenance: &provenance,
         stable_proof: &proof,

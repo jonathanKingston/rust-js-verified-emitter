@@ -11,6 +11,7 @@ target=$1
 output=$2
 : "${AENEAS_CHANGE_SET_ALL_ARTIFACTS:?needs the original checked Change/Set All inputs}"
 : "${AENEAS_DOUBLE_CLICK_ARTIFACTS:?needs the original checked DoubleClick inputs}"
+: "${AENEAS_MOUNT_RUST:?needs the exact original Rust model recorded in the mount certificate}"
 : "${AENEAS_MOUNT_CLOSURE:?needs the original mount source and exact-byte replay}"
 : "${AENEAS_MOUNT_CHECKED_CLOSURE:?needs the independent mount closure reference}"
 mkdir "$output"
