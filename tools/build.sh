@@ -53,6 +53,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/CoreHostCall.lean
     lean -DwarningAsError=true --root=proof proof/CoreWireRecord.lean
     lean -DwarningAsError=true --root=proof proof/CoreWireLoan.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcOwnerLiveness.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreByteSlices.olean" proof/CoreByteSlices.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof -o "$staged/CoreByteBoundsReuse.olean" proof/CoreByteBoundsReuse.lean

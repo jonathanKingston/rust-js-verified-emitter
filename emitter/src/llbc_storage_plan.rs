@@ -2,6 +2,7 @@
 //! The public analyze API alone never authorizes executable lowering.
 //! Region identities are retained, never interpreted as a lifetime certificate.
 use crate::llbc as l;
+mod owner_liveness;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, String>;
@@ -740,6 +741,7 @@ pub(crate) fn analyze_for_lowering(source: &l::Source, roots: &[l::Id]) -> Resul
                 return Err("storage local region is unknown or out of scope".into());
             }
         }
+        let mut owners = owner_liveness::OwnerLiveness::new(&body)?;
         let mut reserved = None;
         let mut chain = BTreeSet::new();
         let mut live_references: BTreeSet<_> = function
@@ -748,7 +750,8 @@ pub(crate) fn analyze_for_lowering(source: &l::Source, roots: &[l::Id]) -> Resul
             .enumerate()
             .filter_map(|(i, p)| matches!(p, Shape::Reference { .. }).then_some(i + 1))
             .collect();
-        for statement in &body.body.statements {
+        for (position, statement) in body.body.statements.iter().enumerate() {
+            owners.check(statement)?;
             match &statement.kind {
                 l::StatementKind::Assign(dest, l::Rvalue::Ref(borrow)) => {
                     if !matches!(borrow.kind, l::BorrowKind::Mut | l::BorrowKind::TwoPhaseMut) {
@@ -879,6 +882,7 @@ pub(crate) fn analyze_for_lowering(source: &l::Source, roots: &[l::Id]) -> Resul
                 }
                 _ => {}
             }
+            owners.observe(position, statement)?;
         }
         if reserved.is_some() {
             return Err("storage loan is not consumed".into());
