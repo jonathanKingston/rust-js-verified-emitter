@@ -15,6 +15,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             HostTargets::default(),
             false,
         ),
+        [flag, bindings] if frontend == "aeneas" && flag == "--host-bindings" => {
+            let (unit, targets) =
+                compilation::compile_hosted_aeneas(&input, &manifest, &fs::read(bindings)?)?;
+            (unit, targets, true)
+        }
         [flag, bindings] if frontend == "llbc" && flag == "--host-bindings" => {
             let (unit, imports) =
                 compilation::compile_hosted_llbc(&input, &manifest, &fs::read(bindings)?)?;

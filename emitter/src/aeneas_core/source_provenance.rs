@@ -95,7 +95,7 @@ pub(crate) fn source_profile(
     if raw.get("source_target").is_some() && doc.source_target.is_none() {
         return Err("malformed Aeneas source_target".into());
     }
-    if !uses_pointer {
+    if !uses_pointer && doc.hosts.is_empty() {
         if doc.source_target.is_some() || artifacts.is_some() {
             return Err("unused Aeneas source_target/source_artifacts".into());
         }

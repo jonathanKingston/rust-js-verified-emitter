@@ -76,6 +76,29 @@ pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<Compilat
     close_program(program, profile, manifest, vec![], None)
 }
 
+/// Link Aeneas's typed opaque calls using the pinned original source
+/// declarations and the caller's generated host table.
+pub fn compile_hosted_aeneas(
+    input: &[u8],
+    manifest: &[u8],
+    authorized: &[u8],
+) -> Result<(CompilationUnit, HostTargets), String> {
+    let manifest = checked_manifest(manifest)?;
+    let artifacts = manifest
+        .source_artifacts
+        .as_ref()
+        .ok_or("hosted Aeneas requires source_artifacts")?;
+    let profile = aeneas_core::source_profile(input, Some(artifacts))?;
+    let source: llbc::Source = serde_json::from_str(&artifacts.llbc)
+        .map_err(|error| format!("Aeneas host source artifact: {error}"))?;
+    let (program, capabilities, targets) =
+        aeneas_core::lower_hosted_program(input, &manifest.roots, &source, authorized)?;
+    Ok((
+        close_program(program, profile, manifest, capabilities, None)?,
+        targets,
+    ))
+}
+
 /// Compile against the caller's authorized, generated host boundary table.
 /// Target import identities accompany the validated Core unit as separate data.
 pub fn compile_hosted_llbc(

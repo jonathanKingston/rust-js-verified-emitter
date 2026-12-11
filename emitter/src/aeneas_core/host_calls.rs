@@ -1,0 +1,210 @@
+//! Link Aeneas's typed opaque inputs against the original checked Rust host ABI.
+use super::{Document, Result, Scalar};
+use crate::{
+    compilation::{HostMapping, HostTargets},
+    llbc as l, llbc_host_capabilities,
+    scalar_core::{owned_text, promoted_str, vectors},
+};
+use core_ir as c;
+use serde::Deserialize;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Declaration {
+    name: String,
+    symbol: String,
+    parameters: Vec<Scalar>,
+    result: Scalar,
+}
+
+pub(super) struct Binding {
+    pub(super) capability: c::HostCapabilityId,
+}
+
+#[derive(Default)]
+pub(super) struct Linked {
+    pub(super) calls: BTreeMap<String, Binding>,
+    pub(super) capabilities: Vec<c::HostCapability>,
+    pub(super) targets: HostTargets,
+}
+
+const HOST: &str = "Aeneas host call requires the original authorized declaration and signature";
+
+struct Source<'a> {
+    namespace: &'a str,
+    document: &'a Document,
+    records: BTreeMap<l::Id, &'a l::TypeDeclaration>,
+    text: owned_text::Intrinsics,
+    vectors: vectors::Intrinsics,
+}
+
+// The Lean namespace is selected by the extraction driver. Retain every
+// original Rust path segment after its crate, including nominal parents.
+fn name_matches(qualified: &str, namespace: &str, rust: &[l::PathPart]) -> bool {
+    let Some((head, tail)) = qualified.split_once('.') else {
+        return false;
+    };
+    head == namespace
+        && !tail.is_empty()
+        && tail
+            .split('.')
+            .map(Some)
+            .eq(rust.iter().skip(1).map(l::PathPart::ident))
+}
+
+impl Source<'_> {
+    fn check_type(&self, functional: c::Type, rust: &l::Type, depth: usize) -> Result<()> {
+        let next = depth.checked_sub(1).ok_or(HOST)?;
+        let exact = match (functional, rust) {
+            (
+                c::Type::UInt(c::UInt::U32),
+                l::Type::Scalar(l::Scalar::Integer(l::IntegerType::Unsigned(width))),
+            ) => width == "U32",
+            (c::Type::Bool, l::Type::Scalar(l::Scalar::Bool)) => true,
+            (c::Type::Unit, l::Type::Adt(adt)) => adt.builtin.as_deref() == Some("Tuple"),
+            (c::Type::Str, rust) => promoted_str::is_str(rust),
+            (c::Type::String, rust) => self.text.is_string(rust),
+            (c::Type::Vector(element), rust) => {
+                let rust = self.vectors.element(rust)?.ok_or(HOST)?;
+                self.check_type(element.ty(), rust.get(), next)?;
+                true
+            }
+            (c::Type::Record(id), l::Type::Adt(adt)) => {
+                let rust = self.records.get(&adt.id).ok_or(HOST)?;
+                let record = self.document.records.get(id.0).ok_or(HOST)?;
+                let l::RecordKind::Struct(fields) =
+                    serde_json::from_value(rust.kind.clone()).map_err(|_| HOST)?;
+                if !name_matches(&record.name, self.namespace, &rust.item_meta.name)
+                    || record.fields.len() != fields.len()
+                {
+                    return Err(HOST.into());
+                }
+                for (actual, expected) in record.fields.iter().zip(fields) {
+                    if actual.name != expected.name {
+                        return Err(HOST.into());
+                    }
+                    self.check_type(actual.ty.core(), expected.ty.get(), next)?;
+                }
+                true
+            }
+            _ => false,
+        };
+        exact.then_some(()).ok_or_else(|| HOST.into())
+    }
+}
+
+pub(super) fn link(
+    doc: &Document,
+    source: &l::Source,
+    authorized: &[u8],
+    roots: &[String],
+) -> Result<Linked> {
+    let namespace = roots
+        .first()
+        .and_then(|root| root.split_once('.'))
+        .ok_or(HOST)?
+        .0;
+    if doc.hosts.is_empty() || doc.hosts.len() > 256 {
+        return Err("hosted Aeneas requires a bounded nonempty host inventory".into());
+    }
+    let approved = llbc_host_capabilities::resolve(source, authorized)?;
+    let metadata = Source {
+        namespace,
+        document: doc,
+        records: source
+            .translated
+            .type_decls
+            .iter()
+            .flatten()
+            .map(|d| (d.def_id, d))
+            .collect(),
+        text: owned_text::Intrinsics::identify(source)?,
+        vectors: vectors::Intrinsics::identify(source)?,
+    };
+    let mut linked = Linked::default();
+    let mut used_symbols = BTreeSet::new();
+    for spec in &doc.hosts {
+        let witness = approved
+            .iter()
+            .find(|entry| entry.symbol == spec.symbol)
+            .ok_or(HOST)?;
+        let declaration = source
+            .translated
+            .fun_decls
+            .iter()
+            .flatten()
+            .find(|decl| decl.def_id == witness.declaration)
+            .ok_or(HOST)?;
+        if !name_matches(&spec.name, namespace, &declaration.item_meta.name)
+            || !used_symbols.insert(&spec.symbol)
+            || linked.calls.contains_key(&spec.name)
+            || doc
+                .functions
+                .iter()
+                .any(|function| function.name == spec.name)
+        {
+            return Err(HOST.into());
+        }
+        let signature: l::Signature =
+            serde_json::from_value(declaration.signature.clone()).map_err(|_| HOST)?;
+        if spec.parameters.len() != signature.inputs.len() {
+            return Err(HOST.into());
+        }
+        let result = spec.result.core();
+        // Structural and wire results need their own source and lifetime
+        // witness. This lane only imports ordinary scalar results and Unit.
+        if !matches!(
+            result,
+            c::Type::Unit | c::Type::Bool | c::Type::UInt(c::UInt::U32) | c::Type::String
+        ) {
+            return Err(HOST.into());
+        }
+        metadata.check_type(result, signature.output.get(), 8)?;
+        let mut owned = false;
+        let mut parameters = Vec::with_capacity(spec.parameters.len());
+        for (functional, original) in spec.parameters.iter().zip(signature.inputs) {
+            let ty = functional.core();
+            let original = match original.get() {
+                l::Type::Ref(_, inner, l::Mutability::Shared) => {
+                    if !matches!(ty, c::Type::Str | c::Type::Record(_)) {
+                        return Err(HOST.into());
+                    }
+                    owned |= matches!(ty, c::Type::Record(_));
+                    inner.get()
+                }
+                original
+                    if matches!(
+                        ty,
+                        c::Type::Bool | c::Type::UInt(c::UInt::U32) | c::Type::String
+                    ) =>
+                {
+                    original
+                }
+                _ => return Err(HOST.into()),
+            };
+            metadata.check_type(ty, original, 8)?;
+            parameters.push(ty);
+        }
+        let capability = c::HostCapabilityId(linked.capabilities.len());
+        linked.capabilities.push(c::HostCapability {
+            name: witness.symbol.clone(),
+            parameters,
+            result,
+        });
+        linked
+            .calls
+            .insert(spec.name.clone(), Binding { capability });
+        let targets = if owned {
+            &mut linked.targets.owned_imports
+        } else {
+            &mut linked.targets.imports
+        };
+        targets.push(HostMapping {
+            capability,
+            specifier: witness.target_module.clone(),
+            exported_name: witness.target_export.clone(),
+        });
+    }
+    Ok(linked)
+}

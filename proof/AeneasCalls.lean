@@ -142,6 +142,15 @@ def documentWithSourceTarget (target : AeneasSourceTarget.Header)
     (if records.isEmpty then "" else ",\"records\":[" ++ String.intercalate "," layouts ++ "]") ++
     ",\"functions\":[" ++ String.intercalate "," (entries.map declarationJSON) ++ "]}"
 
+abbrev HostedSignature := String × String × List Scalar × Scalar
+
+def hostedSignatureJSON (entry : HostedSignature) : String :=
+  let (callee, externalName, argumentTypes, returnType) := entry
+  "{\"name\":\"" ++ callee ++ "\",\"symbol\":\"" ++ externalName ++
+    "\",\"parameters\":[" ++ String.intercalate "," (argumentTypes.map encodeScalar) ++
+    "],\"result\":" ++ encodeScalar returnType ++ "}"
+
+
 theorem call_reads_saved_arguments (calls : CallResolver) (params locals : List Value)
     (callee : String) (arguments : List ScalarExpr) (values : List Value)
     (read : evalArguments params locals arguments = some values) :
@@ -171,6 +180,19 @@ def documentWithEnumLayouts (target : Option AeneasSourceTarget.Header)
   "{\"version\":1" ++
     (match target with | none => "" | some header => ",\"source_target\":" ++ AeneasSourceTarget.encode header) ++
     ",\"enums\":[" ++ String.intercalate "," (enums.map enumLayoutJSON) ++ "]" ++
+    (if records.isEmpty then "" else ",\"records\":[" ++ String.intercalate "," layouts ++ "]") ++
+    ",\"functions\":[" ++ String.intercalate "," (entries.map declarationJSON) ++ "]}"
+-- Build an object prefix from typed fields so exact-byte certificates can
+-- rewrite small chunks before concatenation, with no dynamic string slicing.
+def documentWithHosts (hosts : List HostedSignature) (target : AeneasSourceTarget.Header)
+    (records : List (String × List (String × Scalar)))
+    (enums : List (String × List Nat))
+    (entries : List (String × List Scalar × Scalar × Tree)) : String :=
+  let layouts := records.map (fun (recordName,fields) => "{\"name\":\"" ++ recordName ++ "\",\"fields\":[" ++
+    String.intercalate "," (fields.map (fun (label,ty) => "{\"name\":\"" ++ label ++ "\",\"ty\":" ++ encodeScalar ty ++ "}")) ++ "]}")
+  "{\"version\":1,\"source_target\":" ++ AeneasSourceTarget.encode target ++
+    ",\"hosts\":[" ++ String.intercalate "," (hosts.map hostedSignatureJSON) ++ "]" ++
+    (if enums.isEmpty then "" else ",\"enums\":[" ++ String.intercalate "," (enums.map enumLayoutJSON) ++ "]") ++
     (if records.isEmpty then "" else ",\"records\":[" ++ String.intercalate "," layouts ++ "]") ++
     ",\"functions\":[" ++ String.intercalate "," (entries.map declarationJSON) ++ "]}"
 end AeneasScalar

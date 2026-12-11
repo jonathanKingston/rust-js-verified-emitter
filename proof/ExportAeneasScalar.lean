@@ -1154,6 +1154,41 @@ private partial def declarationWithLoops (moduleName : Name) (e t : Expr)
         0 64 body false true (some resultType)
       return (params, resultType, tree, none)
 
+private structure RequestedHost where
+  functionName : String
+  externalName : String
+
+private def loadHosts (file : String) : IO (List RequestedHost) := do
+  let input ← IO.FS.readFile file
+  let result : Except String (List RequestedHost) := do
+    let entries ← (← Json.parse input).getArr?
+    entries.toList.mapM fun entry => do
+      let keys := (← entry.getObj?).toArray.map Prod.fst
+      unless keys.size == 2 && keys.contains "name" && keys.contains "symbol" do
+        throw "unexpected functional host descriptor"
+      return ⟨← (← entry.getObjVal? "name").getStr?, ← (← entry.getObjVal? "symbol").getStr?⟩
+  let .ok hosts := result | throw (IO.userError "invalid functional host declaration list")
+  let functionNames := hosts.map (·.functionName)
+  let externalNames := hosts.map (·.externalName)
+  unless !hosts.isEmpty && hosts.length ≤ 256 &&
+      functionNames.all validName && externalNames.all (fun externalName =>
+        validName externalName && !externalName.contains '.') &&
+      functionNames.eraseDups.length == hosts.length && externalNames.eraseDups.length == hosts.length do
+    throw (IO.userError "invalid or duplicate functional host binding")
+  return hosts
+
+private partial def hostedTypes (signature : Expr) (parameters : List Scalar := []) :
+    ExportM (List Scalar × Scalar) := do
+  if let .forallE _ ty rest .default := signature then
+    unless !rest.hasLooseBVars do throwError "dependent opaque host signature"
+    hostedTypes rest (parameters ++ [← scalar ty])
+  else
+    unless head signature ``Aeneas.Std.Result 1 do throwError "functional host requires Result"
+    let result ← scalar signature.getAppArgs[0]!
+    unless [.unit, .u32, .bool, .string].contains result do
+      throwError "structural functional host results require a separate checked boundary"
+    return (parameters, result)
+
 private structure ClosedDeclaration where
   callee : String
   parameters : List Scalar
@@ -1358,7 +1393,7 @@ private partial def calleeProof (records : Array RecordInfo) (bindings : List (S
     | _ => calleeProof records rest indent finish
 
 private def privateVectorDefinitions (records : Array RecordInfo) (elements : List VectorElement)
-    (expanded : Bool) : IO String := do
+    (expanded hosted : Bool) : IO String := do
   let mut code := ""
   for element in elements do
     let ty := elementScalar element
@@ -1382,6 +1417,10 @@ private def privateVectorDefinitions (records : Array RecordInfo) (elements : Li
       s!"  encodeVector {term} {encoder} vec = value :=\n" ++
       s!"  AeneasPrivateDecoders.decodeVector_sound {term} {encoder} {checkedElement} {checkedElement}_sound value vec decoded\n" ++
       s!"#print axioms {label}_roundtrip\n#print axioms {label}_sound\n"
+    if hosted then
+      code := code ++ s!"theorem {label}_empty : {label} (.vector {term} []) = some (Aeneas.Std.alloc.vec.Vec.new {elementType}) := by\n" ++
+        s!"  rw [← AeneasScalar.encodeVector_new {term} {encoder}]\n" ++
+        s!"  exact {label}_roundtrip (Aeneas.Std.alloc.vec.Vec.new {elementType})\n"
     if expanded then
       code := code ++ s!"theorem {label}_roundtrip_mapped (vec : {vectorType}) :\n" ++
         s!"  {label} (Value.vector {term} (vec.val.map {encoder})) = some vec :=\n" ++
@@ -1582,7 +1621,10 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (vectorAppend := false) (privateProductResults := false) (privateVectors := false)
     (privateEnums := false) (privateOptionalU32 := false) (privateVectorLength := false)
     (privateEnumResult := false) (privateEnumMatch := false) (privateStrLiterals := false)
-    (privateOptionalRecord := false) (privateOptionalU32Match := false) (privateVectorIndex := false) : IO UInt32 := do
+    (privateOptionalRecord := false) (privateOptionalU32Match := false) (privateVectorIndex := false)
+    (requestedHosts : List RequestedHost := []) : IO UInt32 := do
+  if !requestedHosts.isEmpty && sourceTarget.isNone then
+    throw (IO.userError "functional hosts require 64-bit source target provenance")
   if privateVectorIndex && !privateProductResults then
     throw (IO.userError "private vector index requires --private-product-results")
   if privateOptionalU32Match && !(privateOptionalU32 && privateProductResults) then
@@ -1609,9 +1651,10 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   let env ← match sourceEnv with
     | some environment => pure environment
     | none => importModules #[{module := moduleText.toName}] {} 0 (loadExts := true)
-  let ((entries,state),_,_) ← ((do
+  let (((entries, hosted),state),_,_) ← ((do
     let mut pending := roots
     let mut entries : List ClosedDeclaration := []
+    let mut hosted : List HostedSignature := []
     let mut index := 0
     while index < pending.length do
       if pending.length > 256 then throwError "functional function budget exceeded"
@@ -1638,9 +1681,23 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       entries := entries ++ [⟨callee.toString, params, result, tree, eqn, matchers, textCalls, loopInfo⟩]
       for dependency in callees tree do
         unless validName dependency do throwError "invalid functional callee callee"
-        unless pending.contains dependency do pending := pending ++ [dependency]
+        if let some requested := requestedHosts.find? (·.functionName == dependency) then
+          unless hosted.any (fun (calleeText, _, _, _) => calleeText == dependency) do
+            let sourceCallee := dependency.toName
+            let some hostOwner := environment.getModuleIdxFor? sourceCallee
+              | throwError "functional host has no selected source owner"
+            unless environment.header.moduleNames[hostOwner.toNat]? == some moduleText.toName do
+              throwError "functional host is outside selected source module: {dependency}"
+            let .axiomInfo host ← getConstInfo sourceCallee
+              | throwError "functional host requires its original opaque declaration: {dependency}"
+            unless host.levelParams.isEmpty do throwError "polymorphic functional host"
+            let (parameters, result) ← hostedTypes host.type
+            hosted := hosted ++ [(dependency, requested.externalName, parameters, result)]
+        else unless pending.contains dependency do
+          pending := pending ++ [dependency]
       index := index+1
-    return entries : ExportM (List ClosedDeclaration)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match,privateVectorIndex⟩ |>.run {}).toIO
+    unless hosted.length == requestedHosts.length do throwError "unused functional host declaration"
+    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match,privateVectorIndex⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
@@ -1678,7 +1735,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         throw (IO.userError "enum observation is outside selected source module")
   let plans ← entries.mapM fun entry => entry.parameters.zipIdx |>.mapM fun (ty,index) =>
     parameterPlan records ty s!"p{index}" privateVectors privateEnums
-  let decodedVectors := (plans.flatten.flatMap (·.vectorCodecs)).eraseDups
+  let hostPlans ← hosted.mapM fun (_, _, parameters, _) =>
+    parameters.zipIdx |>.mapM fun (ty, index) => parameterPlan records ty s!"h{index}" true false
+  let decodedVectors := ((plans ++ hostPlans).flatten.flatMap (·.vectorCodecs)).eraseDups
   let decodedEnums := (plans.flatten.flatMap (·.enumCodecs)).eraseDups
   let expandedVectorProofs := vectorAppend && (privateVectorLength || privateVectorIndex)
   let privateRoundtrip :=
@@ -1688,7 +1747,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (if privateEnumResult then enumResultCodecDefinitions enums else "") ++
     (if privateEnumMatch then enumMatchDefinitions enums else "") ++ (← codecDefinitions records) ++
     optionalRecordCodecDefinitions records state.optionalRecords ++
-    (← privateVectorDefinitions records decodedVectors expandedVectorProofs) ++ privateEnumDefinitions enums decodedEnums
+    (← privateVectorDefinitions records decodedVectors expandedVectorProofs (!hosted.isEmpty)) ++ privateEnumDefinitions enums decodedEnums
   let mappedVectorRules := if expandedVectorProofs then
       "AeneasScalar.evalVectorLength_mapped" ::
         decodedVectors.map (fun element => vectorDecoderName element ++ "_roundtrip_mapped")
@@ -1697,8 +1756,15 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   let layouts := layoutTerms records
   let mut programs := ""
   let loops := entries.any (fun entry => hasLoop entry.tree)
-  let mut resolver := (if loops then "noncomputable def" else "def") ++ " calls : CallResolver\n"
+  let mut resolver := (if loops || !hosted.isEmpty then "noncomputable def" else "def") ++ " calls : CallResolver\n"
   let mut proofs := ""
+  for ((calleeText, _, _, result), hostPlan) in hosted.zip hostPlans do
+    let patterns := String.intercalate "," (hostPlan.map (·.pattern))
+    let unpacked := String.intercalate " " (hostPlan.map (·.source))
+    let checks := hostPlan.flatMap (·.checks)
+    let unpack := if checks.isEmpty then " " else "\n    " ++ String.intercalate "\n    " checks ++ "\n    "
+    resolver := resolver ++ "  | " ++ reprStr calleeText ++ ", [" ++ patterns ++ "] => do" ++ unpack ++
+      "return " ++ valueCtor result ++ " (← _root_." ++ calleeText ++ " " ++ unpacked ++ ")\n"
   let mut documents := []
   let mut byteProofs := ""
   let mut encodingState : EncodingState := {}
@@ -1728,6 +1794,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       codecNames ++
       (if entry.textCalls.isEmpty then [] else "evalText" :: textAliases) ++
       privateRoundtrip ++ mappedVectorRules ++
+      (if hosted.isEmpty then [] else decodedVectors.map (fun element => vectorDecoderName element ++ "_empty")) ++
       (if privateVectorIndex then
         ["AeneasScalar.evalVectorIndex_encodeVector", "AeneasScalar.evalVectorIndex_mapped", "Aeneas.Std.bind_assoc"]
       else []) ++
@@ -1785,6 +1852,14 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     | some target => "documentWithSourceTarget " ++ AeneasSourceTarget.term target ++ " " ++ layouts) else
       "documentWithEnumLayouts " ++ (match sourceTarget with | none => "none" | some target => "(some " ++ AeneasSourceTarget.term target ++ ")") ++ " " ++ layouts ++ " " ++ enumLayoutTerms enums) ++
     " [" ++ String.intercalate "," documents ++ "]"
+  let hostTerms := hosted.map fun (calleeText, externalName, argumentTypes, returnType) =>
+    "(" ++ reprStr calleeText ++ "," ++ reprStr externalName ++ "," ++ scalarTypesTerm argumentTypes ++ "," ++ typeTerm returnType ++ ")"
+  let documentCode := match sourceTarget with
+    | some target => if hosted.isEmpty then documentCode else
+      "documentWithHosts [" ++ String.intercalate "," hostTerms ++ "] " ++
+        AeneasSourceTarget.term target ++ " " ++ layouts ++ " " ++ enumLayoutTerms enums ++
+        " [" ++ String.intercalate "," documents ++ "]"
+    | none => documentCode
   let documentCode := if privateProductResults then
       "(" ++ reprStr privateResultPrefix ++ " ++ (" ++ documentCode ++ ") ++ " ++ reprStr "}" ++ ")"
     else documentCode
@@ -1792,7 +1867,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     | none => ""
     | some target => "theorem source_target_bytes : AeneasSourceTarget.encode " ++ AeneasSourceTarget.term target ++
       " = " ++ stringTerm (AeneasSourceTarget.encode target) ++ " := by rfl\n"
-  let documentRules := (if enums.isEmpty then "" else "documentWithEnumLayouts,enumLayoutJSON,") ++
+  let documentRules :=
+    (if !hosted.isEmpty then "documentWithHosts,hostedSignatureJSON,enumLayoutJSON,"
+      else if !enums.isEmpty then "documentWithEnumLayouts,enumLayoutJSON," else "") ++
     (if sourceTarget.isSome then "documentWithSourceTarget,source_target_bytes," else "")
   let cert := "import " ++ moduleText ++ "\nimport AeneasScalarTactics\nimport AeneasScalarMatcher\nimport AeneasCalls\nimport AeneasEncoding\n" ++ (if loops then "import AeneasFunctionalLoops\n" else "") ++
     (if vectorAppend then "import AeneasVectorAppend\n" else "") ++
@@ -1808,12 +1885,23 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     | none => documentWithRecords layoutValues declarationValues
     | some target => documentWithSourceTarget target layoutValues declarationValues
     else documentWithEnumLayouts sourceTarget layoutValues enumValues declarationValues
+  let documentBytes := match sourceTarget with
+    | some target => if hosted.isEmpty then documentBytes else
+      documentWithHosts hosted target layoutValues enumValues declarationValues
+    | none => documentBytes
   IO.FS.writeFile output (if privateProductResults then privateResultPrefix ++ documentBytes ++ "}"
     else documentBytes)
   IO.FS.writeFile certificate cert
   return 0
 
 private def exportOne (args : List String) (sourceEnv : Option Environment := none) : IO UInt32 := do
+  let hostFile := match args.reverse with
+    | file :: "--host-declarations" :: _ => some file
+    | _ => none
+  let requestedHosts ← match hostFile with
+    | some file => loadHosts file
+    | none => pure []
+  let args := if hostFile.isSome then args.dropLast.dropLast else args
   let privateVectorIndex := args[5]? == some "--closed-calls" &&
     args.getLast? == some "--private-vector-index"
   let args := if privateVectorIndex then args.dropLast else args
@@ -1854,17 +1942,20 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--source-target64", header, source, leanModule] := args.take 10 then
     let targetModes := args.drop 10
     let combined := targetModes == ["--borrowed-text", "--vector-append"]
-    if targetModes.isEmpty || combined then
+    let hostedText := !requestedHosts.isEmpty && targetModes == ["--borrowed-text"]
+    if targetModes.isEmpty || combined || hostedText then
       if combined && !privateProductResults then
         throw (IO.userError "combined source target and borrowed text require --private-product-results")
       let target ← AeneasSourceTarget.load moduleText header source leanModule
       return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
-        (borrowedText := combined) (vectorAppend := combined)
+        (borrowedText := combined || hostedText) (vectorAppend := combined)
         (privateProductResults := privateProductResults) (privateVectors := privateVectors) (privateEnums := privateEnums)
         (privateOptionalU32 := privateOptionalU32) (privateVectorLength := privateVectorLength)
         (privateEnumResult := privateEnumResult) (privateEnumMatch := privateEnumMatch) (privateStrLiterals := privateStrLiterals)
         (privateOptionalRecord := privateOptionalRecord) (privateOptionalU32Match := privateOptionalU32Match)
-        (privateVectorIndex := privateVectorIndex)
+        (privateVectorIndex := privateVectorIndex) (requestedHosts := requestedHosts)
+  unless requestedHosts.isEmpty do
+    throw (IO.userError "functional hosts require 64-bit source target provenance")
   if privateVectorIndex then
     throw (IO.userError "private vector index requires 64-bit source target provenance")
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--nominal-types", translation, source] := args then

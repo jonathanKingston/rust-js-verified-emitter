@@ -3,6 +3,7 @@
 use core_ir as c;
 use serde::Deserialize;
 use serde_json::Value;
+mod host_calls;
 mod source_provenance;
 pub(crate) use source_provenance::{SourceArtifacts, source_profile};
 use std::collections::BTreeMap;
@@ -113,6 +114,8 @@ struct Document {
     #[serde(default)]
     enums: Vec<Enumeration>,
     #[serde(default)]
+    hosts: Vec<host_calls::Declaration>,
+    #[serde(default)]
     source_target: Option<source_provenance::SourceTarget>,
 }
 fn parts(v: &Value) -> Result<(&str, &[Value])> {
@@ -147,6 +150,7 @@ impl Mode {
 }
 struct Lower<'a> {
     calls: &'a BTreeMap<String, (c::FunctionId, c::Type)>,
+    hosts: &'a BTreeMap<String, host_calls::Binding>,
     records: &'a [c::RecordLayout],
     next: usize,
     blocks: Vec<Option<c::Block>>,
@@ -514,20 +518,28 @@ impl Lower<'_> {
             ("call", [name, arguments]) => {
                 let exit = mode.value()?;
                 let name = name.as_str().ok_or("expected functional callee name")?;
-                let &(function, _) = self.calls.get(name).ok_or("unknown functional callee")?;
                 let arguments = arguments
                     .as_array()
-                    .ok_or("expected call operands")?
+                    .ok_or("expected functional call arguments")?
                     .iter()
-                    .map(|argument| self.expression(argument, &frame, &mut out).map(|v| v.0))
+                    .map(|argument| {
+                        self.expression(argument, &frame, &mut out)
+                            .map(|value| value.0)
+                    })
                     .collect::<Result<Vec<_>>>()?;
-                let result = self.push(
-                    &mut out,
+                let operation = if let Some(host) = self.hosts.get(name) {
+                    c::Operation::HostCall {
+                        capability: host.capability,
+                        arguments,
+                    }
+                } else {
+                    let &(function, _) = self.calls.get(name).ok_or("unknown functional callee")?;
                     c::Operation::Call {
                         function,
                         arguments,
-                    },
-                );
+                    }
+                };
+                let result = self.push(&mut out, operation);
                 self.finish_value(index, result, &frame, exit)
             }
             ("panic" | "assert_fail", []) => c::Terminator::Trap(c::Trap::Explicit),
@@ -671,11 +683,47 @@ pub fn lower_unit(bytes: &[u8], roots: &[String]) -> Result<Vec<c::Function>> {
 }
 
 pub(crate) fn lower_program(bytes: &[u8], roots: &[String]) -> Result<crate::compilation::Program> {
+    let doc = document(bytes)?;
+    if !doc.hosts.is_empty() {
+        return Err("functional hosts require explicit authorization".into());
+    }
+    lower_document(&doc, roots, &BTreeMap::new())
+}
+
+pub(crate) fn lower_hosted_program(
+    bytes: &[u8],
+    roots: &[String],
+    source: &crate::llbc::Source,
+    authorized: &[u8],
+) -> Result<(
+    crate::compilation::Program,
+    Vec<c::HostCapability>,
+    crate::compilation::HostTargets,
+)> {
+    let doc = document(bytes)?;
+    let host_calls::Linked {
+        calls,
+        capabilities,
+        targets,
+    } = host_calls::link(&doc, source, authorized, roots)?;
+    let program = lower_document(&doc, roots, &calls)?;
+    Ok((program, capabilities, targets))
+}
+
+fn document(bytes: &[u8]) -> Result<Document> {
     let doc: Document =
         serde_json::from_slice(bytes).map_err(|e| format!("Aeneas scalar JSON: {e}"))?;
     if doc.version != 1 {
         return Err("unsupported Aeneas scalar version".into());
     }
+    Ok(doc)
+}
+
+fn lower_document(
+    doc: &Document,
+    roots: &[String],
+    hosts: &BTreeMap<String, host_calls::Binding>,
+) -> Result<crate::compilation::Program> {
     if doc.enums.len() > 256 {
         return Err("functional enum budget exceeded".into());
     }
@@ -785,6 +833,9 @@ pub(crate) fn lower_program(bytes: &[u8], roots: &[String]) -> Result<crate::com
         let mut found = vec![];
         dependencies(&declaration.body, 128, &mut found)?;
         for name in found {
+            if hosts.contains_key(&name) {
+                continue;
+            }
             if let std::collections::btree_map::Entry::Vacant(entry) = ids.entry(name.clone()) {
                 entry.insert(c::FunctionId(order.len()));
                 order.push(name);
@@ -833,6 +884,7 @@ pub(crate) fn lower_program(bytes: &[u8], roots: &[String]) -> Result<crate::com
             let signature = d.parameters.iter().map(|t| t.core()).collect();
             let mut lower = Lower {
                 calls: &calls,
+                hosts,
                 records: &records,
                 next: 0,
                 blocks: vec![],
