@@ -173,6 +173,7 @@ impl Loop<'_, '_, '_> {
                 state
             }
         };
+        let mut pending = BTreeMap::new();
         for (position, (statement, original)) in block.statements.iter().zip(originals).enumerate()
         {
             match &statement.kind {
@@ -216,7 +217,31 @@ impl Loop<'_, '_, '_> {
                 l::StatementKind::Call(call) => {
                     let original = &original["kind"]["Call"];
                     state = forget(state, &original["call"]);
+                    let activation = ptr::from_ref(call);
+                    let reservation = pending.remove(&activation);
                     if state == Ownership::Occupied {
+                        // The projection witness proves one straight-line window.
+                        // This state cannot regain ownership inside that window.
+                        if let Some((site, position_of_reservation)) = reservation {
+                            self.cleanup.loop_pushes.insert(site, activation);
+                            if let Some(append) = super::append_release::check(
+                                block,
+                                originals,
+                                position_of_reservation,
+                                position,
+                                call,
+                                self.witness,
+                                owner,
+                            )? {
+                                self.cleanup.quiet_calls.insert(activation);
+                                self.cleanup
+                                    .quiet_drops
+                                    .insert(ptr::from_ref(append.drop_title));
+                                self.cleanup
+                                    .owned_member_moves
+                                    .insert(ptr::from_ref(append.aggregate), append.moved_title);
+                            }
+                        }
                         self.cleanup.record(
                             call,
                             self.witness,
@@ -242,25 +267,7 @@ impl Loop<'_, '_, '_> {
                         && let Some(reservation) = self.witness.reservations.get(&site)
                         && reservation.owner == owner
                     {
-                        self.cleanup.loop_pushes.insert(site, reservation.push);
-                        if let Some(append) = super::append_release::check(
-                            block,
-                            originals,
-                            position,
-                            reservation.push,
-                            self.witness,
-                            owner,
-                        )? {
-                            self.cleanup
-                                .quiet_calls
-                                .insert(ptr::from_ref(append.append));
-                            self.cleanup
-                                .quiet_drops
-                                .insert(ptr::from_ref(append.drop_title));
-                            self.cleanup
-                                .owned_member_moves
-                                .insert(ptr::from_ref(append.aggregate), append.moved_title);
-                        }
+                        pending.insert(reservation.push, (site, position));
                     } else if state == Ownership::Occupied
                         && self.move_to_return(destination, value)
                     {

@@ -6,7 +6,6 @@ const APPEND_RELEASE: &str =
     "private loop append requires ordered allocation-only element and owner cleanup";
 
 pub(super) struct Sites<'body> {
-    pub(super) append: &'body l::CallStatement,
     pub(super) aggregate: &'body l::Statement,
     pub(super) moved_title: l::Id,
     pub(super) drop_title: &'body l::Statement,
@@ -16,22 +15,11 @@ pub(super) fn check<'body>(
     block: &'body l::Block,
     raw: &[Value],
     reservation: usize,
-    push: *const l::CallStatement,
+    position: usize,
+    append: &'body l::CallStatement,
     witness: &Witness<'_, '_>,
     owner: l::Id,
 ) -> Result<Option<Sites<'body>>> {
-    let Some((position, append)) = block
-        .statements
-        .iter()
-        .enumerate()
-        .skip(reservation + 1)
-        .find_map(|(position, statement)| match &statement.kind {
-            l::StatementKind::Call(call) if ptr::from_ref(call) == push => Some((position, call)),
-            _ => None,
-        })
-    else {
-        return Ok(None);
-    };
     let [_, l::Operand::Move(task)] = append.call.args.as_slice() else {
         return Ok(None);
     };
@@ -162,7 +150,6 @@ pub(super) fn check<'body>(
         [(task, task_type), (owner, owner_type)],
     )?;
     Ok(Some(Sites {
-        append,
         aggregate,
         moved_title: title,
         drop_title,

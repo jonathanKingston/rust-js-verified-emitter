@@ -602,4 +602,53 @@ fn retained_restore_retires_its_live_private_accumulator_on_wire_exceptions() {
         assert!(!quiet_drops.contains(&std::ptr::from_ref(authenticated[&lost])));
         assert!(quiet_drops.contains(&std::ptr::from_ref(authenticated[&3433])));
     }
+
+    // A distinct branch can keep the loop invariant while a terminating
+    // branch loses its owner between reservation and activation.
+    let mut original = restore.body.clone();
+    let loop_rows = original.pointer_mut(LOOP).unwrap().as_array_mut().unwrap();
+    let branches = row(loop_rows, 3357)["kind"]["Switch"]["branches"]
+        .as_array_mut()
+        .unwrap();
+    let other_backedge = branches
+        .iter_mut()
+        .find_map(|branch| {
+            branch["statements"]
+                .as_array_mut()?
+                .iter_mut()
+                .find(|row| row["id"] == 3356)
+        })
+        .unwrap();
+    other_backedge["kind"] = json!({"Continue":0});
+    let after_reservation = loop_rows.iter().position(|row| row["id"] == 3404).unwrap();
+    loop_rows.insert(
+        after_reservation,
+        json!({"id":7000,"kind":{"StorageDead":7}}),
+    );
+    row(loop_rows, 3467)["kind"] = json!("Return");
+    let l::Body::Structured(body) = serde_json::from_value(original.clone()).unwrap() else {
+        panic!("structured activation control");
+    };
+    let wire = crate::scalar_core::wire_drop::Cleanup::build(&body, &original, &records).unwrap();
+    let mut authenticated = std::collections::BTreeMap::new();
+    sites(
+        &body.body,
+        &original["Structured"]["body"],
+        &mut authenticated,
+    );
+    let l::StatementKind::Call(index) = &authenticated[&3311].kind else {
+        panic!("wire index call");
+    };
+    assert!(wire.certified(&index.on_unwind).unwrap());
+    assert!(
+        wire.loop_push(authenticated[&3398]).is_none(),
+        "owner was dead at activation"
+    );
+    assert!(wire.owned_member_move(authenticated[&3418]).is_none());
+    let l::StatementKind::Call(append) = &authenticated[&3451].kind else {
+        panic!("projected append");
+    };
+    let (quiet_calls, quiet_drops) = wire.into_quiet_sites();
+    assert!(!quiet_calls.contains(&std::ptr::from_ref(append)));
+    assert!(!quiet_drops.contains(&std::ptr::from_ref(authenticated[&3433])));
 }
