@@ -28,7 +28,9 @@ async function observe(backend) {
       collect();
     });
     const { records } = JSON.parse(record);
-    if (!Array.isArray(records) || records.length !== 13 || !records.every(row => row.passed === true)) {
+    if (!Array.isArray(records) || records.length !== 13 ||
+        !records.every(row => typeof row.name === "string" && row.name.length > 0 && row.passed === true) ||
+        new Set(records.map(row => row.name)).size !== 13) {
       throw new Error(backend + " did not pass all 13 ABI controls");
     }
     return record;
