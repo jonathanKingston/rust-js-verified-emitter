@@ -159,6 +159,10 @@ pub enum ResultPolicy {
     IgnoreNode,
     NumericId,
     ElementTarget,
+    /// Read a union with a `boolean` branch, such as `HTMLElement.hidden`, as
+    /// web-sys's `bool`. Other branches convert as Web IDL converts a value to
+    /// `boolean` (ECMAScript ToBoolean), so `"until-found"` reads as `true`.
+    BoolUnion,
     /// Project a `Node?` collection item to `Option<Element>`, keeping only
     /// Elements, since js-dom has no `Node` handle.
     ElementNode,
@@ -167,7 +171,7 @@ pub enum ResultPolicy {
 #[derive(Clone, Copy)]
 pub enum Plan {
     Method(Receiver, &'static str, Arguments, ResultPolicy),
-    Read(Receiver, &'static str),
+    Read(Receiver, &'static str, ResultPolicy),
     Write(Receiver, &'static str, Arguments),
     Closest(&'static str),
     Key(&'static str),

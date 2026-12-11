@@ -24,6 +24,7 @@ const CAPABILITIES: &[&str] = &[
     "stringify",
     "number",
     "optional",
+    "truthy",
     "same",
     "ignore",
     "attempt",
@@ -142,6 +143,9 @@ fn lower(
                 ResultPolicy::ElementTarget => {
                     return Err("only event reads project event targets".into());
                 }
+                ResultPolicy::BoolUnion => {
+                    return Err("only attribute reads project boolean unions".into());
+                }
             };
             let member = method(idl, kind.interface(), name, &inputs, &output)?;
             if matches!(kind, Receiver::QueryRoot) {
@@ -154,11 +158,25 @@ fn lower(
                 // A throwing call still returns `{ ok }`, so drop the node there.
                 ResultPolicy::IgnoreNode => binding.throws.then_some("ignore"),
                 ResultPolicy::NumericId => Some("number"),
+                ResultPolicy::BoolUnion => unreachable!("rejected above"),
                 ResultPolicy::ElementNode => Some("putElement"),
             };
             emit(caps, binding, "invoke", arguments, lifted)
         }
-        Plan::Read(kind, name) => {
+        Plan::Read(kind, name, ResultPolicy::BoolUnion) => {
+            if binding.result != Rust::Bool {
+                return Err("boolean unions project only to bool".into());
+            }
+            let member = bool_union(idl, kind.interface(), name)?;
+            emit(
+                caps,
+                binding,
+                "read",
+                vec![receiver(kind, params, caps), Expr::string(member)],
+                Some("truthy"),
+            )
+        }
+        Plan::Read(kind, name, _) => {
             let member = read(idl, kind.interface(), name, &result_type(binding.result)?)?;
             emit(
                 caps,
@@ -389,6 +407,17 @@ fn read<'a>(
     expected: &Value<'_>,
 ) -> Result<&'a str, String> {
     attribute(idl, receiver, name, expected, false)
+}
+
+/// Find an attribute whose type is a union with a `boolean` branch.
+fn bool_union<'a>(idl: &Idl<'a>, receiver: &'static str, name: &str) -> Result<&'a str, String> {
+    let member = idl.member(receiver, name)?;
+    match &member.signature {
+        Signature::Attribute { value, .. } if value.bool_union() => Ok(member.name),
+        signature => Err(format!(
+            "{receiver}.{name} is not a union with a boolean branch: {signature:?}"
+        )),
+    }
 }
 
 fn attribute<'a>(

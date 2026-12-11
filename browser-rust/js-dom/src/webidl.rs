@@ -57,6 +57,7 @@ unsafe extern "Rust" {
     safe fn dom_token_list_contains(list: u32, token: &str) -> bool;
     safe fn dom_token_list_length(list: u32) -> u32;
     safe fn dom_token_list_item(list: u32, index: u32) -> Option<String>;
+    safe fn dom_get_hidden(node: u32) -> bool;
     safe fn dom_hidden(node: u32, value: bool);
     safe fn dom_checked(node: u32) -> bool;
     safe fn dom_set_checked(node: u32, value: bool);
@@ -295,6 +296,10 @@ impl Element {
 
     pub fn class_list(&self) -> DomTokenList {
         DomTokenList { raw: dom_class_list(self.raw) }
+    }
+
+    pub fn hidden(&self) -> bool {
+        dom_get_hidden(self.raw)
     }
 
     pub fn set_hidden(&self, value: bool) {
