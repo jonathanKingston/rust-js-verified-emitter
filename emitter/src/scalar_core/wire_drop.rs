@@ -81,7 +81,7 @@ fn arguments(regions: Value, types: Value) -> Value {
     json!({"regions":regions,"types":types,"const_generics":[],"trait_refs":[]})
 }
 
-fn check_pointer(
+pub(super) fn check_pointer(
     pointer: &Value,
     kind: &Value,
     expected_kind: &str,
@@ -348,25 +348,7 @@ impl<'source> Shapes<'_, 'source> {
             return Err("wire release refuses the field drop shape".into());
         };
         let glue = if self.records.owned_text.is_string(ty) {
-            let mut entries = self
-                .source
-                .translated
-                .trait_impls
-                .iter()
-                .flatten()
-                .filter(|entry| {
-                    entry["src"] == "Builtin"
-                        && entry["impl_trait"]["generics"]["types"] == json!([raw])
-                });
-            let entry = entries.next().ok_or("missing standard String drop glue")?;
-            if entries.next().is_some() {
-                return Err("ambiguous standard String drop glue".into());
-            }
-            let id = l::generated_destruct::check(self.source, entry)?;
-            if self.function(id)?.body != "Opaque" {
-                return Err("wire release requires opaque standard String drop glue".into());
-            }
-            id
+            self.records.owned_text.standard_destructor(self.source)?
         } else {
             self.product(adt.id, raw, visiting)?.def_id
         };

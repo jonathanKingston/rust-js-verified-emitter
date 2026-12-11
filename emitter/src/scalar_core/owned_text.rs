@@ -3,6 +3,7 @@
 use super::{Result, l};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+pub(crate) mod host_window;
 pub(crate) mod view;
 
 #[derive(Default)]
@@ -49,6 +50,42 @@ impl Intrinsics {
             && adt.generics.len() == 4
             && ["regions", "types", "const_generics", "trait_refs"]
                 .iter().all(|key| adt.generics.get(*key).is_some_and(Vec::is_empty)))
+    }
+
+    pub(crate) fn canonical_str(&self, ty: &l::Type) -> bool {
+        super::promoted_str::is_str(ty)
+            && matches!(ty, l::Type::Adt(adt) if Some(adt.id)==self.str_view)
+    }
+
+    pub(crate) fn standard_destructor(&self, source: &l::Source) -> Result<l::Id> {
+        let string = self.string.ok_or("missing standard String declaration")?;
+        let raw = adt(string, None);
+        let mut entries = source
+            .translated
+            .trait_impls
+            .iter()
+            .flatten()
+            .filter(|entry| {
+                entry["src"] == "Builtin"
+                    && entry["impl_trait"]["generics"]["types"] == json!([raw])
+            });
+        let entry = entries.next().ok_or("missing standard String drop glue")?;
+        if entries.next().is_some() {
+            return Err("ambiguous standard String drop glue".into());
+        }
+        let id = l::generated_destruct::check(source, entry)?;
+        let mut definitions = source
+            .translated
+            .fun_decls
+            .iter()
+            .flatten()
+            .filter(|decl| decl.def_id == id);
+        if !matches!(definitions.next(), Some(decl) if decl.body == "Opaque")
+            || definitions.next().is_some()
+        {
+            return Err("wire release requires opaque standard String drop glue".into());
+        }
+        Ok(id)
     }
 
     pub(crate) fn identify(source: &l::Source) -> Result<Self> {

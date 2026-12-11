@@ -1,7 +1,9 @@
 //! Validate the bounded readonly String view in structured source.
+use super::super::host_window;
 use super::{Analyzer, Result, l, method::Method, same_ref, shared_ref};
 use crate::scalar_core::{local_place_occurrences, promoted_str, wire_views};
 use std::collections::BTreeMap;
+use std::ptr;
 
 impl Analyzer<'_, '_> {
     pub(super) fn check_window<'window>(
@@ -21,7 +23,7 @@ impl Analyzer<'_, '_> {
             views: Vec::new(),
         };
         let mut uses = Uses::default();
-        self.add_view(&mut scope, &mut uses, view, place)?;
+        self.add_view(&mut scope, &mut uses, view, place, Origin::Owner)?;
         let transition = self.window_block(statements, start, &mut scope, &mut uses, true)?;
         if transition == Transition::Fallthrough {
             return Err("String view lacks explicit storage ends".into());
@@ -38,6 +40,7 @@ impl Analyzer<'_, '_> {
         uses: &mut Uses,
         id: l::Id,
         place: &'window l::Place,
+        origin: Origin,
     ) -> Result<()> {
         let expected = local_place_occurrences(self.raw, id);
         if scope.protects(id) || uses.locals.insert(id, (1, expected)).is_some() {
@@ -46,6 +49,7 @@ impl Analyzer<'_, '_> {
         scope.views.push(View {
             id,
             place,
+            origin,
             state: ViewState::Available,
         });
         Ok(())
@@ -106,24 +110,37 @@ impl Analyzer<'_, '_> {
                     if scope.view_base(&reborrow.place) =>
                 {
                     let base = promoted_str::reborrow(reborrow)?;
-                    scope.use_view(uses, base, 2)?;
+                    let origin = scope.use_view(uses, base, 2)?.origin;
                     let alias = self.fresh_ref(dest, &statements[..pos])?;
                     if !matches!((shared_ref(dest.ty.get()),shared_ref(base.ty.get())),(Some((_,a)),Some((_,b))) if a == b)
                     {
                         return Err("String view reborrow does not preserve its source".into());
                     }
-                    self.add_view(scope, uses, alias, dest)?;
+                    self.add_view(scope, uses, alias, dest, origin)?;
                 }
                 l::StatementKind::Assign(dest, l::Rvalue::Use(l::Operand::Copy(input, _), _))
                     if scope.view_base(input) =>
                 {
-                    scope.use_view(uses, input, 1)?;
+                    let origin = scope.use_view(uses, input, 1)?.origin;
                     let alias = self.fresh_ref(dest, &statements[..pos])?;
                     if !matches!((shared_ref(dest.ty.get()),shared_ref(input.ty.get())),(Some((_,a)),Some((_,b))) if a == b)
                     {
                         return Err("String view copy does not preserve its source".into());
                     }
-                    self.add_view(scope, uses, alias, dest)?;
+                    self.add_view(scope, uses, alias, dest, origin)?;
+                }
+                l::StatementKind::Assign(dest, l::Rvalue::Ref(borrow))
+                    if self.host_comparison(scope).is_some()
+                        && matches!(borrow.place.kind, l::PlaceKind::Global(_)) =>
+                {
+                    promoted_str::literal(borrow, self.records)?;
+                    let alias = self.fresh_ref(dest, &statements[..pos])?;
+                    if !matches!(shared_ref(dest.ty.get()), Some((_, adt))
+                        if matches!(borrow.place.ty.get(), l::Type::Adt(source) if adt==source))
+                    {
+                        return Err("host comparison literal type does not match its view".into());
+                    }
+                    self.add_view(scope, uses, alias, dest, Origin::Promoted)?;
                 }
                 l::StatementKind::Assign(dest, rvalue)
                     if self.independent_assignment(scope, dest, rvalue) => {}
@@ -216,6 +233,9 @@ impl Analyzer<'_, '_> {
         scope: &mut Window<'window>,
         uses: &mut Uses,
     ) -> Result<()> {
+        if self.host_comparison(scope) == Some(host_window::target(call)) {
+            return self.compare_host_text(call, scope, uses);
+        }
         let text = &self.records.owned_text;
         let from = text.validate_from_str_call(call, true)?;
         let method = text.validate_str_method(call, true)?;
@@ -250,14 +270,50 @@ impl Analyzer<'_, '_> {
         }
         let argument = scope.use_view(uses, input, 1)?;
         argument.state = ViewState::Moved;
+        let origin = argument.origin;
         let output = output.expect("checked readonly method result");
         if !self.plan.methods.insert((argument.id, output)) {
             return Err("duplicate scoped str method".into());
         }
         if method == Some(Method::Trim) {
             let alias = self.fresh_ref(&call.dest, prefix)?;
-            self.add_view(scope, uses, alias, &call.dest)?;
+            self.add_view(scope, uses, alias, &call.dest, origin)?;
         }
+        Ok(())
+    }
+
+    fn host_comparison(&self, scope: &Window<'_>) -> Option<l::Id> {
+        self.comparison
+            .filter(|(owner, _)| *owner == scope.owner)
+            .map(|(_, comparison)| comparison)
+    }
+
+    fn compare_host_text(
+        &mut self,
+        call: &l::CallStatement,
+        scope: &mut Window<'_>,
+        uses: &mut Uses,
+    ) -> Result<()> {
+        let [l::Operand::Move(left), l::Operand::Move(right)] = call.call.args.as_slice() else {
+            return Err("host text comparison requires two moved readonly text arguments".into());
+        };
+        if !host_window::call_arguments(call, 2, self.bound)
+            || !matches!(call.dest.kind, l::PlaceKind::Local(id) if !scope.protects(id))
+            || !matches!(call.dest.ty.get(), l::Type::Scalar(l::Scalar::Bool))
+        {
+            return Err("host text comparison requires a scoped Boolean call".into());
+        }
+        for (argument, origin) in [(left, Origin::Owner), (right, Origin::Promoted)] {
+            let view = scope.use_view(uses, argument, 1)?;
+            if view.origin != origin {
+                return Err(
+                    "host text comparison requires the owned view followed by a promoted literal"
+                        .into(),
+                );
+            }
+            view.state = ViewState::Moved;
+        }
+        self.plan.host_comparisons.insert(ptr::from_ref(call));
         Ok(())
     }
 
@@ -281,6 +337,13 @@ impl Analyzer<'_, '_> {
             }
             l::Rvalue::Ref(borrow) if matches!(borrow.place.kind, l::PlaceKind::Global(_)) => {
                 promoted_str::literal(borrow, self.records).is_ok()
+            }
+            l::Rvalue::Aggregate(l::Aggregate::Adt(adt, Some(variant), None), values)
+                if self.host_comparison(scope).is_some() =>
+            {
+                values.is_empty()
+                    && matches!(dest.ty.get(), l::Type::Adt(actual) if actual == adt)
+                    && self.records.enums.constructor_tag(adt, *variant).is_ok()
             }
             // A reservation of a distinct owned local or one immediate field
             // still needs the independent typed storage and borrow check.
@@ -370,10 +433,17 @@ enum ViewState {
     Retired,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    Owner,
+    Promoted,
+}
+
 #[derive(Clone, Copy)]
 struct View<'a> {
     id: l::Id,
     place: &'a l::Place,
+    origin: Origin,
     state: ViewState,
 }
 

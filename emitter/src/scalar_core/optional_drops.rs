@@ -141,28 +141,36 @@ impl Intrinsics {
         let panic = self
             .panic_in_cleanup
             .ok_or("missing panic-in-cleanup provenance")?;
-        let expected = json!({"UnwindTerminate":["InCleanup",{"id":panic,
-            "generics":{"regions":[],"types":[],"const_generics":[],"trait_refs":[]}
-        }]});
-        let (last, prefix) = cleanup["statements"]
-            .as_array()
-            .and_then(|statements| statements.split_last())
-            .ok_or("missing known empty Option cleanup termination")?;
-        let mut dead = BTreeSet::new();
-        if last["kind"] != expected
-            || !prefix.iter().all(|statement| {
-                let kind = &statement["kind"];
-                kind.as_object().is_some_and(|kind| kind.len() == 1)
-                    && kind["StorageDead"]
-                        .as_u64()
-                        .and_then(|id| l::Id::try_from(id).ok())
-                        .is_some_and(|id| locals.contains_key(&id) && dead.insert(id))
-            })
-        {
-            return Err("known empty Option cleanup termination mismatch".into());
-        }
-        Ok(())
+        check_cleanup_termination(cleanup, locals, panic)
     }
+}
+
+pub(super) fn check_cleanup_termination(
+    cleanup: &Value,
+    locals: &BTreeMap<l::Id, &l::Type>,
+    panic: l::Id,
+) -> Result<()> {
+    let expected = json!({"UnwindTerminate":["InCleanup",{"id":panic,
+        "generics":{"regions":[],"types":[],"const_generics":[],"trait_refs":[]}
+    }]});
+    let (last, prefix) = cleanup["statements"]
+        .as_array()
+        .and_then(|statements| statements.split_last())
+        .ok_or("missing known empty Option cleanup termination")?;
+    let mut dead = BTreeSet::new();
+    if last["kind"] != expected
+        || !prefix.iter().all(|statement| {
+            let kind = &statement["kind"];
+            kind.as_object().is_some_and(|kind| kind.len() == 1)
+                && kind["StorageDead"]
+                    .as_u64()
+                    .and_then(|id| l::Id::try_from(id).ok())
+                    .is_some_and(|id| locals.contains_key(&id) && dead.insert(id))
+        })
+    {
+        return Err("known empty Option cleanup termination mismatch".into());
+    }
+    Ok(())
 }
 
 #[derive(Default)]
