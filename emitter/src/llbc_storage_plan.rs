@@ -89,6 +89,7 @@ pub struct FunctionPlan {
     hosted_text_suffix: Option<HostedTextSuffix>,
     fresh_host_records: Vec<fresh_host_records::Witness>,
     record_value_result: bool,
+    readonly_loops: BTreeSet<usize>,
     value_calls: BTreeSet<l::Id>,
     capacity_call_loans: BTreeMap<usize, Vec<CapacityCallLoan>>,
 }
@@ -124,6 +125,7 @@ impl FunctionPlan {
             hosted_text_suffix: None,
             fresh_host_records: vec![],
             record_value_result: false,
+            readonly_loops: BTreeSet::new(),
             value_calls: BTreeSet::new(),
             capacity_call_loans: BTreeMap::new(),
         }
@@ -1444,6 +1446,13 @@ fn inspect(
                     plan.callees.extend(branch.callees);
                     plan.value_calls.extend(branch.value_calls);
                 }
+            }
+            l::StatementKind::Loop(body) if scope.field_types.hosted && !scope.fallthrough => {
+                if pending.is_some() || !references.is_empty() {
+                    return Err("private readonly loop cannot cross a live loan".into());
+                }
+                readonly_flow::local_loop(body, scope, &initialized)?;
+                plan.readonly_loops.insert(position);
             }
             l::StatementKind::Return => {
                 if pending.is_some() {

@@ -104,4 +104,15 @@ withBranchMutation('call-in-value-arm', (condition, _, statements) => {
     condition.branches[0].statements.push(structuredClone(innerCall));
 }, 'storage plan refuses drop/loop or unsupported effect');
 
-console.log('LLBC readonly value join: six native/Oxc observations, exact repeat bytes and three paired refusals');
+withBranchMutation('end-live-loop-value', (_, __, statements) => {
+    const loopIndex = statements.findIndex(statement => statement.kind.Loop);
+    const loop = statements[loopIndex].kind.Loop;
+    const counter = statements[loopIndex - 2].kind.Assign[0].kind.Local;
+    assert(Number.isInteger(counter));
+    const death = statements.findIndex((statement, index) =>
+        index > loopIndex && statement.kind.StorageDead === counter);
+    assert(death > loopIndex);
+    loop.statements.unshift(statements.splice(death, 1)[0]);
+}, 'private storage loop has an unchecked lifetime or effect');
+
+console.log('LLBC readonly value join and loop: six native/Oxc observations, exact repeat bytes and four paired refusals');

@@ -57,3 +57,71 @@ fn safe_block(statements: &[l::Statement], scope: &Scope<'_>, arity: usize) -> b
         _ => false,
     })
 }
+
+/// A local scalar loop can observe inherited inputs but cannot change which
+/// record, loan, or scalar input is live in the enclosing storage frame.
+/// Core's CFG pass still validates all reads and computes definite assignment
+/// within the loop, including loop-local temporaries and the exit edge.
+pub(super) fn local_loop(
+    body: &l::Block,
+    scope: &Scope<'_>,
+    initialized: &std::collections::BTreeSet<l::Id>,
+) -> super::Result<()> {
+    fn check(
+        body: &l::Block,
+        scope: &Scope<'_>,
+        initialized: &std::collections::BTreeSet<l::Id>,
+        depth: usize,
+    ) -> super::Result<()> {
+        let scalar = |id| {
+            matches!(
+                scope.locals.get(&id),
+                Some(Shape::Bool | Shape::U32 | Shape::Usize)
+            )
+        };
+        for statement in &body.statements {
+            match &statement.kind {
+                l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id)
+                    if scalar(*id) && !initialized.contains(id) => {}
+                l::StatementKind::Assign(target, value)
+                    if matches!(target.kind, l::PlaceKind::Local(id) if scalar(id))
+                        && matches!(
+                            value,
+                            l::Rvalue::Use(..) | l::Rvalue::BinaryOp(..) | l::Rvalue::UnaryOp(..)
+                        ) => {}
+                l::StatementKind::Borrowck(l::Borrowck::FakeRead(_)) => {}
+                // The exact readonly-Option caller witness supplies the
+                // retained statement identities before CFG lowering.
+                l::StatementKind::PlaceMention(_)
+                    if scope.inputs.iter().any(|id| {
+                        matches!(scope.locals.get(id), Some(Shape::SharedOptionalU32(_)))
+                    }) => {}
+                l::StatementKind::Break(level) | l::StatementKind::Continue(level)
+                    if *level < depth => {}
+                l::StatementKind::Switch(switch) => {
+                    match &switch.data.scrutinee {
+                        l::Scrutinee::Value(_) => crate::scalar_core::validate_bool_switch(switch)?,
+                        l::Scrutinee::Discriminant(place) => {
+                            if !matches!(&place.kind, l::PlaceKind::Projection(base, l::Projection::Deref)
+                                if matches!(base.kind, l::PlaceKind::Local(id)
+                                    if scope.inputs.contains(&id)
+                                        && matches!(scope.locals.get(&id), Some(Shape::SharedOptionalU32(_))))
+                                    && matches!(scope.shape(base.ty.get()), Ok(Shape::SharedOptionalU32(_))))
+                                || scope.shape(place.ty.get())? != Shape::OptionalU32
+                            {
+                                return Err("private storage loop requires a captured readonly scalar Option".into());
+                            }
+                        }
+                    }
+                    for arm in &switch.branches {
+                        check(arm, scope, initialized, depth)?;
+                    }
+                }
+                l::StatementKind::Loop(inner) => check(inner, scope, initialized, depth + 1)?,
+                _ => return Err("private storage loop has an unchecked lifetime or effect".into()),
+            }
+        }
+        Ok(())
+    }
+    check(body, scope, initialized, 1)
+}

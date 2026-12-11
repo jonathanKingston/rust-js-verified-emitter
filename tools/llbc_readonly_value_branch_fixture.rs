@@ -12,8 +12,14 @@ struct Counter {
 }
 
 struct State {
+    inputs: Inputs,
+    editing: Option<u32>,
+}
+
+struct Inputs {
     model: Counter,
     receiver: Counter,
+    show: bool,
 }
 
 struct Page {
@@ -34,11 +40,27 @@ fn select_length(text: &str) -> u32 {
     text_word(text)
 }
 
-fn render(state: &State, show: bool) -> u32 {
+fn render(state: &Inputs, editing: &Option<u32>) -> u32 {
     let page = view(&state.model);
-    let value = read(&state.receiver, show && (page.active + 1 > 0));
-    let suffix = if value == 0 { "" } else { " items" };
+    let show = state.show;
+    let mut value = read(&state.receiver, show && (page.active + 1 > 0));
+    let mut remaining = 2u32;
+    while remaining > 0 {
+        let increment = match *editing {
+            Some(target) => value >= target,
+            None => false,
+        };
+        if increment {
+            value += 1;
+        }
+        remaining -= 1;
+    }
+    let suffix = if value == 19 { " items" } else { "" };
     select_length(suffix)
+}
+
+fn render_state(state: &State) -> u32 {
+    render(&state.inputs, &state.editing)
 }
 
 pub fn observe(mode: u32) -> u32 {
@@ -46,10 +68,14 @@ pub fn observe(mode: u32) -> u32 {
         Some(saved) => saved.value,
         None => 23,
     };
-    let state = State {
-        model: Counter { value },
-        receiver: Counter { value: 17 },
-    };
     let show = mode == 1;
-    render(&state, show)
+    let state = State {
+        inputs: Inputs {
+            model: Counter { value },
+            receiver: Counter { value: 17 },
+            show,
+        },
+        editing: Some(17),
+    };
+    render_state(&state)
 }

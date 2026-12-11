@@ -47,6 +47,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/CoreVectorEmpty.lean
     lean -DwarningAsError=true --root=proof proof/CoreVectorLength.lean
     lean -DwarningAsError=true --root=proof proof/CoreVectorIndex.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcBoundedVecTraversal.lean
     lean -DwarningAsError=true --root=proof proof/CoreVectorAppend.lean
     lean -DwarningAsError=true --root=proof proof/LlbcProjectedVectorAppend.lean
     lean -DwarningAsError=true --root=proof proof/CoreFieldlessEnum.lean
@@ -389,6 +390,21 @@ time (
     LLBC_PROJECTED_PUSH_FIXTURE="$append_fixture" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
             --lib scalar_core::vectors::projected_push::capacity::tests::fresh_source_capacity_and_exact_refusals -- --ignored
+    bounded_fixture="$staged/bounded-vec-fixture"
+    mkdir "$bounded_fixture"
+    for profile in host wasm32; do
+        bounded_target=()
+        if [[ "$profile" == wasm32 ]]; then bounded_target+=(--target=wasm32-unknown-unknown); fi
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$bounded_fixture/$profile.llbc" \
+            -- --crate-name=bounded_vec_traversal --crate-type=lib --edition=2024 \
+            -C overflow-checks=on "${bounded_target[@]}" tools/llbc_bounded_vec_traversal_fixture.rs
+    done
+    LLBC_BOUNDED_VEC_ACTUAL="$staged/todo-dom.llbc" LLBC_BOUNDED_VEC_FIXTURE="$bounded_fixture" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib checked_direct_append_builds_ordered_rows_through_core_and_oxc -- --ignored
+    LLBC_BOUNDED_VEC_FIXTURE="$bounded_fixture" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib fresh_traversal_roles -- --ignored
     readonly_fixture="$staged/readonly-host-leaf-fixture"
     mkdir "$readonly_fixture"
     for profile in host wasm32; do

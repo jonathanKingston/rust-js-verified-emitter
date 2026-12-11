@@ -340,6 +340,12 @@ pub(super) fn check(
             }
         }
         match &statement.kind {
+            l::StatementKind::Loop(_)
+                if !scope.fallthrough
+                    && writable.is_none()
+                    && readonly.is_none()
+                    && active_append.is_none()
+                    && function.readonly_loops.contains(&position) => {}
             l::StatementKind::Switch(switch)
                 if writable.is_none()
                     && active_append.is_none()
