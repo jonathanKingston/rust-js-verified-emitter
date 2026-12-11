@@ -1789,6 +1789,30 @@ private def sourceProofTactic (tree : Tree) (program : String) (simps : List Str
 -- Document schema. Its payload is the existing closed functional IR.
 private def privateResultPrefix : String := "{\"private_aeneas_result\":"
 
+-- Keep names separate from heterogeneous argument decoding. Their small
+-- dispatch equalities can be used without unfolding any sibling decoder.
+private def callDecoder (definition : String) (index : Nat) (callee : String)
+    (parameters : List ParameterPlan) (result : Scalar) : String :=
+  let patterns := String.intercalate "," (parameters.map (·.pattern))
+  let arguments := String.intercalate " " (parameters.map (·.source))
+  let checks := (parameters.flatMap (·.checks)).map DecodeCheck.binding
+  let unpack := if checks.isEmpty then " " else "\n    " ++ String.intercalate "\n    " checks ++ "\n    "
+  definition ++ s!" callDecoder{index} : CallResolver\n  | " ++ reprStr callee ++
+    ", [" ++ patterns ++ "] => do" ++ unpack ++
+    "return " ++ valueCtor result ++ " (← _root_." ++ callee ++ " " ++ arguments ++ ")\n" ++
+    "  | _, _ => .fail .undef\n"
+
+private def callDispatch (definition : String) (names : List String) : String :=
+  "private def callNames : List String := [" ++ String.intercalate "," (names.map reprStr) ++ "]\n" ++
+    "private " ++ definition ++ " callDecoders : Array CallResolver := #[" ++
+    String.intercalate "," ((List.range names.length).map (fun index => s!"callDecoder{index}")) ++ "]\n" ++
+    definition ++ " calls : CallResolver := fun calleeKey arguments =>\n" ++
+    "  match (callNames.findIdx? (· == calleeKey)).bind (fun index => callDecoders[index]?) with\n" ++
+    "  | some decode => decode calleeKey arguments\n  | none => .fail .undef\n" ++
+    String.join (names.zipIdx.map fun (calleeName, index) =>
+      s!"theorem calls_lookup{index} (args : List Value) : calls " ++ reprStr calleeName ++
+      s!" args = callDecoder{index} " ++ reprStr calleeName ++ " args := by rfl\n")
+
 private def exportClosed (moduleText rootsText output certificate reference : String) (nominals : Array Name := #[]) (sourceEnv : Option Environment := none)
     (sourceTarget : Option AeneasSourceTarget.Header := none) (borrowedText := false)
     (vectorAppend := false) (privateProductResults := false) (privateVectors := false)
@@ -1945,15 +1969,12 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   let layouts := layoutTerms records
   let mut programs := ""
   let loops := entries.any (fun entry => hasLoop entry.tree)
-  let mut resolver := (if loops || !hosted.isEmpty then "noncomputable def" else "def") ++ " calls : CallResolver\n"
+  let callDefinition := if loops || !hosted.isEmpty then "noncomputable def" else "def"
+  let callNames := hosted.map (fun (calleeName, _, _, _) => calleeName) ++ entries.map (·.callee)
+  let mut decoders := ""
   let mut proofs := ""
-  for ((calleeText, _, _, result), hostPlan) in hosted.zip hostPlans do
-    let patterns := String.intercalate "," (hostPlan.map (·.pattern))
-    let unpacked := String.intercalate " " (hostPlan.map (·.source))
-    let checks := (hostPlan.flatMap (·.checks)).map DecodeCheck.binding
-    let unpack := if checks.isEmpty then " " else "\n    " ++ String.intercalate "\n    " checks ++ "\n    "
-    resolver := resolver ++ "  | " ++ reprStr calleeText ++ ", [" ++ patterns ++ "] => do" ++ unpack ++
-      "return " ++ valueCtor result ++ " (← _root_." ++ calleeText ++ " " ++ unpacked ++ ")\n"
+  for (((calleeText, _, _, result), hostPlan), index) in (hosted.zip hostPlans).zipIdx do
+    decoders := decoders ++ callDecoder callDefinition index calleeText hostPlan result
   let mut documents := []
   let mut byteProofs := ""
   let mut encodingState : EncodingState := {}
@@ -1965,19 +1986,23 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     let binders := entry.parameters.zip names |>.map (fun (ty,p) => s!"({p} : {typeName records ty})")
     let values := entry.parameters.zip names |>.map (fun (ty,p) => s!"{valueCtor ty} {p}")
     let source := "_root_." ++ entry.callee ++ " " ++ String.intercalate " " names
-    let decodedSource := "_root_." ++ entry.callee ++ " " ++ String.intercalate " " (parameters.map (·.source))
-    let checks := (parameters.flatMap (·.checks)).map DecodeCheck.binding
-    let checkedReturn := "return " ++ valueCtor entry.result ++ " (← " ++ decodedSource ++ ")\n"
-    resolver := resolver ++ "  | " ++ reprStr entry.callee ++ ", [" ++ String.intercalate "," (parameters.map (·.pattern)) ++
-      "] => do" ++ (if checks.isEmpty then " " else "\n    " ++ String.intercalate "\n    " checks ++ "\n    ") ++ checkedReturn
-    let calleeFinish := if checks.isEmpty then "rfl\n" else
-      "simp only [" ++ String.intercalate "," ("calls" :: aggregateRoundtripRules parameters) ++ "]\n"
+    let index := hosted.length + i
+    decoders := decoders ++ callDecoder callDefinition index entry.callee parameters entry.result
+    let calleeFinish := if parameters.all (·.checks.isEmpty) then
+        s!"exact (calls_lookup{index} _).trans (by rfl)\n"
+      else
+        "simp only [" ++ String.intercalate "," ([s!"calls_lookup{index}", s!"callDecoder{index}"] ++
+          aggregateRoundtripRules parameters) ++ "]\n"
+    let callRules ← (callees entry.tree).eraseDups.mapM fun calleeName => do
+      let some index := callNames.findIdx? (· == calleeName)
+        | throw (IO.userError "missing checked resolver declaration")
+      pure [s!"calls_lookup{index}", s!"callDecoder{index}"]
     let observationRules := (List.range enums.size).flatMap (fun id =>
       [s!"enum_tag{id}", s!"readEnum{id}"])
     let textCalls := (entry.textCalls ++ (entry.loopInfo.map (·.textCalls)).getD []).eraseDups
     let textAliases := textCalls.filterMap fun aliasDecl =>
       if aliasDecl.getPrefix.toString == "AeneasBorrowedText" then none else some ("_root_." ++ aliasDecl.toString)
-    let simps := [program,"calls","evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue",
+    let simps := [program] ++ callRules.flatten ++ ["evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue",
       "Aeneas.Std.lift","massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.u8_cases","AeneasScalar.unit_eta"] ++
       codecNames ++ observationRules ++
       (if textCalls.isEmpty then [] else "evalText" :: textAliases) ++
@@ -2035,7 +2060,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     byteLemmas := byteLemmas ++ [lemmaName]
     documents := documents ++ ["(" ++ reprStr entry.callee ++ ",[" ++ String.intercalate "," (entry.parameters.map typeTerm) ++
       "]," ++ typeTerm entry.result ++ "," ++ program ++ ")"]
-  resolver := resolver ++ "  | _, _ => .fail .undef\n"
+  let resolver := decoders ++ callDispatch callDefinition callNames
   let documentCode := (if enums.isEmpty then (match sourceTarget with
     | none => "documentWithRecords " ++ layouts
     | some target => "documentWithSourceTarget " ++ AeneasSourceTarget.term target ++ " " ++ layouts) else

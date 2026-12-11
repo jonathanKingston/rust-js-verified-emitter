@@ -26,20 +26,20 @@
     }
   },
   "loadedReplay": {
-    "exporterSha256": "6788beb75395cd71bd6e5682fc3734a5fefcf0542883af90db8467e011e2e628",
+    "exporterSha256": "c6026d3b65191fee0ac6e3eecd5e9cd5281f17d77a71ee096c2fc40379808fd2",
     "cases": {
       "record_parameter": {
         "status": 1,
         "signal": null,
-        "driver": "/Volumes/RemoteWork/codex-rust-js-builds/2026-12-11/aeneas-shared-todo-host/lean-aggregate-stage.R44kD7XN/enum-refusals/record_parameter_probe.lean",
-        "stdout": "/Volumes/RemoteWork/codex-rust-js-builds/2026-12-11/aeneas-shared-todo-host/lean-aggregate-stage.R44kD7XN/enum-refusals/record_parameter_probe.lean:4:0: error: functional enum parameters require a separate decoder\n",
+        "driver": "/private/tmp/rust-js-studio-proof/aeneas-mount-resolver-a9688398-YWatjh/validation-y1Yo5l/enum/record_parameter_probe.lean",
+        "stdout": "/private/tmp/rust-js-studio-proof/aeneas-mount-resolver-a9688398-YWatjh/validation-y1Yo5l/enum/record_parameter_probe.lean:4:0: error: functional enum parameters require a separate decoder\n",
         "stderr": ""
       },
       "payload": {
         "status": 1,
         "signal": null,
-        "driver": "/Volumes/RemoteWork/codex-rust-js-builds/2026-12-11/aeneas-shared-todo-host/lean-aggregate-stage.R44kD7XN/enum-refusals/payload_probe.lean",
-        "stdout": "/Volumes/RemoteWork/codex-rust-js-builds/2026-12-11/aeneas-shared-todo-host/lean-aggregate-stage.R44kD7XN/enum-refusals/payload_probe.lean:4:0: error: functional enum requires a closed U32 discriminant observer\n",
+        "driver": "/private/tmp/rust-js-studio-proof/aeneas-mount-resolver-a9688398-YWatjh/validation-y1Yo5l/enum/payload_probe.lean",
+        "stdout": "/private/tmp/rust-js-studio-proof/aeneas-mount-resolver-a9688398-YWatjh/validation-y1Yo5l/enum/payload_probe.lean:4:0: error: functional enum requires a closed U32 discriminant observer\n",
         "stderr": ""
       }
     }
