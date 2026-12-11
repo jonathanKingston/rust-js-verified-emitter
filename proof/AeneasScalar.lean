@@ -16,6 +16,7 @@ inductive Scalar where
   | vector (element : VectorElement)
   | enumeration (id : Nat)
   | optionalU32
+  | enumResult (id : Nat)
   deriving Repr, Inhabited, BEq
 inductive Value where
   | unit (value : Unit)
@@ -30,6 +31,12 @@ inductive Value where
   | vector (element : VectorElement) (values : List Value)
   | enumeration (id : Nat) (tag : U32)
   | optionalU32 (value : Option U32)
+  -- Rust's returned Result<Enum, ()> is a value inside Aeneas's effect Result.
+  | enumResult (id : Nat) (okTag : Option U32)
+
+def encodeEnumResult (id : Nat) (observe : α → U32) : core.result.Result α Unit → Value
+  | .Ok value => .enumResult id (some (observe value))
+  | .Err _ => .enumResult id none
 
 -- Immutable value view only: no pointer/capacity/element-alias information is
 -- erased from an admitted mutation, because no vector mutation is admitted.
@@ -64,6 +71,8 @@ inductive ScalarExpr where
   | optionalU32None
   | optionalU32Some (value : ScalarExpr)
   | vectorLength (element : VectorElement) (vector : ScalarExpr)
+  | enumResultOk (id : Nat) (value : ScalarExpr)
+  | enumResultErr (id : Nat)
   deriving Repr
 inductive Condition where
   | atom (value : ScalarExpr)
@@ -159,6 +168,10 @@ def evalExpr (params locals : List Value) : ScalarExpr → Option Value
   | .byteSliceLength slice => match evalExpr params locals slice with
       | some (.bytes value) => some (.usize (Slice.len value)) | _ => none
   | .vectorLength element vector => do evalVectorLength element (← evalExpr params locals vector)
+  | .enumResultOk id value => match evalExpr params locals value with
+      | some (.enumeration nominal tag) => if nominal = id then some (.enumResult id (some tag)) else none
+      | _ => none
+  | .enumResultErr id => some (.enumResult id none)
   | .boolean b => some (.boolean b)
   | .equal a b => do return .boolean (← equalValues (← evalExpr params locals a) (← evalExpr params locals b))
   | .different a b => do return .boolean (!(← equalValues (← evalExpr params locals a) (← evalExpr params locals b)))
@@ -268,6 +281,7 @@ def encodeScalar : Scalar → String
   | .vector element => "{\"vector\":" ++ encodeVectorElement element ++ "}"
   | .enumeration id => "{\"enum\":" ++ toString id ++ "}"
   | .optionalU32 => "\"optional_u32\""
+  | .enumResult id => "{\"enum_result\":" ++ toString id ++ "}"
 
 
 -- Untrusted executable encoder. The pinned Lean compiler cannot generate native
@@ -297,6 +311,9 @@ def encodeExprRuntime : ScalarExpr → String
   | .optionalU32Some value => "[\"optional_u32_some\"," ++ encodeExprRuntime value ++ "]"
   | .vectorLength element vector =>
     "[\"vector_length\"," ++ encodeVectorElement element ++ "," ++ encodeExprRuntime vector ++ "]"
+  | .enumResultOk id value =>
+    "[\"enum_result_ok\"," ++ toString id ++ "," ++ encodeExprRuntime value ++ "]"
+  | .enumResultErr id => "[\"enum_result_err\"," ++ toString id ++ "]"
 
 -- Use the nested kernel recursor explicitly. Well-founded encoding through
 -- List.map changes definitional reduction and breaks existing rfl byte witnesses.
@@ -325,6 +342,8 @@ def encodeExpr : ScalarExpr → String :=
     "[\"optional_u32_none\"]"
     (fun _ value => "[\"optional_u32_some\"," ++ value ++ "]")
     (fun element _ vector => "[\"vector_length\"," ++ encodeVectorElement element ++ "," ++ vector ++ "]")
+    (fun id _ value => "[\"enum_result_ok\"," ++ toString id ++ "," ++ value ++ "]")
+    (fun id => "[\"enum_result_err\"," ++ toString id ++ "]")
     [] (fun _ _ value rest => value :: rest)
 
 def encodeCondition : Condition → String

@@ -31,6 +31,9 @@ theorem encodeExpr_greaterEqual_bytes (a b : ScalarExpr) :
 theorem encodeExpr_cast_bytes (target : Scalar) (value : ScalarExpr) :
     encodeExpr (.cast target value) = "[\"cast\"," ++ encodeScalar target ++ "," ++ encodeExpr value ++ "]" := rfl
 
+theorem encodeExpr_enumResultOk_bytes (id : Nat) (value : ScalarExpr) :
+    encodeExpr (.enumResultOk id value) = "[\"enum_result_ok\"," ++ toString id ++ "," ++ encodeExpr value ++ "]" := rfl
+
 theorem encodeExpr_vectorLength_bytes (element : VectorElement) (vector : ScalarExpr) :
     encodeExpr (.vectorLength element vector) =
       "[\"vector_length\"," ++ encodeVectorElement element ++ "," ++ encodeExpr vector ++ "]" := rfl

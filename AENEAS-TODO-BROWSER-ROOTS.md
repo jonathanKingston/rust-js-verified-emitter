@@ -26,7 +26,11 @@ With the option flag enabled, the three roots reach different boundaries.
   `dom_read_json`. The direct host probe refuses the opaque declaration.
   This is the shared optional snapshot host return.
 - `on_event` reaches `Aeneas.Std.core.result.Result TodoMvcModel.Action Unit`
-  at action conversion.
+  at action conversion. Enable `--private-enum-result` after the other private
+  flags to produce this returned value. The unchanged `Action::try_from`
+  now passes Lean source, callee and exact-byte checks for discriminants
+  zero through six and the `Err(())` fallback. `on_event` reaches the
+  first `Result` match and its scalar matcher refuses the discriminant.
 - `unmount` first reaches `Aeneas.Std.Usize`. With the existing verified
   source-target path and the retained 64-bit LLBC metadata, it reaches
   `Vec.len` on `App.listeners`. The `--private-vector-length` suffix enables
@@ -36,6 +40,11 @@ With the option flag enabled, the three roots reach different boundaries.
   the source width bound. With the flag, unchanged `unmount` reaches the
   opaque polymorphic `TodoMvcModel.alloc.vec.Vec.remove` in the loop body.
   The direct listener-removal probe still reaches the opaque host call.
+  The pinned Aeneas backend at `7d2dc3990a5947c7769da8ef5e16c028fc49b592`
+  and the checked shared Core integration at
+  `1036a56d6d4114c0fe23261ca6ccad43025ef037` supplied no corresponding
+  verified removal behavior. The original `Vec::remove` declaration and
+  the retained write-before-host-failure boundary remain in force.
 
 The separately probed `TodoMvcModel.todo.new_model` passes the source,
 callee and byte checks against the same `TodoDom` module. The editing
@@ -58,9 +67,21 @@ Lean's existing target loader checks the profile, target identity and
 artifact sizes. False widths, target identity, artifact size and stale
 header bytes have separate controls.
 
+## Private action conversion
+
+Rust's inner `Result<Enum, ()>` represents a returned value. Aeneas's outer
+effect result still carries evaluation failure separately. The fixture tests
+both Rust constructors, the enum layout and unknown tag refusals,
+and a wrong tag whose bytes agree with the altered program.
+A small source `Result` match checks both extracted branches, and the
+exporter keeps the narrower matcher refusal for that fixture. The
+`--private-enum-result` flag retains the private envelope and the refusal
+of enum-result parameters.
+
 ## Focused replay
 
     node tools/aeneas_private_optional_u32.mjs STAGE BUNDLE LEAN EMITTER CHECKER
+    node tools/aeneas_private_action_result.mjs STAGE BUNDLE LEAN EMITTER CHECKER
     node tools/aeneas_private_vector_length.mjs STAGE BUNDLE LEAN EMITTER CHECKER CORE_VECTOR_LENGTH_LEAN
     node tools/aeneas_todo_browser_roots.mjs STAGE BUNDLE LEAN CHECKED_BROWSER LLBC CORE_OPTION_LEAN CORE_VECTOR_LENGTH_LEAN
 

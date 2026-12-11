@@ -40,3 +40,20 @@ export function requireEnumRefusal(label,reason,files,invoke) {
  for(const file of files)assert(!existsSync(file),label+': refused exporter wrote output');
  return result;
 }
+
+// Accounting for a certified conversion that maps each tested input to the
+// fieldless constructor with that exact tag and returns Rust Err on a miss.
+export function requireEnumResultConversion(fn, tags, layout = 0) {
+  assert.deepEqual(fn.parameters, ['u32']);
+  assert.deepEqual(fn.result, { enum_result: layout });
+  let body = fn.body;
+  for (const tag of tags) {
+    assert.equal(body.length, 4);
+    assert.deepEqual(body.slice(0, 3), [
+      'branch', ['equal', ['param', 0], ['literal', tag]],
+      ['ret', ['enum_result_ok', layout, ['enum_literal', layout, tag]]],
+    ]);
+    body = body[3];
+  }
+  assert.deepEqual(body, ['ret', ['enum_result_err', layout]]);
+}

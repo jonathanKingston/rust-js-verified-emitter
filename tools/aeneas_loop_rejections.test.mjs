@@ -14,7 +14,8 @@ const vectorText=readFileSync(new URL('./fixtures/vector-loop-result-adapter-ref
 const vectorVariant=JSON.parse(vectorText);
 const appendAware=JSON.parse(readFileSync(new URL('./fixtures/append-loop-result-adapter-refusals.json',import.meta.url)));
 const optionalAware=JSON.parse(readFileSync(new URL('./fixtures/optional-u32-loop-result-adapter-refusals.json',import.meta.url)));
-const current=JSON.parse(readFileSync(new URL('./fixtures/vector-length-loop-result-adapter-refusals.json',import.meta.url)));
+const vectorLength=JSON.parse(readFileSync(new URL('./fixtures/vector-length-loop-result-adapter-refusals.json',import.meta.url)));
+const current=JSON.parse(readFileSync(new URL('./fixtures/action-result-loop-result-adapter-refusals.json',import.meta.url)));
 const hash=text=>createHash('sha256').update(text).digest('hex');
 for(const [kind,row] of Object.entries(receipt.cases))test('exact retained loop adapter case '+kind,()=>{
  const file='/fresh/'+row.argv.at(-1).split('/').at(-1);
@@ -51,7 +52,7 @@ test('prior byte-variant result captures stay immutable and use strict refusal g
 
 test('prior slice-aware captures remain immutable and strictly checked',()=>{assert.equal(hash(sliceVariantText),'233515471f28f17c32090448231a2362cdb12f5146ae9316400f0ddae8248ad4');checkResultCapture(sliceVariant);});
 
-test('vector-length result captures bind current model and positive source bytes',()=>{
+test('enum-result captures bind current model and positive source bytes',()=>{
  assert.deepEqual(Object.keys(current.models).sort(),['AeneasBorrowedText','AeneasEncoding','AeneasLoopResult','AeneasLoopState','AeneasScalar','AeneasSourceTarget','AeneasUnsigned']);
  for(const[model,row]of Object.entries(current.models))assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),row.sourceSha256);
  assert.equal(hash(readFileSync(new URL('../proof/AeneasLoopResultTests.lean',import.meta.url),'utf8')),current.positiveSourceSha256);
@@ -63,3 +64,5 @@ test('prior vector-aware result captures remain immutable',()=>{assert.equal(has
 test('prior append-aware result captures stay strictly checked',()=>{checkResultCapture(appendAware);});
 
 test('prior optional-u32 result captures stay strictly checked',()=>{checkResultCapture(optionalAware);});
+
+test('prior vector-length result captures stay strictly checked',()=>{checkResultCapture(vectorLength);});

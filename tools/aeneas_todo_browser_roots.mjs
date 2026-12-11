@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFile
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { requireEnumCompletion } from './aeneas_enum_checks.mjs';
+import { requireEnumCompletion, requireEnumResultConversion } from './aeneas_enum_checks.mjs';
 import { requireKernelFalseClaim, requireLeanRejection, requireLeanSuccess, requireProcessSuccess } from './lean_rejection.mjs';
 
 const args = process.argv.slice(2);
@@ -113,6 +113,23 @@ for (const name of Object.keys(nextRefusals)) {
     optionalU32: exportRoot(name + '-option', name, [...privateModes, privateOption], nextRefusals[name]),
   };
 }
+const privateEnumResult = '--private-enum-result';
+report.roots.on_event.enumResult = exportRoot('on-event-result', 'on_event',
+  [...privateModes, privateOption, privateEnumResult], 'expected u8/u32 matcher');
+const conversion = 'Action.Insts.CoreConvertTryFromU32Tuple.try_from';
+const [actionDocument, actionCertificate] = exportRoot('action-conversion', conversion,
+  ['--private-product-results', privateEnumResult]);
+const actionEnvelope = json(actionDocument);
+assert.deepEqual(Object.keys(actionEnvelope), ['private_aeneas_result']);
+const actionUnit = actionEnvelope.private_aeneas_result;
+const actionTags = [0, 1, 2, 3, 4, 5, 6];
+assert.deepEqual(actionUnit.enums, [{ name: 'TodoMvcModel.Action', discriminants: actionTags }]);
+assert.deepEqual(actionUnit.functions.map(fn => fn.name), ['TodoMvcModel.' + conversion]);
+requireEnumResultConversion(actionUnit.functions[0], actionTags);
+requireEnumCompletion(runLean('action-conversion-proof', actionCertificate), read(actionCertificate),
+  actionUnit, 'unchanged TodoMVC action conversion');
+report.actionConversion = { document: sha(actionDocument), certificate: sha(actionCertificate), tags: actionTags };
+
 const target = json(llbc).translated.target_information;
 assert.equal(target.length, 1);
 assert.equal(target[0].value.target_pointer_size, 8);
