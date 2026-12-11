@@ -15,7 +15,11 @@ pub fn open_saved(key: &str) -> Option<fixture::Saved> {
 fn main() {
     let delta: u32 = std::env::args().nth(2).unwrap().parse().unwrap();
     std::panic::set_hook(Box::new(|_| {}));
-    match std::panic::catch_unwind(|| fixture::observe_and_update(delta)) {
+    let run = match std::env::args().nth(3).as_deref() {
+        Some("observe_owned") => fixture::observe_owned,
+        _ => fixture::observe_and_update,
+    };
+    match std::panic::catch_unwind(|| run(delta)) {
         Ok(result) => println!("{result}"),
         Err(error) if error.downcast_ref::<&str>() == Some(&"attempt to add with overflow") => {
             println!("overflow");

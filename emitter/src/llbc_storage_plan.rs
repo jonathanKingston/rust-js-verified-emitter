@@ -5,6 +5,7 @@ use crate::llbc as l;
 mod owner_liveness;
 mod reservation;
 pub(crate) mod split;
+mod transfer;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, String>;
@@ -258,13 +259,14 @@ fn signature(d: &l::Declaration) -> Result<(Vec<Shape>, Shape)> {
 /// Structural planning only; shared lowering additionally requires the stricter policy.
 /// Success is structural readiness, not borrow checking or translation validity.
 pub fn analyze(source: &l::Source, roots: &[l::Id]) -> Result<StoragePlan> {
-    analyze_impl(source, roots, false, &BTreeMap::new())
+    analyze_impl(source, roots, false, &BTreeMap::new(), &BTreeSet::new())
 }
 fn analyze_impl(
     source: &l::Source,
     roots: &[l::Id],
     disjoint: bool,
     mixed: &BTreeMap<l::Id, usize>,
+    wire_records: &BTreeSet<l::Id>,
 ) -> Result<StoragePlan> {
     if source.has_errors
         || source.charon_version != "0.1.336"
@@ -333,7 +335,7 @@ fn analyze_impl(
         else {
             return Err("requires structured body".into());
         };
-        let scope = split::Scope::for_body(&body, &d.body, mixed.get(&id).copied())?;
+        let scope = split::Scope::for_body(&body, &d.body, mixed.get(&id).copied(), wire_records)?;
         let locals = &scope.locals;
         if body.locals.arg_count != parameters.len()
             || locals.get(&0) != Some(&result)
@@ -572,6 +574,26 @@ fn inspect(
                     }
                 }
                 let actual = match r {
+                    l::Rvalue::Use(l::Operand::Move(source), mode)
+                        if scope.offset != 0 && matches!(dst.shape, Shape::Record(_)) =>
+                    {
+                        let value = place(source, locals, layouts)?;
+                        if mode != "Yes"
+                            || value.dereference
+                            || !value.fields.is_empty()
+                            || value.local == 0
+                            || value.local <= plan.parameters.len()
+                            || dst.dereference
+                            || !dst.fields.is_empty()
+                            || plan.storage_locals.contains(&value.local)
+                            || plan.storage_locals.contains(&dst.local)
+                            || initialized.contains(&dst.local)
+                            || !initialized.remove(&value.local)
+                        {
+                            return Err("mixed storage record move requires an initialized unborrowed source and fresh local destination".into());
+                        }
+                        value.shape
+                    }
                     l::Rvalue::Use(o, _) => operand(o, locals, layouts, &initialized)?,
                     l::Rvalue::BinaryOp(op, a, b) => {
                         let a = operand(a, locals, layouts, &initialized)?;
@@ -719,6 +741,15 @@ fn inspect(
                 pending = None;
                 plan.callees.insert(id);
             }
+            l::StatementKind::Drop { place, .. }
+                if scope.offset != 0
+                    && matches!(place.kind, l::PlaceKind::Local(id)
+                        if !initialized.contains(&id) && !plan.storage_locals.contains(&id)
+                        && matches!(locals.get(&id), Some(Shape::Record(_)))) =>
+            {
+                // The original drop and unwind still need a separate checked
+                // vacancy witness in scalar Core discovery and lowering.
+            }
             l::StatementKind::Return => {
                 if pending.is_some() {
                     return Err("unconsumed two-phase borrow".into());
@@ -745,15 +776,16 @@ fn inspect(
 /// call; one fresh disjoint local readonly argument may be prepared alongside it.
 /// No public references, arbitrary aliases, callbacks or reentrant calls.
 pub(crate) fn analyze_for_lowering(source: &l::Source, roots: &[l::Id]) -> Result<StoragePlan> {
-    analyze_for_lowering_with_suffixes(source, roots, &BTreeMap::new())
+    analyze_for_lowering_with_suffixes(source, roots, &BTreeMap::new(), &BTreeSet::new())
 }
 
 pub(crate) fn analyze_for_lowering_with_suffixes(
     source: &l::Source,
     roots: &[l::Id],
     mixed: &BTreeMap<l::Id, usize>,
+    wire_records: &BTreeSet<l::Id>,
 ) -> Result<StoragePlan> {
-    let plan = analyze_impl(source, roots, true, mixed)?;
+    let plan = analyze_impl(source, roots, true, mixed, wire_records)?;
     let declarations: BTreeMap<_, _> = source
         .translated
         .fun_decls
@@ -790,6 +822,7 @@ pub(crate) fn analyze_for_lowering_with_suffixes(
             &body,
             &declaration.body,
             mixed.get(&function.declaration).copied(),
+            wire_records,
         )?;
         for local in &body.locals.locals {
             if scope.locals.contains_key(&local.index)
