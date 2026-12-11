@@ -132,10 +132,14 @@ report.roots.unmount.withSourceTarget = exportRoot('unmount-target', 'unmount', 
   '    (Lean.Expr.const `TodoMvcModel.js_dom.Listener []))',
   '  (Lean.Expr.app (Lean.Expr.const `TodoMvcModel.App.listeners []) (Lean.Expr.bvar 0))',
 ].join('\n'));
+report.roots.unmount.withVectorLength = exportRoot('unmount-vector-length', 'unmount', [
+  '--source-target64', headerFile, llbc, sourceLean, ...privateModes.slice(2), privateOption, '--private-vector-length',
+], 'expected monomorphic direct functional call: TodoMvcModel.alloc.vec.Vec.remove');
 const opaque = 'source has no unfolding theorem';
 report.hostControls = {
   read: exportRoot('storage-read', 'dom_read_json', ['--borrowed-text'], opaque),
   remove: exportRoot('listener-remove', 'js_dom.Listener.remove', [], opaque),
+  vectorRemove: exportRoot('vector-remove', 'alloc.vec.Vec.remove', [], 'polymorphic source declaration'),
 };
 report.foreignSource = exportRoot('wrong-module', 'todo.new_model', [],
   'callee is outside selected source module: TodoMvcModel.todo.new_model', 'AeneasScalar');
@@ -185,8 +189,15 @@ if (coreLength) {
   const listener = join(out, 'AeneasTodoListenerLength.lean');
   writeFileSync(listener, read(join(root, 'tools/fixtures/AeneasTodoListenerLength.lean')));
   const listenerResult = runLean('listener-length', listener);
-  requireLeanSuccess(listenerResult, 'actual listener length', "'todo_listener_length_fits_source' ");
+  requireLeanSuccess(listenerResult, 'actual listener length', "'todo_listener_length_matches_lowered_operation' ");
+  assert.match(listenerResult.stdout, /^'todo_listener_length_fits_source' /m);
   assert.match(listenerResult.stdout, /^'todo_listener_length_matches_core' /m);
+  const unmountAxioms = /^'TodoMvcModel\.unmount' depends on axioms: \[([^\]]+)\]/m.exec(listenerResult.stdout)?.[1];
+  assert(unmountAxioms, 'retained unmount axiom ledger is required');
+  const expectedDependencies = ['TodoMvcModel.alloc.vec.Vec.remove', 'TodoMvcModel.js_dom.dom_unlisten'];
+  for (const dependency of expectedDependencies)
+    assert(unmountAxioms.split(',').map(name => name.trim()).includes(dependency));
+  report.unmountDependencies = expectedDependencies;
   report.listenerLength = { source: sha(listener), coreModel: sha(coreLength) };
 }
 report.complete = true;

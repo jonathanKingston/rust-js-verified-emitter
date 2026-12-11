@@ -63,6 +63,7 @@ inductive ScalarExpr where
   | enumLiteral (id : Nat) (tag : Fin 4294967296)
   | optionalU32None
   | optionalU32Some (value : ScalarExpr)
+  | vectorLength (element : VectorElement) (vector : ScalarExpr)
   deriving Repr
 inductive Condition where
   | atom (value : ScalarExpr)
@@ -119,6 +120,29 @@ def castValue : Scalar → Value → Option Value
   | .u32, .uint x => some (.uint (UScalar.cast .U32 x))
   | _, _ => none
 
+
+def evalVectorLength (element : VectorElement) : Value → Option Value
+  | .vector actual items =>
+    if actual = element then
+      if fits : items.length ≤ Usize.max then
+        some (.usize (alloc.vec.Vec.len (alloc.vec.Vec.from items fits)))
+      else none
+    else none
+  | _ => none
+
+@[simp] theorem evalVectorLength_encodeVector {α : Type} (element : VectorElement)
+    (encode : α → Value) (vector : alloc.vec.Vec α) :
+    evalVectorLength element (encodeVector element encode vector) = some (.usize (alloc.vec.Vec.len vector)) := by
+  simp only [evalVectorLength, encodeVector, List.length_map, ↓reduceIte, dite_eq_left vector.property]
+  apply congrArg (fun length : Usize => some (Value.usize length))
+  apply UScalar.eq_of_val_eq
+  simp
+
+theorem evalVectorLength_refuses_width (element : VectorElement) (items : List Value)
+    (overwide : Usize.max < items.length) :
+    evalVectorLength element (.vector element items) = none := by
+  simp [evalVectorLength, Nat.not_le_of_gt overwide]
+
 def evalExpr (params locals : List Value) : ScalarExpr → Option Value
   | .unit => some (.unit ())
   | .vectorEmpty element => some (.vector element [])
@@ -134,6 +158,7 @@ def evalExpr (params locals : List Value) : ScalarExpr → Option Value
   | .cast target value => do castValue target (← evalExpr params locals value)
   | .byteSliceLength slice => match evalExpr params locals slice with
       | some (.bytes value) => some (.usize (Slice.len value)) | _ => none
+  | .vectorLength element vector => do evalVectorLength element (← evalExpr params locals vector)
   | .boolean b => some (.boolean b)
   | .equal a b => do return .boolean (← equalValues (← evalExpr params locals a) (← evalExpr params locals b))
   | .different a b => do return .boolean (!(← equalValues (← evalExpr params locals a) (← evalExpr params locals b)))
@@ -270,6 +295,8 @@ def encodeExprRuntime : ScalarExpr → String
   | .enumLiteral id tag => "[\"enum_literal\"," ++ toString id ++ "," ++ toString tag.val ++ "]"
   | .optionalU32None => "[\"optional_u32_none\"]"
   | .optionalU32Some value => "[\"optional_u32_some\"," ++ encodeExprRuntime value ++ "]"
+  | .vectorLength element vector =>
+    "[\"vector_length\"," ++ encodeVectorElement element ++ "," ++ encodeExprRuntime vector ++ "]"
 
 -- Use the nested kernel recursor explicitly. Well-founded encoding through
 -- List.map changes definitional reduction and breaks existing rfl byte witnesses.
@@ -297,6 +324,7 @@ def encodeExpr : ScalarExpr → String :=
     (fun id tag => "[\"enum_literal\"," ++ toString id ++ "," ++ toString tag.val ++ "]")
     "[\"optional_u32_none\"]"
     (fun _ value => "[\"optional_u32_some\"," ++ value ++ "]")
+    (fun element _ vector => "[\"vector_length\"," ++ encodeVectorElement element ++ "," ++ vector ++ "]")
     [] (fun _ _ value rest => value :: rest)
 
 def encodeCondition : Condition → String

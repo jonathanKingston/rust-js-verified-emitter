@@ -29,9 +29,13 @@ With the option flag enabled, the three roots reach different boundaries.
   at action conversion.
 - `unmount` first reaches `Aeneas.Std.Usize`. With the existing verified
   source-target path and the retained 64-bit LLBC metadata, it reaches
-  `Vec.len` on `App.listeners`. The listener fixture checks equality with
-  the shared Core length model and retains the source width bound. The
-  direct removal probe still reaches the opaque host declaration.
+  `Vec.len` on `App.listeners`. The `--private-vector-length` suffix enables
+  that read for already typed vectors under the existing source-target
+  gate and private envelope. The listener fixture links the lowered
+  operation to the extracted length and the shared Core model, including
+  the source width bound. With the flag, unchanged `unmount` reaches the
+  opaque polymorphic `TodoMvcModel.alloc.vec.Vec.remove` in the loop body.
+  The direct listener-removal probe still reaches the opaque host call.
 
 The separately probed `TodoMvcModel.todo.new_model` passes the source,
 callee and byte checks against the same `TodoDom` module. The editing
@@ -39,9 +43,25 @@ fixture connects the typed Aeneas value for the actual `App.editing`
 field to the existing `CoreOptionalU32` proof through identical
 32-bit payloads.
 
+## Vector length checks
+
+The genuine Rust fixture checks scalar and record vector lengths and a
+closed call with an internal `usize` result. The proof-only exporter
+retains the public `usize` result refusal. Exact source and callee
+equations and exact JSON bytes specialize to the admitted vector types.
+The model checks the pointer-width bound without narrowing the count to
+`u32`, and the malformed controls reject the wrong vector tag, nonvector
+witness and invalid record payload.
+
+The replay hashes the exact LLBC and generated Lean bytes before export.
+Lean's existing target loader checks the profile, target identity and
+artifact sizes. False widths, target identity, artifact size and stale
+header bytes have separate controls.
+
 ## Focused replay
 
     node tools/aeneas_private_optional_u32.mjs STAGE BUNDLE LEAN EMITTER CHECKER
+    node tools/aeneas_private_vector_length.mjs STAGE BUNDLE LEAN EMITTER CHECKER CORE_VECTOR_LENGTH_LEAN
     node tools/aeneas_todo_browser_roots.mjs STAGE BUNDLE LEAN CHECKED_BROWSER LLBC CORE_OPTION_LEAN CORE_VECTOR_LENGTH_LEAN
 
 STAGE contains the updated `ExportAeneasScalar` object and its pinned supporting

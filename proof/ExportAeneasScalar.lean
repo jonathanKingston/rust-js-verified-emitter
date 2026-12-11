@@ -36,6 +36,7 @@ private structure ExportContext where
   borrowedText : Bool := false
   vectorAppend : Bool := false
   privateOptionalU32 : Bool := false
+  privateVectorLength : Bool := false
 private abbrev ExportM := ReaderT ExportContext (StateT ExportState MetaM)
 private def getRecords : ExportM (Array RecordInfo) := return (← get).records
 private def modifyRecords (f : Array RecordInfo → Array RecordInfo) : ExportM Unit :=
@@ -192,7 +193,7 @@ private def operandType (ctx : List (Option (ScalarExpr × Scalar))) (value : Sc
   | .literal _ => return .u32
   | .byteLiteral _ => return .u8
   | .cast target _ => return target
-  | .byteSliceLength _ => return .usize
+  | .byteSliceLength _ | .vectorLength _ _ => return .usize
   | .boolean _ | .equal .. | .different .. | .less .. | .greater .. | .lessEqual .. | .greaterEqual .. | .not _ => return .bool
 
 -- New text/vector types are value/codec groundwork, not an operation policy.
@@ -282,6 +283,14 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
     let n := if head n ``OfNat.ofNat 3 then n.getAppArgs[1]! else n
     let .lit (.natVal n) := n | throwError "expected u8 literal"
     if h : n < 256 then return .byteLiteral ⟨n,h⟩ else throwError "u8 literal out of range"
+  if (← read).privateVectorLength && head e ``Aeneas.Std.alloc.vec.Vec.len 2 then
+    let args := e.getAppArgs
+    let vectorType ← scalar (mkApp (mkConst ``Aeneas.Std.alloc.vec.Vec [.zero]) args[0]!)
+    let .vector element := vectorType | throwError "expected typed Vec::len input"
+    let vector ← expression ctx (fuel-1) args[1]! (some vectorType)
+    unless (← operandType ctx vector) == vectorType && expected.all (· == .usize) do
+      throwError "functional Vec::len operand or result type mismatch"
+    return .vectorLength element vector
   if head e ``Aeneas.Std.Slice.len 2 then
     unless (← scalar e.getAppArgs[0]!) == .u8 do throwError "expected Slice U8 length element"
     let slice ← expression ctx (fuel-1) e.getAppArgs[1]! (some .bytes)
@@ -542,7 +551,7 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
         return .text op operand
   if calls then
     let .const callee [] := e.getAppFn | do
-      if (← read).borrowedText then
+      if (← read).borrowedText || (← read).privateVectorLength then
         if let .const called _ := e.getAppFn then
           throwError "expected monomorphic direct functional call: {called}"
       throwError "expected monomorphic direct functional call"
@@ -576,6 +585,7 @@ private def termExpr : ScalarExpr → String
   | .byteLiteral v => s!"(.byteLiteral ⟨{v.val}, by decide⟩)"
   | .cast target value => s!"(.cast {typeTerm target} {termExpr value})"
   | .byteSliceLength slice => s!"(.byteSliceLength {termExpr slice})"
+  | .vectorLength element vector => s!"(.vectorLength {elementTerm element} {termExpr vector})"
   | .boolean b => s!"(.boolean {b})"
   | .equal a b => s!"(.equal {termExpr a} {termExpr b})"
   | .different a b => s!"(.different {termExpr a} {termExpr b})"
@@ -1092,6 +1102,7 @@ private partial def bytesExpr (e : ScalarExpr) : StateM EncodingState String := 
     | .greaterEqual a b => pure ("encodeExpr_greaterEqual_bytes", [← bytesExpr a, ← bytesExpr b])
     | .cast _ value => pure ("encodeExpr_cast_bytes", [← bytesExpr value])
     | .byteSliceLength slice => pure ("encodeExpr_byteSliceLength_bytes", [← bytesExpr slice])
+    | .vectorLength _ vector => pure ("encodeExpr_vectorLength_bytes", [← bytesExpr vector])
     | .optionalU32Some value => pure ("encodeExpr_optionalU32Some_bytes", [← bytesExpr value])
     | .not a => pure ("encodeExpr_not_bytes", [← bytesExpr a])
     | .field _ _ base => pure ("encodeExpr_field_bytes", [← bytesExpr base])
@@ -1155,6 +1166,7 @@ private partial def sourceOperand (records : Array RecordInfo) (params locals : 
   | .literal n => s!"({n.val}#u32)"
   | .byteLiteral n => s!"({n.val}#u8)"
   | .byteSliceLength slice => "(Aeneas.Std.Slice.len " ++ sourceOperand records params locals slice ++ ")"
+  | .vectorLength _ vector => "(Aeneas.Std.alloc.vec.Vec.len " ++ sourceOperand records params locals vector ++ ")"
   | .cast target value => "(Aeneas.Std.UScalar.cast " ++ (match target with | .u8 => ".U8" | .u32 => ".U32" | .usize => ".Usize" | _ => "unsupported") ++ " " ++ sourceOperand records params locals value ++ ")"
   | .boolean b => if b then "true" else "false"
   | .equal a b => "(" ++ sourceOperand records params locals a ++ " == " ++ sourceOperand records params locals b ++ ")"
@@ -1233,7 +1245,12 @@ private def privateResultPrefix : String := "{\"private_aeneas_result\":"
 private def exportClosed (moduleText rootsText output certificate reference : String) (nominals : Array Name := #[]) (sourceEnv : Option Environment := none)
     (sourceTarget : Option AeneasSourceTarget.Header := none) (borrowedText := false)
     (vectorAppend := false) (privateProductResults := false) (privateVectors := false)
-    (privateEnums := false) (privateOptionalU32 := false) : IO UInt32 := do
+    (privateEnums := false) (privateOptionalU32 := false) (privateVectorLength := false) : IO UInt32 := do
+  if privateVectorLength then
+    unless privateProductResults do
+      throw (IO.userError "private vector length requires --private-product-results")
+    unless sourceTarget.isSome do
+      throw (IO.userError "private vector length requires 64-bit source target provenance")
   unless !privateOptionalU32 || privateProductResults do
     throw (IO.userError "private optional u32 requires --private-product-results")
   let roots := rootsText.splitOn ","
@@ -1272,7 +1289,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         unless validName dependency do throwError "invalid functional callee callee"
         unless pending.contains dependency do pending := pending ++ [dependency]
       index := index+1
-    return entries : ExportM (List ClosedDeclaration)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32⟩ |>.run {}).toIO
+    return entries : ExportM (List ClosedDeclaration)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
@@ -1416,6 +1433,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   return 0
 
 private def exportOne (args : List String) (sourceEnv : Option Environment := none) : IO UInt32 := do
+  let privateVectorLength := args[5]? == some "--closed-calls" &&
+    args.getLast? == some "--private-vector-length"
+  let args := if privateVectorLength then args.dropLast else args
   let privateOptionalU32 := args[5]? == some "--closed-calls" &&
     args.getLast? == some "--private-optional-u32"
   let args := if privateOptionalU32 then args.dropLast else args
@@ -1435,16 +1455,22 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--source-target64", header, source, leanModule] := args then
     let target ← AeneasSourceTarget.load moduleText header source leanModule
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target) (privateProductResults := privateProductResults) (privateVectors := privateVectors) (privateEnums := privateEnums) (privateOptionalU32 := privateOptionalU32)
+      (privateVectorLength := privateVectorLength)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--nominal-types", translation, source] := args then
     return ← exportClosed moduleText roots output certificate reference (← AeneasNominal.load moduleText translation source) sourceEnv none (privateProductResults := privateProductResults) (privateVectors := privateVectors) (privateEnums := privateEnums) (privateOptionalU32 := privateOptionalU32)
+      (privateVectorLength := privateVectorLength)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--vector-append"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv none false true (privateProductResults := privateProductResults) (privateVectors := privateVectors) (privateEnums := privateEnums) (privateOptionalU32 := privateOptionalU32)
+      (privateVectorLength := privateVectorLength)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--borrowed-text", "--vector-append"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv none true true (privateProductResults := privateProductResults) (privateVectors := privateVectors) (privateEnums := privateEnums) (privateOptionalU32 := privateOptionalU32)
+      (privateVectorLength := privateVectorLength)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--borrowed-text"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv none true (privateProductResults := privateProductResults) (privateVectors := privateVectors) (privateEnums := privateEnums) (privateOptionalU32 := privateOptionalU32)
+      (privateVectorLength := privateVectorLength)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (privateProductResults := privateProductResults) (privateVectors := privateVectors) (privateEnums := privateEnums) (privateOptionalU32 := privateOptionalU32)
+      (privateVectorLength := privateVectorLength)
   let [moduleText, rootText, output, certificate, reference] := args
     | throw (IO.userError "usage: ExportAeneasScalar.lean MODULE ROOT OUTPUT.json CERTIFICATE.lean BYTE_REFERENCE")
   unless validName moduleText && validName rootText do throw (IO.userError "invalid module/declaration callee")
