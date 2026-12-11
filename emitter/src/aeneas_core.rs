@@ -4,6 +4,8 @@ use core_ir as c;
 use serde::Deserialize;
 use serde_json::Value;
 mod host_calls;
+#[cfg(test)]
+pub(crate) mod render_replay;
 mod source_provenance;
 mod wire_shapes;
 pub(crate) use source_provenance::{SourceArtifacts, qualified_rust_path, source_profile};
@@ -697,11 +699,18 @@ impl Lower<'_> {
                 if matches!(self.features, Features::RenderReplay) =>
             {
                 let exit = mode.value()?;
-                let element: Element = serde_json::from_value(element.clone())
-                    .map_err(|_| "unsupported vector append element type")?;
-                let element = element.core();
+                let element = render_replay::parse_element(element)?;
+                let first_operand = out.len();
                 let (vector, vector_type) = self.expression(vector, &frame, &mut out)?;
                 let (value, value_type) = self.expression(item, &frame, &mut out)?;
+                if out[first_operand..].iter().any(|instruction| {
+                    !matches!(
+                        instruction.operation,
+                        c::Operation::Record { .. } | c::Operation::RecordField { .. }
+                    )
+                }) {
+                    return Err("functional render append operands require owned evaluation".into());
+                }
                 if vector_type != c::Type::Vector(element) || value_type != element.ty() {
                     return Err("functional vector append element type mismatch".into());
                 }
@@ -1137,6 +1146,8 @@ pub(crate) fn lower_program(bytes: &[u8], roots: &[String]) -> Result<crate::com
         roots,
         &mut host_calls::Linked::default(),
         Features::Scalar,
+        #[cfg(test)]
+        None,
     )
 }
 
@@ -1150,7 +1161,15 @@ pub(crate) fn lower_hosted_program(
     Vec<c::HostCapability>,
     crate::compilation::HostTargets,
 )> {
-    lower_linked_program(bytes, roots, source, authorized, Features::Hosted)
+    lower_linked_program(
+        bytes,
+        roots,
+        source,
+        authorized,
+        Features::Hosted,
+        #[cfg(test)]
+        None,
+    )
 }
 
 // The scoped mount replay uses the private renderer's typed append candidate.
@@ -1160,12 +1179,21 @@ pub(crate) fn lower_private_render_program(
     roots: &[String],
     source: &crate::llbc::Source,
     authorized: &[u8],
+    replay: &render_replay::RenderReplay<'_>,
 ) -> Result<(
     crate::compilation::Program,
     Vec<c::HostCapability>,
     crate::compilation::HostTargets,
 )> {
-    lower_linked_program(bytes, roots, source, authorized, Features::RenderReplay)
+    replay.check_inputs(bytes, roots)?;
+    lower_linked_program(
+        bytes,
+        roots,
+        source,
+        authorized,
+        Features::RenderReplay,
+        Some(replay),
+    )
 }
 
 fn lower_linked_program(
@@ -1174,6 +1202,7 @@ fn lower_linked_program(
     source: &crate::llbc::Source,
     authorized: &[u8],
     features: Features,
+    #[cfg(test)] replay: Option<&render_replay::RenderReplay<'_>>,
 ) -> Result<(
     crate::compilation::Program,
     Vec<c::HostCapability>,
@@ -1181,7 +1210,14 @@ fn lower_linked_program(
 )> {
     let doc = document(bytes)?;
     let mut linked = host_calls::link(&doc, source, authorized, roots)?;
-    let program = lower_document(&doc, roots, &mut linked, features)?;
+    let program = lower_document(
+        &doc,
+        roots,
+        &mut linked,
+        features,
+        #[cfg(test)]
+        replay,
+    )?;
     Ok((program, linked.capabilities, linked.targets))
 }
 
@@ -1199,6 +1235,7 @@ fn lower_document(
     roots: &[String],
     linked: &mut host_calls::Linked,
     features: Features,
+    #[cfg(test)] replay: Option<&render_replay::RenderReplay<'_>>,
 ) -> Result<crate::compilation::Program> {
     if doc.enums.len() > 256 {
         return Err("functional enum budget exceeded".into());
@@ -1308,7 +1345,10 @@ fn lower_document(
                 dependencies(body, remaining - 1, found, features)?;
             }
             #[cfg(test)]
-            ("vector_append", [_, _, _]) if matches!(features, Features::RenderReplay) => {}
+            ("vector_append", [_, vector, value]) if matches!(features, Features::RenderReplay) => {
+                render_replay::check_operand(vector, remaining)?;
+                render_replay::check_operand(value, remaining)?;
+            }
             ("loop", [_, _, _, body]) => dependencies(body, remaining - 1, found, features)?,
             (
                 "ret" | "done" | "str_is_empty" | "string_from_str" | "str_trim" | "string_as_str",
@@ -1342,6 +1382,10 @@ fn lower_document(
             }
         }
         index += 1;
+    }
+    #[cfg(test)]
+    if let Some(replay) = replay {
+        replay.check_reachable(doc, &order)?;
     }
     // Initial pointer-aware slice admission does not expose usize or nested
     // borrowed slices through public results/records. Direct byte-view inputs

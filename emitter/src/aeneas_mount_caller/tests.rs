@@ -1,11 +1,18 @@
 use super::*;
-use crate::aeneas_drain;
+use crate::{
+    aeneas_core::{
+        self,
+        render_replay::{AppendRole, RenderReplay},
+    },
+    aeneas_drain,
+};
 
 use backend_js::{
     CheckedExternalTargets, CheckedOwnedRecordImport, CheckedWireImport, CheckedWireTargets,
     HostImport, WireFieldTarget,
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, env, fs, path::PathBuf};
 
 #[test]
@@ -70,6 +77,10 @@ fn compose_actual_mount_caller() {
     // Runtime diagnostic through the real private extractor output. The ordinary
     // source-profile/public entry point must continue to refuse this envelope.
     let private = read("AENEAS_MOUNT_PRIVATE_IR");
+    assert_eq!(
+        format!("{:x}", Sha256::digest(&private)),
+        "96da17cbf960515cd0a7fb749264c1c62bcd27c4e7943ad399808921b4a59e8f"
+    );
     let raw: Value = serde_json::from_slice(&private).unwrap();
     let mut doc = raw["private_aeneas_result"].clone();
     let roots = [
@@ -97,33 +108,124 @@ fn compose_actual_mount_caller() {
         crate::aeneas_core::lower_hosted_program(&document, &roots, &source, &bindings).err(),
         Some("unsupported Aeneas result/effect node".into())
     );
-    let mut wrong_vector = doc.clone();
-    let function = wrong_vector["functions"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|func| func["name"] == "TodoMvcModel.todo.snapshot_loop")
-        .unwrap();
-    fn change_append(node: &mut Value) -> bool {
-        let Some(parts) = node.as_array_mut() else {
-            return false;
-        };
-        if parts.first().and_then(Value::as_str) == Some("vector_append") {
-            parts[1] = json!({"record": 2});
-            return true;
-        }
-        parts.iter_mut().any(change_append)
-    }
-    assert!(change_append(&mut function["body"]));
     assert_eq!(
-        crate::aeneas_core::lower_private_render_program(
-            &serde_json::to_vec(&wrong_vector).unwrap(),
-            &roots,
-            &source,
-            &bindings
-        )
-        .err(),
-        Some("functional vector append element type mismatch".into())
+        aeneas_core::source_profile(
+            &document,
+            Some(&aeneas_core::SourceArtifacts {
+                module_name: "TodoDomLinked".into(),
+                llbc: String::from_utf8(llbc.clone()).unwrap(),
+                lean_module: String::from_utf8(lean.clone()).unwrap(),
+            })
+        ),
+        Ok(c::PointerWidth::Bits64),
+    );
+    let roles = [
+        AppendRole {
+            initializer: "TodoMvcModel.todo.view",
+            owner: "TodoMvcModel.todo.view_loop",
+            element: "TodoMvcModel.todo.Task",
+            arity: 4,
+        },
+        AppendRole {
+            initializer: "TodoMvcModel.todo.snapshot",
+            owner: "TodoMvcModel.todo.snapshot_loop",
+            element: "TodoMvcModel.todo.SavedTask",
+            arity: 3,
+        },
+    ];
+    let replay = RenderReplay {
+        original: &document,
+        roots: &roots,
+        roles: &roles,
+    };
+    let lower = |candidate: &[u8], roots: &[String], replay: &RenderReplay<'_>| {
+        aeneas_core::lower_private_render_program(candidate, roots, &source, &bindings, replay)
+    };
+    let control = |candidate: &Value, expected| {
+        let bytes = serde_json::to_vec(candidate).unwrap();
+        // These deliberately forged documents are their own references only to
+        // exercise structural refusals after the exact-byte check.
+        let replay = RenderReplay {
+            original: &bytes,
+            ..replay
+        };
+        assert_eq!(
+            lower(&bytes, &roots, &replay).err().as_deref(),
+            Some(expected)
+        );
+    };
+    let alter = |function: &str, tag: &str, change: fn(&mut [Value])| {
+        let mut candidate = doc.clone();
+        let function = candidate["functions"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|entry| entry["name"] == function)
+            .unwrap();
+        fn update(node: &mut Value, tag: &str, change: fn(&mut [Value])) -> bool {
+            let Some(parts) = node.as_array_mut() else {
+                return false;
+            };
+            if parts.first().and_then(Value::as_str) == Some(tag) {
+                change(parts);
+                return true;
+            }
+            parts.iter_mut().any(|part| update(part, tag, change))
+        }
+        assert!(update(&mut function["body"], tag, change));
+        candidate
+    };
+    let owner = roles[1].owner;
+    let wrong_role = alter(owner, "vector_append", |node| {
+        node[1] = json!({"record": 2})
+    });
+    let changed_bytes = serde_json::to_vec(&wrong_role).unwrap();
+    assert_eq!(
+        lower(&changed_bytes, &roots, &replay).err().as_deref(),
+        Some("functional render replay differs from its exact source IR bytes")
+    );
+    control(
+        &wrong_role,
+        "functional vector append differs from its nominal element role",
+    );
+    control(
+        &alter(owner, "vector_append", |node| node[3] = json!(["local", 0])),
+        "functional vector append element type mismatch",
+    );
+    let expected_operand =
+        "functional append operand must be an already evaluated local or owned record projection";
+    control(
+        &alter(owner, "vector_append", |node| {
+            node[2] = json!(["call", "TodoMvcModel.todo.task_copy", [["local", 0]]]);
+        }),
+        expected_operand,
+    );
+    control(
+        &alter(owner, "vector_append", |node| {
+            node[3][2][2] = json!(["call", "TodoMvcModel.todo.snapshot_version", []]);
+        }),
+        expected_operand,
+    );
+    control(
+        &alter(roles[1].initializer, "call", |node| {
+            node[2][2] = json!(["literal", u32::MAX])
+        }),
+        "functional render loop requires its original empty initializer and zero cursor",
+    );
+    let direct_roots = [owner.to_owned()];
+    assert_eq!(
+        lower(&document, &direct_roots, &replay).err().as_deref(),
+        Some("functional render replay differs from its original helper roots")
+    );
+    let direct_replay = RenderReplay {
+        roots: &direct_roots,
+        ..replay
+    };
+    assert_eq!(
+        lower(&document, &direct_roots, &direct_replay)
+            .err()
+            .as_deref(),
+        Some("functional render append requires its private initializer role")
     );
     let product_ids = doc["records"]
         .as_array()
@@ -155,26 +257,7 @@ fn compose_actual_mount_caller() {
         .map(|(i, name)| (name.clone(), c::FunctionId(i)))
         .collect::<BTreeMap<_, _>>();
     let registry = || {
-        let (program, capabilities, targets) =
-            crate::aeneas_core::lower_private_render_program(&document, &roots, &source, &bindings)
-                .unwrap_or_else(|error| {
-                    let results = roots
-                        .iter()
-                        .map(|root| {
-                            (
-                                root.as_str(),
-                                crate::aeneas_core::lower_private_render_program(
-                                    &document,
-                                    std::slice::from_ref(root),
-                                    &source,
-                                    &bindings,
-                                )
-                                .err(),
-                            )
-                        })
-                        .collect::<Vec<_>>();
-                    panic!("actual mount helper graph: {error} {results:?}")
-                });
+        let (program, capabilities, targets) = lower(&document, &roots, &replay).unwrap();
         Registry {
             program,
             capabilities,
