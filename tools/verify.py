@@ -183,6 +183,16 @@ def emit_fixture(name, bundle, rust_env, temp):
     return output
 
 
+@timed("signed and float scalars")
+def verify_signed_float(bundle, rust_env, temp):
+    output = emit_fixture("signed_float", bundle, rust_env, temp)
+    native = temp / "signed-float-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/signed_float_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/signed_float.mjs", native, output])
+
+
 @timed("branching")
 def verify_branching(bundle, rust_env, temp):
     output = emit_fixture("branching", bundle, rust_env, temp)
@@ -576,6 +586,7 @@ def verify_all(args):
         with TIMINGS.stage("call integration"):
             verify_calls(ROOT, bundle, native_env, temp)
         verify_branching(bundle, native_env, temp)
+        verify_signed_float(bundle, native_env, temp)
         verify_scanner(bundle, native_env, temp)
         typed_host = extract_fixture("typed_host", bundle, native_env, temp)
         with TIMINGS.stage("typed host integration"):
@@ -586,7 +597,7 @@ def verify_all(args):
         verify_todo(bundle, native_env, temp)
         verify_rejection("unsupported", "remainder: unsupported rvalue: BinaryOp",
                          bundle, native_env, temp)
-        verify_rejection("unsupported_match", "signed_match: unsupported LLBC shape: unknown variant `Signed`",
+        verify_rejection("unsupported_match", "signed_match: public inputs must be u32, i32, f64 or bool",
                          bundle, native_env, temp)
         verify_rejection("owned_drop", "trait implementations are outside the owned collection subset",
                          bundle, native_env, temp, "todo-bindings.json")
