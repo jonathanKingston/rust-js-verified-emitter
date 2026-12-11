@@ -114,6 +114,7 @@ const capabilities = {
   htmlElement: id => get(id, HTMLElement),
   input,
   tokenList: id => get(id, DOMTokenList),
+  storage: id => get(id, Storage),
   nodeList: id => get(id, NodeList),
   htmlCollection: id => get(id, HTMLCollection),
   domRect: id => get(id, DOMRect),

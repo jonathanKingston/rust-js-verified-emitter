@@ -130,6 +130,10 @@ unsafe extern "Rust" {
     safe fn dom_mouse_shift_key(event: u32) -> bool;
     safe fn dom_mouse_alt_key(event: u32) -> bool;
     safe fn dom_mouse_meta_key(event: u32) -> bool;
+    safe fn dom_local_storage() -> Result<u32, DomError>;
+    safe fn dom_storage_get_item(storage: u32, key: &str) -> Result<Option<String>, DomError>;
+    safe fn dom_storage_set_item(storage: u32, key: &str, value: &str) -> Result<(), DomError>;
+    safe fn dom_storage_remove_item(storage: u32, key: &str) -> Result<(), DomError>;
     safe fn dom_keyboard_event(event: u32) -> u32;
     safe fn dom_mouse_event(event: u32) -> u32;
     safe fn dom_text_eq(left: &str, right: &str) -> bool;
@@ -168,6 +172,13 @@ pub fn get_element_by_id(element_id: &str) -> Option<Element> {
 
 pub fn hash() -> Result<String, DomError> {
     dom_hash()
+}
+
+pub fn local_storage() -> Result<Option<Storage>, DomError> {
+    match dom_local_storage() {
+        Ok(raw) => Ok(optional_storage(raw)),
+        Err(error) => Err(error),
+    }
 }
 
 pub fn text_eq(left: &str, right: &str) -> bool {
@@ -656,6 +667,20 @@ impl DomTokenList {
 
     pub fn get(&self, index: u32) -> Option<String> {
         dom_token_list_item(self.raw, index)
+    }
+}
+
+impl Storage {
+    pub fn get_item(&self, key: &str) -> Result<Option<String>, DomError> {
+        dom_storage_get_item(self.raw, key)
+    }
+
+    pub fn set_item(&self, key: &str, value: &str) -> Result<(), DomError> {
+        dom_storage_set_item(self.raw, key, value)
+    }
+
+    pub fn remove_item(&self, key: &str) -> Result<(), DomError> {
+        dom_storage_remove_item(self.raw, key)
     }
 }
 

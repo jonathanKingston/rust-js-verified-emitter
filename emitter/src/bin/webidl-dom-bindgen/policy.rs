@@ -737,6 +737,39 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
             },
         )?;
     }
+
+    // Window.localStorage throws a SecurityError for opaque origins. web-sys
+    // returns `Result<Option<Storage>, _>`, so js-dom does too.
+    select(
+        Direct(Window),
+        "localStorage",
+        Read,
+        Overrides {
+            result: ResultPolicy::Nullable,
+            throws: true,
+            ..DEFAULT
+        },
+    )?;
+    // Storage operations throw QuotaExceededError (setItem) and SecurityError.
+    const KEY: &[&str] = &["key"];
+    for (member, abi_name, argument_names) in [
+        ("getItem", "dom_storage_get_item", KEY),
+        ("setItem", "dom_storage_set_item", &["key", "value"]),
+        ("removeItem", "dom_storage_remove_item", KEY),
+    ] {
+        select(
+            Direct(Storage),
+            member,
+            Method,
+            Overrides {
+                abi_name: Some(abi_name),
+                argument_names,
+                throws: true,
+                ..DEFAULT
+            },
+        )?;
+    }
+
     bindings.push(table::resolve_event_cast(idl, "KeyboardEvent")?);
     bindings.push(table::resolve_event_cast(idl, "MouseEvent")?);
     bindings.push(Binding::new(

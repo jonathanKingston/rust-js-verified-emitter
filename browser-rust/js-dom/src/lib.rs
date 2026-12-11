@@ -34,6 +34,12 @@ pub struct DomTokenList {
     raw: u32,
 }
 
+/// A `Storage` area such as `local_storage()`, valid within the current browser
+/// callback.
+pub struct Storage {
+    raw: u32,
+}
+
 /// A static `NodeList`, such as the one `query_selector_all` returns, valid
 /// within the current browser callback. Read it by index with `item` or `get`.
 pub struct NodeList {
@@ -71,6 +77,14 @@ fn optional_mouse_event(raw: u32) -> Option<MouseEvent> {
         None
     } else {
         Some(MouseEvent { raw })
+    }
+}
+
+fn optional_storage(raw: u32) -> Option<Storage> {
+    if raw == 0 {
+        None
+    } else {
+        Some(Storage { raw })
     }
 }
 

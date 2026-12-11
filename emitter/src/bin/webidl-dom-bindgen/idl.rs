@@ -269,12 +269,12 @@ impl<'a> Candidate<'_, 'a> {
 
     fn signature(self) -> Result<Signature<'a>, String> {
         match self {
+            // A named getter, setter or deleter such as `Storage.getItem` is
+            // also an ordinary operation under its own name.
             Self::Interface(InterfaceMember::Operation(op))
-                // A named indexed getter such as `NodeList.item` is also an
-                // ordinary operation under its own name.
                 if op.modifier.is_none()
                     && op.identifier.is_some()
-                    && matches!(op.special, None | Some(Special::Getter(_))) =>
+                    && !matches!(op.special, Some(Special::LegacyCaller(_))) =>
             {
                 Ok(method(&op.args.body, &op.return_type))
             }
