@@ -323,7 +323,10 @@ pub(crate) fn check_body(source: &l::Source, callee: l::Id) -> Result<Schedule> 
     })
 }
 
-fn count_statement_ids(value: &Value, counts: &mut std::collections::BTreeMap<u64, usize>) {
+pub(super) fn count_statement_ids(
+    value: &Value,
+    counts: &mut std::collections::BTreeMap<u64, usize>,
+) {
     match value {
         Value::Object(fields) => {
             if fields.contains_key("kind")

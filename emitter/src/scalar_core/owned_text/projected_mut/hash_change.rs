@@ -3,6 +3,8 @@
 use super::*;
 use crate::scalar_core::{RecordContext, dispatch_prefix, fieldless_enums, vectors};
 
+pub(crate) mod apply;
+
 const SHAPE: &str =
     "route dispatch requires a distinct option write, mutable capture and readonly parent call";
 
