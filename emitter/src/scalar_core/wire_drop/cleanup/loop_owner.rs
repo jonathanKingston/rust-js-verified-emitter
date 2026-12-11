@@ -92,11 +92,32 @@ pub(super) fn borrows(
     (excluded, reservations)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ownership {
+    Occupied,
+    Vacant,
+    Unknown,
+}
+
+fn meet(join: &mut Option<Ownership>, incoming: Ownership) {
+    *join = Some(match *join {
+        None => incoming,
+        Some(previous) if previous == incoming => previous,
+        Some(_) => Ownership::Unknown,
+    });
+}
+
+pub(super) struct Proof {
+    pub(super) cleanup: Cleanup,
+    pub(super) occupied_exit: bool,
+}
+
 struct Loop<'a, 'scope, 'source> {
     witness: &'a Witness<'scope, 'source>,
     owner: l::Id,
     valid: bool,
     has_backedge: bool,
+    exits: Option<Ownership>,
     cleanup: Cleanup,
 }
 
@@ -105,30 +126,38 @@ pub(super) fn prove(
     raw: &Value,
     witness: &Witness<'_, '_>,
     owner: l::Id,
-) -> Result<Option<Cleanup>> {
+) -> Result<Option<Proof>> {
     let mut proof = Loop {
         witness,
         owner,
         valid: true,
         has_backedge: false,
+        exits: None,
         cleanup: Cleanup::default(),
     };
-    if let Some(alive) = proof.path(body, raw, true)? {
-        proof.backedge(alive);
+    if let Some(state) = proof.path(body, raw, Ownership::Occupied)? {
+        proof.backedge(state);
     }
-    Ok((proof.valid && proof.has_backedge).then_some(proof.cleanup))
+    Ok((proof.valid && proof.has_backedge).then_some(Proof {
+        cleanup: proof.cleanup,
+        occupied_exit: proof.exits == Some(Ownership::Occupied),
+    }))
 }
 
 impl Loop<'_, '_, '_> {
-    fn backedge(&mut self, alive: bool) {
-        self.valid &= alive;
+    fn backedge(&mut self, state: Ownership) {
+        self.valid &= state == Ownership::Occupied;
         self.has_backedge = true;
     }
 
-    // The owner flag only loses occupancy. A successful one-iteration check
-    // therefore supplies the same occupied local at every normal backedge.
-    // Return branches contribute nothing to the ordinary join.
-    fn path(&mut self, block: &l::Block, raw: &Value, mut alive: bool) -> Result<Option<bool>> {
+    // Ownership cannot be regained within the checked loop. A successful
+    // iteration supplies the same occupied local at every normal backedge.
+    fn path(
+        &mut self,
+        block: &l::Block,
+        raw: &Value,
+        mut state: Ownership,
+    ) -> Result<Option<Ownership>> {
         let originals = raw["statements"]
             .as_array()
             .ok_or("missing original loop cleanup scope")?;
@@ -137,33 +166,41 @@ impl Loop<'_, '_, '_> {
         }
         let owner = self.owner;
         let touches = |value: &Value| local_place_occurrences(value, owner) != 0;
-        for (statement, original) in block.statements.iter().zip(originals) {
+        let forget = |state, value| {
+            if touches(value) {
+                Ownership::Unknown
+            } else {
+                state
+            }
+        };
+        for (position, (statement, original)) in block.statements.iter().zip(originals).enumerate()
+        {
             match &statement.kind {
                 l::StatementKind::Switch(switch) => {
                     let original = &original["kind"]["Switch"];
-                    let entry = alive && !touches(&original["data"]);
-                    let mut fallthrough: Option<bool> = None;
+                    let entry = forget(state, &original["data"]);
+                    let mut fallthrough = None;
                     for (index, branch) in switch.branches.iter().enumerate() {
                         if let Some(after) =
                             self.path(branch, &original["branches"][index], entry)?
                         {
-                            fallthrough = Some(fallthrough.unwrap_or(true) && after);
+                            meet(&mut fallthrough, after);
                         }
                     }
                     let Some(merged) = fallthrough else {
                         return Ok(None);
                     };
-                    alive = merged;
+                    state = merged;
                 }
                 l::StatementKind::Continue(0) => {
-                    self.backedge(alive);
+                    self.backedge(state);
                     return Ok(None);
                 }
-                l::StatementKind::Break(0)
-                | l::StatementKind::Return
-                | l::StatementKind::Panic(_) => {
+                l::StatementKind::Break(0) => {
+                    meet(&mut self.exits, state);
                     return Ok(None);
                 }
+                l::StatementKind::Return | l::StatementKind::Panic(_) => return Ok(None),
                 l::StatementKind::Break(_)
                 | l::StatementKind::Continue(_)
                 | l::StatementKind::Loop(_) => {
@@ -171,41 +208,104 @@ impl Loop<'_, '_, '_> {
                     return Ok(None);
                 }
                 l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id) => {
-                    alive &= *id != self.owner;
+                    if *id == owner {
+                        state = Ownership::Unknown;
+                    }
                 }
                 l::StatementKind::Borrowck(l::Borrowck::FakeRead(_)) => {}
                 l::StatementKind::Call(call) => {
                     let original = &original["kind"]["Call"];
-                    alive &= !touches(&original["call"]);
-                    if alive {
+                    state = forget(state, &original["call"]);
+                    if state == Ownership::Occupied {
                         self.cleanup.record(
                             call,
                             self.witness,
-                            &BTreeMap::from([(self.owner, Allocation::Initialized)]),
+                            &BTreeMap::from([(owner, Allocation::Initialized(None))]),
                             true,
                         )?;
                     }
-                    alive &= !touches(&original["dest"]);
+                    state = forget(state, &original["dest"]);
                 }
                 l::StatementKind::Drop { .. } => {
-                    // The destructor may unwind through this owner. Its
-                    // normal edge touches only the explicitly dropped place.
-                    alive &= !touches(&original["kind"]["Drop"]["place"]);
-                }
-                l::StatementKind::Assign(..) => {
-                    let site = ptr::from_ref(statement);
-                    if alive
-                        && let Some(reservation) = self.witness.reservations.get(&site)
-                        && reservation.owner == self.owner
+                    if state != Ownership::Unknown
+                        && self.cleanup.normal_drop(statement, self.witness, owner)?
                     {
-                        self.cleanup.loop_pushes.insert(site, reservation.push);
+                        state = Ownership::Vacant;
                     } else {
-                        alive &= !touches(original);
+                        // A nested exceptional edge does not move this owner.
+                        state = forget(state, &original["kind"]["Drop"]["place"]);
                     }
                 }
-                _ => alive &= !touches(original),
+                l::StatementKind::Assign(destination, value) => {
+                    let site = ptr::from_ref(statement);
+                    if state == Ownership::Occupied
+                        && let Some(reservation) = self.witness.reservations.get(&site)
+                        && reservation.owner == owner
+                    {
+                        self.cleanup.loop_pushes.insert(site, reservation.push);
+                        if let Some(append) = super::append_release::check(
+                            block,
+                            originals,
+                            position,
+                            reservation.push,
+                            self.witness,
+                            owner,
+                        )? {
+                            self.cleanup
+                                .quiet_calls
+                                .insert(ptr::from_ref(append.append));
+                            self.cleanup
+                                .quiet_drops
+                                .insert(ptr::from_ref(append.drop_title));
+                            self.cleanup
+                                .owned_member_moves
+                                .insert(ptr::from_ref(append.aggregate), append.moved_title);
+                        }
+                    } else if state == Ownership::Occupied
+                        && self.move_to_return(destination, value)
+                    {
+                        state = Ownership::Vacant;
+                    } else if state == Ownership::Occupied
+                        && self.scalar_field_write(destination, value)
+                        && !touches(&original["kind"]["Assign"][1])
+                    {
+                        // Writing one checked scalar field does not move the product.
+                    } else {
+                        state = forget(state, original);
+                    }
+                }
+                _ => state = forget(state, original),
             }
         }
-        Ok(Some(alive))
+        Ok(Some(state))
+    }
+
+    fn move_to_return(&self, destination: &l::Place, value: &l::Rvalue) -> bool {
+        matches!((self.witness.local_type(destination), value),
+            (Some((0, returned)), l::Rvalue::Use(l::Operand::Move(place), mode))
+                if mode == "Yes" && self.witness.local_type(place) == Some((self.owner, returned)))
+    }
+
+    fn scalar_field_write(&self, destination: &l::Place, value: &l::Rvalue) -> bool {
+        let l::PlaceKind::Projection(base, l::Projection::Field(None, field)) = &destination.kind
+        else {
+            return false;
+        };
+        let Some((owner, nominal)) = self.witness.local_type(base) else {
+            return false;
+        };
+        let u32_type = |ty: &l::Type| {
+            matches!(ty,
+            l::Type::Scalar(l::Scalar::Integer(l::IntegerType::Unsigned(width))) if width == "U32")
+        };
+        owner == self.owner
+            && u32_type(destination.ty.get())
+            && self
+                .witness
+                .records
+                .wire_releases
+                .field(nominal.id, *field)
+                .is_some_and(u32_type)
+            && matches!(value, l::Rvalue::Use(_, mode) if mode == "Yes")
     }
 }

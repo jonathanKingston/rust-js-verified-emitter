@@ -223,8 +223,10 @@ impl Plan {
                 storage,
             )?;
         }
-        plan.calls
-            .extend(super::wire_drop::Cleanup::build(body, raw, records)?.into_text_calls());
+        let (calls, drops) =
+            super::wire_drop::Cleanup::build(body, raw, records)?.into_quiet_sites();
+        plan.calls.extend(calls);
+        plan.drops.extend(drops);
         Ok(plan)
     }
 

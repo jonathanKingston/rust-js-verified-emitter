@@ -371,6 +371,38 @@ fn retained_restore_retires_its_live_private_accumulator_on_wire_exceptions() {
         .expect("occupied private Model on the original wire index unwind");
     let wire =
         crate::scalar_core::wire_drop::Cleanup::build(&body, &restore.body, &records).unwrap();
+    fn sites<'a>(
+        body: &'a l::Block,
+        original: &Json,
+        output: &mut std::collections::BTreeMap<u64, &'a l::Statement>,
+    ) {
+        for (statement, raw) in body
+            .statements
+            .iter()
+            .zip(original["statements"].as_array().unwrap())
+        {
+            output.insert(raw["id"].as_u64().unwrap(), statement);
+            match &statement.kind {
+                l::StatementKind::Switch(switch) => {
+                    for (index, branch) in switch.branches.iter().enumerate() {
+                        sites(branch, &raw["kind"]["Switch"]["branches"][index], output);
+                    }
+                }
+                l::StatementKind::Loop(block) => sites(block, &raw["kind"]["Loop"], output),
+                _ => {}
+            }
+        }
+    }
+    let mut authenticated = std::collections::BTreeMap::new();
+    sites(
+        &body.body,
+        &restore.body["Structured"]["body"],
+        &mut authenticated,
+    );
+    for id in [3284, 3433, 3494] {
+        assert!(wire.drops(authenticated[&id]), "drop s{id}");
+    }
+    assert_eq!(wire.owned_member_move(authenticated[&3418]), Some(37));
     let cleanup = super::optional_drops::Plan::build(&body, &restore.body, &records, None).unwrap();
     fn collect<'a>(
         block: &'a l::Block,
@@ -417,13 +449,15 @@ fn retained_restore_retires_its_live_private_accumulator_on_wire_exceptions() {
         }
     }
     assert_eq!(observations, [159, 170]);
-    assert_eq!(checked, [143, 166, 167, 165]);
+    assert_eq!(checked, [143, 166, 167, 165, 156, 113]);
 
     const LOOP: &str = concat!(
         "/Structured/body/statements/8/kind/Switch/branches/1/statements/6",
         "/kind/Switch/branches/1/statements/12/kind/Loop/statements"
     );
     const REFUSAL: &str = "wire Vec::index refuses unwind effects";
+    const APPEND_RELEASE: &str =
+        "private loop append requires ordered allocation-only element and owner cleanup";
     type Control = (&'static str, fn(&mut Vec<Json>));
     fn row(rows: &mut [Json], id: u64) -> &mut Json {
         rows.iter_mut().find(|row| row["id"] == id).unwrap()
@@ -473,6 +507,34 @@ fn retained_restore_retires_its_live_private_accumulator_on_wire_exceptions() {
             dropped_model(rows)["on_unwind"]["statements"][2]["kind"]["UnwindTerminate"][1]["id"] =
                 json!(7000);
         }),
+        (APPEND_RELEASE, |rows| {
+            row(rows, 3451)["kind"]["Call"]["on_unwind"]["statements"]
+                .as_array_mut()
+                .unwrap()
+                .swap(0, 1);
+        }),
+        (APPEND_RELEASE, |rows| {
+            row(rows, 3433)["kind"]["Drop"]["on_unwind"]["statements"]
+                .as_array_mut()
+                .unwrap()
+                .swap(0, 1);
+        }),
+        (APPEND_RELEASE, |rows| {
+            row(rows, 3416)["kind"]["Call"]["call"]["func"]["Regular"]["kind"]["Fun"] = json!(7000);
+        }),
+        (APPEND_RELEASE, |rows| {
+            let drop = rows.iter().position(|row| row["id"] == 3433).unwrap();
+            rows.insert(drop, json!({"id":7000,"kind":{"StorageDead":34}}));
+        }),
+        (APPEND_RELEASE, |rows| {
+            rows.retain(|row| row["id"] != 3452);
+        }),
+        (
+            "wire release requires exact generated drop instantiation",
+            |rows| {
+                row(rows, 3433)["kind"]["Drop"]["fn_ptr"]["kind"]["Fun"] = json!(7000);
+            },
+        ),
     ];
     for (index, (diagnostic, change)) in controls.iter().enumerate() {
         let mut original = restore.body.clone();
@@ -497,5 +559,42 @@ fn retained_restore_retires_its_live_private_accumulator_on_wire_exceptions() {
                     .all(|reservation| wire.loop_push(reservation).is_none())
             );
         }
+    }
+
+    for lost in [3284, 3494] {
+        let mut original = restore.body.clone();
+        let loop_rows = original.pointer_mut(LOOP).unwrap().as_array_mut().unwrap();
+        if lost == 3284 {
+            let branch = &mut row(loop_rows, 3290)["kind"]["Switch"]["branches"][1]["statements"];
+            row(branch.as_array_mut().unwrap(), 3277)["kind"]["Assign"][1]["Use"][1] = json!("No");
+        } else {
+            let branches = row(loop_rows, 3357)["kind"]["Switch"]["branches"]
+                .as_array_mut()
+                .unwrap();
+            let branch = branches
+                .iter_mut()
+                .find_map(|branch| {
+                    let statements = branch["statements"].as_array_mut()?;
+                    let exit = statements.iter().position(|row| row["id"] == 3356)?;
+                    Some((statements, exit))
+                })
+                .unwrap();
+            branch
+                .0
+                .insert(branch.1, json!({"id":7000,"kind":{"StorageDead":7}}));
+        }
+        let l::Body::Structured(body) = serde_json::from_value(original.clone()).unwrap() else {
+            panic!("structured terminal cleanup control");
+        };
+        let wire =
+            crate::scalar_core::wire_drop::Cleanup::build(&body, &original, &records).unwrap();
+        let mut authenticated = std::collections::BTreeMap::new();
+        sites(
+            &body.body,
+            &original["Structured"]["body"],
+            &mut authenticated,
+        );
+        assert!(!wire.drops(authenticated[&lost]));
+        assert!(wire.drops(authenticated[&3433]));
     }
 }

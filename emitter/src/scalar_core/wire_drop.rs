@@ -9,7 +9,7 @@ mod cleanup;
 pub(crate) use cleanup::Cleanup;
 
 #[derive(Default)]
-pub(crate) struct Releases(BTreeMap<l::Id, Result<Release>>);
+pub(crate) struct Releases(BTreeMap<l::Id, Result<Release>>, Option<l::Id>);
 
 struct Release {
     glue: l::Id,
@@ -67,6 +67,7 @@ impl Releases {
                     (id, release)
                 })
                 .collect(),
+            records.owned_text.standard_destructor(source).ok(),
         )
     }
 
@@ -82,6 +83,10 @@ impl Releases {
             .fields
             .get(index)
             .map(l::Untagged::get)
+    }
+
+    fn string_destructor(&self) -> Option<l::Id> {
+        self.1
     }
 
     pub(crate) fn accepts(
