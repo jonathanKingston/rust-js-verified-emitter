@@ -471,18 +471,34 @@ try {
   }), (state, action, event) => {
     deliveredActions.push(action);
     if (action === 1) {
+      equal(dom.dom_keyboard_event(event), event);
       equal(dom.dom_key(event), "Ω");
+      equal(dom.dom_code(event), "KeyW");
+      equal(dom.dom_repeat(event), true);
+      equal(dom.dom_is_composing(event), false);
+      equal(dom.dom_ctrl_key(event), false);
+      equal(dom.dom_shift_key(event), true);
+      equal(dom.dom_alt_key(event), true);
+      equal(dom.dom_meta_key(event), false);
+      equal(dom.dom_bubbles(event), true);
+      equal(dom.dom_cancelable(event), true);
+      equal(dom.dom_default_prevented(event), false);
       equal(dom.dom_event_type(event), "keydown");
       equal(dom_value(dom.dom_target(event)), "form 🦀");
       equal(dom_value(dom.dom_current_target(event)), "form 🦀");
       dom.dom_stop_propagation(event);
+      dom.dom_stop_immediate_propagation(event);
       equal(dom.dom_get_id(ok(dom.dom_closest(event, "#idl-fixture"))), 42);
       equal(ok(dom.dom_closest(event, "#missing")), 0);
       equal(err(dom.dom_closest(event, "[")), "SyntaxError");
       dom.dom_prevent_default(event);
+      equal(dom.dom_default_prevented(event), true);
       dom.dom_unlisten(state.keyListener);
     } else {
       equal(ok(dom.dom_closest(event, "#idl-fixture")), 0);
+      equal(dom.dom_keyboard_event(event), 0);
+      equal(dom.dom_bubbles(event), false);
+      equal(dom.dom_cancelable(event), false);
       equal(dom.dom_event_type(event), "js-dom-test");
       equal(dom.dom_target(event), 0);
       equal(dom.dom_current_target(event), 0);
@@ -490,13 +506,20 @@ try {
     }
   }, () => {});
   let bubbled = 0;
+  let sameTarget = 0;
   fixture.addEventListener("keydown", () => { bubbled += 1; });
-  const keyboard = new KeyboardEvent("keydown", { key: "Ω", bubbles: true, cancelable: true });
+  fixture.firstElementChild.addEventListener("keydown", () => { sameTarget += 1; });
+  const keyboard = new KeyboardEvent("keydown", {
+    key: "Ω", code: "KeyW", repeat: true, shiftKey: true, altKey: true,
+    bubbles: true, cancelable: true,
+  });
   equal(fixture.firstElementChild.dispatchEvent(keyboard), false);
   equal(keyboard.defaultPrevented, true);
   equal(bubbled, 0);
+  equal(sameTarget, 0);
   fixture.firstElementChild.dispatchEvent(new KeyboardEvent("keydown", { key: "x", bubbles: true }));
   equal(bubbled, 1);
+  equal(sameTarget, 1);
   window.dispatchEvent(new Event("js-dom-test"));
   window.dispatchEvent(new Event("js-dom-test"));
   equal(deliveredActions.join(","), "1,2");

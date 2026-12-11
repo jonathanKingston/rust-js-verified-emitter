@@ -31,6 +31,7 @@ impl Target {
             Self::Direct(Receiver::NodeList) => (Scope::NodeList, Some("list")),
             Self::Direct(Receiver::HtmlCollection) => (Scope::HtmlCollection, Some("collection")),
             Self::Direct(_) => (Scope::Element, Some("node")),
+            Self::KeyboardEvent => (Scope::KeyboardEvent, Some("event")),
             _ => (Scope::Event, Some("event")),
         }
     }
@@ -60,7 +61,7 @@ impl Target {
                 ResultPolicy::ElementTarget => Plan::EventElement(member),
                 _ => Plan::EventRead(member),
             }),
-            (Self::KeyboardEvent, Access::Read) => Ok(Plan::Key(member)),
+            (Self::KeyboardEvent, Access::Read) => Ok(Plan::KeyboardRead(member)),
             (Self::WindowLocation, Access::Read) => Ok(Plan::Hash(member)),
             _ => Err(format!(
                 "unsupported dispatch for {}.{member}",
@@ -129,6 +130,27 @@ pub fn resolve(
     let signature = idl.member(interface, member)?.signature;
     resolve_member(target, member, access, &policy, signature)
         .map_err(|error| format!("{interface}.{member}: {error}"))
+}
+
+/// Narrow `Event` handles to `interface`, which must inherit from Event. The
+/// wrapper is web-sys `dyn_ref::<Interface>()` without the generic cast trait.
+pub fn resolve_event_cast(idl: &Idl<'_>, interface: &'static str) -> Result<Binding, String> {
+    if interface == "Event" || !idl.inherits(interface, "Event")? {
+        return Err(format!("{interface} is not an Event subinterface"));
+    }
+    let result = match interface {
+        "KeyboardEvent" => Rust::MaybeKeyboardEvent,
+        _ => return Err(format!("{interface} has no js-dom handle type")),
+    };
+    let name = snake_case(interface);
+    Ok(Binding::new(
+        &format!("dyn_ref_{name}"),
+        Some(&format!("dom_{name}")),
+        Scope::Event,
+        vec![("event".into(), Rust::U32)],
+        result,
+        Plan::EventCast(interface),
+    ))
 }
 
 /// Project a native EventTarget pair onto js-dom's action codes and owned handles.
@@ -423,6 +445,29 @@ mod tests {
                 "the pair accepted {after}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn event_cast_requires_an_event_subinterface() -> Result<(), Box<dyn std::error::Error>> {
+        let idl = Idl::parse(&[(
+            "events.idl",
+            "interface Event {};
+             interface UIEvent : Event {};
+             interface KeyboardEvent : UIEvent {};",
+        )])?;
+        let cast = resolve_event_cast(&idl, "KeyboardEvent")?;
+        assert_eq!(cast.symbol, "dom_keyboard_event");
+        assert!(bindings::rust(&[cast]).contains(
+            "pub fn dyn_ref_keyboard_event(&self) -> Option<KeyboardEvent> {\n        optional_keyboard_event(dom_keyboard_event(self.raw))"
+        ));
+        assert!(resolve_event_cast(&idl, "Event").is_err());
+
+        let detached = Idl::parse(&[(
+            "events.idl",
+            "interface Event {}; interface KeyboardEvent {};",
+        )])?;
+        assert!(resolve_event_cast(&detached, "KeyboardEvent").is_err());
         Ok(())
     }
 

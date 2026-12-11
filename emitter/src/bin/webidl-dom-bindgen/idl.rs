@@ -157,6 +157,11 @@ impl<'a> Idl<'a> {
         Ok(Member { name, signature })
     }
 
+    /// Whether `interface` is `ancestor` or inherits from it.
+    pub fn inherits(&self, interface: &'a str, ancestor: &str) -> Result<bool, String> {
+        Ok(self.lineage(interface)?.contains(&ancestor))
+    }
+
     fn lineage(&self, first: &'a str) -> Result<Vec<&'a str>, String> {
         let mut lineage = Vec::new();
         let mut next = Some(first);

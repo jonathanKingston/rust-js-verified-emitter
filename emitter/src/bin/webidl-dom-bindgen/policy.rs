@@ -573,9 +573,29 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
             },
         )?;
     }
-    select(KeyboardEvent, "key", Read, DEFAULT)?;
-    select(Event, "preventDefault", Method, DEFAULT)?;
-    select(Event, "stopPropagation", Method, DEFAULT)?;
+    // Key reads live on KeyboardEvent, reached from Event by `dyn_ref_keyboard_event`.
+    for member in [
+        "key",
+        "code",
+        "repeat",
+        "isComposing",
+        "ctrlKey",
+        "shiftKey",
+        "altKey",
+        "metaKey",
+    ] {
+        select(KeyboardEvent, member, Read, DEFAULT)?;
+    }
+    for member in [
+        "preventDefault",
+        "stopPropagation",
+        "stopImmediatePropagation",
+    ] {
+        select(Event, member, Method, DEFAULT)?;
+    }
+    for member in ["bubbles", "cancelable", "defaultPrevented"] {
+        select(Event, member, Read, DEFAULT)?;
+    }
     // `type` is a Rust keyword, so the wrapper is `type_` as in web-sys.
     select(
         Event,
@@ -608,6 +628,7 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         },
     )?;
 
+    bindings.push(table::resolve_event_cast(idl, "KeyboardEvent")?);
     bindings.push(Binding::new(
         "text_eq",
         None,
