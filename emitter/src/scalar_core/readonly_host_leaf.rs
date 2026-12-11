@@ -504,6 +504,9 @@ pub(crate) fn check(
     };
     for local in &body.locals.locals {
         let ty = locals.type_of(local.ty.get(), local.index)?;
+        if ty == BOOL && !boolean_input {
+            return Err("readonly leaf type is unsupported".into());
+        }
         if matches!(ty, Type::Shared(_, region) if !matches!(region, Region::Body(id) if id < locals.region_count))
             || locals.types.insert(local.index, ty).is_some()
         {

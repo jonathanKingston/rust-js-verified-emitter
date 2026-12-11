@@ -73,6 +73,18 @@ pub(super) fn verify_fixture(input: &Value, target: &str) {
     let regions = "readonly leaf text pair requires distinct ordered regions";
     let bool_operand = "readonly leaf requires exact primitive bool Copy operand";
 
+    refuses(
+        input,
+        "notify",
+        "readonly leaf type is unsupported",
+        |decl| {
+            decl["body"]["Structured"]["locals"]["locals"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"index":7000,"ty":{"Untagged":{"Scalar":"Bool"}}}));
+        },
+    );
+
     refuses(input, "forward_text_pair", ordered, |decl| {
         let left = decl.pointer(&borrow(5)).unwrap().clone();
         *decl.pointer_mut(&borrow(7)).unwrap() = left;
