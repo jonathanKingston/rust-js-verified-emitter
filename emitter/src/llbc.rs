@@ -404,6 +404,11 @@ pub enum BinaryOp {
     Mul(Overflow),
     Div(Overflow),
     Rem(Overflow),
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl(Overflow),
+    Shr(Overflow),
 }
 
 #[derive(Deserialize)]

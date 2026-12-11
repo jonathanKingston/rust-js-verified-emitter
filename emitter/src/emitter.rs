@@ -223,6 +223,8 @@ enum Helper {
     I32,
     F64,
     I32Ops,
+    U32Ops,
+    Shift,
     FloatCast,
     Text,
     Push,
@@ -283,6 +285,27 @@ function $i32_div(left, right) {
 function $i32_rem(left, right) {
   if (right === 0 || (left === -0x80000000 && right === -1)) throw new Error("Rust panic");
   return (left % right) | 0;
+}"#
+            }
+            Self::U32Ops => {
+                r#"function $u32_mul(left, right) {
+  const product = left * right;
+  if (product > 0xffffffff) throw new Error("Rust panic");
+  return product;
+}
+function $u32_div(left, right) {
+  if (right === 0) throw new Error("Rust panic");
+  return Math.floor(left / right);
+}
+function $u32_rem(left, right) {
+  if (right === 0) throw new Error("Rust panic");
+  return left % right;
+}"#
+            }
+            Self::Shift => {
+                r#"function $shift(amount) {
+  if (amount < 0 || amount > 31) throw new Error("Rust panic");
+  return amount;
 }"#
             }
             Self::FloatCast => {
@@ -850,6 +873,38 @@ impl<'a> FunctionEmitter<'a> {
                     self.operand(right)?
                 ))
             }
+            Rvalue::BinaryOp(
+                op @ (BinaryOp::BitAnd
+                | BinaryOp::BitOr
+                | BinaryOp::BitXor
+                | BinaryOp::Shl(_)
+                | BinaryOp::Shr(_)),
+                left,
+                right,
+            ) => self.bitwise(op, left, right, target),
+            Rvalue::BinaryOp(
+                op @ (BinaryOp::Mul(Overflow::Panic)
+                | BinaryOp::Div(Overflow::Panic)
+                | BinaryOp::Rem(Overflow::Panic)),
+                left,
+                right,
+            ) if target.unsigned("U32")
+                && left.ty().unsigned("U32")
+                && right.ty().unsigned("U32") =>
+            {
+                if self.module.bindings.checked_add_only {
+                    return Err("add-only runtime requested for a non-add scalar operation".into());
+                }
+                let helper = match op {
+                    BinaryOp::Mul(_) => "$u32_mul",
+                    BinaryOp::Div(_) => "$u32_div",
+                    _ => "$u32_rem",
+                };
+                let left = self.operand(left)?;
+                let right = self.operand(right)?;
+                self.emission.helpers.insert(Helper::U32Ops);
+                Ok(format!("{helper}({left}, {right})"))
+            }
             Rvalue::BinaryOp(op, left, right)
                 if (left.ty().i32() && right.ty().i32())
                     || (left.ty().f64() && right.ty().f64()) =>
@@ -907,6 +962,14 @@ impl<'a> FunctionEmitter<'a> {
                 if target.f64() && operand.ty().f64() =>
             {
                 Ok(format!("(-{})", self.operand(operand)?))
+            }
+            Rvalue::UnaryOp(UnaryOp::Not, operand)
+                if target.unsigned("U32") && operand.ty().unsigned("U32") =>
+            {
+                Ok(format!("(~{} >>> 0)", self.operand(operand)?))
+            }
+            Rvalue::UnaryOp(UnaryOp::Not, operand) if target.i32() && operand.ty().i32() => {
+                Ok(format!("(~{})", self.operand(operand)?))
             }
             Rvalue::UnaryOp(UnaryOp::Not, operand)
                 if self.module.bindings.owned_collections
@@ -1069,6 +1132,64 @@ impl<'a> FunctionEmitter<'a> {
             BinaryOp::Div(Overflow::Panic) => format!("$i32_div({a}, {b})"),
             BinaryOp::Rem(Overflow::Panic) => format!("$i32_rem({a}, {b})"),
             _ => return Err("unsupported i32 operation".into()),
+        })
+    }
+
+    /// Bitwise operators and shifts on `u32` and `i32`. JavaScript's bitwise
+    /// operators work on 32-bit two's complement, so `u32` results are
+    /// reinterpreted with `>>> 0` and `i32` results are already exact (they
+    /// are never `-0`). A shift amount must be below the bit width, or Rust
+    /// panics with overflow checks on; `$shift` checks it before JavaScript
+    /// would mask it to its low five bits.
+    fn bitwise(
+        &mut self,
+        op: &BinaryOp,
+        left: &Operand,
+        right: &Operand,
+        target: &Type,
+    ) -> Result<String> {
+        if self.module.bindings.checked_add_only {
+            return Err("add-only runtime requested for a non-add scalar operation".into());
+        }
+        let unsigned = left.ty().unsigned("U32");
+        if !(unsigned && target.unsigned("U32") || left.ty().i32() && target.i32()) {
+            return Err("bitwise operations require u32 or i32 operands".into());
+        }
+        let a = self.operand(left)?;
+        let b = self.operand(right)?;
+        let shift = |helpers: &mut BTreeSet<Helper>, operator: &str| {
+            helpers.insert(Helper::Shift);
+            format!("({a} {operator} $shift({b}))")
+        };
+        let code = match op {
+            BinaryOp::Shl(Overflow::Panic) | BinaryOp::Shr(Overflow::Panic) => {
+                if !right.ty().unsigned("U32") && !right.ty().i32() {
+                    return Err("shift amounts must be u32 or i32".into());
+                }
+                let operator = match (op, unsigned) {
+                    (BinaryOp::Shl(_), _) => "<<",
+                    (_, true) => ">>>",
+                    (_, false) => ">>",
+                };
+                shift(&mut self.emission.helpers, operator)
+            }
+            BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => {
+                if unsigned != right.ty().unsigned("U32") || !unsigned && !right.ty().i32() {
+                    return Err("bitwise operands must have the same type".into());
+                }
+                let operator = match op {
+                    BinaryOp::BitAnd => "&",
+                    BinaryOp::BitOr => "|",
+                    _ => "^",
+                };
+                format!("({a} {operator} {b})")
+            }
+            _ => return Err("unsupported shift".into()),
+        };
+        Ok(if unsigned && !matches!(op, BinaryOp::Shr(_)) {
+            format!("({code} >>> 0)")
+        } else {
+            code
         })
     }
 

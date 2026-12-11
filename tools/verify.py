@@ -193,6 +193,16 @@ def verify_signed_float(bundle, rust_env, temp):
     run(["node", "tools/signed_float.mjs", native, output])
 
 
+@timed("remainder, bitwise and shift scalars")
+def verify_bit_ops(bundle, rust_env, temp):
+    output = emit_fixture("bit_ops", bundle, rust_env, temp)
+    native = temp / "bit-ops-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/bit_ops_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/bit_ops.mjs", native, output])
+
+
 @timed("branching")
 def verify_branching(bundle, rust_env, temp):
     output = emit_fixture("branching", bundle, rust_env, temp)
@@ -587,6 +597,7 @@ def verify_all(args):
             verify_calls(ROOT, bundle, native_env, temp)
         verify_branching(bundle, native_env, temp)
         verify_signed_float(bundle, native_env, temp)
+        verify_bit_ops(bundle, native_env, temp)
         verify_scanner(bundle, native_env, temp)
         typed_host = extract_fixture("typed_host", bundle, native_env, temp)
         with TIMINGS.stage("typed host integration"):
@@ -595,7 +606,7 @@ def verify_all(args):
         verify_try_from_enum(bundle, native_env, temp)
         verify_dom_rust_types(native_env, temp)
         verify_todo(bundle, native_env, temp)
-        verify_rejection("unsupported", "remainder: unsupported rvalue: BinaryOp",
+        verify_rejection("unsupported", 'rotate: foreign Rust call "rotate_left"',
                          bundle, native_env, temp)
         verify_rejection("unsupported_match", "signed_match: public inputs must be u32, i32, f64 or bool",
                          bundle, native_env, temp)
