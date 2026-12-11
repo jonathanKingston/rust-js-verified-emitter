@@ -98,3 +98,35 @@ fn keyword_exports_use_collision_free_private_declarations() {
         .contains(&name.as_str()))
     );
 }
+
+#[test]
+fn core_array_types_do_not_invent_public_typescript_admission() {
+    let array = Type::Array {
+        element: UInt::U32,
+        length: 0,
+    };
+    let function = Function {
+        parameters: vec![array],
+        result: array,
+        blocks: vec![Block {
+            parameters: vec![(ValueId(0), array)],
+            instructions: vec![],
+            terminator: Terminator::Return(ValueId(0)),
+        }],
+    };
+    let unit = CompilationUnit::validate(
+        vec![function],
+        vec![Export {
+            name: "run".into(),
+            function: FunctionId(0),
+        }],
+        Boundary::CheckedRustScalars,
+        PointerWidth::Bits64,
+    )
+    .unwrap();
+    assert!(
+        llbc_emit_js::declarations::emit(&unit)
+            .unwrap_err()
+            .contains("array")
+    );
+}
