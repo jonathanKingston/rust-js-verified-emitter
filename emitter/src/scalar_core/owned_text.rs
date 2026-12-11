@@ -1,13 +1,19 @@
-//! Recognize Charon's exact content-only String constructor.
+//! Recognize Charon's exact content-only String intrinsics.
 #![allow(dead_code)] // Shared-unit admission, not used by the legacy executable.
 use super::{Result, l};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+pub(crate) mod host_window;
+pub(crate) mod view;
 
 #[derive(Default)]
 pub(crate) struct Intrinsics {
     string: Option<l::Id>,
     from_str: BTreeMap<l::Id, Result<()>>,
+    as_str: BTreeMap<l::Id, Result<()>>,
+    str_methods: BTreeMap<l::Id, (view::method::Method, Result<()>)>,
+    str_view: Option<l::Id>,
+    view_unit: Option<l::Id>,
 }
 
 fn named(meta: &l::ItemMeta, parts: &[&str]) -> bool {
@@ -46,6 +52,42 @@ impl Intrinsics {
                 .iter().all(|key| adt.generics.get(*key).is_some_and(Vec::is_empty)))
     }
 
+    pub(crate) fn canonical_str(&self, ty: &l::Type) -> bool {
+        super::promoted_str::is_str(ty)
+            && matches!(ty, l::Type::Adt(adt) if Some(adt.id)==self.str_view)
+    }
+
+    pub(crate) fn standard_destructor(&self, source: &l::Source) -> Result<l::Id> {
+        let string = self.string.ok_or("missing standard String declaration")?;
+        let raw = adt(string, None);
+        let mut entries = source
+            .translated
+            .trait_impls
+            .iter()
+            .flatten()
+            .filter(|entry| {
+                entry["src"] == "Builtin"
+                    && entry["impl_trait"]["generics"]["types"] == json!([raw])
+            });
+        let entry = entries.next().ok_or("missing standard String drop glue")?;
+        if entries.next().is_some() {
+            return Err("ambiguous standard String drop glue".into());
+        }
+        let id = l::generated_destruct::check(source, entry)?;
+        let mut definitions = source
+            .translated
+            .fun_decls
+            .iter()
+            .flatten()
+            .filter(|decl| decl.def_id == id);
+        if !matches!(definitions.next(), Some(decl) if decl.body == "Opaque")
+            || definitions.next().is_some()
+        {
+            return Err("wire release requires opaque standard String drop glue".into());
+        }
+        Ok(id)
+    }
+
     pub(crate) fn identify(source: &l::Source) -> Result<Self> {
         let mut owned = Self::default();
         let declarations = &source.translated.type_decls;
@@ -73,8 +115,26 @@ impl Intrinsics {
         if string_views.next().is_some() {
             return Err("duplicate borrowed Str declaration".into());
         }
+        owned.str_view = Some(view.def_id);
         let result = adt(string, None);
+        let string_view = adt(view.def_id, Some("Str"));
         for decl in source.translated.fun_decls.iter().flatten() {
+            if let Some(method) = view::method::Method::classify(decl) {
+                owned.str_methods.insert(
+                    decl.def_id,
+                    (method, method.check_declaration(decl, &string_view)),
+                );
+            }
+            if decl.item_meta.diagnostic_item == "string_as_str"
+                || matches!(decl.item_meta.name.as_slice(), [package, module, _, method]
+                    if package.ident()==Some("alloc") && module.ident()==Some("string")
+                        && method.ident()==Some("as_str"))
+            {
+                owned.as_str.insert(
+                    decl.def_id,
+                    view::check_declaration(decl, &result, &string_view),
+                );
+            }
             let [package, module, _, method] = decl.item_meta.name.as_slice() else {
                 continue;
             };
@@ -87,10 +147,41 @@ impl Intrinsics {
                 owned.from_str.insert(decl.def_id, checked);
             }
         }
+        if !owned.as_str.is_empty() || !owned.str_methods.is_empty() {
+            let unit = json!({"Builtin":[{"Tuple":0},0]});
+            for declaration in declarations.iter().flatten() {
+                if !declaration.item_meta.is_local
+                    && !declaration.item_meta.is_extern
+                    && declaration.src == json!({"Builtin":"Tuple"})
+                    && declaration.kind == "Opaque"
+                    && matches!(declaration.item_meta.name.as_slice(),
+                        [l::PathPart::Other(name)] if name == &unit)
+                    && serde_json::to_value(&declaration.generics).ok()
+                        == Some(parameters(json!([])))
+                    && owned.view_unit.replace(declaration.def_id).is_some()
+                {
+                    return Err("duplicate String view unit declaration".into());
+                }
+            }
+            if view.src != json!({"Builtin":"Str"})
+                || serde_json::to_value(&view.generics).ok() != Some(parameters(json!([])))
+                || !matches!(view.kind["Struct"].as_array().map(Vec::as_slice), Some([field])
+                    if field["name"] == "_0" && field["is_positional"] == true
+                        && field["ty"] == tag(json!({"Slice":[tag(json!({"Scalar":{"Integer":{"Unsigned":"U8"}}})),null]})))
+            {
+                return Err(
+                    "String::as_str requires the builtin Str byte-slice declaration".into(),
+                );
+            }
+        }
         Ok(owned)
     }
 
-    pub(crate) fn validate_from_str_call(&self, call: &l::CallStatement) -> Result<bool> {
+    pub(crate) fn validate_from_str_call(
+        &self,
+        call: &l::CallStatement,
+        checked_cleanup: bool,
+    ) -> Result<bool> {
         let l::Function::Regular(target) = &call.call.func;
         let l::FunctionKind::Fun(id) = target.kind;
         let Some(check) = self.from_str.get(&id) else {
@@ -108,7 +199,9 @@ impl Intrinsics {
         {
             return Err("String::from call metadata mismatch".into());
         }
-        super::cleanup_free_call(call)?;
+        if !checked_cleanup {
+            super::cleanup_free_call(call)?;
+        }
         Ok(true)
     }
 }

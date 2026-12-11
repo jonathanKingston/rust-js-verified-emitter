@@ -359,7 +359,8 @@ impl Stmt {
     pub fn while_(test: Expr, body: Vec<Self>) -> Self {
         Self(StmtKind::While(test, body))
     }
-    /// Iterate numeric indices of a compiler-owned dense native array, binding
+    /// Iterate indices of a compiler-owned dense native array or a primitive
+    /// string (UTF-16 code units), binding
     /// the opaque token only within the loop body. The loop owns zero/increment;
     /// its counter is not exposed for assignment. Array shape/length and the
     /// absence of mutation during traversal are caller facts, not AST proofs.

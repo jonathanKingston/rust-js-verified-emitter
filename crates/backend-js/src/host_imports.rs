@@ -1,7 +1,8 @@
 //! Target mapping for Core calls to already checked ESM exports.
 use crate::LoweringError;
 use core_ir::{
-    CompilationUnit, HostCapabilityId, Operation, OptionPayload, Type, UInt, VectorElement,
+    CompilationUnit, HostCapability, HostCapabilityId, Operation, OptionPayload, Type, UInt,
+    VectorElement,
 };
 use js_tooling::{ModuleBuilder, SchemaField, Symbol};
 use std::collections::{BTreeMap, BTreeSet};
@@ -9,6 +10,14 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Bind a validated semantic capability to an authorized checked export.
 /// The caller supplies the target authority and its boundary contract.
 pub struct HostImport<'a> {
+    pub capability: HostCapabilityId,
+    pub specifier: &'a str,
+    pub exported_name: &'a str,
+}
+
+/// Authorize an already checked export to consume detached owned record
+/// values. The caller authenticates the target and its public value schema.
+pub struct CheckedOwnedRecordImport<'a> {
     pub capability: HostCapabilityId,
     pub specifier: &'a str,
     pub exported_name: &'a str,
@@ -32,8 +41,15 @@ pub struct WireFieldTarget {
     pub field: usize,
 }
 
+/// Explicit lazy-wire authority for a unit that also uses owned host inputs.
+pub struct CheckedWireTargets<'a> {
+    pub imports: &'a [CheckedWireImport<'a>],
+    pub fields: &'a [WireFieldTarget],
+}
+
 pub(crate) enum Target {
     Import(Symbol),
+    OwnedRecordImport(Symbol),
     Field(SchemaField),
 }
 
@@ -58,13 +74,43 @@ fn primitive(ty: Type) -> bool {
     )
 }
 
+fn checked_owned_signature(unit: &CompilationUnit, capability: &HostCapability) -> bool {
+    let mut pending = vec![];
+    for &ty in &capability.parameters {
+        match ty {
+            Type::Record(record) => pending.push(Type::Record(record)),
+            ty if primitive(ty) => {}
+            _ => return false,
+        }
+    }
+    if pending.is_empty() || !primitive(capability.result) {
+        return false;
+    }
+    let mut seen = BTreeSet::new();
+    while let Some(ty) = pending.pop() {
+        match ty {
+            Type::Record(record) => {
+                if seen.insert(record) {
+                    let Some(layout) = unit.records().get(record.0) else {
+                        return false;
+                    };
+                    pending.extend(layout.fields.iter().map(|field| field.ty));
+                }
+            }
+            Type::Vector(element) => pending.push(element.ty()),
+            Type::Bool | Type::UInt(UInt::U32) | Type::String => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
 pub(crate) fn bind(
     module: &mut ModuleBuilder,
     unit: &CompilationUnit,
     imports: &[HostImport<'_>],
-    wire_imports: &[CheckedWireImport<'_>],
-    fields: &[WireFieldTarget],
-    wire: bool,
+    owned_imports: &[CheckedOwnedRecordImport<'_>],
+    wire: Option<CheckedWireTargets<'_>>,
 ) -> Result<Targets, LoweringError> {
     let declared = unit.host_capabilities();
     let mut mappings = BTreeMap::new();
@@ -97,12 +143,36 @@ pub(crate) fn bind(
         symbols.insert(index, Target::Import(symbol));
     }
     let mut assigned: BTreeSet<_> = mappings.keys().copied().collect();
+    for import in owned_imports {
+        let id = import.capability;
+        let Some(capability) = declared.get(id.0) else {
+            return Err(LoweringError::InvalidHostImport(id));
+        };
+        if !assigned.insert(id.0) {
+            return Err(LoweringError::InvalidHostImport(id));
+        }
+        if !checked_owned_signature(unit, capability) {
+            return Err(LoweringError::UnsupportedHostSignature(id));
+        }
+        if used.contains(&id.0) {
+            let symbol = module.import_named(import.specifier, import.exported_name, "host")?;
+            symbols.insert(id.0, Target::OwnedRecordImport(symbol));
+        }
+    }
+    let wire_enabled = wire.is_some();
+    let CheckedWireTargets {
+        imports: wire_imports,
+        fields,
+    } = wire.unwrap_or(CheckedWireTargets {
+        imports: &[],
+        fields: &[],
+    });
     for import in wire_imports {
         let id = import.capability;
         let Some(capability) = declared.get(id.0) else {
             return Err(LoweringError::InvalidHostImport(id));
         };
-        if !wire || !assigned.insert(id.0) {
+        if !assigned.insert(id.0) {
             return Err(LoweringError::InvalidHostImport(id));
         }
         if !matches!(capability.result, Type::OptionalWireRecord(record) if record.0 < unit.records().len())
@@ -120,7 +190,7 @@ pub(crate) fn bind(
         let Some(capability) = declared.get(id.0) else {
             return Err(LoweringError::InvalidHostImport(id));
         };
-        if !wire || !assigned.insert(id.0) {
+        if !assigned.insert(id.0) {
             return Err(LoweringError::InvalidHostImport(id));
         }
         let [Type::WireRecord(record)] = capability.parameters.as_slice() else {
@@ -147,6 +217,6 @@ pub(crate) fn bind(
     }
     Ok(Targets {
         entries: symbols,
-        wire,
+        wire: wire_enabled,
     })
 }

@@ -64,7 +64,7 @@ function mutate(label, change) {
   writeFileSync(input, JSON.stringify(document));
   return input;
 }
-const wrongBinding = 'Some arm requires an immediate move of its nominal record payload';
+const wrongBinding = 'Some arm requires an immediate copy of its u32 payload';
 const controls = [
   ['wrong-variant-projection', wrongBinding, ({some}) => {
     some[1].kind.Assign[1].Use[0].Copy[0].kind.Projection[1].Field[0] = 0;

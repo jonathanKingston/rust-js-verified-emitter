@@ -1,0 +1,296 @@
+//! A short-lived shared String view with no escaping source loan.
+pub(crate) mod method;
+mod window;
+use super::{Intrinsics, Result, adt, l, parameters, signature, tag};
+use crate::scalar_core::{
+    RecordContext, local_place_occurrences, promoted_str, vectors, wire_views,
+};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+
+pub(super) fn check_declaration(decl: &l::Declaration, string: &Value, view: &Value) -> Result<()> {
+    let region = json!({"Var":{"Free":0}});
+    let inherent = json!({"Impl":{"Ty":{
+        "params":parameters(json!([])),"skip_binder":string,"kind":"InherentImplBlock"
+    }}});
+    let scope = parameters(json!([{"index":0,"name":null,"variance":"Invariant",
+        "mutability":"Unknown","late_bound":true}]));
+    if decl.item_meta.diagnostic_item != "string_as_str"
+        || decl.item_meta.is_local
+        || decl.item_meta.is_extern
+        || !matches!(decl.item_meta.name.as_slice(), [a,b,l::PathPart::Other(source),m]
+            if a.ident()==Some("alloc") && b.ident()==Some("string")
+                && source==&inherent && m.ident()==Some("as_str"))
+        || decl.src != json!({"InherentImpl":{"self_ty":string}})
+        || serde_json::to_value(&decl.generics).ok() != Some(scope)
+        || decl.signature
+            != signature(
+                tag(json!({"Ref":[region,string,"Shared"]})),
+                tag(json!({"Ref":[region,view,"Shared"]})),
+            )
+        || decl.body != "Opaque"
+    {
+        return Err("String::as_str declaration identity or signature mismatch".into());
+    }
+    Ok(())
+}
+
+fn shared_ref(t: &l::Type) -> Option<(&Value, &l::Adt)> {
+    match t {
+        l::Type::Ref(region, inner, l::Mutability::Shared) => match inner.get() {
+            l::Type::Adt(adt) => Some((region, adt)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn same_ref(left: &l::Type, right: &l::Type) -> bool {
+    shared_ref(left).is_some() && shared_ref(left) == shared_ref(right)
+}
+
+fn scoped(t: &l::Type, bound: u64) -> bool {
+    shared_ref(t).is_some_and(|(region, _)| wire_views::body_region(region, bound))
+}
+
+impl Intrinsics {
+    pub(crate) fn validate_as_str_call(
+        &self,
+        call: &l::CallStatement,
+        checked_cleanup: bool,
+    ) -> Result<bool> {
+        let l::Function::Regular(target) = &call.call.func;
+        let l::FunctionKind::Fun(id) = target.kind;
+        let Some(check) = self.as_str.get(&id) else {
+            return Ok(false);
+        };
+        check.clone()?;
+        let [l::Operand::Move(receiver)] = call.call.args.as_slice() else {
+            return Err("String::as_str requires one moved shared loan".into());
+        };
+        if !method::exact_body_arguments(target)
+            || !matches!(&receiver.kind, l::PlaceKind::Local(_))
+            || !matches!(receiver.ty.get(), l::Type::Ref(_, inner, l::Mutability::Shared)
+                if self.is_string(inner.get()))
+            || !matches!(call.dest.kind, l::PlaceKind::Local(_))
+            || !promoted_str::shared_ref(call.dest.ty.get())
+            || !matches!(shared_ref(call.dest.ty.get()), Some((_, adt)) if Some(adt.id) == self.str_view)
+            || call.call.safety != "Inherit"
+        {
+            return Err("String::as_str call instantiation or place mismatch".into());
+        }
+        if !checked_cleanup {
+            super::super::cleanup_free_call(call)?;
+        }
+        Ok(true)
+    }
+}
+
+fn owner(
+    borrow: &l::Borrow,
+    records: &RecordContext<'_>,
+    indexed: &vectors::index::Plan,
+) -> Result<l::Id> {
+    if !matches!(borrow.kind, l::BorrowKind::Shared)
+        || !records.owned_text.is_string(borrow.place.ty.get())
+    {
+        return Err("String::as_str requires an immutable String borrow".into());
+    }
+    let unit = records
+        .owned_text
+        .view_unit
+        .ok_or("missing String view unit declaration")?;
+    if borrow.ptr_metadata
+        != json!({"Const":tag(json!({
+            "kind":{"Adt":[null,[]]},"ty":adt(unit,Some("Tuple"))
+        }))})
+    {
+        return Err("String::as_str loan requires exact unit pointer metadata".into());
+    }
+    match &borrow.place.kind {
+        l::PlaceKind::Local(id) => Ok(*id),
+        l::PlaceKind::Projection(base, l::Projection::Field(None, _)) => match &base.kind {
+            l::PlaceKind::Local(id) if records.is_wire(base.ty.get()) => Ok(*id),
+            l::PlaceKind::Projection(loan, l::Projection::Deref) => {
+                let l::PlaceKind::Local(id) = loan.kind else {
+                    return Err("String view requires a checked wire loan".into());
+                };
+                let indexed_origin = matches!(base.ty.get(), l::Type::Adt(adt)
+                        if indexed.element_type(id) == Some(adt.id));
+                if !(records.is_wire(base.ty.get()) || indexed_origin)
+                    || !matches!(loan.ty.get(),l::Type::Ref(_,inner,l::Mutability::Shared)
+                            if wire_views::same_record(inner.get(),base.ty.get()))
+                {
+                    return Err("String view requires a checked wire loan".into());
+                }
+                Ok(id)
+            }
+            _ => Err("String view requires a direct checked wire field".into()),
+        },
+        _ => Err("String view requires a local String or direct checked wire field".into()),
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Plan {
+    pub(crate) loans: BTreeSet<l::Id>,
+    methods: BTreeSet<(l::Id, l::Id)>,
+    pub(super) host_comparisons: BTreeSet<*const l::CallStatement>,
+}
+
+impl Plan {
+    pub(crate) fn includes_method(&self, argument: &l::Place, result: &l::Place) -> bool {
+        matches!(
+            (&argument.kind, &result.kind),
+            (l::PlaceKind::Local(input), l::PlaceKind::Local(output))
+                if self.methods.contains(&(*input, *output))
+        )
+    }
+}
+
+impl Plan {
+    pub(crate) fn build(
+        body: &l::StructuredBody,
+        raw: &Value,
+        records: &RecordContext<'_>,
+        indexed: &vectors::index::Plan,
+    ) -> Result<Self> {
+        Self::build_with_comparison(body, raw, records, indexed, None)
+    }
+
+    pub(super) fn build_for_host_text(
+        body: &l::StructuredBody,
+        raw: &Value,
+        records: &RecordContext<'_>,
+        indexed: &vectors::index::Plan,
+        owner: l::Id,
+        comparison: l::Id,
+    ) -> Result<Self> {
+        Self::build_with_comparison(body, raw, records, indexed, Some((owner, comparison)))
+    }
+
+    fn build_with_comparison(
+        body: &l::StructuredBody,
+        raw: &Value,
+        records: &RecordContext<'_>,
+        indexed: &vectors::index::Plan,
+        comparison: Option<(l::Id, l::Id)>,
+    ) -> Result<Self> {
+        let bound = raw["Structured"]["bound_body_regions"]
+            .as_u64()
+            .unwrap_or(0);
+        let mut witness = Analyzer {
+            body,
+            raw,
+            records,
+            indexed,
+            bound,
+            comparison,
+            plan: Self::default(),
+        };
+        witness.walk(&body.body)?;
+        Ok(witness.plan)
+    }
+}
+
+struct Analyzer<'a, 'source> {
+    body: &'a l::StructuredBody,
+    raw: &'a Value,
+    records: &'a RecordContext<'source>,
+    indexed: &'a vectors::index::Plan,
+    bound: u64,
+    comparison: Option<(l::Id, l::Id)>,
+    plan: Plan,
+}
+
+impl Analyzer<'_, '_> {
+    fn walk(&mut self, block: &l::Block) -> Result<()> {
+        for (index, statement) in block.statements.iter().enumerate() {
+            match &statement.kind {
+                l::StatementKind::Assign(dest, l::Rvalue::Ref(borrow))
+                    if self.records.owned_text.is_string(borrow.place.ty.get()) =>
+                {
+                    self.loan(&block.statements, index, dest, borrow)?;
+                }
+                l::StatementKind::Switch(choice) => {
+                    for branch in &choice.branches {
+                        self.walk(branch)?;
+                    }
+                }
+                l::StatementKind::Loop(child) => self.walk(child)?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn fresh_ref(&self, place: &l::Place, prefix: &[l::Statement]) -> Result<l::Id> {
+        let l::PlaceKind::Local(id) = place.kind else {
+            return Err("String view requires a fresh reference local".into());
+        };
+        let declaration = self
+            .body
+            .locals
+            .locals
+            .iter()
+            .find(|local| local.index == id);
+        if id <= self.body.locals.arg_count
+            || !scoped(place.ty.get(), self.bound)
+            || !declaration.is_some_and(|local| same_ref(local.ty.get(), place.ty.get()))
+            || !prefix
+                .iter()
+                .rev()
+                .find_map(|statement| match statement.kind {
+                    l::StatementKind::StorageLive(index) if index == id => Some(true),
+                    l::StatementKind::StorageDead(index) if index == id => Some(false),
+                    _ => None,
+                })
+                .unwrap_or(false)
+        {
+            return Err("String view local type, storage or region mismatch".into());
+        }
+        Ok(id)
+    }
+
+    fn loan(
+        &mut self,
+        statements: &[l::Statement],
+        index: usize,
+        dest: &l::Place,
+        borrow: &l::Borrow,
+    ) -> Result<()> {
+        let owner = owner(borrow, self.records, self.indexed)?;
+        let receiver = self.fresh_ref(dest, &statements[..index])?;
+        if owner == receiver
+            || !matches!(shared_ref(dest.ty.get()), Some((_, adt)) if matches!(borrow.place.ty.get(), l::Type::Adt(source) if adt == source))
+            || !matches!(index.checked_sub(1).and_then(|i| statements.get(i)).map(|s| &s.kind),
+                Some(l::StatementKind::StorageLive(id)) if *id == receiver)
+            || local_place_occurrences(self.raw, receiver) != 2
+            || !self.plan.loans.insert(receiver)
+        {
+            return Err("String::as_str receiver escapes its adjacent shared loan".into());
+        }
+        let Some(l::Statement {
+            kind: l::StatementKind::Call(call),
+        }) = statements.get(index + 1)
+        else {
+            return Err("String loan must be immediately consumed by String::as_str".into());
+        };
+        if !self.records.owned_text.validate_as_str_call(call, true)?
+            || !matches!(call.call.args.as_slice(), [l::Operand::Move(place)]
+                if matches!(place.kind, l::PlaceKind::Local(id) if id == receiver)
+                    && same_ref(place.ty.get(), dest.ty.get()))
+        {
+            return Err("String loan must be immediately consumed by String::as_str".into());
+        }
+        let l::Function::Regular(target) = &call.call.func;
+        if !wire_views::body_region(&target.generics["regions"][0], self.bound) {
+            return Err("String::as_str region out of scope".into());
+        }
+        let view = self.fresh_ref(&call.dest, &statements[..index])?;
+        if view == receiver || view == owner {
+            return Err("String::as_str result must be a distinct local".into());
+        }
+        self.check_window(statements, index + 2, owner, receiver, view, &call.dest)
+    }
+}

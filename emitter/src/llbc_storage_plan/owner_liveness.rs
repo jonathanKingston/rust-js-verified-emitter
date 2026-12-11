@@ -48,6 +48,16 @@ impl OwnerLiveness {
         self.active.contains_key(&local)
     }
 
+    pub(super) fn finish_owned_return(&mut self, owner: l::Id) -> Result<()> {
+        if self.references.values().any(|loan| loan.local == owner) {
+            return Err("owned storage return requires all loans to have ended".into());
+        }
+        self.active
+            .remove(&owner)
+            .map(|_| ())
+            .ok_or_else(|| "owned storage return requires a live constructed owner".into())
+    }
+
     pub(super) fn check(&self, statement: &l::Statement) -> Result<()> {
         let places: Vec<_> = match &statement.kind {
             l::StatementKind::Assign(dest, value) => inputs(value)

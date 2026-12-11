@@ -55,6 +55,7 @@ time (
         lean -DwarningAsError=true --root=proof -o "$staged/LlbcUnsigned.olean" proof/LlbcUnsigned.lean
     lean -DwarningAsError=true --root=proof proof/CorePromotedStr.lean
     lean -DwarningAsError=true --root=proof proof/CoreOwnedText.lean
+    lean -DwarningAsError=true --root=proof proof/CoreStrTrim.lean
     lean -DwarningAsError=true --root=proof proof/CoreVectorEmpty.lean
     lean -DwarningAsError=true --root=proof proof/CoreVectorLength.lean
     lean -DwarningAsError=true --root=proof proof/CoreVectorAppend.lean
@@ -64,6 +65,10 @@ time (
     lean -DwarningAsError=true --root=proof proof/CoreOwnedReturn.lean
     lean -DwarningAsError=true --root=proof proof/CoreOptionalRecord.lean
     lean -DwarningAsError=true --root=proof proof/CoreOptionalU32.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcReadonlyOption.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcReadonlyConditional.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcFreshHostRecord.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcHostedEnumSetter.lean
     lean -DwarningAsError=true --root=proof proof/CoreKnownEmptyOption.lean
     lean -DwarningAsError=true --root=proof proof/CoreVacantSlots.lean
     lean -DwarningAsError=true --root=proof proof/CoreHostCall.lean
@@ -74,6 +79,8 @@ time (
     lean -DwarningAsError=true --root=proof proof/LlbcOwnerLiveness.lean
     lean -DwarningAsError=true --root=proof proof/LlbcMixedStorage.lean
     lean -DwarningAsError=true --root=proof proof/LlbcClosedTextCall.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcLiteralPanic.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcOwnedStorageReturn.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreByteSlices.olean" proof/CoreByteSlices.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof -o "$staged/CoreByteBoundsReuse.olean" proof/CoreByteBoundsReuse.lean
@@ -149,6 +156,33 @@ time (
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/owned-text.llbc" \
         -- --crate-name=owned_text_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_owned_text_fixture.rs
     rustc --edition=2024 tools/llbc_owned_text_native.rs -o "$staged/owned-text-native"
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/string-view-host.llbc" \
+        -- --crate-name=llbc_string_view --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_string_view_fixture.rs
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/string-view-wasm.llbc" \
+        -- --crate-name=llbc_string_view --crate-type=lib --edition=2024 --target wasm32-unknown-unknown \
+        -C overflow-checks=on tools/llbc_string_view_fixture.rs
+    rustc --edition=2024 tools/llbc_string_view_native.rs -o "$staged/string-view-native"
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/indexed-text-host.llbc" \
+        -- --crate-name=indexed_wire_text --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_wire_indexed_text_fixture.rs
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/indexed-text-wasm.llbc" \
+        -- --crate-name=indexed_wire_text --crate-type=lib --edition=2024 --target wasm32-unknown-unknown \
+        -C overflow-checks=on tools/llbc_wire_indexed_text_fixture.rs
+    rustc --edition=2024 --cfg native_oracle tools/llbc_wire_indexed_text_fixture.rs -o "$staged/indexed-text-native"
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/route-text-host.llbc" \
+        -- --crate-name=llbc_route_owned_text --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_route_owned_text_fixture.rs
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/route-text-wasm.llbc" \
+        -- --crate-name=llbc_route_owned_text --crate-type=lib --edition=2024 --target wasm32-unknown-unknown \
+        -C overflow-checks=on tools/llbc_route_owned_text_fixture.rs
+    rustc --edition=2024 --cfg native_oracle tools/llbc_route_owned_text_fixture.rs -o "$staged/route-text-native"
+    for profile in host wasm32; do
+        route_target=()
+        if [[ "$profile" == wasm32 ]]; then route_target+=(--target=wasm32-unknown-unknown); fi
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/route-storage-$profile.llbc" \
+            -- --crate-name=llbc_route_storage --crate-type=lib --edition=2024 -C overflow-checks=on \
+            "${route_target[@]}" tools/llbc_route_storage_fixture.rs
+    done
+    rustc --edition=2024 --cfg native_oracle -C overflow-checks=on tools/llbc_route_storage_fixture.rs \
+        -o "$staged/route-storage-native"
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/vector-new.llbc" \
         -- --crate-name=vector_new_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_vector_new_fixture.rs
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/vec-ctor-owned.llbc" \
@@ -254,6 +288,29 @@ time (
     node tools/verify_llbc_mixed_storage.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/examples/mixed-storage-reference" "$staged/mixed-storage.llbc" \
         "$staged/mixed-storage-native" "$staged" observe_vec_append
+    node tools/verify_llbc_mixed_storage.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/examples/mixed-storage-reference" "$staged/mixed-storage.llbc" \
+        "$staged/mixed-storage-native" "$staged" observe_snapshot "$app/node_modules/typescript/bin/tsc"
+    node tools/verify_llbc_mixed_storage.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/examples/mixed-storage-reference" "$staged/mixed-storage.llbc" \
+        "$staged/mixed-storage-native" "$staged" observe_snapshot_vec "$app/node_modules/typescript/bin/tsc"
+    node tools/verify_llbc_mixed_storage.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/examples/mixed-storage-reference" "$staged/mixed-storage.llbc" \
+        "$staged/mixed-storage-native" "$staged" observe_readonly
+    node tools/verify_llbc_mixed_storage.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/examples/mixed-storage-reference" "$staged/mixed-storage.llbc" \
+        "$staged/mixed-storage-native" "$staged" observe_readonly_host
+    node tools/verify_llbc_mixed_storage.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/examples/mixed-storage-reference" "$staged/mixed-storage.llbc" \
+        "$staged/mixed-storage-native" "$staged" observe_static_host
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/mixed-storage-wasm.llbc" \
+        -- --crate-name=wire_mixed_fixture --crate-type=lib --edition=2024 -C overflow-checks=on \
+        --target=wasm32-unknown-unknown tools/llbc_mixed_storage_fixture.rs
+    for source in "$staged/mixed-storage.llbc" "$staged/mixed-storage-wasm.llbc"; do
+        node tools/verify_llbc_readonly_flow.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+            "$app/target/emitter/debug/examples/mixed-storage-reference" "$source" \
+            "$staged/mixed-storage-native" "$staged"
+    done
     cp tools/wire_target_companion.mjs "$staged/wire-target-companion.mjs"
     wire_specifier=$(node -p 'require("node:url").pathToFileURL(process.argv[1]).href' "$staged/wire-target-companion.mjs")
     for route in forward dispatcher; do
@@ -278,11 +335,30 @@ time (
         "$staged/moved-vector-native" "$staged" "$app/node_modules/typescript/bin/tsc"
     node tools/verify_llbc_promoted_str.mjs "$app/target/emitter/debug/scalar-unit-emit" "$staged/promoted-str.llbc" "$staged"
     node tools/verify_llbc_owned_text.mjs "$app/target/emitter/debug/scalar-unit-emit" "$staged/owned-text.llbc" "$staged/owned-text-native" "$staged"
+    cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" --example string-view-reference
+    for profile in host wasm; do
+        node tools/verify_llbc_string_view.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+            "$app/target/emitter/debug/examples/string-view-reference" "$staged/string-view-$profile.llbc" \
+            "$staged/string-view-native" "$staged"
+        node tools/verify_llbc_indexed_text.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+            "$staged/indexed-text-$profile.llbc" "$staged/indexed-text-native" "$staged"
+        node tools/verify_llbc_route_owned_text.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+            "$staged/route-text-$profile.llbc" "$staged/route-text-native" "$staged"
+    done
+    for profile in host wasm32; do
+        node tools/verify_llbc_route_owned_text.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+            "$staged/route-storage-$profile.llbc" "$staged/route-storage-native" "$staged" storage "$app/node_modules/typescript/bin/tsc"
+    done
+    LLBC_ROUTE_STORAGE_FIXTURES="$staged" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib extracted_hosted_route_preserves_mutable_suffix -- --ignored
     node tools/verify_llbc_vector_new.mjs "$app/target/emitter/debug/scalar-unit-emit" "$staged/vector-new.llbc" "$staged"
     node tools/verify_llbc_vec_ctor_owned.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/scalar-unit-check" "$staged/vec-ctor-owned.llbc" \
         "$staged/vec-ctor-owned-native" "$staged"
     node tools/verify_llbc_fieldless_enums.mjs "$app/target/emitter/debug/scalar-unit-emit" "$staged/fieldless-enum.llbc" "$staged/fieldless-enum-native" "$staged"
+    node tools/verify_llbc_owned_fieldless_enum.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/scalar-unit-check" "$staged/fieldless-enum.llbc" "$staged/fieldless-enum-native" "$staged" "$app/node_modules/typescript/bin/tsc"
     mkdir -p "$app/target/browser-fixtures"
     cargo run --quiet --locked --manifest-path crates/backend-js/Cargo.toml \
         --target-dir "$app/target/lint" --example cycles > "$app/target/browser-fixtures/core-cycles.mjs"
@@ -348,6 +424,91 @@ time (
     LLBC_PROJECTED_PUSH_FIXTURE="$append_fixture" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
             --lib scalar_core::vectors::projected_push::tests::fresh_charon_projected_push_source_guards -- --ignored
+    LLBC_PROJECTED_PUSH_FIXTURE="$append_fixture" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib scalar_core::vectors::projected_push::capacity::tests::fresh_source_capacity_and_exact_refusals -- --ignored
+    readonly_fixture="$staged/readonly-host-leaf-fixture"
+    mkdir "$readonly_fixture"
+    for profile in host wasm32; do
+        leaf_target=()
+        if [[ "$profile" == wasm32 ]]; then
+            leaf_target+=(--target=wasm32-unknown-unknown)
+        fi
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$readonly_fixture/$profile.llbc" \
+            -- --crate-name=readonly_host_leaf_fixture --crate-type=lib --edition=2024 \
+            -C overflow-checks=on "${leaf_target[@]}" tools/llbc_readonly_host_leaf_fixture.rs
+    done
+    LLBC_READONLY_LEAF_FIXTURE="$readonly_fixture" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib scalar_core::readonly_host_leaf::tests::fresh_readonly_leaf_identity_and_nonescape -- --ignored
+    readonly_option_fixture="$staged/readonly-option-fixture"
+    mkdir "$readonly_option_fixture"
+    for profile in host wasm32; do
+        option_target=()
+        if [[ "$profile" == wasm32 ]]; then
+            option_target+=(--target=wasm32-unknown-unknown)
+        fi
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$readonly_option_fixture/$profile.llbc" \
+            -- --crate-name=readonly_option_fixture --crate-type=lib --edition=2024 \
+            -C overflow-checks=on "${option_target[@]}" tools/llbc_readonly_option_fixture.rs
+    done
+    LLBC_READONLY_OPTION_FIXTURE="$readonly_option_fixture" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib scalar_core::readonly_option::tests::scoped_readonly_option_identity_and_refusal -- --ignored
+    fresh_record="$staged/fresh-host-record"
+    mkdir "$fresh_record"
+    rustc --edition=2024 -C overflow-checks=on tools/llbc_fresh_host_record_native.rs \
+        -o "$fresh_record/native"
+    rustc --edition=2024 -C overflow-checks=on --cfg retain_saved_task_release --cfg save_arm_fixture \
+        tools/llbc_readonly_save_native.rs -o "$fresh_record/save-native"
+    for profile in host wasm32; do
+        record_target=()
+        if [[ "$profile" == wasm32 ]]; then record_target+=(--target=wasm32-unknown-unknown); fi
+        for variant in positive without-row-release custom-drop; do
+            record_cfg=()
+            suffix=""
+            if [[ "$variant" != without-row-release ]]; then record_cfg+=(--cfg retain_saved_task_release); fi
+            if [[ "$variant" == custom-drop ]]; then record_cfg+=(--cfg custom_saved_task_drop); fi
+            if [[ "$variant" != positive ]]; then suffix="-$variant"; fi
+            "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$fresh_record/$profile$suffix.llbc" \
+                -- --crate-name=todofreshhost --crate-type=lib --edition=2024 -C overflow-checks=on \
+                "${record_target[@]}" "${record_cfg[@]}" tools/llbc_fresh_host_record_fixture.rs
+        done
+        node tools/verify_llbc_fresh_host_record.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+            "$fresh_record/$profile" "$fresh_record/native" "$fresh_record"
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$fresh_record/save-$profile.llbc" \
+            -- --crate-name=todo_save_arm --crate-type=lib --edition=2024 -C overflow-checks=on \
+            --cfg retain_saved_task_release --cfg save_arm_fixture "${record_target[@]}" \
+            tools/llbc_fresh_host_record_fixture.rs
+        node tools/verify_llbc_save_arm.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+            "$fresh_record/save-$profile.llbc" "$fresh_record/save-native" "$fresh_record"
+    done
+    LLBC_SAVE_ARM_FIXTURE="$fresh_record" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib compiled_readonly_save_arm -- --ignored
+    LLBC_FRESH_RECORD_FIXTURE="$fresh_record" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib fresh_nominal_write_observes_original_lifetimes_and_cleanup -- --ignored
+    LLBC_FRESH_RECORD_FIXTURE="$fresh_record" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib compiled_owned_snapshot_call -- --ignored
+    value_branch="$staged/readonly-value-branch"
+    mkdir "$value_branch"
+    rustc --edition=2024 -C overflow-checks=on tools/llbc_readonly_value_branch_native.rs \
+        -o "$value_branch/native"
+    for profile in host wasm32; do
+        value_target=()
+        if [[ "$profile" == wasm32 ]]; then value_target+=(--target=wasm32-unknown-unknown); fi
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$value_branch/$profile.llbc" \
+            -- --crate-name=readonly_value_branch --crate-type=lib --edition=2024 \
+            -C overflow-checks=on "${value_target[@]}" tools/llbc_readonly_value_branch_fixture.rs
+        node tools/verify_llbc_readonly_value_branch.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+            "$value_branch/$profile.llbc" "$value_branch/native" "$value_branch" \
+            "$app/node_modules/typescript/bin/tsc"
+    done
+    LLBC_READONLY_VALUE_BRANCH_FIXTURE="$value_branch" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --test llbc_readonly_value_branch -- --ignored
     "$emitter" "$staged/todo-dom.llbc" "$staged/todo-dom.mjs" "$staged/dom-bindings.json"
     python3 tools/test_dom_signature.py "$emitter" "$staged/todo-dom.llbc" \
         "$staged/dom-bindings.json" "$staged/dom-idl-signatures.json"

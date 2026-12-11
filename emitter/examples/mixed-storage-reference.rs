@@ -19,6 +19,15 @@ impl Host for Fixture {
                 value: 0,
             });
         }
+        if capability.name == "read_host" {
+            self.trace.push("leaf");
+            assert!(matches!(args, [Value::UInt { ty: UInt::U32, value: raw },
+                Value::Str(text), Value::UInt { ty: UInt::U32, value: argument }]
+                if Some(*raw as u32) == self.source.or(Some(23))
+                    && text.as_ref() == "leaf-text" && argument >= raw));
+            assert_eq!(capability.result, Type::UInt(UInt::U32));
+            return Ok(args[2].clone());
+        }
         if capability.name == "open_saved" {
             self.trace.push("open");
             assert!(matches!(args, [Value::Str(key)] if key.as_ref() == "wire-and-storage"));
@@ -40,6 +49,26 @@ impl Host for Fixture {
     }
 }
 
+fn owned_json(unit: &core_ir::CompilationUnit, value: &Value) -> serde_json::Value {
+    match value {
+        Value::UInt {
+            ty: UInt::U32,
+            value,
+        } => (*value).into(),
+        Value::Vector { elements, .. } => elements
+            .iter()
+            .map(|value| owned_json(unit, value))
+            .collect(),
+        Value::Record(record) => unit.records()[record.record_id().0]
+            .fields
+            .iter()
+            .zip(record.fields())
+            .map(|(field, value)| (field.name.clone(), owned_json(unit, value)))
+            .collect(),
+        _ => panic!("unexpected mixed owned value: {value:?}"),
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
     let [source, manifest, bindings, saved, delta, root] = args.as_slice() else {
@@ -50,7 +79,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &fs::read(manifest)?,
         &fs::read(bindings)?,
     )?;
-    if root == "observe_vec_append" {
+    if matches!(root.as_str(), "observe_vec_append" | "observe_snapshot_vec") {
         let mut found = false;
         for block in &unit.functions()[0].ir().blocks {
             for (index, append) in block.instructions.iter().enumerate() {
@@ -97,8 +126,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if source.is_some() {
         expected_trace.push("value");
     }
-    if matches!(root.as_str(), "observe_text_helper" | "observe_vec_append") && result.is_ok() {
+    if matches!(
+        root.as_str(),
+        "observe_text_helper" | "observe_vec_append" | "observe_snapshot_vec"
+    ) && result.is_ok()
+    {
         expected_trace.push("text");
+    }
+    if matches!(
+        root.as_str(),
+        "observe_readonly_host" | "observe_static_host"
+    ) && result.is_ok()
+    {
+        expected_trace.push("leaf");
     }
     assert_eq!(fixture.trace, expected_trace);
     match result {
@@ -106,6 +146,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ty: UInt::U32,
             value,
         }) => println!("{value}"),
+        Ok(value @ Value::Record(_)) => println!("{}", owned_json(&unit, &value)),
         Err(ExecutionError::Trap(Trap::Overflow)) => println!("overflow"),
         other => panic!("unexpected mixed storage result: {other:?}"),
     }

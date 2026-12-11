@@ -19,16 +19,21 @@ fn access(ty: &Shape) -> Option<Access> {
         None
     }
 }
-pub(super) fn check_parameters(function: &FunctionPlan) -> Result<()> {
+pub(super) fn check_parameters(function: &FunctionPlan, hosted: bool) -> Result<()> {
     let refs: Vec<_> = function.parameters.iter().filter_map(access).collect();
     if refs.iter().filter(|a| **a == Access::Writable).count() > 1
         || refs.iter().filter(|a| **a == Access::Shared).count() > 1
-        || (refs.contains(&Access::Shared) && refs.as_slice() != [Access::Writable, Access::Shared])
+        || (refs.contains(&Access::Shared)
+            && refs.as_slice() != [Access::Writable, Access::Shared]
+            && !(hosted && refs.as_slice() == [Access::Shared]))
         || function
             .parameters
             .iter()
             .any(|s| matches!(s, Shape::Record(_)))
-        || matches!(function.result, Shape::Record(_) | Shape::Reference { .. })
+        || matches!(function.result, Shape::Reference { .. })
+        || (matches!(function.result, Shape::Record(_))
+            && function.owned_return.is_none()
+            && !function.record_value_result)
     {
         return Err("storage admission requires ordered private writable/readonly references and scalar values".into());
     }
@@ -82,6 +87,44 @@ fn read_places(value: &l::Rvalue) -> Vec<&l::Place> {
         l::Rvalue::Ref(b) => vec![&b.place],
     }
 }
+fn inert_local_scalar(destination: &l::Place, operand: &l::Operand) -> bool {
+    matches!(destination.kind, l::PlaceKind::Local(_))
+        && matches!(shape(destination.ty.get()), Ok(Shape::U32 | Shape::Bool))
+        && match operand {
+            l::Operand::Const(_) => true,
+            l::Operand::Move(source) | l::Operand::Copy(source, _) => {
+                matches!(source.kind, l::PlaceKind::Local(_))
+                    && matches!(shape(source.ty.get()), Ok(Shape::U32 | Shape::Bool))
+            }
+        }
+}
+
+fn capacity_footprint(
+    scope: &split::Scope<'_>,
+    loan: &Loan,
+    access: Access,
+) -> Option<projected_push::capacity::CallFootprint> {
+    use projected_push::capacity::CallFootprint;
+    let Origin::Owned(owner) = loan.origin else {
+        return None;
+    };
+    let statement = scope
+        .statements
+        .get(loan.start.checked_sub(scope.offset)?)?;
+    let l::StatementKind::Assign(_, l::Rvalue::Ref(borrow)) = &statement.kind else {
+        return None;
+    };
+    match &borrow.place.kind {
+        l::PlaceKind::Projection(base, l::Projection::Field(None, field)) if matches!(base.kind, l::PlaceKind::Local(id) if id == owner) => {
+            Some(CallFootprint::DisjointField(*field))
+        }
+        l::PlaceKind::Local(id) if *id == owner && access == Access::Shared => {
+            Some(CallFootprint::WholeReadOnly)
+        }
+        _ => None,
+    }
+}
+
 fn release_candidate(
     place: &l::Place,
     function: &FunctionPlan,
@@ -108,13 +151,13 @@ fn release_candidate(
 fn exceptional_owned_origin(
     call: &l::CallStatement,
     writable: Option<&Loan>,
-    readonly: Option<&Loan>,
+    readonly: Option<(&Loan, bool)>,
     scope: &split::Scope<'_>,
     function: &FunctionPlan,
     owners: &super::owner_liveness::OwnerLiveness,
     origins: &BTreeMap<l::Id, Origin>,
 ) -> Result<Option<UnwindOwner>> {
-    if readonly.is_some() {
+    if readonly.is_some() && writable.is_some() {
         return Ok(None);
     }
     let mut selected = None;
@@ -131,7 +174,17 @@ fn exceptional_owned_origin(
                 let exclusive = writable.is_some_and(|loan| loan.origin == origin);
                 let unborrowed =
                     writable.is_none() && !origins.values().any(|value| *value == origin);
-                if !(exclusive || unborrowed) || selected.is_some() || dead.contains(&owner.local) {
+                let ending_readonly = readonly.is_some_and(|(loan, consumed)| {
+                    consumed
+                        && loan.origin == origin
+                        && origins
+                            .iter()
+                            .all(|(id, found)| *found != origin || loan.chain.contains(id))
+                });
+                if !(exclusive || unborrowed || ending_readonly)
+                    || selected.is_some()
+                    || dead.contains(&owner.local)
+                {
                     return Err(
                         "storage unwind requires one live exclusive or unborrowed owner".into(),
                     );
@@ -167,7 +220,32 @@ pub(super) fn check(
     let mut next_append = function.vector_appends.iter().copied().peekable();
     let mut active_append: Option<VectorAppendSite> = None;
     for (position, statement) in (scope.offset..).zip(scope.statements) {
+        let text_suffix = function.hosted_text_suffix.as_ref();
+        if text_suffix.is_some_and(|proof| proof.ignored.contains(&position)) {
+            continue;
+        }
+        if scope.fallthrough
+            && matches!(&statement.kind, l::StatementKind::Assign(dest, l::Rvalue::Ref(_))
+                if fresh_arm::is_loan(function, dest))
+        {
+            if writable.is_some() || readonly.is_some() || active_append.is_some() {
+                return Err("fresh host record loan overlaps another storage loan".into());
+            }
+            continue;
+        }
         owners.check(statement)?;
+        if let Some(exit) = function.owned_return
+            && exit.statement == position
+        {
+            if writable.is_some()
+                || readonly.is_some()
+                || active_append.is_some()
+                || !live.is_empty()
+            {
+                return Err("owned storage return requires all loans to have ended".into());
+            }
+            owners.finish_owned_return(exit.owner)?;
+        }
         let used: Vec<_> = match &statement.kind {
             l::StatementKind::Assign(p, r) => std::iter::once(p).chain(read_places(r)).collect(),
             l::StatementKind::Borrowck(l::Borrowck::FakeRead(p)) => vec![p],
@@ -181,6 +259,42 @@ pub(super) fn check(
         };
         if used.iter().any(|p| retired.contains(&root(p))) {
             return Err("readonly temporary used after its consuming call".into());
+        }
+        if writable.is_none()
+            && let Some(loan) = &readonly
+        {
+            match &statement.kind {
+                l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id)
+                    if Origin::Owned(*id) != loan.origin && !loan.chain.contains(id) => {}
+                l::StatementKind::Assign(_, l::Rvalue::Ref(borrow))
+                    if matches!(borrow.kind, l::BorrowKind::Shared) => {}
+                l::StatementKind::Borrowck(l::Borrowck::FakeRead(place)) if matches!(place.kind, l::PlaceKind::Local(id) if id == loan.leaf) =>
+                    {}
+                l::StatementKind::Assign(destination, l::Rvalue::Use(operand, _))
+                    if inert_local_scalar(destination, operand) => {}
+                l::StatementKind::Assign(destination, l::Rvalue::Aggregate(_, operands))
+                    if operands.is_empty()
+                        && matches!(destination.kind, l::PlaceKind::Local(_))
+                        && matches!(scope.shape(destination.ty.get()), Ok(Shape::Enum(_))) => {}
+                l::StatementKind::Call(_) => {}
+                l::StatementKind::Switch(switch) if conditional::value_only(scope, switch) => {}
+                _ => return Err("standalone readonly loan must end at its checked call".into()),
+            }
+        }
+        if let Some(site) = function.readonly_options.iter().find(|site| {
+            site.reservation == position || site.reborrow == position || site.call == position
+        }) {
+            let owner = site.witness.owner;
+            if writable.is_some()
+                || origins.get(&owner) != Some(&Origin::Parameter(owner))
+                || access(locals.get(&owner).ok_or("unknown readonly Option owner")?)
+                    != Some(Access::Shared)
+            {
+                return Err("readonly Option requires the original private readonly owner".into());
+            }
+            if site.call != position {
+                continue;
+            }
         }
         if let Some(site) = next_append.next_if(|site| site.reservation == position) {
             if active_append.is_some()
@@ -226,11 +340,51 @@ pub(super) fn check(
             }
         }
         match &statement.kind {
+            l::StatementKind::Switch(switch)
+                if writable.is_none()
+                    && active_append.is_none()
+                    && conditional::value_only(scope, switch) => {}
+            l::StatementKind::Switch(switch)
+                if conditional::candidate(scope, function)
+                    && writable.is_none()
+                    && readonly.is_none()
+                    && active_append.is_none() =>
+            {
+                let inherited = origins
+                    .iter()
+                    .filter_map(|(local, origin)| {
+                        (*origin == Origin::Parameter(*local) && live.contains(local))
+                            .then_some(*local)
+                    })
+                    .collect::<BTreeSet<_>>();
+                if function
+                    .parameters
+                    .iter()
+                    .enumerate()
+                    .any(|(index, shape)| {
+                        access(shape) == Some(Access::Shared) && !inherited.contains(&(index + 1))
+                    })
+                {
+                    return Err("readonly conditional requires its original live formal".into());
+                }
+                for arm in conditional::arms(scope, function, switch, &scope.inputs)? {
+                    let mut branch = FunctionPlan::empty(
+                        function.declaration,
+                        function.parameters.clone(),
+                        function.result.clone(),
+                    );
+                    branch.value_calls.clone_from(&function.value_calls);
+                    branch
+                        .fresh_host_records
+                        .clone_from(&function.fresh_host_records);
+                    check(&mut branch, &arm, count, declarations)?;
+                }
+            }
             l::StatementKind::Assign(_, l::Rvalue::Ref(borrow))
                 if scope.field_types.hosted
                     && crate::scalar_core::promoted_str::is_str(borrow.place.ty.get()) =>
             {
-                if writable.is_some() || readonly.is_some() {
+                if writable.is_some() {
                     return Err("a string view cannot intervene in a storage reservation".into());
                 }
             }
@@ -268,10 +422,13 @@ pub(super) fn check(
                         }
                     }
                     l::BorrowKind::Shared => {
-                        let parent = writable
-                            .as_ref()
-                            .ok_or("readonly argument requires an active writable reservation")?;
-                        if source == parent.origin {
+                        let parent = writable.as_ref();
+                        if parent.is_none() && !scope.field_types.hosted {
+                            return Err(
+                                "readonly argument requires an active writable reservation".into(),
+                            );
+                        }
+                        if parent.is_some_and(|loan| source == loan.origin) {
                             return Err(
                                 "readonly argument aliases the reserved writable origin".into()
                             );
@@ -287,26 +444,32 @@ pub(super) fn check(
                             }
                             shared.leaf = id;
                         } else {
-                            let Origin::Owned(local) = source else {
-                                return Err(
-                                    "readonly argument requires a fresh disjoint owned local"
-                                        .into(),
-                                );
-                            };
-                            if reconstructed.contains(&local) {
-                                return Err(
-                                    "disjoint owned record must have one fresh construction".into(),
-                                );
+                            match source {
+                                Origin::Owned(local) => {
+                                    if reconstructed.contains(&local) {
+                                        return Err("disjoint owned record must have one fresh construction".into());
+                                    }
+                                    if local <= function.parameters.len()
+                                        || owned.get(&local).is_none_or(|created| {
+                                            *created >= parent.map_or(position, |loan| loan.start)
+                                        })
+                                    {
+                                        return Err("readonly local must be constructed before writable reservation".into());
+                                    }
+                                }
+                                Origin::Parameter(local)
+                                    if scope.field_types.hosted
+                                        && parent.is_none()
+                                        && locals.get(&local).and_then(access)
+                                            == Some(Access::Shared) => {}
+                                _ => {
+                                    return Err(
+                                        "readonly argument requires a fresh disjoint owned local"
+                                            .into(),
+                                    );
+                                }
                             }
-                            if local <= function.parameters.len()
-                                || owned
-                                    .get(&local)
-                                    .is_none_or(|created| *created >= parent.start)
-                            {
-                                return Err("readonly local must be constructed before writable reservation".into());
-                            }
-                            // By-value construction owns the entire tree. A distinct
-                            // root gets a fresh Core allocation.
+
                             readonly = Some(Loan {
                                 leaf: id,
                                 origin: source,
@@ -321,6 +484,21 @@ pub(super) fn check(
                 live.insert(id);
             }
             l::StatementKind::Call(call) => {
+                if scope.fallthrough
+                    && let Some(witness) = fresh_arm::consumer(function, call)
+                {
+                    if writable.is_some()
+                        || readonly.is_some()
+                        || active_append.is_some()
+                        || !owners.has_live_owner(witness.owner)
+                    {
+                        return Err(
+                            "fresh host record consumer requires its own active record".into()
+                        );
+                    }
+                    owners.observe(position, statement)?;
+                    continue;
+                }
                 if let Some(vectors) = scope.field_types.vectors
                     && vectors.matches_new_call(call)?
                 {
@@ -373,14 +551,20 @@ pub(super) fn check(
                     .into_iter()
                     .chain(readonly.as_ref().map(|l| (Access::Shared, l.leaf)))
                     .collect();
-                if consumed != expected {
+                let prepares_value = scope.field_types.hosted
+                    && writable.is_none()
+                    && readonly.is_some()
+                    && consumed.is_empty()
+                    && function.value_calls.contains(&id);
+                if consumed != expected && !prepares_value {
                     return Err("storage call must consume exactly its reserved loan".into());
                 }
                 if scope.field_types.hosted
+                    && !text_suffix.is_some_and(|proof| proof.call == position)
                     && let Some(owner) = exceptional_owned_origin(
                         call,
                         writable.as_ref(),
-                        readonly.as_ref(),
+                        readonly.as_ref().map(|loan| (loan, !prepares_value)),
                         scope,
                         function,
                         &owners,
@@ -389,7 +573,31 @@ pub(super) fn check(
                 {
                     function.unwind_owners.insert(position, owner);
                 }
-                if let Some(shared) = readonly.take() {
+                if !function.vector_appends.is_empty() && function.callees.contains(&id) {
+                    let grants = [
+                        writable.as_ref().map(|loan| (loan, Access::Writable)),
+                        readonly.as_ref().map(|loan| (loan, Access::Shared)),
+                    ];
+                    for (argument, operand) in call.call.args.iter().enumerate() {
+                        if let l::Operand::Move(place) = operand
+                            && let l::PlaceKind::Local(local) = place.kind
+                            && let Some((loan, access)) =
+                                grants.iter().flatten().find(|(loan, _)| loan.leaf == local)
+                            && let Some(footprint) = capacity_footprint(scope, loan, *access)
+                        {
+                            function
+                                .capacity_call_loans
+                                .entry(position)
+                                .or_default()
+                                .push(CapacityCallLoan {
+                                    callee: id,
+                                    argument,
+                                    footprint,
+                                });
+                        }
+                    }
+                }
+                if !prepares_value && let Some(shared) = readonly.take() {
                     retired.extend(shared.chain.iter().copied());
                 }
                 for (_, id) in consumed {
@@ -410,7 +618,8 @@ pub(super) fn check(
             }
             l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id) => {
                 if writable.is_some() {
-                    let scalar = matches!(locals.get(id), Some(Shape::U32 | Shape::Bool));
+                    let scalar = matches!(locals.get(id), Some(Shape::U32 | Shape::Bool))
+                        || text_suffix.is_some_and(|proof| proof.enum_live == position);
                     let new_readonly = matches!(statement.kind, l::StatementKind::StorageLive(_))
                         && matches!(
                             locals.get(id),
@@ -435,6 +644,9 @@ pub(super) fn check(
                 origins.remove(id);
                 retired.remove(id);
             }
+            l::StatementKind::Assign(_, l::Rvalue::Use(l::Operand::Copy(..), _))
+                if writable.is_some()
+                    && text_suffix.is_some_and(|proof| proof.enum_copy == position) => {}
             l::StatementKind::Assign(dest, l::Rvalue::Use(operand, _)) if writable.is_some() => {
                 if !matches!(dest.kind, l::PlaceKind::Local(_))
                     || !matches!(shape(dest.ty.get())?, Shape::U32 | Shape::Bool)
@@ -490,6 +702,12 @@ pub(super) fn check(
                 let l::PlaceKind::Local(id) = dest.kind else {
                     return Err("fresh disjoint record requires a local constructor".into());
                 };
+                if id == 0 && function.record_value_result {
+                    // The exact producer constructs its ordinary by-value
+                    // return; it never introduces a private storage loan here.
+                    owners.observe(position, statement)?;
+                    continue;
+                }
                 if id == 0 || id <= function.parameters.len() {
                     return Err("fresh disjoint record requires an owned local".into());
                 }

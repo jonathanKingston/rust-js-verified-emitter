@@ -1,11 +1,19 @@
 //! Structural plans and a narrower admission policy for private record loans.
 //! The public analyze API alone never authorizes executable lowering.
 //! Region identities are retained, never interpreted as a lifetime certificate.
-use crate::{llbc as l, scalar_core::vectors::projected_push};
+use crate::{
+    llbc as l,
+    scalar_core::{fresh_host_records, readonly_option, vectors::projected_push},
+};
+mod conditional;
+mod fresh_arm;
+mod hosted_text_suffix;
 mod owner_liveness;
+mod readonly_flow;
 mod reservation;
 pub(crate) mod split;
 mod transfer;
+use hosted_text_suffix::HostedTextSuffix;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, String>;
@@ -24,7 +32,10 @@ pub enum Shape {
     Unit,
     Bool,
     U32,
+    Usize,
     OptionalU32,
+    OptionalRecord(l::Id),
+    SharedOptionalU32(RegionIdentity),
     Vector(Box<Shape>),
     VectorReference {
         region: RegionIdentity,
@@ -32,6 +43,7 @@ pub enum Shape {
         access: Access,
     },
     Str,
+    String,
     Enum(l::Id),
     Record(l::Id),
     Reference {
@@ -55,25 +67,71 @@ pub struct BorrowSite {
     pub place: StoragePlace,
     pub two_phase: bool,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OwnedReturn {
+    pub(crate) statement: usize,
+    pub(crate) owner: l::Id,
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FunctionPlan {
     pub declaration: l::Id,
     pub parameters: Vec<Shape>,
     pub result: Shape,
     pub storage_locals: BTreeSet<l::Id>,
+    pub(crate) owned_return: Option<OwnedReturn>,
     pub borrows: Vec<BorrowSite>,
     pub callees: BTreeSet<l::Id>,
     pub(crate) unwind_owners: BTreeMap<usize, UnwindOwner>,
     pub(crate) drop_owners: BTreeMap<usize, UnwindOwner>,
     pub(crate) vector_appends: Vec<VectorAppendSite>,
+    pub(crate) readonly_options: Vec<readonly_option::Site>,
+    pub(crate) readonly_option_mentions: BTreeSet<l::Id>,
+    hosted_text_suffix: Option<HostedTextSuffix>,
+    fresh_host_records: Vec<fresh_host_records::Witness>,
+    record_value_result: bool,
+    value_calls: BTreeSet<l::Id>,
+    capacity_call_loans: BTreeMap<usize, Vec<CapacityCallLoan>>,
+}
+
+impl FunctionPlan {
+    fn empty(declaration: l::Id, parameters: Vec<Shape>, result: Shape) -> Self {
+        Self {
+            declaration,
+            parameters,
+            result,
+            storage_locals: BTreeSet::new(),
+            owned_return: None,
+            borrows: vec![],
+            callees: BTreeSet::new(),
+            unwind_owners: BTreeMap::new(),
+            drop_owners: BTreeMap::new(),
+            vector_appends: vec![],
+            readonly_options: vec![],
+            readonly_option_mentions: BTreeSet::new(),
+            hosted_text_suffix: None,
+            fresh_host_records: vec![],
+            record_value_result: false,
+            value_calls: BTreeSet::new(),
+            capacity_call_loans: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct VectorAppendSite {
     pub(crate) reservation: usize,
     pub(crate) call: usize,
+    call_statement_id: l::Id,
     pub(crate) loan: l::Id,
     pub(crate) owner: l::Id,
+    pub(crate) max_len_before: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CapacityCallLoan {
+    callee: l::Id,
+    argument: usize,
+    footprint: projected_push::capacity::CallFootprint,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,15 +176,19 @@ pub(crate) struct FieldTypes<'a> {
     option: Option<&'a l::TypeDeclaration>,
     vectors: Option<&'a crate::scalar_core::vectors::Intrinsics>,
     enums: Option<&'a crate::scalar_core::fieldless_enums::Enums>,
+    readonly_hosts: Option<&'a BTreeMap<l::Id, crate::scalar_core::readonly_host_leaf::Leaf>>,
+    context: Option<&'a crate::scalar_core::RecordContext<'a>>,
 }
 
 impl<'a> FieldTypes<'a> {
-    pub(crate) fn shared(records: &'a crate::scalar_core::RecordContext<'_>) -> Self {
+    pub(crate) fn shared(records: &'a crate::scalar_core::RecordContext<'a>) -> Self {
         Self {
             hosted: true,
             option: records.option_declaration,
             vectors: Some(&records.vectors),
             enums: Some(&records.enums),
+            readonly_hosts: Some(&records.readonly_host_leaves),
+            context: Some(records),
         }
     }
 }
@@ -138,13 +200,28 @@ fn shape(t: &l::Type) -> Result<Shape> {
 fn shaped(t: &l::Type, types: FieldTypes<'_>) -> Result<Shape> {
     if let (l::Type::Adt(adt), Some(option)) = (t, types.option)
         && adt.id == option.def_id
-        && l::option_schema::payload(option, adt)?
-            .is_some_and(|ty| shape(ty.get()) == Ok(Shape::U32))
+        && let Some(payload) = l::option_schema::payload(option, adt)?
     {
-        return Ok(Shape::OptionalU32);
+        return match shaped(payload.get(), types)? {
+            Shape::U32 => Ok(Shape::OptionalU32),
+            Shape::Record(id)
+                if types
+                    .context
+                    .is_some_and(|records| !records.wire_records.contains(&id)) =>
+            {
+                Ok(Shape::OptionalRecord(id))
+            }
+            _ => Err("storage Option requires a checked u32 or owned nominal record shape".into()),
+        };
     }
     if types.hosted && crate::scalar_core::promoted_str::shared_ref(t) {
         return Ok(Shape::Str);
+    }
+    if types
+        .context
+        .is_some_and(|records| records.owned_text.is_string(t))
+    {
+        return Ok(Shape::String);
     }
     if let Some(vectors) = types.vectors
         && let Some(element) = vectors.element(t)?
@@ -167,6 +244,11 @@ fn shaped(t: &l::Type, types: FieldTypes<'_>) -> Result<Shape> {
         l::Type::Scalar(l::Scalar::Integer(l::IntegerType::Unsigned(w))) if w == "U32" => {
             Shape::U32
         }
+        l::Type::Scalar(l::Scalar::Integer(l::IntegerType::Unsigned(w)))
+            if types.hosted && w == "Usize" =>
+        {
+            Shape::Usize
+        }
         l::Type::Adt(a) if a.generics.values().all(Vec::is_empty) => {
             if a.builtin.as_deref() == Some("Tuple") {
                 Shape::Unit
@@ -188,6 +270,7 @@ fn shaped(t: &l::Type, types: FieldTypes<'_>) -> Result<Shape> {
                     record,
                     access,
                 },
+                Shape::OptionalU32 if access == Access::Shared => Shape::SharedOptionalU32(region),
                 Shape::Vector(element) => Shape::VectorReference {
                     region,
                     element,
@@ -213,6 +296,7 @@ fn compatible(a: &Shape, b: &Shape) -> bool {
                 ..
             },
         ) => a == b && x == y,
+        (Shape::SharedOptionalU32(_), Shape::SharedOptionalU32(_)) => true,
         _ => a == b,
     }
 }
@@ -264,11 +348,12 @@ fn place(
             if q.dereference || !q.fields.is_empty() {
                 return Err("storage plan refuses nested dereference".into());
             }
-            let Shape::Reference { record, .. } = q.shape else {
-                return Err("deref requires a record reference".into());
+            q.shape = match q.shape {
+                Shape::Reference { record, .. } => Shape::Record(record),
+                Shape::SharedOptionalU32(_) => Shape::OptionalU32,
+                _ => return Err("deref requires a supported readonly or record reference".into()),
             };
             q.dereference = true;
-            q.shape = Shape::Record(record);
             q
         }
         l::PlaceKind::Projection(base, l::Projection::Field(None, index)) => {
@@ -404,12 +489,14 @@ fn analyze_impl(
         if !d.item_meta.is_local || d.item_meta.is_extern {
             return Err("storage plan requires local definitions".into());
         }
-        let (parameters, result) = signature(d)?;
-        if matches!(result, Shape::Reference { .. })
-            || roots.contains(&id)
-                && parameters
-                    .iter()
-                    .any(|t| matches!(t, Shape::Reference { .. }))
+        let (parameters, result) = signature_with(d, field_types)?;
+        if matches!(
+            result,
+            Shape::Reference { .. } | Shape::SharedOptionalU32(_)
+        ) || roots.contains(&id)
+            && parameters
+                .iter()
+                .any(|t| matches!(t, Shape::Reference { .. } | Shape::SharedOptionalU32(_)))
         {
             return Err("storage plan refuses public or returned references".into());
         }
@@ -434,12 +521,17 @@ fn analyze_impl(
             return Err("requires structured body".into());
         };
         let start = mixed.get(&id).copied();
+        let hosted_text = match (start, field_types.context) {
+            (None, Some(records)) => HostedTextSuffix::find(source, &d.body, &body, records)?,
+            _ => None,
+        };
         let scope = split::Scope::for_body(
             &body,
             &d.body,
             start,
             wire_records,
-            start.map_or(FieldTypes::default(), |_| field_types),
+            field_types,
+            hosted_text.as_ref(),
         )?;
         let locals = &scope.locals;
         if body.locals.arg_count != parameters.len()
@@ -452,21 +544,29 @@ fn analyze_impl(
             return Err("signature/local mismatch".into());
         }
         for s in locals.values() {
-            if let Shape::Record(id) | Shape::Reference { record: id, .. } = s {
+            if let Shape::Record(id)
+            | Shape::OptionalRecord(id)
+            | Shape::Reference { record: id, .. } = s
+            {
                 collect_layout(*id, &types, &mut layouts, scope.field_types)?;
             }
         }
-        let mut plan = FunctionPlan {
-            declaration: id,
-            parameters,
-            result,
-            storage_locals: BTreeSet::new(),
-            borrows: vec![],
-            callees: BTreeSet::new(),
-            unwind_owners: BTreeMap::new(),
-            drop_owners: BTreeMap::new(),
-            vector_appends: vec![],
-        };
+        let mut plan = FunctionPlan::empty(id, parameters, result);
+        plan.hosted_text_suffix = hosted_text;
+        if let Some(context) = field_types.context {
+            if let Some(records) = context.fresh_host_records.get(&id) {
+                plan.fresh_host_records.clone_from(records);
+            }
+            plan.record_value_result = readonly_record_result(d, &plan.parameters, &plan.result)
+                || context
+                    .fresh_host_records
+                    .values()
+                    .flatten()
+                    .any(|site| site.producer == id);
+        }
+        if let Some(option) = scope.field_types.option {
+            plan.readonly_options = readonly_option::sites(source, d, &body, option)?;
+        }
         if body
             .body
             .statements
@@ -477,7 +577,7 @@ fn analyze_impl(
                 .all(|t| matches!(t, Shape::U32 | Shape::Bool | Shape::Unit))
         {
             crate::scalar_core::lower(d).map_err(|e| format!("scalar dependency: {e}"))?;
-        } else {
+        } else if !readonly_flow::admits(&scope, &plan) {
             let appends = if let Some(vectors) = scope.field_types.vectors {
                 projected_push::Catalog::build(source, d, vectors)?
             } else {
@@ -491,6 +591,22 @@ fn analyze_impl(
     plans.sort_by_key(|p| p.declaration);
     Ok(StoragePlan { functions: plans })
 }
+fn readonly_record_result(
+    declaration: &l::Declaration,
+    parameters: &[Shape],
+    result: &Shape,
+) -> bool {
+    declaration.item_meta.is_local
+        && !declaration.item_meta.is_extern
+        && declaration.src == "Normal"
+        && matches!(result, Shape::Record(_))
+        && matches!(
+            parameters,
+            [Shape::Reference { access: Access::Shared, .. }, rest @ ..]
+                if rest.iter().all(|shape| matches!(shape, Shape::U32 | Shape::Usize | Shape::Bool))
+        )
+}
+
 fn collect_layout(
     root: l::Id,
     declarations: &BTreeMap<l::Id, &l::TypeDeclaration>,
@@ -529,7 +645,9 @@ fn collect_layout(
             match field {
                 Shape::Record(child) => children.push((*child, None)),
                 Shape::U32
+                | Shape::Usize
                 | Shape::Bool
+                | Shape::String
                 | Shape::OptionalU32
                 | Shape::Vector(_)
                 | Shape::Enum(_) => {}
@@ -549,15 +667,42 @@ fn inspect(
     plan: &mut FunctionPlan,
     disjoint: bool,
     appends: &projected_push::Catalog,
-) -> Result<()> {
+) -> Result<BTreeSet<l::Id>> {
     let locals = &scope.locals;
     let mut initialized = scope.inputs.clone();
+    let mut promoted_text = BTreeSet::new();
     let mut references: BTreeMap<l::Id, StoragePlace> = BTreeMap::new();
     let mut pending = None;
     let mut returned = false;
     for (position, s) in (scope.offset..).zip(scope.statements) {
+        let text_suffix = plan.hosted_text_suffix.as_ref();
+        if text_suffix.is_some_and(|proof| proof.ignored.contains(&position)) {
+            continue;
+        }
         if returned {
             return Err("statement after return".into());
+        }
+        if plan
+            .readonly_options
+            .iter()
+            .any(|site| site.reservation == position || site.reborrow == position)
+        {
+            let l::StatementKind::Assign(destination, l::Rvalue::Ref(borrow)) = &s.kind else {
+                return Err("missing original readonly Option loan".into());
+            };
+            let destination = place(destination, scope, layouts)?;
+            let source = place(&borrow.place, scope, layouts)?;
+            if pending.is_some()
+                || !matches!(destination.shape, Shape::SharedOptionalU32(_))
+                || source.shape != Shape::OptionalU32
+                || !initialized.contains(&source.local)
+                || !initialized.insert(destination.local)
+            {
+                return Err(
+                    "readonly Option requires a live checked source and fresh local loan".into(),
+                );
+            }
+            continue;
         }
         if let Some(site) = appends.at_reservation(position) {
             if pending.is_some()
@@ -577,8 +722,10 @@ fn inspect(
             plan.vector_appends.push(VectorAppendSite {
                 reservation: position,
                 call: site.call.position,
+                call_statement_id: site.call.statement_id,
                 loan: site.loan,
                 owner: site.owner,
+                max_len_before: None,
             });
             initialized.insert(site.loan);
             continue;
@@ -606,6 +753,7 @@ fn inspect(
             l::StatementKind::StorageLive(id) => {
                 if pending.is_some()
                     && !matches!(locals.get(id), Some(Shape::U32 | Shape::Bool))
+                    && !text_suffix.is_some_and(|proof| proof.enum_live == position)
                     && !(disjoint
                         && matches!(
                             locals.get(id),
@@ -622,6 +770,7 @@ fn inspect(
                 }
                 initialized.remove(id);
                 references.remove(id);
+                promoted_text.remove(id);
             }
             l::StatementKind::StorageDead(id) => {
                 if !locals.contains_key(id) {
@@ -632,6 +781,7 @@ fn inspect(
                 }
                 initialized.remove(id);
                 references.remove(id);
+                promoted_text.remove(id);
             }
             l::StatementKind::Borrowck(l::Borrowck::FakeRead(p)) => {
                 let q = place(p, scope, layouts)?;
@@ -646,6 +796,8 @@ fn inspect(
                     return Err("non-inert fake read during reservation".into());
                 }
             }
+            l::StatementKind::Assign(dest, l::Rvalue::Ref(_))
+                if scope.fallthrough && fresh_arm::is_loan(plan, dest) => {}
             l::StatementKind::Assign(dest, l::Rvalue::Ref(b))
                 if scope.field_types.hosted
                     && crate::scalar_core::promoted_str::is_str(b.place.ty.get()) =>
@@ -660,7 +812,10 @@ fn inspect(
                 }
                 // Normal scalar lowering checks the exact promoted literal or
                 // reborrow (including source identity and pointer metadata).
-                if !matches!(b.place.kind, l::PlaceKind::Global(_)) {
+                promoted_text.remove(&dst.local);
+                if matches!(b.place.kind, l::PlaceKind::Global(_)) {
+                    promoted_text.insert(dst.local);
+                } else {
                     let base = crate::scalar_core::promoted_str::reborrow(b)?;
                     if !initialized.contains(&place(base, scope, layouts)?.local) {
                         return Err("mixed storage string reborrow requires a live source".into());
@@ -678,8 +833,19 @@ fn inspect(
                 if dst.dereference || !dst.fields.is_empty() {
                     return Err("requires whole flat record borrow/local destination".into());
                 }
+                let inherited_readonly = scope.field_types.hosted
+                    && matches!(b.kind, l::BorrowKind::Shared)
+                    && src.dereference
+                    && matches!(
+                        locals.get(&src.local),
+                        Some(Shape::Reference {
+                            access: Access::Shared,
+                            ..
+                        })
+                    );
                 if !src.fields.is_empty()
                     && !matches!(b.kind, l::BorrowKind::Mut | l::BorrowKind::TwoPhaseMut)
+                    && !inherited_readonly
                 {
                     return Err("projected storage borrow requires writable access".into());
                 }
@@ -730,6 +896,7 @@ fn inspect(
             }
             l::StatementKind::Assign(dest, r) => {
                 let dst = place(dest, scope, layouts)?;
+                promoted_text.remove(&dst.local);
                 if (dst.dereference || !dst.fields.is_empty()) && !initialized.contains(&dst.local)
                 {
                     return Err("write through uninitialized/dead/moved base".into());
@@ -741,7 +908,8 @@ fn inspect(
                     && (dst.dereference
                         || !dst.fields.is_empty()
                         || !matches!(r, l::Rvalue::Use(..))
-                        || !matches!(dst.shape, Shape::Bool | Shape::U32))
+                        || (!matches!(dst.shape, Shape::Bool | Shape::U32)
+                            && !text_suffix.is_some_and(|proof| proof.enum_copy == position)))
                 {
                     return Err("effect during two-phase reservation".into());
                 }
@@ -758,6 +926,72 @@ fn inspect(
                     }
                 }
                 let actual = match r {
+                    l::Rvalue::Use(l::Operand::Move(source), mode)
+                        if scope.offset != 0
+                            && matches!(dest.kind, l::PlaceKind::Local(0))
+                            && matches!(dst.shape, Shape::Record(_))
+                            && matches!(source.kind, l::PlaceKind::Local(id)
+                                if plan.storage_locals.contains(&id)) =>
+                    {
+                        let value = place(source, scope, layouts)?;
+                        let (earlier, terminal) =
+                            scope.statements.split_at(position - scope.offset);
+                        // A forged lifetime reset cannot make a previously
+                        // assigned return slot a fresh terminal destination.
+                        let has_prior_return_write = earlier.iter().any(|statement| {
+                            matches!(&statement.kind, l::StatementKind::Assign(place, _)
+                                if matches!(place.kind, l::PlaceKind::Local(0)))
+                        });
+                        if mode != "Yes"
+                            || has_prior_return_write
+                            || !matches!((source.ty.get(), dest.ty.get()),
+                                (l::Type::Adt(source), l::Type::Adt(destination))
+                                if source == destination)
+                            || value.shape != plan.result
+                            || initialized.contains(&0)
+                            || !initialized.remove(&value.local)
+                        {
+                            return Err("owned storage return requires an initialized matching owner and a fresh return slot".into());
+                        }
+                        let Some((last, markers)) = terminal[1..].split_last() else {
+                            return Err("owned storage move must end in a terminal return".into());
+                        };
+                        let mut dropped = BTreeSet::new();
+                        let mut dead = BTreeSet::new();
+                        let valid_epilogue =
+                            markers.iter().all(|statement| match &statement.kind {
+                                l::StatementKind::StorageDead(id) => {
+                                    *id != 0 && locals.contains_key(id) && dead.insert(*id)
+                                }
+                                l::StatementKind::Drop {
+                                    place,
+                                    fn_ptr,
+                                    kind,
+                                    on_unwind,
+                                } if kind == "Conditional"
+                                    && fn_ptr.is_object()
+                                    && on_unwind.is_object() =>
+                                {
+                                    let l::PlaceKind::Local(id) = place.kind else {
+                                        return false;
+                                    };
+                                    id != 0
+                                        && matches!(locals.get(&id), Some(Shape::Record(_)))
+                                        && !initialized.contains(&id)
+                                        && !dead.contains(&id)
+                                        && dropped.insert(id)
+                                }
+                                _ => false,
+                            });
+                        if !matches!(last.kind, l::StatementKind::Return) || !valid_epilogue {
+                            return Err("owned storage move must end in a terminal return".into());
+                        }
+                        plan.owned_return = Some(OwnedReturn {
+                            statement: position,
+                            owner: value.local,
+                        });
+                        value.shape
+                    }
                     l::Rvalue::Use(l::Operand::Move(source), mode)
                         if scope.offset != 0 && matches!(dst.shape, Shape::Record(_)) =>
                     {
@@ -906,6 +1140,25 @@ fn inspect(
                 initialized.insert(dst.local);
             }
             l::StatementKind::Call(call) => {
+                if scope.fallthrough
+                    && let Some(witness) = fresh_arm::consumer(plan, call)
+                {
+                    let destination = place(&call.dest, scope, layouts)?;
+                    if pending.is_some()
+                        || !initialized.contains(&witness.owner)
+                        || !initialized.contains(&witness.key)
+                        || destination.shape != Shape::Unit
+                        || destination.dereference
+                        || !destination.fields.is_empty()
+                        || !initialized.insert(destination.local)
+                    {
+                        return Err(
+                            "fresh readonly host write requires the original live record and key"
+                                .into(),
+                        );
+                    }
+                    continue;
+                }
                 if let Some(vectors) = scope.field_types.vectors
                     && vectors.matches_new_call(call)?
                 {
@@ -933,8 +1186,56 @@ fn inspect(
                     && crate::scalar_core::text_calls::describe(d)
                         .transpose()?
                         .is_some();
-                let (args, result) = if text_only {
-                    signature_with(d, scope.field_types)?
+                let hosted_signature = scope
+                    .field_types
+                    .hosted
+                    .then(|| signature_with(d, scope.field_types))
+                    .transpose()?;
+                let enum_only = hosted_signature.as_ref().is_some_and(|(inputs, result)| {
+                    d.item_meta.is_local
+                        && !d.item_meta.is_extern
+                        && d.generics.values().all(Vec::is_empty)
+                        && inputs.iter().any(|shape| matches!(shape, Shape::Enum(_)))
+                        && inputs.iter().all(|shape| {
+                            matches!(
+                                shape,
+                                Shape::Enum(_) | Shape::U32 | Shape::Bool | Shape::Unit
+                            )
+                        })
+                        && matches!(result, Shape::U32 | Shape::Bool | Shape::Unit)
+                });
+                let leaf = scope
+                    .field_types
+                    .readonly_hosts
+                    .and_then(|leaves| leaves.get(&id));
+                let readonly_host = leaf.is_some();
+                if let Some(position) = leaf.and_then(|leaf| leaf.static_text_argument) {
+                    let Some(l::Operand::Move(argument)) = call.call.args.get(position) else {
+                        return Err("readonly host static text must move a promoted string".into());
+                    };
+                    if !matches!(argument.kind, l::PlaceKind::Local(local) if promoted_text.remove(&local))
+                    {
+                        return Err("readonly host static text must move a promoted string".into());
+                    }
+                }
+                let captures_option = plan
+                    .readonly_options
+                    .iter()
+                    .any(|site| site.call == position);
+                let witnessed_text_setter = text_suffix.is_some_and(|proof| proof.call == position);
+                let fresh_producer = scope.fallthrough && fresh_arm::producer(plan, call);
+                let readonly_product = pending.is_none()
+                    && hosted_signature
+                        .as_ref()
+                        .is_some_and(|(inputs, output)| readonly_record_result(d, inputs, output));
+                let (args, result) = if text_only
+                    || enum_only
+                    || readonly_host
+                    || captures_option
+                    || witnessed_text_setter
+                    || readonly_product
+                {
+                    hosted_signature.ok_or("call requires a checked hosted signature")?
                 } else {
                     signature(d)?
                 };
@@ -948,7 +1249,11 @@ fn inspect(
                     }
                     if let l::Operand::Move(p) = a {
                         let q = place(p, scope, layouts)?;
-                        if matches!(q.shape, Shape::Reference { .. }) {
+                        if matches!(
+                            q.shape,
+                            Shape::Reference { .. } | Shape::SharedOptionalU32(_)
+                        ) || enum_only && matches!(q.shape, Shape::Enum(_))
+                        {
                             if q.dereference
                                 || !q.fields.is_empty()
                                 || !initialized.contains(&q.local)
@@ -968,13 +1273,17 @@ fn inspect(
                 if destination.dereference
                     || !destination.fields.is_empty()
                     || !(matches!(destination.shape, Shape::U32 | Shape::Bool | Shape::Unit)
-                        || text_only
+                        || (text_only || readonly_host || fresh_producer || readonly_product)
                             && matches!(destination.shape, Shape::Record(_))
                             && !initialized.contains(&destination.local))
                 {
                     return Err("call destination requires scalar/unit local".into());
                 }
-                if matches!(result, Shape::Reference { .. }) || destination.shape != result {
+                if matches!(
+                    result,
+                    Shape::Reference { .. } | Shape::SharedOptionalU32(_)
+                ) || destination.shape != result
+                {
                     return Err("private call result mismatch".into());
                 }
                 let Some((last, prefix)) = call.on_unwind.statements.split_last() else {
@@ -987,7 +1296,9 @@ fn inspect(
                     }
                     _ => false,
                 });
-                if !matches!(last.kind, l::StatementKind::UnwindResume) || !checked_inventory {
+                if !witnessed_text_setter
+                    && (!matches!(last.kind, l::StatementKind::UnwindResume) || !checked_inventory)
+                {
                     return Err("nontrivial unwind effects".into());
                 }
                 // A direct generated Drop is only an inventory here. The
@@ -999,11 +1310,45 @@ fn inspect(
                 }
                 initialized.insert(destination.local);
                 pending = None;
-                // A closed text helper takes no storage loan. The full unit
-                // still discovers it and validates all original calls and types.
-                if !text_only {
+                // Value-only helpers cannot see storage loans. The closed
+                // unit still discovers and validates their source bodies.
+                if text_only || enum_only {
+                    plan.value_calls.insert(id);
+                } else if !readonly_host {
                     plan.callees.insert(id);
                 }
+            }
+            l::StatementKind::Drop { place, .. }
+                if scope.fallthrough && fresh_arm::is_drop(plan, place) =>
+            {
+                let l::PlaceKind::Local(owner) = place.kind else {
+                    return Err("fresh host drop requires its owned local".into());
+                };
+                if !initialized.remove(&owner) || pending.is_some() {
+                    return Err(
+                        "fresh host drop requires a live owner without a writable loan".into(),
+                    );
+                }
+            }
+            l::StatementKind::Drop { place, .. }
+                if plan.record_value_result
+                    && pending.is_none()
+                    && matches!(place.kind, l::PlaceKind::Local(id)
+                        if !initialized.contains(&id) && !plan.storage_locals.contains(&id)
+                            && matches!(locals.get(&id), Some(Shape::Vector(_)))) =>
+            {
+                // The typed source lowering still witnesses the exact
+                // producer move and verifies the original destructor edge.
+            }
+            l::StatementKind::Drop { place, .. }
+                if plan
+                    .owned_return
+                    .is_some_and(|exit| exit.statement < position)
+                    && matches!(place.kind, l::PlaceKind::Local(id)
+                        if !initialized.contains(&id)) =>
+            {
+                // The epilogue shape above admits only vacated local candidates.
+                // Scalar lowering independently checks each original drop edge.
             }
             l::StatementKind::Drop { place, .. }
                 if scope.field_types.hosted
@@ -1024,6 +1369,67 @@ fn inspect(
                 // The original drop and unwind still need a separate checked
                 // vacancy witness in scalar Core discovery and lowering.
             }
+            l::StatementKind::Switch(switch)
+                if pending.is_none() && conditional::value_only(scope, switch) =>
+            {
+                let l::Scrutinee::Value(subject) = &switch.data.scrutinee else {
+                    return Err("value storage branch requires a Bool subject".into());
+                };
+                if operand(subject, scope, layouts, &initialized)? != Shape::Bool {
+                    return Err("value storage branch requires a Bool subject".into());
+                }
+                crate::scalar_core::validate_bool_switch(switch)?;
+                let [first, second] = switch.branches.as_slice() else {
+                    return Err("value storage branch requires two arms".into());
+                };
+                let mut inspect_arm = |arm| {
+                    inspect(
+                        &conditional::scoped(scope, arm, initialized.clone()),
+                        layouts,
+                        decls,
+                        plan,
+                        disjoint,
+                        &projected_push::Catalog::default(),
+                    )
+                };
+                let mut joined = inspect_arm(first)?;
+                let other = inspect_arm(second)?;
+                joined.retain(|local| other.contains(local));
+                initialized = joined;
+                promoted_text.retain(|local| !conditional::retires_promotion(switch, *local));
+            }
+            l::StatementKind::Switch(switch)
+                if conditional::candidate(scope, plan)
+                    && pending.is_none()
+                    && references.is_empty() =>
+            {
+                let l::Scrutinee::Value(subject) = &switch.data.scrutinee else {
+                    return Err("readonly conditional requires a Bool switch".into());
+                };
+                if operand(subject, scope, layouts, &initialized)? != Shape::Bool {
+                    return Err("readonly conditional requires a Bool switch".into());
+                }
+                for arm in conditional::arms(scope, plan, switch, &initialized)? {
+                    let mut branch = FunctionPlan::empty(
+                        plan.declaration,
+                        plan.parameters.clone(),
+                        plan.result.clone(),
+                    );
+                    branch
+                        .fresh_host_records
+                        .clone_from(&plan.fresh_host_records);
+                    inspect(
+                        &arm,
+                        layouts,
+                        decls,
+                        &mut branch,
+                        disjoint,
+                        &projected_push::Catalog::default(),
+                    )?;
+                    plan.callees.extend(branch.callees);
+                    plan.value_calls.extend(branch.value_calls);
+                }
+            }
             l::StatementKind::Return => {
                 if pending.is_some() {
                     return Err("unconsumed two-phase borrow".into());
@@ -1039,10 +1445,10 @@ fn inspect(
     if pending.is_some() {
         return Err("unfinished two-phase reservation".into());
     }
-    if !returned {
+    if !returned && !scope.fallthrough {
         return Err("straight-line storage plan requires return".into());
     }
-    Ok(())
+    Ok(initialized)
 }
 
 /// Admission policy layered on the retained structural planner. One inherited
@@ -1086,9 +1492,9 @@ pub(crate) fn analyze_for_lowering_with_suffixes(
         let references: Vec<_> = function
             .parameters
             .iter()
-            .filter(|s| matches!(s, Shape::Reference { .. }))
+            .filter(|s| matches!(s, Shape::Reference { .. } | Shape::SharedOptionalU32(_)))
             .collect();
-        reservation::check_parameters(function)?;
+        reservation::check_parameters(function, field_types.hosted)?;
         check_region_binders(declaration, references.len())?;
         check_inherent_identity(declaration, &types)?;
         let l::Body::Structured(body) =
@@ -1104,9 +1510,8 @@ pub(crate) fn analyze_for_lowering_with_suffixes(
             &declaration.body,
             mixed.get(&function.declaration).copied(),
             wire_records,
-            mixed
-                .get(&function.declaration)
-                .map_or(FieldTypes::default(), |_| field_types),
+            field_types,
+            function.hosted_text_suffix.as_ref(),
         )?;
         for local in &body.locals.locals {
             if scope.locals.contains_key(&local.index)
@@ -1117,7 +1522,9 @@ pub(crate) fn analyze_for_lowering_with_suffixes(
                 return Err("storage local region is unknown or out of scope".into());
             }
         }
-        reservation::check(function, &scope, count, &declarations)?;
+        if !readonly_flow::admits(&scope, function) {
+            reservation::check(function, &scope, count, &declarations)?;
+        }
     }
     fn visit(
         id: l::Id,
@@ -1142,6 +1549,76 @@ pub(crate) fn analyze_for_lowering_with_suffixes(
     let mut done = BTreeSet::new();
     for id in roots {
         visit(*id, &functions, &mut BTreeSet::new(), &mut done)?;
+    }
+    let mut readonly_inputs = BTreeMap::<_, BTreeMap<_, BTreeSet<_>>>::new();
+    for witness in plan
+        .functions
+        .iter()
+        .flat_map(|plan| plan.readonly_options.iter().map(|site| &site.witness))
+    {
+        readonly_inputs
+            .entry(witness.callee)
+            .or_default()
+            .entry(witness.argument)
+            .or_default()
+            .extend(witness.place_mentions.iter().copied());
+    }
+    for function in &mut plan.functions {
+        let mut witnessed = readonly_inputs
+            .remove(&function.declaration)
+            .unwrap_or_default();
+        for (index, parameter) in function.parameters.iter().enumerate() {
+            if matches!(parameter, Shape::SharedOptionalU32(_)) {
+                function.readonly_option_mentions.extend(
+                    witnessed
+                        .remove(&index)
+                        .ok_or("readonly Option requires a checked caller loan")?,
+                );
+            }
+        }
+        if !witnessed.is_empty() {
+            return Err("unresolved readonly Option caller witness".into());
+        }
+    }
+    if !readonly_inputs.is_empty() {
+        return Err("unresolved readonly Option callee witness".into());
+    }
+    for function in plan
+        .functions
+        .iter_mut()
+        .filter(|plan| !plan.vector_appends.is_empty())
+    {
+        let vectors = field_types
+            .vectors
+            .ok_or("projected Vec requires checked intrinsics")?;
+        let declaration = declarations[&function.declaration];
+        let capacity =
+            projected_push::capacity::certify(source, declaration, vectors, |obligation| {
+                done.contains(&obligation.callee)
+                    && function
+                        .capacity_call_loans
+                        .get(&obligation.site.position)
+                        .is_some_and(|loans| {
+                            loans.contains(&CapacityCallLoan {
+                                callee: obligation.callee,
+                                argument: obligation.argument,
+                                footprint: obligation.footprint,
+                            })
+                        })
+            })?
+            .ok_or("missing projected Vec capacity witness")?;
+        for site in &mut function.vector_appends {
+            let at = projected_push::Site {
+                position: site.call,
+                statement_id: site.call_statement_id,
+            };
+            site.max_len_before = Some(
+                capacity
+                    .max_len_before(at)
+                    .filter(|length| *length < core_ir::VECTOR_APPEND_MAX_LENGTH)
+                    .ok_or("projected Vec append requires a bounded incoming length")?,
+            );
+        }
     }
     Ok(plan)
 }

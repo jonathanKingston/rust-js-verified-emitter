@@ -27,6 +27,31 @@ theorem equal_tags_do_not_equate_layouts (first second : Nat) (tag : UInt32)
   intro same
   exact distinct (congrArg Value.layout same)
 
+/- A private by-value receiver must have the declared layout. The method reads
+   the tag and retires the caller's local. Lowerer and host-language refinement
+   of this single-local model are separate obligations. -/
+def consumeTag (layout : Nat) (receiver : Option Value) : Option (UInt32 × Option Value) :=
+  match receiver with
+  | none => none
+  | some value => if value.layout = layout then some (value.tag, none) else none
+
+theorem consumeTag_requires_live_nominal_receiver {layout : Nat} {receiver : Option Value}
+    {tag : UInt32} {remaining : Option Value}
+    (success : consumeTag layout receiver = some (tag, remaining)) :
+    receiver = some ⟨layout, tag⟩ ∧ remaining = none ∧ consumeTag layout remaining = none := by
+  cases receiver with
+  | none => simp [consumeTag] at success
+  | some value =>
+    cases value with
+    | mk actual original =>
+      by_cases nominal : actual = layout
+      · subst actual
+        simp [consumeTag] at success
+        rcases success with ⟨rfl, rfl⟩
+        exact ⟨rfl, rfl, rfl⟩
+      · simp [consumeTag, nominal] at success
+
 end CoreFieldlessEnum
 #print axioms CoreFieldlessEnum.constructed_membership
 #print axioms CoreFieldlessEnum.equal_tags_do_not_equate_layouts
+#print axioms CoreFieldlessEnum.consumeTag_requires_live_nominal_receiver

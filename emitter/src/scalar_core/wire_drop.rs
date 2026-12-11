@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(test)]
 mod app_fixture;
+mod cleanup;
+pub(crate) use cleanup::Cleanup;
 
 #[derive(Default)]
 pub(crate) struct Releases(BTreeMap<l::Id, Result<l::Id>>);
@@ -12,7 +14,18 @@ pub(crate) struct Releases(BTreeMap<l::Id, Result<l::Id>>);
 impl Releases {
     #[allow(dead_code)] // Only shared-unit discovery supplies host wire identities.
     pub(crate) fn identify(source: &l::Source, records: &RecordContext<'_>) -> Self {
-        Self::identify_records(source, records, &records.wire_records)
+        let candidates = source
+            .translated
+            .type_decls
+            .iter()
+            .flatten()
+            .filter(|decl| {
+                (decl.item_meta.is_local && decl.kind.get("Struct").is_some())
+                    || records.wire_records.contains(&decl.def_id)
+            })
+            .map(|decl| decl.def_id)
+            .collect();
+        Self::identify_records(source, records, &candidates)
     }
 
     /// Check only the requested nominal source products. This witnesses the
@@ -37,6 +50,10 @@ impl Releases {
                 })
                 .collect(),
         )
+    }
+
+    pub(super) fn candidate(&self, id: l::Id) -> bool {
+        self.0.contains_key(&id)
     }
 
     pub(crate) fn accepts(
@@ -64,7 +81,7 @@ fn arguments(regions: Value, types: Value) -> Value {
     json!({"regions":regions,"types":types,"const_generics":[],"trait_refs":[]})
 }
 
-fn check_pointer(
+pub(super) fn check_pointer(
     pointer: &Value,
     kind: &Value,
     expected_kind: &str,
@@ -304,7 +321,7 @@ impl<'source> Shapes<'_, 'source> {
                 if self.records.option_drops.has_product_metadata(adt.id) {
                     self.product(adt.id, raw_element, visiting)?;
                 } else {
-                    self.trivial_element_without_glue(adt)?;
+                    self.trivial_scalar_product_without_glue(adt)?;
                 }
             }
             let place = serde_json::from_value(drop["place"].clone())
@@ -331,25 +348,7 @@ impl<'source> Shapes<'_, 'source> {
             return Err("wire release refuses the field drop shape".into());
         };
         let glue = if self.records.owned_text.is_string(ty) {
-            let mut entries = self
-                .source
-                .translated
-                .trait_impls
-                .iter()
-                .flatten()
-                .filter(|entry| {
-                    entry["src"] == "Builtin"
-                        && entry["impl_trait"]["generics"]["types"] == json!([raw])
-                });
-            let entry = entries.next().ok_or("missing standard String drop glue")?;
-            if entries.next().is_some() {
-                return Err("ambiguous standard String drop glue".into());
-            }
-            let id = l::generated_destruct::check(self.source, entry)?;
-            if self.function(id)?.body != "Opaque" {
-                return Err("wire release requires opaque standard String drop glue".into());
-            }
-            id
+            self.records.owned_text.standard_destructor(self.source)?
         } else {
             self.product(adt.id, raw, visiting)?.def_id
         };
@@ -372,6 +371,12 @@ impl<'source> Shapes<'_, 'source> {
                 )
             }));
         }
+        if let l::Type::Adt(adt) = ty
+            && !self.records.option_drops.has_product_metadata(adt.id)
+            && self.trivial_scalar_product_without_glue(adt).is_ok()
+        {
+            return Ok(true);
+        }
         Ok(raw == unit
             || matches!(
                 super::ty(ty),
@@ -379,7 +384,7 @@ impl<'source> Shapes<'_, 'source> {
             ))
     }
 
-    fn trivial_element_without_glue(&self, adt: &l::Adt) -> Result<()> {
+    fn trivial_scalar_product_without_glue(&self, adt: &l::Adt) -> Result<()> {
         let refuse =
             || "wire release lacks a closed scalar element and no-custom-drop witness".to_owned();
         if adt.builtin.is_some()

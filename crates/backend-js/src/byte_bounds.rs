@@ -198,7 +198,7 @@ impl<'a> BoundsReuse<'a> {
             }
             let incoming = &self.incoming[block][0];
             let previous = &self.function.ir().blocks[incoming.block];
-            // A Some edge includes an implicit record argument. Keep both
+            // A Some edge includes an implicit payload argument. Keep both
             // match edges in the inventory, but never propagate facts over them.
             if visited[incoming.block]
                 || matches!(previous.terminator, Terminator::MatchOptionalRecord { .. })

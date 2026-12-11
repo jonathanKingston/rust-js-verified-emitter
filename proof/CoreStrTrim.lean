@@ -1,0 +1,54 @@
+import Std
+
+/- A content model for trimming a sequence using a fixed whitespace predicate.
+   The type is generic, so the theorem also applies to a UTF-16 code-unit list.
+   Unicode table correspondence, representation, and Oxc are outside this model. -/
+namespace CoreStrTrim
+
+def trimEnd (space : α → Bool) : List α → List α
+  | [] => []
+  | x :: xs =>
+    match trimEnd space xs with
+    | [] => if space x then [] else [x]
+    | y :: ys => x :: y :: ys
+
+def loop (space : α → Bool) (kept pending : List α) : List α → List α
+  | [] => kept
+  | x :: next =>
+    if space x then
+      loop space kept (if kept.isEmpty then [] else pending ++ [x]) next
+    else
+      loop space (kept ++ pending ++ [x]) [] next
+
+private theorem started (space : α → Bool) (head : α) (kept pending rest : List α) :
+    loop space (head :: kept) pending rest =
+      (head :: kept) ++
+        (match trimEnd space rest with
+        | [] => []
+        | x :: xs => pending ++ (x :: xs)) := by
+  induction rest generalizing head kept pending with
+  | nil => simp [loop, trimEnd]
+  | cons current next ih =>
+    by_cases whitespace : space current = true <;>
+      cases trailing : trimEnd space next <;>
+        simp [loop, trimEnd, whitespace, trailing, ih, List.append_assoc]
+
+theorem loop_trims_edges (space : α → Bool) (text : List α) :
+    loop space [] [] text = trimEnd space (text.dropWhile space) := by
+  induction text with
+  | nil => rfl
+  | cons current rest ih =>
+    by_cases whitespace : space current = true
+    · simp [loop, List.dropWhile, whitespace, ih]
+    · cases trailing : trimEnd space rest <;>
+        simp [loop, List.dropWhile, trimEnd, whitespace, trailing, started]
+
+theorem empty_after_trim (space : α → Bool) (text : List α) :
+    (loop space [] [] text).isEmpty = true ↔ trimEnd space (text.dropWhile space) = [] := by
+  rw [loop_trims_edges]
+  cases trimEnd space (text.dropWhile space) <;> simp
+
+end CoreStrTrim
+
+#print axioms CoreStrTrim.loop_trims_edges
+#print axioms CoreStrTrim.empty_after_trim
