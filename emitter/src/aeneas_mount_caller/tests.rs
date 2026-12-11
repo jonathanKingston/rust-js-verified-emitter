@@ -1,6 +1,7 @@
 use super::*;
 
 mod owned_model;
+mod scoped_preflight;
 use crate::{
     aeneas_core::{
         self,
@@ -78,14 +79,16 @@ fn compose_actual_mount_caller() {
     let mut forged_owned = owned.clone();
     forged_owned.push(b' ');
     assert!(
-        owned_model::FirstRender::from_replay(&forged_owned, &owned, source, "TodoMvcModel.mount")
+        first_render::FirstRender::from_replay(&forged_owned, &owned, source, "TodoMvcModel.mount")
             .is_err()
     );
     assert!(
-        owned_model::FirstRender::from_replay(&owned, &owned, stale, "TodoMvcModel.mount").is_err()
+        first_render::FirstRender::from_replay(&owned, &owned, stale, "TodoMvcModel.mount")
+            .is_err()
     );
-    let owned = owned_model::FirstRender::from_replay(&owned, &owned, source, "TodoMvcModel.mount")
-        .unwrap();
+    let owned =
+        first_render::FirstRender::from_replay(&owned, &owned, source, "TodoMvcModel.mount")
+            .unwrap();
     let caller = prepare_caller(&caller, source).unwrap();
 
     // Runtime diagnostic through the real private extractor output. The ordinary

@@ -48,13 +48,13 @@ impl Artifacts {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Stamp {
+pub(crate) struct Stamp {
     sha256: String,
     bytes: usize,
 }
 
 impl Stamp {
-    fn matches(&self, data: &[u8]) -> bool {
+    pub(crate) fn matches(&self, data: &[u8]) -> bool {
         self.bytes == data.len() && self.sha256 == format!("{:x}", Sha256::digest(data))
     }
 }

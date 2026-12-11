@@ -11,6 +11,10 @@ use crate::{
 use core_ir as c;
 use serde::Deserialize;
 
+mod first_render;
+pub mod scoped;
+
+#[derive(Clone, Copy)]
 pub struct Replay<'a> {
     pub witness: &'a [u8],
     /// Bytes independently derived by the compiler-owned source replay.
