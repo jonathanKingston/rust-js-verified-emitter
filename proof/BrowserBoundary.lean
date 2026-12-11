@@ -8,6 +8,13 @@ inductive Shape where
   | unit | u32 | i32 | f64 | bool | text | optionalText | snapshot | optionalSnapshot
   /-- A member that reports a DOMException as `Err(DomError)`. -/
   | result (ok : Shape)
+  /-- A Rust `fn(&mut State, Event)` that the host calls for each event. The
+      model treats the function as opaque. -/
+  | eventCallback
+  /-- A Rust `fn(&mut State)` that the host calls when a timer fires. -/
+  | timerCallback
+  /-- A `Function` handle `{ raw }` naming a registered callback. -/
+  | functionHandle
 
 /-- The DOMException name a throwing member reports to Rust. -/
 structure DomError where
@@ -28,6 +35,9 @@ def Shape.RustValue : Shape → Type
   | .snapshot => Snapshot
   | .optionalSnapshot => Option Snapshot
   | .result ok => Except DomError ok.RustValue
+  | .eventCallback => Unit
+  | .timerCallback => Unit
+  | .functionHandle => U32
 
 /-- Decode a value that is not itself a `result`. -/
 def decodeBase : (shape : Shape) → Wire → Option shape.RustValue
@@ -45,6 +55,12 @@ def decodeBase : (shape : Shape) → Wire → Option shape.RustValue
   | .snapshot, value => decodeSnapshot value
   | .optionalSnapshot, .object fields => some (fields.lookup "value" >>= decodeSnapshot)
   | .optionalSnapshot, _ => some none
+  | .eventCallback, .callable => some ()
+  | .eventCallback, _ => none
+  | .timerCallback, .callable => some ()
+  | .timerCallback, _ => none
+  | .functionHandle, .object [(key, value)] => if key = "raw" then decodeU32 value else none
+  | .functionHandle, _ => none
   | .result _, _ => none
 
 /-- A result is exactly one `ok` or `err` field. Results do not nest. -/
@@ -194,6 +210,19 @@ def calls : List Call := [
   ⟨"dom_offset_left", [.u32], .i32, .generated⟩,
   ⟨"dom_offset_width", [.u32], .i32, .generated⟩,
   ⟨"dom_offset_height", [.u32], .i32, .generated⟩,
+  ⟨"dom_get_bounding_client_rect", [.u32], .u32, .generated⟩,
+  ⟨"dom_rect_x", [.u32], .f64, .generated⟩,
+  ⟨"dom_rect_set_x", [.u32, .f64], .unit, .generated⟩,
+  ⟨"dom_rect_y", [.u32], .f64, .generated⟩,
+  ⟨"dom_rect_set_y", [.u32, .f64], .unit, .generated⟩,
+  ⟨"dom_rect_width", [.u32], .f64, .generated⟩,
+  ⟨"dom_rect_set_width", [.u32, .f64], .unit, .generated⟩,
+  ⟨"dom_rect_height", [.u32], .f64, .generated⟩,
+  ⟨"dom_rect_set_height", [.u32, .f64], .unit, .generated⟩,
+  ⟨"dom_rect_top", [.u32], .f64, .generated⟩,
+  ⟨"dom_rect_right", [.u32], .f64, .generated⟩,
+  ⟨"dom_rect_bottom", [.u32], .f64, .generated⟩,
+  ⟨"dom_rect_left", [.u32], .f64, .generated⟩,
   ⟨"dom_matches", [.u32, .text], .result .bool, .generated⟩,
   ⟨"dom_contains", [.u32, .u32], .bool, .generated⟩,
   ⟨"dom_get_hidden", [.u32], .bool, .generated⟩,
@@ -233,8 +262,16 @@ def calls : List Call := [
   ⟨"dom_storage_remove_item", [.u32, .text], .result .unit, .generated⟩,
   ⟨"dom_keyboard_event", [.u32], .u32, .generated⟩,
   ⟨"dom_text_eq", [.text, .text], .bool, .generated⟩,
-  ⟨"dom_listen", [.u32, .text, .u32], .u32, .generated⟩,
-  ⟨"dom_unlisten", [.u32], .unit, .generated⟩,
+  ⟨"dom_add_event_listener", [.u32, .text, .u32], .result .unit, .generated⟩,
+  ⟨"dom_remove_event_listener", [.u32, .text, .u32], .result .unit, .generated⟩,
+  ⟨"dom_set_timeout", [.u32, .u32], .result .u32, .generated⟩,
+  ⟨"dom_clear_timeout", [.u32], .unit, .generated⟩,
+  ⟨"dom_request_animation_frame", [.u32], .result .u32, .generated⟩,
+  ⟨"dom_cancel_animation_frame", [.u32], .result .unit, .generated⟩,
+  ⟨"dom_event_function", [.eventCallback], .functionHandle,
+    .statements ["handler"] "  return eventFunction(handler);"⟩,
+  ⟨"dom_timer_function", [.timerCallback], .functionHandle,
+    .statements ["handler"] "  return timerFunction(handler);"⟩,
   ⟨"dom_read_json", [.text], .optionalSnapshot,
     .statements ["key"] r#"  try {
     const json = localStorage.getItem(key);
@@ -261,6 +298,9 @@ def Shape.contract : Shape → String
   | .snapshot => snapshotContract
   | .optionalSnapshot => "?" ++ snapshotContract
   | .result ok => "result(" ++ ok.contract ++ ",{name:text})"
+  | .eventCallback => "fn(&mut state,{raw:u32})"
+  | .timerCallback => "fn(&mut state)"
+  | .functionHandle => "{raw:u32}"
 
 def Shape.guardName : Shape → String
   | .unit => "unit"
@@ -273,6 +313,9 @@ def Shape.guardName : Shape → String
   | .snapshot => "snapshot"
   | .optionalSnapshot => "optionalSnapshot"
   | .result ok => "result(" ++ ok.guardName ++ ")"
+  | .eventCallback => "eventCallback"
+  | .timerCallback => "timerCallback"
+  | .functionHandle => "functionHandle"
 
 def Call.wrapper (call : Call) : String :=
   let guards := String.intercalate ", " (call.args.map Shape.guardName)
@@ -332,6 +375,16 @@ function result(ok) {
 function unit(value) {
   return checked(value, value === undefined, "unit");
 }
+function eventCallback(value) {
+  return checked(value, typeof value === "function", "callback");
+}
+const timerCallback = eventCallback;
+function functionHandle(value) {
+  record(value, ["raw"]);
+  checked(value, Object.keys(value).length === 1, "function handle");
+  u32(value.raw);
+  return value;
+}
 function record(value, keys) {
   return checked(value, value !== null && typeof value === "object" && !Array.isArray(value)
     && keys.every(key => Object.hasOwn(value, key)), "record");
@@ -352,7 +405,8 @@ def bindings : Lean.Json := Lean.Json.mkObj [
   ("owned_collections", Lean.toJson true),
   ("readable_locals", Lean.toJson true),
   ("compact_locals", Lean.toJson true),
-  ("export_only", Lean.toJson (["mount", "on_event", "unmount"] : List String)),
+  ("export_only", Lean.toJson (["mount", "unmount"] : List String)),
+  ("callback_state", Lean.toJson "mount"),
   ("imports", Lean.Json.mkObj (calls.map fun call =>
     (call.name, Lean.toJson (["./dom-checked.mjs", call.name] : List String)))),
   ("host_signatures", Lean.Json.mkObj (calls.map fun call =>
@@ -361,9 +415,9 @@ def bindings : Lean.Json := Lean.Json.mkObj [
 
 def entry :=
   "// Generated launcher for the browser Rust workspace.\n" ++
-  "import { mount, on_event, unmount } from './todo-dom.mjs';\n" ++
+  "import { mount, unmount } from './todo-dom.mjs';\n" ++
   "import { start } from './dom-checked.mjs';\n" ++
-  "export const stop = start(mount, on_event, unmount);\n"
+  "export const stop = start(mount, unmount);\n"
 
 end BrowserBoundary
 

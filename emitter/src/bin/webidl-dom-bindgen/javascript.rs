@@ -17,6 +17,7 @@ const CAPABILITIES: &[&str] = &[
     "storage",
     "nodeList",
     "htmlCollection",
+    "domRect",
     "invoke",
     "read",
     "write",
@@ -38,6 +39,8 @@ const CAPABILITIES: &[&str] = &[
     "eventMethod",
     "listen",
     "unlisten",
+    "schedule",
+    "cancel",
 ];
 
 type Capabilities = BTreeMap<&'static str, Symbol>;
@@ -96,6 +99,7 @@ fn receiver(kind: Receiver, params: &[Symbol], caps: &Capabilities) -> Expr {
         Receiver::Storage => "storage",
         Receiver::NodeList => "nodeList",
         Receiver::HtmlCollection => "htmlCollection",
+        Receiver::DomRect => "domRect",
     };
     call(caps, name, vec![Expr::local(&params[0])])
 }
@@ -323,21 +327,60 @@ fn lower(
                 None,
             )
         }
-        Plan::Listen { .. } | Plan::Unlisten | Plan::TextEq if binding.throws => {
+        Plan::TextEq if binding.throws => {
             return Err("this js-dom helper cannot report DOM exceptions".into());
         }
-        Plan::Listen { add, remove } => call(
+        Plan::Listen { add, remove } => {
+            let [_, _, _] = params else {
+                return Err("listeners take a target, an event type and a callback".into());
+            };
+            emit(
+                caps,
+                binding,
+                "listen",
+                vec![
+                    local(0),
+                    local(1),
+                    local(2),
+                    Expr::string(add),
+                    Expr::string(remove),
+                ],
+                None,
+            )
+        }
+        Plan::Unlisten { remove } => {
+            let [_, _, _] = params else {
+                return Err("listeners take a target, an event type and a callback".into());
+            };
+            emit(
+                caps,
+                binding,
+                "unlisten",
+                vec![local(0), local(1), local(2), Expr::string(remove)],
+                None,
+            )
+        }
+        Plan::Schedule {
+            set,
+            clear,
+            timeout,
+        } => {
+            // `schedule(callback, set, clear, ...delay)`: an animation frame has no delay.
+            let mut arguments = vec![local(0), Expr::string(set), Expr::string(clear)];
+            match (timeout, params) {
+                (true, [_, _]) => arguments.push(local(1)),
+                (false, [_]) => {}
+                _ => return Err("timers take a callback and, for setTimeout, a delay".into()),
+            }
+            emit(caps, binding, "schedule", arguments, None)
+        }
+        Plan::Cancel { set, clear } => emit(
             caps,
-            "listen",
-            vec![
-                local(0),
-                local(1),
-                local(2),
-                Expr::string(add),
-                Expr::string(remove),
-            ],
+            binding,
+            "cancel",
+            vec![local(0), Expr::string(set), Expr::string(clear)],
+            None,
         ),
-        Plan::Unlisten => call(caps, "unlisten", vec![local(0)]),
         Plan::TextEq => Expr::binary(Binary::Equal, local(0), local(1)),
     };
     Ok(native)
@@ -364,6 +407,7 @@ fn result_type(ty: Rust) -> Result<Value<'static>, String> {
         Rust::MaybeStorage => Ok(Value::Object("Storage")),
         Rust::NodeList => Ok(Value::Object("NodeList")),
         Rust::HtmlCollection => Ok(Value::Object("HTMLCollection")),
+        Rust::DomRect => Ok(Value::Object("DOMRect")),
         Rust::MaybeElement => Ok(optional(Value::Object("Element"))),
         _ => Err("result needs an explicit native projection".into()),
     }
@@ -378,7 +422,8 @@ fn lifter(result: Rust) -> Option<&'static str> {
         | Rust::Storage
         | Rust::MaybeStorage
         | Rust::NodeList
-        | Rust::HtmlCollection => Some("put"),
+        | Rust::HtmlCollection
+        | Rust::DomRect => Some("put"),
         // Rust receives `Option<String>` as the emitter's `null` or `{ value }` form.
         Rust::MaybeString => Some("optional"),
         _ => None,

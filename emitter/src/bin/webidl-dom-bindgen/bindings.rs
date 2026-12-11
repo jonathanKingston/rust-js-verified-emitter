@@ -20,13 +20,15 @@ pub enum Rust {
     Element,
     MaybeElement,
     ElementRef,
-    Listener,
+    /// A `&Function` callback handle, as web-sys takes `&js_sys::Function`.
+    FunctionRef,
     TokenList,
     Storage,
     MaybeStorage,
     NodeList,
     HtmlCollection,
     MaybeKeyboardEvent,
+    DomRect,
 }
 
 impl Rust {
@@ -44,13 +46,14 @@ impl Rust {
             Self::Element => "Element",
             Self::MaybeElement => "Option<Element>",
             Self::ElementRef => "&Element",
-            Self::Listener => "Listener",
+            Self::FunctionRef => "&Function",
             Self::TokenList => "DomTokenList",
             Self::Storage => "Storage",
             Self::MaybeStorage => "Option<Storage>",
             Self::NodeList => "NodeList",
             Self::HtmlCollection => "HtmlCollection",
             Self::MaybeKeyboardEvent => "Option<KeyboardEvent>",
+            Self::DomRect => "DomRect",
         }
     }
 
@@ -59,13 +62,14 @@ impl Rust {
             Self::Element
             | Self::MaybeElement
             | Self::ElementRef
-            | Self::Listener
+            | Self::FunctionRef
             | Self::TokenList
             | Self::Storage
             | Self::MaybeStorage
             | Self::NodeList
             | Self::HtmlCollection
-            | Self::MaybeKeyboardEvent => Self::U32,
+            | Self::MaybeKeyboardEvent
+            | Self::DomRect => Self::U32,
             Self::StaticStr => Self::Str,
             _ => self,
         }
@@ -91,18 +95,24 @@ pub enum Scope {
     DefaultRoot,
     Element,
     Event,
+    /// A `Window` method whose native call needs no receiver handle.
+    Window,
+    /// A `Window` method on an ABI that takes an event target, where `0`
+    /// names the window, as `Window.raw` always is.
+    WindowTarget,
     KeyboardEvent,
-    Listener,
     TokenList,
     Storage,
     NodeList,
     HtmlCollection,
+    DomRect,
 }
 
 impl Scope {
     fn group(self) -> Self {
         match self {
             Self::DefaultRoot => Self::Free,
+            Self::WindowTarget => Self::Window,
             _ => self,
         }
     }
@@ -130,6 +140,8 @@ pub enum Receiver {
     NodeList,
     /// A live `HTMLCollection` handle such as `Element.children`.
     HtmlCollection,
+    /// A `DOMRect` handle such as the one `getBoundingClientRect` returns.
+    DomRect,
 }
 
 impl Receiver {
@@ -148,6 +160,7 @@ impl Receiver {
             Self::Storage => "Storage",
             Self::NodeList => "NodeList",
             Self::HtmlCollection => "HTMLCollection",
+            Self::DomRect => "DOMRect",
         }
     }
 }
@@ -215,11 +228,26 @@ pub enum Plan {
     /// Read an `EventTarget?` attribute and keep it only when it is an Element.
     EventElement(&'static str),
     Hash(&'static str),
+    /// Add a callback listener. The runtime keeps the registration so that
+    /// stopping the application removes it.
     Listen {
         add: &'static str,
         remove: &'static str,
     },
-    Unlisten,
+    Unlisten {
+        remove: &'static str,
+    },
+    /// Schedule a callback on the window, such as `setTimeout`. The runtime
+    /// cancels it if the application stops first.
+    Schedule {
+        set: &'static str,
+        clear: &'static str,
+        timeout: bool,
+    },
+    Cancel {
+        set: &'static str,
+        clear: &'static str,
+    },
     TextEq,
 }
 
@@ -287,8 +315,11 @@ impl Binding {
             | Scope::TokenList
             | Scope::Storage
             | Scope::NodeList
-            | Scope::HtmlCollection => ("    ", Some("&self"), Some("self.raw")),
-            Scope::Listener => ("    ", Some("self"), Some("self.raw")),
+            | Scope::HtmlCollection
+            | Scope::DomRect => ("    ", Some("&self"), Some("self.raw")),
+            Scope::Window => ("    ", Some("&self"), None),
+            // `window()` makes a `Window` whose handle is the window's `0`.
+            Scope::WindowTarget => ("    ", Some("&self"), Some("self.raw")),
         };
         let args = &self.params[usize::from(handle.is_some())..];
         let params = self_param
@@ -304,7 +335,7 @@ impl Binding {
             .into_iter()
             .map(String::from)
             .chain(args.iter().map(|(name, ty)| {
-                if *ty == Rust::ElementRef {
+                if matches!(ty, Rust::ElementRef | Rust::FunctionRef) {
                     format!("{name}.raw")
                 } else {
                     name.clone()
@@ -322,12 +353,12 @@ impl Binding {
             };
             match self.result {
                 Rust::Element => Some(format!("Element {{ {field} }}")),
-                Rust::Listener => Some(format!("Listener {{ {field} }}")),
                 Rust::TokenList => Some(format!("DomTokenList {{ {field} }}")),
                 Rust::Storage => Some(format!("Storage {{ {field} }}")),
                 Rust::MaybeStorage => Some(format!("optional_storage({raw})")),
                 Rust::NodeList => Some(format!("NodeList {{ {field} }}")),
                 Rust::HtmlCollection => Some(format!("HtmlCollection {{ {field} }}")),
+                Rust::DomRect => Some(format!("DomRect {{ {field} }}")),
                 Rust::MaybeElement => Some(format!("optional_element({raw})")),
                 Rust::MaybeKeyboardEvent => Some(format!("optional_keyboard_event({raw})")),
                 _ => None,
@@ -407,12 +438,13 @@ pub fn rust(bindings: &[Binding]) -> String {
     let methods = [
         ("Element", Scope::Element),
         ("Event", Scope::Event),
+        ("Window", Scope::Window),
         ("KeyboardEvent", Scope::KeyboardEvent),
-        ("Listener", Scope::Listener),
         ("DomTokenList", Scope::TokenList),
         ("Storage", Scope::Storage),
         ("NodeList", Scope::NodeList),
         ("HtmlCollection", Scope::HtmlCollection),
+        ("DomRect", Scope::DomRect),
     ]
     .map(|(name, scope)| format!("impl {name} {{\n{}\n}}", wrappers(scope)))
     .join("\n\n");
@@ -430,12 +462,13 @@ pub fn members(bindings: &[Binding]) -> String {
                     Scope::Free | Scope::DefaultRoot => Value::Null,
                     Scope::Element => json!("Element"),
                     Scope::Event => json!("Event"),
+                    Scope::Window | Scope::WindowTarget => json!("Window"),
                     Scope::KeyboardEvent => json!("KeyboardEvent"),
-                    Scope::Listener => json!("Listener"),
                     Scope::TokenList => json!("DomTokenList"),
                     Scope::Storage => json!("Storage"),
                     Scope::NodeList => json!("NodeList"),
                     Scope::HtmlCollection => json!("HtmlCollection"),
+                    Scope::DomRect => json!("DomRect"),
                 };
                 let (interface, member) = binding
                     .idl
@@ -478,21 +511,17 @@ pub fn contracts(bindings: &[Binding]) -> String {
 /// Admitted entries carry their Core contract; refused entries name the Core
 /// capability they still need. `tools/build.sh` diffs this against
 /// `emitter/CORE-DOM-HOSTS.json`, so a policy change shows its Core impact.
-pub fn core_hosts(bindings: &[Binding], module: &str) -> String {
+pub fn core_hosts(bindings: &[Binding]) -> String {
     let mut rows: Vec<_> = bindings
         .iter()
         .map(|binding| {
             let (params, result) = signature(binding);
             let borrowed: Vec<&str> = params.iter().map(String::as_str).collect();
-            let entry = match core_ir::HostImport::from_contract(
-                module,
-                &binding.symbol,
-                &borrowed,
-                &result,
-            ) {
-                Ok(_) => json!({ "core": [params, result] }),
-                Err(error) => json!({ "needs": needs(&error) }),
-            };
+            let entry =
+                match core_ir::HostCapability::from_contract(&binding.symbol, &borrowed, &result) {
+                    Ok(_) => json!({ "core": [params, result] }),
+                    Err(error) => json!({ "needs": needs(&error) }),
+                };
             format!("  {}: {}", json!(binding.symbol), entry)
         })
         .collect();

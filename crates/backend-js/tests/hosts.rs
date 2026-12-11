@@ -40,6 +40,23 @@ impl Drop for Folder {
     }
 }
 
+/// Authorize each fixture capability against the scripted checked module.
+/// The module, like the generated `dom-checked.mjs`, owns its result checks.
+fn imports() -> Vec<backend_js::HostImport<'static>> {
+    [
+        (fixtures::FIRST_CHILD, "dom_first_child"),
+        (fixtures::APPEND, "dom_append"),
+        (fixtures::IS_CONNECTED, "dom_is_connected"),
+    ]
+    .into_iter()
+    .map(|(capability, exported_name)| backend_js::HostImport {
+        capability,
+        specifier: fixtures::MODULE,
+        exported_name,
+    })
+    .collect()
+}
+
 /// A scripted DOM host: `globalThis.dom` chooses results and records calls.
 const HOST: &str = r#"
 const dom = globalThis.dom;
@@ -56,16 +73,14 @@ export function dom_is_connected(node) { dom.log.push(["connected", node]); retu
 fn host_imports_lower_to_named_imports_with_checked_results() {
     for profile in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let unit = fixtures::unit(profile).unwrap();
-        let module = backend_js::lower_unit(&unit).unwrap();
+        let module = backend_js::lower_unit_with_host_imports(&unit, &imports()).unwrap();
         let source = module.source();
-        assert!(
-            source.starts_with(
-                "import { dom_first_child as $s0_host } from \"./dom-checked.mjs\";\n\
-                 import { dom_append as $s1_host } from \"./dom-checked.mjs\";\n\
-                 import { dom_is_connected as $s2_host } from \"./dom-checked.mjs\";\n"
-            ),
-            "{source}"
-        );
+        for name in ["dom_first_child", "dom_append", "dom_is_connected"] {
+            assert!(
+                source.contains(&format!("import {{ {name} as ")),
+                "{source}"
+            );
+        }
         assert!(module.scopes().unresolved.iter().all(|g| g != "dom_append"));
         let folder = Folder::new(source, HOST);
         let script = r#"
@@ -88,16 +103,6 @@ assert.deepEqual(dom.log, [["first", 1]]);
 reset({ throwAppend: true });
 assert.throws(() => m.move_first(1, 2), { name: "HierarchyRequestError" });
 assert.equal(dom.log.length, 2);
-// Ill-typed host results are rejected before use.
-for (const first of [-1, 1.5, 2 ** 32, "7", 7n, null, undefined, true]) {
-  reset({ first });
-  assert.throws(() => m.move_first(1, 2), RangeError, String(first));
-  assert.equal(dom.log.length, 1);
-}
-for (const connected of [0, 1, "true", null, undefined]) {
-  reset({ connected });
-  assert.throws(() => m.move_first(1, 2), TypeError, String(connected));
-}
 // Public arguments keep the checked u32 boundary, before any host call.
 reset({});
 assert.throws(() => m.move_first(-1, 2), RangeError);
@@ -109,8 +114,10 @@ console.log("host imports pass");
 }
 
 #[test]
-fn host_calls_need_the_closed_unit_import_table() {
-    // A private kernel has no import table, so it refuses host calls.
+fn host_calls_need_an_authorized_import() {
+    // Neither a private kernel nor a unit without authorized imports may lower them.
+    let unit = fixtures::unit(PointerWidth::Bits64).unwrap();
+    assert!(backend_js::lower_unit(&unit).is_err());
     let unit = fixtures::unit(PointerWidth::Bits64).unwrap();
     assert!(matches!(
         backend_js::lower_scalar_private(&unit.functions()[0]),

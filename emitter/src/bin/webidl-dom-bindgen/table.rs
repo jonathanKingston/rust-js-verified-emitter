@@ -33,6 +33,7 @@ impl Target {
             Self::Direct(Receiver::Storage) => (Scope::Storage, Some("storage")),
             Self::Direct(Receiver::NodeList) => (Scope::NodeList, Some("list")),
             Self::Direct(Receiver::HtmlCollection) => (Scope::HtmlCollection, Some("collection")),
+            Self::Direct(Receiver::DomRect) => (Scope::DomRect, Some("rect")),
             Self::Direct(_) => (Scope::Element, Some("node")),
             Self::KeyboardEvent => (Scope::KeyboardEvent, Some("event")),
             _ => (Scope::Event, Some("event")),
@@ -157,47 +158,126 @@ pub fn resolve_event_cast(idl: &Idl<'_>, interface: &'static str) -> Result<Bind
     ))
 }
 
-/// Project a native EventTarget pair onto js-dom's action codes and owned handles.
+/// Project a native EventTarget pair onto web-sys's `*_with_callback` members,
+/// for elements and the window.
 pub fn resolve_listener_pair(
     idl: &Idl<'_>,
     add: &'static str,
     remove: &'static str,
 ) -> Result<[Binding; 2], String> {
-    let (kind, _) = listener_method(idl, "EventTarget", add)?;
-    let (_, removal_result) = listener_method(idl, "EventTarget", remove)?;
+    let kind = listener_method(idl, "EventTarget", add)?;
+    listener_method(idl, "EventTarget", remove)?;
     for receiver in ["Element", "Window"] {
         listener_method(idl, receiver, add)?;
         listener_method(idl, receiver, remove)?;
     }
-
-    let mut listen = Binding::new(
-        "listen",
-        None,
-        Scope::Element,
+    let params = || {
         vec![
             ("node".into(), Rust::U32),
-            ("kind".into(), kind),
-            ("action".into(), Rust::U32),
-        ],
-        Rust::Listener,
-        Plan::Listen { add, remove },
-    );
-    listen.add_wrapper("listen_window", Scope::DefaultRoot);
-
-    // Registration saves the target, event kind and callback in a detach closure.
-    // The Rust handle consumes that closure through the existing host capability.
-    let unlisten = Binding::new(
-        "remove",
-        Some("dom_unlisten"),
-        Scope::Listener,
-        vec![("listener".into(), Rust::U32)],
-        removal_result,
-        Plan::Unlisten,
-    );
-    Ok([listen, unlisten])
+            ("type_".into(), kind),
+            ("listener".into(), Rust::FunctionRef),
+        ]
+    };
+    let pair = [
+        (add, "add_event_listener", Plan::Listen { add, remove }),
+        (remove, "remove_event_listener", Plan::Unlisten { remove }),
+    ];
+    Ok(pair.map(|(member, abi, plan)| {
+        let name = format!("{abi}_with_callback");
+        let mut binding = Binding::new(
+            &name,
+            Some(&format!("dom_{abi}")),
+            Scope::Element,
+            params(),
+            Rust::Unit,
+            plan,
+        );
+        binding.add_wrapper(&name, Scope::WindowTarget);
+        binding.idl = Some(("EventTarget", member));
+        binding.throws = true;
+        binding
+    }))
 }
 
-fn listener_method(idl: &Idl<'_>, receiver: &str, member: &str) -> Result<(Rust, Rust), String> {
+/// Project a window timer pair, such as `setTimeout` and `clearTimeout`, onto
+/// web-sys's callback forms. Handles are `u32` until js-dom has signed integers.
+pub fn resolve_timer_pair(
+    idl: &Idl<'_>,
+    set: &'static str,
+    clear: &'static str,
+    callback: &'static str,
+    names: (&'static str, &'static str),
+) -> Result<[Binding; 2], String> {
+    let Signature::Method { inputs, output } = idl.member("Window", set)?.signature else {
+        return Err(format!("Window.{set} must be an operation"));
+    };
+    let handle = match output {
+        Value::Long | Value::UnsignedLong => output,
+        _ => return Err(format!("Window.{set} must return an integer handle")),
+    };
+    let timeout = match inputs.as_slice() {
+        [handler] if handler.value == Value::Object(callback) && !handler.optional => false,
+        [handler, timeout, rest @ ..]
+            if handler.value == Value::Object(callback)
+                && !handler.optional
+                && timeout.value == Value::Long
+                && rest.iter().all(|arg| arg.optional || arg.variadic) =>
+        {
+            true
+        }
+        _ => {
+            return Err(format!(
+                "Window.{set} must take a {callback} and at most an integer timeout"
+            ));
+        }
+    };
+    let Signature::Method { inputs, output } = idl.member("Window", clear)?.signature else {
+        return Err(format!("Window.{clear} must be an operation"));
+    };
+    if !matches!(inputs.as_slice(), [id] if id.value == handle && !id.variadic)
+        || output != Value::Unit
+    {
+        return Err(format!(
+            "Window.{clear} must take the {set} handle and return undefined"
+        ));
+    }
+    let mut params = vec![(
+        if timeout { "handler" } else { "callback" }.into(),
+        Rust::FunctionRef,
+    )];
+    if timeout {
+        params.push(("timeout".into(), Rust::U32));
+    }
+    let (set_name, clear_name) = names;
+    let mut schedule = Binding::new(
+        set_name,
+        Some(&format!("dom_{}", snake_case(set))),
+        Scope::Window,
+        params,
+        Rust::U32,
+        Plan::Schedule {
+            set,
+            clear,
+            timeout,
+        },
+    );
+    schedule.idl = Some(("Window", set));
+    schedule.throws = true;
+    let mut cancel = Binding::new(
+        clear_name,
+        Some(&format!("dom_{}", snake_case(clear))),
+        Scope::Window,
+        vec![("handle".into(), Rust::U32)],
+        Rust::Unit,
+        Plan::Cancel { set, clear },
+    );
+    cancel.idl = Some(("Window", clear));
+    // web-sys catches cancelAnimationFrame but not clearTimeout.
+    cancel.throws = !timeout;
+    Ok([schedule, cancel])
+}
+
+fn listener_method(idl: &Idl<'_>, receiver: &str, member: &str) -> Result<Rust, String> {
     let definition = idl.member(receiver, member)?;
     if let Signature::Method { inputs, output } = &definition.signature
         && let [kind, callback, options @ ..] = inputs.as_slice()
@@ -210,7 +290,7 @@ fn listener_method(idl: &Idl<'_>, receiver: &str, member: &str) -> Result<(Rust,
             .all(|option| option.optional || option.variadic)
         && *output == Value::Unit
     {
-        return Ok((argument_type(&kind.value)?, output_type(output)?));
+        return argument_type(&kind.value);
     }
     Err(format!(
         "{receiver}.{member} must accept an event kind and an EventListener callback, with any further arguments omittable, and return undefined"
@@ -369,6 +449,7 @@ fn output_type(value: &Value<'_>) -> Result<Rust, String> {
         Value::Object("Storage") => Ok(Rust::Storage),
         Value::Object("NodeList") => Ok(Rust::NodeList),
         Value::Object("HTMLCollection") => Ok(Rust::HtmlCollection),
+        Value::Object("DOMRect") => Ok(Rust::DomRect),
         Value::Optional(inner) if **inner == Value::Object("Element") => Ok(Rust::MaybeElement),
         _ => Err(format!(
             "result {value:?} needs an explicit Rust projection"
@@ -403,6 +484,34 @@ mod tests {
     use crate::{bindings, javascript};
 
     const ELEMENT: Target = Target::Direct(Receiver::Element);
+
+    #[test]
+    fn inherit_attribute_redeclares_one_ancestor() -> Result<(), String> {
+        let idl = Idl::parse(&[(
+            "geometry.idl",
+            "interface DOMRectReadOnly {
+                readonly attribute unrestricted double x;
+                readonly attribute unrestricted double top;
+            };
+            interface DOMRect : DOMRectReadOnly {
+                inherit attribute unrestricted double x;
+            };
+            interface Shadow : DOMRectReadOnly {
+                attribute unrestricted double x;
+            };",
+        )])?;
+        let rect = Target::Direct(Receiver::DomRect);
+        let x = resolve(&idl, rect, "x", Access::Property, Overrides::NONE)?;
+        assert_eq!(x.len(), 2);
+        assert_eq!(
+            x[1].params,
+            vec![("rect".into(), Rust::U32), ("value".into(), Rust::F64)]
+        );
+        assert!(resolve(&idl, rect, "top", Access::Write, Overrides::NONE).is_err());
+        assert!(idl.member("DOMRectReadOnly", "x").is_ok());
+        assert!(idl.member("Shadow", "x").is_err());
+        Ok(())
+    }
 
     #[test]
     fn numbers_project_to_i32_and_f64() -> Result<(), String> {
@@ -471,11 +580,16 @@ mod tests {
         let idl = Idl::parse(&[("listener.idl", LISTENER_IDL)])?;
         let bindings = resolve_listener_pair(&idl, "attach", "detach")?;
         let rust = bindings::rust(&bindings);
-        assert!(rust.contains("pub fn listen(&self, kind: &str, action: u32) -> Listener"));
-        assert!(rust.contains("pub fn listen_window(kind: &str, action: u32) -> Listener"));
-        assert!(rust.contains("pub fn remove(self)"));
-        assert_eq!(bindings[0].symbol, "dom_listen");
-        assert_eq!(bindings[1].symbol, "dom_unlisten");
+        for member in ["add", "remove"] {
+            let signature = format!(
+                "pub fn {member}_event_listener_with_callback(&self, type_: &str, listener: &Function) -> Result<(), DomError>"
+            );
+            // One wrapper on Element and one on Window.
+            assert_eq!(rust.matches(&signature).count(), 2, "{rust}");
+        }
+        assert!(rust.contains("dom_add_event_listener(self.raw, type_, listener.raw)"));
+        assert_eq!(bindings[0].symbol, "dom_add_event_listener");
+        assert_eq!(bindings[1].symbol, "dom_remove_event_listener");
 
         let javascript = javascript::generate(&idl, &bindings)?;
         assert!(javascript.contains(r#""attach", "detach""#));
@@ -512,6 +626,84 @@ mod tests {
                     .err()
                     .is_some_and(|error| error.contains(expected)),
                 "the pair accepted {after}"
+            );
+        }
+        Ok(())
+    }
+
+    const TIMER_IDL: &str = "
+        typedef (DOMString or Function) TimerHandler;
+        callback FrameRequestCallback = undefined (DOMHighResTimeStamp time);
+        interface mixin Timers {
+            long setTimeout(TimerHandler handler, optional long timeout = 0, any... arguments);
+            undefined clearTimeout(optional long id = 0);
+        };
+        interface mixin Frames {
+            unsigned long requestAnimationFrame(FrameRequestCallback callback);
+            undefined cancelAnimationFrame(unsigned long handle);
+        };
+        interface Window {};
+        Window includes Timers;
+        Window includes Frames;
+    ";
+
+    #[test]
+    fn timer_pairs_project_web_sys_callback_forms() -> Result<(), Box<dyn std::error::Error>> {
+        let idl = Idl::parse(&[("timers.idl", TIMER_IDL)])?;
+        let mut bindings = Vec::from(resolve_timer_pair(
+            &idl,
+            "setTimeout",
+            "clearTimeout",
+            "TimerHandler",
+            ("set_timeout", "clear_timeout"),
+        )?);
+        bindings.extend(resolve_timer_pair(
+            &idl,
+            "requestAnimationFrame",
+            "cancelAnimationFrame",
+            "FrameRequestCallback",
+            ("request_animation_frame", "cancel_animation_frame"),
+        )?);
+        let rust = bindings::rust(&bindings);
+        for signature in [
+            "pub fn set_timeout(&self, handler: &Function, timeout: u32) -> Result<u32, DomError>",
+            "pub fn clear_timeout(&self, handle: u32)",
+            "pub fn request_animation_frame(&self, callback: &Function) -> Result<u32, DomError>",
+            "pub fn cancel_animation_frame(&self, handle: u32) -> Result<(), DomError>",
+        ] {
+            assert!(rust.contains(signature), "{signature}\n{rust}");
+        }
+        let javascript = javascript::generate(&idl, &bindings)?;
+        assert!(javascript.contains(r#""setTimeout", "clearTimeout""#));
+        assert!(javascript.contains(r#""requestAnimationFrame", "cancelAnimationFrame""#));
+        Ok(())
+    }
+
+    #[test]
+    fn timer_pairs_reject_mismatched_idl() -> Result<(), String> {
+        for (before, after) in [
+            ("long setTimeout", "undefined setTimeout"),
+            (
+                "TimerHandler handler, optional",
+                "DOMString handler, optional",
+            ),
+            (
+                "undefined clearTimeout(optional long id = 0)",
+                "undefined clearTimeout(DOMString id)",
+            ),
+        ] {
+            let source = TIMER_IDL.replace(before, after);
+            let idl = Idl::parse(&[("timers.idl", &source)])?;
+            assert!(
+                resolve_timer_pair(
+                    &idl,
+                    "setTimeout",
+                    "clearTimeout",
+                    "TimerHandler",
+                    ("s", "c")
+                )
+                .is_err(),
+                "accepted {after}"
             );
         }
         Ok(())

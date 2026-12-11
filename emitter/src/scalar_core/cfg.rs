@@ -409,7 +409,13 @@ mod tests {
             branches: vec![l::Block { statements: vec![] }],
         };
         let mut lower = Lower {
+            body_regions: 0,
+            storage_plan: None,
+            type_only: false,
             slice_plan: byte_slices::Plan::default(),
+            vector_loans: Default::default(),
+            moved_vectors: super::moved_vectors::Plan::default(),
+            option_drops: super::optional_drops::Plan::default(),
             records: &RecordContext::default(),
             calls: &BTreeMap::new(),
             locals: BTreeMap::new(),

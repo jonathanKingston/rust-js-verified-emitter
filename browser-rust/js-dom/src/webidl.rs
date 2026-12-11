@@ -99,6 +99,19 @@ unsafe extern "Rust" {
     safe fn dom_bubbles(event: u32) -> bool;
     safe fn dom_cancelable(event: u32) -> bool;
     safe fn dom_default_prevented(event: u32) -> bool;
+    safe fn dom_get_bounding_client_rect(node: u32) -> u32;
+    safe fn dom_rect_x(rect: u32) -> f64;
+    safe fn dom_rect_set_x(rect: u32, value: f64);
+    safe fn dom_rect_y(rect: u32) -> f64;
+    safe fn dom_rect_set_y(rect: u32, value: f64);
+    safe fn dom_rect_width(rect: u32) -> f64;
+    safe fn dom_rect_set_width(rect: u32, value: f64);
+    safe fn dom_rect_height(rect: u32) -> f64;
+    safe fn dom_rect_set_height(rect: u32, value: f64);
+    safe fn dom_rect_top(rect: u32) -> f64;
+    safe fn dom_rect_right(rect: u32) -> f64;
+    safe fn dom_rect_bottom(rect: u32) -> f64;
+    safe fn dom_rect_left(rect: u32) -> f64;
     safe fn dom_event_type(event: u32) -> String;
     safe fn dom_target(event: u32) -> u32;
     safe fn dom_current_target(event: u32) -> u32;
@@ -109,8 +122,12 @@ unsafe extern "Rust" {
     safe fn dom_storage_remove_item(storage: u32, key: &str) -> Result<(), DomError>;
     safe fn dom_keyboard_event(event: u32) -> u32;
     safe fn dom_text_eq(left: &str, right: &str) -> bool;
-    safe fn dom_listen(node: u32, kind: &str, action: u32) -> u32;
-    safe fn dom_unlisten(listener: u32);
+    safe fn dom_add_event_listener(node: u32, type_: &str, listener: u32) -> Result<(), DomError>;
+    safe fn dom_remove_event_listener(node: u32, type_: &str, listener: u32) -> Result<(), DomError>;
+    safe fn dom_set_timeout(handler: u32, timeout: u32) -> Result<u32, DomError>;
+    safe fn dom_clear_timeout(handle: u32);
+    safe fn dom_request_animation_frame(callback: u32) -> Result<u32, DomError>;
+    safe fn dom_cancel_animation_frame(handle: u32) -> Result<(), DomError>;
 }
 
 pub fn query_selector(selector: &str) -> Result<Option<Element>, DomError> {
@@ -155,10 +172,6 @@ pub fn local_storage() -> Result<Option<Storage>, DomError> {
 
 pub fn text_eq(left: &str, right: &str) -> bool {
     dom_text_eq(left, right)
-}
-
-pub fn listen_window(kind: &str, action: u32) -> Listener {
-    Listener { raw: dom_listen(0, kind, action) }
 }
 
 impl Element {
@@ -448,8 +461,16 @@ impl Element {
         dom_offset_height(self.raw)
     }
 
-    pub fn listen(&self, kind: &str, action: u32) -> Listener {
-        Listener { raw: dom_listen(self.raw, kind, action) }
+    pub fn get_bounding_client_rect(&self) -> DomRect {
+        DomRect { raw: dom_get_bounding_client_rect(self.raw) }
+    }
+
+    pub fn add_event_listener_with_callback(&self, type_: &str, listener: &Function) -> Result<(), DomError> {
+        dom_add_event_listener(self.raw, type_, listener.raw)
+    }
+
+    pub fn remove_event_listener_with_callback(&self, type_: &str, listener: &Function) -> Result<(), DomError> {
+        dom_remove_event_listener(self.raw, type_, listener.raw)
     }
 }
 
@@ -502,6 +523,32 @@ impl Event {
     }
 }
 
+impl Window {
+    pub fn add_event_listener_with_callback(&self, type_: &str, listener: &Function) -> Result<(), DomError> {
+        dom_add_event_listener(self.raw, type_, listener.raw)
+    }
+
+    pub fn remove_event_listener_with_callback(&self, type_: &str, listener: &Function) -> Result<(), DomError> {
+        dom_remove_event_listener(self.raw, type_, listener.raw)
+    }
+
+    pub fn set_timeout_with_callback_and_timeout_and_arguments_0(&self, handler: &Function, timeout: u32) -> Result<u32, DomError> {
+        dom_set_timeout(handler.raw, timeout)
+    }
+
+    pub fn clear_timeout_with_handle(&self, handle: u32) {
+        dom_clear_timeout(handle);
+    }
+
+    pub fn request_animation_frame(&self, callback: &Function) -> Result<u32, DomError> {
+        dom_request_animation_frame(callback.raw)
+    }
+
+    pub fn cancel_animation_frame(&self, handle: u32) -> Result<(), DomError> {
+        dom_cancel_animation_frame(handle)
+    }
+}
+
 impl KeyboardEvent {
     pub fn key(&self) -> String {
         dom_key(self.raw)
@@ -533,12 +580,6 @@ impl KeyboardEvent {
 
     pub fn meta_key(&self) -> bool {
         dom_meta_key(self.raw)
-    }
-}
-
-impl Listener {
-    pub fn remove(self) {
-        dom_unlisten(self.raw);
     }
 }
 
@@ -615,5 +656,55 @@ impl HtmlCollection {
 
     pub fn get_with_index(&self, index: u32) -> Option<Element> {
         optional_element(dom_collection_item(self.raw, index))
+    }
+}
+
+impl DomRect {
+    pub fn x(&self) -> f64 {
+        dom_rect_x(self.raw)
+    }
+
+    pub fn set_x(&self, value: f64) {
+        dom_rect_set_x(self.raw, value);
+    }
+
+    pub fn y(&self) -> f64 {
+        dom_rect_y(self.raw)
+    }
+
+    pub fn set_y(&self, value: f64) {
+        dom_rect_set_y(self.raw, value);
+    }
+
+    pub fn width(&self) -> f64 {
+        dom_rect_width(self.raw)
+    }
+
+    pub fn set_width(&self, value: f64) {
+        dom_rect_set_width(self.raw, value);
+    }
+
+    pub fn height(&self) -> f64 {
+        dom_rect_height(self.raw)
+    }
+
+    pub fn set_height(&self, value: f64) {
+        dom_rect_set_height(self.raw, value);
+    }
+
+    pub fn top(&self) -> f64 {
+        dom_rect_top(self.raw)
+    }
+
+    pub fn right(&self) -> f64 {
+        dom_rect_right(self.raw)
+    }
+
+    pub fn bottom(&self) -> f64 {
+        dom_rect_bottom(self.raw)
+    }
+
+    pub fn left(&self) -> f64 {
+        dom_rect_left(self.raw)
     }
 }

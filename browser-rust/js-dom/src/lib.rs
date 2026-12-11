@@ -47,9 +47,69 @@ pub struct HtmlCollection {
     raw: u32,
 }
 
-/// A registered listener. Call `remove` to detach it.
-pub struct Listener {
+/// A `DOMRect`, such as an element's `get_bounding_client_rect()`, valid
+/// within the current browser callback.
+pub struct DomRect {
     raw: u32,
+}
+
+/// A JavaScript function that calls a Rust handler, as web-sys passes
+/// `&js_sys::Function`. Make one with the functions that [`callbacks!`]
+/// defines. It stays valid until the application stops.
+pub struct Function {
+    raw: u32,
+}
+
+/// The browser window, as web-sys's `Window`.
+pub struct Window {
+    raw: u32,
+}
+
+/// The window. Like web-sys, it is optional, but a page always has one.
+pub fn window() -> Option<Window> {
+    Some(Window { raw: 0 })
+}
+
+/// Define the callback constructors for an application whose state is
+/// `$state`, the type its `mount` export returns.
+///
+/// A handler is a named `fn`, not a capturing closure. The host calls it with
+/// the application state, so it can change that state as a closure over
+/// `Rc<RefCell<State>>` would under web-sys:
+///
+/// ```ignore
+/// js_dom::callbacks!(App);
+///
+/// fn on_click(app: &mut App, event: Event) { /* ... */ }
+///
+/// let listener = event_function(on_click);
+/// root.add_event_listener_with_callback("click", &listener)?;
+/// ```
+///
+/// Each handler has one `Function` for the life of the application, so
+/// asking again for the same handler returns the same function.
+#[macro_export]
+macro_rules! callbacks {
+    ($state:ty) => {
+        unsafe extern "Rust" {
+            safe fn dom_event_function(handler: fn(&mut $state, $crate::Event))
+            -> $crate::Function;
+            safe fn dom_timer_function(handler: fn(&mut $state)) -> $crate::Function;
+        }
+
+        /// A function for event listeners that calls `handler` with the event.
+        #[allow(dead_code)]
+        fn event_function(handler: fn(&mut $state, $crate::Event)) -> $crate::Function {
+            dom_event_function(handler)
+        }
+
+        /// A function for `set_timeout` and `request_animation_frame` that
+        /// calls `handler`.
+        #[allow(dead_code)]
+        fn timer_function(handler: fn(&mut $state)) -> $crate::Function {
+            dom_timer_function(handler)
+        }
+    };
 }
 
 fn optional_element(raw: u32) -> Option<Element> {
@@ -77,9 +137,3 @@ fn optional_keyboard_event(raw: u32) -> Option<KeyboardEvent> {
 }
 
 include!("webidl.rs");
-
-impl Event {
-    pub fn from_host(raw: u32) -> Event {
-        Event { raw }
-    }
-}

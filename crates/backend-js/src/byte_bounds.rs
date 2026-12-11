@@ -31,6 +31,12 @@ impl<'a> BoundsReuse<'a> {
                     add(yes, true);
                     add(no, false);
                 }
+                Terminator::MatchOptionalRecord { some, none, .. } => {
+                    // Both paths enter the predecessor inventory. Neither
+                    // carries an unsigned length comparison witness.
+                    add(some, false);
+                    add(none, false);
+                }
                 _ => {}
             }
         }
@@ -191,7 +197,12 @@ impl<'a> BoundsReuse<'a> {
                 return false;
             }
             let incoming = &self.incoming[block][0];
-            if visited[incoming.block] {
+            let previous = &self.function.ir().blocks[incoming.block];
+            // A Some edge includes an implicit record argument. Keep both
+            // match edges in the inventory, but never propagate facts over them.
+            if visited[incoming.block]
+                || matches!(previous.terminator, Terminator::MatchOptionalRecord { .. })
+            {
                 return false;
             }
             let substitute = |value| {
@@ -209,7 +220,6 @@ impl<'a> BoundsReuse<'a> {
             // Substitute both operands simultaneously, before canonicalizing in
             // the predecessor. Value IDs are local and may be reordered/reused.
             block = incoming.block;
-            let previous = &self.function.ir().blocks[block];
             slice = self.canonical(block, previous_slice);
             index = self.canonical(block, previous_index);
             if incoming.is_true
