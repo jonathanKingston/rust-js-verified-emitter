@@ -2,7 +2,9 @@
 use core_ir as c;
 
 mod bool_map;
+mod dispatch;
 pub(crate) use bool_map::{BoolMapLayout, lower_conditional_bool_map};
+pub(crate) use dispatch::lower_dispatch;
 
 const RW: c::RecordAccess = c::RecordAccess::ReadWrite;
 const RO: c::RecordAccess = c::RecordAccess::ReadOnly;
