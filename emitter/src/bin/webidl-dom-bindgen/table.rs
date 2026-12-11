@@ -49,9 +49,10 @@ impl Target {
                 policy.call_arguments(),
                 policy.result,
             )),
-            (Self::Direct(receiver), Access::Read) => {
-                Ok(Plan::Read(receiver, member, policy.result))
-            }
+            (Self::Direct(receiver), Access::Read) => Ok(match policy.result {
+                ResultPolicy::Int32 => Plan::ReadInt32(receiver, member),
+                result => Plan::Read(receiver, member, result),
+            }),
             (Self::Direct(receiver), Access::Write) => {
                 Ok(Plan::Write(receiver, member, policy.call_arguments()))
             }
@@ -258,6 +259,11 @@ fn resolve_member(
             ResultPolicy::NumericId if matches!(native_output, Value::Optional(inner) if **inner == Value::Text) => {
                 Rust::U32
             }
+            ResultPolicy::Int32
+                if matches!(native_output, Value::Double | Value::UnrestrictedDouble) =>
+            {
+                Rust::I32
+            }
             ResultPolicy::ElementTarget if matches!(native_output, Value::Optional(inner) if **inner == Value::Object("EventTarget")) => {
                 Rust::MaybeElement
             }
@@ -332,6 +338,10 @@ fn argument_type(value: &Value<'_>) -> Result<Rust, String> {
     match value {
         Value::Text => Ok(Rust::Str),
         Value::Bool => Ok(Rust::Bool),
+        Value::Long => Ok(Rust::I32),
+        // A restricted `double` throws on NaN and the infinities, so only an
+        // unrestricted one takes any `f64`.
+        Value::UnrestrictedDouble => Ok(Rust::F64),
         Value::UnsignedLong => Ok(Rust::U32),
         _ => Err(format!(
             "argument {value:?} needs an explicit Rust projection"
@@ -345,6 +355,8 @@ fn output_type(value: &Value<'_>) -> Result<Rust, String> {
         Value::Text => Ok(Rust::String),
         Value::Optional(inner) if **inner == Value::Text => Ok(Rust::MaybeString),
         Value::Bool => Ok(Rust::Bool),
+        Value::Long => Ok(Rust::I32),
+        Value::Double | Value::UnrestrictedDouble => Ok(Rust::F64),
         Value::UnsignedLong => Ok(Rust::U32),
         Value::Object("Element") => Ok(Rust::Element),
         Value::Object("DOMTokenList") => Ok(Rust::TokenList),
@@ -384,6 +396,56 @@ mod tests {
     use crate::{bindings, javascript};
 
     const ELEMENT: Target = Target::Direct(Receiver::Element);
+
+    #[test]
+    fn numbers_project_to_i32_and_f64() -> Result<(), String> {
+        let idl = Idl::parse(&[(
+            "test.idl",
+            "interface Element {
+                readonly attribute long width;
+                readonly attribute unrestricted double x;
+                readonly attribute double y;
+                attribute unrestricted double scroll;
+                attribute double strict;
+                readonly attribute unsigned long long total;
+                readonly attribute float narrow;
+            };",
+        )])?;
+        let read = |member| resolve(&idl, ELEMENT, member, Access::Read, Overrides::NONE);
+        assert_eq!(read("width")?[0].result, Rust::I32);
+        assert_eq!(read("x")?[0].result, Rust::F64);
+        assert_eq!(read("y")?[0].result, Rust::F64);
+        for unsupported in ["total", "narrow"] {
+            assert!(read(unsupported).is_err());
+        }
+
+        let scroll = resolve(&idl, ELEMENT, "scroll", Access::Property, Overrides::NONE)?;
+        assert_eq!(scroll[1].params[1].1, Rust::F64);
+        // A restricted double throws on NaN, so it does not take any f64.
+        assert!(resolve(&idl, ELEMENT, "strict", Access::Write, Overrides::NONE).is_err());
+
+        let int32 = Overrides {
+            result: ResultPolicy::Int32,
+            ..Overrides::NONE
+        };
+        let truncated = resolve(&idl, ELEMENT, "scroll", Access::Read, int32)?;
+        assert_eq!(truncated[0].result, Rust::I32);
+        let int32 = Overrides {
+            result: ResultPolicy::Int32,
+            ..Overrides::NONE
+        };
+        assert!(resolve(&idl, ELEMENT, "width", Access::Read, int32).is_err());
+        let source = javascript::generate(&idl, &truncated).map_err(|e| e.to_string())?;
+        assert!(source.contains("int32("), "{source}");
+
+        let from_i32 = Overrides {
+            argument_types: &[(0, Rust::I32)],
+            ..Overrides::NONE
+        };
+        let write = resolve(&idl, ELEMENT, "strict", Access::Write, from_i32)?;
+        javascript::generate(&idl, &write).map_err(|e| e.to_string())?;
+        Ok(())
+    }
 
     const LISTENER_IDL: &str = "
         interface EventTarget {
@@ -530,7 +592,7 @@ mod tests {
     }
 
     #[test]
-    fn only_unsigned_long_projects_to_u32() -> Result<(), String> {
+    fn only_32_bit_longs_project_to_integers() -> Result<(), String> {
         let idl = Idl::parse(&[(
             "test.idl",
             "interface Element {
@@ -541,9 +603,9 @@ mod tests {
         )])?;
         let bindings = resolve(&idl, ELEMENT, "size", Access::Read, Overrides::NONE)?;
         assert_eq!(bindings[0].result, Rust::U32);
-        for signed_or_wide in ["offset", "total"] {
-            assert!(resolve(&idl, ELEMENT, signed_or_wide, Access::Read, Overrides::NONE).is_err());
-        }
+        let offset = resolve(&idl, ELEMENT, "offset", Access::Read, Overrides::NONE)?;
+        assert_eq!(offset[0].result, Rust::I32);
+        assert!(resolve(&idl, ELEMENT, "total", Access::Read, Overrides::NONE).is_err());
         Ok(())
     }
 
@@ -645,8 +707,9 @@ mod tests {
         assert_eq!(item[0].result, Rust::MaybeElement);
         let javascript = javascript::generate(&idl, &item)?;
         assert!(javascript.contains("putElement"));
-        // Signed integers have no projection yet.
-        assert!(resolve(&idl, list, "offset", Access::Read, Overrides::NONE).is_err());
+        // Signed `long` projects to i32.
+        let offset = resolve(&idl, list, "offset", Access::Read, Overrides::NONE)?;
+        assert_eq!(offset[0].result, Rust::I32);
         Ok(())
     }
 

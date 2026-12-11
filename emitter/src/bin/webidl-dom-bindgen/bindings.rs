@@ -10,6 +10,8 @@ const DOM_ERROR_CONTRACT: &str = "{name:text}";
 pub enum Rust {
     Unit,
     U32,
+    I32,
+    F64,
     Bool,
     Str,
     StaticStr,
@@ -30,6 +32,8 @@ impl Rust {
         match self {
             Self::Unit => "()",
             Self::U32 => "u32",
+            Self::I32 => "i32",
+            Self::F64 => "f64",
             Self::Bool => "bool",
             Self::Str => "&str",
             Self::StaticStr => "&'static str",
@@ -64,6 +68,8 @@ impl Rust {
     fn contract(self) -> &'static str {
         match self.wire() {
             Self::U32 => "u32",
+            Self::I32 => "i32",
+            Self::F64 => "f64",
             Self::Bool => "bool",
             Self::Str | Self::StaticStr | Self::String => "text",
             Self::Unit => "unit",
@@ -163,6 +169,10 @@ pub enum ResultPolicy {
     IgnoreNode,
     NumericId,
     ElementTarget,
+    /// Read a `double` attribute as `i32`, as web-sys does for `scrollTop`.
+    /// The value is truncated with ECMAScript ToInt32, which is how a
+    /// JavaScript number becomes a Wasm `i32`.
+    Int32,
     /// Read a union with a `boolean` branch, such as `HTMLElement.hidden`, as
     /// web-sys's `bool`. Other branches convert as Web IDL converts a value to
     /// `boolean` (ECMAScript ToBoolean), so `"until-found"` reads as `true`.
@@ -176,6 +186,8 @@ pub enum ResultPolicy {
 pub enum Plan {
     Method(Receiver, &'static str, Arguments, ResultPolicy),
     Read(Receiver, &'static str, ResultPolicy),
+    /// Read a `double` attribute and truncate it to `i32` (`ResultPolicy::Int32`).
+    ReadInt32(Receiver, &'static str),
     Write(Receiver, &'static str, Arguments),
     Closest(&'static str),
     KeyboardRead(&'static str),
