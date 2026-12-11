@@ -1339,8 +1339,8 @@ private partial def calleeProof (records : Array RecordInfo) (bindings : List (S
         String.intercalate " " (fields.map Prod.snd) ++ " =>\n" ++ calleeProof records (fields ++ rest) (indent+2) finish
     | _ => calleeProof records rest indent finish
 
-private def privateVectorDefinitions (records : Array RecordInfo) (elements : List VectorElement) :
-    IO String := do
+private def privateVectorDefinitions (records : Array RecordInfo) (elements : List VectorElement)
+    (expanded : Bool) : IO String := do
   let mut code := ""
   for element in elements do
     let ty := elementScalar element
@@ -1364,6 +1364,10 @@ private def privateVectorDefinitions (records : Array RecordInfo) (elements : Li
       s!"  encodeVector {term} {encoder} vec = value :=\n" ++
       s!"  AeneasPrivateDecoders.decodeVector_sound {term} {encoder} {checkedElement} {checkedElement}_sound value vec decoded\n" ++
       s!"#print axioms {label}_roundtrip\n#print axioms {label}_sound\n"
+    if expanded then
+      code := code ++ s!"theorem {label}_roundtrip_mapped (vec : {vectorType}) :\n" ++
+        s!"  {label} (Value.vector {term} (vec.val.map {encoder})) = some vec :=\n" ++
+        s!"  {label}_roundtrip vec\n"
   return code
 
 -- Each encoder application is checked against its literal bytes once. Parent
@@ -1655,6 +1659,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     parameterPlan records ty s!"p{index}" privateVectors privateEnums
   let decodedVectors := (plans.flatten.flatMap (·.vectorCodecs)).eraseDups
   let decodedEnums := (plans.flatten.flatMap (·.enumCodecs)).eraseDups
+  let expandedVectorProofs := vectorAppend && privateVectorLength
   let privateRoundtrip :=
     decodedVectors.map (fun element => vectorDecoderName element ++ "_roundtrip") ++
     decodedEnums.map (fun id => enumDecoderName id ++ "_roundtrip")
@@ -1662,7 +1667,11 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (if privateEnumResult then enumResultCodecDefinitions enums else "") ++
     (if privateEnumMatch then enumMatchDefinitions enums else "") ++ (← codecDefinitions records) ++
     optionalRecordCodecDefinitions records state.optionalRecords ++
-    (← privateVectorDefinitions records decodedVectors) ++ privateEnumDefinitions enums decodedEnums
+    (← privateVectorDefinitions records decodedVectors expandedVectorProofs) ++ privateEnumDefinitions enums decodedEnums
+  let mappedVectorRules := if expandedVectorProofs then
+      "AeneasScalar.evalVectorLength_mapped" ::
+        decodedVectors.map (fun element => vectorDecoderName element ++ "_roundtrip_mapped")
+    else []
   let codecNames := (List.range records.size).map (fun id => s!"encodeRecord{id}") ++ (enums.toList.zipIdx.flatMap (fun (info,id) => (List.range info.constructors.size).map (fun index => s!"enum_observe{id}_{index}")))
   let layouts := layoutTerms records
   let mut programs := ""
@@ -1697,7 +1706,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       "Aeneas.Std.lift","massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.u8_cases","AeneasScalar.unit_eta"] ++
       codecNames ++
       (if entry.textCalls.isEmpty then [] else "evalText" :: textAliases) ++
-      privateRoundtrip ++
+      privateRoundtrip ++ mappedVectorRules ++
       (if privateEnumResult then
         ["Aeneas.Std.bind_assoc", "Aeneas.Std.bind_ok", "AeneasScalar.bind_enumResult_cases"] ++
         (List.range enums.size).flatMap (fun id =>

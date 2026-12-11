@@ -79,6 +79,13 @@ theorem bind_enumResult_cases {α β γ : Type}
         (fun error => Aeneas.Std.bind (no error) next) := by
   cases value <;> rfl
 
+-- Vector append proofs expose the mapped fields of an encoded vector.
+theorem evalVectorLength_mapped {α : Type} (element : VectorElement)
+    (encode : α → Value) (vector : alloc.vec.Vec α) :
+    evalVectorLength element (.vector element (vector.val.map encode)) =
+      some (.usize (alloc.vec.Vec.len vector)) :=
+  evalVectorLength_encodeVector element encode vector
+
 theorem bind_option_record_cases {α β γ : Type}
     (value : Option α) (absent : Result β) (present : α → Result β) (next : β → Result γ) :
     Aeneas.Std.bind (Option.rec (motive := fun _ => Result β) absent present value) next =
