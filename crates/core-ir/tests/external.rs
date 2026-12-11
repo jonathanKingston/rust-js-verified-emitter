@@ -229,7 +229,7 @@ impl Host for Script {
     }
 }
 
-fn run(unit: &CompilationUnit, host: &mut Script) -> Result<Value, ExecutionError> {
+fn run(unit: &CompilationUnit, host: &mut dyn Host) -> Result<Value, ExecutionError> {
     unit.execute_with_host(
         FunctionId(0),
         &[handle(ROOT_TYPE, 81)],
@@ -526,4 +526,232 @@ fn checked_scalar_entry_can_forward_a_live_handle_to_an_unexported_callee() {
         wrong_root.validate().unwrap_err(),
         UnitError::External(ExternalAbiError::InvalidRoot(FunctionId(0))),
     );
+}
+
+const MIDDLE: RecordId = RecordId(2);
+const MIDDLE_TYPE: Type = Type::External(ExternalType::Record {
+    record: MIDDLE,
+    access: RO,
+});
+const MIDDLE_CAPTURE: HostCapabilityId = HostCapabilityId(0);
+const NESTED_CAPTURE: HostCapabilityId = HostCapabilityId(1);
+const FORWARD_NESTED: HostCapabilityId = HostCapabilityId(2);
+const NESTED_SINK: HostCapabilityId = HostCapabilityId(3);
+
+fn nested_fixture() -> Fixture {
+    let mut fixture = fixture();
+    fixture.records[0].fields = vec![RecordField {
+        name: "middle".into(),
+        ty: Type::Record(MIDDLE),
+    }];
+    fixture.records.push(RecordLayout {
+        fields: vec![
+            RecordField {
+                name: "entry".into(),
+                ty: Type::Record(ROW),
+            },
+            RecordField {
+                name: "member_scalar".into(),
+                ty: Type::UInt(UInt::U32),
+            },
+        ],
+    });
+    fixture.functions[0].blocks = vec![Block {
+        parameters: vec![(ValueId(0), ROOT_TYPE)],
+        instructions: vec![
+            host(1, MIDDLE_CAPTURE, 0),
+            host(2, NESTED_CAPTURE, 1),
+            host(3, FORWARD_NESTED, 2),
+            host(4, MIDDLE_CAPTURE, 0),
+            host(5, NESTED_CAPTURE, 4),
+            host(6, FORWARD_NESTED, 5),
+            host(7, NESTED_CAPTURE, 1),
+            host(8, FORWARD_NESTED, 7),
+        ],
+        terminator: Terminator::Return(ValueId(8)),
+    }];
+    fixture.hosts = [
+        ("capture_middle", ROOT_TYPE, MIDDLE_TYPE),
+        ("capture_nested", MIDDLE_TYPE, ROW_TYPE),
+        ("forward_nested", ROW_TYPE, Type::Unit),
+        ("nested_sink", Type::UInt(UInt::U32), Type::Unit),
+    ]
+    .into_iter()
+    .map(|(name, parameter, result)| HostCapability {
+        name: name.into(),
+        parameters: vec![parameter],
+        result,
+    })
+    .collect();
+    fixture.abi.capabilities = [
+        (
+            MIDDLE_CAPTURE,
+            ExternalEffect::CaptureRecord {
+                record: ROOT,
+                field: 0,
+                parent_access: RW,
+                access: RO,
+            },
+        ),
+        (
+            NESTED_CAPTURE,
+            ExternalEffect::CaptureRecord {
+                record: MIDDLE,
+                field: 0,
+                parent_access: RO,
+                access: RO,
+            },
+        ),
+        (
+            FORWARD_NESTED,
+            ExternalEffect::CallU32Field {
+                record: ROW,
+                field: 0,
+                checked_host: NESTED_SINK,
+            },
+        ),
+    ]
+    .into_iter()
+    .map(|(id, effect)| ExternalCapability { id, effect })
+    .collect();
+    fixture
+}
+
+#[derive(Default)]
+struct NestedScript {
+    events: Vec<(String, u64)>,
+    replaced: bool,
+    fail_second_capture: bool,
+    forge_nested: bool,
+}
+
+impl Host for NestedScript {
+    fn call(
+        &mut self,
+        capability: &HostCapability,
+        arguments: &[Value],
+    ) -> Result<Value, HostFailure> {
+        let [Value::External(input)] = arguments else {
+            panic!("expected a live external handle")
+        };
+        assert_eq!(arguments[0].ty(), capability.parameters[0]);
+        self.events.push((capability.name.clone(), input.token()));
+        Ok(match capability.name.as_str() {
+            "capture_middle" => {
+                if self.replaced && self.fail_second_capture {
+                    return Err(HostFailure {
+                        message: "replacement getter failed".into(),
+                    });
+                }
+                handle(MIDDLE_TYPE, if self.replaced { 21 } else { 20 })
+            }
+            "capture_nested" => handle(
+                if self.forge_nested {
+                    MIDDLE_TYPE
+                } else {
+                    ROW_TYPE
+                },
+                input.token() * 10,
+            ),
+            "forward_nested" => {
+                self.replaced = true;
+                Value::Unit
+            }
+            _ => panic!("unexpected nested capture effect"),
+        })
+    }
+}
+
+#[test]
+fn external_record_captures_keep_the_original_identity_and_repeat_the_lookup() {
+    let unit = nested_fixture().validate().unwrap();
+    let ordered = [
+        ("capture_middle", 81),
+        ("capture_nested", 20),
+        ("forward_nested", 200),
+        ("capture_middle", 81),
+        ("capture_nested", 21),
+        ("forward_nested", 210),
+        ("capture_nested", 20),
+        ("forward_nested", 200),
+    ];
+    let mut captured = NestedScript::default();
+    assert_eq!(run(&unit, &mut captured), Ok(Value::Unit));
+    assert_eq!(
+        captured.events,
+        ordered.map(|(name, token)| (name.into(), token))
+    );
+
+    let mut rejected = NestedScript {
+        fail_second_capture: true,
+        ..NestedScript::default()
+    };
+    assert_eq!(
+        run(&unit, &mut rejected),
+        Err(ExecutionError::HostFailure {
+            capability: MIDDLE_CAPTURE,
+            error: HostFailure {
+                message: "replacement getter failed".into()
+            },
+        })
+    );
+    assert!(rejected.replaced);
+    assert_eq!(
+        rejected.events,
+        ordered[..4]
+            .iter()
+            .map(|(name, token)| ((*name).into(), *token))
+            .collect::<Vec<_>>()
+    );
+
+    let mut forged = NestedScript {
+        forge_nested: true,
+        ..NestedScript::default()
+    };
+    assert_eq!(
+        run(&unit, &mut forged),
+        Err(ExecutionError::HostResultShape(NESTED_CAPTURE))
+    );
+    assert_eq!(forged.events.len(), 2);
+    assert!(!forged.replaced);
+}
+
+#[test]
+fn nested_capture_refuses_scalar_fields_forged_layouts_and_readonly_upgrades() {
+    let invalid = UnitError::External(ExternalAbiError::InvalidCapability(NESTED_CAPTURE));
+    for field in [1, 9] {
+        let mut fixture = nested_fixture();
+        fixture.abi.capabilities[1].effect = ExternalEffect::CaptureRecord {
+            record: MIDDLE,
+            field,
+            parent_access: RO,
+            access: RO,
+        };
+        assert_eq!(fixture.validate().unwrap_err(), invalid);
+    }
+
+    let mut fixture = nested_fixture();
+    fixture.hosts[NESTED_CAPTURE.0].result = MIDDLE_TYPE;
+    assert_eq!(fixture.validate().unwrap_err(), invalid);
+
+    let mut fixture = nested_fixture();
+    fixture.hosts[NESTED_CAPTURE.0].parameters = vec![ROW_TYPE];
+    assert_eq!(fixture.validate().unwrap_err(), invalid);
+
+    let mut fixture = nested_fixture();
+    fixture.abi.capabilities[1].effect = ExternalEffect::CaptureRecord {
+        record: MIDDLE,
+        field: 0,
+        parent_access: RO,
+        access: RW,
+    };
+    fixture.hosts[NESTED_CAPTURE.0].result = Type::External(ExternalType::Record {
+        record: ROW,
+        access: RW,
+    });
+    assert_eq!(fixture.validate().unwrap_err(), invalid);
+
+    let mut fixture = nested_fixture();
+    fixture.records[MIDDLE.0].fields[0].ty = Type::OptionalRecord(ROW);
+    assert_eq!(fixture.validate().unwrap_err(), invalid);
 }

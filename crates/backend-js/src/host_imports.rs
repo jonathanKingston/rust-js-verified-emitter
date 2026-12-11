@@ -230,7 +230,8 @@ pub(crate) fn bind(
                 continue;
             }
             let target = match entry.effect {
-                ExternalEffect::CaptureVector { record, field, .. } => Target::Field(
+                ExternalEffect::CaptureVector { record, field, .. }
+                | ExternalEffect::CaptureRecord { record, field, .. } => Target::Field(
                     module.admit_schema_field(&unit.records()[record.0].fields[field].name),
                 ),
                 ExternalEffect::LengthPositive { .. } => {

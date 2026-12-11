@@ -58,6 +58,14 @@ pub enum ExternalEffect {
         field: usize,
         access: RecordAccess,
     },
+    /// Capture the current identity in one nominal record field. Access may
+    /// stay the same or become readonly.
+    CaptureRecord {
+        record: RecordId,
+        field: usize,
+        parent_access: RecordAccess,
+        access: RecordAccess,
+    },
     /// Compare zero with an ordinary observation of a readonly capture's length.
     LengthPositive { element: RecordId },
     /// Check zero against a writable capture's fresh length, then remove in place.
@@ -211,6 +219,20 @@ impl ExternalAbi {
                         return Err(wrong);
                     }
                     (record(root, writable), vector(element, access))
+                }
+                ExternalEffect::CaptureRecord {
+                    record: parent,
+                    field,
+                    parent_access,
+                    access,
+                } => {
+                    let Some(Type::Record(child)) = field_type(parent, field) else {
+                        return Err(wrong);
+                    };
+                    if parent_access == readonly && access == writable {
+                        return Err(wrong);
+                    }
+                    (record(parent, parent_access), record(child, access))
                 }
                 ExternalEffect::LengthPositive { element } => {
                     (vector(element, readonly), Type::Bool)
