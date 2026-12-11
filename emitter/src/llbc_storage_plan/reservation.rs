@@ -228,7 +228,7 @@ pub(super) fn check(
                 let mut consumed = vec![];
                 for argument in &call.call.args {
                     if let l::Operand::Move(p) | l::Operand::Copy(p, _) = argument
-                        && let Some(kind) = access(&shape(p.ty.get())?)
+                        && let Some(kind) = access(&scope.shape(p.ty.get())?)
                     {
                         let l::Operand::Move(l::Place {
                             kind: l::PlaceKind::Local(local),

@@ -24,6 +24,7 @@ pub enum Shape {
     Unit,
     Bool,
     U32,
+    OptionalU32,
     Record(l::Id),
     Reference {
         region: RegionIdentity,
@@ -87,6 +88,18 @@ fn region(v: &Value) -> Result<RegionIdentity> {
     Err("storage plan requires explicit supported region identity".into())
 }
 fn shape(t: &l::Type) -> Result<Shape> {
+    shaped(t, None)
+}
+
+fn shaped(t: &l::Type, option: Option<&l::TypeDeclaration>) -> Result<Shape> {
+    if let (l::Type::Adt(adt), Some(option)) = (t, option)
+        && adt.id == option.def_id
+        && l::option_schema::payload(option, adt)?
+            .is_some_and(|ty| shape(ty.get()) == Ok(Shape::U32))
+    {
+        return Ok(Shape::OptionalU32);
+    }
+
     Ok(match t {
         l::Type::Scalar(l::Scalar::Bool) => Shape::Bool,
         l::Type::Scalar(l::Scalar::Integer(l::IntegerType::Unsigned(w))) if w == "U32" => {
@@ -162,10 +175,11 @@ pub fn validate_unit_metadata(borrow: &l::Borrow) -> Result<()> {
 }
 fn place(
     p: &l::Place,
-    locals: &BTreeMap<l::Id, Shape>,
+    scope: &split::Scope<'_>,
     layouts: &BTreeMap<l::Id, Vec<Shape>>,
 ) -> Result<StoragePlace> {
-    let expected = shape(p.ty.get())?;
+    let expected = scope.shape(p.ty.get())?;
+    let locals = &scope.locals;
     let mut found = match &p.kind {
         l::PlaceKind::Local(id) => StoragePlace {
             local: *id,
@@ -177,7 +191,7 @@ fn place(
                 .ok_or("unknown storage-plan local")?,
         },
         l::PlaceKind::Projection(base, l::Projection::Deref) => {
-            let mut q = place(base, locals, layouts)?;
+            let mut q = place(base, scope, layouts)?;
             if q.dereference || !q.fields.is_empty() {
                 return Err("storage plan refuses nested dereference".into());
             }
@@ -189,7 +203,7 @@ fn place(
             q
         }
         l::PlaceKind::Projection(base, l::Projection::Field(None, index)) => {
-            let mut q = place(base, locals, layouts)?;
+            let mut q = place(base, scope, layouts)?;
             let Shape::Record(id) = q.shape else {
                 return Err("field requires a record".into());
             };
@@ -211,13 +225,13 @@ fn place(
 }
 fn operand(
     o: &l::Operand,
-    locals: &BTreeMap<l::Id, Shape>,
+    scope: &split::Scope<'_>,
     layouts: &BTreeMap<l::Id, Vec<Shape>>,
     initialized: &BTreeSet<l::Id>,
 ) -> Result<Shape> {
     match o {
         l::Operand::Copy(p, _) | l::Operand::Move(p) => {
-            let q = place(p, locals, layouts)?;
+            let q = place(p, scope, layouts)?;
             if !initialized.contains(&q.local) {
                 return Err("read of uninitialized/dead/moved local".into());
             }
@@ -230,7 +244,7 @@ fn operand(
             }
             Ok(s)
         }
-        l::Operand::Const(c) => match (&c.get().kind, shape(c.get().ty.get())?) {
+        l::Operand::Const(c) => match (&c.get().kind, scope.shape(c.get().ty.get())?) {
             (l::ConstantKind::Bool(_), Shape::Bool) => Ok(Shape::Bool),
             (l::ConstantKind::Integer(l::IntegerConstant::Unsigned(w, n)), Shape::U32)
                 if w == "U32" && n.parse::<u32>().is_ok() =>
@@ -259,7 +273,14 @@ fn signature(d: &l::Declaration) -> Result<(Vec<Shape>, Shape)> {
 /// Structural planning only; shared lowering additionally requires the stricter policy.
 /// Success is structural readiness, not borrow checking or translation validity.
 pub fn analyze(source: &l::Source, roots: &[l::Id]) -> Result<StoragePlan> {
-    analyze_impl(source, roots, false, &BTreeMap::new(), &BTreeSet::new())
+    analyze_impl(
+        source,
+        roots,
+        false,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        None,
+    )
 }
 fn analyze_impl(
     source: &l::Source,
@@ -267,6 +288,7 @@ fn analyze_impl(
     disjoint: bool,
     mixed: &BTreeMap<l::Id, usize>,
     wire_records: &BTreeSet<l::Id>,
+    option: Option<&l::TypeDeclaration>,
 ) -> Result<StoragePlan> {
     if source.has_errors
         || source.charon_version != "0.1.336"
@@ -335,7 +357,8 @@ fn analyze_impl(
         else {
             return Err("requires structured body".into());
         };
-        let scope = split::Scope::for_body(&body, &d.body, mixed.get(&id).copied(), wire_records)?;
+        let start = mixed.get(&id).copied();
+        let scope = split::Scope::for_body(&body, &d.body, start, wire_records, start.and(option))?;
         let locals = &scope.locals;
         if body.locals.arg_count != parameters.len()
             || locals.get(&0) != Some(&result)
@@ -348,7 +371,7 @@ fn analyze_impl(
         }
         for s in locals.values() {
             if let Shape::Record(id) | Shape::Reference { record: id, .. } = s {
-                collect_layout(*id, &types, &mut layouts)?;
+                collect_layout(*id, &types, &mut layouts, scope.option)?;
             }
         }
         let mut plan = FunctionPlan {
@@ -382,6 +405,7 @@ fn collect_layout(
     root: l::Id,
     declarations: &BTreeMap<l::Id, &l::TypeDeclaration>,
     layouts: &mut BTreeMap<l::Id, Vec<Shape>>,
+    option: Option<&l::TypeDeclaration>,
 ) -> Result<()> {
     let mut pending = vec![(root, None)];
     let mut active = BTreeSet::new();
@@ -408,13 +432,13 @@ fn collect_layout(
             serde_json::from_value(declaration.kind.clone()).map_err(|_| "requires struct")?;
         let fields = fields
             .iter()
-            .map(|f| shape(f.ty.get()))
+            .map(|f| shaped(f.ty.get(), option))
             .collect::<Result<Vec<_>>>()?;
         let mut children = vec![];
         for field in &fields {
             match field {
                 Shape::Record(child) => children.push((*child, None)),
-                Shape::U32 | Shape::Bool => {}
+                Shape::U32 | Shape::Bool | Shape::OptionalU32 => {}
                 _ => return Err("storage plan refuses nested or unsupported fields".into()),
             }
         }
@@ -472,7 +496,7 @@ fn inspect(
                 references.remove(id);
             }
             l::StatementKind::Borrowck(l::Borrowck::FakeRead(p)) => {
-                let q = place(p, locals, layouts)?;
+                let q = place(p, scope, layouts)?;
                 if !initialized.contains(&q.local) {
                     return Err("fake read of uninitialized local".into());
                 }
@@ -489,8 +513,8 @@ fn inspect(
                     return Err("competing borrow during two-phase reservation".into());
                 }
                 validate_unit_metadata(b)?;
-                let dst = place(dest, locals, layouts)?;
-                let src = place(&b.place, locals, layouts)?;
+                let dst = place(dest, scope, layouts)?;
+                let src = place(&b.place, scope, layouts)?;
                 if dst.dereference || !dst.fields.is_empty() {
                     return Err("requires whole flat record borrow/local destination".into());
                 }
@@ -545,7 +569,7 @@ fn inspect(
                 });
             }
             l::StatementKind::Assign(dest, r) => {
-                let dst = place(dest, locals, layouts)?;
+                let dst = place(dest, scope, layouts)?;
                 if (dst.dereference || !dst.fields.is_empty()) && !initialized.contains(&dst.local)
                 {
                     return Err("write through uninitialized/dead/moved base".into());
@@ -577,7 +601,7 @@ fn inspect(
                     l::Rvalue::Use(l::Operand::Move(source), mode)
                         if scope.offset != 0 && matches!(dst.shape, Shape::Record(_)) =>
                     {
-                        let value = place(source, locals, layouts)?;
+                        let value = place(source, scope, layouts)?;
                         if mode != "Yes"
                             || value.dereference
                             || !value.fields.is_empty()
@@ -594,10 +618,10 @@ fn inspect(
                         }
                         value.shape
                     }
-                    l::Rvalue::Use(o, _) => operand(o, locals, layouts, &initialized)?,
+                    l::Rvalue::Use(o, _) => operand(o, scope, layouts, &initialized)?,
                     l::Rvalue::BinaryOp(op, a, b) => {
-                        let a = operand(a, locals, layouts, &initialized)?;
-                        let b = operand(b, locals, layouts, &initialized)?;
+                        let a = operand(a, scope, layouts, &initialized)?;
+                        let b = operand(b, scope, layouts, &initialized)?;
                         if a != b || !matches!(a, Shape::U32 | Shape::Bool) {
                             return Err("binary operand mismatch".into());
                         }
@@ -612,6 +636,32 @@ fn inspect(
                             }
                             _ => return Err("unsupported planned binary operation".into()),
                         }
+                    }
+                    l::Rvalue::Aggregate(l::Aggregate::Adt(a, Some(tag), None), args)
+                        if matches!(dst.shape, Shape::OptionalU32) =>
+                    {
+                        use crate::option_bindings::{NONE_TAG, SOME_TAG};
+                        let ty = l::Type::Adt(l::Adt {
+                            id: a.id,
+                            builtin: a.builtin.clone(),
+                            generics: a.generics.clone(),
+                        });
+                        if scope.shape(&ty)? != dst.shape {
+                            return Err("storage optional constructor identity mismatch".into());
+                        }
+                        match (*tag, args.as_slice()) {
+                            (NONE_TAG, []) => {}
+                            (SOME_TAG, [scalar])
+                                if operand(scalar, scope, layouts, &initialized)? == Shape::U32 => {
+                            }
+                            _ => {
+                                return Err(
+                                    "storage optional constructor variant or payload mismatch"
+                                        .into(),
+                                );
+                            }
+                        }
+                        Shape::OptionalU32
                     }
                     l::Rvalue::Aggregate(l::Aggregate::Adt(a, None, None), args) => {
                         if pending.is_some()
@@ -646,7 +696,7 @@ fn inspect(
                                             .into(),
                                     );
                                 };
-                                let source = place(p, locals, layouts)?;
+                                let source = place(p, scope, layouts)?;
                                 if source.dereference
                                     || !source.fields.is_empty()
                                     || source.local == 0
@@ -660,7 +710,7 @@ fn inspect(
                                 if source.shape != *t {
                                     return Err("aggregate field mismatch".into());
                                 }
-                            } else if operand(a, locals, layouts, &initialized)? != *t {
+                            } else if operand(a, scope, layouts, &initialized)? != *t {
                                 return Err("aggregate field mismatch".into());
                             }
                         }
@@ -698,11 +748,11 @@ fn inspect(
                 }
                 let mut consumed = BTreeSet::new();
                 for (a, t) in call.call.args.iter().zip(args) {
-                    if !compatible(&operand(a, locals, layouts, &initialized)?, &t) {
+                    if !compatible(&operand(a, scope, layouts, &initialized)?, &t) {
                         return Err("private call argument mismatch".into());
                     }
                     if let l::Operand::Move(p) = a {
-                        let q = place(p, locals, layouts)?;
+                        let q = place(p, scope, layouts)?;
                         if matches!(q.shape, Shape::Reference { .. }) {
                             if q.dereference
                                 || !q.fields.is_empty()
@@ -719,7 +769,7 @@ fn inspect(
                 if pending.is_some_and(|id| !consumed.contains(&id)) {
                     return Err("reserved borrow not consumed by immediate call".into());
                 }
-                let destination = place(&call.dest, locals, layouts)?;
+                let destination = place(&call.dest, scope, layouts)?;
                 if destination.dereference
                     || !destination.fields.is_empty()
                     || !matches!(destination.shape, Shape::U32 | Shape::Bool | Shape::Unit)
@@ -776,7 +826,7 @@ fn inspect(
 /// call; one fresh disjoint local readonly argument may be prepared alongside it.
 /// No public references, arbitrary aliases, callbacks or reentrant calls.
 pub(crate) fn analyze_for_lowering(source: &l::Source, roots: &[l::Id]) -> Result<StoragePlan> {
-    analyze_for_lowering_with_suffixes(source, roots, &BTreeMap::new(), &BTreeSet::new())
+    analyze_for_lowering_with_suffixes(source, roots, &BTreeMap::new(), &BTreeSet::new(), None)
 }
 
 pub(crate) fn analyze_for_lowering_with_suffixes(
@@ -784,8 +834,9 @@ pub(crate) fn analyze_for_lowering_with_suffixes(
     roots: &[l::Id],
     mixed: &BTreeMap<l::Id, usize>,
     wire_records: &BTreeSet<l::Id>,
+    option: Option<&l::TypeDeclaration>,
 ) -> Result<StoragePlan> {
-    let plan = analyze_impl(source, roots, true, mixed, wire_records)?;
+    let plan = analyze_impl(source, roots, true, mixed, wire_records, option)?;
     let declarations: BTreeMap<_, _> = source
         .translated
         .fun_decls
@@ -823,6 +874,7 @@ pub(crate) fn analyze_for_lowering_with_suffixes(
             &declaration.body,
             mixed.get(&function.declaration).copied(),
             wire_records,
+            mixed.get(&function.declaration).and(option),
         )?;
         for local in &body.locals.locals {
             if scope.locals.contains_key(&local.index)
