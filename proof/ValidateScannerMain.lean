@@ -1,4 +1,5 @@
 import ScannerValidation
+import ScannerSpec
 
 /- This IO driver is not trusted: the generated `parses` proof is rechecked by
 Lean's kernel. No native_decide, new axiom, or externally supplied proof is used. -/
@@ -9,9 +10,9 @@ def main (args : List String) : IO UInt32 := do
   unless ScannerJs.validates text do
     IO.eprintln "Scanner translation validation rejected the JavaScript module."
     return 1
-  let certificate := "import ScannerValidation\n\n" ++
+  let certificate := "import ScannerValidation\nimport ScannerSpec\n\n" ++
     "set_option maxRecDepth 32768\nset_option maxHeartbeats 4000000\n\n" ++
-    "namespace ScannerArtifact\nopen Aeneas Aeneas.Std JsLoops ScannerJs ScannerValidation\n\n" ++
+    "namespace ScannerArtifact\nopen Aeneas Aeneas.Std JsLoops ScannerJs ScannerValidation ScannerSpec\n\n" ++
     "-- Exact module bytes read by the validator; parsing is checked by reduction.\n" ++
     "def javascript : String := " ++ reprStr text ++ "\n\n" ++
     "def characters : List Char := " ++ reprStr text.toList ++ "\n\n" ++
@@ -47,11 +48,31 @@ def main (args : List String) : IO UInt32 := do
     "      [.bytes (bytesOf chunk), .num phase.val, .num headings.val] =\n" ++
     "      .ok (.record [(ScannerJs.phase, .num p), (ScannerJs.headings, .num h)]) :=\n" ++
     "  certified_bounded javascript parses chunk phase headings fuel small valid room\n\n" ++
+    "/-- Feeding each returned state into the next call, any chunking of a stream\n" ++
+    "    gives the result of scanning the concatenated bytes. -/\n" ++
+    "theorem stream_implements_spec (chunks : List (List Nat)) (phase headings : Nat)\n" ++
+    "    (small : ∀ c ∈ chunks, c.length ≤ u32Max) (validPhase : phase ≤ u32Max)\n" ++
+    "    (validHeadings : headings ≤ u32Max) :\n" ++
+    "    runChunks javascript chunks phase headings =\n" ++
+    "      resultValue (scanBytes chunks.flatten phase headings) :=\n" ++
+    "  runChunks_spec javascript parses chunks phase headings small validPhase validHeadings\n\n" ++
+    "/-- From the initial state, the shipped module counts exactly the line-start\n" ++
+    "    `# ` markers of the whole stream, however it is chunked. -/\n" ++
+    "theorem stream_counts_markers (chunks : List (List Nat))\n" ++
+    "    (small : ∀ c ∈ chunks, c.length ≤ u32Max) :\n" ++
+    "    runChunks javascript chunks 0 0 =\n" ++
+    "      if markers true chunks.flatten ≤ u32Max then\n" ++
+    "        .ok (.record [(ScannerJs.phase, .num (endPhase 0 chunks.flatten)),\n" ++
+    "          (ScannerJs.headings, .num (markers true chunks.flatten))])\n" ++
+    "      else .error .thrown :=\n" ++
+    "  runChunks_count javascript parses chunks small\n\n" ++
     "end ScannerArtifact\n\n" ++
     "#print axioms ScannerArtifact.parses\n" ++
     "#print axioms ScannerArtifact.scan_implements_spec\n" ++
     "#print axioms ScannerArtifact.scan_implements_model\n" ++
-    "#print axioms ScannerArtifact.scan_bounded\n"
+    "#print axioms ScannerArtifact.scan_bounded\n" ++
+    "#print axioms ScannerArtifact.stream_implements_spec\n" ++
+    "#print axioms ScannerArtifact.stream_counts_markers\n"
   IO.FS.writeFile output certificate
   IO.println "Scanner JavaScript parsed; generated certificate requires kernel checking."
   return 0

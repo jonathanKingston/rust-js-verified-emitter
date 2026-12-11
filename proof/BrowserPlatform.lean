@@ -93,7 +93,12 @@ const capabilities = {
     return target instanceof Element ? target[closestMember](selector) : null;
   },
   keyboardKey: (id, member) => eventProperty(id, KeyboardEvent.prototype, member),
-  preventDefault: (id, member) => Event.prototype[member].call(frame?.values.get(id)),
+  eventRead: (id, member) => eventProperty(id, Event.prototype, member),
+  eventElement: (id, member) => {
+    const target = eventProperty(id, Event.prototype, member);
+    return target instanceof Element ? target : null;
+  },
+  eventMethod: (id, member) => Event.prototype[member].call(frame?.values.get(id)),
   listen: registerListener,
   unlisten: removeListener,
 };

@@ -22,7 +22,9 @@ const CAPABILITIES: &[&str] = &[
     "number",
     "eventClosest",
     "keyboardKey",
-    "preventDefault",
+    "eventRead",
+    "eventElement",
+    "eventMethod",
     "listen",
     "unlisten",
 ];
@@ -126,6 +128,9 @@ fn lower(
                 ResultPolicy::Native => result_type(binding.result)?,
                 ResultPolicy::IgnoreNode => Value::Object("Node"),
                 ResultPolicy::NumericId => optional(Value::Text),
+                ResultPolicy::ElementTarget => {
+                    return Err("only event reads project event targets".into());
+                }
             };
             let member = method(idl, kind.interface(), name, &inputs, &output)?;
             if matches!(kind, Receiver::QueryRoot) {
@@ -135,7 +140,9 @@ fn lower(
             arguments.extend(args.iter().map(|&arg| argument(arg, binding, params, caps)));
             let invocation = call(caps, "invoke", arguments);
             match policy {
-                ResultPolicy::Native => lift(caps, binding.result, invocation),
+                ResultPolicy::Native | ResultPolicy::ElementTarget => {
+                    lift(caps, binding.result, invocation)
+                }
                 ResultPolicy::IgnoreNode => invocation,
                 ResultPolicy::NumericId => call(caps, "number", vec![invocation]),
             }
@@ -205,12 +212,27 @@ fn lower(
             let member = read(idl, "KeyboardEvent", name, &result_type(binding.result)?)?;
             call(caps, "keyboardKey", vec![local(0), Expr::string(member)])
         }
-        Plan::PreventDefault(name) => {
+        Plan::EventMethod(name) => {
             let [_] = params else {
-                return Err("preventDefault takes no arguments".into());
+                return Err("event methods take no arguments".into());
             };
             let member = method(idl, "Event", name, &[], &result_type(binding.result)?)?;
-            call(caps, "preventDefault", vec![local(0), Expr::string(member)])
+            call(caps, "eventMethod", vec![local(0), Expr::string(member)])
+        }
+        Plan::EventRead(name) => {
+            let member = read(idl, "Event", name, &result_type(binding.result)?)?;
+            call(caps, "eventRead", vec![local(0), Expr::string(member)])
+        }
+        Plan::EventElement(name) => {
+            if binding.result != Rust::MaybeElement {
+                return Err("event targets project only to Option<Element>".into());
+            }
+            let member = read(idl, "Event", name, &optional(Value::Object("EventTarget")))?;
+            lift(
+                caps,
+                binding.result,
+                call(caps, "eventElement", vec![local(0), Expr::string(member)]),
+            )
         }
         Plan::Hash(name) => {
             let location = read(idl, "Window", "location", &Value::Object("Location"))?;

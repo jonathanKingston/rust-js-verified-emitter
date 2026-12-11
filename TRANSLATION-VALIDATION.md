@@ -196,3 +196,24 @@ The certificate therefore also states:
 
 These rely on Rust, Charon and Aeneas producing a faithful model, as the counter
 results do.
+
+### Streams and the heading count
+
+`proof/ScannerSpec.lean` states what the scanner computes independently of the
+state machine. `markers` counts `# ` at the start of an LF-delimited line by
+direct recursion on the bytes. `scanBytes_count` proves that a scan adds exactly
+`markers` of the bytes the incoming phase stands for plus the chunk. Phase 0 is a
+line start, phase 1 a line-start `#`, and phase 2 any other partial line. The scan
+panics exactly when the total exceeds `u32::MAX`. `scanChunks_flatten` shows that
+scanning chunk by chunk equals scanning the concatenation. This includes a split
+between `#` and the space.
+
+`runChunks` drives a parsed module the way a caller does: it calls `scan` once per
+chunk and passes the returned `{ phase, headings }` to the next call. The
+certificate adds:
+
+- `ScannerArtifact.stream_implements_spec`: for any chunking with each chunk at
+  most `u32::MAX` bytes, driving the shipped module gives `scanBytes` of the
+  whole stream.
+- `ScannerArtifact.stream_counts_markers`: from phase 0 and count 0 it returns
+  `markers` of the whole stream, or throws exactly when that exceeds `u32::MAX`.

@@ -39,6 +39,10 @@ unsafe extern "Rust" {
     safe fn dom_focus(node: u32);
     safe fn dom_key(event: u32) -> String;
     safe fn dom_prevent_default(event: u32);
+    safe fn dom_stop_propagation(event: u32);
+    safe fn dom_event_type(event: u32) -> String;
+    safe fn dom_target(event: u32) -> u32;
+    safe fn dom_current_target(event: u32) -> u32;
     safe fn dom_hash() -> String;
     safe fn dom_text_eq(left: &str, right: &str) -> bool;
     safe fn dom_listen(node: u32, kind: &str, action: u32) -> u32;
@@ -198,6 +202,22 @@ impl Event {
 
     pub fn prevent_default(&self) {
         dom_prevent_default(self.raw);
+    }
+
+    pub fn stop_propagation(&self) {
+        dom_stop_propagation(self.raw);
+    }
+
+    pub fn type_(&self) -> String {
+        dom_event_type(self.raw)
+    }
+
+    pub fn target(&self) -> Option<Element> {
+        optional_element(dom_target(self.raw))
+    }
+
+    pub fn current_target(&self) -> Option<Element> {
+        optional_element(dom_current_target(self.raw))
     }
 }
 

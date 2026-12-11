@@ -86,6 +86,14 @@ time (
         exit 1
     fi
     python3 tools/test_option_mapping.py proof/LlbcOption.lean
+    lean -DwarningAsError=true --run proof/LlbcEnum.lean > "$staged/enum_bindings.rs"
+    if ! diff -u emitter/src/enum_bindings.rs "$staged/enum_bindings.rs"; then
+        echo "Emitter enum bindings differ from the Lean-checked mapping." >&2
+        exit 1
+    fi
+    python3 tools/test_enum_mapping.py proof/LlbcEnum.lean
+    lean -DwarningAsError=true proof/LlbcResult.lean
+    python3 tools/test_result_mapping.py proof/LlbcResult.lean
     lean -DwarningAsError=true --root=proof -o "$staged/BrowserPlatform.olean" proof/BrowserPlatform.lean
     lean -DwarningAsError=true --root=proof -o "$staged/BrowserWire.olean" proof/BrowserWire.lean
     lean -DwarningAsError=true --root=proof -o "$staged/TodoSnapshot.olean" proof/TodoSnapshot.lean
@@ -174,6 +182,7 @@ time (
         check python3 "$2/tools/test_validation.py" "$1/dist/counter.mjs" "$2/proof/ValidateCounterMain.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsLoops.olean" "$2/proof/JsLoops.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/ScannerJs.olean" "$2/proof/ScannerJs.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/ScannerSpec.olean" "$2/proof/ScannerSpec.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/ScannerValidation.olean" "$2/proof/ScannerValidation.lean"
         check lean -DwarningAsError=true --run "$2/proof/ValidateScannerMain.lean" \
             "$1/dist/scanner.mjs" "$1/proof/generated/ScannerArtifact.lean"

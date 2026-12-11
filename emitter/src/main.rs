@@ -1,4 +1,5 @@
 mod emitter;
+mod enum_bindings;
 mod llbc;
 mod monomorphise;
 mod option_bindings;

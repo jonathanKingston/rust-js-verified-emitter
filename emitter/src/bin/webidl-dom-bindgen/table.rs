@@ -51,7 +51,11 @@ impl Target {
                 Ok(Plan::Write(receiver, member, policy.call_arguments()))
             }
             (Self::EventClosest, Access::Method) => Ok(Plan::Closest(member)),
-            (Self::Event, Access::Method) => Ok(Plan::PreventDefault(member)),
+            (Self::Event, Access::Method) => Ok(Plan::EventMethod(member)),
+            (Self::Event, Access::Read) => Ok(match policy.result {
+                ResultPolicy::ElementTarget => Plan::EventElement(member),
+                _ => Plan::EventRead(member),
+            }),
             (Self::KeyboardEvent, Access::Read) => Ok(Plan::Key(member)),
             (Self::WindowLocation, Access::Read) => Ok(Plan::Hash(member)),
             _ => Err(format!(
@@ -224,6 +228,9 @@ fn resolve_member(
             ResultPolicy::IgnoreNode if *native_output == Value::Object("Node") => Rust::Unit,
             ResultPolicy::NumericId if matches!(native_output, Value::Optional(inner) if **inner == Value::Text) => {
                 Rust::U32
+            }
+            ResultPolicy::ElementTarget if matches!(native_output, Value::Optional(inner) if **inner == Value::Object("EventTarget")) => {
+                Rust::MaybeElement
             }
             _ => return Err(format!("result policy cannot project {native_output:?}")),
         };

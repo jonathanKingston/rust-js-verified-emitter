@@ -336,6 +336,29 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
     )?;
     select(KeyboardEvent, "key", Read, DEFAULT)?;
     select(Event, "preventDefault", Method, DEFAULT)?;
+    select(Event, "stopPropagation", Method, DEFAULT)?;
+    // `type` is a Rust keyword, so the wrapper is `type_` as in web-sys.
+    select(
+        Event,
+        "type",
+        Read,
+        Overrides {
+            rust_name: Some("type_"),
+            abi_name: Some("dom_event_type"),
+            ..DEFAULT
+        },
+    )?;
+    for member in ["target", "currentTarget"] {
+        select(
+            Event,
+            member,
+            Read,
+            Overrides {
+                result: ResultPolicy::ElementTarget,
+                ..DEFAULT
+            },
+        )?;
+    }
     select(WindowLocation, "hash", Read, DEFAULT)?;
 
     bindings.push(Binding::new(
