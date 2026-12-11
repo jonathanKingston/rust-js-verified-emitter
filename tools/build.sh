@@ -155,6 +155,11 @@ time (
 )
 "$aeneas/aeneas" -backend lean "$staged/counter.llbc" -dest "$staged" -namespace CounterModel
 "$aeneas/aeneas" -backend lean "$staged/scanner.llbc" -dest "$staged" -namespace MarkdownModel
+"$aeneas/aeneas" -backend lean "$staged/todo.llbc" -dest "$staged/Todo" -namespace TodoModel -split-files
+# The filled-in externals must declare exactly what Aeneas left open.
+diff -u <(sed -n 's/^axiom \([^ ]*\).*/\1/p' "$staged/Todo/FunsExternal_Template.lean") \
+    <(sed -n -E 's/^(opaque|def) ([^ ]*).*/\2/p' "$app/proof/TodoFunsExternal.lean")
+cp "$app/proof/TodoFunsExternal.lean" "$staged/Todo/FunsExternal.lean"
 mkdir -p "$staged/proof/generated" "$staged/dist"
 for artifact in "${artifacts[@]}"; do
     if [[ $artifact != counter-aeneas.* ]]; then mv "$staged/$artifact" "$staged/dist/"; fi
@@ -178,11 +183,16 @@ time (
         check python3 "$2/tools/test_validation.py" "$1/dist/counter.mjs" "$2/proof/ValidateCounterMain.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsLoops.olean" "$2/proof/JsLoops.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/ScannerJs.olean" "$2/proof/ScannerJs.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/ScannerSpec.olean" "$2/proof/ScannerSpec.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/ScannerValidation.olean" "$2/proof/ScannerValidation.lean"
         check lean -DwarningAsError=true --run "$2/proof/ValidateScannerMain.lean" \
             "$1/dist/scanner.mjs" "$1/proof/generated/ScannerArtifact.lean"
         check lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/ScannerArtifact.lean"
         check python3 "$2/tools/test_scanner_validation.py" "$1/dist/scanner.mjs" "$2/proof/ValidateScannerMain.lean"
+        check lean -DwarningAsError=true --root="$1" -o "$1/Todo/Types.olean" "$1/Todo/Types.lean"
+        check lean -DwarningAsError=true --root="$1" -o "$1/Todo/FunsExternal.olean" "$1/Todo/FunsExternal.lean"
+        check lean -DwarningAsError=true --root="$1" -o "$1/Todo/Funs.olean" "$1/Todo/Funs.lean"
+        check lean -DwarningAsError=true --root="$2/proof" "$2/proof/TodoInvariants.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/ScalarCounterSyntax.olean" "$2/proof/ScalarCounterSyntax.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/CoreCounterValidation.olean" "$2/proof/CoreCounterValidation.lean"
         check lean -DwarningAsError=true --run "$2/proof/ValidateCoreCounterMain.lean" \
