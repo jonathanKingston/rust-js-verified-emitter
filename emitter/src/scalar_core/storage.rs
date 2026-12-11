@@ -33,6 +33,21 @@ struct Address {
     ty: c::Type,
 }
 impl Lower<'_> {
+    pub(super) fn local_value_type(&self, local: l::Id) -> c::Type {
+        let declared = self.locals[&local];
+        if let c::Type::Record(record) = declared
+            && self
+                .storage_plan
+                .is_some_and(|plan| plan.storage_locals.contains(&local))
+        {
+            return c::Type::RecordRef {
+                record,
+                access: c::RecordAccess::ReadWrite,
+            };
+        }
+        declared
+    }
+
     fn storage_address(&self, p: &l::Place) -> Result<Option<Address>> {
         let Some(plan) = self.storage_plan else {
             return Ok(None);

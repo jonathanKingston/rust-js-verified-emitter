@@ -205,25 +205,25 @@ fn fragment(source: &l::Source, decl: &l::Declaration, records: &RecordContext<'
     let mut env = BTreeMap::from([(1, (v(0), MODEL_REF)), (index_arg, (v(1), USIZE))]);
     let mut instructions = Vec::new();
     lower
-        .assign(len_loan, len_capture, &mut env, &mut instructions)
+        .assign(len_loan, len_capture, None, &mut env, &mut instructions)
         .unwrap();
     lower.call(len, &env, &mut instructions).unwrap();
     lower
-        .assign(index_loan, index_capture, &mut env, &mut instructions)
+        .assign(index_loan, index_capture, None, &mut env, &mut instructions)
         .unwrap();
     let (value, ty) = lower.call(index, &env, &mut instructions).unwrap();
     lower
         .write_place(&index.dest, value, ty, &mut env, &mut instructions)
         .unwrap();
     lower
-        .assign(alias, reborrow, &mut env, &mut instructions)
+        .assign(alias, reborrow, None, &mut env, &mut instructions)
         .unwrap();
     lower
-        .assign(read_id, copied_field, &mut env, &mut instructions)
+        .assign(read_id, copied_field, None, &mut env, &mut instructions)
         .unwrap();
     assert_eq!(
         lower
-            .rvalue(reserve_output, &env, &mut Vec::new())
+            .rvalue(reserve_output, None, &env, &mut Vec::new())
             .unwrap_err(),
         "Vec::len requires an immutable vector borrow"
     );

@@ -687,6 +687,16 @@ fn analyze_impl(
             };
             inspect(&scope, &layouts, &decls, &mut plan, disjoint, &appends)?;
         }
+        if field_types
+            .context
+            .is_some_and(|records| records.private_field_observations.contains_key(&id))
+        {
+            // A renderer can call a value-only companion with no caller loan.
+            // Check the companion's fresh local receiver loans as a separate
+            // closed frame. No caller capability crosses this edge.
+            readonly_frames.extend(plan.value_calls.iter().copied());
+            queue.extend(plan.value_calls.iter().copied());
+        }
         queue.extend(plan.callees.iter().copied());
         plans.push(plan);
     }

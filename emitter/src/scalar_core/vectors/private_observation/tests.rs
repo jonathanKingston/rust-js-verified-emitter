@@ -372,7 +372,9 @@ fn check_lowered_fragment(
         let l::StatementKind::Assign(place, rvalue) = &loop_.statements[site.position].kind else {
             unreachable!()
         };
-        lower.assign(place, rvalue, env, instructions).unwrap();
+        lower
+            .assign(place, rvalue, None, env, instructions)
+            .unwrap();
     };
     let call = |lower: &mut Lower<'_>, site: Site, env: &mut _, instructions: &mut _| {
         let l::StatementKind::Call(call) = &loop_.statements[site.position].kind else {
@@ -408,7 +410,9 @@ fn check_lowered_fragment(
     else {
         unreachable!()
     };
-    let (forward, ty) = lower.rvalue(forward, &env, &mut instructions).unwrap();
+    let (forward, ty) = lower
+        .rvalue(forward, None, &env, &mut instructions)
+        .unwrap();
     assert_eq!(
         ty,
         c::Type::RecordRef {

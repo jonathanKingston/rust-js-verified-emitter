@@ -13,6 +13,15 @@ fn main() {
         );
         return;
     }
+    if mode.as_deref() == Some("dispatch") {
+        println!(
+            "{} {} {}",
+            fixture::dispatch(0),
+            fixture::dispatch(1),
+            fixture::dispatch(u32::MAX)
+        );
+        return;
+    }
     if mode.as_deref() == Some("owned") {
         println!(
             "{} {} {}",

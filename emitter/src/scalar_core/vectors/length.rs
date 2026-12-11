@@ -105,6 +105,10 @@ pub(crate) struct Plan<'body> {
     cleanup: super::super::wire_drop::Cleanup,
 }
 impl<'body> Plan<'body> {
+    pub(crate) fn wire_member_move(&self, statement: &l::Statement) -> Option<l::Id> {
+        self.cleanup.owned_member_move(statement)
+    }
+
     pub(crate) fn local_type(
         &self,
         id: l::Id,

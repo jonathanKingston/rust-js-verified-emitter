@@ -90,3 +90,15 @@ impl Drop for HasDrop {
 pub fn refuse_drop() -> HasDrop {
     HasDrop::First
 }
+
+pub fn dispatch(selector: u32) -> u32 {
+    let filter = match selector {
+        0 => Filter::All,
+        1 => Filter::Active,
+        _ => Filter::Completed,
+    };
+    match filter {
+        Filter::All | Filter::Completed => 23,
+        Filter::Active => 71,
+    }
+}

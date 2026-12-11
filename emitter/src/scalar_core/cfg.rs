@@ -94,7 +94,7 @@ impl<'a> Graph<'a> {
             l::StatementKind::Switch(switch) => {
                 let next = self.sequence(&statements[position + 1..], after, loops, lower)?;
                 if matches!(switch.data.scrutinee, l::Scrutinee::Discriminant(_))
-                    && lower.private_enum_sites(switch).is_none()
+                    && lower.enum_dispatch_plan(switch)?.is_none()
                 {
                     let plan = lower.optional_match(switch)?;
                     let (payload, payload_type) = plan.payload;
@@ -352,7 +352,9 @@ pub(super) fn lower(
             .iter()
             .chain(initialized.iter().filter(|&&local| Some(local) != implicit));
         for &local in locals {
-            let ty = lower.locals[&local];
+            // Core edges carry the allocated handle for a planned owner.
+            // Source annotations still describe its Rust product type.
+            let ty = lower.local_value_type(local);
             let value = lower.fresh();
             env.insert(local, (value, ty));
             params.push((value, ty));
@@ -470,16 +472,9 @@ fn switch_end(
     instructions: &mut Vec<c::Instruction>,
     edges: &[c::Edge],
 ) -> Result<c::Terminator> {
-    let plan = if let Some(sites) = lower.private_enum_sites(switch) {
-        let mut cases = sites.cases.clone();
-        let (_, fallback) = cases.pop().ok_or("private enum has no checked cases")?;
-        switch_plan::SwitchPlan::Unsigned {
-            kind: c::UInt::U32,
-            cases,
-            fallback,
-        }
-    } else {
-        switch_plan::validate(switch, ty)?
+    let plan = match lower.enum_dispatch_plan(switch)? {
+        Some(plan) => plan,
+        None => switch_plan::validate(switch, ty)?,
     };
     let (kind, cases, fallback) = match plan {
         switch_plan::SwitchPlan::Bool(arms) => {

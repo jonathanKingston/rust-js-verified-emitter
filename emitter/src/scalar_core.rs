@@ -494,7 +494,9 @@ pub(crate) fn lower_raw(
     {
         return Err("source references require a plan for this declaration".into());
     }
-    if storage_plan.is_some() || !fresh_sites.is_empty() {
+    if storage_plan.is_none() && fresh_sites.is_empty() && records.shared_profile.is_none() {
+        scan(&body.body)?;
+    } else {
         scan_with_sites(
             &body.body,
             records,
@@ -505,16 +507,6 @@ pub(crate) fn lower_raw(
                 option_captures: &option_captures,
                 fresh_records: &fresh_records,
             },
-            Some(&vector_loans.index),
-        )?;
-    } else if records.shared_profile.is_none() {
-        scan(&body.body)?;
-    } else {
-        scan_with(
-            &body.body,
-            records,
-            &option_drops,
-            false,
             Some(&vector_loans.index),
         )?;
     }
@@ -631,24 +623,8 @@ impl Lower<'_> {
     fn preflight(&mut self, statements: &[l::Statement]) -> Result<()> {
         let mut environment: Env = self
             .locals
-            .iter()
-            .map(|(&id, &ty)| {
-                let actual = if self
-                    .storage_plan
-                    .is_some_and(|p| p.storage_locals.contains(&id))
-                {
-                    match ty {
-                        c::Type::Record(record) => c::Type::RecordRef {
-                            record,
-                            access: c::RecordAccess::ReadWrite,
-                        },
-                        _ => ty,
-                    }
-                } else {
-                    ty
-                };
-                (id, (c::ValueId(id), actual))
-            })
+            .keys()
+            .map(|&id| (id, (c::ValueId(id), self.local_value_type(id))))
             .collect();
         for statement in statements {
             match &statement.kind {
@@ -658,7 +634,13 @@ impl Lower<'_> {
                         || self.fresh_records.assignment(statement) => {}
                 l::StatementKind::Assign(place, value) => {
                     let mut discarded = vec![];
-                    self.assign(place, value, &mut environment, &mut discarded)?;
+                    self.assign(
+                        place,
+                        value,
+                        self.vector_loans.wire_member_move(statement),
+                        &mut environment,
+                        &mut discarded,
+                    )?;
                 }
                 l::StatementKind::Borrowck(l::Borrowck::FakeRead(place)) => {
                     if !self.storage_fake_read(place, &environment)? {
@@ -682,7 +664,7 @@ impl Lower<'_> {
                     self.vacuous_drop(statement, place, &mut environment)?
                 }
                 l::StatementKind::Switch(switch) => {
-                    if self.private_enum_sites(switch).is_some() {
+                    if self.enum_dispatch_plan(switch)?.is_some() {
                         self.switch_subject(switch, &environment, &mut vec![])?;
                         for branch in &switch.branches {
                             self.preflight(&branch.statements)?;
@@ -719,6 +701,19 @@ impl Lower<'_> {
             .filter(|sites| std::ptr::eq(sites.switch, switch))
     }
 
+    fn enum_dispatch_plan(&self, switch: &l::Switch) -> Result<Option<switch_plan::SwitchPlan>> {
+        if let Some(sites) = self.private_enum_sites(switch) {
+            let mut cases = sites.cases.clone();
+            let (_, fallback) = cases.pop().ok_or("private enum has no checked cases")?;
+            return Ok(Some(switch_plan::SwitchPlan::Unsigned {
+                kind: c::UInt::U32,
+                cases,
+                fallback,
+            }));
+        }
+        switch_plan::fieldless(switch, &self.records.enums)
+    }
+
     fn switch_subject(
         &mut self,
         switch: &l::Switch,
@@ -727,7 +722,7 @@ impl Lower<'_> {
     ) -> Result<(c::ValueId, c::Type)> {
         match &switch.data.scrutinee {
             l::Scrutinee::Value(operand) => self.operand(operand, env, out),
-            l::Scrutinee::Discriminant(place) if self.private_enum_sites(switch).is_some() => {
+            l::Scrutinee::Discriminant(place) if self.enum_dispatch_plan(switch)?.is_some() => {
                 let (value, ty) = self.read_place(place, env, out)?;
                 if !matches!(ty, c::Type::Enum(_)) {
                     return Err("private selector requires its nominal enum".into());
@@ -1236,6 +1231,7 @@ impl Lower<'_> {
         &mut self,
         destination: &l::Place,
         rvalue: &l::Rvalue,
+        member_move: Option<l::Id>,
         env: &mut Env,
         out: &mut Vec<c::Instruction>,
     ) -> Result<()> {
@@ -1258,7 +1254,7 @@ impl Lower<'_> {
         if self.storage_owned_return(destination, rvalue, env, out)? {
             return Ok(());
         }
-        let (value, ty) = self.rvalue(rvalue, env, out)?;
+        let (value, ty) = self.rvalue(rvalue, member_move, env, out)?;
         if !self.type_only {
             match rvalue {
                 l::Rvalue::Use(operand, _) | l::Rvalue::UnaryOp(_, operand) => {
@@ -1271,6 +1267,12 @@ impl Lower<'_> {
                 }
                 _ => {}
             }
+        }
+        if !self.type_only
+            && let Some(source) = member_move
+            && env.remove(&source).is_none()
+        {
+            return Err("wire accumulator member move requires a live source".into());
         }
         self.write_place(destination, value, ty, env, out)
     }
@@ -1569,6 +1571,7 @@ impl Lower<'_> {
     fn rvalue(
         &mut self,
         r: &l::Rvalue,
+        member_move: Option<l::Id>,
         env: &Env,
         out: &mut Vec<c::Instruction>,
     ) -> Result<(c::ValueId, c::Type)> {
@@ -1725,6 +1728,12 @@ impl Lower<'_> {
                             // enter its owned field without any source destructor.
                             (c::Type::OptionalU32, l::Operand::Move(place))
                                 if matches!(place.kind, l::PlaceKind::Local(_)) =>
+                            {
+                                self.read_place(place, env, out)?
+                            }
+                            (c::Type::String, l::Operand::Move(place))
+                                if matches!(place.kind, l::PlaceKind::Local(id)
+                                    if member_move == Some(id)) =>
                             {
                                 self.read_place(place, env, out)?
                             }
@@ -2062,7 +2071,13 @@ impl Lower<'_> {
                     || self.option_captures.erases(s)
                     || self.fresh_records.assignment(s) => {}
             l::StatementKind::Assign(place, value) => {
-                self.assign(place, value, env, out)?;
+                self.assign(
+                    place,
+                    value,
+                    self.vector_loans.wire_member_move(s),
+                    env,
+                    out,
+                )?;
             }
             l::StatementKind::Call(call) if self.records.literal_panic.constructor(call) => {}
             l::StatementKind::Call(call) => {
@@ -2142,7 +2157,10 @@ impl Lower<'_> {
                     self.effect(s, &mut env, &mut out)?;
                 }
                 l::StatementKind::Switch(switch) => {
-                    let l::Scrutinee::Value(scrutinee) = &switch.data.scrutinee else {
+                    let enum_plan = self.enum_dispatch_plan(switch)?;
+                    if matches!(switch.data.scrutinee, l::Scrutinee::Discriminant(_))
+                        && enum_plan.is_none()
+                    {
                         let plan = self.optional_match(switch)?;
                         let (option, option_type) = self.read_place(plan.option, &env, &mut out)?;
                         let suffix = &sequence[position + 1..];
@@ -2170,9 +2188,13 @@ impl Lower<'_> {
                             },
                         });
                         return Ok(());
+                    }
+                    let (condition, ty) = self.switch_subject(switch, &env, &mut out)?;
+                    let dispatch = match enum_plan {
+                        Some(plan) => plan,
+                        None => switch_plan::validate(switch, ty)?,
                     };
-                    let (condition, t) = self.operand(scrutinee, &env, &mut out)?;
-                    let arms = match switch_plan::validate(switch, t)? {
+                    let arms = match dispatch {
                         plan @ switch_plan::SwitchPlan::Unsigned { .. } => {
                             return self.integer_switch(
                                 switch,

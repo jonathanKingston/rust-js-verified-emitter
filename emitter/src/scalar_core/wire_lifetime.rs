@@ -78,39 +78,89 @@ fn consume(live: &mut Live, operands: &[l::Operand]) {
     }
 }
 
+fn invalidate(statement: &l::Statement, live: &mut Live) {
+    match &statement.kind {
+        l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id) => retire(live, *id),
+        l::StatementKind::Assign(place, value) => {
+            if let l::Rvalue::Use(operand @ l::Operand::Move(_), _) = value {
+                consume(live, std::slice::from_ref(operand));
+            }
+            if let l::PlaceKind::Local(id) = place.kind {
+                retire(live, id);
+            }
+        }
+        l::StatementKind::Call(call) => {
+            consume(live, &call.call.args);
+            if let l::PlaceKind::Local(id) = call.dest.kind {
+                retire(live, id);
+            }
+        }
+        l::StatementKind::Drop { place, .. } => {
+            if let l::PlaceKind::Local(id) = place.kind {
+                retire(live, id);
+            }
+        }
+        l::StatementKind::Switch(switch) => {
+            for branch in &switch.branches {
+                changed_locals(branch, live);
+            }
+        }
+        l::StatementKind::Loop(body) => changed_locals(body, live),
+        _ => {}
+    }
+}
+
 fn changed_locals(block: &l::Block, live: &mut Live) {
     for statement in &block.statements {
+        invalidate(statement, live);
+    }
+}
+
+fn intersect(facts: &mut Option<Live>, edge: Live) {
+    if let Some(facts) = facts {
+        facts.retain(|id, fact| edge.get(id) == Some(fact));
+    } else {
+        *facts = Some(edge);
+    }
+}
+
+// The tail and any Break/Continue enter an ordinary successor. A terminal
+// return or panic cannot carry an invalidation back into the loop or its suffix.
+// Nested loops conservatively invalidate all their syntactically written facts.
+fn normal_edges(block: &l::Block, mut live: Live, exits: &mut Option<Live>) -> Option<Live> {
+    for statement in &block.statements {
         match &statement.kind {
-            l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id) => {
-                retire(live, *id)
-            }
-            l::StatementKind::Assign(place, value) => {
-                if let l::Rvalue::Use(operand @ l::Operand::Move(_), _) = value {
-                    consume(live, std::slice::from_ref(operand));
-                }
-                if let l::PlaceKind::Local(id) = place.kind {
-                    retire(live, id);
-                }
-            }
-            l::StatementKind::Call(call) => {
-                consume(live, &call.call.args);
-                if let l::PlaceKind::Local(id) = call.dest.kind {
-                    retire(live, id);
-                }
-            }
-            l::StatementKind::Drop { place, .. } => {
-                if let l::PlaceKind::Local(id) = place.kind {
-                    retire(live, id);
-                }
+            l::StatementKind::Return | l::StatementKind::Panic(_) => return None,
+            l::StatementKind::Break(_) | l::StatementKind::Continue(_) => {
+                intersect(exits, live);
+                return None;
             }
             l::StatementKind::Switch(switch) => {
+                let mut join = None;
                 for branch in &switch.branches {
-                    changed_locals(branch, live);
+                    if let Some(edge) = normal_edges(branch, live.clone(), exits) {
+                        intersect(&mut join, edge);
+                    }
                 }
+                live = join?;
             }
-            l::StatementKind::Loop(body) => changed_locals(body, live),
-            _ => {}
+            _ => invalidate(statement, &mut live),
         }
+    }
+    Some(live)
+}
+
+fn loop_facts(body: &l::Block, live: &mut Live) {
+    let mut exits = None;
+    if let Some(tail) = normal_edges(body, live.clone(), &mut exits) {
+        intersect(&mut exits, tail);
+    }
+    if let Some(exits) = exits {
+        *live = exits;
+    } else {
+        // The original conservative rule applies when no ordinary successor
+        // was found, because the caller also checks the retained source suffix.
+        changed_locals(body, live);
     }
 }
 
@@ -167,7 +217,7 @@ fn walk(block: &l::Block, source: &Value, slots: &Live, live: &mut Live) -> Resu
             }
             l::StatementKind::Loop(body) => {
                 // Only facts unaffected by every iteration survive a back edge.
-                changed_locals(body, live);
+                loop_facts(body, live);
                 walk(body, &kind["Loop"], slots, &mut live.clone())?;
             }
             l::StatementKind::Return
@@ -216,4 +266,49 @@ pub(super) fn validate(
         .filter_map(|(&id, &fact)| (id != 0 && id <= body.locals.arg_count).then_some((id, fact)))
         .collect();
     walk(&body.body, &source["Structured"]["body"], &slots, &mut live).map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn block(kinds: impl IntoIterator<Item = l::StatementKind>) -> l::Block {
+        l::Block {
+            statements: kinds
+                .into_iter()
+                .map(|kind| l::Statement { kind })
+                .collect(),
+        }
+    }
+
+    fn branch(right: l::StatementKind) -> l::StatementKind {
+        use l::StatementKind::*;
+        let data = l::SwitchData {
+            scrutinee: l::Scrutinee::Value(l::Operand::Const(l::Untagged::Untagged(l::Constant {
+                kind: l::ConstantKind::Bool(true),
+                ty: l::Untagged::Untagged(l::Type::Scalar(l::Scalar::Bool)),
+            }))),
+            branches: vec![],
+            fallback: None,
+        };
+        Switch(l::Switch {
+            data,
+            branches: vec![block([]), block([StorageDead(1), right])],
+        })
+    }
+
+    #[test]
+    fn terminal_release_does_not_retire_the_wire_owner_on_normal_loop_edges() {
+        use l::StatementKind::*;
+        let before = Live::from([(1, Fact::Owner), (2, Fact::Loan(Some(1)))]);
+        let mut alive = before.clone();
+        loop_facts(&block([branch(Return), Continue(0)]), &mut alive);
+        assert!(alive == before);
+
+        for exit in [Continue(0), Break(0)] {
+            let mut alive = before.clone();
+            loop_facts(&block([branch(exit), Continue(0)]), &mut alive);
+            assert!(alive.is_empty());
+        }
+    }
 }

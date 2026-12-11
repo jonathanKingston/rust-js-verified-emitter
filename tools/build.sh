@@ -357,6 +357,34 @@ time (
         "$aeneas/charon" cargo --merge-crates --merged-crate-name todomvc "${extraction[@]}" \
             --dest-file="$staged/todo-dom.llbc" -- --locked --workspace
     )
+    model_cleanup_fixture="$staged/wire-model-cleanup-fixture"
+    mkdir "$model_cleanup_fixture"
+    rustc --edition=2024 --cfg native_oracle -C overflow-checks=on \
+        tools/llbc_wire_model_cleanup_fixture.rs -o "$model_cleanup_fixture/native"
+    for profile in host wasm32; do
+        model_cleanup_target=()
+        if [[ "$profile" == wasm32 ]]; then model_cleanup_target+=(--target=wasm32-unknown-unknown); fi
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$model_cleanup_fixture/$profile.llbc" \
+            -- --crate-name=model_cleanup --crate-type=lib --edition=2024 \
+            -C overflow-checks=on "${model_cleanup_target[@]}" tools/llbc_wire_model_cleanup_fixture.rs
+    done
+    LLBC_MODEL_CLEANUP_FIXTURE="$model_cleanup_fixture" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib closed_wire_observations_retire_an_unborrowed_occupied_model -- --ignored
+    restore_replay="$staged/wire-restore-replay"
+    mkdir "$restore_replay"
+    rustc --edition=2024 --cfg native_oracle -C overflow-checks=on \
+        tools/llbc_wire_restore_integration_fixture.rs -o "$restore_replay/native"
+    for profile in host wasm32; do
+        restore_target=()
+        if [[ "$profile" == wasm32 ]]; then restore_target+=(--target=wasm32-unknown-unknown); fi
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$restore_replay/$profile.llbc" \
+            -- --crate-name=restore_integration --crate-type=lib --edition=2024 \
+            -C overflow-checks=on "${restore_target[@]}" tools/llbc_wire_restore_integration_fixture.rs
+        node tools/verify_llbc_wire_restore.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+            "$restore_replay/$profile.llbc" "$restore_replay/native" "$restore_replay" \
+            "$app/node_modules/typescript/bin/tsc"
+    done
     app_drop_fixture="$staged/app-drop-fixture"
     mkdir "$app_drop_fixture"
     rustc --edition=2024 --cfg native_oracle tools/llbc_app_drop_witness_fixture.rs \
@@ -540,6 +568,29 @@ time (
     LLBC_READONLY_VALUE_BRANCH_FIXTURE="$value_branch" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
             --test llbc_readonly_value_branch -- --ignored
+    cat > "$staged/todo-shared-mount.json" <<'JSON'
+{"roots":["mount"],"exports":[{"name":"mount","function":0}],"boundary":"checked_rust_scalars"}
+JSON
+    for file in todo-shared-mount todo-shared-mount-repeat; do
+        "$app/target/emitter/debug/scalar-unit-emit" llbc "$staged/todo-dom.llbc" \
+            "$staged/todo-shared-mount.json" "$staged/$file.mjs" \
+            --host-bindings "$staged/dom-bindings.json" --wire-views
+    done
+    cmp "$staged/todo-shared-mount.mjs" "$staged/todo-shared-mount-repeat.mjs"
+    cmp "$staged/todo-shared-mount.d.mts" "$staged/todo-shared-mount-repeat.d.mts"
+    cat > "$staged/todo-shared-mount-consumer.mts" <<'TS'
+import {mount} from './todo-shared-mount.mjs';
+const app = mount();
+const value: null | {value: number} = app.editing;
+const filter: 0 | 1 | 2 = app.model.filter;
+const title: string | undefined = app.model.tasks[0]?.title;
+const raw: number | undefined = app.listeners[0]?.raw;
+void [value, filter, title, raw];
+// @ts-expect-error the shared mount preserves the original arity
+mount(1);
+TS
+    node "$app/node_modules/typescript/bin/tsc" --strict --noEmit --target es2024 \
+        --module NodeNext "$staged/todo-shared-mount-consumer.mts"
     "$emitter" "$staged/todo-dom.llbc" "$staged/todo-dom.mjs" "$staged/dom-bindings.json"
     python3 tools/test_dom_signature.py "$emitter" "$staged/todo-dom.llbc" "$staged/dom-bindings.json"
     (

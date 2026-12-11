@@ -51,7 +51,30 @@ theorem consumeTag_requires_live_nominal_receiver {layout : Nat} {receiver : Opt
         exact ⟨rfl, rfl, rfl⟩
       · simp [consumeTag, nominal] at success
 
+def select (tag : UInt32) (fallback : Nat) : List (UInt32 × Nat) → Nat
+  | [] => fallback
+  | (test, arm) :: rest => if tag = test then arm else select tag fallback rest
+
+/-- An exhaustive dispatch can jump to its last arm after all other tests.
+    The hypothesis models an admitted tag, not source or JavaScript validation. -/
+theorem last_exhaustive_test_can_be_elided (tag last : UInt32) (arm fallback : Nat)
+    (cases : List (UInt32 × Nat))
+    (covered : tag = last ∨ tag ∈ cases.map Prod.fst) :
+    select tag fallback (cases ++ [(last, arm)]) = select tag arm cases := by
+  induction cases with
+  | nil =>
+    have equal : tag = last := by simpa using covered
+    simp [select, equal]
+  | cons head rest step =>
+    rcases head with ⟨test, target⟩
+    by_cases equal : tag = test
+    · simp [select, equal]
+    · simp [select, equal]
+      apply step
+      simpa [equal] using covered
+
 end CoreFieldlessEnum
 #print axioms CoreFieldlessEnum.constructed_membership
 #print axioms CoreFieldlessEnum.equal_tags_do_not_equate_layouts
 #print axioms CoreFieldlessEnum.consumeTag_requires_live_nominal_receiver
+#print axioms CoreFieldlessEnum.last_exhaustive_test_can_be_elided
