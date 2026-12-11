@@ -12,6 +12,10 @@ pub type Generics = BTreeMap<String, Vec<Value>>;
 pub struct Source {
     pub charon_version: String,
     pub translated: Translated,
+    #[serde(default)]
+    // The legacy binary intentionally does not apply shared-unit admission.
+    #[allow(dead_code)]
+    pub has_errors: bool,
 }
 
 #[derive(Deserialize)]
@@ -20,6 +24,9 @@ pub struct Translated {
     #[allow(dead_code)] // Shared record admission distinguishes absent from empty.
     pub trait_impls: Option<Vec<Value>>,
     pub preset: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub target_information: Vec<TargetInformation>,
     pub fun_decls: Vec<Option<Declaration>>,
     pub type_decls: Vec<Option<TypeDeclaration>>,
     pub global_decls: Vec<Option<GlobalDeclaration>>,
@@ -27,10 +34,44 @@ pub struct Translated {
     pub trait_decls: Vec<Option<TraitDeclaration>>,
 }
 
+/// Charon 0.1.336 stores pointer size in bytes, within a target-keyed array.
+/// The shared unsigned path accepts exactly one explicit target; legacy decoding
+/// can still read historical scalar fixtures without inventing target metadata.
+#[derive(Deserialize)]
+#[allow(dead_code)] // Shared-unit policy; decoder also compiles in the legacy binary.
+pub struct TargetInformation {
+    pub key: String,
+    pub value: TargetInformationValue,
+}
+#[derive(Deserialize)]
+#[allow(dead_code)]
+pub struct TargetInformationValue {
+    pub target_pointer_size: u8,
+}
+impl Translated {
+    #[allow(dead_code)]
+    pub fn pointer_width(&self) -> Result<core_ir::PointerWidth, String> {
+        let [target] = self.target_information.as_slice() else {
+            return Err("shared LLBC requires exactly one explicit target".into());
+        };
+        if target.key.is_empty() {
+            return Err("shared LLBC requires a nonempty target identity".into());
+        }
+        match target.value.target_pointer_size {
+            4 => Ok(core_ir::PointerWidth::Bits32),
+            8 => Ok(core_ir::PointerWidth::Bits64),
+            _ => Err("shared LLBC supports only 4/8-byte target pointers".into()),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub struct TraitDeclaration {
     pub def_id: Id,
     pub item_meta: ItemMeta,
+    #[serde(flatten)]
+    #[allow(dead_code)] // Shared-unit intrinsic metadata; legacy decoder also builds.
+    pub details: BTreeMap<String, Value>,
 }
 
 #[derive(Deserialize)]
@@ -75,7 +116,7 @@ pub enum PathPart {
         #[serde(rename = "Builtin")]
         builtin: (String, IgnoredAny),
     },
-    Other(IgnoredAny),
+    Other(#[allow(dead_code)] Value),
 }
 
 impl PathPart {
@@ -346,6 +387,8 @@ pub enum BinaryOp {
     Ne,
     Lt,
     Gt,
+    Le,
+    Ge,
     Add(Overflow),
     Sub(Overflow),
     Rem(IgnoredAny),
@@ -366,6 +409,8 @@ pub enum UnaryOp {
 
 #[derive(Deserialize)]
 pub struct Borrow {
+    #[serde(default)]
+    pub ptr_metadata: Value,
     pub place: Place,
     pub kind: BorrowKind,
 }
@@ -399,6 +444,8 @@ pub struct Panic {
 
 #[derive(Deserialize)]
 pub struct Call {
+    #[serde(default)]
+    pub safety: Value,
     pub func: Function,
     pub args: Vec<Operand>,
 }

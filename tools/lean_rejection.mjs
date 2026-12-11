@@ -12,6 +12,12 @@ const fatal = new RegExp([
   'interrupted|(?:deterministic|\\(deterministic\\))\\s+timeout|timed out|timeout exceeded|time limit exceeded',
   '\\b(?:killed|segmentation fault|bus error|illegal instruction|aborted)\\b',
   'panicked at|internal\\s+(?:compiler|lean)\\s+error',
+  // Captured focused03 Lean runtime fault. Require its diagnostic/backtrace
+  // context, not an ordinary Rust panic or a source goal mentioning Array.get!.
+  '(?:^|[\\r\\n])Error: index out of bounds\\r?\\nbacktrace:[\\s\\S]*?\\blibleanshared\\.(?:dylib|so)\\b[^\\r\\n]*\\blean_array_get_panic\\b',
+  // The reserved root dummy is an elaborator failure, including after the
+  // exporter-admission adapter removes its one allowed exception marker.
+  '(?:^|[\\r\\n])(?:[^\\r\\n]*\\.lean:\\d+:\\d+:\\s*)?(?:error:\\s*)?Unknown constant `_inhabitedExprDummy`(?=[\\r\\n]|$)',
   'failed to (?:start|spawn|execute|load|initialize|open)|cannot (?:execute|load|open)|unable to (?:load|open)',
   'permission denied|no such file or directory|unknown (?:module prefix|package)|object file[^\\n]*(?:does not exist|not found)',
   'incompatible[^\\n]*(?:olean|version)|invalid (?:header|object file)|fatal error|uncaught exception',
@@ -56,6 +62,7 @@ export function requireAeneasExporterRejection(result,label,reason) {
       assert(Object.hasOwn(diagnostics,reason.reason),label+': unknown nominal metadata reason');
       expected=diagnostics[reason.reason];exact=true;break;
     }
+    case 'checked-arithmetic-u32': expected='checked arithmetic is currently limited to u32';exact=true;break;
     case 'unsupported-matcher-shape': expected='unsupported scalar matcher shape';exact=true;break;
     case 'public-product-signature': expected='public product signatures are outside current admission';exact=true;break;
     case 'nominal-unit-alias':
@@ -85,7 +92,8 @@ export function requireKernelFalseClaim(result,label) {
 }
 
 // A positive control must not hide a resource/internal failure behind exit0.
-export function requireLeanSuccess(result,label='Lean positive control',completion) {
+// Generic commands have artifact/row checks at their callers, not proof ledgers.
+export function requireProcessSuccess(result,label='command') {
   assert(result && typeof result==='object',label+': missing process result');
   assert.equal(result.error,undefined,label+': process failed to start');
   assert.equal(result.signal,null,label+': process was terminated by a signal');
@@ -93,6 +101,10 @@ export function requireLeanSuccess(result,label='Lean positive control',completi
   assert.equal(typeof result.stdout,'string',label+': stdout must be captured text');
   assert.equal(typeof result.stderr,'string',label+': stderr must be captured text');
   assert.doesNotMatch(result.stdout+'\n'+result.stderr,fatal,label+': process/resource failure is not proof success');
+  return result.stdout+result.stderr;
+}
+export function requireLeanSuccess(result,label='Lean positive control',completion) {
+  requireProcessSuccess(result,label);
   assert(typeof completion==='string'&&completion.length>0,label+': final completion ledger required');
   assert(result.stdout.includes(completion),label+': final completion ledger missing');
   assert.doesNotMatch(result.stdout+'\n'+result.stderr,/\bsorryAx\b/,label+': incomplete proof contains sorryAx');

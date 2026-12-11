@@ -40,6 +40,8 @@ pub enum Type {
         element: UInt,
         length: u64,
     },
+    /// Read-only borrowed bytes; public inputs retain the existing u32 length cap.
+    ByteSlice,
     RecordRef {
         record: RecordId,
         access: RecordAccess,
@@ -52,6 +54,7 @@ pub enum Type {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
     Array(ArrayValue),
+    ByteSlice(Arc<[u8]>),
     RecordRef(RecordHandle),
     Record(RecordValue),
     Unit,
@@ -64,6 +67,9 @@ impl Value {
     pub fn array(element: UInt, elements: Vec<Value>) -> Self {
         Self::Array(ArrayValue::new(element, elements))
     }
+    pub fn bytes(bytes: Vec<u8>) -> Self {
+        Self::ByteSlice(bytes.into())
+    }
     pub fn record(record: RecordId, fields: Vec<Value>) -> Self {
         Self::Record(RecordValue::new(record, fields))
     }
@@ -73,6 +79,7 @@ impl Value {
                 element: value.element_type(),
                 length: value.length(),
             },
+            Self::ByteSlice(_) => Type::ByteSlice,
             Self::UInt { ty, .. } => Type::UInt(*ty),
             Self::Bool(_) => Type::Bool,
             Self::Unit => Type::Unit,
@@ -87,7 +94,7 @@ impl Value {
         match self {
             Self::UInt { ty, value } => u128::from(*value) < ty.modulus(profile),
             Self::Bool(_) | Self::Unit => true,
-            Self::Array(_) | Self::RecordRef(_) | Self::Record(_) => false, // aggregate literals must use typed aggregate operations
+            Self::Array(_) | Self::ByteSlice(_) | Self::RecordRef(_) | Self::Record(_) => false, // aggregate literals must use typed aggregate operations
         }
     }
 }
@@ -141,6 +148,11 @@ pub enum Operation {
         array: ValueId,
         index: ValueId,
         value: ValueId,
+    },
+    ByteSliceLength(ValueId),
+    ByteSliceGet {
+        slice: ValueId,
+        index: ValueId,
     },
     /// Explicit mutable identity; this is not an immutable record copy.
     RecordAllocate {
@@ -491,6 +503,15 @@ fn operation_type(
             expect(local, value, Type::UInt(element))?;
             Type::Array { element, length }
         }
+        Operation::ByteSliceLength(slice) => {
+            expect(local, slice, Type::ByteSlice)?;
+            Type::UInt(UInt::Usize)
+        }
+        Operation::ByteSliceGet { slice, index } => {
+            expect(local, slice, Type::ByteSlice)?;
+            expect(local, index, Type::UInt(UInt::Usize))?;
+            Type::UInt(UInt::U8)
+        }
         Operation::RecordAllocate { value, access } => {
             let Type::Record(record) = lookup(local, value)? else {
                 return Err(ValidationError::ExpectedRecord(value));
@@ -523,7 +544,7 @@ fn operation_type(
             let ty = storage_field_type(records, id, field)?;
             if matches!(
                 ty,
-                Type::Array { .. } | Type::Record(_) | Type::RecordRef { .. }
+                Type::Array { .. } | Type::ByteSlice | Type::Record(_) | Type::RecordRef { .. }
             ) {
                 return Err(ValidationError::ExpectedScalarField { record: id, field });
             }
@@ -650,7 +671,7 @@ fn operation_type(
         } => {
             if matches!(
                 ty,
-                Type::Array { .. } | Type::Record(_) | Type::RecordRef { .. }
+                Type::Array { .. } | Type::ByteSlice | Type::Record(_) | Type::RecordRef { .. }
             ) {
                 return Err(ValidationError::InvalidComparison);
             }
@@ -894,7 +915,12 @@ impl<'a> Frame<'a> {
 fn integer(value: &Value) -> u128 {
     match value {
         Value::UInt { value, .. } => u128::from(*value),
-        Value::Array(_) | Value::Bool(_) | Value::Unit | Value::Record(_) | Value::RecordRef(_) => {
+        Value::Array(_)
+        | Value::ByteSlice(_)
+        | Value::Bool(_)
+        | Value::Unit
+        | Value::Record(_)
+        | Value::RecordRef(_) => {
             unreachable!("validated unsigned operand")
         }
     }
@@ -903,6 +929,7 @@ fn boolean(value: &Value) -> bool {
     match value {
         Value::Bool(value) => *value,
         Value::Array(_)
+        | Value::ByteSlice(_)
         | Value::UInt { .. }
         | Value::Unit
         | Value::Record(_)
@@ -1056,6 +1083,29 @@ fn evaluate(
         | Operation::RecordSnapshot(_)
         | Operation::RecordShare(_) => unreachable!("storage uses explicit context dispatcher"),
         Operation::Call { .. } => unreachable!("calls use the explicit frame dispatcher"),
+        Operation::ByteSliceLength(slice) => {
+            let Value::ByteSlice(bytes) = &values[&slice] else {
+                unreachable!("validated byte slice")
+            };
+            Value::UInt {
+                ty: UInt::Usize,
+                value: bytes.len() as u64,
+            }
+        }
+        Operation::ByteSliceGet { slice, index } => {
+            let Value::ByteSlice(bytes) = &values[&slice] else {
+                unreachable!("validated byte slice")
+            };
+            let index = integer(&values[&index]);
+            // Full-width check precedes host-index conversion, including on 32-bit hosts.
+            if index >= bytes.len() as u128 {
+                return Err(Trap::IndexOutOfBounds);
+            }
+            Value::UInt {
+                ty: UInt::U8,
+                value: u64::from(bytes[index as usize]),
+            }
+        }
         Operation::Literal(ref value) => value.clone(),
         Operation::Copy(id) => values[&id].clone(),
         Operation::Not(id) => Value::Bool(!boolean(&values[&id])),
@@ -1114,7 +1164,7 @@ fn evaluate(
         } => {
             let (a, b) = match ty {
                 Type::Unit => (0, 0),
-                Type::Array { .. } | Type::Record(_) | Type::RecordRef { .. } => {
+                Type::Array { .. } | Type::ByteSlice | Type::Record(_) | Type::RecordRef { .. } => {
                     unreachable!("record comparisons refuse validation")
                 }
                 Type::UInt(_) => (integer(&values[&left]), integer(&values[&right])),

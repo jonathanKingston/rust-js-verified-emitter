@@ -1,16 +1,20 @@
 import Aeneas
+import AeneasSourceTarget
 set_option Aeneas.customDoElab false
 namespace AeneasScalar
 open Aeneas Aeneas.Std
 inductive Scalar where
-  | u32 | bool | unit
+  | u32 | u8 | bool | unit | usize | bytes
   | record (id : Nat)
-  deriving Repr, Inhabited
+  deriving Repr, Inhabited, BEq
 inductive Value where
   | unit (value : Unit)
   | uint (value : U32)
+  | byte (value : U8)
   | boolean (value : Bool)
   | record (id : Nat) (fields : List Value)
+  | usize (value : Usize)
+  | bytes (value : Slice U8)
 inductive ScalarExpr where
   | unit
   | param (index : Nat)
@@ -24,6 +28,11 @@ inductive ScalarExpr where
   | not (value : ScalarExpr)
   | record (id : Nat) (fields : List ScalarExpr)
   | field (id index : Nat) (base : ScalarExpr)
+  | byteLiteral (value : Fin 256)
+  | cast (target : Scalar) (value : ScalarExpr)
+  | lessEqual (left right : ScalarExpr)
+  | greaterEqual (left right : ScalarExpr)
+  | byteSliceLength (slice : ScalarExpr)
   deriving Repr
 inductive Condition where
   | atom (value : ScalarExpr)
@@ -40,6 +49,7 @@ inductive Tree where
   | panic
   | assertFail
   | call (callee : String) (arguments : List ScalarExpr)
+  | byteSliceGet (slice index : ScalarExpr)
   | loop (result : Scalar) (states : List Scalar) (initial : List ScalarExpr) (body : LoopStep)
   deriving Repr
 inductive LoopStep where
@@ -55,7 +65,17 @@ end
 def equalValues : Value → Value → Option Bool
   | .unit _, .unit _ => some true
   | .uint x, .uint y => some (x == y)
+  | .byte x, .byte y => some (x == y)
+  | .usize x, .usize y => some (x == y)
   | .boolean x, .boolean y => some (x == y)
+  | _, _ => none
+
+def castValue : Scalar → Value → Option Value
+  | .usize, .uint x => some (.usize (UScalar.cast .Usize x))
+  | .u8, .byte x => some (.byte (UScalar.cast .U8 x))
+  | .u8, .uint x => some (.byte (UScalar.cast .U8 x))
+  | .u32, .byte x => some (.uint (UScalar.cast .U32 x))
+  | .u32, .uint x => some (.uint (UScalar.cast .U32 x))
   | _, _ => none
 
 def evalExpr (params locals : List Value) : ScalarExpr → Option Value
@@ -63,13 +83,29 @@ def evalExpr (params locals : List Value) : ScalarExpr → Option Value
   | .param i => params[i]?
   | .local i => locals[i]?
   | .literal v => some (.uint (U32.ofNatCore v.val v.isLt))
+  | .byteLiteral v => some (.byte (U8.ofNatCore v.val v.isLt))
+  | .cast target value => do castValue target (← evalExpr params locals value)
+  | .byteSliceLength slice => match evalExpr params locals slice with
+      | some (.bytes value) => some (.usize (Slice.len value)) | _ => none
   | .boolean b => some (.boolean b)
   | .equal a b => do return .boolean (← equalValues (← evalExpr params locals a) (← evalExpr params locals b))
   | .different a b => do return .boolean (!(← equalValues (← evalExpr params locals a) (← evalExpr params locals b)))
   | .less a b => match evalExpr params locals a, evalExpr params locals b with
-      | some (.uint x), some (.uint y) => some (.boolean (decide (x < y))) | _, _ => none
+      | some (.uint x), some (.uint y) => some (.boolean (decide (x < y)))
+      | some (.byte x), some (.byte y) => some (.boolean (decide (x < y)))
+      | some (.usize x), some (.usize y) => some (.boolean (decide (x < y))) | _, _ => none
   | .greater a b => match evalExpr params locals a, evalExpr params locals b with
-      | some (.uint x), some (.uint y) => some (.boolean (decide (x > y))) | _, _ => none
+      | some (.uint x), some (.uint y) => some (.boolean (decide (x > y)))
+      | some (.byte x), some (.byte y) => some (.boolean (decide (x > y)))
+      | some (.usize x), some (.usize y) => some (.boolean (decide (x > y))) | _, _ => none
+  | .lessEqual a b => match evalExpr params locals a, evalExpr params locals b with
+      | some (.uint x), some (.uint y) => some (.boolean (decide (x ≤ y)))
+      | some (.byte x), some (.byte y) => some (.boolean (decide (x ≤ y)))
+      | some (.usize x), some (.usize y) => some (.boolean (decide (x ≤ y))) | _, _ => none
+  | .greaterEqual a b => match evalExpr params locals a, evalExpr params locals b with
+      | some (.uint x), some (.uint y) => some (.boolean (decide (x ≥ y)))
+      | some (.byte x), some (.byte y) => some (.boolean (decide (x ≥ y)))
+      | some (.usize x), some (.usize y) => some (.boolean (decide (x ≥ y))) | _, _ => none
   | .not a => match evalExpr params locals a with | some (.boolean b) => some (.boolean (!b)) | _ => none
   | .record id fields => do return .record id (← fields.mapM (evalExpr params locals))
   | .field id index base => match evalExpr params locals base with
@@ -79,9 +115,13 @@ def evalExpr (params locals : List Value) : ScalarExpr → Option Value
 def evalCondition (params locals : List Value) : Condition → Option Bool
   | .atom a => match evalExpr params locals a with | some (.boolean b) => some b | _ => none
   | .less a b => match evalExpr params locals a, evalExpr params locals b with
-      | some (.uint x), some (.uint y) => some (decide (x < y)) | _, _ => none
+      | some (.uint x), some (.uint y) => some (decide (x < y))
+      | some (.byte x), some (.byte y) => some (decide (x < y))
+      | some (.usize x), some (.usize y) => some (decide (x < y)) | _, _ => none
   | .greater a b => match evalExpr params locals a, evalExpr params locals b with
-      | some (.uint x), some (.uint y) => some (decide (x > y)) | _, _ => none
+      | some (.uint x), some (.uint y) => some (decide (x > y))
+      | some (.byte x), some (.byte y) => some (decide (x > y))
+      | some (.usize x), some (.usize y) => some (decide (x > y)) | _, _ => none
 
 def evalArguments (params locals : List Value) : List ScalarExpr → Option (List Value)
   | [] => some []
@@ -103,6 +143,9 @@ noncomputable def evalWith (params locals : List Value) : Tree → Result Value
   | .panic => .fail .panic
   | .assertFail => .fail .assertionFailure
   | .call _ _ => .fail .undef
+  | .byteSliceGet slice index => match evalExpr params locals slice, evalExpr params locals index with
+      | some (.bytes value), some (.usize index) => do return .byte (← Slice.index_usize value index)
+      | _, _ => .fail .undef
   | .loop _ _ initial body => match evalArguments params locals initial with
       | some values => Aeneas.Std.loop (fun state => evalStepWith params (locals ++ state) body) values
       | none => .fail .undef
@@ -123,6 +166,8 @@ end
 
 noncomputable def eval (tree : Tree) (params : List Value) : Result Value := evalWith params [] tree
 
+def encodeScalar : Scalar → String | .unit => "\"unit\"" | .u8 => "\"u8\"" | .u32 => "\"u32\"" | .usize => "\"usize\"" | .bytes => "\"byte_slice\"" | .bool => "\"bool\"" | .record id => "{\"record\":" ++ toString id ++ "}"
+
 -- Untrusted executable encoder. The pinned Lean compiler cannot generate native
 -- code for a nested recursor directly. Every emitted artifact is separately
 -- checked against encodeExpr's kernel definition, not this implementation.
@@ -139,6 +184,11 @@ def encodeExprRuntime : ScalarExpr → String
   | .not a => "[\"not\"," ++ encodeExprRuntime a ++ "]"
   | .record id fields => "[\"record\"," ++ toString id ++ ",[" ++ String.intercalate "," (fields.map encodeExprRuntime) ++ "]]"
   | .field id index base => "[\"field\"," ++ toString id ++ "," ++ toString index ++ "," ++ encodeExprRuntime base ++ "]"
+  | .byteLiteral v => "[\"byte_literal\"," ++ toString v.val ++ "]"
+  | .cast target value => "[\"cast\"," ++ encodeScalar target ++ "," ++ encodeExprRuntime value ++ "]"
+  | .lessEqual a b => "[\"less_equal\"," ++ encodeExprRuntime a ++ "," ++ encodeExprRuntime b ++ "]"
+  | .greaterEqual a b => "[\"greater_equal\"," ++ encodeExprRuntime a ++ "," ++ encodeExprRuntime b ++ "]"
+  | .byteSliceLength slice => "[\"byte_slice_len\"," ++ encodeExprRuntime slice ++ "]"
 
 -- Use the nested kernel recursor explicitly. Well-founded encoding through
 -- List.map changes definitional reduction and breaks existing rfl byte witnesses.
@@ -157,13 +207,18 @@ def encodeExpr : ScalarExpr → String :=
     (fun _ a => "[\"not\"," ++ a ++ "]")
     (fun id _ fields => "[\"record\"," ++ toString id ++ ",[" ++ String.intercalate "," fields ++ "]]")
     (fun id index _ base => "[\"field\"," ++ toString id ++ "," ++ toString index ++ "," ++ base ++ "]")
+    (fun v => "[\"byte_literal\"," ++ toString v.val ++ "]")
+    (fun target _ value => "[\"cast\"," ++ encodeScalar target ++ "," ++ value ++ "]")
+    (fun _ _ a b => "[\"less_equal\"," ++ a ++ "," ++ b ++ "]")
+    (fun _ _ a b => "[\"greater_equal\"," ++ a ++ "," ++ b ++ "]")
+    (fun _ slice => "[\"byte_slice_len\"," ++ slice ++ "]")
     [] (fun _ _ value rest => value :: rest)
 
 def encodeCondition : Condition → String
   | .atom a => encodeExpr a
   | .less a b => "[\"less\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .greater a b => "[\"greater\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
-def encodeScalar : Scalar → String | .unit => "\"unit\"" | .u32 => "\"u32\"" | .bool => "\"bool\"" | .record id => "{\"record\":" ++ toString id ++ "}"
+
 mutual
 def encode : Tree → String
   | .ret a => "[\"ret\"," ++ encodeExpr a ++ "]"
@@ -174,6 +229,7 @@ def encode : Tree → String
   | .panic => "[\"panic\"]"
   | .assertFail => "[\"assert_fail\"]"
   | .call callee arguments => "[\"call\",\"" ++ callee ++ "\",[" ++ String.intercalate "," (arguments.map encodeExpr) ++ "]]"
+  | .byteSliceGet slice index => "[\"byte_slice_get\"," ++ encodeExpr slice ++ "," ++ encodeExpr index ++ "]"
   | .loop result states initial body => "[\"loop\"," ++ encodeScalar result ++ ",[" ++
       String.intercalate "," (states.map encodeScalar) ++ "],[" ++
       String.intercalate "," (initial.map encodeExpr) ++ "]," ++ encodeStep body ++ "]"

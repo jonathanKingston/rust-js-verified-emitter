@@ -19,6 +19,16 @@ struct Manifest {
     roots: Vec<String>,
     exports: Vec<ExportSpec>,
     boundary: BoundarySpec,
+    #[serde(default, deserialize_with = "source_artifacts")]
+    source_artifacts: Option<aeneas_core::SourceArtifacts>,
+}
+fn source_artifacts<'de, D>(
+    deserializer: D,
+) -> Result<Option<aeneas_core::SourceArtifacts>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    aeneas_core::SourceArtifacts::deserialize(deserializer).map(Some)
 }
 pub(crate) struct Program {
     pub functions: Vec<core_ir::Function>,
@@ -35,15 +45,30 @@ pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<Compilat
     {
         return Err("duplicate/empty selected root".into());
     }
-    let program = match frontend {
-        "aeneas" => aeneas_core::lower_program(input, &manifest.roots)?,
+    let (program, profile) = match frontend {
+        "aeneas" => (
+            aeneas_core::lower_program(input, &manifest.roots)?,
+            aeneas_core::source_profile(input, manifest.source_artifacts.as_ref())?,
+        ),
         "llbc" => {
+            if manifest.source_artifacts.is_some() {
+                return Err("LLBC does not accept Aeneas source_artifacts".into());
+            }
             let source: llbc::Source =
                 serde_json::from_slice(input).map_err(|e| format!("LLBC JSON: {e}"))?;
-            if source.charon_version != "0.1.336" || source.translated.preset != "Aeneas" {
+            if source.has_errors
+                || source.charon_version != "0.1.336"
+                || source.translated.preset != "Aeneas"
+            {
                 return Err("unexpected Charon format".into());
             }
-            llbc_unit::lower_unit(&source, &manifest.roots)?
+            {
+                let profile = source.translated.pointer_width()?;
+                (
+                    llbc_unit::lower_unit(&source, &manifest.roots, profile)?,
+                    profile,
+                )
+            }
         }
         _ => return Err("unknown scalar frontend".into()),
     };
@@ -68,7 +93,7 @@ pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<Compilat
             })
             .collect(),
         boundary,
-        core_ir::PointerWidth::Bits64,
+        profile,
         program.records,
     )
     .map_err(|e| e.to_string())

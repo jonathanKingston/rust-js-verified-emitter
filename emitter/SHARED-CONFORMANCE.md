@@ -1,0 +1,55 @@
+# Shared-backend workload and conformance inventory
+
+Production continues to use the existing emitter. Shared paths are opt-in.
+Workload success, complete admission/boundary conformance, Python-tooling removal,
+and general formal preservation are separate milestones.
+
+| Workload | Observed status | Next actual blocker / acceptance |
+| --- | --- | --- |
+| Unchanged `src/scanner.rs`, LLBC/Core/Oxc | Compiles; separate 300-case and 4,247-history cohorts pass, including native/Core/legacy/JS comparisons, TS and one fresh browser document | The observed changing-own-length gap is fixed by conservative dominating-bound reuse; eight Node/browser controls and a separate fresh 4,247-history cohort pass. Complete combined gate/publication remain required, with broader boundary/edge coverage still distinct. |
+| Same scanner, Aeneas/Core/Oxc | The unchanged scanner exports and lowers through Core/Oxc on its explicit 64-bit source target. Its source and byte certificate checked in one cohort. A separate runtime cohort passed all 4,247 histories, 6,526 Core transitions, eight getter cases, strict TypeScript and Chromium. | Run the combined source, provenance, behavior and browser gates on the integration tree before merging. The Rust-to-extraction and Core-to-JavaScript proof bridges remain open. |
+| Unchanged `src/todo.rs`, LLBC/Core/Oxc | Exact retained source artifact probed; all eight roots strictly refuse | Aggregate/new_model first needs `Vec::<Task>::new` at line90. Other first refusals involve mutable Model/Vec and string/field borrows. Prepared flat private record storage does not cover these. |
+| Full browser-rust TodoMVC, LLBC/Core/Oxc | Fresh pinned merged extraction succeeds; all four embedded current Rust components match the production baseline; combined and three individual application roots strictly refuse | `mount` first needs promoted UTF8 str for `dom_read_json`; `on_event` needs mutable App reborrow; `unmount` needs Vec<Listener> borrowing. Core-Todo is a separate workload/cohort. |
+| Unchanged `src/todo.rs`, Aeneas/Core/Oxc | The generated Lean elaborates. `new_model` and `dispatch` refuse with `Vec<Task>` as their first unsupported functional type. | Add the typed owned-vector and composite-record semantics those actual roots require. |
+| Full browser-rust TodoMVC, Aeneas/Core/Oxc | Aeneas emits Lean for the unchanged application. Lean rejects two unescaped markup literals and a monadic Boolean whose inferred type is `Prop`. Both failures reproduce independently with smaller Rust inputs. | Fix the pinned translator’s Lean string literal rendering and Boolean binding, then probe the unchanged app through the shared exporter. DOM imports and listener effects still need shared contracts. |
+
+The real observed scanner exotic-input counterexample uses a view `[35,32]`
+with an own length getter yielding `[2,2,0]` and repeating the last value.
+The existing optimized scanner returns `{phase:1,headings:0}` after three reads;
+the initial shared output throws `Rust panic`. A second `[2,2,2,0]` sequence also
+produces differing results. These initial failures are retained. Generic bounds reuse at `2fa75b0` now
+matches both outcomes/read counts and six further getter controls. It retains
+the existing public policy and failure order; unproved paths fall back to the
+original check. This does not establish complete exotic-input coverage.
+
+Remaining existing-emitter coverage includes owned vectors/composite recursive
+values; Unicode strings/str; Option/Result data; numeric enums/TryFrom; public
+mutable references; nested borrowing, movement, aliasing and failure-state
+semantics; host DOM imports and callback lifetimes; and untested admission,
+budget, declaration and boundary cases. Fixed private arrays do not establish
+Vec, public slice or source-write support. Accepted P production semantics must
+stay distinct from the broader G experimental LLBC policies.
+
+Aeneas success projections alone do not establish heap state after a failing
+mutation. Effect/state provenance or an error carrying the preceding state is
+needed before those mutable operations can be admitted. Target-dependent usize
+must come from actual source metadata and an explicitly compatible Lean model,
+never the compiler host's width.
+
+There is no shared Core-to-Wasm backend yet. Existing native-Rust Wasm controls
+are independent reference controls. Compiler implementation uses Rust/Lean/Oxc;
+Python validation/orchestration tooling remains. Small checked model facts,
+source/byte certificates and passing tests do not close actual frontend,
+TypeFact/alias/heap, JS representation, Oxc printing or minifier proof bridges.
+
+Ready foundations are merged only after their dependency-ready combined tree
+passes the full gate. Prepared arrays/storage/reference work stays draft until
+its actual consumer and acceptance are demonstrated. Production default changes
+also require complete conformance, review and scoped performance evidence.
+
+Fresh full TodoMVC LLBC SHA256: `079a2d0fa9c6e0ea2f4b9efd59cfb6d1ddbde3ec854da9b47221b26af444aeba`.
+The diagnostic used the exact merged build flags, a separate jobs2 target and
+locked workspace; eight local source/manifest/lock hashes stayed unchanged.
+Raw source, metadata, statements, strict refusals and paired-output checks are
+retained in the task-owned external `todo-full-workspace-gap-03` directory.
+No source rewrite, DOM/browser success, or performance result is claimed.
