@@ -123,7 +123,7 @@ impl Intrinsics {
         Ok(true)
     }
 
-    pub(super) fn matches_new_call(&self, call: &l::CallStatement) -> Result<bool> {
+    pub(crate) fn matches_new_call(&self, call: &l::CallStatement) -> Result<bool> {
         let l::Function::Regular(function) = &call.call.func;
         let l::FunctionKind::Fun(id) = function.kind;
         let Some(declaration) = self.constructors.get(&id) else {
