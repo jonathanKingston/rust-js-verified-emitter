@@ -226,6 +226,9 @@ pub(crate) fn lower_hosted(
             &unwind_records,
         );
     }
+    if !mixed.is_empty() {
+        records.text_callees = crate::scalar_core::text_calls::identify(source);
+    }
     let mut ids: BTreeMap<_, _> = order
         .iter()
         .enumerate()

@@ -83,3 +83,33 @@ pub fn observe_release(delta: u32) -> u32 {
     state.change(delta);
     state.value
 }
+
+unsafe extern "Rust" {
+    safe fn text_word(text: &str) -> u32;
+}
+
+pub struct Word {
+    pub value: u32,
+}
+
+fn load_word(text: &str) -> Word {
+    Word {
+        value: text_word(text),
+    }
+}
+
+pub fn observe_text_helper(delta: u32) -> u32 {
+    let observed = match open_saved("wire-and-storage") {
+        Some(saved) => saved.value,
+        None => 23,
+    };
+    let mut state = State {
+        cell: Cell { value: observed },
+        stable: 0,
+        editing: None,
+        mode: Mode::Idle,
+    };
+    state.cell.change(delta);
+    let word = load_word("suffix-text");
+    state.cell.value + word.value
+}

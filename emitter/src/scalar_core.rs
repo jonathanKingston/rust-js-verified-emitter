@@ -10,6 +10,7 @@ pub(crate) mod owned_text;
 pub(crate) mod promoted_str;
 pub(crate) mod storage;
 mod switch_plan;
+pub(crate) mod text_calls;
 pub(crate) mod vectors;
 pub(crate) mod wire_drop;
 mod wire_lifetime;
@@ -62,6 +63,7 @@ pub(crate) struct RecordContext<'source> {
     pub wire_releases: wire_drop::Releases,
     pub storage_releases: wire_drop::Releases,
     pub wire_callees: BTreeMap<l::Id, Result<wire_views::Callee>>,
+    pub text_callees: BTreeMap<l::Id, Result<text_calls::Callee>>,
     pub wire_fields: BTreeMap<(c::RecordId, usize), c::HostCapabilityId>,
     pub host_regions: BTreeMap<l::Id, usize>,
     pub host_signatures: BTreeMap<l::Id, host_calls::HostSignature>,
@@ -198,6 +200,9 @@ pub(crate) fn selected_call(
     if let Some(id) = wire_views::call(call, records, empty_cleanup, body_regions)? {
         return Ok(id);
     }
+    if let Some(id) = text_calls::call(call, records, empty_cleanup, body_regions)? {
+        return Ok(id);
+    }
     if storage {
         storage::discover_call(call, empty_cleanup)
     } else {
@@ -256,6 +261,8 @@ pub(crate) fn lower_raw(
         && let Some(wire_callee) = records.wire_callees.get(&decl.def_id)
     {
         wire_callee.as_ref().map_err(String::clone)?;
+    } else if let Some(text_callee) = records.text_callees.get(&decl.def_id) {
+        text_callee.as_ref().map_err(String::clone)?;
     } else if storage_plan.is_none() && records.shared_profile.is_some() {
         byte_slices::source_regions(decl)?;
     } else if storage_plan.is_none() && decl.generics.values().any(|v| !v.is_empty()) {

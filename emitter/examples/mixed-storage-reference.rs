@@ -9,6 +9,15 @@ struct Fixture {
 }
 impl Host for Fixture {
     fn call(&mut self, capability: &HostCapability, args: &[Value]) -> Result<Value, HostFailure> {
+        if capability.name == "text_word" {
+            self.trace.push("text");
+            assert!(matches!(args, [Value::Str(text)] if text.as_ref() == "suffix-text"));
+            assert_eq!(capability.result, Type::UInt(UInt::U32));
+            return Ok(Value::UInt {
+                ty: UInt::U32,
+                value: 0,
+            });
+        }
         if capability.name == "open_saved" {
             self.trace.push("open");
             assert!(matches!(args, [Value::Str(key)] if key.as_ref() == "wire-and-storage"));
@@ -32,8 +41,8 @@ impl Host for Fixture {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let [source, manifest, bindings, saved, delta] = args.as_slice() else {
-        return Err("expected SOURCE MANIFEST HOST_BINDINGS CASE DELTA".into());
+    let [source, manifest, bindings, saved, delta, root] = args.as_slice() else {
+        return Err("expected SOURCE MANIFEST HOST_BINDINGS CASE DELTA ROOT".into());
     };
     let (unit, _) = llbc_emit_js::compilation::compile_hosted_llbc_wire(
         &fs::read(source)?,
@@ -49,13 +58,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ty: UInt::U32,
         value: u64::from(delta.parse::<u32>()?),
     };
-    match unit.execute_with_host(
+    let result = unit.execute_with_host(
         FunctionId(0),
         &[delta],
         300,
         &mut unit.record_storage(),
         &mut fixture,
-    ) {
+    );
+    let mut expected_trace = vec!["open"];
+    if source.is_some() {
+        expected_trace.push("value");
+    }
+    if root == "observe_text_helper" && result.is_ok() {
+        expected_trace.push("text");
+    }
+    assert_eq!(fixture.trace, expected_trace);
+    match result {
         Ok(Value::UInt {
             ty: UInt::U32,
             value,
@@ -63,13 +81,5 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(ExecutionError::Trap(Trap::Overflow)) => println!("overflow"),
         other => panic!("unexpected mixed storage result: {other:?}"),
     }
-    assert_eq!(
-        fixture.trace,
-        if source.is_some() {
-            &["open", "value"][..]
-        } else {
-            &["open"][..]
-        }
-    );
     Ok(())
 }
