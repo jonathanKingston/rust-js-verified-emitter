@@ -468,6 +468,7 @@ fn build(
     let by_id = indexed_removal::lower_change(
         &source_id,
         &layouts,
+        U32,
         &mut use_effects(BY_ID, &mut caps, &mut abi),
     )
     .unwrap();
@@ -483,8 +484,8 @@ fn build(
         set_all,
         clear,
         by_id,
-        indexed_removal::lower_wrapper(&wrapper(CHANGE_AUTH, false), MODEL, BY_ID),
-        indexed_removal::lower_wrapper(&wrapper(CLICK_AUTH, true), MODEL, BY_ID),
+        indexed_removal::lower_wrapper(&wrapper(CHANGE_AUTH, false), MODEL, BY_ID, U32),
+        indexed_removal::lower_wrapper(&wrapper(CLICK_AUTH, true), MODEL, BY_ID, U32),
         apply,
     ];
     let layouts = vec![

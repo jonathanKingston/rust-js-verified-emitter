@@ -188,6 +188,10 @@ impl Enums {
             .ok_or_else(|| "enum identity was not selected in the LLBC unit".into())
     }
 
+    pub(crate) fn selected_layout(&self, nominal: l::Id) -> Option<c::EnumId> {
+        self.selected.get(&nominal).copied()
+    }
+
     pub(crate) fn constructor_tag(&self, adt: &l::Adt, variant: l::Id) -> Result<u32> {
         self.schema(adt)?
             .and_then(|schema| schema.tags.get(&variant))

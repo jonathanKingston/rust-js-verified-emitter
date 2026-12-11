@@ -6,6 +6,16 @@ use crate::scalar_core::readonly_host_leaf;
 
 pub(super) mod index_mut;
 
+/// Check the standard method independently of the surrounding traversal.
+pub(crate) fn check_index_mut(
+    source: &l::Source,
+    vectors: &Intrinsics,
+    statement: &Value,
+    task: &Value,
+) -> Result<()> {
+    index_mut::check(source, vectors, (0, statement), task)
+}
+
 const TRAVERSAL: &str =
     "mutable Vec traversal requires the original checked cursor and conditional field write";
 

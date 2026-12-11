@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 
 const TEXT: c::Type = c::Type::Str;
 const OWNED_TEXT: c::Type = c::Type::String;
+#[cfg(test)]
 const BOOL: c::Type = c::Type::Bool;
 const UNIT: c::Type = c::Type::Unit;
 

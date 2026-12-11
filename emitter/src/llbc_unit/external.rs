@@ -3,42 +3,27 @@ use super::Result;
 use crate::scalar_core::{RecordContext, vectors::external_remove::Witness};
 use core_ir as c;
 
-#[cfg(test)]
 mod apply;
-#[cfg(test)]
 mod change_click;
-#[cfg(test)]
 mod dispatch;
-#[cfg(test)]
 mod edits;
-#[cfg(test)]
 mod event_source;
-#[cfg(test)]
 mod indexed_removal;
-#[cfg(test)]
 mod model_append;
-#[cfg(test)]
+mod model_edit;
 mod owned_args;
-#[cfg(test)]
 mod reconcile;
-#[cfg(test)]
 mod render;
-#[cfg(test)]
 mod render_header;
-#[cfg(test)]
 mod render_rows;
-#[cfg(test)]
 mod route;
-#[cfg(test)]
 mod row_update;
-#[cfg(test)]
 mod set_all;
-#[cfg(test)]
 mod snapshot;
-#[cfg(test)]
 mod submit;
-#[cfg(test)]
 mod view;
+
+pub(super) use event_source::check as check_event;
 
 const RW: c::RecordAccess = c::RecordAccess::ReadWrite;
 const RO: c::RecordAccess = c::RecordAccess::ReadOnly;
@@ -70,10 +55,8 @@ impl Effects<'_> {
     }
 }
 
-#[cfg(test)]
-const U32: c::Type = c::Type::UInt(c::UInt::U32);
+pub(super) const U32: c::Type = c::Type::UInt(c::UInt::U32);
 
-#[cfg(test)]
 fn instruction(id: usize, operation: c::Operation) -> c::Instruction {
     c::Instruction {
         result: c::ValueId(id),
@@ -81,7 +64,6 @@ fn instruction(id: usize, operation: c::Operation) -> c::Instruction {
     }
 }
 
-#[cfg(test)]
 fn host(id: usize, capability: c::HostCapabilityId, arguments: &[usize]) -> c::Instruction {
     instruction(
         id,
@@ -92,7 +74,6 @@ fn host(id: usize, capability: c::HostCapabilityId, arguments: &[usize]) -> c::I
     )
 }
 
-#[cfg(test)]
 fn edge(target: usize, arguments: &[usize]) -> c::Edge {
     c::Edge {
         target: c::BlockId(target),
@@ -100,7 +81,6 @@ fn edge(target: usize, arguments: &[usize]) -> c::Edge {
     }
 }
 
-#[cfg(test)]
 fn word(id: usize, value: u32) -> c::Instruction {
     instruction(
         id,
@@ -111,7 +91,6 @@ fn word(id: usize, value: u32) -> c::Instruction {
     )
 }
 
-#[cfg(test)]
 fn call(id: usize, function: c::FunctionId, arguments: &[usize]) -> c::Instruction {
     instruction(
         id,
@@ -122,12 +101,10 @@ fn call(id: usize, function: c::FunctionId, arguments: &[usize]) -> c::Instructi
     )
 }
 
-#[cfg(test)]
 fn text(id: usize, value: &str) -> c::Instruction {
     instruction(id, c::Operation::Literal(c::Value::Str(value.into())))
 }
 
-#[cfg(test)]
 fn params(start: usize, types: &[c::Type]) -> Vec<(c::ValueId, c::Type)> {
     types
         .iter()

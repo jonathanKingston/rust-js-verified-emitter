@@ -112,7 +112,7 @@ fn fresh_native_and_wasm32_profiles_and_default_refusal() {
 
 #[test]
 #[ignore = "requires exact unchanged TodoMVC LLBC and checked host bindings"]
-fn unchanged_todomvc_unmount_only_and_on_event_refusal() {
+fn unchanged_todomvc_unmount_and_forged_event_refusal() {
     let input = file("LLBC_EXTERNAL_REMOVE_ACTUAL");
     let table = file("LLBC_EXTERNAL_REMOVE_BINDINGS");
     let manifest = br#"{
@@ -130,8 +130,29 @@ fn unchanged_todomvc_unmount_only_and_on_event_refusal() {
         "exports":[{"name":"unmount","function":0},{"name":"on_event","function":1}],
         "boundary":"checked_rust_scalars"
     }"#;
-    let error = compile_hosted_llbc_external(&input, unsupported, &table)
-        .err()
+    let mut forged: serde_json::Value = serde_json::from_slice(&input).unwrap();
+    let root = forged["translated"]["fun_decls"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|decl| {
+            decl["item_meta"]["name"]
+                .as_array()
+                .and_then(|p| p.last())
+                .is_some_and(|part| part["Ident"][0] == "on_event")
+        })
         .unwrap();
-    assert!(error.contains("external removal"), "{error}");
+    let scalar = root
+        .pointer_mut("/body/Structured/body/statements/16/kind/Switch/branches/4/statements/6/kind/Call/call/args/2/Const/Untagged/ty/Untagged/Scalar")
+        .unwrap();
+    assert_eq!(*scalar, "Bool");
+    *scalar = serde_json::json!({"Integer": {"Unsigned": "U32"}});
+    let error =
+        compile_hosted_llbc_external(&serde_json::to_vec(&forged).unwrap(), unsupported, &table)
+            .err()
+            .unwrap();
+    assert!(
+        error.contains("direct event arm requires its original scoped App and Event arguments"),
+        "{error}"
+    );
 }

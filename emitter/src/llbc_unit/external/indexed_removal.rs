@@ -240,8 +240,19 @@ pub(super) fn lower_clear(
 pub(super) fn lower_change(
     witness: &Change,
     layouts: &BTreeMap<l::Id, c::RecordId>,
+    id: c::Type,
     effects: &mut Effects<'_>,
 ) -> Result<c::Function> {
+    if id != U32
+        && !matches!(
+            id,
+            c::Type::External(c::ExternalType::U32Observation { .. })
+        )
+    {
+        return Err(
+            "indexed change requires a checked scalar or its original opaque field read".into(),
+        );
+    }
     let search = Search::bind(
         witness.model,
         witness.task,
@@ -270,7 +281,7 @@ pub(super) fn lower_change(
         c::ExternalEffect::CompareObservedU32 {
             op: c::Comparison::Equal,
         },
-        &[observation, U32],
+        &[observation, id],
         BOOL,
     );
     let (read, truthy) = search.boolean_observation(witness.toggle_field, effects);
@@ -293,13 +304,13 @@ pub(super) fn lower_change(
         c::Type::Unit,
     );
     let model = search.model;
-    let frame = [model, U32, BOOL, U32];
+    let frame = [model, id, BOOL, U32];
     Ok(c::Function {
-        parameters: vec![model, U32, BOOL],
+        parameters: vec![model, id, BOOL],
         result: BOOL,
         blocks: vec![
             c::Block {
-                parameters: parameters([0, 1, 2], [model, U32, BOOL]),
+                parameters: parameters([0, 1, 2], [model, id, BOOL]),
                 instructions: vec![word(3, 0)],
                 terminator: c::Terminator::Jump(edge(1, &[0, 1, 2, 3])),
             },
@@ -383,13 +394,14 @@ pub(super) fn lower_wrapper(
     witness: &Wrapper,
     model: c::RecordId,
     change: c::FunctionId,
+    id: c::Type,
 ) -> c::Function {
     let model = record(model, RW);
     c::Function {
-        parameters: vec![model, U32],
+        parameters: vec![model, id],
         result: BOOL,
         blocks: vec![c::Block {
-            parameters: parameters([0, 1], [model, U32]),
+            parameters: parameters([0, 1], [model, id]),
             instructions: vec![
                 literal(2, witness.removes),
                 instruction(
@@ -517,6 +529,7 @@ mod tests {
         let change = lower_change(
             &change,
             &mapping,
+            U32,
             &mut Effects {
                 function: CHANGE,
                 capabilities: &mut hosts,
@@ -547,8 +560,8 @@ mod tests {
                 driver(TOGGLE, vec![model, U32]),
                 clear,
                 change,
-                lower_wrapper(&remove, MODEL, CHANGE),
-                lower_wrapper(&toggle, MODEL, CHANGE),
+                lower_wrapper(&remove, MODEL, CHANGE, U32),
+                lower_wrapper(&toggle, MODEL, CHANGE, U32),
             ],
             ROOTS
                 .into_iter()

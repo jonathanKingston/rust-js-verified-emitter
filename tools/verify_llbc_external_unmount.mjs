@@ -97,8 +97,17 @@ requireProcessSuccess(emit('actual', actual, unmount, bindings), 'unchanged Todo
 requireProcessSuccess(emit('repeat', actual, unmount, bindings), 'repeat unchanged TodoMVC unmount');
 sameBytes('actual', 'repeat');
 refuse('old-mode', actual, unmount, bindings, 'storage plan refuses public or returned references', false);
-refuse('on-event', actual, manifest('on_event'), bindings,
-    'external removal requires its exact public writable record root');
+const forgedEvent = JSON.parse(readFileSync(actual, 'utf8'));
+const eventRoot = forgedEvent.translated.fun_decls.find(declaration =>
+    declaration?.item_meta.name.at(-1)?.Ident?.[0] === 'on_event');
+const finishArgument = eventRoot.body.Structured.body.statements[16].kind.Switch.branches[4]
+    .statements[6].kind.Call.call.args[2].Const.Untagged;
+assert.equal(finishArgument.ty.Untagged.Scalar, 'Bool');
+finishArgument.ty.Untagged.Scalar = {Integer: {Unsigned: 'U32'}};
+const forgedEventInput = artifact('forged-event.llbc');
+writeFileSync(forgedEventInput, JSON.stringify(forgedEvent));
+refuse('forged-on-event', forgedEventInput, manifest('on_event'), bindings,
+    'direct event arm requires its original scoped App and Event arguments');
 
 writeFileSync(artifact('types.mts'), `
 import {unmount} from './actual.mjs';

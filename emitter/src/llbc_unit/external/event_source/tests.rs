@@ -35,6 +35,9 @@ fn unchanged_event_graph_links_live_dependencies() {
     assert_eq!(event.snapshot.declaration().def_id, 126);
     assert_eq!(event.view.declaration().def_id, 124);
     assert_eq!(event.header.element, event.reconcile.element);
-    assert_eq!(event.tail.reconcile.declaration, event.reconcile.declaration);
+    assert_eq!(
+        event.tail.reconcile.declaration,
+        event.reconcile.declaration
+    );
     assert_eq!(event.rows.new.element, event.reconcile.element);
 }

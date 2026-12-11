@@ -1,8 +1,9 @@
 //! Link independent source witnesses by original declaration and call identity.
-use super::Result;
+use super::{Result, render};
 use crate::{
     llbc as l,
     llbc_host_capabilities::{self, ResolvedCapability},
+    llbc_unit::LoweredLlbc,
     scalar_core::{
         RecordContext,
         dispatch_prefix::direct_arms,
@@ -11,12 +12,16 @@ use crate::{
         vectors::bounded_map::{live_snapshot, live_view},
     },
 };
+use core_ir as c;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+pub(super) mod arms;
+mod target;
+
 const GRAPH: &str = "external event requires its original linked source declaration graph";
 
-pub(super) struct Source<'s> {
+pub(in crate::llbc_unit) struct Source<'s> {
     pub(super) dispatch: direct_arms::Dispatch,
     pub(super) route_tag: u32,
     pub(super) route: hash_change::Sites,
@@ -28,6 +33,112 @@ pub(super) struct Source<'s> {
     pub(super) tail: tail::Tail,
     pub(super) rows: row::Producers<'s>,
     pub(super) reconcile: row::reconcile::Reconcile,
+    pub(super) arms: arms::Arms,
+}
+
+impl Source<'_> {
+    pub(in crate::llbc_unit) fn event_constructor(&self) -> l::Id {
+        self.dispatch.prefix.constructor
+    }
+
+    pub(in crate::llbc_unit) fn parameters(
+        &self,
+        records: &RecordContext<'_>,
+    ) -> Result<Vec<c::Type>> {
+        let app = *records.ids.get(&self.dispatch.prefix.record).ok_or(GRAPH)?;
+        Ok(vec![
+            c::Type::External(c::ExternalType::Record {
+                record: app,
+                access: super::RW,
+            }),
+            super::U32,
+            super::U32,
+        ])
+    }
+
+    pub(in crate::llbc_unit) fn callees(&self) -> impl Iterator<Item = l::Id> {
+        self.renderer_callees().into_iter().chain([
+            self.arms.helpers.closest,
+            self.arms.helpers.matches,
+            self.arms.helpers.target_id,
+            self.arms.helpers.id,
+        ])
+    }
+
+    pub(in crate::llbc_unit) fn hosts(&self) -> impl Iterator<Item = l::Id> + '_ {
+        self.renderer_hosts()
+            .into_iter()
+            .chain(self.arms.ordinary_hosts.iter().copied())
+    }
+
+    pub(in crate::llbc_unit) fn lower(
+        &self,
+        root: c::FunctionId,
+        unit: &mut LoweredLlbc<'_>,
+    ) -> Result<c::Function> {
+        target::lower(self, root, unit)
+    }
+
+    pub(super) fn renderer_callees(&self) -> [l::Id; 8] {
+        [
+            self.header.required.declaration,
+            self.tail.finish.declaration,
+            self.rows.update.child.declaration,
+            self.reconcile.item_id.site.declaration,
+            self.reconcile.append.site.declaration,
+            self.reconcile.insert_before.site.declaration,
+            self.reconcile.skip_next.site.declaration,
+            self.reconcile.remove.site.declaration,
+        ]
+    }
+
+    pub(super) fn renderer_hosts(&self) -> [l::Id; 4] {
+        let route = &self.route.routing;
+        [
+            route.producer_host,
+            route.comparison_hosts[0],
+            route.comparison_hosts[1],
+            self.apply.write.host,
+        ]
+    }
+
+    pub(super) fn append_render(&self, unit: &mut LoweredLlbc<'_>) -> Result<c::FunctionId> {
+        let app = *unit
+            .records
+            .ids
+            .get(&self.dispatch.prefix.record)
+            .ok_or(GRAPH)?;
+        let editing = c::Type::External(c::ExternalType::OptionalU32Observation {
+            record: app,
+            field: self.apply.render_editing.field,
+        });
+        let renderer = render::append(
+            render::Source {
+                view: &self.view,
+                header: &self.header,
+                tail: &self.tail,
+                producers: &self.rows,
+                reconcile: &self.reconcile,
+            },
+            editing,
+            unit,
+        )?;
+        super::apply::append(&self.apply, &self.snapshot, app, renderer, unit)
+    }
+    pub(super) fn append_route(
+        &self,
+        apply: c::FunctionId,
+        unit: &mut LoweredLlbc<'_>,
+    ) -> Result<c::FunctionId> {
+        let ids = &unit.records.ids;
+        let app = *ids.get(&self.dispatch.prefix.record).ok_or(GRAPH)?;
+        let event = *ids.get(&self.dispatch.prefix.event_nominal).ok_or(GRAPH)?;
+        let model = *ids.get(&self.view.roles().model).ok_or(GRAPH)?;
+        if self.view.roles().filter_type != self.route.routing.enum_type {
+            return Err(GRAPH.into());
+        }
+        super::route::append(&self.route, app, model, event, apply, unit)
+    }
 }
 
 struct Graph<'s>(BTreeMap<l::Id, &'s l::Declaration>);
@@ -76,7 +187,7 @@ fn last_call(block: &[Value]) -> Result<l::Id> {
     direct_calls(block)?.last().copied().ok_or(GRAPH.into())
 }
 
-pub(super) fn check<'s>(
+pub(in crate::llbc_unit) fn check<'s>(
     source: &'s l::Source,
     root: &'s l::Declaration,
     records: &RecordContext<'s>,
@@ -187,6 +298,14 @@ pub(super) fn check<'s>(
         records,
         &hosts,
     )?;
+    let arms = arms::check(
+        source,
+        &dispatch,
+        records,
+        approved,
+        apply_declaration,
+        header.required.declaration,
+    )?;
     Ok(Source {
         route_tag: *route_tag,
         dispatch,
@@ -199,6 +318,7 @@ pub(super) fn check<'s>(
         tail,
         rows,
         reconcile,
+        arms,
     })
 }
 

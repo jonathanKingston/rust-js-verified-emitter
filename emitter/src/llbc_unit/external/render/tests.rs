@@ -2,7 +2,6 @@ use super::*;
 use crate::{
     llbc as l, llbc_host_capabilities,
     llbc_unit::{PrivateDependencies, lower_configured},
-    scalar_core::{render_header as source_header, vectors::bounded_map::live_view},
 };
 use backend_js::{
     CheckedExternalTargets, CheckedOwnedRecordImport, CheckedWireImport, CheckedWireTargets,
@@ -11,25 +10,26 @@ use backend_js::{
 
 fn generate(source: &l::Source, bindings: &[u8]) -> String {
     let witnesses = llbc_host_capabilities::resolve(source, bindings).unwrap();
-    let host_id = |symbol| {
-        witnesses
-            .iter()
-            .find(|entry| entry.symbol == symbol)
-            .unwrap()
-            .declaration
-    };
-    let named = |name| {
-        source
-            .translated
-            .fun_decls
-            .iter()
-            .flatten()
-            .find(|decl| decl.item_meta.name.last().and_then(l::PathPart::ident) == Some(name))
-            .unwrap()
-    };
     let profile = source.translated.pointer_width().unwrap();
-    let storage_host = host_id("dom_write_json");
     let word = c::Type::UInt(c::UInt::U32);
+    let base = lower_configured(
+        source,
+        &[],
+        profile,
+        &witnesses,
+        true,
+        None,
+        PrivateDependencies::default(),
+    )
+    .unwrap();
+    let root = source
+        .translated
+        .fun_decls
+        .iter()
+        .flatten()
+        .find(|decl| decl.item_meta.name.last().and_then(l::PathPart::ident) == Some("on_event"))
+        .unwrap();
+    let event = super::super::event_source::check(source, root, &base.records, &witnesses).unwrap();
     let mut lowered = lower_configured(
         source,
         &["mount".into()],
@@ -38,84 +38,12 @@ fn generate(source: &l::Source, bindings: &[u8]) -> String {
         true,
         None,
         PrivateDependencies {
-            callees: &[],
-            hosts: &[storage_host],
+            callees: &event.renderer_callees(),
+            hosts: &event.renderer_hosts(),
         },
     )
     .unwrap();
-    let header_hosts = source_header::Hosts {
-        query: host_id("dom_query"),
-        hidden: host_id("dom_hidden"),
-        checked: host_id("dom_set_checked"),
-        number_text: host_id("dom_number_text"),
-        text: host_id("dom_text"),
-        set_attribute: host_id("dom_attribute"),
-        first_child: host_id("dom_first_child"),
-    };
-    let authority = source_header::row::Authorities {
-        header: &header_hosts,
-        create: host_id("dom_create"),
-        set_id: host_id("dom_id"),
-        set_markup: host_id("dom_html"),
-        set_value: host_id("dom_set_value"),
-        focus: host_id("dom_focus"),
-        item_id: host_id("dom_get_id"),
-        append: host_id("dom_append"),
-        insert_before: host_id("dom_insert_before"),
-        next: host_id("dom_next_sibling"),
-        remove: host_id("dom_remove"),
-    };
-    let view = live_view::certify(source, named("view")).unwrap();
-    let render = named("render");
-    let header =
-        source_header::check(source, render, &view, &lowered.records, &header_hosts).unwrap();
-    let tail =
-        source_header::tail::check(source, render, &view, &header, &lowered.records).unwrap();
-    let producers = source_header::row::producers(
-        source,
-        [named("new_row"), named("update_row")],
-        &view,
-        &header,
-        &lowered.records,
-        &authority,
-    )
-    .unwrap();
-    let reconcile = source_header::row::reconcile::check(
-        source,
-        named("reconcile_row"),
-        &view,
-        &header,
-        &producers,
-        &lowered.records,
-        &authority,
-    )
-    .unwrap();
-
-    let checked_write = witnesses
-        .iter()
-        .find(|entry| entry.symbol == "dom_write_json")
-        .unwrap();
-    let apply = llbc_host_capabilities::apply::check(
-        source,
-        named("apply").def_id,
-        render.def_id,
-        checked_write,
-        &lowered.records,
-    )
-    .unwrap();
-    let parent = lowered.records.ids[&source
-        .translated
-        .type_decls
-        .iter()
-        .flatten()
-        .find(|decl| decl.item_meta.name.last().and_then(l::PathPart::ident) == Some("App"))
-        .unwrap()
-        .def_id];
-    let field = apply.render_editing.field;
-    let editing = c::Type::External(c::ExternalType::OptionalU32Observation {
-        record: parent,
-        field,
-    });
+    let parent = lowered.records.ids[&event.dispatch.prefix.record];
     let input = c::Type::External(c::ExternalType::Record {
         record: parent,
         access: super::super::RW,
@@ -137,29 +65,7 @@ fn generate(source: &l::Source, bindings: &[u8]) -> String {
         roots: vec![root],
         capabilities: vec![],
     });
-    let renderer = append(
-        Source {
-            view: &view,
-            header: &header,
-            tail: &tail,
-            producers: &producers,
-            reconcile: &reconcile,
-        },
-        editing,
-        &mut lowered,
-    )
-    .unwrap();
-    let producer = source
-        .translated
-        .fun_decls
-        .iter()
-        .flatten()
-        .find(|declaration| declaration.def_id == apply.write.producer)
-        .unwrap();
-    let snapshot =
-        crate::scalar_core::vectors::bounded_map::live_snapshot::certify(source, producer).unwrap();
-    let checked_apply =
-        super::super::apply::append(&apply, &snapshot, parent, renderer, &mut lowered).unwrap();
+    let checked_apply = event.append_render(&mut lowered).unwrap();
     let mut effects = Effects {
         function: root,
         capabilities: &mut lowered.capabilities,

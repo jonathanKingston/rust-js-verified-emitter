@@ -1,6 +1,8 @@
 //! Lower the ordered option clear, live capture, and checked route policy.
 use super::{Effects, RO, RW, edge, host, instruction, text};
-use crate::{llbc as l, scalar_core::owned_text::projected_mut::hash_change};
+use crate::{
+    llbc as l, llbc_unit::LoweredLlbc, scalar_core::owned_text::projected_mut::hash_change,
+};
 use core_ir as c;
 use std::collections::BTreeMap;
 
@@ -166,6 +168,49 @@ fn clear_and_route(
             terminator: c::Terminator::Return(c::ValueId(8)),
         }],
     }
+}
+
+pub(super) fn append(
+    sites: &hash_change::Sites,
+    app: c::RecordId,
+    model: c::RecordId,
+    event: c::RecordId,
+    apply: c::FunctionId,
+    unit: &mut LoweredLlbc<'_>,
+) -> super::Result<c::FunctionId> {
+    let enum_id = unit
+        .records
+        .enums
+        .selected_layout(sites.routing.enum_type)
+        .ok_or("route requires its original nominal enum layout")?;
+    let hosts = unit
+        .records
+        .host_signatures
+        .iter()
+        .map(|(&id, host)| (id, host.capability))
+        .collect();
+    let route_id = c::FunctionId(unit.functions.len());
+    let arm = c::FunctionId(route_id.0 + 1);
+    let mut effects = Effects {
+        function: route_id,
+        capabilities: &mut unit.capabilities,
+        abi: unit
+            .targets
+            .external
+            .as_mut()
+            .ok_or("routing requires its enclosing external ABI")?,
+    };
+    let route = route(
+        &sites.routing,
+        model,
+        &BTreeMap::from([(sites.routing.enum_type, enum_id)]),
+        &hosts,
+        &mut effects,
+    )?;
+    effects.function = arm;
+    let dispatch = clear_and_route(sites, app, model, event, route_id, apply, &mut effects);
+    unit.functions.extend([route, dispatch]);
+    Ok(arm)
 }
 
 #[cfg(test)]

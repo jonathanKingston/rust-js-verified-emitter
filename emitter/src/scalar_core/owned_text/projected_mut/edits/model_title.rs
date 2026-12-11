@@ -1,5 +1,5 @@
-//! Check the exact selected-row title replacement. The caller must separately
-//! establish the Vector/IndexMut declaration and the mutable loan's validity.
+//! Check the selected-row title replacement and its original standard IndexMut.
+//! The caller separately authorizes the external record and private remove call.
 use super::*;
 use crate::scalar_core::readonly_host_leaf;
 
@@ -16,6 +16,9 @@ pub(crate) struct Authority<'a> {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Witness {
     pub(crate) editor: l::Id,
+    pub(crate) model: l::Id,
+    pub(crate) task: l::Id,
+    pub(crate) id_field: usize,
     pub(crate) vector_field: usize,
     pub(crate) title_field: usize,
     pub(crate) loop_site: u64,
@@ -349,7 +352,12 @@ pub(crate) fn check(
     }
     endings(rows(&call["on_unwind"])?, &unwind, "UnwindResume")?;
     let index_declaration = host_window::target(&index_call);
-    declared(source, index_declaration)?;
+    crate::scalar_core::vectors::bounded_map::set_all::check_index_mut(
+        source,
+        &records.vectors,
+        index,
+        &task,
+    )?;
     let indexed_id = check_local(slots, indexed)?;
     let row = mutable_borrow(
         &scope,
@@ -541,6 +549,9 @@ pub(crate) fn check(
     )?;
     Ok(Witness {
         editor: auth.editor.def_id,
+        model: auth.model,
+        task: auth.task,
+        id_field: auth.id_field,
         vector_field: auth.vector_field,
         title_field: auth.title_field,
         loop_site: scope.site(loop_row)?,

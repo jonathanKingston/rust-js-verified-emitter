@@ -119,6 +119,11 @@ fn replay(path: &Path, actual: bool) {
             "/kind/Call/call/func/Regular/generics/types/3",
             boolean(),
         ),
+        (
+            witness.index_site,
+            "/kind/Call/call/func/Regular/generics/trait_refs/0/skip_binder/Untagged/kind/TraitImpl/id",
+            json!(999999),
+        ),
         (witness.compare, "/kind/Assign/1/BinaryOp/0", json!("Ne")),
         (
             witness.construct,
