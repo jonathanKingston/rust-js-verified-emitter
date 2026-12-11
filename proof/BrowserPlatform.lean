@@ -114,16 +114,22 @@ const capabilities = {
   htmlElement: id => get(id, HTMLElement),
   input,
   tokenList: id => get(id, DOMTokenList),
+  nodeList: id => get(id, NodeList),
+  htmlCollection: id => get(id, HTMLCollection),
   domRect: id => get(id, DOMRect),
   invoke: invokeDomMethod,
   read: (receiver, member) => receiver[member],
   write: writeDomProperty,
   put,
+  // js-dom has no Node handle, so a collection item reaches Rust only as an Element.
+  putElement: value => put(value instanceof Element ? value : null),
   stringify: value => String(value),
   number: value => Number(value),
   // ECMAScript ToInt32, as when a JavaScript number becomes a Wasm i32.
   int32: value => value | 0,
   optional: value => value === null ? null : { value },
+  // Web IDL converts a value to boolean with ECMAScript ToBoolean.
+  truthy: value => Boolean(value),
   same: value => value,
   ignore: () => undefined,
   attempt: attemptDom,

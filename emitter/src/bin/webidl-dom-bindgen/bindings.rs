@@ -22,6 +22,8 @@ pub enum Rust {
     ElementRef,
     Listener,
     TokenList,
+    NodeList,
+    HtmlCollection,
     MaybeKeyboardEvent,
     MaybeMouseEvent,
     DomRect,
@@ -44,6 +46,8 @@ impl Rust {
             Self::ElementRef => "&Element",
             Self::Listener => "Listener",
             Self::TokenList => "DomTokenList",
+            Self::NodeList => "NodeList",
+            Self::HtmlCollection => "HtmlCollection",
             Self::MaybeKeyboardEvent => "Option<KeyboardEvent>",
             Self::MaybeMouseEvent => "Option<MouseEvent>",
             Self::DomRect => "DomRect",
@@ -57,6 +61,8 @@ impl Rust {
             | Self::ElementRef
             | Self::Listener
             | Self::TokenList
+            | Self::NodeList
+            | Self::HtmlCollection
             | Self::MaybeKeyboardEvent
             | Self::MaybeMouseEvent
             | Self::DomRect => Self::U32,
@@ -89,6 +95,8 @@ pub enum Scope {
     MouseEvent,
     Listener,
     TokenList,
+    NodeList,
+    HtmlCollection,
     DomRect,
 }
 
@@ -115,6 +123,10 @@ pub enum Receiver {
     Input,
     /// A `DOMTokenList` handle such as the one `Element.classList` returns.
     TokenList,
+    /// A `NodeList` handle such as the one `querySelectorAll` returns.
+    NodeList,
+    /// A live `HTMLCollection` handle such as `Element.children`.
+    HtmlCollection,
     /// A `DOMRect` handle such as the one `getBoundingClientRect` returns.
     DomRect,
 }
@@ -131,6 +143,8 @@ impl Receiver {
             Self::Html => "HTMLElement",
             Self::Input => "HTMLInputElement",
             Self::TokenList => "DOMTokenList",
+            Self::NodeList => "NodeList",
+            Self::HtmlCollection => "HTMLCollection",
             Self::DomRect => "DOMRect",
         }
     }
@@ -170,12 +184,19 @@ pub enum ResultPolicy {
     /// The value is truncated with ECMAScript ToInt32, which is how a
     /// JavaScript number becomes a Wasm `i32`.
     Int32,
+    /// Read a union with a `boolean` branch, such as `HTMLElement.hidden`, as
+    /// web-sys's `bool`. Other branches convert as Web IDL converts a value to
+    /// `boolean` (ECMAScript ToBoolean), so `"until-found"` reads as `true`.
+    BoolUnion,
+    /// Project a `Node?` collection item to `Option<Element>`, keeping only
+    /// Elements, since js-dom has no `Node` handle.
+    ElementNode,
 }
 
 #[derive(Clone, Copy)]
 pub enum Plan {
     Method(Receiver, &'static str, Arguments, ResultPolicy),
-    Read(Receiver, &'static str),
+    Read(Receiver, &'static str, ResultPolicy),
     /// Read a `double` attribute and truncate it to `i32` (`ResultPolicy::Int32`).
     ReadInt32(Receiver, &'static str),
     Write(Receiver, &'static str, Arguments),
@@ -264,6 +285,8 @@ impl Binding {
             | Scope::KeyboardEvent
             | Scope::MouseEvent
             | Scope::TokenList
+            | Scope::NodeList
+            | Scope::HtmlCollection
             | Scope::DomRect => ("    ", Some("&self"), Some("self.raw")),
             Scope::Listener => ("    ", Some("self"), Some("self.raw")),
         };
@@ -301,6 +324,8 @@ impl Binding {
                 Rust::Element => Some(format!("Element {{ {field} }}")),
                 Rust::Listener => Some(format!("Listener {{ {field} }}")),
                 Rust::TokenList => Some(format!("DomTokenList {{ {field} }}")),
+                Rust::NodeList => Some(format!("NodeList {{ {field} }}")),
+                Rust::HtmlCollection => Some(format!("HtmlCollection {{ {field} }}")),
                 Rust::DomRect => Some(format!("DomRect {{ {field} }}")),
                 Rust::MaybeElement => Some(format!("optional_element({raw})")),
                 Rust::MaybeKeyboardEvent => Some(format!("optional_keyboard_event({raw})")),
@@ -386,6 +411,8 @@ pub fn rust(bindings: &[Binding]) -> String {
         ("MouseEvent", Scope::MouseEvent),
         ("Listener", Scope::Listener),
         ("DomTokenList", Scope::TokenList),
+        ("NodeList", Scope::NodeList),
+        ("HtmlCollection", Scope::HtmlCollection),
         ("DomRect", Scope::DomRect),
     ]
     .map(|(name, scope)| format!("impl {name} {{\n{}\n}}", wrappers(scope)))
@@ -408,6 +435,8 @@ pub fn members(bindings: &[Binding]) -> String {
                     Scope::MouseEvent => json!("MouseEvent"),
                     Scope::Listener => json!("Listener"),
                     Scope::TokenList => json!("DomTokenList"),
+                    Scope::NodeList => json!("NodeList"),
+                    Scope::HtmlCollection => json!("HtmlCollection"),
                     Scope::DomRect => json!("DomRect"),
                 };
                 let (interface, member) = binding
@@ -426,17 +455,59 @@ pub fn members(bindings: &[Binding]) -> String {
     format!("{}\n", Value::Array(entries))
 }
 
+/// The host contract of one binding: parameter contracts and the result contract.
+fn signature(binding: &Binding) -> (Vec<String>, String) {
+    let params = binding
+        .params
+        .iter()
+        .map(|(_, ty)| ty.contract().to_owned())
+        .collect();
+    (params, binding.contract())
+}
+
 pub fn contracts(bindings: &[Binding]) -> String {
     let signatures: Map<String, Value> = bindings
         .iter()
         .map(|binding| {
-            let params = binding
-                .params
-                .iter()
-                .map(|(_, ty)| ty.contract())
-                .collect::<Vec<_>>();
-            (binding.symbol.clone(), json!([params, binding.contract()]))
+            let (params, result) = signature(binding);
+            (binding.symbol.clone(), json!([params, result]))
         })
         .collect();
     format!("{}\n", Value::Object(signatures))
+}
+
+/// Which host contracts the shared Core/Oxc backend admits, one symbol per line.
+/// Admitted entries carry their Core contract; refused entries name the Core
+/// capability they still need. `tools/build.sh` diffs this against
+/// `emitter/CORE-DOM-HOSTS.json`, so a policy change shows its Core impact.
+pub fn core_hosts(bindings: &[Binding], module: &str) -> String {
+    let mut rows: Vec<_> = bindings
+        .iter()
+        .map(|binding| {
+            let (params, result) = signature(binding);
+            let borrowed: Vec<&str> = params.iter().map(String::as_str).collect();
+            let entry = match core_ir::HostImport::from_contract(
+                module,
+                &binding.symbol,
+                &borrowed,
+                &result,
+            ) {
+                Ok(_) => json!({ "core": [params, result] }),
+                Err(error) => json!({ "needs": needs(&error) }),
+            };
+            format!("  {}: {}", json!(binding.symbol), entry)
+        })
+        .collect();
+    rows.sort();
+    format!("{{\n{}\n}}\n", rows.join(",\n"))
+}
+
+fn needs(error: &core_ir::ContractError) -> &'static str {
+    match error {
+        core_ir::ContractError::NeedsText(_) => "strings",
+        core_ir::ContractError::NeedsNumber(_) => "numbers",
+        core_ir::ContractError::NeedsOption(_) => "option",
+        core_ir::ContractError::NeedsResult(_) => "result",
+        core_ir::ContractError::Unsupported(_) => "unsupported",
+    }
 }

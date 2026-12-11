@@ -2,18 +2,34 @@
 
 unsafe extern "Rust" {
     safe fn dom_query(root: u32, selector: &str) -> Result<u32, DomError>;
+    safe fn dom_query_all(root: u32, selector: &str) -> Result<u32, DomError>;
+    safe fn dom_node_list_length(list: u32) -> u32;
+    safe fn dom_node_list_item(list: u32, index: u32) -> u32;
+    safe fn dom_elements_by_class_name(root: u32, class_names: &str) -> u32;
+    safe fn dom_children(node: u32) -> u32;
+    safe fn dom_collection_length(collection: u32) -> u32;
+    safe fn dom_collection_item(collection: u32, index: u32) -> u32;
     safe fn dom_create(tag: &str) -> Result<u32, DomError>;
+    safe fn dom_get_element_by_id(element_id: &str) -> u32;
     safe fn dom_closest(event: u32, selector: &str) -> Result<u32, DomError>;
     safe fn dom_html(node: u32, html: &str);
     safe fn dom_text(node: u32, text: &str);
+    safe fn dom_text_content(node: u32) -> Option<String>;
     safe fn dom_number_text(node: u32, number: u32);
     safe fn dom_append(parent: u32, child: u32) -> Result<(), DomError>;
+    safe fn dom_prepend(parent: u32, child: u32) -> Result<(), DomError>;
+    safe fn dom_before(node: u32, sibling: u32) -> Result<(), DomError>;
+    safe fn dom_after(node: u32, sibling: u32) -> Result<(), DomError>;
+    safe fn dom_replace_with(node: u32, replacement: u32) -> Result<(), DomError>;
     safe fn dom_insert_before(parent: u32, child: u32, next: u32) -> Result<(), DomError>;
     safe fn dom_first_child(node: u32) -> u32;
     safe fn dom_next_sibling(node: u32) -> u32;
     safe fn dom_last_child(node: u32) -> u32;
     safe fn dom_previous_sibling(node: u32) -> u32;
     safe fn dom_parent(node: u32) -> u32;
+    safe fn dom_child_element_count(node: u32) -> u32;
+    safe fn dom_has_child_nodes(node: u32) -> bool;
+    safe fn dom_is_connected(node: u32) -> bool;
     safe fn dom_remove_child(parent: u32, child: u32) -> Result<(), DomError>;
     safe fn dom_replace_children(parent: u32, child: u32);
     safe fn dom_clear_children(parent: u32);
@@ -27,6 +43,8 @@ unsafe extern "Rust" {
     safe fn dom_toggle_attribute(node: u32, name: &str) -> Result<bool, DomError>;
     safe fn dom_toggle_attribute_with_force(node: u32, name: &str, force: bool) -> Result<bool, DomError>;
     safe fn dom_tag_name(node: u32) -> String;
+    safe fn dom_element_id(node: u32) -> String;
+    safe fn dom_set_element_id(node: u32, value: &str);
     safe fn dom_class_name(node: u32) -> String;
     safe fn dom_set_class_name(node: u32, value: &str);
     safe fn dom_matches(node: u32, selector: &str) -> Result<bool, DomError>;
@@ -37,11 +55,21 @@ unsafe extern "Rust" {
     safe fn dom_token_list_toggle(list: u32, token: &str) -> Result<bool, DomError>;
     safe fn dom_token_list_toggle_with_force(list: u32, token: &str, force: bool) -> Result<bool, DomError>;
     safe fn dom_token_list_contains(list: u32, token: &str) -> bool;
+    safe fn dom_token_list_length(list: u32) -> u32;
+    safe fn dom_token_list_item(list: u32, index: u32) -> Option<String>;
+    safe fn dom_get_hidden(node: u32) -> bool;
     safe fn dom_hidden(node: u32, value: bool);
     safe fn dom_checked(node: u32) -> bool;
     safe fn dom_set_checked(node: u32, value: bool);
     safe fn dom_value(node: u32) -> String;
     safe fn dom_set_value(node: u32, value: &str);
+    safe fn dom_disabled(node: u32) -> bool;
+    safe fn dom_set_disabled(node: u32, value: bool);
+    safe fn dom_placeholder(node: u32) -> String;
+    safe fn dom_set_placeholder(node: u32, value: &str);
+    safe fn dom_select(node: u32);
+    safe fn dom_focus(node: u32) -> Result<(), DomError>;
+    safe fn dom_blur(node: u32) -> Result<(), DomError>;
     safe fn dom_scroll_top(node: u32) -> i32;
     safe fn dom_set_scroll_top(node: u32, value: i32);
     safe fn dom_scroll_left(node: u32) -> i32;
@@ -57,20 +85,6 @@ unsafe extern "Rust" {
     safe fn dom_offset_left(node: u32) -> i32;
     safe fn dom_offset_width(node: u32) -> i32;
     safe fn dom_offset_height(node: u32) -> i32;
-    safe fn dom_get_bounding_client_rect(node: u32) -> u32;
-    safe fn dom_rect_x(rect: u32) -> f64;
-    safe fn dom_rect_set_x(rect: u32, value: f64);
-    safe fn dom_rect_y(rect: u32) -> f64;
-    safe fn dom_rect_set_y(rect: u32, value: f64);
-    safe fn dom_rect_width(rect: u32) -> f64;
-    safe fn dom_rect_set_width(rect: u32, value: f64);
-    safe fn dom_rect_height(rect: u32) -> f64;
-    safe fn dom_rect_set_height(rect: u32, value: f64);
-    safe fn dom_rect_top(rect: u32) -> f64;
-    safe fn dom_rect_right(rect: u32) -> f64;
-    safe fn dom_rect_bottom(rect: u32) -> f64;
-    safe fn dom_rect_left(rect: u32) -> f64;
-    safe fn dom_focus(node: u32) -> Result<(), DomError>;
     safe fn dom_key(event: u32) -> String;
     safe fn dom_code(event: u32) -> String;
     safe fn dom_repeat(event: u32) -> bool;
@@ -85,6 +99,19 @@ unsafe extern "Rust" {
     safe fn dom_bubbles(event: u32) -> bool;
     safe fn dom_cancelable(event: u32) -> bool;
     safe fn dom_default_prevented(event: u32) -> bool;
+    safe fn dom_get_bounding_client_rect(node: u32) -> u32;
+    safe fn dom_rect_x(rect: u32) -> f64;
+    safe fn dom_rect_set_x(rect: u32, value: f64);
+    safe fn dom_rect_y(rect: u32) -> f64;
+    safe fn dom_rect_set_y(rect: u32, value: f64);
+    safe fn dom_rect_width(rect: u32) -> f64;
+    safe fn dom_rect_set_width(rect: u32, value: f64);
+    safe fn dom_rect_height(rect: u32) -> f64;
+    safe fn dom_rect_set_height(rect: u32, value: f64);
+    safe fn dom_rect_top(rect: u32) -> f64;
+    safe fn dom_rect_right(rect: u32) -> f64;
+    safe fn dom_rect_bottom(rect: u32) -> f64;
+    safe fn dom_rect_left(rect: u32) -> f64;
     safe fn dom_event_type(event: u32) -> String;
     safe fn dom_target(event: u32) -> u32;
     safe fn dom_current_target(event: u32) -> u32;
@@ -117,11 +144,26 @@ pub fn query_selector(selector: &str) -> Result<Option<Element>, DomError> {
     }
 }
 
+pub fn query_selector_all(selector: &str) -> Result<NodeList, DomError> {
+    match dom_query_all(0, selector) {
+        Ok(raw) => Ok(NodeList { raw }),
+        Err(error) => Err(error),
+    }
+}
+
+pub fn get_elements_by_class_name(class_names: &str) -> HtmlCollection {
+    HtmlCollection { raw: dom_elements_by_class_name(0, class_names) }
+}
+
 pub fn create_element(tag: &str) -> Result<Element, DomError> {
     match dom_create(tag) {
         Ok(raw) => Ok(Element { raw }),
         Err(error) => Err(error),
     }
+}
+
+pub fn get_element_by_id(element_id: &str) -> Option<Element> {
+    optional_element(dom_get_element_by_id(element_id))
 }
 
 pub fn hash() -> Result<String, DomError> {
@@ -144,6 +186,21 @@ impl Element {
         }
     }
 
+    pub fn query_selector_all(&self, selector: &str) -> Result<NodeList, DomError> {
+        match dom_query_all(self.raw, selector) {
+            Ok(raw) => Ok(NodeList { raw }),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn get_elements_by_class_name(&self, class_names: &str) -> HtmlCollection {
+        HtmlCollection { raw: dom_elements_by_class_name(self.raw, class_names) }
+    }
+
+    pub fn children(&self) -> HtmlCollection {
+        HtmlCollection { raw: dom_children(self.raw) }
+    }
+
     pub fn set_inner_html(&self, html: &'static str) {
         dom_html(self.raw, html);
     }
@@ -152,12 +209,32 @@ impl Element {
         dom_text(self.raw, text);
     }
 
+    pub fn text_content(&self) -> Option<String> {
+        dom_text_content(self.raw)
+    }
+
     pub fn set_number_text(&self, number: u32) {
         dom_number_text(self.raw, number);
     }
 
     pub fn append_with_node_1(&self, child: &Element) -> Result<(), DomError> {
         dom_append(self.raw, child.raw)
+    }
+
+    pub fn prepend_with_node_1(&self, child: &Element) -> Result<(), DomError> {
+        dom_prepend(self.raw, child.raw)
+    }
+
+    pub fn before_with_node_1(&self, sibling: &Element) -> Result<(), DomError> {
+        dom_before(self.raw, sibling.raw)
+    }
+
+    pub fn after_with_node_1(&self, sibling: &Element) -> Result<(), DomError> {
+        dom_after(self.raw, sibling.raw)
+    }
+
+    pub fn replace_with_with_node_1(&self, replacement: &Element) -> Result<(), DomError> {
+        dom_replace_with(self.raw, replacement.raw)
     }
 
     pub fn insert_before(&self, child: &Element, next: &Element) -> Result<(), DomError> {
@@ -184,6 +261,18 @@ impl Element {
         optional_element(dom_parent(self.raw))
     }
 
+    pub fn child_element_count(&self) -> u32 {
+        dom_child_element_count(self.raw)
+    }
+
+    pub fn has_child_nodes(&self) -> bool {
+        dom_has_child_nodes(self.raw)
+    }
+
+    pub fn is_connected(&self) -> bool {
+        dom_is_connected(self.raw)
+    }
+
     pub fn remove_child(&self, child: &Element) -> Result<(), DomError> {
         dom_remove_child(self.raw, child.raw)
     }
@@ -204,11 +293,11 @@ impl Element {
         dom_attribute(self.raw, name, value)
     }
 
-    pub fn set_id(&self, id: u32) {
+    pub fn set_data_id(&self, id: u32) {
         dom_id(self.raw, id);
     }
 
-    pub fn id(&self) -> u32 {
+    pub fn data_id(&self) -> u32 {
         dom_get_id(self.raw)
     }
 
@@ -236,6 +325,14 @@ impl Element {
         dom_tag_name(self.raw)
     }
 
+    pub fn id(&self) -> String {
+        dom_element_id(self.raw)
+    }
+
+    pub fn set_id(&self, value: &str) {
+        dom_set_element_id(self.raw, value);
+    }
+
     pub fn class_name(&self) -> String {
         dom_class_name(self.raw)
     }
@@ -256,6 +353,10 @@ impl Element {
         DomTokenList { raw: dom_class_list(self.raw) }
     }
 
+    pub fn hidden(&self) -> bool {
+        dom_get_hidden(self.raw)
+    }
+
     pub fn set_hidden(&self, value: bool) {
         dom_hidden(self.raw, value);
     }
@@ -274,6 +375,34 @@ impl Element {
 
     pub fn set_value(&self, value: &str) {
         dom_set_value(self.raw, value);
+    }
+
+    pub fn disabled(&self) -> bool {
+        dom_disabled(self.raw)
+    }
+
+    pub fn set_disabled(&self, value: bool) {
+        dom_set_disabled(self.raw, value);
+    }
+
+    pub fn placeholder(&self) -> String {
+        dom_placeholder(self.raw)
+    }
+
+    pub fn set_placeholder(&self, value: &str) {
+        dom_set_placeholder(self.raw, value);
+    }
+
+    pub fn select(&self) {
+        dom_select(self.raw);
+    }
+
+    pub fn focus(&self) -> Result<(), DomError> {
+        dom_focus(self.raw)
+    }
+
+    pub fn blur(&self) -> Result<(), DomError> {
+        dom_blur(self.raw)
     }
 
     pub fn scroll_top(&self) -> i32 {
@@ -338,10 +467,6 @@ impl Element {
 
     pub fn get_bounding_client_rect(&self) -> DomRect {
         DomRect { raw: dom_get_bounding_client_rect(self.raw) }
-    }
-
-    pub fn focus(&self) -> Result<(), DomError> {
-        dom_focus(self.raw)
     }
 
     pub fn listen(&self, kind: &str, action: u32) -> Listener {
@@ -519,6 +644,46 @@ impl DomTokenList {
 
     pub fn contains(&self, token: &str) -> bool {
         dom_token_list_contains(self.raw, token)
+    }
+
+    pub fn length(&self) -> u32 {
+        dom_token_list_length(self.raw)
+    }
+
+    pub fn item(&self, index: u32) -> Option<String> {
+        dom_token_list_item(self.raw, index)
+    }
+
+    pub fn get(&self, index: u32) -> Option<String> {
+        dom_token_list_item(self.raw, index)
+    }
+}
+
+impl NodeList {
+    pub fn length(&self) -> u32 {
+        dom_node_list_length(self.raw)
+    }
+
+    pub fn item(&self, index: u32) -> Option<Element> {
+        optional_element(dom_node_list_item(self.raw, index))
+    }
+
+    pub fn get(&self, index: u32) -> Option<Element> {
+        optional_element(dom_node_list_item(self.raw, index))
+    }
+}
+
+impl HtmlCollection {
+    pub fn length(&self) -> u32 {
+        dom_collection_length(self.raw)
+    }
+
+    pub fn item(&self, index: u32) -> Option<Element> {
+        optional_element(dom_collection_item(self.raw, index))
+    }
+
+    pub fn get_with_index(&self, index: u32) -> Option<Element> {
+        optional_element(dom_collection_item(self.raw, index))
     }
 }
 

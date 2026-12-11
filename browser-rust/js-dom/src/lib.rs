@@ -34,6 +34,19 @@ pub struct DomTokenList {
     raw: u32,
 }
 
+/// A static `NodeList`, such as the one `query_selector_all` returns, valid
+/// within the current browser callback. Read it by index with `item` or `get`.
+pub struct NodeList {
+    raw: u32,
+}
+
+/// A live `HTMLCollection`, such as an element's `children()`, valid within
+/// the current browser callback. Read it by index with `item` or
+/// `get_with_index`.
+pub struct HtmlCollection {
+    raw: u32,
+}
+
 /// A `DOMRect`, such as an element's `get_bounding_client_rect()`, valid
 /// within the current browser callback.
 pub struct DomRect {

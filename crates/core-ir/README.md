@@ -160,6 +160,29 @@ step simulation, recursive termination, source resolution or any native JS/Oxc
 bridge. Tests include independent native Rust controls and invalid contexts.
 
 
+## Typed host imports
+
+`HostImport { module, name, parameters, result }` declares a whole-module
+foreign function, and `Operation::HostCall { import: HostId, arguments }` calls
+it. `CompilationUnit::validate_with_hosts` validates the import table with the
+functions: each (module, name) pair appears once, arguments must match the
+declared arity and types, and signatures are limited to the scalar host ABI
+(`u32` and `bool` arguments; `u32`, `bool` or `unit` results). Standalone
+validation has no import table and refuses host calls; host-calling handles
+cannot be repackaged through `CompilationUnit::new`.
+
+`HostImport::from_contract` reads the default emitter's host contract spelling
+(the same strings `webidl-dom-bindgen` writes to `dom-idl-signatures.json`).
+`text`, `?text` and `result(T,E)` contracts refuse with `ContractError`, which
+names the Core capability they still need: strings, Option layouts, or tagged
+unions plus strings for `DomError`.
+
+`unit.execute_with_host(function, arguments, fuel, host)` runs against a
+reference `Host`. Host calls happen in program order, a host error stops
+execution unchanged, and every returned value is checked exactly against the
+declared result type before the program observes it. Without a host, the first
+host call returns `ExecutionError::HostContextRequired`.
+
 ## Immutable nominal records and validation facts
 
 `CompilationUnit::validate_with_records` consumes raw functions and an ordered
@@ -238,3 +261,51 @@ contract and remaining bridges are documented in
 [`STORAGE-CONTRACT.md`](../../emitter/STORAGE-CONTRACT.md). Tests and the small
 `CoreRecordStorage.lean` alias/error-state and `CoreStorageEffects.lean` typed-heap/action models require their own verification;
 they do not establish Rust borrow validity or native JavaScript heap semantics.
+
+### Immutable unsigned arrays (Core reference execution only)
+
+`Type::Array { element: UInt, length: u64 }` describes a flat homogeneous array
+of existing Core U8/U32/Usize values. Its length must fit the compilation unit's
+explicit target usize profile, including types in unused/unreachable blocks.
+`ArrayValue` stores an opaque immutable payload behind `Arc`; `Value::array`
+constructs raw values, while actual argument admission checks exact type/length,
+element shape and every profile-specific scalar bound. Arrays cannot contain
+records, references, other arrays, Booleans or Unit. Array-valued record layout
+fields explicitly refuse, preserving the separate record-storage contract.
+
+The four new operations are `Array`, `ArrayLength`, `ArrayGet`, and
+`ArraySetCopy`. Construction checks homogeneous operand types; length returns
+UInt::Usize. Both indexed operations require exactly UInt::Usize, even for a
+32-bit profile where u32 has the same numeric width. Get/set bounds compare the
+full u64 index against the host-backed length before any index-to-usize
+conversion. A failed access traps with `IndexOutOfBounds`. SetCopy checks bounds
+before cloning or updating the payload and returns an independent immutable
+value; ordinary Copy/call/edge transfers may safely share immutable storage.
+Empty arrays are valid, with every indexed access out of bounds.
+
+Reference execution supports arrays both standalone and inside closed units.
+An array bounds trap aborts later instructions/calls, while prior writes remain
+visible in a caller-owned RecordStorage. Malformed arguments refuse before body
+effects. Aggregate array Literal operations, array comparisons and array casts
+refuse validation. The JavaScript backend, declaration printer and diagnostic
+CLI explicitly refuse array admission; there is no public array ABI, source
+frontend, mutable array storage or builder policy in this stage.
+
+Nine new handbuilt-Core test groups cover both pointer profiles and all three
+unsigned element widths; exact literals/lengths, indexing/copy updates, malformed
+values and lengths, dead-block validation, full-width bounds, calls/cyclic edges,
+copy isolation and trap ordering through record-storage effects. They do not
+claim extracted Rust or JavaScript parity. The complete Core suite/doctests,
+backend suite (including array refusal checks), emitter suite (including array
+TypeScript refusal), and strict all-target clippy passed on Studio. The one
+compiler adjustment during validation was a style-only collapsed conditional.
+
+`proof/CoreArrays.lean` supplies ten initial List-based mathematical laws for
+checked indexing/update, unchanged length, same/different-index reads, empty
+arrays, full-width bounds before a separate conversion and failure continuation.
+A fresh pinned Lean 4.36 check passed with warnings as errors, one worker and
+bounded memory; final axiom ledgers contain only standard propext or none. There
+are no custom axioms, sorry or native oracles in the selected model. Actual Rust
+validator/TypeFacts, Arc/host conversion, interpreter/frame/effect correspondence,
+source frontend and eventual JavaScript/printing preservation remain open. This
+is reference behavior plus small model laws, not verified array compilation.
