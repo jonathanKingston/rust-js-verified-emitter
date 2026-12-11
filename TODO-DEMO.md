@@ -88,14 +88,21 @@ Selected member names, types and annotations come from the pinned declarations.
 
 The generator derives ordinary Rust names, argument names, parameter and result
 types, and accessors from the resolved member. For example, `Element?` gives
-`Option<Element>`, and each writable input property (`checked` or `value`)
-generates a getter and a setter. Compatibility overrides in
+`Option<Element>`, and each writable input property (`checked`, `value`,
+`disabled` or `placeholder`) generates a getter and a setter. HTML types
+`hidden` as `(boolean or unrestricted double or DOMString)?`; web-sys reads
+and writes it as `bool`, so the `BoolUnion` result policy accepts a union with
+a `boolean` branch and converts the native value with Web IDL's boolean
+conversion (ECMAScript ToBoolean), so `"until-found"` reads as `true`. js-dom has one
+`Element` handle, so `HTMLInputElement` members such as `select` sit on it
+without the `dyn_into` cast web-sys needs. Compatibility overrides in
 [`policy.rs`](emitter/src/bin/webidl-dom-bindgen/policy.rs) preserve existing Rust
 and ABI names, use web-sys names where the default differs, and narrow the
 native signatures. For example, `set_text_content(&str)` accepts a string for
 nullable `textContent`, variadic `append` becomes `append_with_node_1(&Element)`,
 and `insert_before` requires a reference element and discards the returned
-node. The policy also defines numeric `data-id` conversion and the
+node. The policy also defines numeric `data-id` conversion (`data_id` and
+`set_data_id`, since `id` is the string `Element.id` as in web-sys) and the
 cross-realm event adapters.
 
 Listener generation resolves the `EventTarget.addEventListener` and

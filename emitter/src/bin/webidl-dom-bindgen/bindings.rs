@@ -22,6 +22,9 @@ pub enum Rust {
     ElementRef,
     Listener,
     TokenList,
+    NodeList,
+    HtmlCollection,
+    MaybeKeyboardEvent,
     DomRect,
 }
 
@@ -42,6 +45,9 @@ impl Rust {
             Self::ElementRef => "&Element",
             Self::Listener => "Listener",
             Self::TokenList => "DomTokenList",
+            Self::NodeList => "NodeList",
+            Self::HtmlCollection => "HtmlCollection",
+            Self::MaybeKeyboardEvent => "Option<KeyboardEvent>",
             Self::DomRect => "DomRect",
         }
     }
@@ -53,6 +59,9 @@ impl Rust {
             | Self::ElementRef
             | Self::Listener
             | Self::TokenList
+            | Self::NodeList
+            | Self::HtmlCollection
+            | Self::MaybeKeyboardEvent
             | Self::DomRect => Self::U32,
             Self::StaticStr => Self::Str,
             _ => self,
@@ -79,8 +88,11 @@ pub enum Scope {
     DefaultRoot,
     Element,
     Event,
+    KeyboardEvent,
     Listener,
     TokenList,
+    NodeList,
+    HtmlCollection,
     DomRect,
 }
 
@@ -107,6 +119,10 @@ pub enum Receiver {
     Input,
     /// A `DOMTokenList` handle such as the one `Element.classList` returns.
     TokenList,
+    /// A `NodeList` handle such as the one `querySelectorAll` returns.
+    NodeList,
+    /// A live `HTMLCollection` handle such as `Element.children`.
+    HtmlCollection,
     /// A `DOMRect` handle such as the one `getBoundingClientRect` returns.
     DomRect,
 }
@@ -123,6 +139,8 @@ impl Receiver {
             Self::Html => "HTMLElement",
             Self::Input => "HTMLInputElement",
             Self::TokenList => "DOMTokenList",
+            Self::NodeList => "NodeList",
+            Self::HtmlCollection => "HTMLCollection",
             Self::DomRect => "DOMRect",
         }
     }
@@ -162,17 +180,27 @@ pub enum ResultPolicy {
     /// The value is truncated with ECMAScript ToInt32, which is how a
     /// JavaScript number becomes a Wasm `i32`.
     Int32,
+    /// Read a union with a `boolean` branch, such as `HTMLElement.hidden`, as
+    /// web-sys's `bool`. Other branches convert as Web IDL converts a value to
+    /// `boolean` (ECMAScript ToBoolean), so `"until-found"` reads as `true`.
+    BoolUnion,
+    /// Project a `Node?` collection item to `Option<Element>`, keeping only
+    /// Elements, since js-dom has no `Node` handle.
+    ElementNode,
 }
 
 #[derive(Clone, Copy)]
 pub enum Plan {
     Method(Receiver, &'static str, Arguments, ResultPolicy),
-    Read(Receiver, &'static str),
+    Read(Receiver, &'static str, ResultPolicy),
     /// Read a `double` attribute and truncate it to `i32` (`ResultPolicy::Int32`).
     ReadInt32(Receiver, &'static str),
     Write(Receiver, &'static str, Arguments),
     Closest(&'static str),
-    Key(&'static str),
+    KeyboardRead(&'static str),
+    /// Narrow an event handle to the named Event subinterface, as web-sys
+    /// `dyn_ref` does, keeping the same handle when the event is one.
+    EventCast(&'static str),
     EventMethod(&'static str),
     EventRead(&'static str),
     /// Read an `EventTarget?` attribute and keep it only when it is an Element.
@@ -244,9 +272,13 @@ impl Binding {
         let (indent, self_param, handle) = match wrapper.scope {
             Scope::Free => ("", None, None),
             Scope::DefaultRoot => ("", None, Some(DEFAULT_ROOT_HANDLE)),
-            Scope::Element | Scope::Event | Scope::TokenList | Scope::DomRect => {
-                ("    ", Some("&self"), Some("self.raw"))
-            }
+            Scope::Element
+            | Scope::Event
+            | Scope::KeyboardEvent
+            | Scope::TokenList
+            | Scope::NodeList
+            | Scope::HtmlCollection
+            | Scope::DomRect => ("    ", Some("&self"), Some("self.raw")),
             Scope::Listener => ("    ", Some("self"), Some("self.raw")),
         };
         let args = &self.params[usize::from(handle.is_some())..];
@@ -283,8 +315,11 @@ impl Binding {
                 Rust::Element => Some(format!("Element {{ {field} }}")),
                 Rust::Listener => Some(format!("Listener {{ {field} }}")),
                 Rust::TokenList => Some(format!("DomTokenList {{ {field} }}")),
+                Rust::NodeList => Some(format!("NodeList {{ {field} }}")),
+                Rust::HtmlCollection => Some(format!("HtmlCollection {{ {field} }}")),
                 Rust::DomRect => Some(format!("DomRect {{ {field} }}")),
                 Rust::MaybeElement => Some(format!("optional_element({raw})")),
+                Rust::MaybeKeyboardEvent => Some(format!("optional_keyboard_event({raw})")),
                 _ => None,
             }
         };
@@ -362,8 +397,11 @@ pub fn rust(bindings: &[Binding]) -> String {
     let methods = [
         ("Element", Scope::Element),
         ("Event", Scope::Event),
+        ("KeyboardEvent", Scope::KeyboardEvent),
         ("Listener", Scope::Listener),
         ("DomTokenList", Scope::TokenList),
+        ("NodeList", Scope::NodeList),
+        ("HtmlCollection", Scope::HtmlCollection),
         ("DomRect", Scope::DomRect),
     ]
     .map(|(name, scope)| format!("impl {name} {{\n{}\n}}", wrappers(scope)))
@@ -382,8 +420,11 @@ pub fn members(bindings: &[Binding]) -> String {
                     Scope::Free | Scope::DefaultRoot => Value::Null,
                     Scope::Element => json!("Element"),
                     Scope::Event => json!("Event"),
+                    Scope::KeyboardEvent => json!("KeyboardEvent"),
                     Scope::Listener => json!("Listener"),
                     Scope::TokenList => json!("DomTokenList"),
+                    Scope::NodeList => json!("NodeList"),
+                    Scope::HtmlCollection => json!("HtmlCollection"),
                     Scope::DomRect => json!("DomRect"),
                 };
                 let (interface, member) = binding
