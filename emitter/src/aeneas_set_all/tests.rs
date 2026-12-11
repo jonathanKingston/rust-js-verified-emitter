@@ -30,17 +30,49 @@ fn checked_aeneas_helper_uses_original_live_store_order() {
     };
     let checked = prepare(&trusted, sources).unwrap();
     assert_eq!(checked.declaration(), "TodoMvcModel.todo.set_all");
-    assert!(prepare(b"{}", sources).is_err());
-    assert!(
-        prepare(
-            &trusted,
-            SourceFiles {
-                lean_object: b"forged",
-                ..sources
-            }
-        )
-        .is_err()
-    );
+    let original: serde_json::Value = serde_json::from_slice(&trusted).unwrap();
+    for (key, value) in [
+        ("format", serde_json::json!("aeneas-live-set-all-v0")),
+        (
+            "body",
+            serde_json::json!("TodoMvcModel.todo.clear_completed_loop.body"),
+        ),
+        ("vectorField", serde_json::json!(1)),
+        ("boolField", serde_json::json!(0)),
+    ] {
+        let mut forged = original.clone();
+        forged[key] = value;
+        let forged = serde_json::to_vec(&forged).unwrap();
+        assert!(
+            matches!(
+                prepare_set_all(
+                    SetAllArtifacts { witness: &forged, source: sources },
+                    FunctionalReplay { witness: &trusted },
+                ),
+                Err(error) if error == "Aeneas set-all requires exact trusted functional replay"
+            ),
+            "{key}"
+        );
+    }
+    for stale in [
+        SourceFiles {
+            lean: b"stale",
+            ..sources
+        },
+        SourceFiles {
+            lean_object: b"stale",
+            ..sources
+        },
+        SourceFiles {
+            llbc: b"stale",
+            ..sources
+        },
+    ] {
+        assert!(matches!(
+            prepare(&trusted, stale),
+            Err(error) if error == "Aeneas set-all source bytes differ from the trusted witness"
+        ));
+    }
 
     let layouts = Owned::new(&checked.0.layout).unwrap();
     let model = layouts.tables().record_ids["TodoMvcModel.todo.Model"];

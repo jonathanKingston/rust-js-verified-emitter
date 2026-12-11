@@ -9,7 +9,7 @@ open Aeneas.Std TodoMvcModel
 private abbrev AllStep := ControlFlow (todo.Model × Bool × U32)
   ((alloc.vec.Vec todo.Task) × U32 × todo.Filter × Bool)
 
-private def firstOrderStep (completed : Bool) (model : todo.Model) (changed : Bool) (index : U32) :
+def firstOrderStep (completed : Bool) (model : todo.Model) (changed : Bool) (index : U32) :
     Result AllStep := do
   let search ← lift (UScalar.cast .Usize index)
   if search < alloc.vec.Vec.len model.tasks then
