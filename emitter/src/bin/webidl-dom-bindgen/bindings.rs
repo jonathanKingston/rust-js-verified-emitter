@@ -489,21 +489,17 @@ pub fn contracts(bindings: &[Binding]) -> String {
 /// Admitted entries carry their Core contract; refused entries name the Core
 /// capability they still need. `tools/build.sh` diffs this against
 /// `emitter/CORE-DOM-HOSTS.json`, so a policy change shows its Core impact.
-pub fn core_hosts(bindings: &[Binding], module: &str) -> String {
+pub fn core_hosts(bindings: &[Binding]) -> String {
     let mut rows: Vec<_> = bindings
         .iter()
         .map(|binding| {
             let (params, result) = signature(binding);
             let borrowed: Vec<&str> = params.iter().map(String::as_str).collect();
-            let entry = match core_ir::HostImport::from_contract(
-                module,
-                &binding.symbol,
-                &borrowed,
-                &result,
-            ) {
-                Ok(_) => json!({ "core": [params, result] }),
-                Err(error) => json!({ "needs": needs(&error) }),
-            };
+            let entry =
+                match core_ir::HostCapability::from_contract(&binding.symbol, &borrowed, &result) {
+                    Ok(_) => json!({ "core": [params, result] }),
+                    Err(error) => json!({ "needs": needs(&error) }),
+                };
             format!("  {}: {}", json!(binding.symbol), entry)
         })
         .collect();

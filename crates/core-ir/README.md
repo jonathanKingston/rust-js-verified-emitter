@@ -160,28 +160,24 @@ step simulation, recursive termination, source resolution or any native JS/Oxc
 bridge. Tests include independent native Rust controls and invalid contexts.
 
 
-## Typed host imports
+## Typed host capabilities
 
-`HostImport { module, name, parameters, result }` declares a whole-module
-foreign function, and `Operation::HostCall { import: HostId, arguments }` calls
-it. `CompilationUnit::validate_with_hosts` validates the import table with the
-functions: each (module, name) pair appears once, arguments must match the
-declared arity and types, and signatures are limited to the scalar host ABI
-(`u32` and `bool` arguments; `u32`, `bool` or `unit` results). Standalone
-validation has no import table and refuses host calls; host-calling handles
-cannot be repackaged through `CompilationUnit::new`.
+`HostCapability { name, parameters, result }` declares a host operation, and
+`Operation::HostCall { capability, arguments }` calls it.
+`CompilationUnit::validate_with_hosts` validates the capability table with the
+functions: names are non-empty and unique, borrowed storage (`ByteSlice`,
+`RecordRef`) cannot cross the host boundary, and every argument must match the
+declared arity and types. Standalone validation has no capability table and
+refuses host calls; host-calling handles cannot be repackaged through
+`CompilationUnit::new`. The backend lowers a capability only when the caller
+authorizes a named export of an already checked module (`backend_js::HostImport`).
 
-`HostImport::from_contract` reads the default emitter's host contract spelling
-(the same strings `webidl-dom-bindgen` writes to `dom-idl-signatures.json`).
-`text`, `?text` and `result(T,E)` contracts refuse with `ContractError`, which
-names the Core capability they still need: strings, Option layouts, or tagged
-unions plus strings for `DomError`.
-
-`unit.execute_with_host(function, arguments, fuel, host)` runs against a
-reference `Host`. Host calls happen in program order, a host error stops
-execution unchanged, and every returned value is checked exactly against the
-declared result type before the program observes it. Without a host, the first
-host call returns `ExecutionError::HostContextRequired`.
+`unit.execute_with_host(function, arguments, fuel, storage, host)` runs against
+a reference `Host`. Host calls happen in program order, a host failure stops
+execution, and every returned value is checked against the declared result type
+before the program observes it. Without a host, the first host call returns
+`ExecutionError::HostContextRequired`. `tests/hosts.rs` runs a DOM-shaped
+fixture through these checks.
 
 ## Immutable nominal records and validation facts
 
@@ -261,6 +257,42 @@ contract and remaining bridges are documented in
 [`STORAGE-CONTRACT.md`](../../emitter/STORAGE-CONTRACT.md). Tests and the small
 `CoreRecordStorage.lean` alias/error-state and `CoreStorageEffects.lean` typed-heap/action models require their own verification;
 they do not establish Rust borrow validity or native JavaScript heap semantics.
+
+A checked host may return a nominal wire record token or an optional token. This
+represents an identity owned by the host. It has no Core fields and cannot be a
+constant, a Rust-owned record field, a comparison operand, or a public export.
+Matching the optional token forwards the same identity only on the Some edge.
+Subsequent reads use typed, ordered host calls, so Core cannot treat them as pure
+record projection or reuse a previous read. The target binding owns the checked
+layout and the concrete representation of the host identity.
+
+A wire vector retains the identity of a captured host array and the nominal
+type of its elements. Length and indexed reads are separate ordered host
+observations. A prior length read cannot justify reusing a later bounds check.
+
+## General `Option<T>` and text equality
+
+`Type::Option(OptionPayload)` is a general owned `Option<T>` whose payload is
+Unit, Boolean, an unsigned width, `Str`, `String`, a nominal enum or a nominal
+record. Nested options and references are not payloads. `OptionNone(payload)`
+and `OptionSome(value)` construct it; the Some payload type is the operand's
+validated type. `MatchOptionalRecord` also matches it: the Some successor
+receives the payload before its explicit operands. Options are not compared.
+Records may hold owned options but not `Option<&str>`.
+
+The Oxc backend uses the default emitter's layout: exact `null`, or a fresh
+`{ value }` wrapper. Public results are re-wrapped so a caller never shares a
+private wrapper, and record payloads convert to their public objects. Public
+Option parameters and `Option<&str>` results stay refused. A checked host
+capability may return `?bool`, `?u32` or `?text` in the same layout.
+
+`Str` and `String` admit `==`/`!=` by content (JS `===` on well-formed
+strings), not ordering. No Lean model covers these operations yet.
+
+The LLBC frontend lowers `Option<u32>` and `Option<bool>` constructors, copies
+and matches to this type; Some arms copy their scalar payload. Record payloads
+keep `OptionalRecord`. `Option<String>` values need source move/drop analysis
+and the Aeneas frontend does not emit options yet.
 
 ### Immutable unsigned arrays (Core reference execution only)
 

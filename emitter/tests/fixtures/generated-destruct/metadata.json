@@ -1,0 +1,699 @@
+{
+  "scope": "Synthetic record metadata adapted from pinned Charon Destruct shape; method body intentionally opaque, never executed. Not a new Rust extraction.",
+  "entry": {
+    "def_id": 70,
+    "item_meta": {
+      "name": [
+        {
+          "Ident": [
+            "module",
+            0
+          ]
+        },
+        {
+          "Ident": [
+            "Inner",
+            0
+          ]
+        },
+        {
+          "Impl": {
+            "Trait": {
+              "impl_id": 70,
+              "impl_trait": {
+                "Untagged": {
+                  "params": {
+                    "regions": [],
+                    "types": [],
+                    "const_generics": [],
+                    "trait_clauses": [],
+                    "outlives": [],
+                    "trait_type_constraints": []
+                  },
+                  "skip_binder": {
+                    "id": 7,
+                    "generics": {
+                      "regions": [],
+                      "types": [
+                        {
+                          "Untagged": {
+                            "Adt": {
+                              "id": 41,
+                              "generics": {
+                                "regions": [],
+                                "types": [],
+                                "const_generics": [],
+                                "trait_refs": []
+                              },
+                              "builtin": null
+                            }
+                          }
+                        }
+                      ],
+                      "const_generics": [],
+                      "trait_refs": []
+                    }
+                  },
+                  "kind": "TraitImplBlock"
+                }
+              },
+              "is_negative": false
+            }
+          }
+        }
+      ],
+      "attr_info": {
+        "inline": null,
+        "rename": null,
+        "public": false,
+        "exported": false
+      },
+      "is_local": true,
+      "started_from": false,
+      "is_extern": false,
+      "opacity": "Transparent",
+      "lang_item": null,
+      "diagnostic_item": null,
+      "has_errors": false
+    },
+    "src": "Builtin",
+    "impl_trait": {
+      "id": 7,
+      "generics": {
+        "regions": [],
+        "types": [
+          {
+            "Untagged": {
+              "Adt": {
+                "id": 41,
+                "generics": {
+                  "regions": [],
+                  "types": [],
+                  "const_generics": [],
+                  "trait_refs": []
+                },
+                "builtin": null
+              }
+            }
+          }
+        ],
+        "const_generics": [],
+        "trait_refs": []
+      }
+    },
+    "is_negative": false,
+    "is_unsafe": false,
+    "generics": {
+      "regions": [],
+      "types": [],
+      "const_generics": [],
+      "trait_clauses": [],
+      "outlives": [],
+      "trait_type_constraints": []
+    },
+    "implied_trait_refs": [],
+    "consts": [],
+    "types": [],
+    "methods": [
+      {
+        "params": {
+          "regions": [
+            {
+              "index": 0,
+              "name": null,
+              "variance": "Covariant",
+              "mutability": "Unknown",
+              "late_bound": true
+            }
+          ],
+          "types": [],
+          "const_generics": [],
+          "trait_clauses": [],
+          "outlives": [],
+          "trait_type_constraints": []
+        },
+        "skip_binder": {
+          "id": 90,
+          "generics": {
+            "regions": [
+              {
+                "Var": {
+                  "Bound": [
+                    0,
+                    0
+                  ]
+                }
+              }
+            ],
+            "types": [],
+            "const_generics": [],
+            "trait_refs": []
+          }
+        },
+        "kind": {
+          "TraitMethod": [
+            7,
+            0
+          ]
+        }
+      }
+    ],
+    "vtable": "NotDynCompatible"
+  },
+  "method": {
+    "def_id": 90,
+    "item_meta": {
+      "name": [
+        {
+          "Ident": [
+            "module",
+            0
+          ]
+        },
+        {
+          "Ident": [
+            "Inner",
+            0
+          ]
+        },
+        {
+          "Impl": {
+            "Trait": {
+              "impl_id": 70,
+              "impl_trait": {
+                "Untagged": {
+                  "params": {
+                    "regions": [],
+                    "types": [],
+                    "const_generics": [],
+                    "trait_clauses": [],
+                    "outlives": [],
+                    "trait_type_constraints": []
+                  },
+                  "skip_binder": {
+                    "id": 7,
+                    "generics": {
+                      "regions": [],
+                      "types": [
+                        {
+                          "Untagged": {
+                            "Adt": {
+                              "id": 41,
+                              "generics": {
+                                "regions": [],
+                                "types": [],
+                                "const_generics": [],
+                                "trait_refs": []
+                              },
+                              "builtin": null
+                            }
+                          }
+                        }
+                      ],
+                      "const_generics": [],
+                      "trait_refs": []
+                    }
+                  },
+                  "kind": "TraitImplBlock"
+                }
+              },
+              "is_negative": false
+            }
+          }
+        },
+        {
+          "Builtin": [
+            "DropGlue",
+            0
+          ]
+        }
+      ],
+      "attr_info": {
+        "inline": null,
+        "rename": null,
+        "public": false,
+        "exported": false
+      },
+      "is_local": true,
+      "started_from": false,
+      "is_extern": false,
+      "opacity": "Transparent",
+      "lang_item": null,
+      "diagnostic_item": null,
+      "has_errors": false
+    },
+    "generics": {
+      "regions": [
+        {
+          "index": 0,
+          "name": null,
+          "variance": "Covariant",
+          "mutability": "Unknown",
+          "late_bound": true
+        }
+      ],
+      "types": [],
+      "const_generics": [],
+      "trait_clauses": [],
+      "outlives": [],
+      "trait_type_constraints": []
+    },
+    "signature": {
+      "is_unsafe": true,
+      "abi": "Rust",
+      "is_variadic": false,
+      "inputs": [
+        {
+          "Untagged": {
+            "Ref": [
+              {
+                "Var": {
+                  "Free": 0
+                }
+              },
+              {
+                "Untagged": {
+                  "Adt": {
+                    "id": 41,
+                    "generics": {
+                      "regions": [],
+                      "types": [],
+                      "const_generics": [],
+                      "trait_refs": []
+                    },
+                    "builtin": null
+                  }
+                }
+              },
+              "Mut"
+            ]
+          }
+        }
+      ],
+      "output": {
+        "Untagged": {
+          "Adt": {
+            "id": 0,
+            "generics": {
+              "regions": [],
+              "types": [],
+              "const_generics": [],
+              "trait_refs": []
+            },
+            "builtin": "Tuple"
+          }
+        }
+      }
+    },
+    "src": {
+      "TraitImpl": {
+        "impl_ref": {
+          "id": 70,
+          "generics": {
+            "regions": [],
+            "types": [],
+            "const_generics": [],
+            "trait_refs": []
+          }
+        },
+        "trait_ref": {
+          "id": 7,
+          "generics": {
+            "regions": [],
+            "types": [
+              {
+                "Untagged": {
+                  "Adt": {
+                    "id": 41,
+                    "generics": {
+                      "regions": [],
+                      "types": [],
+                      "const_generics": [],
+                      "trait_refs": []
+                    },
+                    "builtin": null
+                  }
+                }
+              }
+            ],
+            "const_generics": [],
+            "trait_refs": []
+          }
+        },
+        "item_id": 0,
+        "reuses_default": false
+      }
+    },
+    "body": "Opaque"
+  },
+  "trait": {
+    "def_id": 7,
+    "item_meta": {
+      "name": [
+        {
+          "Ident": [
+            "core",
+            0
+          ]
+        },
+        {
+          "Ident": [
+            "marker",
+            0
+          ]
+        },
+        {
+          "Ident": [
+            "Destruct",
+            0
+          ]
+        }
+      ],
+      "attr_info": {
+        "inline": null,
+        "rename": null,
+        "public": true,
+        "exported": true
+      },
+      "is_local": false,
+      "started_from": false,
+      "is_extern": false,
+      "opacity": "Foreign",
+      "lang_item": "Destruct",
+      "diagnostic_item": null,
+      "has_errors": false
+    },
+    "src": "Normal",
+    "is_unsafe": false,
+    "is_auto": false,
+    "impl_restriction": "Unrestricted",
+    "generics": {
+      "regions": [],
+      "types": [
+        {
+          "index": 0,
+          "name": "Self",
+          "variance": "Unknown"
+        }
+      ],
+      "const_generics": [],
+      "trait_clauses": [],
+      "outlives": [],
+      "trait_type_constraints": []
+    },
+    "implied_clauses": [],
+    "consts": [],
+    "types": [],
+    "methods": [
+      {
+        "params": {
+          "regions": [
+            {
+              "index": 0,
+              "name": null,
+              "variance": "Covariant",
+              "mutability": "Unknown",
+              "late_bound": true
+            }
+          ],
+          "types": [],
+          "const_generics": [],
+          "trait_clauses": [],
+          "outlives": [
+            {
+              "regions": [],
+              "outlives": [],
+              "skip_binder": [
+                {
+                  "Lub": {
+                    "Untagged": {
+                      "TypeVar": {
+                        "Free": 0
+                      }
+                    }
+                  }
+                },
+                {
+                  "Var": {
+                    "Bound": [
+                      1,
+                      0
+                    ]
+                  }
+                }
+              ]
+            }
+          ],
+          "trait_type_constraints": []
+        },
+        "skip_binder": {
+          "name": "drop_glue",
+          "item_meta": {
+            "name": [
+              {
+                "Ident": [
+                  "core",
+                  0
+                ]
+              },
+              {
+                "Ident": [
+                  "marker",
+                  0
+                ]
+              },
+              {
+                "Ident": [
+                  "Destruct",
+                  0
+                ]
+              },
+              {
+                "Ident": [
+                  "drop_glue",
+                  0
+                ]
+              }
+            ],
+            "attr_info": {
+              "inline": null,
+              "rename": null,
+              "public": false,
+              "exported": false
+            },
+            "is_local": false,
+            "started_from": false,
+            "is_extern": false,
+            "opacity": "Foreign",
+            "lang_item": null,
+            "diagnostic_item": null,
+            "has_errors": false
+          },
+          "signature": {
+            "is_unsafe": true,
+            "abi": "Rust",
+            "is_variadic": false,
+            "inputs": [
+              {
+                "Untagged": {
+                  "Ref": [
+                    {
+                      "Var": {
+                        "Bound": [
+                          0,
+                          0
+                        ]
+                      }
+                    },
+                    {
+                      "Untagged": {
+                        "TypeVar": {
+                          "Free": 0
+                        }
+                      }
+                    },
+                    "Mut"
+                  ]
+                }
+              }
+            ],
+            "output": {
+              "Untagged": {
+                "Adt": {
+                  "id": 0,
+                  "generics": {
+                    "regions": [],
+                    "types": [],
+                    "const_generics": [],
+                    "trait_refs": []
+                  },
+                  "builtin": "Tuple"
+                }
+              }
+            }
+          },
+          "default": null
+        },
+        "kind": {
+          "TraitMethod": [
+            7,
+            0
+          ]
+        }
+      }
+    ],
+    "vtable": null
+  },
+  "unit": {
+    "def_id": 0,
+    "item_meta": {
+      "name": [
+        {
+          "Builtin": [
+            {
+              "Tuple": 0
+            },
+            0
+          ]
+        }
+      ],
+      "span": {
+        "Untagged": {
+          "data": {
+            "file_id": 0,
+            "beg": {
+              "line": 1,
+              "col": 0
+            },
+            "end": {
+              "line": 1,
+              "col": 0
+            }
+          },
+          "generated_from_span": null
+        }
+      },
+      "source_text": null,
+      "attr_info": {
+        "attributes": [],
+        "inline": null,
+        "rename": null,
+        "public": false,
+        "exported": true
+      },
+      "is_local": false,
+      "started_from": false,
+      "is_extern": false,
+      "opacity": "Transparent",
+      "lang_item": null,
+      "diagnostic_item": null,
+      "has_errors": false
+    },
+    "generics": {
+      "regions": [],
+      "types": [],
+      "const_generics": [],
+      "trait_clauses": [],
+      "outlives": [],
+      "trait_type_constraints": []
+    },
+    "src": {
+      "Builtin": "Tuple"
+    },
+    "kind": "Opaque",
+    "layout": [
+      {
+        "key": "aarch64-apple-darwin",
+        "value": {
+          "size": {
+            "chosen": {
+              "Untagged": {
+                "Constant": {
+                  "Untagged": {
+                    "kind": {
+                      "Integer": {
+                        "Unsigned": [
+                          "Usize",
+                          "0"
+                        ]
+                      }
+                    },
+                    "ty": {
+                      "Untagged": {
+                        "Scalar": {
+                          "Integer": {
+                            "Unsigned": "Usize"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "guarantee": null
+          },
+          "align": {
+            "chosen": {
+              "Untagged": {
+                "Constant": {
+                  "Untagged": {
+                    "kind": {
+                      "Integer": {
+                        "Unsigned": [
+                          "Usize",
+                          "1"
+                        ]
+                      }
+                    },
+                    "ty": {
+                      "Untagged": {
+                        "Scalar": {
+                          "Integer": {
+                            "Unsigned": "Usize"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "guarantee": null
+          },
+          "discriminator": {
+            "Known": 0
+          },
+          "inhabited": {
+            "Untagged": "True"
+          },
+          "variant_layouts": [
+            {
+              "field_offsets": [],
+              "inhabited": {
+                "Untagged": "True"
+              },
+              "tagger": []
+            }
+          ],
+          "union_chunks": null,
+          "repr": {
+            "repr_algo": "Rust",
+            "align_modif": null,
+            "transparent": false,
+            "explicit_discr_type": null
+          }
+        }
+      }
+    ],
+    "monomorphic_layouts": [],
+    "ptr_metadata": "None",
+    "marker_traits": {
+      "is_sized": true,
+      "is_send": true,
+      "is_sync": true,
+      "is_freeze": true,
+      "is_unpin": true
+    }
+  }
+}

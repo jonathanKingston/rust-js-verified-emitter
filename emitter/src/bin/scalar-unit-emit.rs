@@ -1,16 +1,74 @@
 //! Compile either scalar frontend into a complete AST-built ES module.
 use std::{env, fs, path::Path};
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let [frontend, input, manifest, output]: [String; 4] = env::args()
-        .skip(1)
-        .collect::<Vec<_>>()
-        .try_into()
-        .map_err(|_| "usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs")?;
-    let unit =
-        llbc_emit_js::compilation::compile(&frontend, &fs::read(input)?, &fs::read(manifest)?)?;
-    let module = backend_js::lower_unit(&unit)?;
+    let args: Vec<_> = env::args().skip(1).collect();
+    let usage = "usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views]]";
+    let [frontend, input, manifest, output, options @ ..] = args.as_slice() else {
+        return Err(usage.into());
+    };
+    let input = fs::read(input)?;
+    let manifest = fs::read(manifest)?;
+    use llbc_emit_js::compilation::{self, HostTargets};
+    let (unit, mappings, wire) = match options {
+        [] => (
+            compilation::compile(frontend, &input, &manifest)?,
+            HostTargets::default(),
+            false,
+        ),
+        [flag, bindings] if frontend == "llbc" && flag == "--host-bindings" => {
+            let (unit, imports) =
+                compilation::compile_hosted_llbc(&input, &manifest, &fs::read(bindings)?)?;
+            (
+                unit,
+                HostTargets {
+                    imports,
+                    ..HostTargets::default()
+                },
+                false,
+            )
+        }
+        [flag, bindings, views]
+            if frontend == "llbc" && flag == "--host-bindings" && views == "--wire-views" =>
+        {
+            let (unit, targets) =
+                compilation::compile_hosted_llbc_wire(&input, &manifest, &fs::read(bindings)?)?;
+            (unit, targets, true)
+        }
+        _ => return Err(usage.into()),
+    };
+    let imports = mappings
+        .imports
+        .iter()
+        .map(|mapping| backend_js::HostImport {
+            capability: mapping.capability,
+            specifier: &mapping.specifier,
+            exported_name: &mapping.exported_name,
+        })
+        .collect::<Vec<_>>();
+    let module = if wire {
+        let wire_imports = mappings
+            .wire_imports
+            .iter()
+            .map(|mapping| backend_js::CheckedWireImport {
+                capability: mapping.capability,
+                specifier: &mapping.specifier,
+                exported_name: &mapping.exported_name,
+            })
+            .collect::<Vec<_>>();
+        let fields = mappings
+            .wire_fields
+            .iter()
+            .map(|field| backend_js::WireFieldTarget {
+                capability: field.capability,
+                field: field.field,
+            })
+            .collect::<Vec<_>>();
+        backend_js::lower_unit_with_wire_targets(&unit, &imports, &wire_imports, &fields)?
+    } else {
+        backend_js::lower_unit_with_host_imports(&unit, &imports)?
+    };
     let declarations = llbc_emit_js::declarations::emit(&unit)?;
-    fs::write(&output, module.source())?;
+    fs::write(output, module.source())?;
     fs::write(Path::new(&output).with_extension("d.mts"), declarations)?;
     Ok(())
 }

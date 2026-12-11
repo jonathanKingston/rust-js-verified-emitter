@@ -1,31 +1,177 @@
-//! Typed host imports: whole-module foreign functions with a scalar wire ABI.
-//!
-//! A host import names an ES module specifier and an exported binding. Its
-//! signature uses only the scalar host contracts shared with the default
-//! emitter's checked boundary (`u32`, `bool` and `unit`). Text, optional text
-//! and `Result` contracts need Core strings and tagged unions first.
-use crate::{Type, UInt, Value};
+//! Typed host operations in the reference interpreter. Target bindings and
+//! public validation remain the responsibility of the selected backend.
+use crate::{
+    EnumLayout, ExecutionError, Operation, PointerWidth, RecordId, RecordLayout, Trap, Type, UInt,
+    ValidationError, Value, ValueId, check_type, records,
+};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct HostId(pub usize);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostCapabilityId(pub usize);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HostImport {
-    /// ES module specifier, for example `./dom-checked.mjs`.
-    pub module: String,
-    /// The exported binding imported from that module.
+pub struct HostCapability {
     pub name: String,
     pub parameters: Vec<Type>,
     pub result: Type,
 }
 
-impl HostImport {
-    /// Admit one host contract signature, in the default emitter's contract
-    /// spelling (`["u32","bool"], "unit"`). Contracts outside the scalar host
-    /// ABI refuse with the Core capability they still depend on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostCapabilityError {
+    EmptyName(HostCapabilityId),
+    DuplicateName(String),
+    BorrowedStorage {
+        capability: HostCapabilityId,
+        ty: Type,
+    },
+    InvalidType {
+        capability: HostCapabilityId,
+        error: ValidationError,
+    },
+}
+
+/// The reference host can report a failure distinct from a Rust trap or an
+/// integrity error in the host's declared result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostFailure {
+    pub message: String,
+}
+pub trait Host {
+    fn call(
+        &mut self,
+        capability: &HostCapability,
+        arguments: &[Value],
+    ) -> Result<Value, HostFailure>;
+
+    fn wire_vector_length(&mut self, _element: RecordId, _token: u64) -> Result<u64, HostFailure> {
+        Err(HostFailure {
+            message: "host does not provide wire vector lengths".into(),
+        })
+    }
+
+    fn wire_vector_element(
+        &mut self,
+        _element: RecordId,
+        _token: u64,
+        _index: u64,
+    ) -> Result<u64, HostFailure> {
+        Err(HostFailure {
+            message: "host does not provide wire vector elements".into(),
+        })
+    }
+}
+
+pub(crate) fn validate_capabilities(
+    capabilities: &[HostCapability],
+    records: &[RecordLayout],
+    enums: &[EnumLayout],
+) -> Result<(), HostCapabilityError> {
+    let mut names = BTreeSet::new();
+    for (index, entry) in capabilities.iter().enumerate() {
+        let capability = HostCapabilityId(index);
+        if entry.name.is_empty() {
+            return Err(HostCapabilityError::EmptyName(capability));
+        }
+        if !names.insert(&entry.name) {
+            return Err(HostCapabilityError::DuplicateName(entry.name.clone()));
+        }
+        for &ty in entry
+            .parameters
+            .iter()
+            .chain(std::iter::once(&entry.result))
+        {
+            if matches!(ty, Type::ByteSlice | Type::RecordRef { .. }) {
+                return Err(HostCapabilityError::BorrowedStorage { capability, ty });
+            }
+            check_type(ty, records, enums)
+                .map_err(|error| HostCapabilityError::InvalidType { capability, error })?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) struct HostContext<'a> {
+    pub capabilities: &'a [HostCapability],
+    pub host: &'a mut dyn Host,
+}
+impl HostContext<'_> {
+    pub(crate) fn invoke(
+        &mut self,
+        capability: HostCapabilityId,
+        arguments: &[Value],
+        records: &[RecordLayout],
+        enums: &[EnumLayout],
+        profile: PointerWidth,
+    ) -> Result<Value, ExecutionError> {
+        let entry = &self.capabilities[capability.0];
+        let value = self
+            .host
+            .call(entry, arguments)
+            .map_err(|error| ExecutionError::HostFailure { capability, error })?;
+        match records::check_value(&value, entry.result, records, enums, profile) {
+            Ok(()) => Ok(value),
+            Err(records::ValueError::Shape) => Err(ExecutionError::HostResultShape(capability)),
+            Err(records::ValueError::Range) => {
+                Err(ExecutionError::HostResultOutOfRange(capability))
+            }
+        }
+    }
+}
+
+pub(crate) fn evaluate_wire_vector(
+    operation: &Operation,
+    values: &BTreeMap<ValueId, Value>,
+    profile: PointerWidth,
+    context: Option<&mut HostContext<'_>>,
+) -> Option<Result<Value, ExecutionError>> {
+    let (vector, index) = match *operation {
+        Operation::WireVectorLength(vector) => (vector, None),
+        Operation::WireVectorIndex { vector, index } => (vector, Some(index)),
+        _ => return None,
+    };
+    Some((|| {
+        let context = context.ok_or(ExecutionError::WireHostContextRequired)?;
+        let Value::WireVector { element, token } = values[&vector] else {
+            unreachable!("validated wire vector");
+        };
+        let length = context
+            .host
+            .wire_vector_length(element, token)
+            .map_err(ExecutionError::WireObservation)?;
+        if u128::from(length) >= UInt::Usize.modulus(profile) {
+            return Err(ExecutionError::WireLengthOutOfRange);
+        }
+        let Some(index) = index else {
+            return Ok(Value::UInt {
+                ty: UInt::Usize,
+                value: length,
+            });
+        };
+        let Value::UInt { value: index, .. } = values[&index] else {
+            unreachable!("validated usize wire index");
+        };
+        if index >= length {
+            return Err(ExecutionError::Trap(Trap::IndexOutOfBounds));
+        }
+        let item = context
+            .host
+            .wire_vector_element(element, token, index)
+            .map_err(ExecutionError::WireObservation)?;
+        Ok(Value::WireRecord {
+            record: element,
+            token: item,
+        })
+    })())
+}
+
+impl HostCapability {
+    /// Admit one host contract signature in the default emitter's contract
+    /// spelling (`["u32","bool"], "unit"`), the same strings
+    /// `webidl-dom-bindgen` writes to `dom-idl-signatures.json`. This mapping
+    /// covers the scalar host ABI; other contracts refuse with the Core
+    /// capability their generated checked member still depends on.
     pub fn from_contract(
-        module: &str,
         name: &str,
         parameters: &[&str],
         result: &str,
@@ -35,7 +181,6 @@ impl HostImport {
             .map(|contract| contract_type(contract, false))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
-            module: module.into(),
             name: name.into(),
             parameters,
             result: contract_type(result, true)?,
@@ -43,7 +188,7 @@ impl HostImport {
     }
 }
 
-/// Map one host contract to a Core wire type.
+/// Map one host contract to a Core type.
 fn contract_type(contract: &str, result: bool) -> Result<Type, ContractError> {
     Ok(match contract {
         "u32" => Type::UInt(UInt::U32),
@@ -62,10 +207,10 @@ fn contract_type(contract: &str, result: bool) -> Result<Type, ContractError> {
     })
 }
 
-/// Why a host contract is not yet admitted by Core.
+/// Why a host contract is not yet admitted by the scalar contract mapping.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContractError {
-    /// `text` needs Core owned/borrowed strings.
+    /// `text` needs a checked text contract for Core strings.
     NeedsText(String),
     /// `i32`/`f64` need Core signed integers and floats.
     NeedsNumber(String),
@@ -95,18 +240,3 @@ impl fmt::Display for ContractError {
     }
 }
 impl std::error::Error for ContractError {}
-
-/// Whether a type may cross the scalar host ABI in the given position.
-pub(crate) fn host_type(ty: Type, result: bool) -> bool {
-    matches!(ty, Type::UInt(UInt::U32) | Type::Bool) || (result && ty == Type::Unit)
-}
-
-/// Reference-interpreter host. The interpreter checks every returned value
-/// against the import's declared result before the program observes it.
-pub trait Host {
-    fn call(&mut self, import: HostId, arguments: &[Value]) -> Result<Value, HostError>;
-}
-
-/// A host-raised exception. The interpreter propagates it unchanged.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HostError(pub String);
