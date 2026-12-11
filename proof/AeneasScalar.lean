@@ -90,6 +90,7 @@ inductive ScalarExpr where
   | strLiteral (text : String) (bound : text.toByteArray.size ≤ U32.max)
   | optionalRecordNone (id : Nat)
   | optionalRecordSome (id : Nat) (fields : List OptionalField) (value : ScalarExpr)
+  | enumTag (id : Nat) (value : ScalarExpr)
   deriving Repr
 inductive Condition where
   | atom (value : ScalarExpr)
@@ -216,6 +217,10 @@ theorem optionalRecordVectorFields (shape : OptionalField) (encode : α → Valu
   | nil => rfl
   | cons head tail ih => simp [checked, ih]
 
+def evalEnumTag (id : Nat) : Value → Option Value
+  | .enumeration actual tag => if actual = id then some (.uint tag) else none
+  | _ => none
+
 def evalExpr (params locals : List Value) : ScalarExpr → Option Value
   | .unit => some (.unit ())
   | .strLiteral text bound => some (.str (Aeneas.Std.toStr text bound))
@@ -227,6 +232,7 @@ def evalExpr (params locals : List Value) : ScalarExpr → Option Value
       else none
   | .vectorEmpty element => some (.vector element [])
   | .enumLiteral id tag => some (.enumeration id (U32.ofNatCore tag.val tag.isLt))
+  | .enumTag id operand => evalExpr params locals operand >>= evalEnumTag id
   | .optionalU32None => some (.optionalU32 none)
   | .optionalU32Some value => match evalExpr params locals value with
       | some (.uint payload) => some (.optionalU32 (some payload))
@@ -500,6 +506,7 @@ def encodeExprRuntime : ScalarExpr → String
   | .optionalRecordNone id => "[\"optional_record_none\"," ++ toString id ++ "]"
   | .optionalRecordSome id fields value => "[\"optional_record_some\"," ++
     toString id ++ "," ++ encodeOptionalRecordFields fields ++ "," ++ encodeExprRuntime value ++ "]"
+  | .enumTag id value => "[\"enum_tag\"," ++ toString id ++ "," ++ encodeExprRuntime value ++ "]"
 
 -- Use the nested kernel recursor explicitly. Well-founded encoding through
 -- List.map changes definitional reduction and breaks existing rfl byte witnesses.
@@ -534,6 +541,7 @@ def encodeExpr : ScalarExpr → String :=
     (fun id => "[\"optional_record_none\"," ++ toString id ++ "]")
     (fun id fields _ value => "[\"optional_record_some\"," ++
       toString id ++ "," ++ encodeOptionalRecordFields fields ++ "," ++ value ++ "]")
+    (fun id _ value => "[\"enum_tag\"," ++ toString id ++ "," ++ value ++ "]")
     [] (fun _ _ value rest => value :: rest)
 
 def encodeCondition : Condition → String

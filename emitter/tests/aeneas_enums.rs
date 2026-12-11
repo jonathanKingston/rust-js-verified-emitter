@@ -55,3 +55,29 @@ fn enum_layout_and_literal_identity_remain_checked_even_when_unused() {
         json!(["bind",{"enum":9},["ret",["enum_literal",9,9]],["ret",["boolean",true]]]);
     assert!(compile(&source).is_err());
 }
+
+#[test]
+fn aeneas_enum_tag_reads_exact_u32_and_checks_nominal_identity() {
+    let mut source = fixture();
+    source["enums"][0]["discriminants"] = json!([1, 9, u32::MAX]);
+    source["enums"].as_array_mut().unwrap().push(json!({
+        "name": "Source.Other", "discriminants": [1, 9, u32::MAX],
+    }));
+    source["functions"][0]["result"] = json!("u32");
+    source["functions"][0]["body"] = json!(["ret", ["enum_tag", 0, ["enum_literal", 0, u32::MAX]]]);
+    let unit = compile(&source).unwrap();
+    assert_eq!(
+        unit.execute(FunctionId(0), &[], 100),
+        Ok(Value::UInt {
+            ty: core_ir::UInt::U32,
+            value: u64::from(u32::MAX)
+        })
+    );
+    assert!(backend_js::lower_unit(&unit).is_ok());
+
+    source["functions"][0]["body"][1][2][1] = json!(1);
+    assert_eq!(
+        compile(&source).unwrap_err(),
+        "functional enum discriminant nominal type mismatch"
+    );
+}

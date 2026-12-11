@@ -207,6 +207,18 @@ impl Lower<'_> {
                     c::Type::Enum(c::EnumId(id)),
                 ))
             }
+            ("enum_tag", [id, operand]) => {
+                let id = usize::try_from(id.as_u64().ok_or("expected enum identity")?)
+                    .map_err(|_| "enum identity overflow")?;
+                let (value, ty) = self.expression(operand, frame, out)?;
+                if ty != c::Type::Enum(c::EnumId(id)) {
+                    return Err("functional enum discriminant nominal type mismatch".into());
+                }
+                Ok((
+                    self.push(out, c::Operation::EnumDiscriminant(value)),
+                    c::Type::UInt(c::UInt::U32),
+                ))
+            }
             ("vector_empty", [element]) => {
                 let element: Element = serde_json::from_value(element.clone())
                     .map_err(|_| "unsupported vector element type")?;

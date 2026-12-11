@@ -224,6 +224,7 @@ private def isPlace : ScalarExpr → Bool
   | .optionalRecordNone _
   | .param _ | .local _ | .strLiteral .. => true
   | .field _ _ base => isPlace base
+  | .enumTag _ value => isPlace value
   | _ => false
 -- Reconstruct only the types of already reified immutable operands. Unknown
 -- places refuse; this is not a source-level type-preservation proof.
@@ -242,6 +243,7 @@ private def operandType (ctx : List (Option (ScalarExpr × Scalar))) (value : Sc
   | .record id _ => return .record id
   | .vectorEmpty element => return .vector element
   | .enumLiteral id _ => return .enumeration id
+  | .enumTag .. => return .u32
   | .optionalU32None | .optionalU32Some _ => return .optionalU32
   | .optionalRecordNone id | .optionalRecordSome id _ _ => return .optionalRecord id
   | .enumResultOk id _ | .enumResultErr id => return .enumResult id
@@ -332,6 +334,26 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
           unless ty == .enumeration id do throwError "functional enum nominal mismatch"
         if bound : tag < 4294967296 then return .enumLiteral id ⟨tag,bound⟩
         else throwError "functional enum tag out of range"
+  -- Treat the generated direct observer as a candidate and check its exact
+  -- meaning against the instance that provided the constructor tags.
+  if let .const observer [] := e.getAppFn then
+    if e.getAppNumArgs == 1 && observer == .str observer.getPrefix "read_discriminant" then
+      let .forallE _ domain range .default := (← getConstInfo observer).type
+        | throwError "functional enum observer requires a unary monomorphic signature"
+      unless domain == mkConst observer.getPrefix && (← isDefEq range (mkConst ``Aeneas.Std.U32)) do
+        throwError "functional enum observer requires its nominal U32 signature"
+      let .enumeration id ← scalar domain
+        | throwError "functional enum observer requires a checked fieldless enum"
+      let info := (← getEnums)[id]!
+      let same ← withLocalDeclD `item domain fun item => do
+        let exact := mkAppN (mkConst ``Aeneas.Std.Discriminant.read_discriminant [.zero,.zero])
+          #[domain, mkConst ``Aeneas.Std.U32, mkConst info.observer, item]
+        withTransparency .all (isDefEq (mkApp (mkConst observer) item) exact)
+      unless same do throwError "functional enum observer identity mismatch"
+      let operand ← expression ctx (fuel-1) e.getAppArgs[0]! (some (.enumeration id))
+      unless (← operandType ctx operand) == .enumeration id && expected.all (· == .u32) do
+        throwError "functional enum discriminant operand or result type mismatch"
+      return .enumTag id operand
   if (← read).privateStrLiterals && head e ``Aeneas.Std.toStr 2 then
     let args := e.getAppArgs
     let .lit (.strVal text) := args[0]! | throwError "expected a closed borrowed string literal"
@@ -827,6 +849,7 @@ private def termExpr : ScalarExpr → String
   | .unit => ".unit"
   | .vectorEmpty element => s!"(.vectorEmpty {elementTerm element})"
   | .enumLiteral id tag => s!"(.enumLiteral {id} ⟨{tag.val}, by decide⟩)"
+  | .enumTag id value => s!"(.enumTag {id} {termExpr value})"
   | .optionalU32None => ".optionalU32None"
   | .optionalU32Some value => s!"(.optionalU32Some {termExpr value})"
   | .optionalRecordNone id => s!"(.optionalRecordNone {id})"
@@ -1351,7 +1374,10 @@ private def enumCodecDefinitions (enums : Array EnumInfo) : String := Id.run do
     let info := enums[id]!
     code := code ++ s!"abbrev EnumType{id} := _root_.{info.declName}\n" ++
       s!"def encodeEnum{id} (value : EnumType{id}) : Value := Value.enumeration {id} " ++
-      s!"(@Aeneas.Std.Discriminant.read_discriminant _root_.{info.declName} U32 _root_.{info.observer} value)\n"
+      s!"(@Aeneas.Std.Discriminant.read_discriminant _root_.{info.declName} U32 _root_.{info.observer} value)\n" ++
+      s!"def readEnum{id} (value : EnumType{id}) : U32 := " ++
+      s!"@Aeneas.Std.Discriminant.read_discriminant _root_.{info.declName} U32 _root_.{info.observer} value\n" ++
+      s!"theorem enum_tag{id} (value : EnumType{id}) : evalEnumTag {id} (encodeEnum{id} value) = some (Value.uint (readEnum{id} value)) := by simp [evalEnumTag, encodeEnum{id}, readEnum{id}]\n"
     for index in [:info.constructors.size] do
       let (constructor,tag) := info.constructors[index]!
       code := code ++ s!"def enumSource{id}_{tag} : EnumType{id} := _root_.{constructor}\n" ++
@@ -1511,6 +1537,7 @@ private partial def bytesExpr (e : ScalarExpr) : StateM EncodingState String := 
     | .optionalU32Some value => pure ("encodeExpr_optionalU32Some_bytes", [← bytesExpr value])
     | .optionalRecordSome _ _ value => pure ("encodeExpr_optionalRecordSome_bytes", [← bytesExpr value])
     | .enumResultOk _ value => pure ("encodeExpr_enumResultOk_bytes", [← bytesExpr value])
+    | .enumTag _ value => pure ("encodeExpr_enumTag_bytes", [← bytesExpr value])
     | .strLiteral .. => pure ("encodeExpr_strLiteral_bytes", [])
     | .not a => pure ("encodeExpr_not_bytes", [← bytesExpr a])
     | .field _ _ base => pure ("encodeExpr_field_bytes", [← bytesExpr base])
@@ -1583,6 +1610,7 @@ private partial def sourceOperand (records : Array RecordInfo) (params locals : 
   | .unit => "()"
   | .vectorEmpty element => "(Aeneas.Std.alloc.vec.Vec.new " ++ typeName records (elementScalar element) ++ ")"
   | .enumLiteral id tag => s!"enumSource{id}_{tag.val}"
+  | .enumTag id value => s!"(readEnum{id} {sourceOperand records params locals value})"
   | .optionalU32None => "(none : Option U32)"
   | .optionalU32Some value => "(some " ++ sourceOperand records params locals value ++ ")"
   | .optionalRecordNone id => "(none : " ++ typeName records (.optionalRecord id) ++ ")"
@@ -1848,11 +1876,13 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     let calleeFinish := if checks.isEmpty then "rfl\n" else
       "simp only [" ++ String.intercalate "," (["calls"] ++
         (parameters.flatMap (·.recordCodecs)).eraseDups.map (fun id => s!"encodeRecord{id}") ++ roundtripRules) ++ "]\n"
+    let observationRules := (List.range enums.size).flatMap (fun id =>
+      [s!"enum_tag{id}", s!"readEnum{id}"])
     let textAliases := entry.textCalls.filterMap fun aliasDecl =>
       if aliasDecl.getPrefix.toString == "AeneasBorrowedText" then none else some ("_root_." ++ aliasDecl.toString)
     let simps := [program,"calls","evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue",
       "Aeneas.Std.lift","massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.u8_cases","AeneasScalar.unit_eta"] ++
-      codecNames ++
+      codecNames ++ observationRules ++
       (if entry.textCalls.isEmpty then [] else "evalText" :: textAliases) ++
       privateRoundtrip ++ mappedVectorRules ++
       (if hosted.isEmpty then [] else decodedVectors.map (fun element => vectorDecoderName element ++ "_empty")) ++
