@@ -1,52 +1,53 @@
 # TodoMVC borrowed text in the Aeneas path
 
-The unchanged `src/todo.rs` at the `dcd9f4c` compiler checkpoint reaches the
-functional exporter for `TodoCoreModel.add` and exits 1 with
-`unsupported or erased nominal functional type: Aeneas.Std.Str`. It emits
-neither the interchange document nor the Lean certificate. The scalar caller
-fixture `ignore_str` reproduces the same refusal with a single unused operand.
+The opt-in exporter mode `--closed-calls --borrowed-text` and manifest boundary
+`checked_rust_text` admit direct borrowed text parameters. The JavaScript
+entry checks primitive, well-formed strings and bounds their UTF-8 byte count
+before entering Core. Borrowed results and borrowed record fields remain
+outside admission. The ordinary scalar boundary still refuses public strings.
 
-The pinned Aeneas module defines `Str` as `Slice U8`. The kernel probe constructs
-a one-byte value containing `0xFF` at that type. A Rust `&str` excludes that
-value, and Core `Value::Str` stores a Rust `Arc<str>`. A source bridge therefore
-needs explicit UTF-8 validity evidence or a checked decoder and a corresponding
-proof domain. Decoding with replacement loses byte identity. The browser text guard already requires a primitive, well-formed UTF-16
-string before encoding. The shared entry should apply the same guard, including
-rejection of lone surrogates and coercible objects.
+The pinned Aeneas `Str` is `Slice U8`. Its logical type admits the invalid
+single-byte value `0xFF`. The supplied text model checks UTF-8 before producing
+a string and proves that decoding preserves the input bytes exactly. The
+reverse direction uses the pinned `toStr` construction and preserves the exact
+UTF-8 byte values of the logical string.
 
-The actual `add` declaration depends on three generated opaque constants.
-Selecting each corresponding constant directly in the independent fixture
-refuses with `source has no unfolding theorem`, even when the Rust arguments
-in the caller are literals. A type codec alone cannot give these three operations
-a source certificate. The next source prerequisite is checked Lean definitions
-for the pinned `str::trim`, `str::is_empty`, and `String::from<&str>` source
-operations. Their identities and types need to be bound by extraction. The
-ordinary closed-source certificate must then check the definitions.
+The pinned extractor's `-split-files` mode emits a template for external
+definitions. The adapter fills the exact Rust annotations and Lean signatures
+for `str::is_empty`, `str::trim`, and `String::from<&str>` using the checked
+definitions in `proof/AeneasBorrowedText.lean`. It keeps the extracted function
+bodies and leaves other external declarations subject to the original
+admission checks. Lean certifies the fixture bodies against these supplied
+definitions and checks their exact interchange bytes. Native Rust, Core and
+Oxc tests cover the behavior of the actual Rust library operations represented
+by those definitions.
 
-The shared Core/Oxc lane already has private `Str` values and `StringFromStr`.
-Public borrowed text inputs and the text operations `trim` and `is_empty` need
-a shared contract before the actual root can use them. The LLBC owned-text control exercises the existing conversion. The legacy
-emitter's Rust-whitespace implementation is in `emitter/src/owned.rs`. Native
-TodoMVC preserves U+FEFF, removes U+0085, and preserves combining marks and
-embedded NUL. JavaScript's `.trim()` gives the opposite results for U+FEFF and
-U+0085.
+Trimming uses Rust's Unicode White_Space set. It removes U+0085 and preserves
+U+FEFF, combining marks and embedded NUL. The tests cover every member of that
+whitespace set, unpaired UTF-16 surrogates, coercible objects, and malformed
+UTF-8. The existing owned-text conversion remains the Core operation for
+`String::from<&str>`.
 
-A separate scalar-field mutation fixture reaches the public product refusal
-for a Rust `&mut` function translated to `Result (Bool × State)`. The actual
-`add` result has the same outer shape, and its model also contains a vector
-and an enum. The closed-source record codecs currently refuse vector and enum
-parameters. These are additional admission checks to address after the opaque
-text operations; the compiler still refuses the actual root first at `Str`.
+With the text definitions in place, the actual extracted `TodoCoreModel.add`
+gets through borrowed text and refuses the polymorphic call to
+`Aeneas.Std.alloc.vec.Vec.push`. It produces neither an interchange document
+nor a certificate. The existing scoped LLBC vector append is a separate Core
+storage operation. Admitting the functional vector return from `Vec.push`
+needs its own typed Aeneas lowering and source evidence. The public
+`Result (Bool × Model)` and the model's vector and enum parameters remain
+separate admission checks.
 
-Run the bounded local probe with the compiled checkpoint artifacts.
+## Focused receipts
+
+Use the compiled local Lean stage and matching pinned frontend and rebuilt Rust
+binaries. The probe records tool and source hashes, process results, and artifact
+hashes in a fresh directory.
 
 ```sh
-node tools/aeneas_todo_text_probe.mjs STAGE BUNDLE LEAN EMITTER CHECKER
+node tools/aeneas_borrowed_text.mjs STAGE BUNDLE LEAN EMITTER CHECKER
 ```
 
-It extracts the unchanged Todo source and the independent fixture into a fresh
-directory, checks the exact refusal and the missing outputs, and writes the
-commands, artifact hashes, diagnostics, and case counts there. The accepted
-scalar control checks the source and exact interchange bytes and rejects stale
-bytes. Its two native/Core/Oxc rows and the separate LLBC owned-text row are
-controls. The eight actual TodoMVC `add` rows run on native Rust.
+The initial diagnostic at compiler checkpoint `dcd9f4c` reproduced the nominal
+`Aeneas.Std.Str` refusal, the three generated axioms, and the independent public
+product refusal. Its unchanged extraction and eight native TodoMVC cases can
+be replayed separately with `tools/aeneas_todo_text_probe.mjs`.

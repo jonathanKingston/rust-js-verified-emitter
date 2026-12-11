@@ -1,0 +1,28 @@
+{
+  "scope": "Actual pinned Rust fixture extraction exporter refusals; not kernel negative proofs",
+  "fixtureSha256": "31c31c192c90a0cdea214a05b39b90657ad676b539f273689d7bb29eb24084ac",
+  "exporterSha256": "5cea495cf0bb3e8adcc7b02f0ad4dd42526fab87390dad32e98ceb78ead2a111",
+  "generatedSourceSha256": "aecf0d6b98be82485280822475d2115a60864aa70c87c2b8820cf5dd6802dca9",
+  "cases": {
+    "record_parameter": {
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "uncaught exception: functional enum parameters require a separate decoder\n",
+      "reason": {
+        "kind": "functional-enum",
+        "reason": "parameters"
+      }
+    },
+    "payload": {
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "uncaught exception: functional enum requires a closed U32 discriminant observer\n",
+      "reason": {
+        "kind": "functional-enum",
+        "reason": "observer"
+      }
+    }
+  }
+}

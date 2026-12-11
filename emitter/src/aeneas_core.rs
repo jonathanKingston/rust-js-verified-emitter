@@ -484,6 +484,20 @@ impl Lower<'_> {
                 );
                 self.finish_value(index, result, &frame, exit)
             }
+            (tag @ ("str_is_empty" | "string_from_str" | "str_trim"), [operand]) => {
+                let exit = mode.value()?;
+                let (value, ty) = self.expression(operand, &frame, &mut out)?;
+                if ty != c::Type::Str {
+                    return Err("functional borrowed text operation requires Str".into());
+                }
+                let operation = match tag {
+                    "str_is_empty" => c::Operation::StrIsEmpty(value),
+                    "string_from_str" => c::Operation::StringFromStr(value),
+                    _ => c::Operation::StrTrim(value),
+                };
+                let result = self.push(&mut out, operation);
+                self.finish_value(index, result, &frame, exit)
+            }
             ("call", [name, arguments]) => {
                 let exit = mode.value()?;
                 let name = name.as_str().ok_or("expected functional callee name")?;
@@ -736,7 +750,7 @@ pub(crate) fn lower_program(bytes: &[u8], roots: &[String]) -> Result<crate::com
                 dependencies(body, remaining - 1, found)?;
             }
             ("loop", [_, _, _, body]) => dependencies(body, remaining - 1, found)?,
-            ("ret" | "done", [_])
+            ("ret" | "done" | "str_is_empty" | "string_from_str" | "str_trim", [_])
             | ("continue", [_])
             | ("add" | "sub" | "byte_slice_get", [_, _])
             | ("panic" | "assert_fail", []) => {}

@@ -1,4 +1,6 @@
-import Aeneas
+module
+public import Aeneas
+@[expose] public section
 
 namespace AeneasBorrowedText
 open Aeneas.Std
@@ -26,6 +28,33 @@ theorem toStr_values (text : String) (bound : text.toByteArray.size ≤ U32.max)
       text.toByteArray.toList.map UInt8.toNat := by
   rw [Aeneas.Std.toStr, Slice.from_val, List.map_map]
   rfl
+
+def isEmpty (view : Str) : Result Bool :=
+  .ok (view.val.isEmpty)
+
+def toOwned (view : Str) : Result String :=
+  match decode view with
+  | some text => .ok text
+  | none => .fail .undef
+
+-- Rust char::is_whitespace uses Unicode White_Space, including NEL and
+-- excluding the BOM. Compare code points explicitly to keep the model pinned.
+def whitespace (c : Char) : Bool :=
+  let n := c.toNat
+  (9 ≤ n && n ≤ 13) || n == 32 || n == 133 || n == 160 || n == 5760 ||
+  (8192 ≤ n && n ≤ 8202) || n == 8232 || n == 8233 || n == 8239 ||
+  n == 8287 || n == 12288
+
+def trimString (text : String) : String :=
+  String.ofList ((text.toList.dropWhile whitespace).reverse.dropWhile whitespace).reverse
+
+def trim (view : Str) : Result Str := do
+  let text ← toOwned view
+  let result := trimString text
+  if bound : result.toByteArray.size ≤ U32.max then
+    .ok (Aeneas.Std.toStr result bound)
+  else
+    .fail .undef
 
 end AeneasBorrowedText
 

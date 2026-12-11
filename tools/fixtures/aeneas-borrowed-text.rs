@@ -27,3 +27,19 @@ pub fn set_value(state: &mut State, value: u32) -> bool {
     state.value = value;
     true
 }
+
+pub fn is_empty(input: &str) -> bool {
+    input.is_empty()
+}
+
+pub fn copy_text(input: &str) -> String {
+    String::from(input)
+}
+
+pub fn trimmed(input: &str) -> String {
+    String::from(input.trim())
+}
+
+pub fn trimmed_empty(input: &str) -> bool {
+    input.trim().is_empty()
+}

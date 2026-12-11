@@ -222,6 +222,14 @@ private def uncurryApplication (e : Expr) : Option Expr :=
     some (mkApp2 args[3]! (mkProj ``Prod 0 args[4]!) (mkProj ``Prod 1 args[4]!)).headBeta
   else none
 
+private def borrowedTextCall (callee : Name) : MetaM (Option TextOp) := do
+  let value := (← getConstInfo callee).value?.map Expr.consumeMData
+  let pointsTo (builtin : Name) := callee == builtin || value == some (mkConst builtin)
+  if pointsTo ``AeneasBorrowedText.isEmpty then return some .isEmpty
+  if pointsTo ``AeneasBorrowedText.toOwned then return some .toOwned
+  if pointsTo ``AeneasBorrowedText.trim then return some .trim
+  return none
+
 mutual
 private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fuel : Nat) (e : Expr) (expected : Option Scalar := none) : ExportM ScalarExpr := do
   if fuel == 0 then throwError "scalar expression depth exceeded"
@@ -498,8 +506,19 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     let right ← expression ctx fuel a[5]!
     return if head e ``HAdd.hAdd 6 then .add left right else .sub left right
   if head e ``Aeneas.Std.Result.fail 2 && a[1]! == mkConst ``Aeneas.Std.Error.panic then return .panic
+  if (← read).borrowedText && a.size == 1 then
+    if let .const callee [] := e.getAppFn then
+      if let some op ← borrowedTextCall callee then
+        let operand ← expression ctx fuel a[0]! (some .str)
+        unless (← operandType ctx operand) == .str && expected == some op.result do
+          throwError "functional borrowed text operation type mismatch"
+        return .text op operand
   if calls then
-    let .const callee [] := e.getAppFn | throwError "expected monomorphic direct functional call"
+    let .const callee [] := e.getAppFn | do
+      if (← read).borrowedText then
+        if let .const called _ := e.getAppFn then
+          throwError "expected monomorphic direct functional call: {called}"
+      throwError "expected monomorphic direct functional call"
     let mut signature := (← getConstInfo callee).type
     let mut arguments := []
     for arg in a do
@@ -539,6 +558,11 @@ private def termExpr : ScalarExpr → String
   | .not a => s!"(.not {termExpr a})"
   | .record id fields => s!"(.record {id} [" ++ String.intercalate "," (fields.map termExpr) ++ "])"
   | .field id index base => s!"(.field {id} {index} {termExpr base})"
+private def textOpTerm : TextOp → String
+  | .isEmpty => ".isEmpty"
+  | .toOwned => ".toOwned"
+  | .trim => ".trim"
+
 private def termCondition : Condition → String
   | .atom a => s!"(.atom {termExpr a})"
   | .less a b => s!"(.less {termExpr a} {termExpr b})"
@@ -549,6 +573,7 @@ private def term : Tree → String
   | .ret a => s!"(.ret {termExpr a})"
   | .add a b => s!"(.add {termExpr a} {termExpr b})"
   | .sub a b => s!"(.sub {termExpr a} {termExpr b})"
+  | .text op operand => s!"(.text {textOpTerm op} {termExpr operand})"
   | .byteSliceGet slice index => s!"(.byteSliceGet {termExpr slice} {termExpr index})"
   | .branch c y n => s!"(.branch {termCondition c} {term y} {term n})"
   | .bind ty value body => s!"(.bind {typeTerm ty} {term value} {term body})"
@@ -838,6 +863,7 @@ private structure ClosedDeclaration where
   tree : Tree
   equation : Name
   matchers : List Name
+  textCalls : List Name
   loopInfo : Option SourceLoopProof
 
 -- Decode only exact aggregate layouts when resolving actual source calls.
@@ -956,6 +982,7 @@ private partial def bytesTree (tree : Tree) : StateM EncodingState String := do
     | .ret e => pure ("encode_ret_bytes", [← bytesExpr e])
     | .add a b => pure ("encode_add_bytes", [← bytesExpr a, ← bytesExpr b])
     | .sub a b => pure ("encode_sub_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .text _ operand => pure ("encode_text_bytes", [← bytesExpr operand])
     | .byteSliceGet slice index => pure ("encode_byteSliceGet_bytes", [← bytesExpr slice, ← bytesExpr index])
     | .branch condition yes no => pure ("encode_branch_bytes", [← bytesCondition condition, ← bytesTree yes, ← bytesTree no])
     | .bind _ value body => pure ("encode_bind_bytes", [← bytesTree value, ← bytesTree body])
@@ -1095,9 +1122,13 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       unless ← isDefEq (← inferType body) info.type do throwError "source unfolding signature mismatch"
       let (params,result,tree,loopInfo) ← declarationWithLoops moduleText.toName body info.type
       let mut matchers := []
+      let mut textCalls := []
       for used in body.getUsedConstants do
         if (← getMatcherInfo? used).isSome then matchers := matchers ++ [used]
-      entries := entries ++ [⟨callee.toString, params, result, tree, eqn, matchers, loopInfo⟩]
+        if borrowedText && (← borrowedTextCall used).isSome then
+          unless validName used.toString do throwError "invalid borrowed text source name"
+          textCalls := textCalls ++ [used]
+      entries := entries ++ [⟨callee.toString, params, result, tree, eqn, matchers, textCalls, loopInfo⟩]
       for dependency in callees tree do
         unless validName dependency do throwError "invalid functional callee callee"
         unless pending.contains dependency do pending := pending ++ [dependency]
@@ -1157,9 +1188,12 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     let decodedSource := "_root_." ++ entry.callee ++ " " ++ String.intercalate " " (patterns.map Prod.snd)
     resolver := resolver ++ "  | " ++ reprStr entry.callee ++ ", [" ++ String.intercalate "," (patterns.map Prod.fst) ++
       "] => do return " ++ valueCtor entry.result ++ " (← " ++ decodedSource ++ ")\n"
+    let textAliases := entry.textCalls.filterMap fun aliasDecl =>
+      if aliasDecl.getPrefix.toString == "AeneasBorrowedText" then none else some ("_root_." ++ aliasDecl.toString)
     let simps := [program,"calls","evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue",
       "Aeneas.Std.lift","massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.u8_cases","AeneasScalar.unit_eta"] ++
       codecNames ++
+      (if entry.textCalls.isEmpty then [] else "evalText" :: textAliases) ++
       (if records.any (·.product) then ["Aeneas.Std.uncurry"] else []) ++ ["List.mapM", "List.mapM.loop"]
     proofs := proofs ++ "theorem callee_eq" ++ toString i ++ " " ++ String.intercalate " " binders ++
       " : calls " ++ reprStr entry.callee ++ " [" ++ String.intercalate "," values ++

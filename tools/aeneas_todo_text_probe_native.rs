@@ -6,7 +6,33 @@ mod text;
 #[path = "../src/todo.rs"]
 mod todo;
 
+fn text_rows() {
+    use std::io::BufRead;
+    for line in std::io::stdin().lock().lines() {
+        let line = line.unwrap();
+        let bytes = (0..line.len())
+            .step_by(2)
+            .map(|offset| u8::from_str_radix(&line[offset..offset + 2], 16).unwrap())
+            .collect::<Vec<_>>();
+        let input = std::str::from_utf8(&bytes).unwrap();
+        let hex =
+            |text: String| -> String { text.bytes().map(|byte| format!("{byte:02x}")).collect() };
+        println!(
+            "{}|{}|{}|{}|{}",
+            text::ignore_str(input),
+            text::is_empty(input),
+            hex(text::copy_text(input)),
+            hex(text::trimmed(input)),
+            text::trimmed_empty(input)
+        );
+    }
+}
+
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--text-rows") {
+        text_rows();
+        return;
+    }
     let cases = [
         ("", None),
         (" \t\n\r\u{b}\u{c}\u{85}\u{a0}\u{3000}", None),
