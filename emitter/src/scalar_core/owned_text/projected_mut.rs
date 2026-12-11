@@ -7,6 +7,7 @@ use crate::scalar_core::{local_place_occurrences, promoted_str, wire_drop};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
+pub(crate) mod change_click;
 pub(crate) mod hash_change;
 pub(crate) mod schedule;
 pub(crate) mod submit;
