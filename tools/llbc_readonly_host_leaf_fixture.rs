@@ -7,6 +7,8 @@ unsafe extern "Rust" {
     safe fn read_key(raw: u32) -> u32;
     safe fn host_pair(parent: u32, child: u32);
     safe fn host_insert(parent: u32, child: u32, marker: u32);
+    safe fn set_pair(raw: u32, name: &str, value: &str);
+    safe fn set_flag(raw: u32, value: bool);
 }
 
 pub struct Handle {
@@ -36,6 +38,14 @@ impl Handle {
     pub fn two_text_sources(&self, text: &'static str, other: &str) {
         emit_text(self.raw, text);
         let _ = other;
+    }
+
+    pub fn forward_text_pair(&self, name: &str, value: &str) {
+        set_pair(self.raw, name, value);
+    }
+
+    pub fn forward_flag(&self, value: bool) {
+        set_flag(self.raw, value);
     }
 
     pub fn subscribe(&self, topic: &str, code: u32) -> Subscription {

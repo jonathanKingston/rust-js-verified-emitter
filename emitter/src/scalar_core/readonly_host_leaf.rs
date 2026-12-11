@@ -56,6 +56,7 @@ impl Leaf {
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 enum Base {
     U32,
+    Bool,
     Unit(l::Id),
     Str(l::Id),
     Record(l::Id),
@@ -98,6 +99,7 @@ fn shape(ty: &l::Type) -> Result<Type> {
         l::Type::Scalar(l::Scalar::Integer(l::IntegerType::Unsigned(width))) if width == "U32" => {
             Base::U32
         }
+        l::Type::Scalar(l::Scalar::Bool) => Base::Bool,
         l::Type::Adt(adt)
             if adt.generics.len() == 4
                 && ["regions", "types", "const_generics", "trait_refs"]
@@ -117,6 +119,7 @@ fn shape(ty: &l::Type) -> Result<Type> {
 }
 
 const U32: Type = Type::Value(Base::U32);
+const BOOL: Type = Type::Value(Base::Bool);
 
 fn check_binders(decl: &l::Declaration, count: usize) -> Result<()> {
     if decl.generics.len() != 6
@@ -193,7 +196,11 @@ fn raw_u32() -> Value {
 }
 
 pub(super) fn copy_u32(source: &l::Source) -> Result<Value> {
-    let wrong = || "readonly leaf requires exact primitive u32 Copy provenance".to_owned();
+    primitive_copy(source, raw_u32(), "u32")
+}
+
+fn primitive_copy(source: &l::Source, ty: Value, name: &str) -> Result<Value> {
+    let wrong = || format!("readonly leaf requires exact primitive {name} Copy provenance");
     let mut traits = source
         .translated
         .trait_decls
@@ -212,7 +219,7 @@ pub(super) fn copy_u32(source: &l::Source) -> Result<Value> {
     let trait_id = traits.next().ok_or_else(wrong)?.def_id;
     let args =
         |types: Value| json!({"regions":[],"types":types,"const_generics":[],"trait_refs":[]});
-    let self_args = json!({"id":trait_id,"generics":args(json!([raw_u32()]))});
+    let self_args = json!({"id":trait_id,"generics":args(json!([ty]))});
     let implementations = source.translated.trait_impls.as_deref().ok_or_else(wrong)?;
     let mut matching = implementations
         .iter()
@@ -299,6 +306,7 @@ impl Locals<'_> {
 fn prepared_input(
     locals: &Locals<'_>,
     copy: &Value,
+    copy_bool: Option<&Value>,
     temporary: Type,
     value: &l::Rvalue,
     raw: &Value,
@@ -347,6 +355,18 @@ fn prepared_input(
                 }
             })
         }
+        l::Rvalue::Use(l::Operand::Copy(place, _), flag)
+            if temporary == BOOL && shape(place.ty.get())? == BOOL =>
+        {
+            if flag != "Yes" || copy_bool != Some(&raw["Use"][0]["Copy"][1]) {
+                return Err("readonly leaf requires exact primitive bool Copy operand".into());
+            }
+            let id = local(place).ok_or_else(wrong)?;
+            if locals.type_for_argument(id) != Some(BOOL) {
+                return Err(wrong());
+            }
+            Ok(Input::Argument(id - 1))
+        }
         l::Rvalue::Ref(borrow) => {
             let base = promoted_str::reborrow(borrow)?;
             let id = local(base).ok_or_else(wrong)?;
@@ -377,6 +397,46 @@ fn argument_tail(statements: &[l::Statement], count: usize, unwind: bool) -> boo
             (l::StatementKind::UnwindResume, true) | (l::StatementKind::Return, false))
 }
 
+fn check_text_pair(
+    locals: &Locals<'_>,
+    call: &l::CallStatement,
+    inputs: &[Input],
+    temporaries: &[l::Id],
+) -> Result<()> {
+    let (
+        [
+            Input::ReceiverField(_),
+            Input::Argument(1),
+            Input::Argument(2),
+        ],
+        [_, left, right],
+    ) = (inputs, temporaries)
+    else {
+        return Err("readonly leaf must forward both text inputs in formal order".into());
+    };
+    // Keep the pinned source's distinct formal, reborrow and host regions.
+    // The individual fat-pointer witness checks the source of both parts.
+    let l::Function::Regular(target) = &call.call.func;
+    let regions = [1, 2, 3, *left, *right]
+        .into_iter()
+        .map(|id| match locals.types.get(&id) {
+            Some(Type::Shared(_, Region::Body(region))) => Some(*region),
+            _ => None,
+        })
+        .chain(
+            target.generics["regions"]
+                .iter()
+                .map(|region| region["Body"].as_u64()),
+        )
+        .collect::<Option<Vec<_>>>();
+    if regions.is_none_or(|regions| {
+        regions.len() != 7 || regions.windows(2).any(|pair| pair[0] >= pair[1])
+    }) {
+        return Err("readonly leaf text pair requires distinct ordered regions".into());
+    }
+    Ok(())
+}
+
 pub(crate) fn check(
     source: &l::Source,
     declaration: &l::Declaration,
@@ -393,6 +453,11 @@ pub(crate) fn check(
         return Err("readonly leaf requires its shared record receiver".into());
     };
     let receiver_fields = closed_scalar_product(source, receiver)?;
+    let text_pair = matches!(head.inputs.as_slice(), [_, left, right] if
+        [left, right].into_iter().all(|argument|
+            matches!(shape(argument.get()), Ok(Type::Shared(Base::Str(_), Region::Free(_))))));
+    let boolean_input =
+        matches!(head.inputs.as_slice(), [_, flag] if shape(flag.get()) == Ok(BOOL));
     let forward_handles = head.inputs.iter().skip(1).any(|argument| {
         matches!(argument.get(), l::Type::Ref(_, referent, l::Mutability::Shared)
             if matches!(referent.get(), l::Type::Adt(adt) if adt.builtin.is_none()))
@@ -469,6 +534,7 @@ pub(crate) fn check(
             }
             _ if forward_handles => false,
             (U32, Some(U32)) => true,
+            (BOOL, Some(BOOL)) if boolean_input => true,
             (
                 Type::Shared(base, Region::Free(region)),
                 Some(Type::Shared(actual, Region::Body(_))),
@@ -491,6 +557,7 @@ pub(crate) fn check(
         }
         if matches!(declared, Type::Shared(Base::Str(_), _))
             && std::mem::replace(&mut has_text, true)
+            && !text_pair
         {
             return Err("readonly leaf allows at most one shared string argument".into());
         }
@@ -502,6 +569,9 @@ pub(crate) fn check(
     }
     if forward_handles && !matches!(result, Type::Value(Base::Unit(_))) {
         return Err("readonly leaf forwarding shared handles requires a unit result".into());
+    }
+    if (text_pair || boolean_input) && !matches!(result, Type::Value(Base::Unit(_))) {
+        return Err("readonly leaf forwarding a text pair or bool requires a unit result".into());
     }
     match result {
         Type::Value(Base::Unit(_) | Base::U32 | Base::OptionalRecord(_)) => {}
@@ -595,6 +665,9 @@ pub(crate) fn check(
     }
 
     let copy = copy_u32(source)?;
+    let copy_bool = boolean_input
+        .then(|| primitive_copy(source, json!({"Untagged":{"Scalar":"Bool"}}), "bool"))
+        .transpose()?;
     let mut arguments = Vec::new();
     let mut temporaries = Vec::new();
     let mut host_region = 0;
@@ -624,6 +697,7 @@ pub(crate) fn check(
         }
         match (shape(host_signature.inputs[index].get())?, prepared) {
             (U32, U32) => {}
+            (BOOL, BOOL) if boolean_input => {}
             (
                 Type::Shared(Base::Str(a), Region::Free(region)),
                 Type::Shared(Base::Str(b), Region::Body(_)),
@@ -638,7 +712,14 @@ pub(crate) fn check(
             }
         }
         let raw_value = &raw_statements[prep_start + 1 + index * 2]["kind"]["Assign"][1];
-        let input = prepared_input(&locals, &copy, prepared, value, raw_value)?;
+        let input = prepared_input(
+            &locals,
+            &copy,
+            copy_bool.as_ref(),
+            prepared,
+            value,
+            raw_value,
+        )?;
         if forward_handles {
             let expected = if index == 0 {
                 Input::ReceiverField(0)
@@ -670,6 +751,17 @@ pub(crate) fn check(
     if !close.iter().zip(temporaries.iter().rev()).all(|(statement, id)|
         matches!(statement.kind, l::StatementKind::StorageDead(found) if found == *id)) {
         return Err("readonly leaf host argument scope escapes its call".into());
+    }
+    if text_pair {
+        check_text_pair(&locals, call, &arguments, &temporaries)?;
+    }
+    if boolean_input
+        && !matches!(
+            arguments.as_slice(),
+            [Input::ReceiverField(_), Input::Argument(1)]
+        )
+    {
+        return Err("readonly leaf must forward its receiver field before the bool input".into());
     }
     let (tail, result_witness) = match (result, host_result, result_tail) {
         (U32, U32, tail) if *host_out == 0 => (tail, Output::ScalarU32),
