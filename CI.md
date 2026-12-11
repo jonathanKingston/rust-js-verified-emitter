@@ -33,6 +33,9 @@ repeatable verification recipe, not a hermetic or bit-reproducible OS image.
 
 ## Checks retained
 
+- `tools/js_core_fuzz.mjs` compares the shared JavaScript specification
+  (`proof/JsCore.lean`) with Node on 3,000 random programs, the shipped counter
+  and scanner modules and 42 programs it must reject.
 - The pinned `rustfmt` and Clippy check the counter crate, emitter, both browser
   crates, the isolated Oxc/Core IR/JS backend crates, and the standalone host and
   scanner. Clippy treats warnings as errors
