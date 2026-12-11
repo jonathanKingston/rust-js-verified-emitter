@@ -126,6 +126,19 @@ try {
   equal(saved.next_id, 3);
   equal(saved.tasks[0].completed, true);
   equal(saved.tasks[1].title, "Saved on blur");
+  // Rust writes the same text as JSON.stringify.
+  equal(localStorage.getItem(storageKey), JSON.stringify(saved));
+
+  // Rust reads back escaped titles that JSON.stringify writes.
+  const escaped = { ...saved, tasks: [{ ...saved.tasks[0], title: 'q"\\ \u0001\t🦀' }, saved.tasks[1]] };
+  localStorage.setItem(storageKey, JSON.stringify(escaped));
+  frame.remove();
+  frame = await loadApp("#/completed");
+  equal($(".todo-list label").textContent, escaped.tasks[0].title);
+  equal(localStorage.getItem(storageKey), JSON.stringify(escaped));
+  localStorage.setItem(storageKey, JSON.stringify(saved));
+  frame.remove();
+  frame = await loadApp("#/completed");
 
   $(".toggle-all").click();
   equal(rows(), "Edited 🦀|Saved on blur");
@@ -162,14 +175,17 @@ try {
     JSON.stringify({ ...saved, tasks: null }),
     JSON.stringify({ ...saved, version: 2 }),
     JSON.stringify({ ...saved, tasks: [saved.tasks[0], saved.tasks[0]] }),
+    // Valid JSON in another spelling than JSON.stringify's.
+    JSON.stringify(saved, null, 1),
   ]) {
     localStorage.setItem(storageKey, invalid);
     frame.remove();
     frame = await loadApp();
     equal($("#main").hidden, true);
   }
+  // A full quota reaches Rust as Err(DomError) and the session keeps working.
   frame.contentWindow.Storage.prototype.setItem = () => {
-    throw new Error("Storage unavailable");
+    throw new frame.contentWindow.DOMException("Storage full", "QuotaExceededError");
   };
   add("Still works");
   equal(rows(), "Still works");
