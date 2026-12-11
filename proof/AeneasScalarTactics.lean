@@ -31,6 +31,23 @@ elab "scalar_finish" "[" decls:ident,* "]" : tactic => do
         unless remaining.isEmpty do throwError "unresolved scalar equivalence"
   setGoals []
 
+/- Source matches on an option returned by a call are split only after both
+sides bind the same source computation. Each case is closed by the same
+simplification; proof construction only, every resulting term is kernel checked. -/
+elab "scalar_option_finish" "[" decls:ident,* "]" : tactic => do
+  evalTactic (← `(tactic| simp [$[$decls:ident],*, AeneasPredicate.or_branch, AeneasPredicate.and_branch, AeneasPredicate.bool_false_branch]))
+  evalTactic (← `(tactic| all_goals repeat (
+    refine congrArg (Aeneas.Std.bind _) (funext fun optionValue => ?_)
+    cases optionValue using Option.casesOn <;>
+      try simp [$[$decls:ident],*, AeneasPredicate.or_branch, AeneasPredicate.and_branch, AeneasPredicate.bool_false_branch])))
+  for goal in ← getGoals do
+    goal.withContext do
+      try goal.refl
+      catch _ =>
+        let remaining ← goal.apply (mkConst ``Iff.rfl)
+        unless remaining.isEmpty do throwError "unresolved scalar option equivalence"
+  setGoals []
+
 /- Discover auxiliary names from the elaborated declaration rather than baking
 compiler-generated spellings into certificates. Delta expansion changes only
 by definitional equality; the kernel checks the resulting proof term. -/

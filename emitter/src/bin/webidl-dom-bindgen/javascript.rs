@@ -34,6 +34,7 @@ const CAPABILITIES: &[&str] = &[
     "attempt",
     "eventClosest",
     "keyboardRead",
+    "mouseRead",
     "eventCast",
     "eventRead",
     "eventElement",
@@ -309,7 +310,12 @@ fn lower(
             )
         }
         Plan::EventCast(interface) => {
-            if binding.result != Rust::MaybeKeyboardEvent || binding.throws {
+            let handle = match interface {
+                "KeyboardEvent" => Rust::MaybeKeyboardEvent,
+                "MouseEvent" => Rust::MaybeMouseEvent,
+                _ => return Err(format!("{interface} has no js-dom handle type")),
+            };
+            if binding.result != handle || binding.throws {
                 return Err("event casts return an optional event handle".into());
             }
             call(caps, "eventCast", vec![local(0), Expr::string(interface)])
@@ -322,6 +328,28 @@ fn lower(
                 "keyboardRead",
                 vec![local(0), Expr::string(member)],
                 None,
+            )
+        }
+        Plan::MouseRead(name, truncate) => {
+            if truncate && binding.result != Rust::I32 {
+                return Err("a truncated mouse read projects only to i32".into());
+            }
+            let expected = if truncate {
+                Value::UnrestrictedDouble
+            } else {
+                result_type(binding.result)?
+            };
+            // Browsers that ship fractional pointer coordinates return them
+            // even where the IDL says `long`, so every i32 read is truncated
+            // as a Wasm i32 import would be.
+            let lift = (binding.result == Rust::I32).then_some("int32");
+            let member = read(idl, "MouseEvent", name, &expected)?;
+            emit(
+                caps,
+                binding,
+                "mouseRead",
+                vec![local(0), Expr::string(member)],
+                lift,
             )
         }
         Plan::EventMethod(name) => {

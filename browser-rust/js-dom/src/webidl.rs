@@ -119,11 +119,26 @@ unsafe extern "Rust" {
     safe fn dom_target(event: u32) -> u32;
     safe fn dom_current_target(event: u32) -> u32;
     safe fn dom_hash() -> Result<String, DomError>;
+    safe fn dom_mouse_screen_x(event: u32) -> i32;
+    safe fn dom_mouse_screen_y(event: u32) -> i32;
+    safe fn dom_mouse_client_x(event: u32) -> i32;
+    safe fn dom_mouse_client_y(event: u32) -> i32;
+    safe fn dom_mouse_x(event: u32) -> i32;
+    safe fn dom_mouse_y(event: u32) -> i32;
+    safe fn dom_mouse_page_x(event: u32) -> i32;
+    safe fn dom_mouse_page_y(event: u32) -> i32;
+    safe fn dom_mouse_offset_x(event: u32) -> i32;
+    safe fn dom_mouse_offset_y(event: u32) -> i32;
+    safe fn dom_mouse_ctrl_key(event: u32) -> bool;
+    safe fn dom_mouse_shift_key(event: u32) -> bool;
+    safe fn dom_mouse_alt_key(event: u32) -> bool;
+    safe fn dom_mouse_meta_key(event: u32) -> bool;
     safe fn dom_local_storage() -> Result<u32, DomError>;
     safe fn dom_storage_get_item(storage: u32, key: &str) -> Result<Option<String>, DomError>;
     safe fn dom_storage_set_item(storage: u32, key: &str, value: &str) -> Result<(), DomError>;
     safe fn dom_storage_remove_item(storage: u32, key: &str) -> Result<(), DomError>;
     safe fn dom_keyboard_event(event: u32) -> u32;
+    safe fn dom_mouse_event(event: u32) -> u32;
     safe fn dom_text_eq(left: &str, right: &str) -> bool;
     safe fn dom_add_event_listener(node: u32, type_: &str, listener: u32) -> Result<(), DomError>;
     safe fn dom_add_event_listener_with_options(node: u32, type_: &str, listener: u32, options_capture: u32, options_once: u32, options_passive: u32) -> Result<(), DomError>;
@@ -546,6 +561,10 @@ impl Event {
     pub fn dyn_ref_keyboard_event(&self) -> Option<KeyboardEvent> {
         optional_keyboard_event(dom_keyboard_event(self.raw))
     }
+
+    pub fn dyn_ref_mouse_event(&self) -> Option<MouseEvent> {
+        optional_mouse_event(dom_mouse_event(self.raw))
+    }
 }
 
 impl Window {
@@ -613,6 +632,64 @@ impl KeyboardEvent {
 
     pub fn meta_key(&self) -> bool {
         dom_meta_key(self.raw)
+    }
+}
+
+impl MouseEvent {
+    pub fn screen_x(&self) -> i32 {
+        dom_mouse_screen_x(self.raw)
+    }
+
+    pub fn screen_y(&self) -> i32 {
+        dom_mouse_screen_y(self.raw)
+    }
+
+    pub fn client_x(&self) -> i32 {
+        dom_mouse_client_x(self.raw)
+    }
+
+    pub fn client_y(&self) -> i32 {
+        dom_mouse_client_y(self.raw)
+    }
+
+    pub fn x(&self) -> i32 {
+        dom_mouse_x(self.raw)
+    }
+
+    pub fn y(&self) -> i32 {
+        dom_mouse_y(self.raw)
+    }
+
+    pub fn page_x(&self) -> i32 {
+        dom_mouse_page_x(self.raw)
+    }
+
+    pub fn page_y(&self) -> i32 {
+        dom_mouse_page_y(self.raw)
+    }
+
+    pub fn offset_x(&self) -> i32 {
+        dom_mouse_offset_x(self.raw)
+    }
+
+    pub fn offset_y(&self) -> i32 {
+        dom_mouse_offset_y(self.raw)
+    }
+
+    pub fn ctrl_key(&self) -> bool {
+        dom_mouse_ctrl_key(self.raw)
+    }
+
+    pub fn shift_key(&self) -> bool {
+        dom_mouse_shift_key(self.raw)
+    }
+
+    pub fn alt_key(&self) -> bool {
+        dom_mouse_alt_key(self.raw)
+    }
+
+    pub fn meta_key(&self) -> bool {
+        dom_mouse_meta_key(self.raw)
     }
 }
 

@@ -126,6 +126,19 @@ try {
   equal(saved.next_id, 3);
   equal(saved.tasks[0].completed, true);
   equal(saved.tasks[1].title, "Saved on blur");
+  // Rust writes the same text as JSON.stringify.
+  equal(localStorage.getItem(storageKey), JSON.stringify(saved));
+
+  // Rust reads back escaped titles that JSON.stringify writes.
+  const escaped = { ...saved, tasks: [{ ...saved.tasks[0], title: 'q"\\ \u0001\t🦀' }, saved.tasks[1]] };
+  localStorage.setItem(storageKey, JSON.stringify(escaped));
+  frame.remove();
+  frame = await loadApp("#/completed");
+  equal($(".todo-list label").textContent, escaped.tasks[0].title);
+  equal(localStorage.getItem(storageKey), JSON.stringify(escaped));
+  localStorage.setItem(storageKey, JSON.stringify(saved));
+  frame.remove();
+  frame = await loadApp("#/completed");
 
   $(".toggle-all").click();
   equal(rows(), "Edited 🦀|Saved on blur");
@@ -162,14 +175,17 @@ try {
     JSON.stringify({ ...saved, tasks: null }),
     JSON.stringify({ ...saved, version: 2 }),
     JSON.stringify({ ...saved, tasks: [saved.tasks[0], saved.tasks[0]] }),
+    // Valid JSON in another spelling than JSON.stringify's.
+    JSON.stringify(saved, null, 1),
   ]) {
     localStorage.setItem(storageKey, invalid);
     frame.remove();
     frame = await loadApp();
     equal($("#main").hidden, true);
   }
+  // A full quota reaches Rust as Err(DomError) and the session keeps working.
   frame.contentWindow.Storage.prototype.setItem = () => {
-    throw new Error("Storage unavailable");
+    throw new frame.contentWindow.DOMException("Storage full", "QuotaExceededError");
   };
   add("Still works");
   equal(rows(), "Still works");
@@ -562,6 +578,7 @@ try {
   const onKey = (state, { raw: event }) => {
     delivered.push(`key:${state.name}`);
     equal(dom.dom_keyboard_event(event), event);
+    equal(dom.dom_mouse_event(event), 0);
     equal(dom.dom_key(event), "Ω");
     equal(dom.dom_code(event), "KeyW");
     equal(dom.dom_repeat(event), true);
@@ -589,6 +606,7 @@ try {
     delivered.push(`window:${state.name}`);
     equal(ok(dom.dom_closest(event, "#idl-fixture")), 0);
     equal(dom.dom_keyboard_event(event), 0);
+    equal(dom.dom_mouse_event(event), 0);
     equal(dom.dom_bubbles(event), false);
     equal(dom.dom_cancelable(event), false);
     equal(dom.dom_event_type(event), "js-dom-test");
@@ -692,6 +710,41 @@ try {
   }
   equal(JSON.stringify(scrolled),
     '[null,false,{"behavior":"smooth","block":"center"},{"inline":"nearest","container":"all"}]');
+  // A MouseEvent cast and its coordinates: web-sys keeps `long` coordinates,
+  // so every one reads as the event's value truncated to i32.
+  const mice = [];
+  let clicks = 0;
+  const onClick = (state, { raw: event }) => {
+    clicks += 1;
+    const native = mice[mice.length - 1];
+    equal(dom.dom_mouse_event(event), event);
+    equal(dom.dom_keyboard_event(event), 0);
+    for (const [name, member] of [["screen_x", "screenX"], ["screen_y", "screenY"],
+      ["client_x", "clientX"], ["client_y", "clientY"], ["x", "x"], ["y", "y"],
+      ["page_x", "pageX"], ["page_y", "pageY"], ["offset_x", "offsetX"], ["offset_y", "offsetY"]]) {
+      equal(dom[`dom_mouse_${name}`](event), native[member] | 0);
+    }
+    for (const name of ["ctrl", "shift", "alt", "meta"]) {
+      equal(dom[`dom_mouse_${name}_key`](event), native[`${name}Key`]);
+    }
+  };
+  const stopMouse = start(() => {
+    const click = dom.dom_event_function(onClick);
+    ok(dom.dom_add_event_listener(ok(dom_query(0, "#idl-fixture")), "click", click.raw));
+    return {};
+  }, () => {});
+  const click = init => {
+    const event = new (init.pointer ? PointerEvent : MouseEvent)("click", { bubbles: true, ...init });
+    mice.push(event);
+    fixture.firstElementChild.dispatchEvent(event);
+  };
+  click({ clientX: 12, clientY: -4, screenX: 300, screenY: 7, ctrlKey: true, metaKey: true });
+  equal(mice[0].clientY, -4);
+  click({ pointer: true, clientX: 12.75, clientY: -3.5, shiftKey: true, altKey: true });
+  equal(clicks, 2);
+  stopMouse();
+  click({ clientX: 1 });
+  equal(clicks, 2);
 
   // Timers and animation frames run timer callbacks with the state, and
   // cleared handles never run. Headless virtual time does not reliably

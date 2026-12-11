@@ -196,6 +196,16 @@ def verify_signed_float(bundle, rust_env, temp):
     run(["node", "tools/signed_float.mjs", native, output])
 
 
+@timed("remainder, bitwise and shift scalars")
+def verify_bit_ops(bundle, rust_env, temp):
+    output = emit_fixture("bit_ops", bundle, rust_env, temp)
+    native = temp / "bit-ops-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/bit_ops_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/bit_ops.mjs", native, output])
+
+
 @timed("payload enums")
 def verify_payload_enum(bundle, rust_env, temp):
     output = emit_fixture("payload_enum", bundle, rust_env, temp)
@@ -464,6 +474,7 @@ def verify_todo(bundle, rust_env, temp):
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
          "tools/todo_native.rs", "-o", native], env=rust_env)
     llbc = extract_fixture("todo", bundle, rust_env, temp, ROOT / "src/todo.rs")
+    json_llbc = extract_fixture("todo_json_fixture", bundle, rust_env, temp)
     # All currently supported local-output modes, plus the actual shipped module.
     # New output modes should extend this matrix when they land.
     modules = [("shipped", ROOT / "dist/todo.mjs")]
@@ -487,6 +498,10 @@ def verify_todo(bundle, rust_env, temp):
             continue
         run(command)
         modules.append((name, module))
+        json_module = temp / f"todo-json-{name}.mjs"
+        run([ROOT / "target/emitter/debug/llbc-emit-js", json_llbc, json_module, bindings])
+        print(f"Checking todo snapshot JSON profile: {name}", flush=True)
+        run(["node", "tools/todo_json.mjs", json_module])
     for name, module in modules:
         print(f"Checking todo output profile: {name}", flush=True)
         run(["node", "tools/todo.mjs", native, module])
@@ -628,6 +643,7 @@ def verify_all(args):
             verify_calls(ROOT, bundle, native_env, temp)
         verify_branching(bundle, native_env, temp)
         verify_signed_float(bundle, native_env, temp)
+        verify_bit_ops(bundle, native_env, temp)
         verify_payload_enum(bundle, native_env, temp)
         verify_result_try(bundle, native_env, temp)
         verify_generics(bundle, native_env, temp)
@@ -642,7 +658,7 @@ def verify_all(args):
         verify_try_from_enum(bundle, native_env, temp)
         verify_dom_rust_types(native_env, temp)
         verify_todo(bundle, native_env, temp)
-        verify_rejection("unsupported", "remainder: unsupported rvalue: BinaryOp",
+        verify_rejection("unsupported", 'rotate: foreign Rust call "rotate_left"',
                          bundle, native_env, temp)
         verify_rejection("closure_callback",
                          "mount: closures are outside the subset; pass a named fn as a host callback",

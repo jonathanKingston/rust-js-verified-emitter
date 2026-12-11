@@ -6,6 +6,7 @@ open Aeneas Aeneas.Std
 inductive Scalar where
   | u32 | u8 | bool | unit | usize | bytes
   | record (id : Nat)
+  | option (payload : Scalar)
   deriving Repr, Inhabited, BEq
 inductive Value where
   | unit (value : Unit)
@@ -15,6 +16,8 @@ inductive Value where
   | record (id : Nat) (fields : List Value)
   | usize (value : Usize)
   | bytes (value : Slice U8)
+  | optNone
+  | optSome (value : Value)
 inductive ScalarExpr where
   | unit
   | param (index : Nat)
@@ -33,6 +36,8 @@ inductive ScalarExpr where
   | lessEqual (left right : ScalarExpr)
   | greaterEqual (left right : ScalarExpr)
   | byteSliceLength (slice : ScalarExpr)
+  | none (payload : Scalar)
+  | some (value : ScalarExpr)
   deriving Repr
 inductive Condition where
   | atom (value : ScalarExpr)
@@ -51,6 +56,8 @@ inductive Tree where
   | call (callee : String) (arguments : List ScalarExpr)
   | byteSliceGet (slice index : ScalarExpr)
   | loop (result : Scalar) (states : List Scalar) (initial : List ScalarExpr) (body : LoopStep)
+  -- The some arm binds the payload as the next local.
+  | matchOption (subject : ScalarExpr) (none some : Tree)
   deriving Repr
 inductive LoopStep where
   | cont (values : List ScalarExpr)
@@ -111,6 +118,8 @@ def evalExpr (params locals : List Value) : ScalarExpr → Option Value
   | .field id index base => match evalExpr params locals base with
       | some (.record tag fields) => if tag = id then fields[index]? else none
       | _ => none
+  | .none _ => some .optNone
+  | .some value => do return .optSome (← evalExpr params locals value)
 
 def evalCondition (params locals : List Value) : Condition → Option Bool
   | .atom a => match evalExpr params locals a with | some (.boolean b) => some b | _ => none
@@ -149,6 +158,10 @@ noncomputable def evalWith (params locals : List Value) : Tree → Result Value
   | .loop _ _ initial body => match evalArguments params locals initial with
       | some values => Aeneas.Std.loop (fun state => evalStepWith params (locals ++ state) body) values
       | none => .fail .undef
+  | .matchOption subject no yes => match evalExpr params locals subject with
+      | some .optNone => evalWith params locals no
+      | some (.optSome value) => evalWith params (locals ++ [value]) yes
+      | _ => .fail .undef
 noncomputable def evalStepWith (params locals : List Value) : LoopStep → Result (ControlFlow (List Value) Value)
   | .cont values => match evalArguments params locals values with
       | some values => .ok (.cont values) | none => .fail .undef
@@ -166,7 +179,15 @@ end
 
 noncomputable def eval (tree : Tree) (params : List Value) : Result Value := evalWith params [] tree
 
-def encodeScalar : Scalar → String | .unit => "\"unit\"" | .u8 => "\"u8\"" | .u32 => "\"u32\"" | .usize => "\"usize\"" | .bytes => "\"byte_slice\"" | .bool => "\"bool\"" | .record id => "{\"record\":" ++ toString id ++ "}"
+def encodeScalar : Scalar → String
+  | .unit => "\"unit\"" | .u8 => "\"u8\"" | .u32 => "\"u32\"" | .usize => "\"usize\"" | .bytes => "\"byte_slice\"" | .bool => "\"bool\""
+  | .record id => "{\"record\":" ++ toString id ++ "}"
+  | .option payload => "{\"option\":" ++ encodeScalar payload ++ "}"
+
+-- Source values of `Option T`, given the value codec of the payload.
+def encodeOption {α : Type} (payload : α → Value) : Option α → Value
+  | Option.none => .optNone
+  | Option.some value => .optSome (payload value)
 
 -- Untrusted executable encoder. The pinned Lean compiler cannot generate native
 -- code for a nested recursor directly. Every emitted artifact is separately
@@ -189,6 +210,8 @@ def encodeExprRuntime : ScalarExpr → String
   | .lessEqual a b => "[\"less_equal\"," ++ encodeExprRuntime a ++ "," ++ encodeExprRuntime b ++ "]"
   | .greaterEqual a b => "[\"greater_equal\"," ++ encodeExprRuntime a ++ "," ++ encodeExprRuntime b ++ "]"
   | .byteSliceLength slice => "[\"byte_slice_len\"," ++ encodeExprRuntime slice ++ "]"
+  | .none payload => "[\"none\"," ++ encodeScalar payload ++ "]"
+  | .some value => "[\"some\"," ++ encodeExprRuntime value ++ "]"
 
 -- Use the nested kernel recursor explicitly. Well-founded encoding through
 -- List.map changes definitional reduction and breaks existing rfl byte witnesses.
@@ -212,6 +235,8 @@ def encodeExpr : ScalarExpr → String :=
     (fun _ _ a b => "[\"less_equal\"," ++ a ++ "," ++ b ++ "]")
     (fun _ _ a b => "[\"greater_equal\"," ++ a ++ "," ++ b ++ "]")
     (fun _ slice => "[\"byte_slice_len\"," ++ slice ++ "]")
+    (fun payload => "[\"none\"," ++ encodeScalar payload ++ "]")
+    (fun _ value => "[\"some\"," ++ value ++ "]")
     [] (fun _ _ value rest => value :: rest)
 
 def encodeCondition : Condition → String
@@ -233,6 +258,7 @@ def encode : Tree → String
   | .loop result states initial body => "[\"loop\"," ++ encodeScalar result ++ ",[" ++
       String.intercalate "," (states.map encodeScalar) ++ "],[" ++
       String.intercalate "," (initial.map encodeExpr) ++ "]," ++ encodeStep body ++ "]"
+  | .matchOption subject no yes => "[\"match_option\"," ++ encodeExpr subject ++ "," ++ encode no ++ "," ++ encode yes ++ "]"
 def encodeStep : LoopStep → String
   | .cont values => "[\"continue\",[" ++ String.intercalate "," (values.map encodeExpr) ++ "]]"
   | .done value => "[\"done\"," ++ encodeExpr value ++ "]"
@@ -295,6 +321,17 @@ theorem record_equality_is_not_admitted (id other : Nat) (fields others : List V
 -- Unit-valued aliases may carry distinct nominal empty-record encodings.
 theorem unit_eta (value : Unit) : value = () := by cases value; rfl
 
+-- Option evaluator law: the some arm sees the payload as its next local.
+theorem match_encoded_option {α : Type} (params locals : List Value) (subject : ScalarExpr)
+    (codec : α → Value) (value : Option α) (no yes : Tree)
+    (evaluated : evalExpr params locals subject = some (encodeOption codec value)) :
+    evalWith params locals (.matchOption subject no yes) = match value with
+      | Option.none => evalWith params locals no
+      | Option.some payload => evalWith params (locals ++ [codec payload]) yes := by
+  cases value <;> simp [evalWith, evaluated, encodeOption]
+theorem option_equality_is_not_admitted (value : Value) :
+    equalValues .optNone value = none := by cases value <;> rfl
+
 theorem empty_tag_injective (a b : Nat) (equal : Value.record a [] = Value.record b []) : a = b := by
   cases equal
   rfl
@@ -319,5 +356,7 @@ end AeneasScalar
 #print axioms AeneasScalar.record_equality_is_not_admitted
 
 #print axioms AeneasScalar.unit_eta
+#print axioms AeneasScalar.match_encoded_option
+#print axioms AeneasScalar.option_equality_is_not_admitted
 
 #print axioms AeneasScalar.empty_tag_injective

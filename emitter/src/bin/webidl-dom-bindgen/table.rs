@@ -9,6 +9,7 @@ pub enum Target {
     Direct(Receiver),
     EventClosest,
     KeyboardEvent,
+    MouseEvent,
     Event,
     WindowLocation,
 }
@@ -19,6 +20,7 @@ impl Target {
             Self::Direct(receiver) => receiver.interface(),
             Self::EventClosest => "Element",
             Self::KeyboardEvent => "KeyboardEvent",
+            Self::MouseEvent => "MouseEvent",
             Self::Event => "Event",
             Self::WindowLocation => "Location",
         }
@@ -37,6 +39,7 @@ impl Target {
             Self::Direct(Receiver::DomRect) => (Scope::DomRect, Some("rect")),
             Self::Direct(_) => (Scope::Element, Some("node")),
             Self::KeyboardEvent => (Scope::KeyboardEvent, Some("event")),
+            Self::MouseEvent => (Scope::MouseEvent, Some("event")),
             _ => (Scope::Event, Some("event")),
         }
     }
@@ -68,6 +71,10 @@ impl Target {
                 _ => Plan::EventRead(member),
             }),
             (Self::KeyboardEvent, Access::Read) => Ok(Plan::KeyboardRead(member)),
+            (Self::MouseEvent, Access::Read) => Ok(Plan::MouseRead(
+                member,
+                matches!(policy.result, ResultPolicy::Int32),
+            )),
             (Self::WindowLocation, Access::Read) => Ok(Plan::Hash(member)),
             _ => Err(format!(
                 "unsupported dispatch for {}.{member}",
@@ -146,6 +153,7 @@ pub fn resolve_event_cast(idl: &Idl<'_>, interface: &'static str) -> Result<Bind
     }
     let result = match interface {
         "KeyboardEvent" => Rust::MaybeKeyboardEvent,
+        "MouseEvent" => Rust::MaybeMouseEvent,
         _ => return Err(format!("{interface} has no js-dom handle type")),
     };
     let name = snake_case(interface);

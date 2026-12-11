@@ -42,6 +42,12 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
       modify (·.push ⟨declName, ``Unit.unit, #[], true, true, false⟩)
       return .record records.size
   if e == mkConst ``Unit then return .unit
+  -- Concrete options carry only fixed-width or Boolean payloads.
+  if head e ``Option 1 then
+    let payload ← scalar e.getAppArgs[0]! (fuel-1)
+    unless payload == .u32 || payload == .u8 || payload == .bool do
+      throwError "unsupported option payload type"
+    return .option payload
   if ← isDefEq e (mkConst ``Aeneas.Std.U32) then return .u32
   if ← isDefEq e (mkConst ``Aeneas.Std.U8) then return .u8
   if ← isDefEq e (mkConst ``Bool) then return .bool
@@ -132,6 +138,8 @@ private def operandType (ctx : List (Option (ScalarExpr × Scalar))) (value : Sc
   | .byteLiteral _ => return .u8
   | .cast target _ => return target
   | .byteSliceLength _ => return .usize
+  | .none payload => return .option payload
+  | .some value => return .option (← operandType ctx value)
   | .boolean _ | .equal .. | .different .. | .less .. | .greater .. | .lessEqual .. | .greaterEqual .. | .not _ => return .bool
 
 -- Retain nominal/type reconstruction before admitting the two fixed widths.
@@ -179,6 +187,20 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
     if let some (.record id) := expected then
       if (← get)[id]!.erased then return .record id []
     return .unit
+  if head e ``Option.none 1 then
+    let ty ← scalar (mkApp (mkConst ``Option [.zero]) e.getAppArgs[0]!)
+    let .option payload := ty | throwError "expected option constructor type"
+    if let some expectedType := expected then
+      unless expectedType == ty do throwError "option expression type mismatch"
+    return .none payload
+  if head e ``Option.some 2 then
+    let .option payload ← scalar (mkApp (mkConst ``Option [.zero]) e.getAppArgs[0]!)
+      | throwError "expected option constructor type"
+    if let some expectedType := expected then
+      unless expectedType == .option payload do throwError "option expression type mismatch"
+    let value ← expression ctx (fuel-1) e.getAppArgs[1]! (some payload)
+    unless (← operandType ctx value) == payload do throwError "option payload type mismatch"
+    return .some value
   if e == mkConst ``Bool.true then return .boolean true
   if e == mkConst ``Bool.false then return .boolean false
   if head e ``Aeneas.Std.U8.ofNat 2 then
@@ -336,6 +358,36 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
       (← reify ctx locals (fuel-1) a[3]! returning calls expected)
       (← reify ctx locals (fuel-1) a[4]! returning calls expected)
   if let some matcher ← matchMatcherApp? e then
+    let info ← getConstInfo matcher.matcherName
+    if let .forallE _ _ (.forallE _ discrType _ _) _ := info.type then
+      if head discrType ``Option 1 then
+        unless matcher.numParams == 0 && matcher.numDiscrs == 1 && matcher.remaining.size == 0 && matcher.alts.size == 2 do
+          throwError "unsupported option matcher shape"
+        let .option payload ← scalar discrType | throwError "expected option matcher subject"
+        let subject ← expression ctx fuel matcher.discrs[0]! (some (.option payload))
+        unless (← operandType ctx subject) == .option payload do throwError "option matcher subject type mismatch"
+        let .forallE _ _ (.forallE _ _ rest _) _ := info.type | throwError "expected option matcher alternatives"
+        let mut rest := rest
+        let mut noArm : Option Tree := none
+        let mut someArm : Option Tree := none
+        for i in [:2] do
+          let .forallE _ altType next _ := rest | throwError "missing option matcher alternative type"
+          let .forallE _ binderType patternType _ := altType | throwError "unsupported option matcher alternative"
+          let .lam _ _ body .default := matcher.alts[i]! | throwError "expected explicit option matcher alternative"
+          unless patternType.getAppFn == .bvar (i+2) && patternType.getAppNumArgs == 1 do
+            throwError "unsupported dependent option pattern"
+          let pattern := patternType.getAppArgs[0]!
+          if head pattern ``Option.none 1 && noArm.isNone then
+            unless ← isDefEq binderType (mkConst ``Unit) do throwError "expected unit-thunk none alternative"
+            noArm := some (← reify (none :: ctx) locals (fuel-1) body returning calls expected)
+          else if head pattern ``Option.some 2 && pattern.getAppArgs[1]! == .bvar 0 && someArm.isNone then
+            unless (← scalar binderType) == payload do throwError "option payload binder type mismatch"
+            someArm := some (← reify (some (.local locals,payload) :: ctx) (locals+1) (fuel-1) body returning calls expected)
+          else throwError "option matcher requires one none and one some alternative"
+          rest := next
+        let (some no, some yes) := (noArm, someArm) | throwError "option matcher requires one none and one some alternative"
+        return .matchOption subject no yes
+  if let some matcher ← matchMatcherApp? e then
     AeneasScalarMatcher.requireShape matcher.numParams matcher.numDiscrs matcher.remaining.size matcher.alts.size false
     let info ← getConstInfo matcher.matcherName
     let .forallE _ _ rest _ := info.type | throwError "expected matcher motive"
@@ -396,7 +448,10 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
       signature := rest.instantiate1 arg
     return .call callee.toString arguments
   throwError "unsupported functional operation/effect: {e}"
-private def typeTerm : Scalar → String | .unit => ".unit" | .u8 => ".u8" | .u32 => ".u32" | .usize => ".usize" | .bytes => ".bytes" | .bool => ".bool" | .record id => s!"(.record {id})"
+private def typeTerm : Scalar → String
+  | .unit => ".unit" | .u8 => ".u8" | .u32 => ".u32" | .usize => ".usize" | .bytes => ".bytes" | .bool => ".bool"
+  | .record id => s!"(.record {id})"
+  | .option payload => s!"(.option {typeTerm payload})"
 private def termExpr : ScalarExpr → String
   | .unit => ".unit"
   | .param i => s!"(.param {i})"
@@ -415,6 +470,8 @@ private def termExpr : ScalarExpr → String
   | .not a => s!"(.not {termExpr a})"
   | .record id fields => s!"(.record {id} [" ++ String.intercalate "," (fields.map termExpr) ++ "])"
   | .field id index base => s!"(.field {id} {index} {termExpr base})"
+  | .none payload => s!"(.none {typeTerm payload})"
+  | .some value => s!"(.some {termExpr value})"
 private def termCondition : Condition → String
   | .atom a => s!"(.atom {termExpr a})"
   | .less a b => s!"(.less {termExpr a} {termExpr b})"
@@ -434,6 +491,7 @@ private def term : Tree → String
   | .loop result states initial body => s!"(.loop {typeTerm result} [" ++
       String.intercalate "," (states.map typeTerm) ++ "] [" ++
       String.intercalate "," (initial.map termExpr) ++ "] " ++ termStep body ++ ")"
+  | .matchOption subject no yes => s!"(.matchOption {termExpr subject} {term no} {term yes})"
 private def termStep : LoopStep → String
   | .cont values => "(.cont [" ++ String.intercalate "," (values.map termExpr) ++ "])"
   | .done value => "(.done " ++ termExpr value ++ ")"
@@ -449,7 +507,11 @@ private partial def typeName (records : Array RecordInfo) : Scalar → String
     let record := records[id]!
     if record.product then "(" ++ typeName records record.fields[0]!.ty ++ " × " ++ typeName records record.fields[1]!.ty ++ ")"
     else "_root_." ++ record.declName.toString
-private def valueCtor : Scalar → String | .unit => "Value.unit" | .u8 => "Value.byte" | .u32 => "Value.uint" | .usize => "Value.usize" | .bytes => "Value.bytes" | .bool => "Value.boolean" | .record id => s!"encodeRecord{id}"
+  | .option payload => "(Option " ++ typeName records payload ++ ")"
+private def valueCtor : Scalar → String
+  | .unit => "Value.unit" | .u8 => "Value.byte" | .u32 => "Value.uint" | .usize => "Value.usize" | .bytes => "Value.bytes" | .bool => "Value.boolean"
+  | .record id => s!"encodeRecord{id}"
+  | .option payload => "(encodeOption " ++ valueCtor payload ++ ")"
 private partial def declaration (e t : Expr) (params : List Scalar := []) (calls := false) : ExportM (List Scalar × Scalar × Tree) := do
   match e.consumeMData, t.consumeMData with
   | .lam _ ty body .default, .forallE _ signatureTy rest .default =>
@@ -467,6 +529,7 @@ private def callees : Tree → List String
   | .branch _ yes no => callees yes ++ callees no
   | .bind _ value body => callees value ++ callees body
   | .loop _ _ _ body => stepCallees body
+  | .matchOption _ no yes => callees no ++ callees yes
   | _ => []
 
 private def stepCallees : LoopStep → List String
@@ -479,7 +542,15 @@ private def hasLoop : Tree → Bool
   | .loop .. => true
   | .branch _ yes no => hasLoop yes || hasLoop no
   | .bind _ value body => hasLoop value || hasLoop body
+  | .matchOption _ no yes => hasLoop no || hasLoop yes
   | _ => false
+
+private def hasOptionMatch : Tree → Bool
+  | .matchOption .. => true
+  | .branch _ yes no => hasOptionMatch yes || hasOptionMatch no
+  | .bind _ value body => hasOptionMatch value || hasOptionMatch body
+  | _ => false
+private def isOption : Scalar → Bool | .option _ => true | _ => false
 
 -- Read an actual kernel theorem's right-hand side; validate that its left-hand
 -- side is this declaration applied to all binders in signature order.
@@ -785,6 +856,7 @@ private partial def bytesExpr (e : ScalarExpr) : StateM EncodingState String := 
     | .not a => pure ("encodeExpr_not_bytes", [← bytesExpr a])
     | .field _ _ base => pure ("encodeExpr_field_bytes", [← bytesExpr base])
     | .record _ fields => pure ("encodeExpr_record_bytes", ← fields.mapM bytesExpr)
+    | .some value => pure ("encodeExpr_some_bytes", [← bytesExpr value])
     | _ => pure ("", [])
   byteWitness ("encodeExpr " ++ termExpr e) (encodeExpr e) rule children
 private def bytesCondition (condition : Condition) : StateM EncodingState String := do
@@ -804,6 +876,7 @@ private partial def bytesTree (tree : Tree) : StateM EncodingState String := do
     | .bind _ value body => pure ("encode_bind_bytes", [← bytesTree value, ← bytesTree body])
     | .call _ arguments => pure ("encode_call_bytes", ← arguments.mapM bytesExpr)
     | .loop _ _ initial body => pure ("encode_loop_bytes", (← initial.mapM bytesExpr) ++ [← bytesStep body])
+    | .matchOption subject no yes => pure ("encode_matchOption_bytes", [← bytesExpr subject, ← bytesTree no, ← bytesTree yes])
     | _ => pure ("", [])
   byteWitness ("encode " ++ term tree) (encode tree) rule children
 
@@ -850,6 +923,8 @@ private partial def sourceOperand (records : Array RecordInfo) (params locals : 
   | .record id fields => "(_root_." ++ records[id]!.ctor.toString ++ " " ++
       String.intercalate " " (fields.map (sourceOperand records params locals)) ++ ")"
   | .field id index base => "(_root_." ++ records[id]!.fields[index]!.projection.toString ++ " " ++ sourceOperand records params locals base ++ ")"
+  | .none _ => "none"
+  | .some value => "(some " ++ sourceOperand records params locals value ++ ")"
 
 private def loopProofText (records : Array RecordInfo) (index : Nat) (parameters : List Scalar)
     (program source equation : String) (loopInfo : SourceLoopProof) (simps : List String) : IO String := do
@@ -905,6 +980,8 @@ private def loopProofText (records : Array RecordInfo) (index : Nat) (parameters
 -- Proof construction only; unclosed goals restore state before the original fallback.
 private def sourceProofTactic (tree : Tree) (program : String) (simps : List String) : String :=
   let fallback := "  scalar_finish [" ++ String.intercalate "," simps ++ "]\n"
+  -- Source matches on options are split under the shared source bind.
+  if hasOptionMatch tree then "  scalar_option_finish [" ++ String.intercalate "," simps ++ "]\n" else
   match tree with
   | .ret _ => "  scalar_return_finish [" ++ program ++ "] [" ++ String.intercalate "," simps ++ "]\n"
   | _ => fallback
@@ -954,6 +1031,17 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   for record in records do
     if record.fields.any (fun field => field.ty == .usize || field.ty == .bytes) then
       throw (IO.userError "pointer-aware Aeneas aggregate fields are outside current admission")
+  -- Options are admitted as results, constructors and matches in loop-free
+  -- bodies only: no option parameters, record fields or loop states yet.
+  for entry in entries do
+    if entry.parameters.any isOption then
+      throw (IO.userError "Aeneas option parameters are outside current admission")
+    if entry.loopInfo.isSome && (isOption entry.result || hasOptionMatch entry.tree ||
+        ((encode entry.tree).splitOn "{\"option\":").length > 1) then
+      throw (IO.userError "Aeneas options in loops are outside current admission")
+  for record in records do
+    if record.fields.any (fun field => isOption field.ty) then
+      throw (IO.userError "Aeneas option record fields are outside current admission")
   for record in records do
     unless validName record.declName.toString do throw (IO.userError "unsupported functional record name")
     if record.product then continue
@@ -985,7 +1073,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     let simps := [program,"calls","evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue",
       "Aeneas.Std.lift","massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.u8_cases","AeneasScalar.unit_eta"] ++
       codecNames ++
-      (if records.any (·.product) then ["Aeneas.Std.uncurry"] else []) ++ ["List.mapM", "List.mapM.loop"]
+      (if records.any (·.product) then ["Aeneas.Std.uncurry"] else []) ++ ["List.mapM", "List.mapM.loop"] ++
+      (if entries.any (fun e => isOption e.result || hasOptionMatch e.tree) then ["AeneasScalar.encodeOption"] else [])
     proofs := proofs ++ "theorem callee_eq" ++ toString i ++ " " ++ String.intercalate " " binders ++
       " : calls " ++ reprStr entry.callee ++ " [" ++ String.intercalate "," values ++
       "] = (do return " ++ valueCtor entry.result ++ " (← " ++ source ++ ")) := by\n" ++ calleeProof records (entry.parameters.zip names) ++

@@ -30,17 +30,36 @@ impl Primitive {
         }
     }
 }
+/// Concrete option payloads admitted by the Lean exporter.
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum OptionPayload {
+    U32,
+    U8,
+    Bool,
+}
+impl OptionPayload {
+    fn core(self) -> c::OptionPayload {
+        match self {
+            Self::U32 => c::OptionPayload::UInt(c::UInt::U32),
+            Self::U8 => c::OptionPayload::UInt(c::UInt::U8),
+            Self::Bool => c::OptionPayload::Bool,
+        }
+    }
+}
 #[derive(Deserialize, Clone, Copy)]
 #[serde(untagged, deny_unknown_fields)]
 enum Scalar {
     Named(Primitive),
     Record { record: usize },
+    Option { option: OptionPayload },
 }
 impl Scalar {
     fn core(self) -> c::Type {
         match self {
             Self::Named(ty) => ty.core(),
             Self::Record { record } => c::Type::Record(c::RecordId(record)),
+            Self::Option { option } => c::Type::Option(option.core()),
         }
     }
 }
@@ -262,6 +281,28 @@ impl Lower<'_> {
                     ty,
                 ))
             }
+            ("none", [payload]) => {
+                let payload: OptionPayload = serde_json::from_value(payload.clone())
+                    .map_err(|_| "unsupported option payload")?;
+                let payload = payload.core();
+                Ok((
+                    self.push(out, c::Operation::OptionNone(payload)),
+                    c::Type::Option(payload),
+                ))
+            }
+            ("some", [value]) => {
+                let (value, ty) = self.expression(value, frame, out)?;
+                let payload = match ty {
+                    c::Type::UInt(c::UInt::U32 | c::UInt::U8) | c::Type::Bool => {
+                        c::OptionPayload::of(ty).ok_or("unsupported option payload")?
+                    }
+                    _ => return Err("unsupported option payload".into()),
+                };
+                Ok((
+                    self.push(out, c::Operation::OptionSome(value)),
+                    c::Type::Option(payload),
+                ))
+            }
             ("not", [a]) => {
                 let (value, _) = self.expression(a, frame, out)?;
                 Ok((self.push(out, c::Operation::Not(value)), c::Type::Bool))
@@ -438,6 +479,45 @@ impl Lower<'_> {
                 self.finish_value(index, result, &frame, exit)
             }
             ("panic" | "assert_fail", []) => c::Terminator::Trap(c::Trap::Explicit),
+            ("match_option", [subject, no, yes]) => {
+                let (option, ty) = self.expression(subject, &frame, &mut out)?;
+                let c::Type::Option(payload) = ty else {
+                    return Err("option match requires an option subject".into());
+                };
+                let mut types: Vec<_> = frame.iter().map(|v| v.1).collect();
+                let arguments: Vec<_> = frame.iter().map(|v| v.0).collect();
+                let none = c::Edge {
+                    target: c::BlockId(self.block(no, &types, mode)?),
+                    arguments: arguments.clone(),
+                };
+                // Core passes the payload first; the some arm sees it as its
+                // next local, so a parameter-only block reorders the frame.
+                types.push(payload.ty());
+                let arm = self.block(yes, &types, mode)?;
+                self.budget = self
+                    .budget
+                    .checked_sub(1)
+                    .ok_or("functional block budget exceeded")?;
+                let payload_value = self.fresh();
+                let mut parameters = vec![(payload_value, payload.ty())];
+                parameters.extend(frame.iter().map(|v| (self.fresh(), v.1)));
+                let mut forwarded: Vec<_> = parameters[1..].iter().map(|v| v.0).collect();
+                forwarded.push(payload_value);
+                let reorder = self.blocks.len();
+                self.blocks.push(Some(c::Block {
+                    parameters,
+                    instructions: vec![],
+                    terminator: c::Terminator::Jump(c::Edge {
+                        target: c::BlockId(arm),
+                        arguments: forwarded,
+                    }),
+                }));
+                let some = c::Edge {
+                    target: c::BlockId(reorder),
+                    arguments,
+                };
+                c::Terminator::MatchOptionalRecord { option, some, none }
+            }
             ("branch", [condition, y, n]) => {
                 let (condition, _) = self.expression(condition, &frame, &mut out)?;
                 let types: Vec<_> = frame.iter().map(|v| v.1).collect();
@@ -652,6 +732,10 @@ pub(crate) fn lower_program(bytes: &[u8], roots: &[String]) -> Result<crate::com
                 dependencies(body, remaining - 1, found)?;
             }
             ("loop", [_, _, _, body]) => dependencies(body, remaining - 1, found)?,
+            ("match_option", [_, none, some]) => {
+                dependencies(none, remaining - 1, found)?;
+                dependencies(some, remaining - 1, found)?;
+            }
             ("ret" | "done", [_])
             | ("continue", [_])
             | ("add" | "sub" | "byte_slice_get", [_, _])
