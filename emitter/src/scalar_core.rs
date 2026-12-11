@@ -24,6 +24,11 @@ use core_ir as c;
 use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, String>;
 type Env = BTreeMap<l::Id, (c::ValueId, c::Type)>;
+
+pub(crate) fn validate_bool_switch(switch: &l::Switch) -> Result<()> {
+    switch_plan::validate(switch, c::Type::Bool).map(|_| ())
+}
+
 fn unit_adt(adt: &l::Adt) -> bool {
     adt.builtin.as_deref() == Some("Tuple") && adt.generics.values().all(Vec::is_empty)
 }
@@ -225,7 +230,7 @@ pub(crate) fn selected_call(
     }
 }
 
-fn cleanup_free_call(call: &l::CallStatement) -> Result<()> {
+pub(crate) fn cleanup_free_call(call: &l::CallStatement) -> Result<()> {
     let Some((last, prefix)) = call.on_unwind.statements.split_last() else {
         return Err("scalar call requires explicit unwind resume".into());
     };

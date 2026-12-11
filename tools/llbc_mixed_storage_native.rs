@@ -40,6 +40,9 @@ fn main() {
         Some("observe_owned") => fixture::observe_owned(delta).to_string(),
         Some("observe_release") => fixture::observe_release(delta).to_string(),
         Some("observe_readonly") => fixture::observe_readonly(delta).to_string(),
+        Some("observe_readonly_conditional") => {
+            fixture::observe_readonly_conditional(delta).to_string()
+        }
         Some("observe_optional_editing") => fixture::observe_optional_editing(delta).to_string(),
         Some("observe_empty_editing") => fixture::observe_empty_editing(delta).to_string(),
         Some("observe_readonly_host") => fixture::observe_readonly_host(delta).to_string(),

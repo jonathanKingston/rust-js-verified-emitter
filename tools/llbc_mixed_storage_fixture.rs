@@ -278,3 +278,29 @@ pub fn observe_empty_editing(_: u32) -> u32 {
     };
     observe_editor(&state)
 }
+
+fn validate_conditional_cell(cell: &Cell) {
+    let _validation = cell.value + 1;
+}
+
+fn apply_conditional(state: &State, save: bool) -> u32 {
+    if save {
+        validate_conditional_cell(&state.cell);
+    }
+    read_shared(&state.cell, 0)
+}
+
+pub fn observe_readonly_conditional(mode: u32) -> u32 {
+    let count = match open_saved("wire-and-storage") {
+        Some(saved) => saved.value,
+        None => 23,
+    };
+    let state = State {
+        cell: Cell { value: count },
+        stable: 0,
+        editing: None,
+        mode: Mode::Idle,
+    };
+    let save = mode == 1;
+    apply_conditional(&state, save)
+}

@@ -324,6 +324,39 @@ pub(super) fn check(
             }
         }
         match &statement.kind {
+            l::StatementKind::Switch(switch)
+                if conditional::candidate(scope, function)
+                    && writable.is_none()
+                    && readonly.is_none()
+                    && active_append.is_none() =>
+            {
+                let inherited = origins
+                    .iter()
+                    .filter_map(|(local, origin)| {
+                        (*origin == Origin::Parameter(*local) && live.contains(local))
+                            .then_some(*local)
+                    })
+                    .collect::<BTreeSet<_>>();
+                if function
+                    .parameters
+                    .iter()
+                    .enumerate()
+                    .any(|(index, shape)| {
+                        access(shape) == Some(Access::Shared) && !inherited.contains(&(index + 1))
+                    })
+                {
+                    return Err("readonly conditional requires its original live formal".into());
+                }
+                for arm in conditional::arms(scope, function, switch, &scope.inputs)? {
+                    let mut branch = FunctionPlan::empty(
+                        function.declaration,
+                        function.parameters.clone(),
+                        function.result.clone(),
+                    );
+                    branch.value_calls.clone_from(&function.value_calls);
+                    check(&mut branch, &arm, count, declarations)?;
+                }
+            }
             l::StatementKind::Assign(_, l::Rvalue::Ref(borrow))
                 if scope.field_types.hosted
                     && crate::scalar_core::promoted_str::is_str(borrow.place.ty.get()) =>

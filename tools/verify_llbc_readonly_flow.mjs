@@ -49,7 +49,18 @@ const rows = [
     ['none', 0, 1], ['none', 2, 0], ['0', 0, 0],
     ['1', 0, 1], ['5', 4, 1], ['5', 5, 0], ['5', 0xffffffff, 0],
 ];
-for (const root of ['observe_optional_editing', 'observe_empty_editing']) {
+const conditionalRows = [
+    ['none', 0, 23], ['none', 1, 23], ['0', 1, 0],
+    ['5', 0, 5], ['5', 1, 5],
+    [String(0xffffffff), 0, 0xffffffff],
+    [String(0xffffffff), 1, 'overflow'],
+];
+const suites = [
+    ['observe_optional_editing', rows],
+    ['observe_empty_editing', rows.map(([saved, editing]) => [saved, editing, 0])],
+    ['observe_readonly_conditional', conditionalRows],
+];
+for (const [root, cases] of suites) {
     setRoot(root);
     const declaration = 'export function ' + root + '(p0: number): number;\n';
     requireProcessSuccess(emit(source, root), root);
@@ -60,11 +71,10 @@ for (const root of ['observe_optional_editing', 'observe_empty_editing']) {
             readFileSync(join(out, root + '-repeat' + suffix)));
     }
     const {[root]: call} = await import(pathToFileURL(join(out, root + '.mjs')));
-    for (const [saved, editing, count] of rows) {
-        const expected = root === 'observe_empty_editing' ? 0 : count;
-        const nativeValue = run(native, [saved, String(editing), root]);
+    for (const [saved, argument, expected] of cases) {
+        const nativeValue = run(native, [saved, String(argument), root]);
         requireProcessSuccess(nativeValue, root + ' native');
-        const coreValue = run(reference, [source, manifest, bindings, saved, String(editing), root]);
+        const coreValue = run(reference, [source, manifest, bindings, saved, String(argument), root]);
         requireProcessSuccess(coreValue, root + ' Core');
         const trace = [];
         install(saved === 'none' ? null : {value: {
@@ -73,11 +83,18 @@ for (const root of ['observe_optional_editing', 'observe_empty_editing']) {
                 return Number(saved);
             },
         }});
-        assert.equal(call(editing), expected, [root, saved, editing].join(" "));
-        assert.equal(Number(nativeValue.stdout.trim()), expected);
-        assert.equal(Number(coreValue.stdout.trim()), expected);
+        if (expected === 'overflow') {
+            assert.throws(() => call(argument), /^Error: Rust panic$/);
+        } else {
+            assert.equal(call(argument), expected, [root, saved, argument].join(' '));
+        }
+        assert.equal(nativeValue.stdout.trim(), String(expected));
+        assert.equal(coreValue.stdout.trim(), String(expected));
         assert.deepEqual(trace, saved === 'none' ? [] : ['value']);
     }
+    const failure = new Error('saved-state getter');
+    install({value: {get value() { throw failure; }}});
+    assert.throws(() => call(0), error => error === failure);
 }
 
 function bodyOf(module, name) {
@@ -124,14 +141,64 @@ const controls = [
         fieldRead[0] = structuredClone(fieldRead[1].Use[0].Copy[0]);
     }],
 ];
-setRoot('observe_optional_editing');
-for (const [name, diagnostic, mutate] of controls) {
-    const module = structuredClone(input);
-    mutate(module);
-    const path = join(out, name + '.llbc');
-    writeFileSync(path, JSON.stringify(module));
-    requireLeanRejection(emit(path, name), name, diagnostic);
-    assert(!existsSync(join(out, name + '.mjs')));
-    assert(!existsSync(join(out, name + '.d.mts')));
+function checkRefusals(root, controls) {
+    setRoot(root);
+    for (const [name, diagnostic, mutate] of controls) {
+        const module = structuredClone(input);
+        mutate(module);
+        const path = join(out, name + '.llbc');
+        writeFileSync(path, JSON.stringify(module));
+        requireLeanRejection(emit(path, name), name, diagnostic);
+        assert(!existsSync(join(out, name + '.mjs')));
+        assert(!existsSync(join(out, name + '.d.mts')));
+    }
 }
-console.log('LLBC readonly Option: 14 native/Core/Oxc comparisons, repeat bytes and 3 exact paired refusals');
+
+function effectArm(module) {
+    const body = bodyOf(module, 'apply_conditional');
+    const select = body.body.statements.find(statement => statement.kind.Switch).kind.Switch;
+    const arm = select.branches.find(branch => branch.statements.some(statement => statement.kind.Call));
+    assert(arm);
+    return arm.statements;
+}
+
+const conditionalControls = [
+    [
+        'conditional-with-unretired-loan',
+        'readonly conditional arm temporaries must retire before the join',
+        module => {
+            const arm = effectArm(module);
+            const retirement = arm.findIndex(statement => Object.hasOwn(statement.kind, 'StorageDead'));
+            assert(retirement > 0);
+            arm.splice(retirement, 1);
+        },
+    ],
+    [
+        'conditional-rewrites-inherited-local',
+        'readonly conditional refuses a non-local effect or exit',
+        module => {
+            const body = bodyOf(module, 'apply_conditional');
+            const arm = effectArm(module);
+            const initialization = structuredClone(body.body.statements.find(statement =>
+                statement.kind.Assign?.[0].ty.Untagged.Scalar === 'Bool'));
+            initialization.id = 50000;
+            initialization.kind.Assign[0].kind.Local = 2;
+            arm.unshift(initialization);
+        },
+    ],
+    [
+        'conditional-changes-unwind',
+        'scalar Core refuses call unwind effects',
+        module => {
+            const arm = effectArm(module);
+            const call = arm.find(statement => statement.kind.Call).kind.Call;
+            const cleanup = call.on_unwind.statements.find(statement =>
+                Object.hasOwn(statement.kind, 'StorageDead'));
+            assert(cleanup);
+            cleanup.kind = 'Return';
+        },
+    ],
+];
+checkRefusals('observe_optional_editing', controls);
+checkRefusals('observe_readonly_conditional', conditionalControls);
+console.log('LLBC readonly flow: 21 native/Core/Oxc comparisons, repeat bytes, 3 getter failures and 6 exact paired refusals');

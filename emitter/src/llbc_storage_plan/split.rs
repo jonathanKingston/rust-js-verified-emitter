@@ -57,6 +57,7 @@ fn local_mentions(raw: &Value, locals: &mut BTreeSet<l::Id>, storage_markers: bo
 pub(super) struct Scope<'a> {
     pub(super) statements: &'a [l::Statement],
     pub(super) offset: usize,
+    pub(super) fallthrough: bool,
     pub(super) locals: BTreeMap<l::Id, Shape>,
     pub(super) inputs: BTreeSet<l::Id>,
     pub(super) field_types: FieldTypes<'a>,
@@ -143,6 +144,7 @@ impl<'a> Scope<'a> {
         Ok(Self {
             statements: &body.body.statements[offset..],
             offset,
+            fallthrough: false,
             locals,
             inputs,
             field_types,

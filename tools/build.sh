@@ -54,6 +54,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/CoreOptionalRecord.lean
     lean -DwarningAsError=true --root=proof proof/CoreOptionalU32.lean
     lean -DwarningAsError=true --root=proof proof/LlbcReadonlyOption.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcReadonlyConditional.lean
     lean -DwarningAsError=true --root=proof proof/CoreKnownEmptyOption.lean
     lean -DwarningAsError=true --root=proof proof/CoreVacantSlots.lean
     lean -DwarningAsError=true --root=proof proof/CoreHostCall.lean
@@ -261,7 +262,7 @@ time (
         -- --crate-name=wire_mixed_fixture --crate-type=lib --edition=2024 -C overflow-checks=on \
         --target=wasm32-unknown-unknown tools/llbc_mixed_storage_fixture.rs
     for source in "$staged/mixed-storage.llbc" "$staged/mixed-storage-wasm.llbc"; do
-        node tools/verify_llbc_readonly_option.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        node tools/verify_llbc_readonly_flow.mjs "$app/target/emitter/debug/scalar-unit-emit" \
             "$app/target/emitter/debug/examples/mixed-storage-reference" "$source" \
             "$staged/mixed-storage-native" "$staged"
     done

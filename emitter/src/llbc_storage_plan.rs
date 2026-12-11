@@ -5,6 +5,7 @@ use crate::{
     llbc as l,
     scalar_core::{readonly_option, vectors::projected_push},
 };
+mod conditional;
 mod owner_liveness;
 mod readonly_flow;
 mod reservation;
@@ -81,6 +82,27 @@ pub struct FunctionPlan {
     pub(crate) readonly_option_mentions: BTreeSet<l::Id>,
     value_calls: BTreeSet<l::Id>,
     capacity_call_loans: BTreeMap<usize, Vec<CapacityCallLoan>>,
+}
+
+impl FunctionPlan {
+    fn empty(declaration: l::Id, parameters: Vec<Shape>, result: Shape) -> Self {
+        Self {
+            declaration,
+            parameters,
+            result,
+            storage_locals: BTreeSet::new(),
+            owned_return: None,
+            borrows: vec![],
+            callees: BTreeSet::new(),
+            unwind_owners: BTreeMap::new(),
+            drop_owners: BTreeMap::new(),
+            vector_appends: vec![],
+            readonly_options: vec![],
+            readonly_option_mentions: BTreeSet::new(),
+            value_calls: BTreeSet::new(),
+            capacity_call_loans: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -481,27 +503,10 @@ fn analyze_impl(
                 collect_layout(*id, &types, &mut layouts, scope.field_types)?;
             }
         }
-        let mut plan = FunctionPlan {
-            declaration: id,
-            parameters,
-            result,
-            storage_locals: BTreeSet::new(),
-            owned_return: None,
-            borrows: vec![],
-            callees: BTreeSet::new(),
-            unwind_owners: BTreeMap::new(),
-            drop_owners: BTreeMap::new(),
-            vector_appends: vec![],
-            readonly_options: scope
-                .field_types
-                .option
-                .map(|option| readonly_option::sites(source, d, &body, option))
-                .transpose()?
-                .unwrap_or_default(),
-            readonly_option_mentions: BTreeSet::new(),
-            value_calls: BTreeSet::new(),
-            capacity_call_loans: BTreeMap::new(),
-        };
+        let mut plan = FunctionPlan::empty(id, parameters, result);
+        if let Some(option) = scope.field_types.option {
+            plan.readonly_options = readonly_option::sites(source, d, &body, option)?;
+        }
         if body
             .body
             .statements
@@ -1223,6 +1228,35 @@ fn inspect(
                 // The original drop and unwind still need a separate checked
                 // vacancy witness in scalar Core discovery and lowering.
             }
+            l::StatementKind::Switch(switch)
+                if conditional::candidate(scope, plan)
+                    && pending.is_none()
+                    && references.is_empty() =>
+            {
+                let l::Scrutinee::Value(subject) = &switch.data.scrutinee else {
+                    return Err("readonly conditional requires a Bool switch".into());
+                };
+                if operand(subject, scope, layouts, &initialized)? != Shape::Bool {
+                    return Err("readonly conditional requires a Bool switch".into());
+                }
+                for arm in conditional::arms(scope, plan, switch, &initialized)? {
+                    let mut branch = FunctionPlan::empty(
+                        plan.declaration,
+                        plan.parameters.clone(),
+                        plan.result.clone(),
+                    );
+                    inspect(
+                        &arm,
+                        layouts,
+                        decls,
+                        &mut branch,
+                        disjoint,
+                        &projected_push::Catalog::default(),
+                    )?;
+                    plan.callees.extend(branch.callees);
+                    plan.value_calls.extend(branch.value_calls);
+                }
+            }
             l::StatementKind::Return => {
                 if pending.is_some() {
                     return Err("unconsumed two-phase borrow".into());
@@ -1238,7 +1272,7 @@ fn inspect(
     if pending.is_some() {
         return Err("unfinished two-phase reservation".into());
     }
-    if !returned {
+    if !returned && !scope.fallthrough {
         return Err("straight-line storage plan requires return".into());
     }
     Ok(())
