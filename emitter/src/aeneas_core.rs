@@ -17,6 +17,7 @@ enum Primitive {
     #[serde(rename = "byte_slice")]
     ByteSlice,
     Bool,
+    Str,
     String,
 }
 impl Primitive {
@@ -28,6 +29,7 @@ impl Primitive {
             Self::Usize => c::Type::UInt(c::UInt::Usize),
             Self::ByteSlice => c::Type::ByteSlice,
             Self::Bool => c::Type::Bool,
+            Self::Str => c::Type::Str,
             Self::String => c::Type::String,
         }
     }

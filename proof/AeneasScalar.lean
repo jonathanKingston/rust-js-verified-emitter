@@ -9,7 +9,7 @@ inductive VectorElement where
   | u32 | u8 | bool | string | record (id : Nat)
   deriving Repr, Inhabited, BEq
 inductive Scalar where
-  | u32 | u8 | bool | unit | usize | bytes
+  | u32 | u8 | bool | unit | usize | bytes | str
   | record (id : Nat)
   | string
   | vector (element : VectorElement)
@@ -23,6 +23,7 @@ inductive Value where
   | record (id : Nat) (fields : List Value)
   | usize (value : Usize)
   | bytes (value : Slice U8)
+  | str (value : Str)
   | string (value : String)
   | vector (element : VectorElement) (values : List Value)
   | enumeration (id : Nat) (tag : U32)
@@ -198,6 +199,7 @@ def encodeVectorElement : VectorElement → String
 def encodeScalar : Scalar → String
   | .unit => "\"unit\"" | .u8 => "\"u8\"" | .u32 => "\"u32\"" | .usize => "\"usize\""
   | .bytes => "\"byte_slice\"" | .bool => "\"bool\"" | .string => "\"string\""
+  | .str => "\"str\""
   | .record id => "{\"record\":" ++ toString id ++ "}"
   | .vector element => "{\"vector\":" ++ encodeVectorElement element ++ "}"
   | .enumeration id => "{\"enum\":" ++ toString id ++ "}"

@@ -33,6 +33,7 @@ private structure ExportState where
 private structure ExportContext where
   nominals : Array Name := #[]
   sourceTarget : Option AeneasSourceTarget.Header := none
+  borrowedText : Bool := false
 private abbrev ExportM := ReaderT ExportContext (StateT ExportState MetaM)
 private def getRecords : ExportM (Array RecordInfo) := return (← get).records
 private def modifyRecords (f : Array RecordInfo → Array RecordInfo) : ExportM Unit :=
@@ -88,6 +89,7 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
   if ← isDefEq e (mkConst ``Aeneas.Std.U32) then return .u32
   if ← isDefEq e (mkConst ``Aeneas.Std.U8) then return .u8
   if ← isDefEq e (mkConst ``Bool) then return .bool
+  if e == mkConst ``Aeneas.Std.Str && (← read).borrowedText then return .str
   if ← isDefEq e (mkConst ``String) then return .string
   if ← isDefEq e (mkConst ``Aeneas.Std.Usize) then
     unless (← read).sourceTarget.isSome do
@@ -193,7 +195,7 @@ private def refuseCollectionComparison (ctx : List (Option (ScalarExpr × Scalar
     (left right : ScalarExpr) : ExportM Unit := do
   for value in [left, right] do
     match ← operandType ctx value with
-    | .string | .vector _ => throwError "functional string/vector operations require separate lowering"
+    | .string | .str | .vector _ => throwError "functional string/vector operations require separate lowering"
     | .enumeration _ => throwError "functional enum operations require separate lowering"
     | _ => pure ()
 -- Retain nominal/type reconstruction before admitting the two fixed widths.
@@ -513,7 +515,7 @@ private def elementScalar : VectorElement → Scalar
   | .u32 => .u32 | .u8 => .u8 | .bool => .bool | .string => .string | .record id => .record id
 private def typeTerm : Scalar → String
   | .unit => ".unit" | .u8 => ".u8" | .u32 => ".u32" | .usize => ".usize" | .bytes => ".bytes"
-  | .bool => ".bool" | .string => ".string" | .record id => s!"(.record {id})"
+  | .bool => ".bool" | .str => ".str" | .string => ".string" | .record id => s!"(.record {id})"
   | .vector element => s!"(.vector {elementTerm element})"
   | .enumeration id => s!"(.enumeration {id})"
 
@@ -567,7 +569,7 @@ end
 
 private partial def typeName (records : Array RecordInfo) : Scalar → String
   | .unit => "Unit" | .u8 => "U8" | .u32 => "U32" | .usize => "Usize" | .bytes => "(Slice U8)" | .bool => "Bool"
-  | .string => "_root_.String"
+  | .str => "Aeneas.Std.Str" | .string => "_root_.String"
   | .enumeration id => s!"EnumType{id}"
   | .vector element => "(Aeneas.Std.alloc.vec.Vec " ++ typeName records (elementScalar element) ++ ")"
   | .record id =>
@@ -579,7 +581,7 @@ private def elementValueCtor : VectorElement → String
   | .record id => s!"encodeRecord{id}"
 private def valueCtor : Scalar → String
   | .unit => "Value.unit" | .u8 => "Value.byte" | .u32 => "Value.uint" | .usize => "Value.usize"
-  | .bytes => "Value.bytes" | .bool => "Value.boolean" | .string => "Value.string"
+  | .bytes => "Value.bytes" | .str => "Value.str" | .bool => "Value.boolean" | .string => "Value.string"
   | .record id => s!"encodeRecord{id}"
   | .vector element => "(encodeVector " ++ elementTerm element ++ " " ++ elementValueCtor element ++ ")"
   | .enumeration id => s!"encodeEnum{id}"
@@ -1067,7 +1069,7 @@ private def sourceProofTactic (tree : Tree) (program : String) (simps : List Str
   | _ => fallback
 
 private def exportClosed (moduleText rootsText output certificate reference : String) (nominals : Array Name := #[]) (sourceEnv : Option Environment := none)
-    (sourceTarget : Option AeneasSourceTarget.Header := none) : IO UInt32 := do
+    (sourceTarget : Option AeneasSourceTarget.Header := none) (borrowedText := false) : IO UInt32 := do
   let roots := rootsText.splitOn ","
   unless validName moduleText && !roots.isEmpty && roots.all validName && roots.eraseDups.length == roots.length do
     throw (IO.userError "invalid/duplicate closed scalar roots")
@@ -1100,7 +1102,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         unless validName dependency do throwError "invalid functional callee callee"
         unless pending.contains dependency do pending := pending ++ [dependency]
       index := index+1
-    return entries : ExportM (List ClosedDeclaration)).run ⟨nominals,sourceTarget⟩ |>.run {}).toIO
+    return entries : ExportM (List ClosedDeclaration)).run ⟨nominals,sourceTarget,borrowedText⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
@@ -1110,7 +1112,12 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   for entry in entries.take roots.length do
     if entry.parameters.contains .usize || entry.result == .usize || entry.result == .bytes then
       throw (IO.userError "public Aeneas usize/slice results are outside current admission")
+  for entry in entries.take roots.length do
+    if entry.result == .str then
+      throw (IO.userError "public borrowed string results are outside current admission")
   for record in records do
+    if record.fields.any (fun field => field.ty == .str) then
+      throw (IO.userError "functional borrowed string fields are outside current admission")
     if record.fields.any (fun field => field.ty == .usize || field.ty == .bytes) then
       throw (IO.userError "pointer-aware Aeneas aggregate fields are outside current admission")
   for record in records do
@@ -1213,6 +1220,8 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--nominal-types", translation, source] := args then
     return ← exportClosed moduleText roots output certificate reference (← AeneasNominal.load moduleText translation source) sourceEnv
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--borrowed-text"] := args then
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv none true
   if let [moduleText, roots, output, certificate, reference, "--closed-calls"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv
   let [moduleText, rootText, output, certificate, reference] := args
@@ -1231,7 +1240,7 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
     let mut matchers := []
     for declName in value.getUsedConstants do
       if (← getMatcherInfo? declName).isSome then matchers := matchers ++ [declName]
-    return (params,result,tree,matchers) : ExportM (List Scalar × Scalar × Tree × List Name)).run ⟨#[],none⟩ |>.run {}).toIO
+    return (params,result,tree,matchers) : ExportM (List Scalar × Scalar × Tree × List Name)).run {} |>.run {}).toIO
       {fileName := "functional scalar export",fileMap := default} {env := env}
   let records := state.records
   unless state.enums.isEmpty do throw (IO.userError "enum exports require --closed-calls whole-unit certificates")
