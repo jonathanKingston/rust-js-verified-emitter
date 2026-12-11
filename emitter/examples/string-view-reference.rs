@@ -43,13 +43,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let expected = match export.name.as_str() {
         "restore_title" => (1, 0, 0),
         "trim_saved_title" => (1, 1, 0),
-        "saved_title_is_blank" => (1, 1, 1),
+        "saved_title_is_blank" | "select_saved_title" => (1, 1, 1),
         _ => return Err("unknown text fixture".into()),
     };
-    let methods = unit.functions()[0]
-        .ir()
-        .blocks
+    let methods = unit
+        .functions()
         .iter()
+        .flat_map(|function| &function.ir().blocks)
         .flat_map(|block| &block.instructions)
         .fold(
             (0, 0, 0),

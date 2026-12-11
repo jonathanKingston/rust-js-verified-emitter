@@ -167,6 +167,7 @@ const trimCases = [
 const methodModes = [
     ['trim_saved_title', 'string', 1],
     ['saved_title_is_blank', 'boolean', 2],
+    ['select_saved_title', 'string', 3],
 ];
 const manifests = new Map();
 for (const [name, type, column] of methodModes) {
@@ -185,7 +186,7 @@ for (const [name, type, column] of methodModes) {
     assert.deepEqual(Object.keys(emitted), [name]);
     for (const row of trimCases) {
         const input = row[0];
-        const expected = row[column];
+        const expected = column < 3 ? row[column] : row[2] ? 'blank' : row[1];
         let titles = 0;
         setFixture(() => input === null ? null : {value: {get title() { titles++; return input; }}});
         assert.equal(emitted[name](), expected);
@@ -216,17 +217,39 @@ function methodParts(document, rootName, method) {
     const functions = document.translated.fun_decls;
     const declaration = functions.find(fun => fun?.item_meta.name.at(-1)?.Ident?.[0] === method &&
         fun.item_meta.name[1]?.Ident?.[0] === 'str');
-    const root = functions.find(fun => fun?.item_meta.name.at(-1)?.Ident?.[0] === rootName);
-    const body = root.body.Structured.body.statements;
-    const branches = body.find(row => row.kind.Switch).kind.Switch.branches;
+    const bodyName = rootName === 'select_saved_title' ? 'select_title' : rootName;
+    const root = functions.find(fun => fun?.item_meta.name.at(-1)?.Ident?.[0] === bodyName);
     const matches = row => row.kind.Call?.call.func.Regular.kind.Fun === declaration.def_id;
-    const statements = branches.find(arm => arm.statements.some(matches)).statements;
-    const index = statements.findIndex(matches);
-    return {declaration, statements, index, call: statements[index].kind.Call};
+    function findCall(statements) {
+        const index = statements.findIndex(matches);
+        if (index >= 0) return {declaration, statements, index, call: statements[index].kind.Call};
+        for (const row of statements) {
+            for (const branch of row.kind.Switch?.branches ?? []) {
+                const result = findCall(branch.statements);
+                if (result) return result;
+            }
+        }
+        return null;
+    }
+    const parts = findCall(root.body.Structured.body.statements);
+    assert(parts);
+    return parts;
+}
+
+function ownerAndArms(statements, index) {
+    const loan = statements.slice(0, index).find(row =>
+        row.kind.Assign?.[1]?.Ref?.place.kind.Projection?.[1]?.Field);
+    let place = loan.kind.Assign[1].Ref.place;
+    while (place.kind.Projection) place = place.kind.Projection[0];
+    const owner = place.kind.Local;
+    assert(Number.isInteger(owner));
+    const choice = statements.slice(index + 1).find(row => row.kind.Switch).kind.Switch;
+    return {owner, arms: choice.branches};
 }
 
 const trim = 'trim_saved_title';
 const blank = 'saved_title_is_blank';
+const select = 'select_saved_title';
 const methodControls = [
     [trim, 'trim', 'fake-trim-intrinsic', 'str::trim declaration identity or signature mismatch',
         ({declaration}) => { declaration.item_meta.diagnostic_item = 'wrong_trim'; }],
@@ -248,6 +271,37 @@ const methodControls = [
                 .filter(row => row.kind.Call).at(-1).kind.Call;
             assert.notEqual(priorTrim.call.func.Regular.kind.Fun, call.call.func.Regular.kind.Fun);
             statements.splice(statements.length - 1, 0, {kind: {Borrowck: {FakeRead: priorTrim.dest}}});
+        }],
+    [select, 'is_empty', 'one-arm-retires-owner', 'String view outlives its source owner',
+        ({statements, index}) => {
+            const {owner, arms} = ownerAndArms(statements, index);
+            arms[0].statements.unshift({kind: {StorageDead: owner}});
+        }],
+    [select, 'is_empty', 'one-arm-keeps-alias', 'String view escapes a conditional arm',
+        ({statements, index}) => {
+            const {owner, arms} = ownerAndArms(statements, index);
+            const branch = arms.find(arm => arm.statements.some(row =>
+                row.kind.Assign?.[1]?.Use?.[0]?.Copy));
+            const alias = branch.statements.find(row =>
+                row.kind.Assign?.[1]?.Use?.[0]?.Copy).kind.Assign[0].kind.Local;
+            const end = branch.statements.findIndex(row => row.kind.StorageDead === alias);
+            assert(end >= 0);
+            branch.statements.splice(end, 1);
+            // Force the malformed arm to reach its join with the alias live.
+            branch.statements = branch.statements.filter(row =>
+                row.kind !== 'Return' && row.kind.StorageDead !== owner);
+        }],
+    [select, 'is_empty', 'inconsistent-arm-liveness', 'String view liveness differs across conditional exits',
+        ({statements, index}) => {
+            const {owner, arms} = ownerAndArms(statements, index);
+            const returning = arms.find(arm => arm.statements.some(row => row.kind === 'Return'));
+            returning.statements = returning.statements.filter(row =>
+                row.kind !== 'Return' && row.kind.StorageDead !== owner);
+        }],
+    [select, 'is_empty', 'use-after-is-empty-move', 'String view use requires its matching live local',
+        ({statements, index, call}) => {
+            const {arms} = ownerAndArms(statements, index);
+            arms[0].statements.unshift({kind: {Borrowck: {FakeRead: call.call.args[0].Move}}});
         }],
 ];
 for (const [route, method, label, diagnostic, mutate] of methodControls) {

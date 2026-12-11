@@ -22,6 +22,7 @@ fn main() {
         "restore_title" => print!("{}", fixture::restore_title()),
         "trim_saved_title" => print!("{}", fixture::trim_saved_title()),
         "saved_title_is_blank" => print!("{}", fixture::saved_title_is_blank()),
+        "select_saved_title" => print!("{}", fixture::select_saved_title()),
         _ => panic!("unknown text fixture"),
     }
 }
