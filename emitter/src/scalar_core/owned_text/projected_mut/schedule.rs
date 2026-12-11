@@ -470,7 +470,12 @@ fn arms<'a>(row: &'a Value, condition: &Value) -> Result<(&'a Value, &'a Value)>
     Ok((yes, no))
 }
 
-fn shared_str_copy(source: &l::Source, witness: &Value, str_ty: &Value, bound: u64) -> bool {
+pub(super) fn shared_str_copy(
+    source: &l::Source,
+    witness: &Value,
+    str_ty: &Value,
+    bound: u64,
+) -> bool {
     let implementation = &witness["Untagged"]["kind"]["TraitImpl"];
     let trait_ref = &witness["Untagged"]["trait_decl_ref"];
     let Some(inferred) = trait_ref.pointer("/generics/types/0/Untagged/Ref/0") else {
