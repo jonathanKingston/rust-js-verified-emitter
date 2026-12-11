@@ -119,6 +119,14 @@ pub(super) fn check(
             return Err("readonly temporary used after its consuming call".into());
         }
         match &statement.kind {
+            l::StatementKind::Assign(_, l::Rvalue::Ref(borrow))
+                if scope.field_types.hosted
+                    && crate::scalar_core::promoted_str::is_str(borrow.place.ty.get()) =>
+            {
+                if writable.is_some() || readonly.is_some() {
+                    return Err("a string view cannot intervene in a storage reservation".into());
+                }
+            }
             l::StatementKind::Assign(dest, l::Rvalue::Ref(borrow)) => {
                 let l::PlaceKind::Local(id) = dest.kind else {
                     return Err("storage loan requires a local destination".into());
@@ -206,6 +214,15 @@ pub(super) fn check(
                 live.insert(id);
             }
             l::StatementKind::Call(call) => {
+                if let Some(vectors) = scope.field_types.vectors
+                    && vectors.matches_new_call(call)?
+                {
+                    if writable.is_some() || readonly.is_some() {
+                        return Err("Vec::new cannot intervene in a storage reservation".into());
+                    }
+                    owners.observe(position, statement)?;
+                    continue;
+                }
                 let l::Function::Regular(reference) = &call.call.func;
                 let l::FunctionKind::Fun(id) = reference.kind;
                 let callee = declarations.get(&id).ok_or("unknown storage callee")?;
@@ -228,7 +245,7 @@ pub(super) fn check(
                 let mut consumed = vec![];
                 for argument in &call.call.args {
                     if let l::Operand::Move(p) | l::Operand::Copy(p, _) = argument
-                        && let Some(kind) = access(&shape(p.ty.get())?)
+                        && let Some(kind) = access(&scope.shape(p.ty.get())?)
                     {
                         let l::Operand::Move(l::Place {
                             kind: l::PlaceKind::Local(local),

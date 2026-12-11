@@ -118,6 +118,29 @@ if (root === 'observe_owned') {
     );
 }
 const original = JSON.parse(readFileSync(source, 'utf8'));
+const nominal = name => original.translated.type_decls.find(
+    type => type?.item_meta.name.at(-1)?.Ident?.[0] === name,
+)?.def_id;
+const constructor = (statements, id) => statements.find(statement =>
+    statement.kind.Assign?.[1]?.Aggregate?.[0]?.Adt?.[0].id === id &&
+    statement.kind.Assign[1].Aggregate[0].Adt[1] !== null);
+const declarations = readFileSync(join(out, 'unit.d.mts'), 'utf8');
+const option = nominal('Option');
+if (option !== undefined && constructor(inventory(original).originals, option)) {
+    assert.match(declarations, /"editing": null \| \{ value: number \}/);
+    controls.push(['wrong-editing-tag', 'storage optional constructor variant or payload mismatch',
+        ({originals}) => {
+            constructor(originals, option).kind.Assign[1].Aggregate[0].Adt[1] = 1000000;
+        }]);
+}
+const mode = nominal('Mode');
+if (mode !== undefined && constructor(inventory(original).originals, mode)) {
+    assert.match(declarations, /"mode": 0 \| 7/);
+    controls.push(['wrong-mode-tag', 'unknown fieldless enum variant',
+        ({originals}) => {
+            constructor(originals, mode).kind.Assign[1].Aggregate[0].Adt[1] = 1000000;
+        }]);
+}
 for (const [name, diagnostic, mutate] of controls) {
     const copy = structuredClone(original);
     mutate(inventory(copy));
