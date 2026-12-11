@@ -27,6 +27,7 @@ impl Target {
         match self {
             Self::Direct(Receiver::Document) | Self::WindowLocation => (Scope::Free, None),
             Self::Direct(Receiver::QueryRoot) => (Scope::Element, Some("root")),
+            Self::Direct(Receiver::TokenList) => (Scope::TokenList, Some("list")),
             Self::Direct(_) => (Scope::Element, Some("node")),
             _ => (Scope::Event, Some("event")),
         }
@@ -306,6 +307,7 @@ fn output_type(value: &Value<'_>) -> Result<Rust, String> {
         Value::Optional(inner) if **inner == Value::Text => Ok(Rust::MaybeString),
         Value::Bool => Ok(Rust::Bool),
         Value::Object("Element") => Ok(Rust::Element),
+        Value::Object("DOMTokenList") => Ok(Rust::TokenList),
         Value::Optional(inner) if **inner == Value::Object("Element") => Ok(Rust::MaybeElement),
         _ => Err(format!(
             "result {value:?} needs an explicit Rust projection"

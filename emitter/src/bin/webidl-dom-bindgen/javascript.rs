@@ -13,6 +13,7 @@ const CAPABILITIES: &[&str] = &[
     "element",
     "htmlElement",
     "input",
+    "tokenList",
     "invoke",
     "read",
     "write",
@@ -73,30 +74,16 @@ fn call(caps: &Capabilities, capability: &str, args: Vec<Expr>) -> Expr {
     Expr::call(Expr::local(&caps[capability]), args)
 }
 
-fn receiver(
-    idl: &Idl<'_>,
-    kind: Receiver,
-    params: &[Symbol],
-    caps: &Capabilities,
-) -> Result<Expr, String> {
+fn receiver(kind: Receiver, params: &[Symbol], caps: &Capabilities) -> Expr {
     let name = match kind {
-        Receiver::Document => return Ok(call(caps, "documentRoot", vec![])),
+        Receiver::Document => return call(caps, "documentRoot", vec![]),
         Receiver::QueryRoot => "queryRoot",
         Receiver::Element => "element",
         Receiver::Html => "htmlElement",
         Receiver::Input => "input",
-        Receiver::ClassList => {
-            let list = read(
-                idl,
-                "Element",
-                "classList",
-                &Value::Object(Receiver::ClassList.interface()),
-            )?;
-            let element = call(caps, "element", vec![Expr::local(&params[0])]);
-            return Ok(call(caps, "read", vec![element, Expr::string(list)]));
-        }
+        Receiver::TokenList => "tokenList",
     };
-    Ok(call(caps, name, vec![Expr::local(&params[0])]))
+    call(caps, name, vec![Expr::local(&params[0])])
 }
 
 fn argument(arg: Arg, binding: &Binding, params: &[Symbol], caps: &Capabilities) -> Expr {
@@ -150,7 +137,7 @@ fn lower(
             if matches!(kind, Receiver::QueryRoot) {
                 method(idl, Receiver::Document.interface(), name, &inputs, &output)?;
             }
-            let mut arguments = vec![receiver(idl, kind, params, caps)?, Expr::string(member)];
+            let mut arguments = vec![receiver(kind, params, caps), Expr::string(member)];
             arguments.extend(args.iter().map(|&arg| argument(arg, binding, params, caps)));
             let invocation = call(caps, "invoke", arguments);
             match policy {
@@ -169,7 +156,7 @@ fn lower(
                 call(
                     caps,
                     "read",
-                    vec![receiver(idl, kind, params, caps)?, Expr::string(member)],
+                    vec![receiver(kind, params, caps), Expr::string(member)],
                 ),
             )
         }
@@ -189,7 +176,7 @@ fn lower(
                 caps,
                 "write",
                 vec![
-                    receiver(idl, kind, params, caps)?,
+                    receiver(kind, params, caps),
                     Expr::string(member),
                     argument(*source, binding, params, caps),
                 ],
@@ -283,6 +270,7 @@ fn result_type(ty: Rust) -> Result<Value<'static>, String> {
         Rust::String => Ok(Value::Text),
         Rust::MaybeString => Ok(optional(Value::Text)),
         Rust::Element => Ok(Value::Object("Element")),
+        Rust::TokenList => Ok(Value::Object("DOMTokenList")),
         Rust::MaybeElement => Ok(optional(Value::Object("Element"))),
         _ => Err("result needs an explicit native projection".into()),
     }
@@ -290,7 +278,7 @@ fn result_type(ty: Rust) -> Result<Value<'static>, String> {
 
 fn lift(caps: &Capabilities, result: Rust, value: Expr) -> Expr {
     match result {
-        Rust::Element | Rust::MaybeElement => call(caps, "put", vec![value]),
+        Rust::Element | Rust::MaybeElement | Rust::TokenList => call(caps, "put", vec![value]),
         // Rust receives `Option<String>` as the emitter's `null` or `{ value }` form.
         Rust::MaybeString => call(caps, "optional", vec![value]),
         _ => value,

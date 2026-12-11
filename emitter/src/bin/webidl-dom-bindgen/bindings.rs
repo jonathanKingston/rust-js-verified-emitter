@@ -17,6 +17,7 @@ pub enum Rust {
     MaybeElement,
     ElementRef,
     Listener,
+    TokenList,
 }
 
 impl Rust {
@@ -33,12 +34,17 @@ impl Rust {
             Self::MaybeElement => "Option<Element>",
             Self::ElementRef => "&Element",
             Self::Listener => "Listener",
+            Self::TokenList => "DomTokenList",
         }
     }
 
     fn wire(self) -> Self {
         match self {
-            Self::Element | Self::MaybeElement | Self::ElementRef | Self::Listener => Self::U32,
+            Self::Element
+            | Self::MaybeElement
+            | Self::ElementRef
+            | Self::Listener
+            | Self::TokenList => Self::U32,
             Self::StaticStr => Self::Str,
             _ => self,
         }
@@ -63,6 +69,7 @@ pub enum Scope {
     Element,
     Event,
     Listener,
+    TokenList,
 }
 
 impl Scope {
@@ -86,8 +93,8 @@ pub enum Receiver {
     Element,
     Html,
     Input,
-    /// The live `Element.classList` token list of an element handle.
-    ClassList,
+    /// A `DOMTokenList` handle such as the one `Element.classList` returns.
+    TokenList,
 }
 
 impl Receiver {
@@ -101,7 +108,7 @@ impl Receiver {
             Self::QueryRoot | Self::Element => "Element",
             Self::Html => "HTMLElement",
             Self::Input => "HTMLInputElement",
-            Self::ClassList => "DOMTokenList",
+            Self::TokenList => "DOMTokenList",
         }
     }
 }
@@ -209,7 +216,9 @@ impl Binding {
         let (indent, self_param, handle) = match wrapper.scope {
             Scope::Free => ("", None, None),
             Scope::DefaultRoot => ("", None, Some(DEFAULT_ROOT_HANDLE)),
-            Scope::Element | Scope::Event => ("    ", Some("&self"), Some("self.raw")),
+            Scope::Element | Scope::Event | Scope::TokenList => {
+                ("    ", Some("&self"), Some("self.raw"))
+            }
             Scope::Listener => ("    ", Some("self"), Some("self.raw")),
         };
         let args = &self.params[usize::from(handle.is_some())..];
@@ -238,6 +247,7 @@ impl Binding {
         let body = match self.result {
             Rust::Element => format!("Element {{ raw: {invoke} }}"),
             Rust::Listener => format!("Listener {{ raw: {invoke} }}"),
+            Rust::TokenList => format!("DomTokenList {{ raw: {invoke} }}"),
             Rust::MaybeElement => format!("optional_element({invoke})"),
             Rust::Unit => format!("{invoke};"),
             _ => invoke,
@@ -282,6 +292,7 @@ pub fn rust(bindings: &[Binding]) -> String {
         ("Element", Scope::Element),
         ("Event", Scope::Event),
         ("Listener", Scope::Listener),
+        ("DomTokenList", Scope::TokenList),
     ]
     .map(|(name, scope)| format!("impl {name} {{\n{}\n}}", wrappers(scope)))
     .join("\n\n");
