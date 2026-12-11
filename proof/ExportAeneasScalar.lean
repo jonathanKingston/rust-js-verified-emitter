@@ -1315,6 +1315,9 @@ private def vectorDecoderName : VectorElement → String
 
 private def enumDecoderName (id : Nat) : String := s!"decodePrivateEnum{id}"
 
+private def enumLiteralDecoderName (id index : Nat) : String :=
+  s!"{enumDecoderName id}_literal{index}"
+
 private def optionalRecordDecoderName (id : Nat) : String := s!"decodePrivateOptionalRecord{id}"
 
 private partial def parameterPlan (records : Array RecordInfo) (ty : Scalar) (stem : String)
@@ -1508,8 +1511,12 @@ private def privateEnumDefinitions (enums : Array EnumInfo) (decoded : List Nat)
     let indices := List.range rows.length
     code := code ++ s!"def {table} : List (U32 × EnumType{id}) := [" ++ String.intercalate "," rows ++ "]\n" ++
       s!"def {label} : Value → Option EnumType{id} := AeneasPrivateDecoders.decodeEnum {id} {table}\n" ++
+      String.join (info.constructors.toList.zipIdx.map fun ((ctor, tag), index) =>
+        s!"theorem {enumLiteralDecoderName id index} : {label} (Value.enumeration {id} " ++
+        s!"(U32.ofNatCore {tag} (by decide))) = some _root_.{ctor} := by rfl\n") ++
       s!"theorem {label}_roundtrip (item : EnumType{id}) :\n  {label} (encodeEnum{id} item) = some item := by\n  cases item\n" ++
-      String.join (indices.map fun i => s!"  · rw [enum_observe{id}_{i}]\n    rfl\n") ++
+      String.join (indices.map fun i =>
+        s!"  · rw [enum_observe{id}_{i}]\n    exact {enumLiteralDecoderName id i}\n") ++
       s!"theorem {label}_sound (value : Value) (item : EnumType{id}) (decoded : {label} value = some item) :\n" ++
       s!"  encodeEnum{id} item = value := by\n  apply AeneasPrivateDecoders.decodeEnum_sound {id} {table} encodeEnum{id} _ value item decoded\n" ++
       s!"  intro row member\n  simp only [{table}, List.mem_cons, List.not_mem_nil, or_false] at member\n" ++
@@ -1959,7 +1966,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   let expandedVectorProofs := privateNestedOptionalRecord || (vectorAppend && (privateVectorLength || privateVectorIndex))
   let privateRoundtrip :=
     decodedVectors.map (fun element => vectorDecoderName element ++ "_roundtrip") ++
-    decodedEnums.map (fun id => enumDecoderName id ++ "_roundtrip") ++
+    decodedEnums.flatMap (fun id => (enumDecoderName id ++ "_roundtrip") ::
+      (List.range enums[id]!.constructors.size).map (enumLiteralDecoderName id)) ++
     decodedOptions.map (fun id => optionalRecordDecoderName id ++ "_roundtrip")
   let codecs := enumCodecDefinitions enums ++
     (if privateEnumResult then enumResultCodecDefinitions enums else "") ++
