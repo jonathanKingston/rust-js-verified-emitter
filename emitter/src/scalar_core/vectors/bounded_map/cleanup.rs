@@ -5,10 +5,9 @@ use super::*;
 pub(super) struct Drops<'a, 'source> {
     source: &'a Source<'source>,
     output: l::Id,
-    title: l::Id,
+    title: Option<(l::Id, l::Id)>,
     element: l::Id,
-    scratch: l::Id,
-    string_glue: l::Id,
+    ends: Vec<l::Id>,
     element_glue: l::Id,
     panic: l::Id,
 }
@@ -20,6 +19,31 @@ impl<'a, 'source> Drops<'a, 'source> {
         title: l::Id,
         element: l::Id,
         scratch: l::Id,
+    ) -> Result<Self> {
+        Self::with_ends(
+            source,
+            output,
+            Some((title, source.text.standard_destructor(source.crate_)?)),
+            element,
+            &[scratch, 1],
+        )
+    }
+
+    pub(super) fn conditional(
+        source: &'a Source<'source>,
+        output: l::Id,
+        element: l::Id,
+        ends: &[l::Id],
+    ) -> Result<Self> {
+        Self::with_ends(source, output, None, element, ends)
+    }
+
+    fn with_ends(
+        source: &'a Source<'source>,
+        output: l::Id,
+        title: Option<(l::Id, l::Id)>,
+        element: l::Id,
+        ends: &[l::Id],
     ) -> Result<Self> {
         let mut matching = source
             .crate_
@@ -40,8 +64,7 @@ impl<'a, 'source> Drops<'a, 'source> {
             output,
             title,
             element,
-            scratch,
-            string_glue: source.text.standard_destructor(source.crate_)?,
+            ends: ends.to_vec(),
             element_glue: l::generated_destruct::check(source.crate_, entry)?,
             panic: source.vectors.panic_in_cleanup.ok_or(CLEANUP)?,
         })
@@ -59,7 +82,7 @@ impl<'a, 'source> Drops<'a, 'source> {
 
     fn cleanup(&self, block: &Value, expected: &[l::Id]) -> Result<()> {
         let statements = array(&block["statements"])?;
-        if statements.len() != expected.len() + 3 {
+        if statements.len() != expected.len() + self.ends.len() + 1 {
             return Err(CLEANUP.into());
         }
         let (drops, rest) = statements.split_at(expected.len());
@@ -77,8 +100,15 @@ impl<'a, 'source> Drops<'a, 'source> {
     }
 
     fn ends(&self, rows: &[Value], terminator: Value) -> Result<()> {
-        if matches!(rows, [scratch, model, end] if scratch["kind"] == json!({"StorageDead":self.scratch})
-             && model["kind"] == json!({"StorageDead":1}) && end["kind"] == terminator)
+        let Some((last, markers)) = rows.split_last() else {
+            return Err(CLEANUP.into());
+        };
+        if last["kind"] == terminator
+            && markers.len() == self.ends.len()
+            && markers
+                .iter()
+                .zip(&self.ends)
+                .all(|(row, local)| row["kind"] == json!({"StorageDead":local}))
         {
             Ok(())
         } else {
@@ -105,10 +135,10 @@ impl<'a, 'source> Drops<'a, 'source> {
                 .vectors
                 .validate_drop_metadata(&place, target, &drop["kind"])?
         } else {
-            let glue = if local == self.title {
-                self.string_glue
-            } else if local == self.element {
+            let glue = if local == self.element {
                 self.element_glue
+            } else if let Some((_, glue)) = self.title.filter(|(id, _)| *id == local) {
+                glue
             } else {
                 return Err(CLEANUP.into());
             };

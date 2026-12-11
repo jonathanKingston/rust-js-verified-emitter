@@ -6,6 +6,7 @@ use crate::scalar_core::owned_text;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 mod cleanup;
+pub(crate) mod conditional_map;
 pub(crate) mod observations;
 use cleanup::Drops;
 
@@ -64,60 +65,9 @@ pub(crate) fn check(
     vectors: &Intrinsics,
     text: &owned_text::Intrinsics,
 ) -> Result<Witness> {
-    if source.has_errors
-        || source.charon_version != "0.1.336"
-        || source.translated.preset != "Aeneas"
-    {
-        return Err("bounded Vec traversal requires pinned error-free Charon LLBC".into());
-    }
+    let context = Source::check_parameter(source, declaration, vectors, text)?;
     let pointer_width = source.translated.pointer_width()?;
     let body = &declaration.body["Structured"];
-    let locals = array(&body["locals"]["locals"])?;
-    let context = Source {
-        crate_: source,
-        vectors,
-        text,
-        locals: locals
-            .iter()
-            .map(|slot| Ok((id(&slot["index"])?, &slot["ty"])))
-            .collect::<Result<_>>()?,
-        regions: body["bound_body_regions"].as_u64().ok_or(SHAPE)?,
-    };
-    let params = &declaration.generics;
-    let model = context.locals.get(&1).ok_or(SHAPE)?;
-    let result = context.locals.get(&0).ok_or(SHAPE)?;
-    let (_, referent) = context.reference(model, "Shared")?;
-    if context.locals.len() != locals.len()
-        || !declaration.item_meta.is_local
-        || declaration.item_meta.is_extern
-        || declaration.src != "Normal"
-        || params.len() != 6
-        || ![
-            "types",
-            "const_generics",
-            "trait_clauses",
-            "outlives",
-            "trait_type_constraints",
-        ]
-        .iter()
-        .all(|key| params.get(*key).is_some_and(Vec::is_empty))
-        || params.get("regions").map(Vec::as_slice)
-            != Some(&[json!({
-                "index":0,"name":null,"variance":"Covariant","mutability":"Unknown","late_bound":true
-            })])
-        || declaration.signature
-            != json!({
-                "abi":"Rust","is_unsafe":false,"is_variadic":false,
-                "inputs":[{"Untagged":{"Ref":[{"Var":{"Free":0}}, referent,"Shared"]}}],
-                "output":result
-            })
-        || body["locals"]["arg_count"] != 1
-    {
-        return Err(SHAPE.into());
-    }
-    context.fields(referent)?;
-    context.check_places(&body["body"]["statements"])?;
-    check_statement_ids(&body["body"], &mut BTreeSet::new())?;
     let root = activity(&body["body"])?;
     let [
         new,
@@ -327,7 +277,7 @@ pub(crate) fn check(
     drops.normal(*drop_title, local(title)?, &[local(record)?, output])?;
     drops.normal(*drop_moved, moved, &[output])?;
     drops.normal(*drop_vec, output, &[])?;
-    context.lifetimes(&body["body"], loop_.0, branch.0)?;
+    context.lifetimes(&body["body"], loop_.0, branch.0, false)?;
 
     Ok(Witness {
         pointer_width,
@@ -518,6 +468,70 @@ fn copy_field(row: Row<'_>, owner: l::Id) -> Result<(&Value, usize)> {
     Ok((dest, field_of(copy, owner)?))
 }
 
+impl<'a> Source<'a> {
+    fn check_parameter(
+        source: &'a l::Source,
+        declaration: &'a l::Declaration,
+        vectors: &'a Intrinsics,
+        text: &'a owned_text::Intrinsics,
+    ) -> Result<Self> {
+        if source.has_errors
+            || source.charon_version != "0.1.336"
+            || source.translated.preset != "Aeneas"
+        {
+            return Err("bounded Vec traversal requires pinned error-free Charon LLBC".into());
+        }
+        let body = &declaration.body["Structured"];
+        let locals = array(&body["locals"]["locals"])?;
+        let context = Source {
+            crate_: source,
+            vectors,
+            text,
+            locals: locals
+                .iter()
+                .map(|slot| Ok((id(&slot["index"])?, &slot["ty"])))
+                .collect::<Result<_>>()?,
+            regions: body["bound_body_regions"].as_u64().ok_or(SHAPE)?,
+        };
+        let params = &declaration.generics;
+        let model = context.locals.get(&1).ok_or(SHAPE)?;
+        let result = context.locals.get(&0).ok_or(SHAPE)?;
+        let (_, referent) = context.reference(model, "Shared")?;
+        if context.locals.len() != locals.len()
+            || !declaration.item_meta.is_local
+            || declaration.item_meta.is_extern
+            || declaration.src != "Normal"
+            || params.len() != 6
+            || ![
+                "types",
+                "const_generics",
+                "trait_clauses",
+                "outlives",
+                "trait_type_constraints",
+            ]
+            .iter()
+            .all(|key| params.get(*key).is_some_and(Vec::is_empty))
+            || params.get("regions").map(Vec::as_slice)
+                != Some(&[json!({
+                    "index":0,"name":null,"variance":"Covariant","mutability":"Unknown","late_bound":true
+                })])
+            || declaration.signature
+                != json!({
+                    "abi":"Rust","is_unsafe":false,"is_variadic":false,
+                    "inputs":[{"Untagged":{"Ref":[{"Var":{"Free":0}}, referent,"Shared"]}}],
+                    "output":result
+                })
+            || body["locals"]["arg_count"] != 1
+        {
+            return Err(SHAPE.into());
+        }
+        context.fields(referent)?;
+        context.check_places(&body["body"]["statements"])?;
+        check_statement_ids(&body["body"], &mut BTreeSet::new())?;
+        Ok(context)
+    }
+}
+
 impl Source<'_> {
     fn vector_element(&self, ty: &Value) -> Result<Value> {
         if self.vectors.element(parsed_type(ty)?.get())?.is_none() {
@@ -704,36 +718,66 @@ impl Source<'_> {
         Ok(&call["dest"])
     }
 
-    fn lifetimes(&self, block: &Value, loop_position: usize, guard_position: usize) -> Result<()> {
+    fn lifetimes(
+        &self,
+        block: &Value,
+        loop_position: usize,
+        guard_position: usize,
+        conditional: bool,
+    ) -> Result<()> {
         let rows = array(&block["statements"])?;
         let loop_rows = array(&rows[loop_position]["kind"]["Loop"]["statements"])?;
         let mut entry = BTreeSet::from([1]);
-        self.lifetime_segment(&rows[..loop_position], &mut entry)?;
+        self.lifetime_segment(&rows[..loop_position], &mut entry, conditional)?;
         let mut at_guard = entry.clone();
-        self.lifetime_segment(&loop_rows[..guard_position], &mut at_guard)?;
+        self.lifetime_segment(&loop_rows[..guard_position], &mut at_guard, conditional)?;
         require(places_live(
             &loop_rows[guard_position]["kind"]["Switch"]["data"],
             &at_guard,
         ))?;
         let mut backedge = at_guard.clone();
-        self.lifetime_segment(&loop_rows[guard_position + 1..], &mut backedge)?;
+        self.lifetime_segment(&loop_rows[guard_position + 1..], &mut backedge, conditional)?;
         require(backedge == entry)?;
-        self.lifetime_segment(&rows[loop_position + 1..], &mut at_guard)?;
+        self.lifetime_segment(&rows[loop_position + 1..], &mut at_guard, conditional)?;
         require(at_guard == BTreeSet::from([0]))
     }
 
-    fn lifetime_segment(&self, rows: &[Value], live: &mut BTreeSet<l::Id>) -> Result<()> {
+    fn lifetime_segment(
+        &self,
+        rows: &[Value],
+        live: &mut BTreeSet<l::Id>,
+        conditional: bool,
+    ) -> Result<()> {
+        let mut used = if conditional {
+            live.clone()
+        } else {
+            BTreeSet::new()
+        };
         for row in rows {
             let kind = &row["kind"];
             if let Some(local) = kind.get("StorageLive") {
                 let local = id(local)?;
-                require(self.locals.contains_key(&local) && live.insert(local))?;
+                require(
+                    self.locals.contains_key(&local)
+                        && live.insert(local)
+                        && (!conditional || used.insert(local)),
+                )?;
             } else if let Some(local) = kind.get("StorageDead") {
                 require(live.remove(&id(local)?))?;
+            } else if conditional && let Some(branch) = kind.get("Switch") {
+                require(places_live(&branch["data"], live))?;
+                for arm in array(&branch["branches"])? {
+                    let mut arm_live = live.clone();
+                    self.lifetime_segment(array(&arm["statements"])?, &mut arm_live, true)?;
+                    require(arm_live == *live)?;
+                }
             } else {
                 require(places_live(kind, live))?;
                 if let Some(marker) = kind.get("Borrowck") {
-                    require(local(&marker["FakeRead"]).is_ok())?;
+                    require(
+                        local(&marker["FakeRead"]).is_ok()
+                            && (!conditional || marker.as_object().is_some_and(|m| m.len() == 1)),
+                    )?;
                 }
             }
         }
