@@ -10,6 +10,10 @@ mod dispatch;
 #[cfg(test)]
 mod model_append;
 #[cfg(test)]
+mod render_rows;
+#[cfg(test)]
+mod route;
+#[cfg(test)]
 mod snapshot;
 
 const RW: c::RecordAccess = c::RecordAccess::ReadWrite;

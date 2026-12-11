@@ -65,6 +65,9 @@ fn original_hashchange_checks_clear_capture_order_comparisons_and_setter() {
             route: 1845,
             render: 1858,
             routing: Route {
+                enum_type: 20,
+                producer_host: 49,
+                comparison_hosts: [50, 50],
                 filter: 2,
                 write: 2233,
                 labels: ["#/active".into(), "#/completed".into()],

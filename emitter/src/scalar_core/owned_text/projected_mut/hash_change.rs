@@ -28,6 +28,9 @@ pub(crate) struct Sites {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Route {
+    pub(crate) enum_type: l::Id,
+    pub(crate) producer_host: l::Id,
+    pub(crate) comparison_hosts: [l::Id; 2],
     pub(crate) filter: usize,
     pub(crate) write: l::Id,
     pub(crate) labels: [String; 2],
@@ -376,7 +379,22 @@ fn check_route(
         drop_text,
         [view, compare1, compare2, setter_call],
     )?;
+    let authorized = |block: &l::Block, position: usize| {
+        let l::StatementKind::Call(call) = &block.statements[position].kind else {
+            return Err(SHAPE);
+        };
+        plan.host_targets
+            .get(&std::ptr::from_ref(call))
+            .copied()
+            .ok_or(SHAPE)
+    };
     Ok(Route {
+        enum_type: adt.id,
+        producer_host: authorized(&body.body, 2)?,
+        comparison_hosts: [
+            authorized(&body.body, 18)?,
+            authorized(&choice.branches[1], 10)?,
+        ],
         filter,
         write,
         labels,
