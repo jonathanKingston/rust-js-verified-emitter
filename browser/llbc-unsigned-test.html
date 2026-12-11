@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Fresh LLBC unsigned source integration</title>
+<p>Actual pinned Charon extraction for host64 and wasm32. These are source-backed ABI checks, with separate native-host and Rust-Wasm controls; no native32 or timing claim.</p>
+<p id="result">RUNNING</p>
+<script type="module">
+import * as host from '../target/llbc-unsigned-source/host.mjs';
+import * as wasm32 from '../target/llbc-unsigned-source/wasm32.mjs';
+import {checkLlbcUnsigned} from '../tools/llbc_unsigned_assertions.mjs';
+try {
+  const report = await (await fetch('../target/llbc-unsigned-source/report.json')).json();
+  if (report.target32 !== 'checked genuine extraction/Wasm' ||
+      report.reports.length !== 2 || report.reports[0].profile !== 64 ||
+      report.reports[1].profile !== 32 || report.reports[1].target !== 'wasm32-unknown-unknown') {
+    throw Error('fresh genuine source profiles were not verified');
+  }
+  checkLlbcUnsigned(host, 64);
+  checkLlbcUnsigned(wasm32, 32);
+  document.querySelector('#result').textContent = 'LLBC UNSIGNED PASS';
+} catch (error) {
+  document.querySelector('#result').textContent = String(error.stack || error);
+}
+</script>

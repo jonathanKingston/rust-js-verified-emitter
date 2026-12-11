@@ -31,6 +31,9 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
             }
             .into(),
             Type::Bool => "boolean".into(),
+            Type::ByteSlice => {
+                return Err("public byte slice results/record fields are refused".into());
+            }
             Type::Unit => "void".into(),
             Type::RecordRef { .. } => {
                 return Err("public declaration does not support storage references".into());
@@ -67,13 +70,23 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
                 if matches!(t, Type::Array { .. }) {
                     return Err("array declarations require separate backend admission".into());
                 }
-                if !matches!(t, Type::UInt(_) | Type::Bool) {
+                if !matches!(t, Type::UInt(_) | Type::Bool | Type::ByteSlice) {
                     return Err("public declaration requires admitted scalar parameters".into());
                 }
-                Ok(format!("p{index}: {}", ty(*t)?))
+                Ok(format!(
+                    "p{index}: {}",
+                    if *t == Type::ByteSlice {
+                        "Uint8Array".into()
+                    } else {
+                        ty(*t)?
+                    }
+                ))
             })
             .collect::<Result<Vec<_>, String>>()?
             .join(", ");
+        if function.result == Type::ByteSlice {
+            return Err("public byte slice results are refused".into());
+        }
         // ModuleExportName allows keywords; BindingIdentifier does not. Keep
         // existing declaration bytes for binding-safe names. Other exports use
         // a fresh private declaration and a named export alias, matching JS.

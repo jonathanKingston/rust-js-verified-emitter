@@ -1,0 +1,507 @@
+use crate::{
+    bindings::{Arg, Arguments, Binding, Plan, Receiver, ResultPolicy, Rust, Scope},
+    idl::{Idl, Signature, Value},
+};
+
+#[derive(Clone, Copy)]
+pub enum Target {
+    Direct(Receiver),
+    EventClosest,
+    KeyboardEvent,
+    Event,
+    WindowLocation,
+}
+
+impl Target {
+    fn interface(self) -> &'static str {
+        match self {
+            Self::Direct(receiver) => receiver.interface(),
+            Self::EventClosest => "Element",
+            Self::KeyboardEvent => "KeyboardEvent",
+            Self::Event => "Event",
+            Self::WindowLocation => "Location",
+        }
+    }
+
+    fn receiver(self) -> (Scope, Option<&'static str>) {
+        match self {
+            Self::Direct(Receiver::Document) | Self::WindowLocation => (Scope::Free, None),
+            Self::Direct(Receiver::QueryRoot) => (Scope::Element, Some("root")),
+            Self::Direct(_) => (Scope::Element, Some("node")),
+            _ => (Scope::Event, Some("event")),
+        }
+    }
+
+    fn plan(
+        self,
+        member: &'static str,
+        access: Access,
+        policy: &Overrides,
+    ) -> Result<Plan, String> {
+        match (self, access) {
+            (Self::Direct(receiver), Access::Method) => Ok(Plan::Method(
+                receiver,
+                member,
+                policy.call_arguments(),
+                policy.result,
+            )),
+            (Self::Direct(receiver), Access::Read) => Ok(Plan::Read(receiver, member)),
+            (Self::Direct(receiver), Access::Write) => {
+                Ok(Plan::Write(receiver, member, policy.call_arguments()))
+            }
+            (Self::EventClosest, Access::Method) => Ok(Plan::Closest(member)),
+            (Self::Event, Access::Method) => Ok(Plan::PreventDefault(member)),
+            (Self::KeyboardEvent, Access::Read) => Ok(Plan::Key(member)),
+            (Self::WindowLocation, Access::Read) => Ok(Plan::Hash(member)),
+            _ => Err(format!(
+                "unsupported dispatch for {}.{member}",
+                self.interface()
+            )),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Access {
+    Method,
+    Property,
+    Read,
+    Write,
+}
+
+pub struct ArgumentAdapter {
+    pub rust_inputs: &'static [(&'static str, Rust)],
+    pub native_args: &'static [Arg],
+}
+
+pub struct Overrides {
+    pub rust_name: Option<&'static str>,
+    pub abi_name: Option<&'static str>,
+    pub extra_wrapper: Option<(&'static str, Scope)>,
+    pub receiver_name: Option<&'static str>,
+    pub argument_names: &'static [&'static str],
+    pub argument_types: &'static [(usize, Rust)],
+    pub arity: Option<usize>,
+    pub adapter: Option<ArgumentAdapter>,
+    pub result: ResultPolicy,
+}
+
+impl Overrides {
+    pub const NONE: Self = Self {
+        rust_name: None,
+        abi_name: None,
+        extra_wrapper: None,
+        receiver_name: None,
+        argument_names: &[],
+        argument_types: &[],
+        arity: None,
+        adapter: None,
+        result: ResultPolicy::Native,
+    };
+
+    fn call_arguments(&self) -> Arguments {
+        self.adapter.as_ref().map_or(Arguments::Forward, |adapter| {
+            Arguments::Explicit(adapter.native_args)
+        })
+    }
+}
+
+pub fn resolve(
+    idl: &Idl<'_>,
+    target: Target,
+    member: &'static str,
+    access: Access,
+    policy: Overrides,
+) -> Result<Vec<Binding>, String> {
+    let interface = target.interface();
+    let signature = idl.member(interface, member)?.signature;
+    resolve_member(target, member, access, &policy, signature)
+        .map_err(|error| format!("{interface}.{member}: {error}"))
+}
+
+/// Project a native EventTarget pair onto js-dom's action codes and owned handles.
+pub fn resolve_listener_pair(
+    idl: &Idl<'_>,
+    add: &'static str,
+    remove: &'static str,
+) -> Result<[Binding; 2], String> {
+    let (kind, _) = listener_method(idl, "EventTarget", add)?;
+    let (_, removal_result) = listener_method(idl, "EventTarget", remove)?;
+    for receiver in ["Element", "Window"] {
+        listener_method(idl, receiver, add)?;
+        listener_method(idl, receiver, remove)?;
+    }
+
+    let mut listen = Binding::new(
+        "listen",
+        None,
+        Scope::Element,
+        vec![
+            ("node".into(), Rust::U32),
+            ("kind".into(), kind),
+            ("action".into(), Rust::U32),
+        ],
+        Rust::Listener,
+        Plan::Listen { add, remove },
+    );
+    listen.add_wrapper("listen_window", Scope::DefaultRoot);
+
+    // Registration saves the target, event kind and callback in a detach closure.
+    // The Rust handle consumes that closure through the existing host capability.
+    let unlisten = Binding::new(
+        "remove",
+        Some("dom_unlisten"),
+        Scope::Listener,
+        vec![("listener".into(), Rust::U32)],
+        removal_result,
+        Plan::Unlisten,
+    );
+    Ok([listen, unlisten])
+}
+
+fn listener_method(idl: &Idl<'_>, receiver: &str, member: &str) -> Result<(Rust, Rust), String> {
+    let definition = idl.member(receiver, member)?;
+    if let Signature::Method { inputs, output } = &definition.signature
+        && let [kind, callback, options @ ..] = inputs.as_slice()
+        && kind.value == Value::Text
+        && callback.value.admits(&Value::Object("EventListener"))
+        && !kind.variadic
+        && !callback.variadic
+        && options
+            .iter()
+            .all(|option| option.optional || option.variadic)
+        && *output == Value::Unit
+    {
+        return Ok((argument_type(&kind.value)?, output_type(output)?));
+    }
+    Err(format!(
+        "{receiver}.{member} must accept an event kind and an EventListener callback, with any further arguments omittable, and return undefined"
+    ))
+}
+
+fn resolve_member(
+    target: Target,
+    member: &'static str,
+    access: Access,
+    policy: &Overrides,
+    signature: Signature<'_>,
+) -> Result<Vec<Binding>, String> {
+    let make = |access, inputs: &[(&str, &Value<'_>)], native_output: &Value<'_>| {
+        if policy.argument_names.len() > inputs.len()
+            || policy
+                .argument_types
+                .iter()
+                .any(|(i, _)| *i >= inputs.len())
+        {
+            return Err("argument override is out of bounds".into());
+        }
+        let (scope, receiver) = target.receiver();
+        let mut params: Vec<_> = receiver
+            .map(|name| (policy.receiver_name.unwrap_or(name).into(), Rust::U32))
+            .into_iter()
+            .collect();
+        if let Some(adapter) = &policy.adapter {
+            params.extend(
+                adapter
+                    .rust_inputs
+                    .iter()
+                    .map(|&(name, ty)| (name.into(), ty)),
+            );
+        } else {
+            for (i, (name, value)) in inputs.iter().enumerate() {
+                let name = policy.argument_names.get(i).unwrap_or(name);
+                let override_ = policy.argument_types.iter().find(|(index, _)| *index == i);
+                let ty = match override_ {
+                    Some((_, ty)) => *ty,
+                    None => argument_type(value)?,
+                };
+                params.push((snake_case(name), ty));
+            }
+        }
+        let result = match policy.result {
+            ResultPolicy::Native => output_type(native_output)?,
+            ResultPolicy::IgnoreNode if *native_output == Value::Object("Node") => Rust::Unit,
+            ResultPolicy::NumericId if matches!(native_output, Value::Optional(inner) if **inner == Value::Text) => {
+                Rust::U32
+            }
+            _ => return Err(format!("result policy cannot project {native_output:?}")),
+        };
+
+        let mut name = snake_case(member);
+        if matches!(access, Access::Write) {
+            name = format!("set_{name}");
+        }
+        let name = policy.rust_name.unwrap_or(&name);
+        let plan = target.plan(member, access, policy)?;
+        let mut binding = Binding::new(name, policy.abi_name, scope, params, result, plan);
+        if let Some((alias, scope)) = policy.extra_wrapper {
+            binding.add_wrapper(alias, scope);
+        }
+        Ok(binding)
+    };
+    match (access, signature) {
+        (Access::Method, Signature::Method { inputs, output }) => {
+            let arity = match policy.arity {
+                Some(arity)
+                    if arity <= inputs.len()
+                        && inputs[arity..]
+                            .iter()
+                            .all(|input| input.optional || input.variadic) =>
+                {
+                    arity
+                }
+                Some(_) => return Err("the fixed Rust arity does not satisfy the IDL".into()),
+                None if inputs.iter().any(|input| input.optional || input.variadic) => {
+                    return Err(
+                        "optional or variadic parameters need an explicit Rust arity".into(),
+                    );
+                }
+                None => inputs.len(),
+            };
+            let args = inputs[..arity]
+                .iter()
+                .map(|input| (input.name, &input.value))
+                .collect::<Vec<_>>();
+            Ok(vec![make(Access::Method, &args, &output)?])
+        }
+        (Access::Method, _) => Err("expected a Web IDL operation".into()),
+        (access, Signature::Attribute { value, readonly }) => {
+            let mut bindings = Vec::new();
+            if matches!(access, Access::Read | Access::Property) {
+                bindings.push(make(Access::Read, &[], &value)?);
+            }
+            if matches!(access, Access::Write) || matches!(access, Access::Property) && !readonly {
+                if readonly {
+                    return Err("cannot generate a setter for a readonly attribute".into());
+                }
+                bindings.push(make(Access::Write, &[("value", &value)], &Value::Unit)?);
+            }
+            Ok(bindings)
+        }
+        _ => Err("expected a Web IDL attribute".into()),
+    }
+}
+
+fn argument_type(value: &Value<'_>) -> Result<Rust, String> {
+    match value {
+        Value::Text => Ok(Rust::Str),
+        Value::Bool => Ok(Rust::Bool),
+        _ => Err(format!(
+            "argument {value:?} needs an explicit Rust projection"
+        )),
+    }
+}
+
+fn output_type(value: &Value<'_>) -> Result<Rust, String> {
+    match value {
+        Value::Unit => Ok(Rust::Unit),
+        Value::Text => Ok(Rust::String),
+        Value::Bool => Ok(Rust::Bool),
+        Value::Object("Element") => Ok(Rust::Element),
+        Value::Optional(inner) if **inner == Value::Object("Element") => Ok(Rust::MaybeElement),
+        _ => Err(format!(
+            "result {value:?} needs an explicit Rust projection"
+        )),
+    }
+}
+
+fn snake_case(name: &str) -> String {
+    let mut result = String::new();
+    let mut previous = None;
+    let mut chars = name.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch.is_ascii_uppercase()
+            && previous.is_some_and(|prev: char| {
+                prev.is_ascii_lowercase()
+                    || prev.is_ascii_digit()
+                    || prev.is_ascii_uppercase()
+                        && chars.peek().is_some_and(char::is_ascii_lowercase)
+            })
+        {
+            result.push('_');
+        }
+        result.push(ch.to_ascii_lowercase());
+        previous = Some(ch);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{bindings, javascript};
+
+    const ELEMENT: Target = Target::Direct(Receiver::Element);
+
+    const LISTENER_IDL: &str = "
+        interface EventTarget {
+            undefined attach(DOMString type, EventListener? callback, optional boolean capture);
+            undefined detach(DOMString type, EventListener? callback, optional boolean capture);
+        };
+        callback interface EventListener { undefined handleEvent(Event event); };
+        interface Node : EventTarget {};
+        interface Element : Node {};
+        interface Window : EventTarget {};
+    ";
+
+    #[test]
+    fn listener_pair_resolves_inherited_operations_and_keeps_rust_ownership()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let idl = Idl::parse(&[("listener.idl", LISTENER_IDL)])?;
+        let bindings = resolve_listener_pair(&idl, "attach", "detach")?;
+        let rust = bindings::rust(&bindings);
+        assert!(rust.contains("pub fn listen(&self, kind: &str, action: u32) -> Listener"));
+        assert!(rust.contains("pub fn listen_window(kind: &str, action: u32) -> Listener"));
+        assert!(rust.contains("pub fn remove(self)"));
+        assert_eq!(bindings[0].symbol, "dom_listen");
+        assert_eq!(bindings[1].symbol, "dom_unlisten");
+
+        let javascript = javascript::generate(&idl, &bindings)?;
+        assert!(javascript.contains(r#""attach", "detach""#));
+        Ok(())
+    }
+
+    #[test]
+    fn listener_pair_rejects_incompatible_removal_and_missing_window_member() -> Result<(), String>
+    {
+        let remove =
+            "undefined detach(DOMString type, EventListener? callback, optional boolean capture)";
+        for (before, after, expected) in [
+            (
+                remove,
+                "undefined detach(DOMString type, DOMString callback)",
+                "EventTarget.detach",
+            ),
+            (
+                remove,
+                "undefined detach(DOMString type, EventListener? callback, boolean capture)",
+                "EventTarget.detach",
+            ),
+            (
+                remove,
+                "boolean detach(DOMString type, EventListener? callback)",
+                "EventTarget.detach",
+            ),
+            ("Window : EventTarget", "Window", "Window.attach"),
+        ] {
+            let source = LISTENER_IDL.replace(before, after);
+            let idl = Idl::parse(&[("listener.idl", &source)])?;
+            assert!(
+                resolve_listener_pair(&idl, "attach", "detach")
+                    .err()
+                    .is_some_and(|error| error.contains(expected)),
+                "the pair accepted {after}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn operation_signature_tracks_the_parsed_idl() -> Result<(), String> {
+        for (declaration, argument, result) in [
+            (
+                "Element? findEntry(DOMString entryName);",
+                ("entry_name", Rust::Str),
+                Rust::MaybeElement,
+            ),
+            (
+                "Element findEntry(boolean includeHidden);",
+                ("include_hidden", Rust::Bool),
+                Rust::Element,
+            ),
+        ] {
+            let source = format!("interface Element {{ {declaration} }};");
+            let idl = Idl::parse(&[("test.idl", &source)])?;
+            let bindings = resolve(&idl, ELEMENT, "findEntry", Access::Method, Overrides::NONE)?;
+            assert_eq!(bindings[0].symbol, "dom_find_entry");
+            assert_eq!(bindings[0].params[1], (argument.0.into(), argument.1));
+            assert_eq!(bindings[0].result, result);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn property_generation_follows_readonly() -> Result<(), String> {
+        let idl = Idl::parse(&[(
+            "test.idl",
+            "interface Element {
+                attribute DOMString userLabel;
+                readonly attribute boolean active;
+            };",
+        )])?;
+        let bindings = resolve(
+            &idl,
+            ELEMENT,
+            "userLabel",
+            Access::Property,
+            Overrides::NONE,
+        )?;
+        assert_eq!(bindings.len(), 2);
+        assert_eq!(bindings[0].symbol, "dom_user_label");
+        assert_eq!(bindings[0].result, Rust::String);
+        assert_eq!(bindings[1].symbol, "dom_set_user_label");
+        assert_eq!(bindings[1].params[1], ("value".into(), Rust::Str));
+
+        let bindings = resolve(&idl, ELEMENT, "active", Access::Property, Overrides::NONE)?;
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings[0].result, Rust::Bool);
+        assert!(resolve(&idl, ELEMENT, "active", Access::Write, Overrides::NONE).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn nullable_text_projection_is_explicit_and_checked_against_idl()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let idl = Idl::parse(&[(
+            "test.idl",
+            "interface Element { attribute DOMString? textContent; };",
+        )])?;
+        assert!(resolve(&idl, ELEMENT, "textContent", Access::Write, Overrides::NONE).is_err());
+        let bindings = resolve(
+            &idl,
+            ELEMENT,
+            "textContent",
+            Access::Write,
+            Overrides {
+                rust_name: Some("set_text"),
+                abi_name: Some("dom_text"),
+                argument_names: &["text"],
+                argument_types: &[(0, Rust::Str)],
+                ..Overrides::NONE
+            },
+        )?;
+        assert!(bindings::rust(&bindings).contains("pub fn set_text(&self, text: &str)"));
+        assert!(javascript::generate(&idl, &bindings).is_ok());
+
+        let incompatible = Idl::parse(&[(
+            "test.idl",
+            "interface Element { attribute boolean textContent; };",
+        )])?;
+        assert!(javascript::generate(&incompatible, &bindings).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn optional_arguments_need_an_explicit_arity() -> Result<(), String> {
+        let idl = Idl::parse(&[(
+            "test.idl",
+            "interface Element { undefined show(DOMString name, optional boolean force); };",
+        )])?;
+        let show = |arity| {
+            resolve(
+                &idl,
+                ELEMENT,
+                "show",
+                Access::Method,
+                Overrides {
+                    arity,
+                    ..Overrides::NONE
+                },
+            )
+        };
+        assert!(show(None).is_err());
+        assert!(show(Some(0)).is_err());
+        assert_eq!(show(Some(1))?[0].params.len(), 2);
+        Ok(())
+    }
+}

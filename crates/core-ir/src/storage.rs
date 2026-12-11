@@ -168,7 +168,7 @@ impl RecordStorage {
                         pending.push((child_slot, child.clone()));
                         Field::Record(child_slot)
                     }
-                    Value::Array(_) | Value::RecordRef(_) => {
+                    Value::Array(_) | Value::ByteSlice(_) | Value::RecordRef(_) => {
                         unreachable!("validated primitive/record-only storage payload")
                     }
                     scalar @ (Value::Unit | Value::Bool(_) | Value::UInt { .. }) => {
@@ -260,7 +260,7 @@ impl RecordStorage {
         let ty = self.field_type(handle, field)?;
         self.check(&value, ty)?;
         let field_value = match value {
-            Value::Array(_) | Value::RecordRef(_) => {
+            Value::Array(_) | Value::ByteSlice(_) | Value::RecordRef(_) => {
                 unreachable!("validated primitive/record-only storage payload")
             }
             Value::Record(value) => Field::Record(self.insert_value(value)),

@@ -1,4 +1,6 @@
 //! Shared typed LLBC decoder and experimental scalar frontend.
+#[cfg(test)]
+extern crate self as llbc_emit_js;
 pub mod aeneas_core;
 pub mod compilation;
 pub mod llbc;

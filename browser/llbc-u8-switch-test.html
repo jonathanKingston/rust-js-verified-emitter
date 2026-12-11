@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Fresh LLBC byte switches</title>
+<p>Actual pinned host64 and Wasm32 extraction; native/Wasm controls checked by the mandatory source stage. Browser correctness only, no timings.</p>
+<p id="result">RUNNING</p>
+<script type="module">
+import * as host from '../target/llbc-u8-switch-source/host.mjs';
+import * as wasm from '../target/llbc-u8-switch-source/wasm32.mjs';
+import {cases,checkRows,checkBoundary} from '../tools/llbc_u8_switch_assertions.mjs';
+try {
+ const r=await(await fetch('../target/llbc-u8-switch-source/report.json')).json();
+ if(!r.complete||r.target32!=='checked genuine extraction/Wasm'||r.reports.length!==2||r.reports[0].profile!==64||r.reports[1].profile!==32||r.reports[1].target!=='wasm32-unknown-unknown')throw Error('fresh genuine profiles required');
+ for(const module of [host,wasm]){checkRows(module,cases());checkBoundary(module);}
+ document.querySelector('#result').textContent='LLBC U8 SWITCH PASS';
+}catch(error){document.querySelector('#result').textContent=String(error.stack||error);}
+</script>

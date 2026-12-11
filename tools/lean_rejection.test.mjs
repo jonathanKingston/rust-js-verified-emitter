@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {readFileSync} from 'node:fs';
-import {requireLeanRejection,requireAeneasExporterRejection,requireKernelFalseClaim} from './lean_rejection.mjs';
+import {requireLeanRejection,requireAeneasExporterRejection,requireKernelFalseClaim,requireProcessSuccess,requireLeanSuccess} from './lean_rejection.mjs';
 const failure = {status: 1, signal: null, stdout: 'Artifact.lean:1:0: error: Tactic `rfl` failed', stderr: ''};
 const resourceMessages = [
   'maximum number of heartbeats (4000000) has been reached',
@@ -161,4 +161,80 @@ test('captured trait-table refusals bind the repaired checker and remain closed'
   assert.throws(()=>requireAeneasExporterRejection({...result,stderr:result.stderr+'unexpected'},row.label,row.expected));
  }
  for(const reason of ['constructor','__proto__','unknown'])assert.throws(()=>requireAeneasExporterRejection({status:1,signal:null,stdout:'',stderr:'uncaught exception: nominal metadata requires trait implementation table\n'},'trait metadata',{kind:'nominal-trait-metadata',reason}));
+});
+
+
+test('generic process success and proof completion stay distinct',()=>{
+ const command={status:0,signal:null,stdout:'',stderr:''};
+ assert.equal(requireProcessSuccess(command,'silent native command'),'');
+ assert.throws(()=>requireLeanSuccess(command,'proof'));
+ assert.throws(()=>requireLeanSuccess(command,'proof','EXPECTED COMPLETE'));
+ const proof={...command,stdout:'EXPECTED COMPLETE\n'};
+ assert.equal(requireLeanSuccess(proof,'proof','EXPECTED COMPLETE'),proof.stdout);
+ assert.throws(()=>requireLeanSuccess({...proof,stderr:'sorryAx'},'proof','EXPECTED COMPLETE'));
+ for(const result of [{...command,error:new Error('spawn')},{...command,signal:'SIGTERM'},
+     ...[1,2,124,125,137,null].map(status=>({...command,status}))]){
+  assert.throws(()=>requireProcessSuccess(result));
+  assert.throws(()=>requireLeanSuccess({...result,stdout:proof.stdout},'proof','EXPECTED COMPLETE'));
+ }
+ for(const message of resourceMessages)for(const stream of ['stdout','stderr']){
+  assert.throws(()=>requireProcessSuccess({...command,[stream]:message}));
+  assert.throws(()=>requireLeanSuccess({...proof,[stream]:proof[stream]+message},'proof','EXPECTED COMPLETE'));
+ }
+});
+
+const internalFault = JSON.parse(readFileSync(new URL('./fixtures/lean-array-get-internal-fault.json', import.meta.url)));
+const exceptionAt = internalFault.result.stderr.indexOf('uncaught exception: ');
+assert(exceptionAt > 0);
+const capturedLeanBacktrace = internalFault.result.stderr.slice(0, exceptionAt);
+const capturedDummyException = internalFault.result.stderr.slice(exceptionAt);
+const capturedDummyDiagnostic = capturedDummyException.slice('uncaught exception: '.length);
+
+test('captured focused03 runtime failure retains exact bytes and actual normal1 identity', async () => {
+  const {createHash} = await import('node:crypto');
+  for (const stream of ['stdout', 'stderr']) assert.equal(createHash('sha256').update(internalFault.result[stream]).digest('hex'), internalFault[stream + 'Sha256']);
+  assert.equal(internalFault.actualStatus, 1);
+  assert.equal(internalFault.actualSignal, null);
+  assert.equal(internalFault.result.stdout, '');
+  assert.equal(Buffer.byteLength(internalFault.result.stderr), 4196);
+  assert.match(capturedLeanBacktrace, /^Error: index out of bounds\nbacktrace:\n/);
+  assert.match(capturedLeanBacktrace, /libleanshared\.dylib[^\n]*lean_array_get_panic/);
+  assert.equal(capturedDummyException, 'uncaught exception: Unknown constant `_inhabitedExprDummy`\n');
+  // The actual complete stream was already rejected by the old uncaught-
+  // exception guard. No historical proof/admission success is reclassified.
+  assert.throws(() => requireLeanRejection(internalFault.result, 'actual focused03'), /process\/resource failure/);
+});
+
+test('captured Lean panic and root-dummy fragments override semantic markers in either stream/position', () => {
+  // These are synthetic combinations/exit statuses of the captured fragments,
+  // not additional recorded Lean invocations or proof outcomes.
+  const diagnostics = [capturedLeanBacktrace, capturedDummyDiagnostic,
+    'Artifact.lean:9:0: error: Unknown constant `_inhabitedExprDummy`\n'];
+  for (const diagnostic of diagnostics) for (const stream of ['stdout', 'stderr']) for (const before of [true, false]) {
+    const inject = result => ({...result, [stream]: before ? diagnostic + '\n' + result[stream] : result[stream] + '\n' + diagnostic});
+    const negative = inject(failure);
+    assert.throws(() => requireLeanRejection(negative, 'internal fault'), /process\/resource failure/);
+    assert.throws(() => requireKernelFalseClaim(negative, 'internal fault'), /process\/resource failure/);
+    const quiet = inject({status: 0, signal: null, stdout: '', stderr: ''});
+    assert.throws(() => requireProcessSuccess(quiet, 'synthetic quiet0'), /process\/resource failure/);
+    const positive = inject({status: 0, signal: null, stdout: 'EXPECTED COMPLETE\n', stderr: ''});
+    assert.throws(() => requireLeanSuccess(positive, 'synthetic ledger+fault', 'EXPECTED COMPLETE'), /process\/resource failure/);
+  }
+});
+
+test('internal elaborator dummy never becomes an expected exporter admission', () => {
+  assert.throws(() => requireAeneasExporterRejection({status: 1, signal: null, stdout: '', stderr: capturedDummyException}, 'internal dummy', {kind: 'unknown-constant', declaration: '_inhabitedExprDummy'}), /process\/resource failure/);
+  const legitimate = 'uncaught exception: Unknown constant `SharedCalls.subtract`\n';
+  assert.equal(requireAeneasExporterRejection({status: 1, signal: null, stdout: '', stderr: legitimate}, 'ordinary source refusal', {kind: 'unknown-constant', declaration: 'SharedCalls.subtract'}), legitimate);
+});
+
+test('panic/source names and ordinary bounds errors are not broad internal-fault matches', () => {
+  for (const mention of ['Rust panic', 'PANIC at SourceGoal', 'Array.get!', 'lean_array_get_panic',
+    '⊢ "Unknown constant `_inhabitedExprDummy`" = text',
+    'Error: index out of bounds\nbacktrace:\n0 rust_program::index\n']) {
+    const semantic = {...failure, stdout: failure.stdout + '\n' + mention};
+    assert.equal(requireKernelFalseClaim(semantic, 'ordinary source goal'), semantic.stdout);
+  }
+  const namespaced = 'uncaught exception: Unknown constant `Source._inhabitedExprDummy`\n';
+  assert.equal(requireAeneasExporterRejection({status: 1, signal: null, stdout: '', stderr: namespaced}, 'namespaced source refusal', {kind: 'unknown-constant', declaration: 'Source._inhabitedExprDummy'}), namespaced);
 });

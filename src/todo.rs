@@ -73,17 +73,7 @@ pub struct View {
     pub filter: Filter,
 }
 
-pub struct SavedTask {
-    pub id: u32,
-    pub completed: bool,
-    pub title: String,
-}
-
-pub struct Snapshot {
-    pub version: u32,
-    pub next_id: u32,
-    pub tasks: Vec<SavedTask>,
-}
+include!("todo_snapshot.rs");
 
 pub fn new_model() -> Model {
     Model {

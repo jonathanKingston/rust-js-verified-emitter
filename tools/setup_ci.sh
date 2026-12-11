@@ -52,6 +52,8 @@ command = ["rustup", "toolchain", "install", toolchain["channel"],
            "--profile", toolchain["profile"]]
 for component in toolchain["components"]:
     command.extend(["--component", component])
+for target in toolchain.get("targets", []):
+    command.extend(["--target", target])
 subprocess.run(command, check=True)
 PY
 

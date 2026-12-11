@@ -10,6 +10,9 @@ fn record_json(
 ) -> Result<serde_json::Value, String> {
     Ok(match value {
         Value::Array(_) => return Err("arrays require a separate diagnostic ABI".into()),
+        Value::ByteSlice(_) => {
+            return Err("byte slice results require a separate diagnostic ABI".into());
+        }
         Value::RecordRef(_) => {
             return Err("storage references require a separate diagnostic ABI".into());
         }
@@ -48,6 +51,19 @@ fn parse_argument(ty: &Type, text: &str) -> Result<Value, Box<dyn std::error::Er
             ty: *ty,
             value: text.parse::<u64>()?,
         },
+        Type::ByteSlice => {
+            let hex = text
+                .strip_prefix("hex:")
+                .ok_or("byte slice argument requires hex: prefix")?;
+            if hex.len() % 2 != 0 || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+                return Err("malformed byte slice hexadecimal argument".into());
+            }
+            let bytes = (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16))
+                .collect::<Result<Vec<_>, _>>()?;
+            Value::bytes(bytes)
+        }
         Type::Bool => Value::Bool(text.parse()?),
         Type::Unit if text == "unit" => Value::Unit,
         _ => return Err("unsupported diagnostic argument".into()),
@@ -86,6 +102,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Ok(Value::Bool(value)) => println!("{value}"),
             Ok(Value::Unit) => println!("unit"),
             Ok(value @ Value::Record(_)) => println!("{}", record_json(&unit, &value)?),
+            Ok(Value::ByteSlice(_)) => {
+                return Err("byte slice results require a separate diagnostic ABI".into());
+            }
             Ok(Value::RecordRef(_)) => {
                 return Err("storage references require a separate diagnostic ABI".into());
             }
@@ -165,6 +184,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn byte_slice_arguments_require_exact_hex_tokens() {
+        assert_eq!(
+            parse_argument(&Type::ByteSlice, "hex:").unwrap(),
+            Value::bytes(vec![])
+        );
+        assert_eq!(
+            parse_argument(&Type::ByteSlice, "hex:00fF80").unwrap(),
+            Value::bytes(vec![0, 255, 128])
+        );
+        for bad in ["", "00", "hex:0", "hex:zz", "hex:00 01", "hex:é", "Hex:ff"] {
+            assert!(
+                parse_argument(&Type::ByteSlice, bad).is_err(),
+                "accepted {bad}"
+            );
+        }
+    }
     #[test]
     fn existing_bool_unit_and_record_argument_contract_is_preserved() {
         assert_eq!(
