@@ -1209,16 +1209,20 @@ private def loadHosts (file : String) : IO (List RequestedHost) := do
     throw (IO.userError "invalid or duplicate functional host binding")
   return hosts
 
-private partial def hostedTypes (signature : Expr) (parameters : List Scalar := []) :
+private partial def hostedTypes (wireRecords : Bool) (signature : Expr) (parameters : List Scalar := []) :
     ExportM (List Scalar × Scalar) := do
   if let .forallE _ ty rest .default := signature then
     unless !rest.hasLooseBVars do throwError "dependent opaque host signature"
-    hostedTypes rest (parameters ++ [← scalar ty])
+    hostedTypes wireRecords rest (parameters ++ [← scalar ty])
   else
     unless head signature ``Aeneas.Std.Result 1 do throwError "functional host requires Result"
     let result ← scalar signature.getAppArgs[0]!
-    unless [.unit, .u32, .bool, .string].contains result do
-      throwError "structural functional host results require a separate checked boundary"
+    match result with
+    | .optionalRecord _ =>
+      unless wireRecords do
+        throwError "optional record host results require --host-wire-records"
+    | .unit | .u32 | .bool | .string => pure ()
+    | _ => throwError "structural functional host results require a separate checked boundary"
     return (parameters, result)
 
 private structure ClosedDeclaration where
@@ -1675,7 +1679,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (privateEnumResult := false) (privateEnumMatch := false) (privateStrLiterals := false)
     (privateOptionalRecord := false) (privateOptionalU32Match := false) (privateVectorIndex := false)
     (privateNestedOptionalRecord := false)
-    (requestedHosts : List RequestedHost := []) : IO UInt32 := do
+    (requestedHosts : List RequestedHost := []) (hostWireRecords := false) : IO UInt32 := do
+  if hostWireRecords && requestedHosts.isEmpty then
+    throw (IO.userError "host wire record lowering requires authorized host declarations")
   if !requestedHosts.isEmpty && sourceTarget.isNone then
     throw (IO.userError "functional hosts require 64-bit source target provenance")
   if privateVectorIndex && !privateProductResults then
@@ -1697,6 +1703,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       throw (IO.userError "private vector length requires 64-bit source target provenance")
   unless !privateOptionalU32 || privateProductResults do
     throw (IO.userError "private optional u32 requires --private-product-results")
+  let privateOptionalRecord := privateOptionalRecord || hostWireRecords
+  let privateNestedOptionalRecord := privateNestedOptionalRecord || hostWireRecords
   let roots := rootsText.splitOn ","
   unless validName moduleText && !roots.isEmpty && roots.all validName && roots.eraseDups.length == roots.length do
     throw (IO.userError "invalid/duplicate closed scalar roots")
@@ -1744,7 +1752,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
             let .axiomInfo host ← getConstInfo sourceCallee
               | throwError "functional host requires its original opaque declaration: {dependency}"
             unless host.levelParams.isEmpty do throwError "polymorphic functional host"
-            let (parameters, result) ← hostedTypes host.type
+            let (parameters, result) ← hostedTypes hostWireRecords host.type
             hosted := hosted ++ [(dependency, requested.externalName, parameters, result)]
         else unless pending.contains dependency do
           pending := pending ++ [dependency]
@@ -1907,7 +1915,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       "documentWithEnumLayouts " ++ (match sourceTarget with | none => "none" | some target => "(some " ++ AeneasSourceTarget.term target ++ ")") ++ " " ++ layouts ++ " " ++ enumLayoutTerms enums) ++
     " [" ++ String.intercalate "," documents ++ "]"
   let hostTerms := hosted.map fun (calleeText, externalName, argumentTypes, returnType) =>
-    "(" ++ reprStr calleeText ++ "," ++ reprStr externalName ++ "," ++ scalarTypesTerm argumentTypes ++ "," ++ typeTerm returnType ++ ")"
+    "(" ++ reprStr calleeText ++ "," ++ reprStr externalName ++ "," ++ "[" ++ String.intercalate "," (argumentTypes.map typeTerm) ++ "]" ++ "," ++ typeTerm returnType ++ ")"
   let documentCode := match sourceTarget with
     | some target => if hosted.isEmpty then documentCode else
       "documentWithHosts [" ++ String.intercalate "," hostTerms ++ "] " ++
@@ -1956,6 +1964,10 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
     | some file => loadHosts file
     | none => pure []
   let args := if hostFile.isSome then args.dropLast.dropLast else args
+  let hostWireRecords := args.getLast? == some "--host-wire-records"
+  let args := if hostWireRecords then args.dropLast else args
+  if hostWireRecords && requestedHosts.isEmpty then
+    throw (IO.userError "host wire record lowering requires authorized host declarations")
   let privateNestedOptionalRecord := args[5]? == some "--closed-calls" &&
     args.getLast? == some "--private-nested-optional-record"
   let args := if privateNestedOptionalRecord then args.dropLast else args
@@ -2012,10 +2024,12 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
         (privateOptionalU32 := privateOptionalU32) (privateVectorLength := privateVectorLength)
         (privateEnumResult := privateEnumResult) (privateEnumMatch := privateEnumMatch) (privateStrLiterals := privateStrLiterals)
         (privateOptionalRecord := privateOptionalRecord) (privateOptionalU32Match := privateOptionalU32Match)
-    (privateNestedOptionalRecord := false)
-        (privateVectorIndex := privateVectorIndex) (requestedHosts := requestedHosts)
+        (privateVectorIndex := privateVectorIndex) (privateNestedOptionalRecord := privateNestedOptionalRecord)
+        (requestedHosts := requestedHosts) (hostWireRecords := hostWireRecords)
   unless requestedHosts.isEmpty do
     throw (IO.userError "functional hosts require 64-bit source target provenance")
+  if privateNestedOptionalRecord then
+    throw (IO.userError "private nested optional records require 64-bit source target provenance")
   if privateVectorIndex then
     throw (IO.userError "private vector index requires 64-bit source target provenance")
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--nominal-types", translation, source] := args then
