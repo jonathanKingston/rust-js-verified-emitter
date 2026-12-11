@@ -61,7 +61,7 @@ fn verify(input: &Value, retained: bool) -> Result<bool, String> {
         .unwrap();
     if retained {
         assert_eq!(drop["place"]["kind"]["Local"], 8);
-        assert_eq!(drop["fn_ptr"]["kind"]["Fun"], 201);
+        assert!(drop["fn_ptr"]["kind"]["Fun"].is_u64());
     }
     let place: l::Place = serde_json::from_value(drop["place"].clone()).unwrap();
     let l::Type::Adt(adt) = place.ty.get() else {
@@ -72,12 +72,34 @@ fn verify(input: &Value, retained: bool) -> Result<bool, String> {
     proved.accepts(adt, &drop["fn_ptr"], &drop["kind"], region_count)
 }
 
+fn named_local<'a>(input: &'a Value, table: &str, name: &str) -> &'a Value {
+    let mut declarations = input["translated"][table]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|decl| {
+            decl["item_meta"]["is_local"] == true
+                && decl["item_meta"]["name"]
+                    .as_array()
+                    .and_then(|path| path.last())
+                    .and_then(|leaf| leaf["Ident"][0].as_str())
+                    == Some(name)
+        });
+    let declaration = declarations.next().expect("original local declaration");
+    assert!(declarations.next().is_none());
+    declaration
+}
+
 fn actual_app_destructor(input: &mut Value) -> &mut Vec<Value> {
+    let mount = named_local(input, "fun_decls", "mount");
+    let cleanup = &mount["body"]["Structured"]["body"]["statements"][33]["kind"]["Call"]["on_unwind"]
+        ["statements"][0]["kind"]["Drop"];
+    let destructor = cleanup["fn_ptr"]["kind"]["Fun"].as_u64().unwrap();
     let declaration = input["translated"]["fun_decls"]
         .as_array_mut()
         .unwrap()
         .iter_mut()
-        .find(|decl| decl["def_id"] == 201)
+        .find(|decl| decl["def_id"] == destructor)
         .unwrap();
     declaration["body"]["Structured"]["body"]["statements"]
         .as_array_mut()
@@ -135,11 +157,14 @@ fn retained_app_drops_model_then_listener_storage_and_preserves_unwind_order() {
         (
             "wire release lacks a closed scalar element and no-custom-drop witness",
             |d| {
+                let listener_id = named_local(d, "type_decls", "Listener")["def_id"]
+                    .as_u64()
+                    .unwrap();
                 let listener = d["translated"]["type_decls"]
                     .as_array_mut()
                     .unwrap()
                     .iter_mut()
-                    .find(|t| t["def_id"] == 8)
+                    .find(|t| t["def_id"] == listener_id)
                     .unwrap();
                 listener["kind"]["Struct"][0]["ty"]["Untagged"]["Scalar"] = json!({
                     "Integer":{"Signed":"I32"}
@@ -149,23 +174,34 @@ fn retained_app_drops_model_then_listener_storage_and_preserves_unwind_order() {
         (
             "wire release lacks a closed scalar element and no-custom-drop witness",
             |d| {
+                let listener_id = named_local(d, "type_decls", "Listener")["def_id"]
+                    .as_u64()
+                    .unwrap();
                 let table = d["translated"]["trait_impls"].as_array_mut().unwrap();
                 let mut impl_ = table
                     .iter()
-                    .find(|entry| entry["def_id"] == 19)
+                    .find(|entry| {
+                        entry["src"] == "Normal"
+                            && entry["impl_trait"]["generics"]["types"][0]["Untagged"]["Adt"]["id"]
+                                .is_u64()
+                    })
                     .unwrap()
                     .clone();
                 impl_["def_id"] = json!(99999);
-                impl_["impl_trait"]["generics"]["types"][0]["Untagged"]["Adt"]["id"] = json!(8);
+                impl_["impl_trait"]["generics"]["types"][0]["Untagged"]["Adt"]["id"] =
+                    json!(listener_id);
                 table.push(impl_);
             },
         ),
         ("unexpected generated wire drop body", |d| {
+            let app_id = named_local(d, "type_decls", "App")["def_id"]
+                .as_u64()
+                .unwrap();
             let app = d["translated"]["type_decls"]
                 .as_array_mut()
                 .unwrap()
                 .iter_mut()
-                .find(|t| t["def_id"] == 17)
+                .find(|t| t["def_id"] == app_id)
                 .unwrap();
             app["kind"]["Struct"][1]["ty"]["Untagged"]["Adt"]["generics"]["types"][0]["Untagged"]
                 ["Scalar"] = json!("Bool");
