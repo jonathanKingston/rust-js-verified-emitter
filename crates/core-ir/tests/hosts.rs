@@ -211,7 +211,11 @@ fn contracts_outside_the_scalar_host_abi_name_their_dependency() {
         Err(ContractError::Unsupported("unit".into()))
     );
     assert_eq!(
-        HostImport::from_contract(module, "dom_x", &["f64"], "unit"),
-        Err(ContractError::Unsupported("f64".into()))
+        HostImport::from_contract(module, "dom_scroll_top", &["u32"], "i32"),
+        Err(ContractError::NeedsNumber("i32".into()))
+    );
+    assert_eq!(
+        HostImport::from_contract(module, "dom_x", &["u64"], "unit"),
+        Err(ContractError::Unsupported("u64".into()))
     );
 }

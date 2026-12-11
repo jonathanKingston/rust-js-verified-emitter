@@ -51,6 +51,7 @@ fn contract_type(contract: &str, result: bool) -> Result<Type, ContractError> {
         // Unit arguments stay rejected, matching the public export boundary.
         "unit" if result => Type::Unit,
         "text" => return Err(ContractError::NeedsText(contract.into())),
+        "i32" | "f64" => return Err(ContractError::NeedsNumber(contract.into())),
         _ if contract.starts_with('?') => {
             return Err(ContractError::NeedsOption(contract.into()));
         }
@@ -66,6 +67,8 @@ fn contract_type(contract: &str, result: bool) -> Result<Type, ContractError> {
 pub enum ContractError {
     /// `text` needs Core owned/borrowed strings.
     NeedsText(String),
+    /// `i32`/`f64` need Core signed integers and floats.
+    NeedsNumber(String),
     /// `?T` needs Core Option layouts.
     NeedsOption(String),
     /// `result(T,E)` needs Core tagged unions (and text for `DomError`).
@@ -76,6 +79,12 @@ impl fmt::Display for ContractError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NeedsText(c) => write!(f, "host contract {c:?} needs Core strings"),
+            Self::NeedsNumber(c) => {
+                write!(
+                    f,
+                    "host contract {c:?} needs Core signed integers and floats"
+                )
+            }
             Self::NeedsOption(c) => write!(f, "host contract {c:?} needs Core Option layouts"),
             Self::NeedsResult(c) => write!(
                 f,

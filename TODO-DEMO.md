@@ -119,6 +119,14 @@ the optional native settings, and returns an owned `Listener` handle.
 The host saves the target, event kind and callback in a detach closure.
 `Listener::remove(self)` consumes the handle and runs that closure.
 
+The generator also writes `core-dom-hosts.json`, which lists every policy
+member's host contract as the shared Core/Oxc backend sees it, and the build
+diffs it against [`emitter/CORE-DOM-HOSTS.json`](emitter/CORE-DOM-HOSTS.json).
+Members whose wire contract is only `u32`, `bool` and `unit` (handles, flags and
+tree edits) are admitted as typed Core host imports from `./dom-checked.mjs`.
+The others name what Core still needs: `strings` for text, `numbers` for
+`i32`/`f64`, `option` for `?text` and `result` for `Result<T, DomError>`.
+
 TodoMVC's typed storage adapter uses [the snapshot schema](schemas/todo_snapshot.json).
 The schema generates the Rust records, Lean decoder and ABI shape, and
 JavaScript structural guard. Rust's restore logic handles version checks, task
