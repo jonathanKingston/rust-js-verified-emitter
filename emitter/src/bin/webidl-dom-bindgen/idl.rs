@@ -25,6 +25,15 @@ impl<'a> Value<'a> {
             _ => self == supplied,
         }
     }
+
+    /// Whether this is a union, nullable or not, with a `boolean` branch.
+    pub fn bool_union(&self) -> bool {
+        match self {
+            Self::Optional(inner) => inner.bool_union(),
+            Self::Union(choices) => choices.contains(&Self::Bool),
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug)]

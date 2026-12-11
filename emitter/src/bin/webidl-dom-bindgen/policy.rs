@@ -385,6 +385,18 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         )?;
     }
 
+    // HTML types `hidden` as `(boolean or unrestricted double or DOMString)?`.
+    // web-sys reads and writes it as `bool`, so js-dom does too.
+    select(
+        Direct(Html),
+        "hidden",
+        Read,
+        Overrides {
+            abi_name: Some("dom_get_hidden"),
+            result: ResultPolicy::BoolUnion,
+            ..DEFAULT
+        },
+    )?;
     select(
         Direct(Html),
         "hidden",

@@ -341,8 +341,14 @@ try {
     dom.dom_hidden(input, true);
     const nativeInput = fixture.firstElementChild;
     equal(nativeInput.hidden, true);
+    equal(dom.dom_get_hidden(input), true);
     dom.dom_hidden(input, false);
     equal(nativeInput.hidden, false);
+    equal(dom.dom_get_hidden(input), false);
+    // The IDL union's "until-found" string branch reads as hidden.
+    nativeInput.setAttribute("hidden", "until-found");
+    equal(dom.dom_get_hidden(input), true);
+    nativeInput.hidden = false;
     ok(dom.dom_focus(input));
     equal(document.activeElement, nativeInput);
     ok(dom.dom_blur(input));
