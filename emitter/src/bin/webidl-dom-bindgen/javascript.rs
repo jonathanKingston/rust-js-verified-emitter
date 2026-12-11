@@ -25,7 +25,8 @@ const CAPABILITIES: &[&str] = &[
     "ignore",
     "attempt",
     "eventClosest",
-    "keyboardKey",
+    "keyboardRead",
+    "eventCast",
     "eventRead",
     "eventElement",
     "eventMethod",
@@ -209,12 +210,18 @@ fn lower(
                 lifter(binding.result),
             )
         }
-        Plan::Key(name) => {
+        Plan::EventCast(interface) => {
+            if binding.result != Rust::MaybeKeyboardEvent || binding.throws {
+                return Err("event casts return an optional event handle".into());
+            }
+            call(caps, "eventCast", vec![local(0), Expr::string(interface)])
+        }
+        Plan::KeyboardRead(name) => {
             let member = read(idl, "KeyboardEvent", name, &result_type(binding.result)?)?;
             emit(
                 caps,
                 binding,
-                "keyboardKey",
+                "keyboardRead",
                 vec![local(0), Expr::string(member)],
                 None,
             )

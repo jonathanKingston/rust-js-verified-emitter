@@ -85,6 +85,10 @@ function removeListener(id) {
   listeners.delete(id);
 }
 
+// Event subinterfaces Rust may narrow an event handle to. A name missing here
+// makes `instanceof` throw rather than report a mismatch.
+const eventInterfaces = { KeyboardEvent };
+
 const capabilities = {
   documentRoot: () => document,
   windowRoot: () => window,
@@ -107,7 +111,9 @@ const capabilities = {
     const target = eventProperty(id, Event.prototype, targetMember);
     return target instanceof Element ? target[closestMember](selector) : null;
   },
-  keyboardKey: (id, member) => eventProperty(id, KeyboardEvent.prototype, member),
+  keyboardRead: (id, member) => eventProperty(id, KeyboardEvent.prototype, member),
+  // Narrowing keeps the event's handle, so the narrowed view shares its scope.
+  eventCast: (id, name) => frame?.values.get(id) instanceof eventInterfaces[name] ? id : 0,
   eventRead: (id, member) => eventProperty(id, Event.prototype, member),
   eventElement: (id, member) => {
     const target = eventProperty(id, Event.prototype, member);

@@ -20,6 +20,7 @@ pub enum Rust {
     ElementRef,
     Listener,
     TokenList,
+    MaybeKeyboardEvent,
 }
 
 impl Rust {
@@ -37,6 +38,7 @@ impl Rust {
             Self::ElementRef => "&Element",
             Self::Listener => "Listener",
             Self::TokenList => "DomTokenList",
+            Self::MaybeKeyboardEvent => "Option<KeyboardEvent>",
         }
     }
 
@@ -46,7 +48,8 @@ impl Rust {
             | Self::MaybeElement
             | Self::ElementRef
             | Self::Listener
-            | Self::TokenList => Self::U32,
+            | Self::TokenList
+            | Self::MaybeKeyboardEvent => Self::U32,
             Self::StaticStr => Self::Str,
             _ => self,
         }
@@ -70,6 +73,7 @@ pub enum Scope {
     DefaultRoot,
     Element,
     Event,
+    KeyboardEvent,
     Listener,
     TokenList,
 }
@@ -153,7 +157,10 @@ pub enum Plan {
     Read(Receiver, &'static str),
     Write(Receiver, &'static str, Arguments),
     Closest(&'static str),
-    Key(&'static str),
+    KeyboardRead(&'static str),
+    /// Narrow an event handle to the named Event subinterface, as web-sys
+    /// `dyn_ref` does, keeping the same handle when the event is one.
+    EventCast(&'static str),
     EventMethod(&'static str),
     EventRead(&'static str),
     /// Read an `EventTarget?` attribute and keep it only when it is an Element.
@@ -225,7 +232,7 @@ impl Binding {
         let (indent, self_param, handle) = match wrapper.scope {
             Scope::Free => ("", None, None),
             Scope::DefaultRoot => ("", None, Some(DEFAULT_ROOT_HANDLE)),
-            Scope::Element | Scope::Event | Scope::TokenList => {
+            Scope::Element | Scope::Event | Scope::KeyboardEvent | Scope::TokenList => {
                 ("    ", Some("&self"), Some("self.raw"))
             }
             Scope::Listener => ("    ", Some("self"), Some("self.raw")),
@@ -265,6 +272,7 @@ impl Binding {
                 Rust::Listener => Some(format!("Listener {{ {field} }}")),
                 Rust::TokenList => Some(format!("DomTokenList {{ {field} }}")),
                 Rust::MaybeElement => Some(format!("optional_element({raw})")),
+                Rust::MaybeKeyboardEvent => Some(format!("optional_keyboard_event({raw})")),
                 _ => None,
             }
         };
@@ -342,6 +350,7 @@ pub fn rust(bindings: &[Binding]) -> String {
     let methods = [
         ("Element", Scope::Element),
         ("Event", Scope::Event),
+        ("KeyboardEvent", Scope::KeyboardEvent),
         ("Listener", Scope::Listener),
         ("DomTokenList", Scope::TokenList),
     ]
@@ -361,6 +370,7 @@ pub fn members(bindings: &[Binding]) -> String {
                     Scope::Free | Scope::DefaultRoot => Value::Null,
                     Scope::Element => json!("Element"),
                     Scope::Event => json!("Event"),
+                    Scope::KeyboardEvent => json!("KeyboardEvent"),
                     Scope::Listener => json!("Listener"),
                     Scope::TokenList => json!("DomTokenList"),
                 };

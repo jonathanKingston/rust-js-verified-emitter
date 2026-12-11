@@ -216,7 +216,10 @@ fn keyboard(app: &mut App, event: &Event) {
         None => false,
     };
     if editing && matches(event, ".edit") {
-        let key = event.key();
+        let key = match event.dyn_ref_keyboard_event() {
+            Some(keyboard) => keyboard.key(),
+            None => return,
+        };
         if dom::text_eq(key.as_str(), "Enter") {
             event.prevent_default();
             finish_edit(app, event, true);

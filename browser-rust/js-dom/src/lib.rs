@@ -10,6 +10,12 @@ pub struct Event {
     raw: u32,
 }
 
+/// A keyboard event, from `Event::dyn_ref_keyboard_event`. It shares the
+/// event's handle, so it is scoped to the same listener callback.
+pub struct KeyboardEvent {
+    raw: u32,
+}
+
 /// The DOMException a throwing member reported, such as `SyntaxError` for an
 /// invalid selector. Other JavaScript errors are not caught.
 pub struct DomError {
@@ -32,6 +38,14 @@ fn optional_element(raw: u32) -> Option<Element> {
         None
     } else {
         Some(Element { raw })
+    }
+}
+
+fn optional_keyboard_event(raw: u32) -> Option<KeyboardEvent> {
+    if raw == 0 {
+        None
+    } else {
+        Some(KeyboardEvent { raw })
     }
 }
 
