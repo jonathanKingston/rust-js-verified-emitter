@@ -8,6 +8,8 @@ mod apply;
 #[cfg(test)]
 mod dispatch;
 #[cfg(test)]
+mod indexed_removal;
+#[cfg(test)]
 mod model_append;
 #[cfg(test)]
 mod reconcile;
