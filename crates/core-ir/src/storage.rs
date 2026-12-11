@@ -187,6 +187,7 @@ impl RecordStorage {
                     | Value::Str(_)
                     | Value::RecordRef(_)
                     | Value::WireRecord { .. }
+                    | Value::WireVector { .. }
                     | Value::OptionalWireRecord { .. } => {
                         unreachable!("validated immutable record payload")
                     }
@@ -287,6 +288,7 @@ impl RecordStorage {
             | Value::Str(_)
             | Value::RecordRef(_)
             | Value::WireRecord { .. }
+            | Value::WireVector { .. }
             | Value::OptionalWireRecord { .. } => {
                 unreachable!("validated immutable record payload")
             }

@@ -66,6 +66,8 @@ pub enum Type {
     OptionalRecord(RecordId),
     /// An opaque borrowed record identity owned by a checked host.
     WireRecord(RecordId),
+    /// An opaque host array containing records of the given nominal element type.
+    WireVector(RecordId),
     /// Normal absence or a checked host's opaque borrowed record identity.
     OptionalWireRecord(RecordId),
     Enum(EnumId),
@@ -93,6 +95,10 @@ pub enum Value {
     },
     WireRecord {
         record: RecordId,
+        token: u64,
+    },
+    WireVector {
+        element: RecordId,
         token: u64,
     },
     OptionalWireRecord {
@@ -133,6 +139,7 @@ impl Value {
             Self::Vector { element, .. } => Type::Vector(*element),
             Self::OptionalRecord { record, .. } => Type::OptionalRecord(*record),
             Self::WireRecord { record, .. } => Type::WireRecord(*record),
+            Self::WireVector { element, .. } => Type::WireVector(*element),
             Self::OptionalWireRecord { record, .. } => Type::OptionalWireRecord(*record),
             Self::Enum { layout, .. } => Type::Enum(*layout),
             Self::UInt { ty, .. } => Type::UInt(*ty),
@@ -156,6 +163,7 @@ impl Value {
             | Self::OptionalRecord { .. }
             | Self::OptionalWireRecord { .. }
             | Self::WireRecord { .. }
+            | Self::WireVector { .. }
             | Self::Enum { .. }
             | Self::RecordRef(_)
             | Self::Record(_) => false,
@@ -207,6 +215,13 @@ pub enum Operation {
     VectorEmpty(VectorElement),
     /// Number of elements of an already validated owned vector.
     VectorLength(ValueId),
+    /// Observe the current length of a captured host array.
+    WireVectorLength(ValueId),
+    /// Check the current length against the full-width index, then read the element.
+    WireVectorIndex {
+        vector: ValueId,
+        index: ValueId,
+    },
     OptionalRecordNone(RecordId),
     OptionalRecordSome(ValueId),
     StringFromStr(ValueId),
@@ -358,6 +373,7 @@ pub enum ValidationError {
     },
     ExpectedEnum(ValueId),
     ExpectedVector(ValueId),
+    ExpectedWireVector(ValueId),
     ExpectedOptionalRecord(ValueId),
     OptionalPayloadType {
         target: BlockId,
@@ -522,6 +538,7 @@ fn check_type(
     | Type::RecordRef { record: id, .. }
     | Type::OptionalRecord(id)
     | Type::WireRecord(id)
+    | Type::WireVector(id)
     | Type::OptionalWireRecord(id)
     | Type::Vector(VectorElement::Record(id)) = ty
     {
@@ -636,6 +653,19 @@ fn operation_type(
                 return Err(ValidationError::ExpectedVector(vector));
             }
             Type::UInt(UInt::Usize)
+        }
+        Operation::WireVectorLength(vector) => {
+            if !matches!(lookup(local, vector)?, Type::WireVector(_)) {
+                return Err(ValidationError::ExpectedWireVector(vector));
+            }
+            Type::UInt(UInt::Usize)
+        }
+        Operation::WireVectorIndex { vector, index } => {
+            let Type::WireVector(element) = lookup(local, vector)? else {
+                return Err(ValidationError::ExpectedWireVector(vector));
+            };
+            expect(local, index, Type::UInt(UInt::Usize))?;
+            Type::WireRecord(element)
         }
         Operation::OptionalRecordNone(record) => Type::OptionalRecord(record),
         Operation::OptionalRecordSome(value) => {
@@ -846,6 +876,7 @@ fn operation_type(
                     | Type::OptionalRecord(_)
                     | Type::OptionalWireRecord(_)
                     | Type::WireRecord(_)
+                    | Type::WireVector(_)
                     | Type::Enum(_)
                     | Type::Record(_)
                     | Type::RecordRef { .. }
@@ -878,6 +909,10 @@ pub enum ExecutionError {
     UnknownFunction(FunctionId),
     CallContextRequired(FunctionId),
     HostContextRequired(HostCapabilityId),
+    WireHostContextRequired,
+    WireObservation(HostFailure),
+    WireLengthOutOfRange,
+
     HostFailure {
         capability: HostCapabilityId,
         error: HostFailure,
@@ -995,7 +1030,14 @@ impl ValidatedFunction {
                     )?;
                     frame.values.insert(instruction.result, value);
                 } else {
-                    let value = if let Some(result) = evaluate_storage(
+                    let value = if let Some(result) = host::evaluate_wire_vector(
+                        &instruction.operation,
+                        &frame.values,
+                        frame.function.profile,
+                        host.as_mut(),
+                    ) {
+                        result?
+                    } else if let Some(result) = evaluate_storage(
                         &instruction.operation,
                         &frame.values,
                         storage.as_deref_mut(),
@@ -1149,6 +1191,7 @@ fn integer(value: &Value) -> u128 {
         | Value::OptionalRecord { .. }
         | Value::OptionalWireRecord { .. }
         | Value::WireRecord { .. }
+        | Value::WireVector { .. }
         | Value::Enum { .. }
         | Value::Bool(_)
         | Value::Unit
@@ -1168,6 +1211,7 @@ fn boolean(value: &Value) -> bool {
         | Value::OptionalRecord { .. }
         | Value::OptionalWireRecord { .. }
         | Value::WireRecord { .. }
+        | Value::WireVector { .. }
         | Value::Enum { .. }
         | Value::UInt { .. }
         | Value::Unit
@@ -1283,8 +1327,11 @@ fn evaluate(
         | Operation::RecordLink { .. }
         | Operation::RecordSnapshot(_)
         | Operation::RecordShare(_) => unreachable!("storage uses explicit context dispatcher"),
-        Operation::Call { .. } | Operation::HostCall { .. } => {
-            unreachable!("calls use the ordered dispatcher")
+        Operation::Call { .. }
+        | Operation::HostCall { .. }
+        | Operation::WireVectorLength(_)
+        | Operation::WireVectorIndex { .. } => {
+            unreachable!("ordered host observations and calls use the dispatcher")
         }
         Operation::VectorEmpty(element) => Value::vector(element, vec![]),
         Operation::VectorLength(vector) => {
@@ -1425,6 +1472,7 @@ fn evaluate(
                 | Type::OptionalRecord(_)
                 | Type::OptionalWireRecord(_)
                 | Type::WireRecord(_)
+                | Type::WireVector(_)
                 | Type::Enum(_)
                 | Type::Record(_)
                 | Type::RecordRef { .. } => {

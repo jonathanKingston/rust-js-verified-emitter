@@ -276,6 +276,7 @@ fn booleans_comparisons_copy_and_not_preserve_types() {
                 | Type::OptionalRecord(_)
                 | Type::OptionalWireRecord(_)
                 | Type::WireRecord(_)
+                | Type::WireVector(_)
                 | Type::Enum(_)
                 | Type::Record(_)
                 | Type::RecordRef { .. } => {

@@ -231,7 +231,12 @@ impl CompilationUnit {
                 .iter()
                 .copied()
                 .chain(std::iter::once(function.function.result))
-                .any(|ty| matches!(ty, Type::WireRecord(_) | Type::OptionalWireRecord(_)))
+                .any(|ty| {
+                    matches!(
+                        ty,
+                        Type::WireRecord(_) | Type::OptionalWireRecord(_) | Type::WireVector(_)
+                    )
+                })
             {
                 return Err(UnitError::WireExport(e.function));
             }

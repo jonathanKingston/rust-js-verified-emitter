@@ -18,6 +18,7 @@ fn record_json(
         Value::Enum { discriminant, .. } => (*discriminant).into(),
         Value::OptionalRecord { .. }
         | Value::WireRecord { .. }
+        | Value::WireVector { .. }
         | Value::OptionalWireRecord { .. } => {
             return Err("optional record results require a separate diagnostic ABI".into());
         }
@@ -125,6 +126,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Ok(
                 Value::OptionalRecord { .. }
                 | Value::WireRecord { .. }
+                | Value::WireVector { .. }
                 | Value::OptionalWireRecord { .. },
             ) => {
                 return Err("optional record results require a separate diagnostic ABI".into());

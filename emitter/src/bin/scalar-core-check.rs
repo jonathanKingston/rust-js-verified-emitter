@@ -17,6 +17,7 @@ fn scalar_output(value: Value) -> Result<String, Box<dyn Error>> {
         }
         Value::OptionalRecord { .. }
         | Value::WireRecord { .. }
+        | Value::WireVector { .. }
         | Value::OptionalWireRecord { .. } => Err(
             "scalar-core-check supports only u32/bool results; optional record result refused"
                 .into(),

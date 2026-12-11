@@ -1,10 +1,10 @@
 //! Typed host operations in the reference interpreter. Target bindings and
 //! public validation remain the responsibility of the selected backend.
 use crate::{
-    EnumLayout, ExecutionError, PointerWidth, RecordLayout, Type, ValidationError, Value,
-    check_type, records,
+    EnumLayout, ExecutionError, Operation, PointerWidth, RecordId, RecordLayout, Trap, Type, UInt,
+    ValidationError, Value, ValueId, check_type, records,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HostCapabilityId(pub usize);
@@ -42,6 +42,23 @@ pub trait Host {
         capability: &HostCapability,
         arguments: &[Value],
     ) -> Result<Value, HostFailure>;
+
+    fn wire_vector_length(&mut self, _element: RecordId, _token: u64) -> Result<u64, HostFailure> {
+        Err(HostFailure {
+            message: "host does not provide wire vector lengths".into(),
+        })
+    }
+
+    fn wire_vector_element(
+        &mut self,
+        _element: RecordId,
+        _token: u64,
+        _index: u64,
+    ) -> Result<u64, HostFailure> {
+        Err(HostFailure {
+            message: "host does not provide wire vector elements".into(),
+        })
+    }
 }
 
 pub(crate) fn validate_capabilities(
@@ -99,4 +116,50 @@ impl HostContext<'_> {
             }
         }
     }
+}
+
+pub(crate) fn evaluate_wire_vector(
+    operation: &Operation,
+    values: &BTreeMap<ValueId, Value>,
+    profile: PointerWidth,
+    context: Option<&mut HostContext<'_>>,
+) -> Option<Result<Value, ExecutionError>> {
+    let (vector, index) = match *operation {
+        Operation::WireVectorLength(vector) => (vector, None),
+        Operation::WireVectorIndex { vector, index } => (vector, Some(index)),
+        _ => return None,
+    };
+    Some((|| {
+        let context = context.ok_or(ExecutionError::WireHostContextRequired)?;
+        let Value::WireVector { element, token } = values[&vector] else {
+            unreachable!("validated wire vector");
+        };
+        let length = context
+            .host
+            .wire_vector_length(element, token)
+            .map_err(ExecutionError::WireObservation)?;
+        if u128::from(length) >= UInt::Usize.modulus(profile) {
+            return Err(ExecutionError::WireLengthOutOfRange);
+        }
+        let Some(index) = index else {
+            return Ok(Value::UInt {
+                ty: UInt::Usize,
+                value: length,
+            });
+        };
+        let Value::UInt { value: index, .. } = values[&index] else {
+            unreachable!("validated usize wire index");
+        };
+        if index >= length {
+            return Err(ExecutionError::Trap(Trap::IndexOutOfBounds));
+        }
+        let item = context
+            .host
+            .wire_vector_element(element, token, index)
+            .map_err(ExecutionError::WireObservation)?;
+        Ok(Value::WireRecord {
+            record: element,
+            token: item,
+        })
+    })())
 }

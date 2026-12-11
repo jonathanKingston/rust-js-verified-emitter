@@ -115,7 +115,7 @@ fn type_text(ty: Type, aliases: &[String], unit: &CompilationUnit) -> Result<Str
             return Err("public optional record declarations are refused".into());
         }
         Type::Unit => "void".into(),
-        Type::WireRecord(_) | Type::OptionalWireRecord(_) => {
+        Type::WireRecord(_) | Type::OptionalWireRecord(_) | Type::WireVector(_) => {
             return Err("public declaration does not support host wire records".into());
         }
         Type::RecordRef { .. } => {

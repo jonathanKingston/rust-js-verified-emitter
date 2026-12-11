@@ -246,3 +246,7 @@ Matching the optional token forwards the same identity only on the Some edge.
 Subsequent reads use typed, ordered host calls, so Core cannot treat them as pure
 record projection or reuse a previous read. The target binding owns the checked
 layout and the concrete representation of the host identity.
+
+A wire vector retains the identity of a captured host array and the nominal
+type of its elements. Length and indexed reads are separate ordered host
+observations. A prior length read cannot justify reusing a later bounds check.
