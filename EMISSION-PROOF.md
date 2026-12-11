@@ -130,7 +130,7 @@ fallback. The platform contract covers arity, `u32`, Boolean, well-formed
 text, unit, and the todo snapshot and its optional form.
 
 Lean emits the checked import manifest and guard wrappers. The wrappers for
-the 45 `js-dom` calls use Oxc-built dispatch generated from Web IDL and the
+the 46 `js-dom` calls use Oxc-built dispatch generated from Web IDL and the
 binding policy. The build compares the generated signatures with the Lean
 manifest. TodoMVC's JSON storage uses separate host operations.
 The emitter compares each used import's manifest entry with the actual Charon
