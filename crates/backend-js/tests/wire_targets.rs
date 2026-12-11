@@ -318,3 +318,176 @@ fn mappings_are_explicit_indexed_and_signature_checked_even_when_unused() {
         "let s='';for await(const c of process.stdin)s+=c;const m=await import('data:text/javascript,'+encodeURIComponent(s));if(m.read()!==42)throw Error('wrong field');",
     );
 }
+
+fn vector_unit() -> CompilationUnit {
+    let child = RecordId(1);
+    let capability = |name: &str, parameters, result| HostCapability {
+        name: name.into(),
+        parameters,
+        result,
+    };
+    CompilationUnit::validate_with_hosts(
+        vec![Function {
+            parameters: vec![Type::UInt(UInt::Usize)],
+            result: UINT,
+            blocks: vec![
+                Block {
+                    parameters: vec![(ValueId(0), Type::UInt(UInt::Usize))],
+                    instructions: vec![instruction(
+                        1,
+                        Operation::HostCall {
+                            capability: HostCapabilityId(0),
+                            arguments: vec![],
+                        },
+                    )],
+                    terminator: Terminator::MatchOptionalRecord {
+                        option: ValueId(1),
+                        some: Edge {
+                            target: BlockId(1),
+                            arguments: vec![ValueId(0)],
+                        },
+                        none: edge(2),
+                    },
+                },
+                Block {
+                    parameters: vec![
+                        (ValueId(2), Type::WireRecord(RECORD)),
+                        (ValueId(3), Type::UInt(UInt::Usize)),
+                    ],
+                    instructions: vec![
+                        instruction(
+                            4,
+                            Operation::HostCall {
+                                capability: HostCapabilityId(1),
+                                arguments: vec![ValueId(2)],
+                            },
+                        ),
+                        instruction(5, Operation::WireVectorLength(ValueId(4))),
+                        instruction(
+                            6,
+                            Operation::WireVectorIndex {
+                                vector: ValueId(4),
+                                index: ValueId(3),
+                            },
+                        ),
+                        instruction(
+                            7,
+                            Operation::HostCall {
+                                capability: HostCapabilityId(2),
+                                arguments: vec![ValueId(6)],
+                            },
+                        ),
+                    ],
+                    terminator: Terminator::Return(ValueId(7)),
+                },
+                Block {
+                    parameters: vec![],
+                    instructions: vec![instruction(
+                        8,
+                        Operation::Literal(Value::UInt {
+                            ty: UInt::U32,
+                            value: 0,
+                        }),
+                    )],
+                    terminator: Terminator::Return(ValueId(8)),
+                },
+            ],
+        }],
+        vec![Export {
+            name: "read".into(),
+            function: FunctionId(0),
+        }],
+        Boundary::CheckedRustScalars,
+        PointerWidth::Bits64,
+        vec![
+            RecordLayout {
+                fields: vec![RecordField {
+                    name: "items".into(),
+                    ty: Type::Vector(VectorElement::Record(child)),
+                }],
+            },
+            RecordLayout {
+                fields: vec![RecordField {
+                    name: "id".into(),
+                    ty: UINT,
+                }],
+            },
+        ],
+        vec![],
+        vec![
+            capability("open", vec![], Type::OptionalWireRecord(RECORD)),
+            capability(
+                "items",
+                vec![Type::WireRecord(RECORD)],
+                Type::WireVector(child),
+            ),
+            capability("id", vec![Type::WireRecord(child)], UINT),
+        ],
+    )
+    .unwrap()
+}
+
+#[test]
+fn vector_observations_use_fresh_length_and_the_original_checked_index() {
+    let imports = data("export function open(){return currentWire;}");
+    let fields = [
+        field(0),
+        WireFieldTarget {
+            capability: HostCapabilityId(2),
+            field: 0,
+        },
+    ];
+    let output =
+        lower_unit_with_wire_targets(&vector_unit(), &[], &[producer(&imports)], &fields).unwrap();
+    node(
+        output.source(),
+        r#"
+import assert from 'node:assert/strict';
+let source = '';
+for await (const part of process.stdin) source += part;
+globalThis.currentWire = null;
+const {read} = await import('data:text/javascript,' + encodeURIComponent(source));
+assert.equal(read(0), 0);
+currentWire = {value: {items: [{id: 1}, {id: 2}]}};
+assert.equal(read(1), 2);
+assert.throws(() => read(2), {name: 'Error', message: 'Rust panic'});
+
+const trace = [];
+const item = {get id() { trace.push('id'); return 7; }};
+const payload = {get items() { trace.push('items'); return vector; }};
+let lengths = [];
+let elementFailure;
+let vector = new Proxy([], {
+    get(_target, key) {
+        trace.push(key);
+        if (key === 'length') {
+            const result = lengths.shift();
+            if (result instanceof Error) throw result;
+            return result;
+        }
+        if (elementFailure) throw elementFailure;
+        return item;
+    },
+});
+currentWire = {get value() { trace.push('value'); return payload; }};
+lengths = [1, 0];
+assert.throws(() => read(0), {name: 'Error', message: 'Rust panic'});
+assert.deepEqual(trace.splice(0), ['value', 'items', 'length', 'length']);
+lengths = [0, 9007199254740994];
+assert.equal(read(9007199254740993n), 7);
+assert.deepEqual(trace.splice(0), ['value', 'items', 'length', 'length', '9007199254740993', 'id']);
+lengths = [2, 2];
+assert.throws(() => read(0xffffffffffffffffn), {name: 'Error', message: 'Rust panic'});
+assert.deepEqual(trace.splice(0), ['value', 'items', 'length', 'length']);
+
+const lengthFailure = new TypeError('length observation');
+lengths = [1, lengthFailure];
+assert.throws(() => read(0), error => error === lengthFailure);
+assert.deepEqual(trace.splice(0), ['value', 'items', 'length', 'length']);
+elementFailure = new RangeError('index observation');
+lengths = [1, 1];
+assert.throws(() => read(0), error => error === elementFailure);
+assert.deepEqual(trace, ['value', 'items', 'length', 'length', '0']);
+"#,
+    );
+}

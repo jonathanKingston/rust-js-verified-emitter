@@ -222,7 +222,7 @@ fn scalar_into(
             || matches!(t, Type::RecordRef {record,..} if copies.is_some() && record.0 < records.len())
             || matches!(t, Type::Enum(id) if id.0 < enums.len())
             || (host_symbols.wire
-                && matches!(t, Type::WireRecord(id) | Type::OptionalWireRecord(id) if id.0 < records.len()))
+                && matches!(t, Type::WireRecord(id) | Type::OptionalWireRecord(id) | Type::WireVector(id) if id.0 < records.len()))
     };
     if !accepted(ir.result) || ir.parameters.iter().any(|t| !accepted(*t)) {
         return Err(LoweringError::UnsupportedSignature);
@@ -263,6 +263,8 @@ fn scalar_into(
                 Operation::OptionalRecordNone(record) if accepted(Type::OptionalRecord(record)) => {
                 }
                 Operation::OptionalRecordSome(_) => {}
+                Operation::WireVectorLength(_) | Operation::WireVectorIndex { .. }
+                    if host_symbols.wire => {}
                 Operation::VectorLength(_)
                 | Operation::ByteSliceLength(_)
                 | Operation::ByteSliceGet { .. }
@@ -408,6 +410,16 @@ fn scalar_into(
             }
         }
         for (instruction_index, i) in block.instructions.iter().enumerate() {
+            if let Operation::WireVectorIndex { vector, index } = i.operation {
+                let result = m.symbol("value")?;
+                body.push(Stmt::checked_wire_array_read(
+                    &result,
+                    &vars[&vector],
+                    &vars[&index],
+                ));
+                vars.insert(i.result, result);
+                continue;
+            }
             let record_layout = |value| {
                 let Some(Type::Record(id)) = function.value_type(BlockId(index), value) else {
                     unreachable!("validated record fact");
@@ -489,7 +501,9 @@ fn scalar_into(
                 Operation::Copy(v) | Operation::StringFromStr(v) | Operation::StringAsStr(v) => {
                     Expr::local(&vars[&v])
                 }
-                Operation::VectorLength(vector) => Expr::byte_slice_length(&vars[&vector]),
+                Operation::VectorLength(vector) | Operation::WireVectorLength(vector) => {
+                    Expr::byte_slice_length(&vars[&vector])
+                }
                 Operation::ByteSliceLength(slice) => Expr::byte_slice_length(&vars[&slice]),
                 Operation::ByteSliceGet {
                     slice,

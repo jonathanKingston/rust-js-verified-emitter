@@ -1,6 +1,6 @@
 //! Target mapping for Core calls to already checked ESM exports.
 use crate::LoweringError;
-use core_ir::{CompilationUnit, HostCapabilityId, Operation, Type, UInt};
+use core_ir::{CompilationUnit, HostCapabilityId, Operation, Type, UInt, VectorElement};
 use js_tooling::{ModuleBuilder, SchemaField, Symbol};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -122,7 +122,12 @@ pub(crate) fn bind(
         else {
             return Err(LoweringError::InvalidWireField(id));
         };
-        if field.ty != capability.result || !primitive(field.ty) {
+        let observation_type = match field.ty {
+            Type::Vector(VectorElement::Record(element)) => Type::WireVector(element),
+            ty if primitive(ty) => ty,
+            _ => return Err(LoweringError::UnsupportedHostSignature(id)),
+        };
+        if observation_type != capability.result {
             return Err(LoweringError::UnsupportedHostSignature(id));
         }
         if used.contains(&id.0) {
