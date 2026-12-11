@@ -32,18 +32,20 @@ test('captured adapter mutations match the actual current test-only source',()=>
  for(const [kind,file,from,to] of cases){const source=readFileSync(new URL('../proof/'+file,import.meta.url),'utf8');assert.equal(source.split(from).length,2);assert.equal(source.replace(from,to),(current.cases[kind]??receipt.cases[kind]).mutatedSource)}
 });
 
-function checkResultCapture(capture) {
- assert.deepEqual(Object.keys(capture.cases).sort(),['decoder','result']);
+function checkReplayCapture(capture, kinds, requiredLedgers) {
+ assert.deepEqual(Object.keys(capture.cases).sort(),kinds);
  for(const[kind,row]of Object.entries(capture.cases)){
-  assert.equal(row.positive.requiredLedgers,4);assert.equal(row.positive.sourceSha256,capture.positiveSourceSha256);
+  assert.equal(row.positive.requiredLedgers,requiredLedgers);assert.equal(row.positive.sourceSha256,capture.positiveSourceSha256);
   const file='/fresh/CurrentResultTests.lean',result={status:row.status,signal:row.signal,stdout:row.rawStreams.stdout.replaceAll(row.argv.at(-1),file),stderr:row.rawStreams.stderr};
   assert.equal(row.error,null);for(const stream of['stdout','stderr'])assert.equal(hash(row.rawStreams[stream]),row[stream+'Sha256']);
   requireLoopAdapterRejection(result,kind,file,row.mutatedSource);
-  if(kind==='result')assert.throws(()=>requireKernelFalseClaim(result,'global matcher stays narrow for current result'));
+  if(kind!=='decoder')assert.throws(()=>requireKernelFalseClaim(result,'global matcher stays narrow for a source-bound goal'));
   for(const patch of[{status:0},{status:2},{status:137},{signal:'SIGKILL'},{error:new Error('spawn')},{stdout:result.stdout+'out of memory'},{stdout:'error: unknown constant'}])assert.throws(()=>requireLoopAdapterRejection({...result,...patch},kind,file,row.mutatedSource));
   assert.throws(()=>requireLoopAdapterRejection(result,kind,file,row.mutatedSource+' '));
  }
 }
+
+function checkResultCapture(capture) { checkReplayCapture(capture,['decoder','result'],4); }
 
 test('prior byte-variant result captures stay immutable and use strict refusal guards',()=>{
  assert.equal(hash(byteVariantText),'e5724a390cc4bba08017fa72a4b3b27b977be8f46b5671b3c403cb6d78ae7cac');
@@ -57,6 +59,15 @@ test('enum-result captures bind current model and positive source bytes',()=>{
  for(const[model,row]of Object.entries(current.models))assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),row.sourceSha256);
  assert.equal(hash(readFileSync(new URL('../proof/AeneasLoopResultTests.lean',import.meta.url),'utf8')),current.positiveSourceSha256);
  checkResultCapture(current);
+});
+
+test('current state-adapter replays retain both exact source-bound failures',()=>{
+ const capture=current.stateReplay;
+ const source=readFileSync(new URL('../proof/AeneasLoopStateTests.lean',import.meta.url),'utf8');
+ assert.equal(hash(source),capture.positiveSourceSha256);
+ assert.equal(source.replace('.cont [n1, b, a]','.cont [n1, a, b]'),capture.cases.swap.mutatedSource);
+ assert.equal(source.replace('let _unused ← value + 1#u32','let _unused := value'),capture.cases['unused-effect'].mutatedSource);
+ checkReplayCapture(capture,['swap','unused-effect'],5);
 });
 
 test('prior vector-aware result captures remain immutable',()=>{assert.equal(hash(vectorText),'0b644206e5d532b3b55bba06e251320e44d396ed3871e85fd04c523735277851');checkResultCapture(vectorVariant);});
