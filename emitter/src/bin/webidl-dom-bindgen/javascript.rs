@@ -14,18 +14,24 @@ const CAPABILITIES: &[&str] = &[
     "htmlElement",
     "input",
     "tokenList",
+    "nodeList",
+    "htmlCollection",
     "invoke",
     "read",
     "write",
     "put",
+    "putElement",
     "stringify",
     "number",
+    "int32",
     "optional",
+    "truthy",
     "same",
     "ignore",
     "attempt",
     "eventClosest",
-    "keyboardKey",
+    "keyboardRead",
+    "eventCast",
     "eventRead",
     "eventElement",
     "eventMethod",
@@ -87,6 +93,8 @@ fn receiver(kind: Receiver, params: &[Symbol], caps: &Capabilities) -> Expr {
         Receiver::Html => "htmlElement",
         Receiver::Input => "input",
         Receiver::TokenList => "tokenList",
+        Receiver::NodeList => "nodeList",
+        Receiver::HtmlCollection => "htmlCollection",
     };
     call(caps, name, vec![Expr::local(&params[0])])
 }
@@ -107,6 +115,9 @@ fn argument_type(arg: Arg, binding: &Binding) -> Result<Value<'static>, String> 
         Arg::Forward(i) => match binding.params[i].1 {
             Rust::Str | Rust::StaticStr | Rust::String => Ok(Value::Text),
             Rust::Bool => Ok(Value::Bool),
+            Rust::I32 => Ok(Value::Long),
+            Rust::F64 => Ok(Value::UnrestrictedDouble),
+            Rust::U32 => Ok(Value::UnsignedLong),
             Rust::ElementRef => Ok(Value::Object("Node")),
             _ => Err("argument needs an explicit native projection".into()),
         },
@@ -134,8 +145,12 @@ fn lower(
                 ResultPolicy::Native => result_type(binding.result)?,
                 ResultPolicy::IgnoreNode => Value::Object("Node"),
                 ResultPolicy::NumericId => optional(Value::Text),
-                ResultPolicy::ElementTarget => {
-                    return Err("only event reads project event targets".into());
+                ResultPolicy::ElementNode => optional(Value::Object("Node")),
+                ResultPolicy::ElementTarget | ResultPolicy::Int32 => {
+                    return Err("only attribute reads use this result policy".into());
+                }
+                ResultPolicy::BoolUnion => {
+                    return Err("only attribute reads project boolean unions".into());
                 }
             };
             let member = method(idl, kind.interface(), name, &inputs, &output)?;
@@ -145,14 +160,31 @@ fn lower(
             let mut arguments = vec![receiver(kind, params, caps), Expr::string(member)];
             arguments.extend(args.iter().map(|&arg| argument(arg, binding, params, caps)));
             let lifted = match policy {
-                ResultPolicy::Native | ResultPolicy::ElementTarget => lifter(binding.result),
+                ResultPolicy::Native | ResultPolicy::ElementTarget | ResultPolicy::Int32 => {
+                    lifter(binding.result)
+                }
                 // A throwing call still returns `{ ok }`, so drop the node there.
                 ResultPolicy::IgnoreNode => binding.throws.then_some("ignore"),
                 ResultPolicy::NumericId => Some("number"),
+                ResultPolicy::BoolUnion => unreachable!("rejected above"),
+                ResultPolicy::ElementNode => Some("putElement"),
             };
             emit(caps, binding, "invoke", arguments, lifted)
         }
-        Plan::Read(kind, name) => {
+        Plan::Read(kind, name, ResultPolicy::BoolUnion) => {
+            if binding.result != Rust::Bool {
+                return Err("boolean unions project only to bool".into());
+            }
+            let member = bool_union(idl, kind.interface(), name)?;
+            emit(
+                caps,
+                binding,
+                "read",
+                vec![receiver(kind, params, caps), Expr::string(member)],
+                Some("truthy"),
+            )
+        }
+        Plan::Read(kind, name, _) => {
             let member = read(idl, kind.interface(), name, &result_type(binding.result)?)?;
             emit(
                 caps,
@@ -160,6 +192,19 @@ fn lower(
                 "read",
                 vec![receiver(kind, params, caps), Expr::string(member)],
                 lifter(binding.result),
+            )
+        }
+        Plan::ReadInt32(kind, name) => {
+            if binding.result != Rust::I32 {
+                return Err("an int32 read projects only to i32".into());
+            }
+            let member = read(idl, kind.interface(), name, &Value::UnrestrictedDouble)?;
+            emit(
+                caps,
+                binding,
+                "read",
+                vec![receiver(kind, params, caps), Expr::string(member)],
+                Some("int32"),
             )
         }
         Plan::Write(kind, name, arguments) => {
@@ -211,12 +256,18 @@ fn lower(
                 lifter(binding.result),
             )
         }
-        Plan::Key(name) => {
+        Plan::EventCast(interface) => {
+            if binding.result != Rust::MaybeKeyboardEvent || binding.throws {
+                return Err("event casts return an optional event handle".into());
+            }
+            call(caps, "eventCast", vec![local(0), Expr::string(interface)])
+        }
+        Plan::KeyboardRead(name) => {
             let member = read(idl, "KeyboardEvent", name, &result_type(binding.result)?)?;
             emit(
                 caps,
                 binding,
-                "keyboardKey",
+                "keyboardRead",
                 vec![local(0), Expr::string(member)],
                 None,
             )
@@ -337,10 +388,15 @@ fn result_type(ty: Rust) -> Result<Value<'static>, String> {
     match ty {
         Rust::Unit => Ok(Value::Unit),
         Rust::Bool => Ok(Value::Bool),
+        Rust::I32 => Ok(Value::Long),
+        Rust::F64 => Ok(Value::UnrestrictedDouble),
+        Rust::U32 => Ok(Value::UnsignedLong),
         Rust::String => Ok(Value::Text),
         Rust::MaybeString => Ok(optional(Value::Text)),
         Rust::Element => Ok(Value::Object("Element")),
         Rust::TokenList => Ok(Value::Object("DOMTokenList")),
+        Rust::NodeList => Ok(Value::Object("NodeList")),
+        Rust::HtmlCollection => Ok(Value::Object("HTMLCollection")),
         Rust::MaybeElement => Ok(optional(Value::Object("Element"))),
         _ => Err("result needs an explicit native projection".into()),
     }
@@ -349,7 +405,11 @@ fn result_type(ty: Rust) -> Result<Value<'static>, String> {
 /// Name the capability that turns a native result into its Rust wire form.
 fn lifter(result: Rust) -> Option<&'static str> {
     match result {
-        Rust::Element | Rust::MaybeElement | Rust::TokenList => Some("put"),
+        Rust::Element
+        | Rust::MaybeElement
+        | Rust::TokenList
+        | Rust::NodeList
+        | Rust::HtmlCollection => Some("put"),
         // Rust receives `Option<String>` as the emitter's `null` or `{ value }` form.
         Rust::MaybeString => Some("optional"),
         _ => None,
@@ -417,6 +477,17 @@ fn read<'a>(
     attribute(idl, receiver, name, expected, false)
 }
 
+/// Find an attribute whose type is a union with a `boolean` branch.
+fn bool_union<'a>(idl: &Idl<'a>, receiver: &'static str, name: &str) -> Result<&'a str, String> {
+    let member = idl.member(receiver, name)?;
+    match &member.signature {
+        Signature::Attribute { value, .. } if value.bool_union() => Ok(member.name),
+        signature => Err(format!(
+            "{receiver}.{name} is not a union with a boolean branch: {signature:?}"
+        )),
+    }
+}
+
 fn attribute<'a>(
     idl: &Idl<'a>,
     receiver: &'static str,
@@ -429,7 +500,8 @@ fn attribute<'a>(
         let compatible = if write {
             !readonly && value.admits(expected)
         } else {
-            value == expected
+            // Every `double` reading is also an unrestricted one.
+            value == expected || (*expected == Value::UnrestrictedDouble && *value == Value::Double)
         };
         if compatible {
             return Ok(member.name);

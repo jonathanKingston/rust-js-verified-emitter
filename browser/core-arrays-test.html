@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Private Core immutable arrays</title>
+<p>Handbuilt Core private-array diagnostics for unsigned scalar lanes and explicit pointer profiles. No Rust extraction, public array ABI, or timing measurement.</p>
+<p id="result">RUNNING</p>
+<script type="module">
+import * as byte from '../target/browser-fixtures/core-arrays-u8.mjs';
+import * as word from '../target/browser-fixtures/core-arrays-u32.mjs';
+import * as size32 from '../target/browser-fixtures/core-arrays-usize32.mjs';
+import * as size64 from '../target/browser-fixtures/core-arrays-usize64.mjs';
+import {checkArrays} from '../tools/core_array_checks.mjs';
+try {
+  for (const [module, lane] of [[byte, 'u8'], [word, 'u32'], [size32, 'usize32'], [size64, 'usize64']]) checkArrays(module, lane);
+  document.querySelector('#result').textContent = 'CORE ARRAYS PASS';
+} catch (error) {
+  document.querySelector('#result').textContent = String(error.stack || error);
+}
+</script>

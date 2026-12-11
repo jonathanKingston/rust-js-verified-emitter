@@ -39,6 +39,7 @@ def verify_browser(chrome, no_sandbox, profile):
             root = f"http://127.0.0.1:{server.server_port}"
             checks = [
                 ("browser/core-storage-test.html", "CORE STORAGE PASS", "Chromium passed handbuilt Core private storage, snapshots, read-only aliases and unsigned representation lanes."),
+                ("browser/core-arrays-test.html", "CORE ARRAYS PASS", "Chromium passed handbuilt Core private immutable arrays across four scalar lanes, full-width bounds and snapshot isolation."),
                 ("browser/scanner-unit-llbc-test.html", "SCANNER UNIT LLBC PASS", "Chromium passed the unchanged scanner through LLBC/Core/Oxc against native Rust history results and public boundary controls."),
                 ("browser/scanner-unit-llbc-test.html?frontend=aeneas", "SCANNER UNIT AENEAS PASS", "Chromium passed the unchanged scanner through Aeneas/Core/Oxc against native Rust history results and public boundary controls."),
                 ("browser/llbc-u8-switch-test.html", "LLBC U8 SWITCH PASS", "Chromium passed fresh LLBC typed byte matches, bounded loops and guarded boundaries for genuine host64/Wasm32 source profiles."),
@@ -213,6 +214,22 @@ def verify_result_try(bundle, rust_env, temp):
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
          "tools/result_try_native.rs", "-o", native], env=rust_env)
     run(["node", "tools/result_try.mjs", native, output])
+
+
+@timed("generics")
+def verify_generics(bundle, rust_env, temp):
+    output = emit_fixture("generics", bundle, rust_env, temp)
+    native = temp / "generics-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/generics_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/generics.mjs", native, output])
+    for name, diagnostic in [
+        ("generic_export", "generic_export::identity: public generic functions cannot be exported"),
+        ("const_generic", "const_generic::head: const generics are outside the subset"),
+        ("dyn_trait", "dyn_trait::measure: dyn Trait is outside the subset"),
+    ]:
+        verify_rejection(name, diagnostic, bundle, rust_env, temp)
 
 
 @timed("branching")
@@ -583,6 +600,7 @@ def verify_all(args):
     run(["bash", "tools/build.sh", args.aeneas_dir.resolve()])
     print("Lean checked scalar emission, LLBC checked addition, scalar branching, Rust model proofs, "
           "the counter JavaScript translation certificate, and the DOM boundary model.", flush=True)
+    run(["node", "tools/verify_core_arrays.mjs"])
     run(["node", "tools/scalars.mjs"])
     run(["node", "tools/verify_core_storage.mjs"])
     run(["node", "tools/dom_boundary.mjs"])
@@ -612,6 +630,7 @@ def verify_all(args):
         verify_signed_float(bundle, native_env, temp)
         verify_payload_enum(bundle, native_env, temp)
         verify_result_try(bundle, native_env, temp)
+        verify_generics(bundle, native_env, temp)
         verify_scanner(bundle, native_env, temp)
         typed_host = extract_fixture("typed_host", bundle, native_env, temp)
         with TIMINGS.stage("typed host integration"):

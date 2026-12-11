@@ -5,7 +5,7 @@ import TodoSnapshot
 namespace BrowserBoundary
 
 inductive Shape where
-  | unit | u32 | bool | text | optionalText | snapshot | optionalSnapshot
+  | unit | u32 | i32 | f64 | bool | text | optionalText | snapshot | optionalSnapshot
   /-- A member that reports a DOMException as `Err(DomError)`. -/
   | result (ok : Shape)
   /-- A Rust `fn(&mut State, Event)` that the host calls for each event. The
@@ -27,6 +27,8 @@ def decodeDomError : Wire → Option DomError
 def Shape.RustValue : Shape → Type
   | .unit => Unit
   | .u32 => U32
+  | .i32 => I32
+  | .f64 => Float
   | .bool => Bool
   | .text => String
   | .optionalText => Option String
@@ -42,6 +44,8 @@ def decodeBase : (shape : Shape) → Wire → Option shape.RustValue
   | .unit, .unit => some ()
   | .unit, _ => none
   | .u32, value => decodeU32 value
+  | .i32, value => decodeI32 value
+  | .f64, value => decodeF64 value
   | .bool, value => decodeBool value
   | .text, value => decodeText value
   | .optionalText, .null => some none
@@ -101,6 +105,27 @@ theorem checked_u32_preserves_exact_value (raw : Wire) (n : U32)
     exact congrArg Wire.nat (congrArg Fin.val eq)
   · contradiction
 
+/-- An admitted `i32` is the exact integer the host sent, never a rounded or
+    wrapped one. -/
+theorem checked_i32_preserves_exact_value (raw : Wire) (n : I32)
+    (h : decodeI32 raw = some n) :
+    (∃ value, raw = .nat value ∧ n.val = value) ∨
+      (∃ value, raw = .negative value ∧ n.val = -(value : Int)) := by
+  cases raw with
+  | nat value =>
+    dsimp only [decodeI32] at h
+    split at h
+    · cases h
+      exact .inl ⟨value, rfl, rfl⟩
+    · contradiction
+  | negative value =>
+    dsimp only [decodeI32] at h
+    split at h
+    · cases h
+      exact .inr ⟨value, rfl, rfl⟩
+    · contradiction
+  | _ => cases h
+
 theorem malformed_snapshot_recovers (fields : List (String × Wire))
     (h : (fields.lookup "value" >>= decodeSnapshot) = none) :
     decode .optionalSnapshot (.object fields) = some none := by
@@ -117,18 +142,34 @@ theorem admitted_call (call : Call) (args : List Wire) (value : Wire)
 
 def calls : List Call := [
   ⟨"dom_query", [.u32, .text], .result .u32, .generated⟩,
+  ⟨"dom_query_all", [.u32, .text], .result .u32, .generated⟩,
+  ⟨"dom_node_list_length", [.u32], .u32, .generated⟩,
+  ⟨"dom_node_list_item", [.u32, .u32], .u32, .generated⟩,
+  ⟨"dom_elements_by_class_name", [.u32, .text], .u32, .generated⟩,
+  ⟨"dom_children", [.u32], .u32, .generated⟩,
+  ⟨"dom_collection_length", [.u32], .u32, .generated⟩,
+  ⟨"dom_collection_item", [.u32, .u32], .u32, .generated⟩,
   ⟨"dom_create", [.text], .result .u32, .generated⟩,
+  ⟨"dom_get_element_by_id", [.text], .u32, .generated⟩,
   ⟨"dom_closest", [.u32, .text], .result .u32, .generated⟩,
   ⟨"dom_html", [.u32, .text], .unit, .generated⟩,
   ⟨"dom_text", [.u32, .text], .unit, .generated⟩,
+  ⟨"dom_text_content", [.u32], .optionalText, .generated⟩,
   ⟨"dom_number_text", [.u32, .u32], .unit, .generated⟩,
   ⟨"dom_append", [.u32, .u32], .result .unit, .generated⟩,
+  ⟨"dom_prepend", [.u32, .u32], .result .unit, .generated⟩,
+  ⟨"dom_before", [.u32, .u32], .result .unit, .generated⟩,
+  ⟨"dom_after", [.u32, .u32], .result .unit, .generated⟩,
+  ⟨"dom_replace_with", [.u32, .u32], .result .unit, .generated⟩,
   ⟨"dom_insert_before", [.u32, .u32, .u32], .result .unit, .generated⟩,
   ⟨"dom_first_child", [.u32], .u32, .generated⟩,
   ⟨"dom_next_sibling", [.u32], .u32, .generated⟩,
   ⟨"dom_last_child", [.u32], .u32, .generated⟩,
   ⟨"dom_previous_sibling", [.u32], .u32, .generated⟩,
   ⟨"dom_parent", [.u32], .u32, .generated⟩,
+  ⟨"dom_child_element_count", [.u32], .u32, .generated⟩,
+  ⟨"dom_has_child_nodes", [.u32], .bool, .generated⟩,
+  ⟨"dom_is_connected", [.u32], .bool, .generated⟩,
   ⟨"dom_remove_child", [.u32, .u32], .result .unit, .generated⟩,
   ⟨"dom_replace_children", [.u32, .u32], .unit, .generated⟩,
   ⟨"dom_clear_children", [.u32], .unit, .generated⟩,
@@ -147,24 +188,62 @@ def calls : List Call := [
   ⟨"dom_token_list_toggle", [.u32, .text], .result .bool, .generated⟩,
   ⟨"dom_token_list_toggle_with_force", [.u32, .text, .bool], .result .bool, .generated⟩,
   ⟨"dom_token_list_contains", [.u32, .text], .bool, .generated⟩,
+  ⟨"dom_token_list_length", [.u32], .u32, .generated⟩,
+  ⟨"dom_token_list_item", [.u32, .u32], .optionalText, .generated⟩,
   ⟨"dom_tag_name", [.u32], .text, .generated⟩,
+  ⟨"dom_element_id", [.u32], .text, .generated⟩,
+  ⟨"dom_set_element_id", [.u32, .text], .unit, .generated⟩,
   ⟨"dom_class_name", [.u32], .text, .generated⟩,
   ⟨"dom_set_class_name", [.u32, .text], .unit, .generated⟩,
+  ⟨"dom_scroll_top", [.u32], .i32, .generated⟩,
+  ⟨"dom_set_scroll_top", [.u32, .i32], .unit, .generated⟩,
+  ⟨"dom_scroll_left", [.u32], .i32, .generated⟩,
+  ⟨"dom_set_scroll_left", [.u32, .i32], .unit, .generated⟩,
+  ⟨"dom_scroll_width", [.u32], .i32, .generated⟩,
+  ⟨"dom_scroll_height", [.u32], .i32, .generated⟩,
+  ⟨"dom_client_top", [.u32], .i32, .generated⟩,
+  ⟨"dom_client_left", [.u32], .i32, .generated⟩,
+  ⟨"dom_client_width", [.u32], .i32, .generated⟩,
+  ⟨"dom_client_height", [.u32], .i32, .generated⟩,
+  ⟨"dom_offset_parent", [.u32], .u32, .generated⟩,
+  ⟨"dom_offset_top", [.u32], .i32, .generated⟩,
+  ⟨"dom_offset_left", [.u32], .i32, .generated⟩,
+  ⟨"dom_offset_width", [.u32], .i32, .generated⟩,
+  ⟨"dom_offset_height", [.u32], .i32, .generated⟩,
   ⟨"dom_matches", [.u32, .text], .result .bool, .generated⟩,
   ⟨"dom_contains", [.u32, .u32], .bool, .generated⟩,
+  ⟨"dom_get_hidden", [.u32], .bool, .generated⟩,
   ⟨"dom_hidden", [.u32, .bool], .unit, .generated⟩,
   ⟨"dom_checked", [.u32], .bool, .generated⟩,
   ⟨"dom_set_checked", [.u32, .bool], .unit, .generated⟩,
   ⟨"dom_value", [.u32], .text, .generated⟩,
   ⟨"dom_set_value", [.u32, .text], .unit, .generated⟩,
+  ⟨"dom_disabled", [.u32], .bool, .generated⟩,
+  ⟨"dom_set_disabled", [.u32, .bool], .unit, .generated⟩,
+  ⟨"dom_placeholder", [.u32], .text, .generated⟩,
+  ⟨"dom_set_placeholder", [.u32, .text], .unit, .generated⟩,
+  ⟨"dom_select", [.u32], .unit, .generated⟩,
   ⟨"dom_focus", [.u32], .result .unit, .generated⟩,
+  ⟨"dom_blur", [.u32], .result .unit, .generated⟩,
   ⟨"dom_key", [.u32], .text, .generated⟩,
+  ⟨"dom_code", [.u32], .text, .generated⟩,
+  ⟨"dom_repeat", [.u32], .bool, .generated⟩,
+  ⟨"dom_is_composing", [.u32], .bool, .generated⟩,
+  ⟨"dom_ctrl_key", [.u32], .bool, .generated⟩,
+  ⟨"dom_shift_key", [.u32], .bool, .generated⟩,
+  ⟨"dom_alt_key", [.u32], .bool, .generated⟩,
+  ⟨"dom_meta_key", [.u32], .bool, .generated⟩,
   ⟨"dom_prevent_default", [.u32], .unit, .generated⟩,
   ⟨"dom_stop_propagation", [.u32], .unit, .generated⟩,
+  ⟨"dom_stop_immediate_propagation", [.u32], .unit, .generated⟩,
+  ⟨"dom_bubbles", [.u32], .bool, .generated⟩,
+  ⟨"dom_cancelable", [.u32], .bool, .generated⟩,
+  ⟨"dom_default_prevented", [.u32], .bool, .generated⟩,
   ⟨"dom_event_type", [.u32], .text, .generated⟩,
   ⟨"dom_target", [.u32], .u32, .generated⟩,
   ⟨"dom_current_target", [.u32], .u32, .generated⟩,
   ⟨"dom_hash", [], .result .text, .generated⟩,
+  ⟨"dom_keyboard_event", [.u32], .u32, .generated⟩,
   ⟨"dom_text_eq", [.text, .text], .bool, .generated⟩,
   ⟨"dom_add_event_listener", [.u32, .text, .u32], .result .unit, .generated⟩,
   ⟨"dom_remove_event_listener", [.u32, .text, .u32], .result .unit, .generated⟩,
@@ -194,6 +273,8 @@ def calls : List Call := [
 def Shape.contract : Shape → String
   | .unit => "unit"
   | .u32 => "u32"
+  | .i32 => "i32"
+  | .f64 => "f64"
   | .bool => "bool"
   | .text => "text"
   | .optionalText => "?text"
@@ -207,6 +288,8 @@ def Shape.contract : Shape → String
 def Shape.guardName : Shape → String
   | .unit => "unit"
   | .u32 => "u32"
+  | .i32 => "i32"
+  | .f64 => "f64"
   | .bool => "bool"
   | .text => "text"
   | .optionalText => "optionalText"
@@ -236,6 +319,13 @@ function boundary(call, params, result) {
 }
 function u32(value) {
   return checked(value, Number.isInteger(value) && value >= 0 && value <= 0xffffffff, "u32");
+}
+function i32(value) {
+  return checked(value, Number.isInteger(value) && value >= -0x80000000 && value <= 0x7fffffff
+    && !Object.is(value, -0), "i32");
+}
+function f64(value) {
+  return checked(value, typeof value === "number", "f64");
 }
 function bool(value) {
   return checked(value, typeof value === "boolean", "bool");
