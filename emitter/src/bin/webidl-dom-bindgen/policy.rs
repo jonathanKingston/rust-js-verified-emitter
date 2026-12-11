@@ -376,6 +376,82 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
     )?;
     select(Direct(Input), "checked", Property, DEFAULT)?;
     select(Direct(Input), "value", Property, DEFAULT)?;
+
+    // CSSOM View geometry. web-sys keeps the older `long` signatures, so the
+    // `unrestricted double` scroll offsets are read as `i32` (truncated like
+    // a Wasm `i32`) and written from `i32`.
+    for member in ["scrollTop", "scrollLeft"] {
+        select(
+            Direct(Element),
+            member,
+            Read,
+            Overrides {
+                result: ResultPolicy::Int32,
+                ..DEFAULT
+            },
+        )?;
+        select(
+            Direct(Element),
+            member,
+            Write,
+            Overrides {
+                argument_types: &[(0, Rust::I32)],
+                ..DEFAULT
+            },
+        )?;
+    }
+    for member in [
+        "scrollWidth",
+        "scrollHeight",
+        "clientTop",
+        "clientLeft",
+        "clientWidth",
+        "clientHeight",
+    ] {
+        select(Direct(Element), member, Read, DEFAULT)?;
+    }
+    for member in [
+        "offsetParent",
+        "offsetTop",
+        "offsetLeft",
+        "offsetWidth",
+        "offsetHeight",
+    ] {
+        select(Direct(Html), member, Read, DEFAULT)?;
+    }
+    // getBoundingClientRect hands Rust a DomRect handle, as in web-sys.
+    select(Direct(Element), "getBoundingClientRect", Method, DEFAULT)?;
+    for (member, abi_name, setter) in [
+        ("x", "dom_rect_x", Some("dom_rect_set_x")),
+        ("y", "dom_rect_y", Some("dom_rect_set_y")),
+        ("width", "dom_rect_width", Some("dom_rect_set_width")),
+        ("height", "dom_rect_height", Some("dom_rect_set_height")),
+        ("top", "dom_rect_top", None),
+        ("right", "dom_rect_right", None),
+        ("bottom", "dom_rect_bottom", None),
+        ("left", "dom_rect_left", None),
+    ] {
+        select(
+            Direct(DomRect),
+            member,
+            Read,
+            Overrides {
+                abi_name: Some(abi_name),
+                ..DEFAULT
+            },
+        )?;
+        if let Some(abi_name) = setter {
+            select(
+                Direct(DomRect),
+                member,
+                Write,
+                Overrides {
+                    abi_name: Some(abi_name),
+                    ..DEFAULT
+                },
+            )?;
+        }
+    }
     select(
         Direct(Html),
         "focus",

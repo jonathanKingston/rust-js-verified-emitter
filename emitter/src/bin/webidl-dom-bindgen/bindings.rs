@@ -10,6 +10,8 @@ const DOM_ERROR_CONTRACT: &str = "{name:text}";
 pub enum Rust {
     Unit,
     U32,
+    I32,
+    F64,
     Bool,
     Str,
     StaticStr,
@@ -21,6 +23,7 @@ pub enum Rust {
     Listener,
     TokenList,
     MaybeKeyboardEvent,
+    DomRect,
 }
 
 impl Rust {
@@ -28,6 +31,8 @@ impl Rust {
         match self {
             Self::Unit => "()",
             Self::U32 => "u32",
+            Self::I32 => "i32",
+            Self::F64 => "f64",
             Self::Bool => "bool",
             Self::Str => "&str",
             Self::StaticStr => "&'static str",
@@ -39,6 +44,7 @@ impl Rust {
             Self::Listener => "Listener",
             Self::TokenList => "DomTokenList",
             Self::MaybeKeyboardEvent => "Option<KeyboardEvent>",
+            Self::DomRect => "DomRect",
         }
     }
 
@@ -49,7 +55,8 @@ impl Rust {
             | Self::ElementRef
             | Self::Listener
             | Self::TokenList
-            | Self::MaybeKeyboardEvent => Self::U32,
+            | Self::MaybeKeyboardEvent
+            | Self::DomRect => Self::U32,
             Self::StaticStr => Self::Str,
             _ => self,
         }
@@ -58,6 +65,8 @@ impl Rust {
     fn contract(self) -> &'static str {
         match self.wire() {
             Self::U32 => "u32",
+            Self::I32 => "i32",
+            Self::F64 => "f64",
             Self::Bool => "bool",
             Self::Str | Self::StaticStr | Self::String => "text",
             Self::Unit => "unit",
@@ -76,6 +85,7 @@ pub enum Scope {
     KeyboardEvent,
     Listener,
     TokenList,
+    DomRect,
 }
 
 impl Scope {
@@ -101,6 +111,8 @@ pub enum Receiver {
     Input,
     /// A `DOMTokenList` handle such as the one `Element.classList` returns.
     TokenList,
+    /// A `DOMRect` handle such as the one `getBoundingClientRect` returns.
+    DomRect,
 }
 
 impl Receiver {
@@ -115,6 +127,7 @@ impl Receiver {
             Self::Html => "HTMLElement",
             Self::Input => "HTMLInputElement",
             Self::TokenList => "DOMTokenList",
+            Self::DomRect => "DOMRect",
         }
     }
 }
@@ -149,12 +162,18 @@ pub enum ResultPolicy {
     IgnoreNode,
     NumericId,
     ElementTarget,
+    /// Read a `double` attribute as `i32`, as web-sys does for `scrollTop`.
+    /// The value is truncated with ECMAScript ToInt32, which is how a
+    /// JavaScript number becomes a Wasm `i32`.
+    Int32,
 }
 
 #[derive(Clone, Copy)]
 pub enum Plan {
     Method(Receiver, &'static str, Arguments, ResultPolicy),
     Read(Receiver, &'static str),
+    /// Read a `double` attribute and truncate it to `i32` (`ResultPolicy::Int32`).
+    ReadInt32(Receiver, &'static str),
     Write(Receiver, &'static str, Arguments),
     Closest(&'static str),
     KeyboardRead(&'static str),
@@ -232,7 +251,11 @@ impl Binding {
         let (indent, self_param, handle) = match wrapper.scope {
             Scope::Free => ("", None, None),
             Scope::DefaultRoot => ("", None, Some(DEFAULT_ROOT_HANDLE)),
-            Scope::Element | Scope::Event | Scope::KeyboardEvent | Scope::TokenList => {
+            Scope::Element
+            | Scope::Event
+            | Scope::KeyboardEvent
+            | Scope::TokenList
+            | Scope::DomRect => {
                 ("    ", Some("&self"), Some("self.raw"))
             }
             Scope::Listener => ("    ", Some("self"), Some("self.raw")),
@@ -271,6 +294,7 @@ impl Binding {
                 Rust::Element => Some(format!("Element {{ {field} }}")),
                 Rust::Listener => Some(format!("Listener {{ {field} }}")),
                 Rust::TokenList => Some(format!("DomTokenList {{ {field} }}")),
+                Rust::DomRect => Some(format!("DomRect {{ {field} }}")),
                 Rust::MaybeElement => Some(format!("optional_element({raw})")),
                 Rust::MaybeKeyboardEvent => Some(format!("optional_keyboard_event({raw})")),
                 _ => None,
@@ -353,6 +377,7 @@ pub fn rust(bindings: &[Binding]) -> String {
         ("KeyboardEvent", Scope::KeyboardEvent),
         ("Listener", Scope::Listener),
         ("DomTokenList", Scope::TokenList),
+        ("DomRect", Scope::DomRect),
     ]
     .map(|(name, scope)| format!("impl {name} {{\n{}\n}}", wrappers(scope)))
     .join("\n\n");
@@ -373,6 +398,7 @@ pub fn members(bindings: &[Binding]) -> String {
                     Scope::KeyboardEvent => json!("KeyboardEvent"),
                     Scope::Listener => json!("Listener"),
                     Scope::TokenList => json!("DomTokenList"),
+                    Scope::DomRect => json!("DomRect"),
                 };
                 let (interface, member) = binding
                     .idl

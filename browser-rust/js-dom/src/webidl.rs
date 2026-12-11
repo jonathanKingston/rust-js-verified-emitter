@@ -42,6 +42,34 @@ unsafe extern "Rust" {
     safe fn dom_set_checked(node: u32, value: bool);
     safe fn dom_value(node: u32) -> String;
     safe fn dom_set_value(node: u32, value: &str);
+    safe fn dom_scroll_top(node: u32) -> i32;
+    safe fn dom_set_scroll_top(node: u32, value: i32);
+    safe fn dom_scroll_left(node: u32) -> i32;
+    safe fn dom_set_scroll_left(node: u32, value: i32);
+    safe fn dom_scroll_width(node: u32) -> i32;
+    safe fn dom_scroll_height(node: u32) -> i32;
+    safe fn dom_client_top(node: u32) -> i32;
+    safe fn dom_client_left(node: u32) -> i32;
+    safe fn dom_client_width(node: u32) -> i32;
+    safe fn dom_client_height(node: u32) -> i32;
+    safe fn dom_offset_parent(node: u32) -> u32;
+    safe fn dom_offset_top(node: u32) -> i32;
+    safe fn dom_offset_left(node: u32) -> i32;
+    safe fn dom_offset_width(node: u32) -> i32;
+    safe fn dom_offset_height(node: u32) -> i32;
+    safe fn dom_get_bounding_client_rect(node: u32) -> u32;
+    safe fn dom_rect_x(rect: u32) -> f64;
+    safe fn dom_rect_set_x(rect: u32, value: f64);
+    safe fn dom_rect_y(rect: u32) -> f64;
+    safe fn dom_rect_set_y(rect: u32, value: f64);
+    safe fn dom_rect_width(rect: u32) -> f64;
+    safe fn dom_rect_set_width(rect: u32, value: f64);
+    safe fn dom_rect_height(rect: u32) -> f64;
+    safe fn dom_rect_set_height(rect: u32, value: f64);
+    safe fn dom_rect_top(rect: u32) -> f64;
+    safe fn dom_rect_right(rect: u32) -> f64;
+    safe fn dom_rect_bottom(rect: u32) -> f64;
+    safe fn dom_rect_left(rect: u32) -> f64;
     safe fn dom_focus(node: u32) -> Result<(), DomError>;
     safe fn dom_key(event: u32) -> String;
     safe fn dom_code(event: u32) -> String;
@@ -233,6 +261,70 @@ impl Element {
         dom_set_value(self.raw, value);
     }
 
+    pub fn scroll_top(&self) -> i32 {
+        dom_scroll_top(self.raw)
+    }
+
+    pub fn set_scroll_top(&self, value: i32) {
+        dom_set_scroll_top(self.raw, value);
+    }
+
+    pub fn scroll_left(&self) -> i32 {
+        dom_scroll_left(self.raw)
+    }
+
+    pub fn set_scroll_left(&self, value: i32) {
+        dom_set_scroll_left(self.raw, value);
+    }
+
+    pub fn scroll_width(&self) -> i32 {
+        dom_scroll_width(self.raw)
+    }
+
+    pub fn scroll_height(&self) -> i32 {
+        dom_scroll_height(self.raw)
+    }
+
+    pub fn client_top(&self) -> i32 {
+        dom_client_top(self.raw)
+    }
+
+    pub fn client_left(&self) -> i32 {
+        dom_client_left(self.raw)
+    }
+
+    pub fn client_width(&self) -> i32 {
+        dom_client_width(self.raw)
+    }
+
+    pub fn client_height(&self) -> i32 {
+        dom_client_height(self.raw)
+    }
+
+    pub fn offset_parent(&self) -> Option<Element> {
+        optional_element(dom_offset_parent(self.raw))
+    }
+
+    pub fn offset_top(&self) -> i32 {
+        dom_offset_top(self.raw)
+    }
+
+    pub fn offset_left(&self) -> i32 {
+        dom_offset_left(self.raw)
+    }
+
+    pub fn offset_width(&self) -> i32 {
+        dom_offset_width(self.raw)
+    }
+
+    pub fn offset_height(&self) -> i32 {
+        dom_offset_height(self.raw)
+    }
+
+    pub fn get_bounding_client_rect(&self) -> DomRect {
+        DomRect { raw: dom_get_bounding_client_rect(self.raw) }
+    }
+
     pub fn focus(&self) -> Result<(), DomError> {
         dom_focus(self.raw)
     }
@@ -350,5 +442,55 @@ impl DomTokenList {
 
     pub fn contains(&self, token: &str) -> bool {
         dom_token_list_contains(self.raw, token)
+    }
+}
+
+impl DomRect {
+    pub fn x(&self) -> f64 {
+        dom_rect_x(self.raw)
+    }
+
+    pub fn set_x(&self, value: f64) {
+        dom_rect_set_x(self.raw, value);
+    }
+
+    pub fn y(&self) -> f64 {
+        dom_rect_y(self.raw)
+    }
+
+    pub fn set_y(&self, value: f64) {
+        dom_rect_set_y(self.raw, value);
+    }
+
+    pub fn width(&self) -> f64 {
+        dom_rect_width(self.raw)
+    }
+
+    pub fn set_width(&self, value: f64) {
+        dom_rect_set_width(self.raw, value);
+    }
+
+    pub fn height(&self) -> f64 {
+        dom_rect_height(self.raw)
+    }
+
+    pub fn set_height(&self, value: f64) {
+        dom_rect_set_height(self.raw, value);
+    }
+
+    pub fn top(&self) -> f64 {
+        dom_rect_top(self.raw)
+    }
+
+    pub fn right(&self) -> f64 {
+        dom_rect_right(self.raw)
+    }
+
+    pub fn bottom(&self) -> f64 {
+        dom_rect_bottom(self.raw)
+    }
+
+    pub fn left(&self) -> f64 {
+        dom_rect_left(self.raw)
     }
 }
