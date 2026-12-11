@@ -1,9 +1,11 @@
 //! Closed LLBC dependency discovery; the legacy single-function CLI stays separate.
 pub(crate) mod aeneas_restore;
 mod external;
-pub(crate) use external::append_aeneas_renderer;
 pub(crate) use external::{
     ChangeSetAllSite, LiveClickSite, check_change_set_all_site, check_click_site,
+};
+pub(crate) use external::{
+    LinkedHashChange, LiveHashChangeSite, append_aeneas_renderer, check_hash_change_site,
 };
 mod private_vector_domain;
 mod record_traits;
