@@ -1,14 +1,20 @@
 //! One already occupied private owner carried unchanged through loop backedges.
 use super::*;
 
-type Reservation = BTreeMap<*const l::Statement, l::Id>;
+pub(super) type Reservations = BTreeMap<*const l::Statement, Reservation>;
+
+#[derive(Clone, Copy)]
+pub(super) struct Reservation {
+    owner: l::Id,
+    push: *const l::CallStatement,
+}
 
 pub(super) fn borrows(
     body: &l::StructuredBody,
     raw: &Value,
     records: &RecordContext<'_>,
     locals: &BTreeMap<l::Id, &l::Type>,
-) -> (BTreeSet<l::Id>, Reservation) {
+) -> (BTreeSet<l::Id>, Reservations) {
     let mut excluded = BTreeSet::new();
     let mut reservations = BTreeMap::new();
     fn walk(
@@ -18,7 +24,7 @@ pub(super) fn borrows(
         records: &RecordContext<'_>,
         locals: &BTreeMap<l::Id, &l::Type>,
         excluded: &mut BTreeSet<l::Id>,
-        reservations: &mut Reservation,
+        reservations: &mut Reservations,
     ) {
         for (position, statement) in block.statements.iter().enumerate() {
             match &statement.kind {
@@ -30,16 +36,34 @@ pub(super) fn borrows(
                     let l::PlaceKind::Local(owner) = root.kind else {
                         continue;
                     };
-                    let safe = matches!((&borrow.place.kind, root.ty.get(), locals.get(&owner)),
-                        (l::PlaceKind::Projection(base, l::Projection::Field(None, index)), l::Type::Adt(adt),
-                            Some(l::Type::Adt(local))) if ptr::eq::<l::Place>(&**base, root) && adt == local
-                            && records.wire_releases.field(adt.id, *index).is_some_and(|field|
+                    let push = match (&borrow.place.kind, root.ty.get(), locals.get(&owner)) {
+                        (
+                            l::PlaceKind::Projection(base, l::Projection::Field(None, index)),
+                            l::Type::Adt(adt),
+                            Some(l::Type::Adt(local)),
+                        ) if ptr::eq::<l::Place>(&**base, root) && adt == local => records
+                            .wire_releases
+                            .field(adt.id, *index)
+                            .and_then(|field| {
                                 crate::scalar_core::vectors::projected_push::cleanup_reservation(
-                                    &block.statements, position, body, raw, &records.vectors, field)
-                            )
-                    );
-                    if safe {
-                        reservations.insert(ptr::from_ref(statement), owner);
+                                    &block.statements,
+                                    position,
+                                    body,
+                                    raw,
+                                    &records.vectors,
+                                    field,
+                                )
+                            }),
+                        _ => None,
+                    };
+                    if let Some(push) = push {
+                        reservations.insert(
+                            ptr::from_ref(statement),
+                            Reservation {
+                                owner,
+                                push: ptr::from_ref(push),
+                            },
+                        );
                     } else {
                         excluded.insert(owner);
                     }
@@ -168,9 +192,17 @@ impl Loop<'_, '_, '_> {
                     // normal edge touches only the explicitly dropped place.
                     alive &= !touches(&original["kind"]["Drop"]["place"]);
                 }
-                l::StatementKind::Assign(..)
-                    if self.witness.reservations.get(&ptr::from_ref(statement))
-                        == Some(&self.owner) => {}
+                l::StatementKind::Assign(..) => {
+                    let site = ptr::from_ref(statement);
+                    if alive
+                        && let Some(reservation) = self.witness.reservations.get(&site)
+                        && reservation.owner == self.owner
+                    {
+                        self.cleanup.loop_pushes.insert(site, reservation.push);
+                    } else {
+                        alive &= !touches(original);
+                    }
+                }
                 _ => alive &= !touches(original),
             }
         }

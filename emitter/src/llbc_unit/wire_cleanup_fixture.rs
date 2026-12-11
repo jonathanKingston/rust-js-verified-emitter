@@ -372,22 +372,35 @@ fn retained_restore_retires_its_live_private_accumulator_on_wire_exceptions() {
     let wire =
         crate::scalar_core::wire_drop::Cleanup::build(&body, &restore.body, &records).unwrap();
     let cleanup = super::optional_drops::Plan::build(&body, &restore.body, &records, None).unwrap();
-    fn collect<'a>(block: &'a l::Block, calls: &mut Vec<&'a l::CallStatement>) {
+    fn collect<'a>(
+        block: &'a l::Block,
+        calls: &mut Vec<&'a l::CallStatement>,
+        reservations: &mut Vec<&'a l::Statement>,
+    ) {
         for statement in &block.statements {
             match &statement.kind {
                 l::StatementKind::Call(call) => calls.push(call),
+                l::StatementKind::Assign(_, l::Rvalue::Ref(borrow))
+                    if matches!(borrow.kind, l::BorrowKind::TwoPhaseMut) =>
+                {
+                    reservations.push(statement);
+                }
                 l::StatementKind::Switch(switch) => {
                     for branch in &switch.branches {
-                        collect(branch, calls);
+                        collect(branch, calls, reservations);
                     }
                 }
-                l::StatementKind::Loop(block) => collect(block, calls),
+                l::StatementKind::Loop(block) => collect(block, calls, reservations),
                 _ => {}
             }
         }
     }
     let mut calls = vec![];
-    collect(&body.body, &mut calls);
+    let mut reservations = vec![];
+    collect(&body.body, &mut calls, &mut reservations);
+    let [reservation] = reservations.as_slice() else {
+        panic!("single original projected reservation");
+    };
     let mut checked = vec![];
     let mut observations = vec![];
     for call in calls {
@@ -395,6 +408,9 @@ fn retained_restore_retires_its_live_private_accumulator_on_wire_exceptions() {
         let l::FunctionKind::Fun(id) = target.kind;
         if matches!(id, 159 | 170) && wire.certified(&call.on_unwind).unwrap() {
             observations.push(id);
+        }
+        if id == 156 {
+            assert_eq!(wire.loop_push(reservation), Some(std::ptr::from_ref(call)));
         }
         if cleanup.call_has_elidable_cleanup(call) {
             checked.push(id);
@@ -458,7 +474,7 @@ fn retained_restore_retires_its_live_private_accumulator_on_wire_exceptions() {
                 json!(7000);
         }),
     ];
-    for (diagnostic, change) in controls {
+    for (index, (diagnostic, change)) in controls.iter().enumerate() {
         let mut original = restore.body.clone();
         change(original.pointer_mut(LOOP).unwrap().as_array_mut().unwrap());
         let l::Body::Structured(body) = serde_json::from_value(original.clone()).unwrap() else {
@@ -470,5 +486,16 @@ fn retained_restore_retires_its_live_private_accumulator_on_wire_exceptions() {
                 .as_deref(),
             Some(*diagnostic)
         );
+        if (1..6).contains(&index) {
+            let wire =
+                crate::scalar_core::wire_drop::Cleanup::build(&body, &original, &records).unwrap();
+            let mut reservations = vec![];
+            collect(&body.body, &mut vec![], &mut reservations);
+            assert!(
+                reservations
+                    .iter()
+                    .all(|reservation| wire.loop_push(reservation).is_none())
+            );
+        }
     }
 }

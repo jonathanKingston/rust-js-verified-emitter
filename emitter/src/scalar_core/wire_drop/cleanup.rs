@@ -12,6 +12,7 @@ use std::{
 pub(crate) struct Cleanup {
     edges: BTreeMap<*const l::Block, Result<()>>,
     text_calls: BTreeSet<*const l::CallStatement>,
+    loop_pushes: BTreeMap<*const l::Statement, *const l::CallStatement>,
 }
 
 mod loop_owner;
@@ -30,7 +31,7 @@ struct Witness<'a, 'source> {
     owned: BTreeSet<l::Id>,
     locals: BTreeMap<l::Id, &'a l::Type>,
     bound: u64,
-    reservations: BTreeMap<*const l::Statement, l::Id>,
+    reservations: loop_owner::Reservations,
 }
 
 impl Cleanup {
@@ -88,6 +89,10 @@ impl Cleanup {
                 Ok(true)
             })
             .unwrap_or(Ok(false))
+    }
+
+    pub(crate) fn loop_push(&self, reservation: &l::Statement) -> Option<*const l::CallStatement> {
+        self.loop_pushes.get(&ptr::from_ref(reservation)).copied()
     }
 
     pub(crate) fn into_text_calls(self) -> BTreeSet<*const l::CallStatement> {
@@ -189,6 +194,7 @@ impl Cleanup {
                         {
                             self.edges.extend(proof.edges);
                             self.text_calls.extend(proof.text_calls);
+                            self.loop_pushes.extend(proof.loop_pushes);
                         }
                     }
                     live.clear();

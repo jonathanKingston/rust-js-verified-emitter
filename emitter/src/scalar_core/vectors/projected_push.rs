@@ -176,27 +176,27 @@ fn local(place: &l::Place) -> Option<l::Id> {
 
 // Ownership-only evidence for a projected loan that never escapes and can
 // mutate only through the pinned standard push. This grants no push lowering.
-pub(crate) fn cleanup_reservation(
-    statements: &[l::Statement],
+pub(crate) fn cleanup_reservation<'body>(
+    statements: &'body [l::Statement],
     position: usize,
     body: &l::StructuredBody,
     raw: &Value,
     vectors: &Intrinsics,
     field_type: &l::Type,
-) -> bool {
+) -> Option<&'body l::CallStatement> {
     let Some(l::StatementKind::Assign(place, l::Rvalue::Ref(borrow))) =
         statements.get(position).map(|statement| &statement.kind)
     else {
-        return false;
+        return None;
     };
     let Some(loan) = local(place) else {
-        return false;
+        return None;
     };
     let Some(count) = raw["Structured"]["bound_body_regions"].as_u64() else {
-        return false;
+        return None;
     };
     let l::Type::Ref(region, vector, l::Mutability::Mut) = place.ty.get() else {
-        return false;
+        return None;
     };
     if loan <= body.locals.arg_count
         || !typed_local(body, loan).is_some_and(|ty| same_loan(ty, place.ty.get()))
@@ -207,7 +207,7 @@ pub(crate) fn cleanup_reservation(
         || !matches!(position.checked_sub(1).and_then(|index| statements.get(index)),
             Some(l::Statement { kind: l::StatementKind::StorageLive(id) }) if *id == loan)
     {
-        return false;
+        return None;
     }
     for (index, statement) in statements.iter().enumerate().skip(position + 1) {
         match &statement.kind {
@@ -217,7 +217,7 @@ pub(crate) fn cleanup_reservation(
             {
                 let l::Function::Regular(function) = &call.call.func;
                 let [_, l::Operand::Move(element)] = call.call.args.as_slice() else {
-                    return false;
+                    return None;
                 };
                 let mut ends = &statements[index + 1..];
                 if matches!(ends.first(), Some(l::Statement {kind:l::StatementKind::StorageDead(id)})
@@ -225,14 +225,14 @@ pub(crate) fn cleanup_reservation(
                 {
                     ends = &ends[1..];
                 }
-                return vectors.validate_push_call(call) == Ok(true)
+                return (vectors.validate_push_call(call) == Ok(true)
                     && check_borrow(borrow, call.dest.ty.get()).is_ok()
                     && function.generics["regions"]
                         .first()
                         .and_then(body_region)
                         .is_some_and(|id| id < count)
                     && matches!(ends.first(),
-                        Some(l::Statement { kind: l::StatementKind::StorageDead(id) }) if *id == loan);
+                        Some(l::Statement { kind: l::StatementKind::StorageDead(id) }) if *id == loan)).then_some(call);
             }
             l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id)
                 if *id != loan => {}
@@ -240,10 +240,10 @@ pub(crate) fn cleanup_reservation(
             | l::StatementKind::Call(_)
             | l::StatementKind::Borrowck(_)
             | l::StatementKind::Drop { .. } => {}
-            _ => return false,
+            _ => return None,
         }
     }
-    false
+    None
 }
 
 fn typed_local(body: &l::StructuredBody, id: l::Id) -> Option<&l::Type> {
