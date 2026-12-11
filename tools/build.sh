@@ -49,6 +49,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/CoreVectorIndex.lean
     lean -DwarningAsError=true --root=proof proof/CorePrivateVectorDomain.lean
     lean -DwarningAsError=true --root=proof proof/LlbcBoundedVecTraversal.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcConditionalVectorTraversal.lean
     lean -DwarningAsError=true --root=proof proof/CoreVectorAppend.lean
     lean -DwarningAsError=true --root=proof proof/LlbcProjectedVectorAppend.lean
     lean -DwarningAsError=true --root=proof proof/CoreFieldlessEnum.lean
@@ -406,6 +407,18 @@ time (
     LLBC_BOUNDED_VEC_FIXTURE="$bounded_fixture" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
             --lib fresh_traversal_roles -- --ignored
+    conditional_vector_fixture="$staged/conditional-vector-fixture"
+    mkdir "$conditional_vector_fixture"
+    for profile in host wasm32; do
+        conditional_target=()
+        if [[ "$profile" == wasm32 ]]; then conditional_target+=(--target=wasm32-unknown-unknown); fi
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$conditional_vector_fixture/$profile.llbc" \
+            -- --crate-name=filtered --crate-type=lib --edition=2024 \
+            -C overflow-checks=on "${conditional_target[@]}" tools/llbc_conditional_vector_traversal_fixture.rs
+    done
+    LLBC_FILTERED_VEC_FIXTURE="$conditional_vector_fixture" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib fresh_conditional_producer_has_closed_source_witness -- --ignored
     render_vector_fixture="$staged/private-render-vector"
     mkdir "$render_vector_fixture"
     for profile in host wasm32; do
@@ -443,6 +456,9 @@ time (
     LLBC_READONLY_LEAF_ACTUAL="$staged/todo-dom.llbc" LLBC_READONLY_LEAF_BINDINGS="$staged/dom-bindings.json" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
             --lib actual_readonly_optional_element_leaves -- --ignored
+    LLBC_READONLY_FRAME_ACTUAL="$staged/todo-dom.llbc" LLBC_READONLY_FRAME_BINDINGS="$staged/dom-bindings.json" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib actual_readonly_frame_and_consumed_loan_refusal -- --ignored
     readonly_option_fixture="$staged/readonly-option-fixture"
     mkdir "$readonly_option_fixture"
     for profile in host wasm32; do

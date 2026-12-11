@@ -262,7 +262,7 @@ impl Plan {
         self.traversal_mention == Some(ptr::from_ref(statement))
     }
 
-    pub(super) fn traversal_clone(&self, call: &l::CallStatement) -> bool {
+    pub(crate) fn traversal_clone(&self, call: &l::CallStatement) -> bool {
         self.traversal_clone == Some(ptr::from_ref(call))
     }
 

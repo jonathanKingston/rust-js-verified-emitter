@@ -24,11 +24,13 @@ struct Inputs {
 
 struct Page {
     active: u32,
+    total: u32,
 }
 
 fn view(model: &Counter) -> Page {
     Page {
         active: model.value,
+        total: model.value,
     }
 }
 
@@ -42,6 +44,7 @@ fn select_length(text: &str) -> u32 {
 
 fn render(state: &Inputs, editing: &Option<u32>) -> u32 {
     let page = view(&state.model);
+    let count_when_equal = read(&state.receiver, page.active == page.total);
     let show = state.show;
     let mut value = read(&state.receiver, show && (page.active + 1 > 0));
     let mut remaining = 2u32;
@@ -55,7 +58,11 @@ fn render(state: &Inputs, editing: &Option<u32>) -> u32 {
         }
         remaining -= 1;
     }
-    let suffix = if value == 19 { " items" } else { "" };
+    let suffix = if value == count_when_equal + 2 {
+        " items"
+    } else {
+        ""
+    };
     select_length(suffix)
 }
 

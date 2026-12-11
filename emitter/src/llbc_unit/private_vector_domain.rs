@@ -5,6 +5,7 @@ pub(super) fn check(
     functions: &[c::Function],
     roots: usize,
     capabilities: &[c::HostCapability],
+    witnesses: &BTreeSet<usize>,
 ) -> Result<()> {
     let scalar = |ty| {
         matches!(
@@ -22,43 +23,78 @@ pub(super) fn check(
     let root_inputs = functions
         .get(..roots)
         .ok_or("private vector domain has incomplete selected roots")?;
-    if root_inputs
-        .iter()
-        .flat_map(|function| &function.parameters)
-        .any(|&ty| !scalar(ty))
-    {
-        return Err("private vector traversal requires closed owned inputs".into());
+    let mut closed = BTreeSet::new();
+    for (root, function) in root_inputs.iter().enumerate() {
+        let reachable = reachable(functions, root)?;
+        if reachable.is_disjoint(witnesses) {
+            continue;
+        }
+        if function.parameters.iter().any(|&ty| !scalar(ty)) {
+            return Err("private vector traversal requires closed owned inputs".into());
+        }
+        closed.extend(reachable);
     }
-    if functions
-        .iter()
-        .any(|function| matches!(function.result, c::Type::RecordRef { .. }))
-    {
-        return Err("private vector traversal refuses returned storage references".into());
-    }
-    if capabilities.iter().any(|host| {
-        !scalar(host.result)
-            && !matches!(
-                host.result,
-                c::Type::WireRecord(_) | c::Type::OptionalWireRecord(_) | c::Type::WireVector(_)
-            )
-    }) {
-        return Err("private vector traversal refuses owned host results".into());
-    }
-    if functions
-        .iter()
-        .flat_map(|function| &function.blocks)
-        .any(|block| {
-            block.instructions.iter().any(|instruction| {
-            matches!(&instruction.operation, c::Operation::Literal(value) if !scalar(value.ty()))
-        })
-        })
-    {
-        return Err("private vector traversal refuses opaque owned literals".into());
+    for member in closed {
+        let function = &functions[member];
+        if matches!(function.result, c::Type::RecordRef { .. }) {
+            return Err("private vector traversal refuses returned storage references".into());
+        }
+        for operation in operations(function) {
+            match operation {
+                c::Operation::HostCall { capability, .. } => {
+                    let result = capabilities
+                        .get(capability.0)
+                        .ok_or("private vector traversal has an unresolved host result")?
+                        .result;
+                    if !scalar(result)
+                        && !matches!(
+                            result,
+                            c::Type::WireRecord(_)
+                                | c::Type::OptionalWireRecord(_)
+                                | c::Type::WireVector(_)
+                        )
+                    {
+                        return Err("private vector traversal refuses owned host results".into());
+                    }
+                }
+                c::Operation::Literal(value) if !scalar(value.ty()) => {
+                    return Err("private vector traversal refuses opaque owned literals".into());
+                }
+                _ => {}
+            }
+        }
     }
     // The remaining vector constructors are VectorEmpty and capped
     // VectorAppend. Lazy wire views and typed value transfers use distinct
     // carriers, and the ordinary Core validator checks every use.
     Ok(())
+}
+
+fn operations(function: &c::Function) -> impl Iterator<Item = &c::Operation> {
+    function
+        .blocks
+        .iter()
+        .flat_map(|block| block.instructions.iter().map(|i| &i.operation))
+}
+
+fn reachable(functions: &[c::Function], root: usize) -> Result<BTreeSet<usize>> {
+    let mut todo = vec![root];
+    let mut seen = BTreeSet::new();
+    while let Some(index) = todo.pop() {
+        if !seen.insert(index) {
+            continue;
+        }
+        let function = functions
+            .get(index)
+            .ok_or("private vector traversal has an unresolved callee")?;
+        todo.extend(
+            operations(function).filter_map(|operation| match operation {
+                c::Operation::Call { function, .. } => Some(function.0),
+                _ => None,
+            }),
+        );
+    }
+    Ok(seen)
 }
 
 use super::{RecordContext, l, vectors::private_observation};
@@ -173,48 +209,73 @@ mod tests {
         }
     }
 
+    fn push(function: &mut c::Function, operation: c::Operation) {
+        function.blocks[0].instructions.push(c::Instruction {
+            result: c::ValueId(0),
+            operation,
+        });
+    }
+
     #[test]
     fn only_closed_entries_can_establish_the_owned_vector_premise() {
         let rows = c::VectorElement::Record(c::RecordId(0));
         let vector = c::Type::Vector(rows);
+        let witnesses = BTreeSet::from([2]);
+        let mut caller = function(vec![c::Type::Bool]);
+        push(
+            &mut caller,
+            c::Operation::Call {
+                function: c::FunctionId(2),
+                arguments: vec![],
+            },
+        );
+        let mut member = function(vec![vector]);
+        push(
+            &mut member,
+            c::Operation::HostCall {
+                capability: c::HostCapabilityId(0),
+                arguments: vec![],
+            },
+        );
+        let unrelated = function(vec![vector]);
         let source = c::HostCapability {
             name: "source".into(),
             parameters: vec![],
             result: c::Type::WireVector(c::RecordId(0)),
         };
-        assert!(
-            check(
-                &[function(vec![c::Type::Bool]), function(vec![vector])],
-                1,
-                &[source]
-            )
-            .is_ok()
-        );
-        assert_eq!(
-            check(&[function(vec![vector])], 1, &[]).unwrap_err(),
-            "private vector traversal requires closed owned inputs"
-        );
+        let mut functions = [caller, unrelated, member];
+        assert!(check(&functions, 2, std::slice::from_ref(&source), &witnesses).is_ok());
         assert_eq!(
             check(
-                &[function(vec![])],
-                1,
+                &functions,
+                2,
                 &[c::HostCapability {
-                    name: "source".into(),
-                    parameters: vec![],
                     result: vector,
-                }]
+                    ..source.clone()
+                }],
+                &witnesses
             )
             .unwrap_err(),
             "private vector traversal refuses owned host results"
         );
-        let mut literal = function(vec![]);
-        literal.blocks[0].instructions.push(c::Instruction {
-            result: c::ValueId(0),
-            operation: c::Operation::Literal(c::Value::vector(rows, vec![])),
-        });
+        push(
+            &mut functions[2],
+            c::Operation::Literal(c::Value::vector(rows, vec![])),
+        );
         assert_eq!(
-            check(&[literal], 1, &[]).unwrap_err(),
+            check(&functions, 2, std::slice::from_ref(&source), &witnesses).unwrap_err(),
             "private vector traversal refuses opaque owned literals"
+        );
+        push(
+            &mut functions[1],
+            c::Operation::Call {
+                function: c::FunctionId(2),
+                arguments: vec![],
+            },
+        );
+        assert_eq!(
+            check(&functions, 2, &[source], &witnesses).unwrap_err(),
+            "private vector traversal requires closed owned inputs"
         );
     }
 }

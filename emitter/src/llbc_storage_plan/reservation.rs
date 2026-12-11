@@ -21,11 +21,11 @@ fn access(ty: &Shape) -> Option<Access> {
 }
 pub(super) fn check_parameters(function: &FunctionPlan, hosted: bool) -> Result<()> {
     let refs: Vec<_> = function.parameters.iter().filter_map(access).collect();
+    let ordered = refs.as_slice() == [Access::Writable, Access::Shared]
+        || (hosted && refs.as_slice() == [Access::Shared]);
+    let framed = function.readonly_frame && refs.iter().all(|access| *access == Access::Shared);
     if refs.iter().filter(|a| **a == Access::Writable).count() > 1
-        || refs.iter().filter(|a| **a == Access::Shared).count() > 1
-        || (refs.contains(&Access::Shared)
-            && refs.as_slice() != [Access::Writable, Access::Shared]
-            && !(hosted && refs.as_slice() == [Access::Shared]))
+        || (refs.contains(&Access::Shared) && !ordered && !framed)
         || function
             .parameters
             .iter()
@@ -39,7 +39,7 @@ pub(super) fn check_parameters(function: &FunctionPlan, hosted: bool) -> Result<
     }
     Ok(())
 }
-fn root(place: &l::Place) -> l::Id {
+pub(super) fn root(place: &l::Place) -> l::Id {
     match &place.kind {
         l::PlaceKind::Local(id) => *id,
         l::PlaceKind::Projection(base, _) => root(base),
@@ -72,7 +72,7 @@ fn origin(
         _ => Err("borrow requires a checked owned local or reference origin".into()),
     }
 }
-fn read_places(value: &l::Rvalue) -> Vec<&l::Place> {
+pub(super) fn read_places(value: &l::Rvalue) -> Vec<&l::Place> {
     fn operand(v: &l::Operand) -> Option<&l::Place> {
         match v {
             l::Operand::Copy(p, _) | l::Operand::Move(p) => Some(p),
@@ -97,6 +97,38 @@ fn inert_local_scalar(destination: &l::Place, operand: &l::Operand) -> bool {
                     && matches!(shape(source.ty.get()), Ok(Shape::U32 | Shape::Bool))
             }
         }
+}
+
+fn readonly_scalar_preparation(
+    destination: &l::Place,
+    value: &l::Rvalue,
+    loan: &Loan,
+    owners: &super::owner_liveness::OwnerLiveness,
+) -> bool {
+    let local_operand = |operand| inert_local_scalar(destination, operand);
+    match value {
+        l::Rvalue::Use(l::Operand::Copy(source, _), mode) if mode == "Yes" => {
+            matches!(destination.kind, l::PlaceKind::Local(_))
+                && matches!(shape(destination.ty.get()), Ok(Shape::U32 | Shape::Bool))
+                && matches!(shape(source.ty.get()), Ok(Shape::U32 | Shape::Bool))
+                && matches!(&source.kind,
+                    l::PlaceKind::Projection(base, l::Projection::Field(None, _))
+                        if matches!(base.kind, l::PlaceKind::Local(owner)
+                            if Origin::Owned(owner) != loan.origin && owners.has_live_owner(owner)))
+        }
+        l::Rvalue::BinaryOp(
+            l::BinaryOp::Eq
+            | l::BinaryOp::Ne
+            | l::BinaryOp::Lt
+            | l::BinaryOp::Le
+            | l::BinaryOp::Gt
+            | l::BinaryOp::Ge,
+            left,
+            right,
+        ) => local_operand(left) && local_operand(right),
+        l::Rvalue::UnaryOp(l::UnaryOp::Not, operand) => local_operand(operand),
+        _ => false,
+    }
 }
 
 fn capacity_footprint(
@@ -272,13 +304,21 @@ pub(super) fn check(
                     {}
                 l::StatementKind::Assign(destination, l::Rvalue::Use(operand, _))
                     if inert_local_scalar(destination, operand) => {}
+                l::StatementKind::Assign(destination, value)
+                    if scope.field_types.hosted
+                        && readonly_scalar_preparation(destination, value, loan, &owners) => {}
                 l::StatementKind::Assign(destination, l::Rvalue::Aggregate(_, operands))
                     if operands.is_empty()
                         && matches!(destination.kind, l::PlaceKind::Local(_))
                         && matches!(scope.shape(destination.ty.get()), Ok(Shape::Enum(_))) => {}
                 l::StatementKind::Call(_) => {}
                 l::StatementKind::Switch(switch) if conditional::value_only(scope, switch) => {}
-                _ => return Err("standalone readonly loan must end at its checked call".into()),
+                _ => {
+                    return Err(format!(
+                        "standalone readonly loan must end at its checked call in declaration {} at statement {position}",
+                        function.declaration
+                    ));
+                }
             }
         }
         if let Some(site) = function.readonly_options.iter().find(|site| {

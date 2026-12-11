@@ -71,6 +71,7 @@ impl<'a> Scope<'a> {
         wire_records: &BTreeSet<l::Id>,
         field_types: FieldTypes<'a>,
         hosted_text: Option<&HostedTextSuffix>,
+        erased_panic_locals: &BTreeSet<l::Id>,
     ) -> Result<Self> {
         let start = start.or_else(|| hosted_text.map(|proof| proof.start));
         let mut inputs: BTreeSet<_> = (1..=body.locals.arg_count).collect();
@@ -151,6 +152,9 @@ impl<'a> Scope<'a> {
         for local in &body.locals.locals {
             if !indices.insert(local.index) {
                 return Err("duplicate local".into());
+            }
+            if erased_panic_locals.contains(&local.index) {
+                continue;
             }
             if selected
                 .as_ref()

@@ -91,6 +91,11 @@ pub(crate) struct RecordContext<'source> {
     pub promoted_globals: BTreeMap<l::Id, &'source l::GlobalDeclaration>,
 }
 impl RecordContext<'_> {
+    pub(crate) fn bounded_vector_producer(&self, id: l::Id) -> bool {
+        self.private_vec_observations.contains_key(&id)
+            || self.conditional_vec_producers.contains_key(&id)
+    }
+
     pub(crate) fn private_vectors<'body>(
         &self,
         declaration: &l::Declaration,

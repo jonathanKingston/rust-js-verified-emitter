@@ -382,7 +382,7 @@ impl Plan {
             .is_some_and(|site| site.constructor == id(&call.call))
     }
 
-    pub(super) fn panic(&self, call: &l::Panic) -> bool {
+    pub(crate) fn panic(&self, call: &l::Panic) -> bool {
         move_place(&call.call)
             .and_then(local)
             .and_then(|id| self.0.get(&id))

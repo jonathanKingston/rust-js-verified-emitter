@@ -231,10 +231,23 @@ pub(crate) fn lower_hosted(
                 continue;
             };
             if wire
-                && let Some(witness) =
-                    private_vector_domain::discover(source, declaration, &body, &records)?
+                && body
+                    .body
+                    .statements
+                    .iter()
+                    .any(|s| matches!(s.kind, l::StatementKind::Loop(_)))
             {
-                records.private_field_observations.insert(id, witness);
+                use vectors::bounded_map::observations::{ConditionalObservation, Observations};
+                if let Ok(witness) = ConditionalObservation::certify(source, declaration, &records)
+                {
+                    records.conditional_vec_producers.insert(id, witness);
+                } else if let Ok(witness) = Observations::certify(source, declaration, &records) {
+                    records.private_vec_observations.insert(id, witness);
+                } else if let Some(witness) =
+                    private_vector_domain::discover(source, declaration, &body, &records)?
+                {
+                    records.private_field_observations.insert(id, witness);
+                }
             }
             let mut calls = vec![];
             call_sites(&body.body, &mut calls);
@@ -297,7 +310,11 @@ pub(crate) fn lower_hosted(
     }
     if !storage_roots.is_empty() {
         let planner_roots = if wire { &storage_roots } else { &order };
-        let plan = if mixed.is_empty() && records.private_field_observations.is_empty() {
+        let plan = if mixed.is_empty()
+            && records.private_field_observations.is_empty()
+            && records.private_vec_observations.is_empty()
+            && records.conditional_vec_producers.is_empty()
+        {
             crate::llbc_storage_plan::analyze_for_lowering(source, planner_roots)?
         } else {
             crate::llbc_storage_plan::analyze_for_lowering_with_suffixes(
@@ -444,7 +461,8 @@ pub(crate) fn lower_hosted(
             )?
             .index
         } else {
-            vectors::index::Plan::build(&body, &declaration.body, &records)?
+            vectors::index::Plan::build(&body, &declaration.body, &records)
+                .map_err(|reason| format!("{reason} in declaration {}", declaration.def_id))?
         };
         if wire
             && let Some(contract) =
@@ -473,7 +491,7 @@ pub(crate) fn lower_hosted(
         let mut sites = vec![];
         call_sites(&body.body, &mut sites);
         for call in sites {
-            if records.literal_panic.constructor(call) {
+            if records.literal_panic.constructor(call) || option_drops.traversal_clone(call) {
                 continue;
             }
             if let Some(id) = option_drops.host_text_target(call) {
@@ -616,7 +634,9 @@ pub(crate) fn lower_hosted(
             &appends,
             private_vectors,
         )?;
-        let text_views = if let Some(contract) = records.hosted_text.get(id) {
+        let text_views = if let Some(loan) = vector_loans.private.text_loan {
+            owned_text::view::Plan::bounded_traversal(loan)
+        } else if let Some(contract) = records.hosted_text.get(id) {
             contract
                 .verify_body(&body, &declaration.body, &records, &vector_loans.index)?
                 .into_text_views()
@@ -877,8 +897,16 @@ pub(crate) fn lower_hosted(
         .collect::<Result<Vec<_>>>()?;
     if !records.private_vec_observations.is_empty()
         || !records.private_field_observations.is_empty()
+        || !records.conditional_vec_producers.is_empty()
     {
-        private_vector_domain::check(&functions, roots.len(), &capabilities)?;
+        let witnesses = records
+            .private_vec_observations
+            .keys()
+            .chain(records.private_field_observations.keys())
+            .chain(records.conditional_vec_producers.keys())
+            .filter_map(|id| ids.get(id).map(|index| index.0))
+            .collect();
+        private_vector_domain::check(&functions, roots.len(), &capabilities, &witnesses)?;
     }
     let program = Program {
         functions,

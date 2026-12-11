@@ -10,6 +10,7 @@ mod fresh_arm;
 mod hosted_text_suffix;
 mod owner_liveness;
 mod readonly_flow;
+mod readonly_frame;
 mod readonly_loop_effects;
 mod readonly_option_loop;
 mod reservation;
@@ -38,6 +39,7 @@ pub enum Shape {
     OptionalU32,
     OptionalRecord(l::Id),
     SharedOptionalU32(RegionIdentity),
+    SharedString(RegionIdentity),
     Vector(Box<Shape>),
     VectorReference {
         region: RegionIdentity,
@@ -91,6 +93,8 @@ pub struct FunctionPlan {
     hosted_text_suffix: Option<HostedTextSuffix>,
     fresh_host_records: Vec<fresh_host_records::Witness>,
     record_value_result: bool,
+    readonly_frame: bool,
+    erased_panic_locals: BTreeSet<l::Id>,
     readonly_loops: BTreeSet<usize>,
     pub(crate) readonly_payloads: BTreeSet<l::Id>,
     value_calls: BTreeSet<l::Id>,
@@ -128,6 +132,8 @@ impl FunctionPlan {
             hosted_text_suffix: None,
             fresh_host_records: vec![],
             record_value_result: false,
+            readonly_frame: false,
+            erased_panic_locals: BTreeSet::new(),
             readonly_loops: BTreeSet::new(),
             readonly_payloads: BTreeSet::new(),
             value_calls: BTreeSet::new(),
@@ -290,6 +296,9 @@ fn shaped(t: &l::Type, types: FieldTypes<'_>) -> Result<Shape> {
                     access,
                 },
                 Shape::OptionalU32 if access == Access::Shared => Shape::SharedOptionalU32(region),
+                Shape::String if access == Access::Shared && types.hosted => {
+                    Shape::SharedString(region)
+                }
                 Shape::Vector(element) => Shape::VectorReference {
                     region,
                     element,
@@ -497,6 +506,12 @@ fn analyze_impl(
     let mut queue = roots.to_vec();
     let mut plans = vec![];
     let mut visited = BTreeSet::new();
+    let mut readonly_frames: BTreeSet<_> = field_types
+        .context
+        .into_iter()
+        .flat_map(|records| records.private_field_observations.values())
+        .map(|witness| witness.consumer.callee)
+        .collect();
     while let Some(id) = queue.pop() {
         if !visited.insert(id) {
             continue;
@@ -511,11 +526,14 @@ fn analyze_impl(
         let (parameters, result) = signature_with(d, field_types)?;
         if matches!(
             result,
-            Shape::Reference { .. } | Shape::SharedOptionalU32(_)
+            Shape::Reference { .. } | Shape::SharedOptionalU32(_) | Shape::SharedString(_)
         ) || roots.contains(&id)
-            && parameters
-                .iter()
-                .any(|t| matches!(t, Shape::Reference { .. } | Shape::SharedOptionalU32(_)))
+            && parameters.iter().any(|t| {
+                matches!(
+                    t,
+                    Shape::Reference { .. } | Shape::SharedOptionalU32(_) | Shape::SharedString(_)
+                )
+            })
         {
             return Err("storage plan refuses public or returned references".into());
         }
@@ -544,6 +562,21 @@ fn analyze_impl(
             (None, Some(records)) => HostedTextSuffix::find(source, &d.body, &body, records)?,
             _ => None,
         };
+        let frame_panic = match field_types
+            .context
+            .filter(|_| readonly_frames.contains(&id))
+        {
+            Some(records) => crate::scalar_core::literal_panic::Plan::build(
+                &body, source, &d.body, &decls, records,
+            )?,
+            None => Default::default(),
+        };
+        let erased_panic_locals = body
+            .locals
+            .locals
+            .iter()
+            .filter_map(|local| frame_panic.erased_local(local.index).then_some(local.index))
+            .collect();
         let scope = split::Scope::for_body(
             &body,
             &d.body,
@@ -551,7 +584,15 @@ fn analyze_impl(
             wire_records,
             field_types,
             hosted_text.as_ref(),
-        )?;
+            &erased_panic_locals,
+        )
+        .map_err(|failure| {
+            if readonly_frames.contains(&id) {
+                format!("{failure} in readonly declaration {id}")
+            } else {
+                failure
+            }
+        })?;
         let locals = &scope.locals;
         if body.locals.arg_count != parameters.len()
             || locals.get(&0) != Some(&result)
@@ -572,6 +613,7 @@ fn analyze_impl(
         }
         let mut plan = FunctionPlan::empty(id, parameters, result);
         plan.hosted_text_suffix = hosted_text;
+        plan.erased_panic_locals = erased_panic_locals;
         if let Some(context) = field_types.context {
             if let Some(records) = context.fresh_host_records.get(&id) {
                 plan.fresh_host_records.clone_from(records);
@@ -586,7 +628,43 @@ fn analyze_impl(
         if let Some(option) = scope.field_types.option {
             plan.readonly_options = readonly_option::sites(source, d, &body, option)?;
         }
-        if body
+        if scope
+            .field_types
+            .context
+            .is_some_and(|context| context.bounded_vector_producer(id))
+        {
+            if scope.offset != 0 || roots.contains(&id) || !plan.record_value_result {
+                return Err("bounded private Vec producer requires a closed readonly call and record result".into());
+            }
+            // The original-body witness owns all local loans, loop effects
+            // and cleanup. Discovery and Core still validate its exact sites.
+            plans.push(plan);
+            continue;
+        }
+        if readonly_frames.contains(&id) {
+            if roots.contains(&id)
+                || scope.offset != 0
+                || plan.parameters.iter().any(|shape| {
+                    matches!(
+                        shape,
+                        Shape::Reference {
+                            access: Access::Writable,
+                            ..
+                        } | Shape::SharedOptionalU32(_)
+                            | Shape::SharedString(_)
+                    )
+                })
+            {
+                return Err("readonly frame requires a closed private signature".into());
+            }
+            readonly_frame::check(&scope, &layouts, &decls, &mut plan, d, &frame_panic)
+                .map_err(|failure| format!("{failure} in readonly declaration {id}"))?;
+            plan.readonly_frame = true;
+            if matches!(plan.result, Shape::Record(_)) {
+                plan.record_value_result = true;
+            }
+            readonly_frames.extend(plan.callees.iter().copied());
+        } else if body
             .body
             .statements
             .iter()
@@ -1320,7 +1398,9 @@ fn inspect(
                         let q = place(p, scope, layouts)?;
                         if matches!(
                             q.shape,
-                            Shape::Reference { .. } | Shape::SharedOptionalU32(_)
+                            Shape::Reference { .. }
+                                | Shape::SharedOptionalU32(_)
+                                | Shape::SharedString(_)
                         ) || enum_only && matches!(q.shape, Shape::Enum(_))
                             || optional_call && matches!(q.shape, Shape::OptionalRecord(_))
                         {
@@ -1354,7 +1434,7 @@ fn inspect(
                 }
                 if matches!(
                     result,
-                    Shape::Reference { .. } | Shape::SharedOptionalU32(_)
+                    Shape::Reference { .. } | Shape::SharedOptionalU32(_) | Shape::SharedString(_)
                 ) || destination.shape != result
                 {
                     return Err("private call result mismatch".into());
@@ -1608,7 +1688,18 @@ pub(crate) fn analyze_for_lowering_with_suffixes(
             .filter(|s| matches!(s, Shape::Reference { .. } | Shape::SharedOptionalU32(_)))
             .collect();
         reservation::check_parameters(function, field_types.hosted)?;
-        check_region_binders(declaration, references.len())?;
+        let regions = if function.readonly_frame {
+            let header: l::Signature = serde_json::from_value(declaration.signature.clone())
+                .map_err(|error| format!("readonly signature: {error}"))?;
+            header
+                .inputs
+                .iter()
+                .filter(|ty| matches!(ty.get(), l::Type::Ref(region, _, _) if region != "Static"))
+                .count()
+        } else {
+            references.len()
+        };
+        check_region_binders(declaration, regions)?;
         check_inherent_identity(declaration, &types)?;
         let l::Body::Structured(body) =
             serde_json::from_value(declaration.body.clone()).map_err(|e| e.to_string())?
@@ -1625,6 +1716,7 @@ pub(crate) fn analyze_for_lowering_with_suffixes(
             wire_records,
             field_types,
             function.hosted_text_suffix.as_ref(),
+            &function.erased_panic_locals,
         )?;
         for local in &body.locals.locals {
             if scope.locals.contains_key(&local.index)
@@ -1635,7 +1727,12 @@ pub(crate) fn analyze_for_lowering_with_suffixes(
                 return Err("storage local region is unknown or out of scope".into());
             }
         }
-        if !readonly_flow::admits(&scope, function) {
+        if !function.readonly_frame
+            && !field_types
+                .context
+                .is_some_and(|context| context.bounded_vector_producer(function.declaration))
+            && !readonly_flow::admits(&scope, function)
+        {
             reservation::check(function, &scope, count, &declarations)?;
         }
     }

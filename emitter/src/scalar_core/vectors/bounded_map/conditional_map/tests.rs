@@ -88,8 +88,7 @@ fn run(path: &Path, exact: bool) {
     let declaration = find(&source);
     let mut ctx = context(&source, declaration);
     let baseline = crate::scalar_core::lower_raw(declaration, &BTreeMap::new(), &ctx)
-        .err()
-        .expect("current standalone producer must still require the checked path");
+        .expect_err("current standalone producer must still require the checked path");
     if exact {
         assert_eq!(baseline, "Vec::len cleanup termination mismatch");
     }
@@ -190,12 +189,17 @@ fn run(path: &Path, exact: bool) {
 }
 
 #[test]
-#[ignore = "requires retained TodoMVC and two fresh pinned filtered vector extractions"]
+#[ignore = "requires the retained TodoMVC LLBC extraction"]
 fn original_conditional_producer_has_closed_source_witness() {
     run(
         Path::new(&std::env::var_os("LLBC_FILTERED_VEC_ACTUAL").unwrap()),
         true,
     );
+}
+
+#[test]
+#[ignore = "requires two fresh pinned filtered vector extractions"]
+fn fresh_conditional_producer_has_closed_source_witness() {
     let fresh = std::env::var_os("LLBC_FILTERED_VEC_FIXTURE").unwrap();
     for target in ["host.llbc", "wasm32.llbc"] {
         run(&Path::new(&fresh).join(target), false);
