@@ -34,6 +34,7 @@ private structure ExportContext where
   nominals : Array Name := #[]
   sourceTarget : Option AeneasSourceTarget.Header := none
   borrowedText : Bool := false
+  vectorAppend : Bool := false
 private abbrev ExportM := ReaderT ExportContext (StateT ExportState MetaM)
 private def getRecords : ExportM (Array RecordInfo) := return (← get).records
 private def modifyRecords (f : Array RecordInfo → Array RecordInfo) : ExportM Unit :=
@@ -221,6 +222,9 @@ private def uncurryApplication (e : Expr) : Option Expr :=
     let args := e.getAppArgs
     some (mkApp2 args[3]! (mkProj ``Prod 0 args[4]!) (mkProj ``Prod 1 args[4]!)).headBeta
   else none
+
+private def elementScalar : VectorElement → Scalar
+  | .u32 => .u32 | .u8 => .u8 | .bool => .bool | .string => .string | .record id => .record id
 
 private def borrowedTextCall (callee : Name) : MetaM (Option TextOp) := do
   let value := (← getConstInfo callee).value?.map Expr.consumeMData
@@ -506,6 +510,15 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     let right ← expression ctx fuel a[5]!
     return if head e ``HAdd.hAdd 6 then .add left right else .sub left right
   if head e ``Aeneas.Std.Result.fail 2 && a[1]! == mkConst ``Aeneas.Std.Error.panic then return .panic
+  if (← read).vectorAppend && head e ``Aeneas.Std.alloc.vec.Vec.push 3 then
+    let vectorType ← scalar (mkApp (mkConst ``Aeneas.Std.alloc.vec.Vec [.zero]) a[0]!)
+    let .vector element := vectorType | throwError "expected typed functional Vec::push"
+    unless expected == some vectorType do throwError "functional Vec::push result type mismatch"
+    let vector ← expression ctx fuel a[1]! (some vectorType)
+    let value ← expression ctx fuel a[2]! (some (elementScalar element))
+    unless (← operandType ctx vector) == vectorType && (← operandType ctx value) == elementScalar element do
+      throwError "functional Vec::push operand type mismatch"
+    return .vectorAppend element vector value
   if (← read).borrowedText && a.size == 1 then
     if let .const callee [] := e.getAppFn then
       if let some op ← borrowedTextCall callee then
@@ -530,8 +543,6 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
 private def elementTerm : VectorElement → String
   | .u32 => ".u32" | .u8 => ".u8" | .bool => ".bool" | .string => ".string"
   | .record id => s!"(.record {id})"
-private def elementScalar : VectorElement → Scalar
-  | .u32 => .u32 | .u8 => .u8 | .bool => .bool | .string => .string | .record id => .record id
 private def typeTerm : Scalar → String
   | .unit => ".unit" | .u8 => ".u8" | .u32 => ".u32" | .usize => ".usize" | .bytes => ".bytes"
   | .bool => ".bool" | .str => ".str" | .string => ".string" | .record id => s!"(.record {id})"
@@ -573,6 +584,8 @@ private def term : Tree → String
   | .ret a => s!"(.ret {termExpr a})"
   | .add a b => s!"(.add {termExpr a} {termExpr b})"
   | .sub a b => s!"(.sub {termExpr a} {termExpr b})"
+  | .vectorAppend element vector value =>
+    s!"(.vectorAppend {elementTerm element} {termExpr vector} {termExpr value})"
   | .text op operand => s!"(.text {textOpTerm op} {termExpr operand})"
   | .byteSliceGet slice index => s!"(.byteSliceGet {termExpr slice} {termExpr index})"
   | .branch c y n => s!"(.branch {termCondition c} {term y} {term n})"
@@ -982,6 +995,7 @@ private partial def bytesTree (tree : Tree) : StateM EncodingState String := do
     | .ret e => pure ("encode_ret_bytes", [← bytesExpr e])
     | .add a b => pure ("encode_add_bytes", [← bytesExpr a, ← bytesExpr b])
     | .sub a b => pure ("encode_sub_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .vectorAppend _ vector value => pure ("encode_vectorAppend_bytes", [← bytesExpr vector, ← bytesExpr value])
     | .text _ operand => pure ("encode_text_bytes", [← bytesExpr operand])
     | .byteSliceGet slice index => pure ("encode_byteSliceGet_bytes", [← bytesExpr slice, ← bytesExpr index])
     | .branch condition yes no => pure ("encode_branch_bytes", [← bytesCondition condition, ← bytesTree yes, ← bytesTree no])
@@ -1096,7 +1110,8 @@ private def sourceProofTactic (tree : Tree) (program : String) (simps : List Str
   | _ => fallback
 
 private def exportClosed (moduleText rootsText output certificate reference : String) (nominals : Array Name := #[]) (sourceEnv : Option Environment := none)
-    (sourceTarget : Option AeneasSourceTarget.Header := none) (borrowedText := false) : IO UInt32 := do
+    (sourceTarget : Option AeneasSourceTarget.Header := none) (borrowedText := false)
+    (vectorAppend := false) : IO UInt32 := do
   let roots := rootsText.splitOn ","
   unless validName moduleText && !roots.isEmpty && roots.all validName && roots.eraseDups.length == roots.length do
     throw (IO.userError "invalid/duplicate closed scalar roots")
@@ -1133,7 +1148,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         unless validName dependency do throwError "invalid functional callee callee"
         unless pending.contains dependency do pending := pending ++ [dependency]
       index := index+1
-    return entries : ExportM (List ClosedDeclaration)).run ⟨nominals,sourceTarget,borrowedText⟩ |>.run {}).toIO
+    return entries : ExportM (List ClosedDeclaration)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
@@ -1194,6 +1209,10 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       "Aeneas.Std.lift","massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.u8_cases","AeneasScalar.unit_eta"] ++
       codecNames ++
       (if entry.textCalls.isEmpty then [] else "evalText" :: textAliases) ++
+      (if vectorAppend then ["evalVectorAppend","encodeVector","AeneasVectorAppend.push_bounded",
+        "Aeneas.Std.alloc.vec.Vec.from_val","List.map_append","List.map_cons","List.map_nil",
+        "List.length_append","List.length_nil","List.length_cons","List.nil_append","U32.max_eq",
+        "Nat.reduceLT","Nat.reduceAdd","Nat.zero_add","ne_self_iff_false","ite_false","ite_true"] else []) ++
       (if records.any (·.product) then ["Aeneas.Std.uncurry"] else []) ++ ["List.mapM", "List.mapM.loop"]
     proofs := proofs ++ "theorem callee_eq" ++ toString i ++ " " ++ String.intercalate " " binders ++
       " : calls " ++ reprStr entry.callee ++ " [" ++ String.intercalate "," values ++
@@ -1234,6 +1253,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   let documentRules := (if enums.isEmpty then "" else "documentWithEnumLayouts,enumLayoutJSON,") ++
     (if sourceTarget.isSome then "documentWithSourceTarget,source_target_bytes," else "")
   let cert := "import " ++ moduleText ++ "\nimport AeneasScalarTactics\nimport AeneasScalarMatcher\nimport AeneasCalls\nimport AeneasEncoding\n" ++ (if loops then "import AeneasFunctionalLoops\n" else "") ++
+    (if vectorAppend then "import AeneasVectorAppend\n" else "") ++
     "set_option Aeneas.customDoElab false\nset_option maxRecDepth 32768\nset_option maxHeartbeats 4000000\n" ++
     "open Aeneas Aeneas.Std AeneasScalar\nnamespace AeneasCallsArtifact\n" ++ codecs ++ programs ++ resolver ++ proofs ++ encodingState.code ++ byteProofs ++ targetProof ++
     "theorem json_matches : " ++ documentCode ++ " = include_str " ++ reprStr reference ++
@@ -1254,6 +1274,10 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--nominal-types", translation, source] := args then
     return ← exportClosed moduleText roots output certificate reference (← AeneasNominal.load moduleText translation source) sourceEnv
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--vector-append"] := args then
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv none false true
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--borrowed-text", "--vector-append"] := args then
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv none true true
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--borrowed-text"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv none true
   if let [moduleText, roots, output, certificate, reference, "--closed-calls"] := args then

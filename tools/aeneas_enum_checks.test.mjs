@@ -24,7 +24,7 @@ test('byte-only mode retains every constructor observation while excluding sourc
 import fs from 'node:fs';
 import {createHash} from 'node:crypto';
 import {requireAeneasExporterRejection} from './lean_rejection.mjs';
-const captured=JSON.parse(fs.readFileSync(new URL('./fixtures/aeneas-enum-refusals-text.json',import.meta.url)));
+const captured=JSON.parse(fs.readFileSync(new URL('./fixtures/aeneas-enum-refusals-append.json',import.meta.url)));
 test('actual enum admission captures bind their exact fixture and exporter',()=>{
  const hash=p=>createHash('sha256').update(fs.readFileSync(p)).digest('hex');
  assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),captured.exporterSha256);

@@ -26,6 +26,8 @@ noncomputable def evalCalls (calls : CallResolver) (params locals : List Value) 
   | .call callee arguments => match evalArguments params locals arguments with
       | some values => calls callee values
       | none => .fail .undef
+  | .vectorAppend element vector value =>
+    evalVectorAppend element (evalExpr params locals vector) (evalExpr params locals value)
   | .text op operand => evalText op (evalExpr params locals operand)
   | .byteSliceGet slice index => match evalExpr params locals slice, evalExpr params locals index with
       | some (.bytes value), some (.usize index) => do return .byte (← Slice.index_usize value index)

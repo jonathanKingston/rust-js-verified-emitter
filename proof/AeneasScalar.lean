@@ -8,7 +8,7 @@ open Aeneas Aeneas.Std
 -- Pointer-width-dependent, nested-vector and reference elements remain refused.
 inductive VectorElement where
   | u32 | u8 | bool | string | record (id : Nat)
-  deriving Repr, Inhabited, BEq
+  deriving Repr, Inhabited, BEq, DecidableEq
 inductive Scalar where
   | u32 | u8 | bool | unit | usize | bytes | str
   | record (id : Nat)
@@ -85,6 +85,7 @@ inductive Tree where
   | assertFail
   | call (callee : String) (arguments : List ScalarExpr)
   | byteSliceGet (slice index : ScalarExpr)
+  | vectorAppend (element : VectorElement) (vector value : ScalarExpr)
   | text (op : TextOp) (operand : ScalarExpr)
   | loop (result : Scalar) (states : List Scalar) (initial : List ScalarExpr) (body : LoopStep)
   deriving Repr
@@ -165,6 +166,16 @@ def evalArguments (params locals : List Value) : List ScalarExpr → Option (Lis
   | [] => some []
   | value :: rest => do return (← evalExpr params locals value) :: (← evalArguments params locals rest)
 
+-- The candidate dense-vector contract permits a result of at most U32.max
+-- elements. The source certificate proves that admitted Rust paths agree with
+-- this cap, even when the pinned Aeneas source models a wider usize.
+def evalVectorAppend (element : VectorElement) : Option Value → Option Value → Result Value
+  | some (.vector actual values), some value =>
+    if actual ≠ element then .fail .undef
+    else if values.length < U32.max then .ok (.vector element (values ++ [value]))
+    else .fail .maximumSizeExceeded
+  | _, _ => .fail .undef
+
 def evalText : TextOp → Option Value → Result Value
   | .isEmpty, some (.str view) => do return .boolean (← AeneasBorrowedText.isEmpty view)
   | .toOwned, some (.str view) => do return .string (← AeneasBorrowedText.toOwned view)
@@ -187,6 +198,8 @@ noncomputable def evalWith (params locals : List Value) : Tree → Result Value
   | .panic => .fail .panic
   | .assertFail => .fail .assertionFailure
   | .call _ _ => .fail .undef
+  | .vectorAppend element vector value =>
+    evalVectorAppend element (evalExpr params locals vector) (evalExpr params locals value)
   | .text op operand => evalText op (evalExpr params locals operand)
   | .byteSliceGet slice index => match evalExpr params locals slice, evalExpr params locals index with
       | some (.bytes value), some (.usize index) => do return .byte (← Slice.index_usize value index)
@@ -293,6 +306,8 @@ def encode : Tree → String
   | .panic => "[\"panic\"]"
   | .assertFail => "[\"assert_fail\"]"
   | .call callee arguments => "[\"call\",\"" ++ callee ++ "\",[" ++ String.intercalate "," (arguments.map encodeExpr) ++ "]]"
+  | .vectorAppend element vector value => "[\"vector_append\"," ++ encodeVectorElement element ++
+      "," ++ encodeExpr vector ++ "," ++ encodeExpr value ++ "]"
   | .text op operand => "[\"" ++ op.tag ++ "\"," ++ encodeExpr operand ++ "]"
   | .byteSliceGet slice index => "[\"byte_slice_get\"," ++ encodeExpr slice ++ "," ++ encodeExpr index ++ "]"
   | .loop result states initial body => "[\"loop\"," ++ encodeScalar result ++ ",[" ++
