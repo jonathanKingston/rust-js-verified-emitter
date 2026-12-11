@@ -135,6 +135,7 @@ fn owner(
 pub(crate) struct Plan {
     pub(crate) loans: BTreeSet<l::Id>,
     methods: BTreeSet<(l::Id, l::Id)>,
+    pub(super) host_comparisons: BTreeSet<*const l::CallStatement>,
 }
 
 impl Plan {
@@ -154,6 +155,25 @@ impl Plan {
         records: &RecordContext<'_>,
         indexed: &vectors::index::Plan,
     ) -> Result<Self> {
+        Self::build_with_comparison(body, raw, records, None)
+    }
+
+    pub(super) fn build_for_host_text(
+        body: &l::StructuredBody,
+        raw: &Value,
+        records: &RecordContext<'_>,
+        owner: l::Id,
+        comparison: l::Id,
+    ) -> Result<Self> {
+        Self::build_with_comparison(body, raw, records, Some((owner, comparison)))
+    }
+
+    fn build_with_comparison(
+        body: &l::StructuredBody,
+        raw: &Value,
+        records: &RecordContext<'_>,
+        comparison: Option<(l::Id, l::Id)>,
+    ) -> Result<Self> {
         let bound = raw["Structured"]["bound_body_regions"]
             .as_u64()
             .unwrap_or(0);
@@ -163,6 +183,7 @@ impl Plan {
             records,
             indexed,
             bound,
+            comparison,
             plan: Self::default(),
         };
         witness.walk(&body.body)?;
@@ -176,6 +197,7 @@ struct Analyzer<'a, 'source> {
     records: &'a RecordContext<'source>,
     indexed: &'a vectors::index::Plan,
     bound: u64,
+    comparison: Option<(l::Id, l::Id)>,
     plan: Plan,
 }
 
