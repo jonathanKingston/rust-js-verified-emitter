@@ -89,7 +89,11 @@ Selected member names, types and annotations come from the pinned declarations.
 The generator derives ordinary Rust names, argument names, parameter and result
 types, and accessors from the resolved member. For example, `Element?` gives
 `Option<Element>`, and each writable input property (`checked`, `value`,
-`disabled` or `placeholder`) generates a getter and a setter. js-dom has one
+`disabled` or `placeholder`) generates a getter and a setter. HTML types
+`hidden` as `(boolean or unrestricted double or DOMString)?`; web-sys reads
+and writes it as `bool`, so the `BoolUnion` result policy accepts a union with
+a `boolean` branch and converts the native value with Web IDL's boolean
+conversion (ECMAScript ToBoolean), so `"until-found"` reads as `true`. js-dom has one
 `Element` handle, so `HTMLInputElement` members such as `select` sit on it
 without the `dyn_into` cast web-sys needs. Compatibility overrides in
 [`policy.rs`](emitter/src/bin/webidl-dom-bindgen/policy.rs) preserve existing Rust
@@ -107,6 +111,14 @@ Listener generation resolves the `EventTarget.addEventListener` and
 the optional native settings, and returns an owned `Listener` handle.
 The host saves the target, event kind and callback in a detach closure.
 `Listener::remove(self)` consumes the handle and runs that closure.
+
+The generator also writes `core-dom-hosts.json`, which lists every policy
+member's host contract as the shared Core/Oxc backend sees it, and the build
+diffs it against [`emitter/CORE-DOM-HOSTS.json`](emitter/CORE-DOM-HOSTS.json).
+Members whose wire contract is only `u32`, `bool` and `unit` (handles, flags and
+tree edits) are admitted as typed Core host imports from `./dom-checked.mjs`.
+The others name what Core still needs: `strings` for text, `numbers` for
+`i32`/`f64`, `option` for `?text` and `result` for `Result<T, DomError>`.
 
 TodoMVC's typed storage adapter uses [the snapshot schema](schemas/todo_snapshot.json).
 The schema generates the Rust records, Lean decoder and ABI shape, and

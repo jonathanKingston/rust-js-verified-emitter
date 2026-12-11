@@ -85,6 +85,27 @@ function removeListener(id) {
   listeners.delete(id);
 }
 
+// Event subinterfaces Rust may narrow an event handle to, each with an
+// attribute whose native getter brand-checks the event. Unlike `instanceof`,
+// the brand check also accepts events made in another browser realm.
+// The interfaces are looked up on use, so this module still loads outside a browser.
+const eventBrands = { KeyboardEvent: "key" };
+
+function eventCast(id, name) {
+  if (!Object.hasOwn(eventBrands, name)) throw new TypeError(`Unknown event interface ${name}`);
+  const { prototype } = globalThis[name];
+  const property = eventBrands[name];
+  // A stale or non-event handle is a caller bug, not a failed narrowing.
+  eventProperty(id, Event.prototype, "type");
+  try {
+    eventProperty(id, prototype, property);
+    return id;
+  } catch (error) {
+    if (error instanceof TypeError) return 0;
+    throw error;
+  }
+}
+
 const capabilities = {
   documentRoot: () => document,
   windowRoot: () => window,
@@ -103,7 +124,11 @@ const capabilities = {
   putElement: value => put(value instanceof Element ? value : null),
   stringify: value => String(value),
   number: value => Number(value),
+  // ECMAScript ToInt32, as when a JavaScript number becomes a Wasm i32.
+  int32: value => value | 0,
   optional: value => value === null ? null : { value },
+  // Web IDL converts a value to boolean with ECMAScript ToBoolean.
+  truthy: value => Boolean(value),
   same: value => value,
   ignore: () => undefined,
   attempt: attemptDom,
@@ -111,7 +136,9 @@ const capabilities = {
     const target = eventProperty(id, Event.prototype, targetMember);
     return target instanceof Element ? target[closestMember](selector) : null;
   },
-  keyboardKey: (id, member) => eventProperty(id, KeyboardEvent.prototype, member),
+  keyboardRead: (id, member) => eventProperty(id, KeyboardEvent.prototype, member),
+  // Narrowing keeps the event's handle, so the narrowed view shares its scope.
+  eventCast,
   eventRead: (id, member) => eventProperty(id, Event.prototype, member),
   eventElement: (id, member) => {
     const target = eventProperty(id, Event.prototype, member);

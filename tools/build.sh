@@ -40,6 +40,7 @@ time (
     target/emitter/debug/webidl-dom-bindgen node_modules/@webref/idl "$staged"
     diff -u browser-rust/js-dom/src/webidl.rs "$staged/webidl.rs"
     python3 tools/websys_parity.py "$staged/dom-idl-members.json"
+    diff -u emitter/CORE-DOM-HOSTS.json "$staged/core-dom-hosts.json"
     python3 tools/gen_todo_snapshot.py schemas/todo_snapshot.json "$staged"
     diff -u src/todo_snapshot.rs "$staged/todo_snapshot.rs"
     diff -u proof/TodoSnapshot.lean "$staged/TodoSnapshot.lean"
