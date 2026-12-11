@@ -319,10 +319,7 @@ pub(crate) fn lower_raw(
     };
     let slice_plan = byte_slices::Plan::build(&body, &decl.body, &records.byte_intrinsics)?;
     let vector_appends = vector_appends::Sites::bind(&body.body, storage_plan)?;
-    let option_captures = readonly_option::Captures::bind(
-        &body.body,
-        storage_plan.map_or(&[], |plan| plan.readonly_options.as_slice()),
-    )?;
+    let option_captures = readonly_option::Captures::bind(&body.body, &decl.body, storage_plan)?;
     let optional_parameters: BTreeSet<_> = storage_plan
         .into_iter()
         .flat_map(|plan| plan.parameters.iter().enumerate())
@@ -387,12 +384,15 @@ pub(crate) fn lower_raw(
         return Err("source references require a plan for this declaration".into());
     }
     if storage_plan.is_some() {
-        scan_with_vector_appends(
+        scan_with_sites(
             &body.body,
             records,
             &option_drops,
             true,
-            &vector_appends,
+            SourceSites {
+                appends: &vector_appends,
+                option_captures: &option_captures,
+            },
             Some(&vector_loans.index),
         )?;
     } else if records.shared_profile.is_none() {
@@ -1617,6 +1617,7 @@ impl Lower<'_> {
         out: &mut Vec<c::Instruction>,
     ) -> Result<()> {
         match &s.kind {
+            l::StatementKind::PlaceMention(_) if self.option_captures.erases(s) => {}
             l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id) => {
                 if !self.locals.contains_key(id) {
                     return Err("unknown storage local".into());
@@ -1684,6 +1685,9 @@ impl Lower<'_> {
                 | l::StatementKind::Assign(..)
                 | l::StatementKind::Drop { .. }
                 | l::StatementKind::Call(_) => self.effect(s, &mut env, &mut out)?,
+                l::StatementKind::PlaceMention(_) if self.option_captures.erases(s) => {
+                    self.effect(s, &mut env, &mut out)?;
+                }
                 l::StatementKind::Switch(switch) => {
                     let l::Scrutinee::Value(scrutinee) = &switch.data.scrutinee else {
                         let plan = self.optional_match(switch)?;
@@ -1793,33 +1797,34 @@ pub(crate) fn scan_with(
     storage: bool,
     wire_index: Option<&vectors::index::Plan>,
 ) -> Result<()> {
-    scan_with_vector_appends(
+    scan_with_sites(
         block,
         records,
         option_drops,
         storage,
-        &Default::default(),
+        SourceSites {
+            appends: &Default::default(),
+            option_captures: &Default::default(),
+        },
         wire_index,
     )
 }
 
-pub(crate) fn scan_with_vector_appends(
+#[derive(Clone, Copy)]
+pub(crate) struct SourceSites<'plan, 'body> {
+    pub(crate) appends: &'plan vector_appends::Sites<'body>,
+    pub(crate) option_captures: &'plan readonly_option::Captures<'body>,
+}
+
+pub(crate) fn scan_with_sites(
     block: &l::Block,
     records: &RecordContext<'_>,
     option_drops: &optional_drops::Plan,
     storage: bool,
-    appends: &vector_appends::Sites<'_>,
+    sites: SourceSites<'_, '_>,
     wire_index: Option<&vectors::index::Plan>,
 ) -> Result<()> {
-    scan_at(
-        block,
-        0,
-        records,
-        option_drops,
-        storage,
-        appends,
-        wire_index,
-    )
+    scan_at(block, 0, records, option_drops, storage, sites, wire_index)
 }
 fn scan_at(
     block: &l::Block,
@@ -1827,7 +1832,7 @@ fn scan_at(
     records: &RecordContext<'_>,
     option_drops: &optional_drops::Plan,
     storage: bool,
-    appends: &vector_appends::Sites<'_>,
+    sites: SourceSites<'_, '_>,
     wire_index: Option<&vectors::index::Plan>,
 ) -> Result<()> {
     let intrinsics = &records.byte_intrinsics;
@@ -1845,6 +1850,7 @@ fn scan_at(
             l::StatementKind::StorageLive(_)
             | l::StatementKind::StorageDead(_)
             | l::StatementKind::Borrowck(l::Borrowck::FakeRead(_)) => {}
+            l::StatementKind::PlaceMention(_) if sites.option_captures.erases(statement) => {}
             l::StatementKind::Assign(
                 _,
                 l::Rvalue::Aggregate(l::Aggregate::Adt(adt, None, None), values),
@@ -1893,12 +1899,12 @@ fn scan_at(
                         records,
                         option_drops,
                         storage,
-                        appends,
+                        sites,
                         wire_index,
                     )?;
                 }
             }
-            l::StatementKind::Assign(..) if appends.is_reservation(statement) => {}
+            l::StatementKind::Assign(..) if sites.appends.is_reservation(statement) => {}
             l::StatementKind::Assign(_, l::Rvalue::Ref(b))
                 if records.owned_text.is_string(b.place.ty.get()) => {}
             l::StatementKind::Assign(_, l::Rvalue::Ref(b))
@@ -1941,7 +1947,7 @@ fn scan_at(
                 || records
                     .vectors
                     .validate_drop_metadata(place, fn_ptr, kind)? => {}
-            l::StatementKind::Call(call) if appends.field(call).is_some() => {}
+            l::StatementKind::Call(call) if sites.appends.field(call).is_some() => {}
             l::StatementKind::Call(call) if records.literal_panic.constructor(call) => {}
             l::StatementKind::Call(call) => {
                 if !records.vectors.validate_len_call(call)?
@@ -1978,7 +1984,7 @@ fn scan_at(
                 records,
                 option_drops,
                 storage,
-                appends,
+                sites,
                 wire_index,
             )?,
             l::StatementKind::Break(level) | l::StatementKind::Continue(level) => {

@@ -40,13 +40,18 @@ fn main() {
         Some("observe_owned") => fixture::observe_owned(delta).to_string(),
         Some("observe_release") => fixture::observe_release(delta).to_string(),
         Some("observe_readonly") => fixture::observe_readonly(delta).to_string(),
+        Some("observe_optional_editing") => fixture::observe_optional_editing(delta).to_string(),
+        Some("observe_empty_editing") => fixture::observe_empty_editing(delta).to_string(),
         Some("observe_readonly_host") => fixture::observe_readonly_host(delta).to_string(),
         Some("observe_static_host") => fixture::observe_static_host(delta).to_string(),
         Some("observe_text_helper") => fixture::observe_text_helper(delta).to_string(),
         Some("observe_vec_append") => fixture::observe_vec_append(delta).to_string(),
         Some("observe_snapshot_vec") => {
             let state = fixture::observe_snapshot_vec(delta);
-            format!(r#"{{"value":{{"value":{}}},"bytes":{:?}}}"#, state.value.value, state.bytes)
+            format!(
+                r#"{{"value":{{"value":{}}},"bytes":{:?}}}"#,
+                state.value.value, state.bytes
+            )
         }
 
         _ => fixture::observe_and_update(delta).to_string(),

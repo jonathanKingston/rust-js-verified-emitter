@@ -82,6 +82,7 @@ fn actual_apply_forwards_editing_to_render() {
             call_id: 154,
             option_matches: vec![4833],
             payload_reads: vec![4823],
+            place_mentions: vec![4818],
         }
     );
     // A loan passed down an exceptional effect edge also escapes, even
@@ -107,7 +108,7 @@ fn actual_apply_forwards_editing_to_render() {
 #[ignore = "requires fresh pinned Charon extraction for both pointer profiles"]
 fn scoped_readonly_option_identity_and_refusal() {
     let stage = std::path::PathBuf::from(std::env::var_os("LLBC_READONLY_OPTION_FIXTURE").unwrap());
-    for target in ["aarch64-apple-darwin", "wasm32-unknown-unknown"] {
+    for target in ["host", "wasm32"] {
         let input = read(stage.join(format!("{target}.llbc")));
         let source: l::Source = serde_json::from_value(input.clone()).unwrap();
         let found = witness(&input, "when_readonly", None).unwrap();

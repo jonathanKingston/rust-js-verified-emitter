@@ -6,6 +6,7 @@ use crate::{
     scalar_core::{readonly_option, vectors::projected_push},
 };
 mod owner_liveness;
+mod readonly_flow;
 mod reservation;
 pub(crate) mod split;
 mod transfer;
@@ -77,6 +78,7 @@ pub struct FunctionPlan {
     pub(crate) drop_owners: BTreeMap<usize, UnwindOwner>,
     pub(crate) vector_appends: Vec<VectorAppendSite>,
     pub(crate) readonly_options: Vec<readonly_option::Site>,
+    pub(crate) readonly_option_mentions: BTreeSet<l::Id>,
     value_calls: BTreeSet<l::Id>,
     capacity_call_loans: BTreeMap<usize, Vec<CapacityCallLoan>>,
 }
@@ -496,6 +498,7 @@ fn analyze_impl(
                 .map(|option| readonly_option::sites(source, d, &body, option))
                 .transpose()?
                 .unwrap_or_default(),
+            readonly_option_mentions: BTreeSet::new(),
             value_calls: BTreeSet::new(),
             capacity_call_loans: BTreeMap::new(),
         };
@@ -509,7 +512,7 @@ fn analyze_impl(
                 .all(|t| matches!(t, Shape::U32 | Shape::Bool | Shape::Unit))
         {
             crate::scalar_core::lower(d).map_err(|e| format!("scalar dependency: {e}"))?;
-        } else {
+        } else if !readonly_flow::admits(&scope, &plan) {
             let appends = if let Some(vectors) = scope.field_types.vectors {
                 projected_push::Catalog::build(source, d, vectors)?
             } else {
@@ -592,10 +595,10 @@ fn inspect(
         if returned {
             return Err("statement after return".into());
         }
-        if let Some(site) = plan
+        if plan
             .readonly_options
             .iter()
-            .find(|site| site.reservation == position || site.reborrow == position)
+            .any(|site| site.reservation == position || site.reborrow == position)
         {
             let l::StatementKind::Assign(destination, l::Rvalue::Ref(borrow)) = &s.kind else {
                 return Err("missing original readonly Option loan".into());
@@ -1105,8 +1108,12 @@ fn inspect(
                         return Err("readonly host static text must move a promoted string".into());
                     }
                 }
-                let (args, result) = if text_only || enum_only || readonly_host {
-                    hosted_signature.expect("checked hosted scalar-only signature")
+                let captures_option = plan
+                    .readonly_options
+                    .iter()
+                    .any(|site| site.call == position);
+                let (args, result) = if text_only || enum_only || readonly_host || captures_option {
+                    hosted_signature.ok_or("call requires a checked hosted signature")?
                 } else {
                     signature(d)?
                 };
@@ -1307,7 +1314,9 @@ pub(crate) fn analyze_for_lowering_with_suffixes(
                 return Err("storage local region is unknown or out of scope".into());
             }
         }
-        reservation::check(function, &scope, count, &declarations)?;
+        if !readonly_flow::admits(&scope, function) {
+            reservation::check(function, &scope, count, &declarations)?;
+        }
     }
     fn visit(
         id: l::Id,
@@ -1332,6 +1341,39 @@ pub(crate) fn analyze_for_lowering_with_suffixes(
     let mut done = BTreeSet::new();
     for id in roots {
         visit(*id, &functions, &mut BTreeSet::new(), &mut done)?;
+    }
+    let mut readonly_inputs = BTreeMap::<_, BTreeMap<_, BTreeSet<_>>>::new();
+    for witness in plan
+        .functions
+        .iter()
+        .flat_map(|plan| plan.readonly_options.iter().map(|site| &site.witness))
+    {
+        readonly_inputs
+            .entry(witness.callee)
+            .or_default()
+            .entry(witness.argument)
+            .or_default()
+            .extend(witness.place_mentions.iter().copied());
+    }
+    for function in &mut plan.functions {
+        let mut witnessed = readonly_inputs
+            .remove(&function.declaration)
+            .unwrap_or_default();
+        for (index, parameter) in function.parameters.iter().enumerate() {
+            if matches!(parameter, Shape::SharedOptionalU32(_)) {
+                function.readonly_option_mentions.extend(
+                    witnessed
+                        .remove(&index)
+                        .ok_or("readonly Option requires a checked caller loan")?,
+                );
+            }
+        }
+        if !witnessed.is_empty() {
+            return Err("unresolved readonly Option caller witness".into());
+        }
+    }
+    if !readonly_inputs.is_empty() {
+        return Err("unresolved readonly Option callee witness".into());
     }
     for function in plan
         .functions

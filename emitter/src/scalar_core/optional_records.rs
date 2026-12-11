@@ -53,10 +53,14 @@ impl Lower<'_> {
         if !self.records.is_optional(adt) {
             return Err("scalar Core refuses discriminant switch".into());
         }
-        let l::PlaceKind::Local(option_local) = option.kind else {
-            return Err("optional record matching requires a direct local".into());
+        let captured = self.optional_snapshot_local(option);
+        let (option_local, option_type) = match (&option.kind, captured) {
+            (l::PlaceKind::Local(id), None) if !self.optional_parameters.contains(id) => {
+                (*id, self.locate(option)?.2)
+            }
+            (_, Some(id)) => (id, c::Type::OptionalU32),
+            _ => return Err("optional record matching requires a direct local".into()),
         };
-        let option_type = self.locate(option)?.2;
         let payload_type = match option_type {
             c::Type::OptionalU32 => c::Type::UInt(c::UInt::U32),
             c::Type::OptionalRecord(record) => c::Type::Record(record),
@@ -65,7 +69,19 @@ impl Lower<'_> {
         };
         let (none, some) = optional_arms(switch, adt)?;
         let copy_u32 = option_type == c::Type::OptionalU32;
-        let binding = payload_binding(&switch.branches[some], option_local, adt, copy_u32)?;
+        let binding = payload_binding(
+            &switch.branches[some],
+            option_local,
+            adt,
+            copy_u32,
+            |source| {
+                if captured.is_some() {
+                    self.optional_snapshot_local(source) == captured
+                } else {
+                    matches!(source.kind, l::PlaceKind::Local(id) if id == option_local)
+                }
+            },
+        )?;
         if self.records.ty(binding.payload.ty.get())? != payload_type
             || self.locate(binding.target)?.2 != payload_type
         {
@@ -101,7 +117,13 @@ pub(super) fn some_binding<'a>(
     option_local: l::Id,
     adt: &l::Adt,
 ) -> Result<SomeBinding<'a>> {
-    payload_binding(block, option_local, adt, false)
+    payload_binding(
+        block,
+        option_local,
+        adt,
+        false,
+        |source| matches!(source.kind, l::PlaceKind::Local(id) if id == option_local),
+    )
 }
 
 fn payload_binding<'a>(
@@ -109,6 +131,7 @@ fn payload_binding<'a>(
     option_local: l::Id,
     adt: &l::Adt,
     copy_u32: bool,
+    matches_subject: impl FnOnce(&l::Place) -> bool,
 ) -> Result<SomeBinding<'a>> {
     let refusal = binding_refusal(copy_u32);
     let [storage, binding, rest @ ..] = block.statements.as_slice() else {
@@ -132,7 +155,7 @@ fn payload_binding<'a>(
         || destination == option_local
         || mode != "Yes"
         || !matches!(target.kind, l::PlaceKind::Local(id) if id == destination)
-        || !matches!(source.kind, l::PlaceKind::Local(id) if id == option_local)
+        || !matches_subject(source)
         || !matches!(source.ty.get(), l::Type::Adt(source) if source == adt)
     {
         return Err(refusal.into());

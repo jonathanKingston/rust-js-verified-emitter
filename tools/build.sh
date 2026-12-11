@@ -53,6 +53,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/CoreOwnedReturn.lean
     lean -DwarningAsError=true --root=proof proof/CoreOptionalRecord.lean
     lean -DwarningAsError=true --root=proof proof/CoreOptionalU32.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcReadonlyOption.lean
     lean -DwarningAsError=true --root=proof proof/CoreKnownEmptyOption.lean
     lean -DwarningAsError=true --root=proof proof/CoreVacantSlots.lean
     lean -DwarningAsError=true --root=proof proof/CoreHostCall.lean
@@ -256,6 +257,14 @@ time (
     node tools/verify_llbc_mixed_storage.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/examples/mixed-storage-reference" "$staged/mixed-storage.llbc" \
         "$staged/mixed-storage-native" "$staged" observe_static_host
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/mixed-storage-wasm.llbc" \
+        -- --crate-name=wire_mixed_fixture --crate-type=lib --edition=2024 -C overflow-checks=on \
+        --target=wasm32-unknown-unknown tools/llbc_mixed_storage_fixture.rs
+    for source in "$staged/mixed-storage.llbc" "$staged/mixed-storage-wasm.llbc"; do
+        node tools/verify_llbc_readonly_option.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+            "$app/target/emitter/debug/examples/mixed-storage-reference" "$source" \
+            "$staged/mixed-storage-native" "$staged"
+    done
     cp tools/wire_target_companion.mjs "$staged/wire-target-companion.mjs"
     wire_specifier=$(node -p 'require("node:url").pathToFileURL(process.argv[1]).href' "$staged/wire-target-companion.mjs")
     for route in forward dispatcher; do
@@ -365,6 +374,20 @@ time (
     LLBC_READONLY_LEAF_FIXTURE="$readonly_fixture" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
             --lib scalar_core::readonly_host_leaf::tests::fresh_readonly_leaf_identity_and_nonescape -- --ignored
+    readonly_option_fixture="$staged/readonly-option-fixture"
+    mkdir "$readonly_option_fixture"
+    for profile in host wasm32; do
+        option_target=()
+        if [[ "$profile" == wasm32 ]]; then
+            option_target+=(--target=wasm32-unknown-unknown)
+        fi
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$readonly_option_fixture/$profile.llbc" \
+            -- --crate-name=readonly_option_fixture --crate-type=lib --edition=2024 \
+            -C overflow-checks=on "${option_target[@]}" tools/llbc_readonly_option_fixture.rs
+    done
+    LLBC_READONLY_OPTION_FIXTURE="$readonly_option_fixture" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib scalar_core::readonly_option::tests::scoped_readonly_option_identity_and_refusal -- --ignored
     "$emitter" "$staged/todo-dom.llbc" "$staged/todo-dom.mjs" "$staged/dom-bindings.json"
     python3 tools/test_dom_signature.py "$emitter" "$staged/todo-dom.llbc" "$staged/dom-bindings.json"
     (

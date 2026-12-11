@@ -11,9 +11,9 @@ use crate::{
     llbc as l,
     llbc_host_capabilities::ResolvedCapability,
     scalar_core::{
-        CallSignature, RecordContext, byte_slices, fieldless_enums, host_calls, lower_raw,
-        optional_drops, owned_text, scan_with_vector_appends, selected_call, ty, vector_appends,
-        vectors, wire_views,
+        CallSignature, RecordContext, SourceSites, byte_slices, fieldless_enums, host_calls,
+        lower_raw, optional_drops, owned_text, readonly_option, scan_with_sites, selected_call, ty,
+        vector_appends, vectors, wire_views,
     },
 };
 use core_ir as c;
@@ -304,14 +304,19 @@ pub(crate) fn lower_hosted(
         literal_panic_plans.insert(declaration.def_id, records.literal_panic.clone());
         let storage = records.storage_plans.get(&declaration.def_id);
         let appends = vector_appends::Sites::bind(&body.body, storage)?;
+        let option_captures =
+            readonly_option::Captures::bind(&body.body, &declaration.body, storage)?;
         let planned = storage.is_some();
         let wire_index = vectors::index::Plan::build(&body, &declaration.body, &records)?;
-        scan_with_vector_appends(
+        scan_with_sites(
             &body.body,
             &records,
             &option_drops,
             planned,
-            &appends,
+            SourceSites {
+                appends: &appends,
+                option_captures: &option_captures,
+            },
             Some(&wire_index),
         )?;
         let mut sites = vec![];

@@ -230,3 +230,51 @@ pub fn observe_static_host(delta: u32) -> u32 {
     let argument = observed + delta;
     receiver.observe_static("leaf-text", argument).value
 }
+
+fn count_editor_hits(cell: &Cell, editing: &Option<u32>) -> u32 {
+    let mut hits = 0;
+    let mut row = 0;
+    while row < cell.value {
+        let selected = match *editing {
+            Some(id) => id == row,
+            None => false,
+        };
+        if selected {
+            hits += 1;
+        }
+        row += 1;
+    }
+    hits
+}
+
+fn observe_editor(state: &State) -> u32 {
+    count_editor_hits(&state.cell, &state.editing)
+}
+
+pub fn observe_optional_editing(editing: u32) -> u32 {
+    let count = match open_saved("wire-and-storage") {
+        Some(saved) => saved.value,
+        None => 2,
+    };
+    let state = State {
+        cell: Cell { value: count },
+        stable: 0,
+        editing: Some(editing),
+        mode: Mode::Idle,
+    };
+    observe_editor(&state)
+}
+
+pub fn observe_empty_editing(_: u32) -> u32 {
+    let count = match open_saved("wire-and-storage") {
+        Some(saved) => saved.value,
+        None => 2,
+    };
+    let state = State {
+        cell: Cell { value: count },
+        stable: 0,
+        editing: None,
+        mode: Mode::Idle,
+    };
+    observe_editor(&state)
+}

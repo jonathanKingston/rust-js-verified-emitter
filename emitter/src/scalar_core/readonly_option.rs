@@ -24,6 +24,7 @@ pub(crate) struct Witness {
     pub(crate) call_id: l::Id,
     pub(crate) option_matches: Vec<l::Id>,
     pub(crate) payload_reads: Vec<l::Id>,
+    pub(crate) place_mentions: Vec<l::Id>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,7 +97,20 @@ pub(crate) struct Captures<'body> {
 }
 
 impl<'body> Captures<'body> {
-    pub(crate) fn bind(block: &'body l::Block, planned: &[Site]) -> Result<Self> {
+    pub(crate) fn bind(
+        block: &'body l::Block,
+        raw: &Value,
+        plan: Option<&crate::llbc_storage_plan::FunctionPlan>,
+    ) -> Result<Self> {
+        let Some(plan) = plan else {
+            return Ok(Self::default());
+        };
+        let mut captures = Self::bind_loans(block, &plan.readonly_options)?;
+        captures.bind_mentions(block, raw, &plan.readonly_option_mentions)?;
+        Ok(captures)
+    }
+
+    fn bind_loans(block: &'body l::Block, planned: &[Site]) -> Result<Self> {
         let mut result = Self::default();
         let statement = |position| {
             block
@@ -129,6 +143,59 @@ impl<'body> Captures<'body> {
             }
         }
         Ok(result)
+    }
+
+    fn bind_mentions(
+        &mut self,
+        body: &l::Block,
+        raw: &Value,
+        planned: &BTreeSet<l::Id>,
+    ) -> Result<()> {
+        if planned.is_empty() {
+            return Ok(());
+        }
+        let mut seen = BTreeSet::new();
+        self.visit_mentions(body, &raw["Structured"]["body"], planned, &mut seen)?;
+        if seen != *planned {
+            return Err("missing witnessed readonly Option place mention".into());
+        }
+        Ok(())
+    }
+
+    fn visit_mentions(
+        &mut self,
+        block: &l::Block,
+        raw: &Value,
+        planned: &BTreeSet<l::Id>,
+        seen: &mut BTreeSet<l::Id>,
+    ) -> Result<()> {
+        let original = raw["statements"]
+            .as_array()
+            .filter(|items| items.len() == block.statements.len())
+            .ok_or("readonly Option marker requires retained statement inventory")?;
+        for (statement, raw) in block.statements.iter().zip(original) {
+            let id = statement_id(raw)?;
+            if planned.contains(&id)
+                && (!matches!(statement.kind, l::StatementKind::PlaceMention(_))
+                    || !seen.insert(id)
+                    || !self.statements.insert(std::ptr::from_ref(statement)))
+            {
+                return Err("readonly Option place mention identity mismatch".into());
+            }
+            match &statement.kind {
+                l::StatementKind::Loop(body) => {
+                    self.visit_mentions(body, &raw["kind"]["Loop"], planned, seen)?;
+                }
+                l::StatementKind::Switch(switch) => {
+                    for (index, body) in switch.branches.iter().enumerate() {
+                        let raw = &raw["kind"]["Switch"]["branches"][index];
+                        self.visit_mentions(body, raw, planned, seen)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn erases(&self, statement: &l::Statement) -> bool {
@@ -468,6 +535,7 @@ struct Observations<'a> {
     copy: Value,
     matches: Vec<l::Id>,
     reads: Vec<l::Id>,
+    mentions: Vec<l::Id>,
 }
 
 impl Observations<'_> {
@@ -528,6 +596,7 @@ impl Observations<'_> {
                     if !self.option_deref(&place) {
                         return Err(escape());
                     }
+                    self.mentions.push(statement_id(raw)?);
                 }
                 l::StatementKind::Assign(
                     dest,
@@ -732,6 +801,7 @@ pub(crate) fn check(
         copy: readonly_host_leaf::copy_u32(source)?,
         matches: Vec::new(),
         reads: Vec::new(),
+        mentions: Vec::new(),
     };
     // Visit only normal structured blocks. Statements containing excluded
     // operands, including unwind operands, still count as escapes by default.
@@ -760,6 +830,7 @@ pub(crate) fn check(
         call_id: caller_body.statement_id(call_position)?,
         option_matches: observations.matches,
         payload_reads: observations.reads,
+        place_mentions: observations.mentions,
     })
 }
 
