@@ -97,6 +97,13 @@ impl Checked {
         })
     }
 
+    pub(super) fn click(&self) -> Option<&source::Click> {
+        match &self.schedule {
+            Schedule::Click(click) => Some(click),
+            Schedule::Change { .. } => None,
+        }
+    }
+
     pub(super) fn verify_click(
         input: &l::Source,
         records: &RecordContext<'_>,

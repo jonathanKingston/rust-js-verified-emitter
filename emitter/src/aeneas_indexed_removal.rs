@@ -36,10 +36,18 @@ impl Stamp {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Artifacts {
+pub(crate) struct Artifacts {
     lean: Stamp,
     lean_object: Stamp,
     llbc: Stamp,
+}
+
+impl Artifacts {
+    pub(crate) fn matches(&self, files: crate::aeneas_set_all::SourceFiles<'_>) -> bool {
+        self.lean.matches(files.lean)
+            && self.lean_object.matches(files.lean_object)
+            && self.llbc.matches(files.llbc)
+    }
 }
 
 #[derive(Deserialize)]
@@ -120,9 +128,7 @@ pub fn prepare(
     let witness: Witness = serde_json::from_slice(witness).map_err(|error| error.to_string())?;
     let (module, _) = witness.remove.declaration.split_once('.').ok_or(SOURCE)?;
     if witness.format != "aeneas-live-indexed-removal-v1"
-        || !witness.artifacts.lean.matches(files.lean)
-        || !witness.artifacts.lean_object.matches(files.lean_object)
-        || !witness.artifacts.llbc.matches(files.llbc)
+        || !witness.artifacts.matches(files)
         || witness.cursor_bits != 32
         || witness.index_bits != 64
         || witness.vec_remove != format!("{module}.alloc.vec.Vec.remove")
@@ -194,9 +200,25 @@ impl CheckedIndexedRemoval {
         &self.witness.remove.declaration
     }
 
-    /// The mixed-mode search helper remains private; only the checked true
-    /// specialization and clear traversal are returned to the event linker.
-    pub fn append_to(&self, registry: &mut Registry<'_>) -> Result<LinkedRemoval, String> {
+    pub(crate) fn clear_declaration(&self) -> &str {
+        &self.witness.clear.declaration
+    }
+
+    pub(crate) fn source_change(
+        &self,
+        files: crate::aeneas_set_all::SourceFiles<'_>,
+    ) -> Result<&Change, String> {
+        self.witness
+            .artifacts
+            .matches(files)
+            .then_some(&self.change)
+            .ok_or_else(|| SOURCE.into())
+    }
+
+    fn target_records(
+        &self,
+        registry: &Registry<'_>,
+    ) -> Result<(c::RecordId, BTreeMap<l::Id, c::RecordId>), String> {
         if registry.profile != c::PointerWidth::Bits64 {
             return Err(SOURCE.into());
         }
@@ -233,6 +255,13 @@ impl CheckedIndexedRemoval {
             return Err(SOURCE.into());
         }
         let registry_ids = BTreeMap::from([(self.change.model, model), (self.change.task, row)]);
+        Ok((model, registry_ids))
+    }
+
+    /// The mixed-mode search helper remains private; only the checked true
+    /// specialization and clear traversal are returned to the event linker.
+    pub fn append_to(&self, registry: &mut Registry<'_>) -> Result<LinkedRemoval, String> {
+        let (model, registry_ids) = self.target_records(registry)?;
         let change_id = c::FunctionId(registry.program.functions.len());
         let remove = c::FunctionId(change_id.0 + 1);
         let clear = c::FunctionId(change_id.0 + 2);
@@ -258,6 +287,38 @@ impl CheckedIndexedRemoval {
         registry.targets.external = Some(abi);
         registry.program.functions.extend(bodies);
         Ok(LinkedRemoval { remove, clear })
+    }
+
+    /// The title editor passes the original captured editing value. Keep it
+    /// as an observation, since a public accessor may have changed it.
+    pub(crate) fn append_for_observed_id(
+        &self,
+        registry: &mut Registry<'_>,
+        id_type: c::Type,
+    ) -> Result<c::FunctionId, String> {
+        let (model, registry_ids) = self.target_records(registry)?;
+        let change_id = c::FunctionId(registry.program.functions.len());
+        let remove = c::FunctionId(change_id.0 + 1);
+        let mut abi = registry.targets.external.clone().unwrap_or(c::ExternalAbi {
+            roots: vec![],
+            capabilities: vec![],
+        });
+        let first = registry.capabilities.len();
+        let change = indexed_removal::lower_change(
+            &self.change,
+            &registry_ids,
+            id_type,
+            &mut Effects {
+                function: change_id,
+                capabilities: &mut registry.capabilities,
+                abi: &mut abi,
+            },
+        )
+        .inspect_err(|_| registry.capabilities.truncate(first))?;
+        let wrapper = indexed_removal::lower_wrapper(&self.remove, model, change_id, id_type);
+        registry.targets.external = Some(abi);
+        registry.program.functions.extend([change, wrapper]);
+        Ok(remove)
     }
 }
 

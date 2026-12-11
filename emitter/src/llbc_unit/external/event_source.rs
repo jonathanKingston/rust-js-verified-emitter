@@ -441,6 +441,69 @@ pub(crate) fn check_change_set_all_site(
     })
 }
 
+pub(crate) struct LiveClickSite {
+    pub(crate) caller: l::Id,
+    pub(crate) app: l::Id,
+    pub(crate) event: l::Id,
+    pub(crate) model: l::Id,
+    pub(crate) matches: l::Id,
+    pub(crate) target_id: l::Id,
+    pub(crate) clear: l::Id,
+    pub(crate) remove: l::Id,
+    pub(crate) apply: l::Id,
+    pub(crate) model_field: usize,
+    pub(crate) clear_selector: String,
+    pub(crate) destroy_selector: String,
+    checked: super::change_click::Checked,
+}
+
+pub(crate) fn check_click_site(
+    source: &l::Source,
+    root: l::Id,
+    tag: u32,
+    approved: &[ResolvedCapability],
+) -> Result<LiveClickSite> {
+    let records = crate::llbc_unit::source_records(
+        source,
+        source.translated.pointer_width()?,
+        approved,
+        true,
+    )?;
+    let graph = Graph::new(source)?;
+    let original = check(source, graph.get(root)?, &records, approved)?;
+    let arm = original.arms.click;
+    if tag != arm.tag {
+        return Err("Aeneas Click must bind the original Click action".into());
+    }
+    let role = arm.checked.click().ok_or(GRAPH)?;
+    Ok(LiveClickSite {
+        caller: arm.declaration,
+        app: original.dispatch.prefix.record,
+        event: original.dispatch.prefix.event_nominal,
+        model: original.view.roles().model,
+        matches: role.matches.call.function,
+        target_id: role.destroy.target.function,
+        clear: role.clear.mutation.function,
+        remove: role.destroy.on_some.mutation.function,
+        apply: role.clear.apply.function,
+        model_field: original.apply.render_model.field,
+        clear_selector: role.matches.selector.clone(),
+        destroy_selector: role.destroy.selected.selector.clone(),
+        checked: arm.checked,
+    })
+}
+
+impl LiveClickSite {
+    pub(crate) fn lower(
+        &self,
+        layouts: &BTreeMap<l::Id, c::RecordId>,
+        callees: &BTreeMap<l::Id, c::FunctionId>,
+        effects: &mut super::Effects<'_>,
+    ) -> Result<c::Function> {
+        super::change_click::lower(&self.checked, layouts, &BTreeMap::new(), callees, effects)
+    }
+}
+
 #[cfg(test)]
 mod tests;
 

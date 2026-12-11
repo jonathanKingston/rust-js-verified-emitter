@@ -30,7 +30,8 @@ mod view;
 pub(super) use crate::external_core::U32;
 pub(super) use event_source::check as check_event;
 pub(crate) use event_source::{
-    ChangeSetAllSite, append_change, append_submit, check_change_set_all_site,
+    ChangeSetAllSite, LiveClickSite, append_change, append_submit, check_change_set_all_site,
+    check_click_site,
 };
 
 const RW: c::RecordAccess = c::RecordAccess::ReadWrite;
