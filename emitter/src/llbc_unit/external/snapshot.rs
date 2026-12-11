@@ -93,13 +93,13 @@ pub(super) fn lower(
     // Rust index. Its legacy JS operations use that exact Number.
     let below_length = effects.add(
         "snapshot_loop_test",
-        c::ExternalEffect::IndexBelowLength { element: row },
+        c::ExternalEffect::IndexU32BelowLength { element: row },
         &[live, U32],
         c::Type::Bool,
     );
     let index = effects.add(
         "snapshot_index",
-        c::ExternalEffect::IndexRecord {
+        c::ExternalEffect::IndexU32Record {
             element: row,
             access: RO,
         },

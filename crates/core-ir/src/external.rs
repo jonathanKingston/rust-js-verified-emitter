@@ -143,14 +143,21 @@ pub enum ExternalEffect {
         element: RecordId,
     },
     /// Compare a readonly capture's observed length with its full-width index.
-    /// A witnessed u32 index may retain its Number representation on either
-    /// pointer profile. General usize inputs retain the profile's full width.
     IndexBelowLength {
+        element: RecordId,
+    },
+    /// Compare a witnessed u32 cursor in its original Number representation.
+    IndexU32BelowLength {
         element: RecordId,
     },
     /// Observe this capture's current length, check the original usize, then
     /// read one element identity with the same access as the captured vector.
     IndexRecord {
+        element: RecordId,
+        access: RecordAccess,
+    },
+    /// Look up a witnessed u32 cursor without changing its Number representation.
+    IndexU32Record {
         element: RecordId,
         access: RecordAccess,
     },
@@ -330,10 +337,6 @@ impl ExternalAbi {
                 }
                 _ => false,
             };
-            let index = || match host.parameters.get(1).copied() {
-                Some(ty @ Type::UInt(UInt::Usize | UInt::U32)) => Ok(ty),
-                _ => Err(wrong.clone()),
-            };
             let (parameters, result) = match entry.effect {
                 ExternalEffect::CaptureVector {
                     record: root,
@@ -511,11 +514,20 @@ impl ExternalAbi {
                 ExternalEffect::LengthPositive { element } => {
                     (vec![vector(element, readonly)], Type::Bool)
                 }
-                ExternalEffect::IndexBelowLength { element } => {
-                    (vec![vector(element, readonly), index()?], Type::Bool)
-                }
+                ExternalEffect::IndexBelowLength { element } => (
+                    vec![vector(element, readonly), Type::UInt(UInt::Usize)],
+                    Type::Bool,
+                ),
+                ExternalEffect::IndexU32BelowLength { element } => (
+                    vec![vector(element, readonly), Type::UInt(UInt::U32)],
+                    Type::Bool,
+                ),
                 ExternalEffect::IndexRecord { element, access } => (
-                    vec![vector(element, access), index()?],
+                    vec![vector(element, access), Type::UInt(UInt::Usize)],
+                    record(element, access),
+                ),
+                ExternalEffect::IndexU32Record { element, access } => (
+                    vec![vector(element, access), Type::UInt(UInt::U32)],
                     record(element, access),
                 ),
                 ExternalEffect::RemoveFirst { element } => {
