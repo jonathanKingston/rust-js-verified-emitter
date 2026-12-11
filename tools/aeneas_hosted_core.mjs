@@ -167,6 +167,69 @@ refusePrivate('public-edit-parameter', fn => { fn.parameters[0] = 'optional_u32'
 refusePrivate('public-edit-result', fn => { fn.result = 'optional_u32'; },
   'public Aeneas Option<u32> is outside current admission');
 
+// Non-contiguous u32 tags exercise the same nominal match node as the
+// mount renderer. The zero arm continues the loop and the wide arm calls
+// an otherwise unreachable private helper before returning a captured value.
+const enumRoot = 'TodoMvcModel.HostedFixture.filterLoop';
+const enumWriter = 'TodoMvcModel.HostedFixture.filterArmWrite';
+const enumManifest = {...manifest, roots: [enumRoot], exports: [{name: 'saveFilter', function: 0}]};
+const wide = 2147483649;
+const max = 4294967295;
+const tagLayout = [0, wide, max];
+const enumDoc = structuredClone(doc);
+enumDoc.enums = ['Selected', 'Foreign'].map(name => ({
+  name: 'TodoMvcModel.HostedFixture.' + name, discriminants: tagLayout,
+}));
+const writeKey = text => ['str_literal', [...Buffer.from(text)]];
+const enumTree = ['match_enum', 0, ['local', 0], [
+  [max, ['done', ['literal', max]]],
+  [0, ['branch', ['equal', ['local', 1], ['literal', 0]],
+    ['continue', [['literal', 1]]], ['done', ['local', 1]]]],
+  [wide, ['bind', 'unit', ['call', enumWriter, [writeKey('filter-arm'), ['param', 0]]], ['done', ['param', 1]]]],
+]];
+enumDoc.functions.push({...doc.functions[0], name: enumWriter});
+enumDoc.functions.push({
+  name: enumRoot, parameters: ['u32', 'u32'], result: 'unit',
+  body: ['bind', {enum: 0}, ['branch', ['equal', ['param', 0], ['literal', 0]],
+    ['ret', ['enum_literal', 0, 0]], ['branch', ['equal', ['param', 0], ['literal', 1]],
+      ['ret', ['enum_literal', 0, wide]], ['ret', ['enum_literal', 0, max]]]],
+  ['bind', 'u32', ['loop', 'u32', ['u32'], [['literal', 0]], enumTree],
+    ['call', root, [writeKey('filter-result'), ['local', 1]]]]],
+});
+requireProcessSuccess(emit('enum-match', enumDoc, enumManifest), 'exhaustive hosted enum match');
+requireProcessSuccess(emit('enum-match-repeat', enumDoc, enumManifest), 'repeat hosted enum match');
+for (const extension of ['.mjs', '.d.mts'])
+  assert.deepEqual(readFileSync(path('enum-match' + extension)), readFileSync(path('enum-match-repeat' + extension)));
+const {saveFilter} = await import(pathToFileURL(path('enum-match.mjs')));
+const beforeEnum = observed.length;
+for (const input of [0, 1, 2]) assert.equal(saveFilter(input, 43), undefined);
+assert.deepEqual(observed.slice(beforeEnum).map(([key, value]) => [key, JSON.parse(value).next_id]), [
+  ['filter-result', 1], ['filter-arm', 1], ['filter-result', 43], ['filter-result', max],
+]);
+function refuseEnum(name, mutate, reason) {
+  const candidate = structuredClone(enumDoc);
+  mutate(candidate.functions[2].body[3][2][4]);
+  const result = emit(name, candidate, enumManifest);
+  requireLeanRejection(result, name, 'scalar unit refused: ' + reason);
+  assert.equal(result.stdout, '');
+  assert(!existsSync(path(name + '.mjs')) && !existsSync(path(name + '.d.mts')));
+}
+refuseEnum('duplicate-enum-arm', tree => { tree[3][1][0] = max; }, 'duplicate Aeneas enum match tag');
+refuseEnum('omitted-enum-arm', tree => { tree[3].pop(); }, 'nonexhaustive Aeneas enum match');
+refuseEnum('unknown-enum-arm', tree => { tree[3][1][0] = 2; }, 'unknown Aeneas enum match tag');
+refuseEnum('overwide-enum-arm', tree => { tree[3][1][0] = 4294967296; }, 'Aeneas enum match tag exceeds u32');
+refuseEnum('foreign-enum-subject', tree => { tree[2] = ['enum_literal', 1, 0]; }, 'Aeneas enum match nominal type mismatch');
+refuseEnum('nonnominal-enum-subject', tree => { tree[2] = ['literal', 0]; }, 'Aeneas enum match nominal type mismatch');
+const plainEnum = {version: 1, enums: enumDoc.enums, functions: [{
+  name: enumRoot, parameters: [], result: 'unit',
+  body: ['match_enum', 0, ['enum_literal', 0, 0], tagLayout.map(tag => [tag, ['ret', ['unit']]])],
+}]};
+const plainManifest = {roots: [enumRoot], exports: enumManifest.exports, boundary: 'checked_rust_scalars'};
+const plainResult = emit('plain-enum-match', plainEnum, plainManifest, '');
+requireLeanRejection(plainResult, 'plain enum match', 'scalar unit refused: unsupported Aeneas result/effect node');
+assert.equal(plainResult.stdout, '');
+assert(!existsSync(path('plain-enum-match.mjs')) && !existsSync(path('plain-enum-match.d.mts')));
+
 const reader = 'TodoMvcModel.dom_read_json';
 const readRoot = 'TodoMvcModel.HostedFixture.read';
 const recordElement = {record: 1};
@@ -289,7 +352,8 @@ write('report.json', {
   complete: true,
   fixture: 'synthetic functional body using original authorized source declaration and checked browser host',
   artifacts: Object.fromEntries(['first.mjs', 'first.d.mts', 'wire.mjs', 'wire.d.mts',
-    'private-values.mjs', 'private-values.d.mts', 'external-namespace.mjs', 'external-namespace.d.mts'].map(name => [name, digest(readFileSync(path(name)))])),
-  checkedSource: digest(leanSource), originalLlbc: digest(llbcSource), observed, refusalCases: 22,
+    'private-values.mjs', 'private-values.d.mts', 'external-namespace.mjs', 'external-namespace.d.mts',
+    'enum-match.mjs', 'enum-match.d.mts'].map(name => [name, digest(readFileSync(path(name)))])),
+  checkedSource: digest(leanSource), originalLlbc: digest(llbcSource), observed, refusalCases: 29,
 });
 console.log(out);

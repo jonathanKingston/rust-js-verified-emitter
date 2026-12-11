@@ -7,7 +7,7 @@ mod host_calls;
 mod source_provenance;
 mod wire_shapes;
 pub(crate) use source_provenance::{SourceArtifacts, qualified_rust_path, source_profile};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, String>;
 #[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
@@ -131,6 +131,22 @@ fn parts(v: &Value) -> Result<(&str, &[Value])> {
     let (tag, args) = a.split_first().ok_or("empty scalar node")?;
     Ok((tag.as_str().ok_or("expected scalar tag")?, args))
 }
+fn enum_match_arms(value: &Value) -> Result<Vec<(u32, &Value)>> {
+    value
+        .as_array()
+        .ok_or("expected Aeneas enum match arms")?
+        .iter()
+        .map(|arm| {
+            let Some([tag, body]) = arm.as_array().map(Vec::as_slice) else {
+                return Err("expected Aeneas enum tag and arm body".into());
+            };
+            let tag = u32::try_from(tag.as_u64().ok_or("expected Aeneas enum match u32 tag")?)
+                .map_err(|_| "Aeneas enum match tag exceeds u32")?;
+            Ok((tag, body))
+        })
+        .collect()
+}
+
 #[derive(Clone, Copy)]
 enum Exit {
     Return,
@@ -163,6 +179,7 @@ struct Lower<'a> {
     hosts: &'a BTreeMap<String, host_calls::Binding>,
     wire_fields: &'a WireFields,
     records: &'a [c::RecordLayout],
+    enums: &'a [c::EnumLayout],
     next: usize,
     blocks: Vec<Option<c::Block>>,
     joins: Vec<Vec<usize>>,
@@ -487,16 +504,84 @@ impl Lower<'_> {
             _ => Err("unsupported scalar expression".into()),
         }
     }
-    fn block(&mut self, t: &Value, types: &[c::Type], mode: Mode) -> Result<usize> {
+    fn reserve_block(&mut self, types: &[c::Type]) -> Result<(usize, Vec<(c::ValueId, c::Type)>)> {
         self.budget = self
             .budget
             .checked_sub(1)
             .ok_or("functional block budget exceeded")?;
         let index = self.blocks.len();
         self.blocks.push(None);
-        let frame: Vec<_> = types.iter().map(|ty| (self.fresh(), *ty)).collect();
+        let frame = types.iter().map(|ty| (self.fresh(), *ty)).collect();
+        Ok((index, frame))
+    }
+    fn block(&mut self, t: &Value, types: &[c::Type], mode: Mode) -> Result<usize> {
+        let (index, frame) = self.reserve_block(types)?;
         self.fill(index, t, frame, mode)?;
         Ok(index)
+    }
+    fn enum_match_chain(
+        &mut self,
+        discriminant: c::ValueId,
+        arms: &[(u32, &Value)],
+        frame: &[(c::ValueId, c::Type)],
+        mode: Mode,
+        out: &mut Vec<c::Instruction>,
+    ) -> Result<c::Terminator> {
+        let (&(tag, body), remaining) = arms
+            .split_first()
+            .ok_or("expected nonempty Aeneas enum match")?;
+        let arguments: Vec<_> = frame.iter().map(|value| value.0).collect();
+        let mut types: Vec<_> = frame.iter().map(|value| value.1).collect();
+        let yes = c::Edge {
+            target: c::BlockId(self.block(body, &types, mode)?),
+            arguments,
+        };
+        // The inventory already covers every inhabitant of this exact enum.
+        if remaining.is_empty() {
+            return Ok(c::Terminator::Jump(yes));
+        }
+        let word = c::Type::UInt(c::UInt::U32);
+        let expected = self.push(
+            out,
+            c::Operation::Literal(c::Value::UInt {
+                ty: c::UInt::U32,
+                value: tag.into(),
+            }),
+        );
+        let condition = self.push(
+            out,
+            c::Operation::Compare {
+                ty: word,
+                op: c::Comparison::Equal,
+                left: discriminant,
+                right: expected,
+            },
+        );
+        types.push(word);
+        let (next, next_frame) = self.reserve_block(&types)?;
+        let (next_discriminant, lexical_frame) = next_frame
+            .split_last()
+            .ok_or("missing enum match discriminator")?;
+        let mut instructions = vec![];
+        let terminator = self.enum_match_chain(
+            next_discriminant.0,
+            remaining,
+            lexical_frame,
+            mode,
+            &mut instructions,
+        )?;
+        self.blocks[next] = Some(c::Block {
+            parameters: next_frame,
+            instructions,
+            terminator,
+        });
+        let mut arguments = yes.arguments.clone();
+        arguments.push(discriminant);
+        let no = c::Edge {
+            target: c::BlockId(next),
+            arguments,
+        };
+        Ok(c::Terminator::Branch { condition, yes, no })
     }
     fn finish_value(
         &mut self,
@@ -782,6 +867,37 @@ impl Lower<'_> {
                     arguments,
                 };
                 c::Terminator::Branch { condition, yes, no }
+            }
+            ("match_enum", [layout, subject, arms]) if self.private_scalars => {
+                let id = usize::try_from(layout.as_u64().ok_or("expected enum identity")?)
+                    .map_err(|_| "enum identity overflow")?;
+                let layout = self
+                    .enums
+                    .get(id)
+                    .ok_or("unknown Aeneas enum match layout")?;
+                let arms = enum_match_arms(arms)?;
+                let declared: BTreeSet<_> = layout.discriminants.iter().copied().collect();
+                if declared.is_empty() || declared.len() != layout.discriminants.len() {
+                    return Err("invalid Aeneas enum match inventory".into());
+                }
+                let mut selected = BTreeSet::new();
+                for (tag, _) in &arms {
+                    if !declared.contains(tag) {
+                        return Err("unknown Aeneas enum match tag".into());
+                    }
+                    if !selected.insert(*tag) {
+                        return Err("duplicate Aeneas enum match tag".into());
+                    }
+                }
+                if selected.len() != declared.len() {
+                    return Err("nonexhaustive Aeneas enum match".into());
+                }
+                let (subject, ty) = self.expression(subject, &frame, &mut out)?;
+                if ty != c::Type::Enum(c::EnumId(id)) {
+                    return Err("Aeneas enum match nominal type mismatch".into());
+                }
+                let discriminant = self.push(&mut out, c::Operation::EnumDiscriminant(subject));
+                self.enum_match_chain(discriminant, &arms, &frame, mode, &mut out)?
             }
             ("match_optional_record", [id, field_types, subject, present, absent]) => {
                 let id = usize::try_from(id.as_u64().ok_or("expected optional record ID")?)
@@ -1114,6 +1230,11 @@ fn lower_document(
                 dependencies(yes, remaining - 1, found, private_scalars)?;
                 dependencies(no, remaining - 1, found, private_scalars)?;
             }
+            ("match_enum", [_, _, arms]) if private_scalars => {
+                for (_, arm) in enum_match_arms(arms)? {
+                    dependencies(arm, remaining - 1, found, private_scalars)?;
+                }
+            }
             ("match_optional_u32", [_, yes, no]) if private_scalars => {
                 dependencies(yes, remaining - 1, found, private_scalars)?;
                 dependencies(no, remaining - 1, found, private_scalars)?;
@@ -1215,6 +1336,7 @@ fn lower_document(
                 calls: &calls,
                 hosts,
                 records: &records,
+                enums: &enums,
                 wire_fields: &wire_fields,
                 next: 0,
                 blocks: vec![],
