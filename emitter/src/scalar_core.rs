@@ -1,6 +1,7 @@
 //! Fail-closed scalar and by-value record LLBC → typed Core IR.
 pub(crate) mod byte_slices;
 mod cfg;
+pub(crate) mod dispatch_prefix;
 pub(crate) mod fieldless_enums;
 pub(crate) mod fresh_host_records;
 pub(crate) mod host_calls;

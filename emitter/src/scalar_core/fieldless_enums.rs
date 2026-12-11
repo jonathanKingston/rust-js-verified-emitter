@@ -74,6 +74,11 @@ impl Enums {
         }
     }
 
+    /// Read the tags without enrolling the enum in a Core compilation unit.
+    pub(super) fn checked_variants(&self, adt: &l::Adt) -> Result<Option<&BTreeMap<l::Id, u32>>> {
+        Ok(self.schema(adt)?.map(|schema| &schema.tags))
+    }
+
     pub(crate) fn checked_copy_layout(&self, adt: &l::Adt) -> Result<bool> {
         Ok(self
             .schema(adt)?
