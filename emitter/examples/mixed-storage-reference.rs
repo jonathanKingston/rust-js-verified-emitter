@@ -40,6 +40,22 @@ impl Host for Fixture {
     }
 }
 
+fn owned_json(unit: &core_ir::CompilationUnit, value: &Value) -> serde_json::Value {
+    match value {
+        Value::UInt {
+            ty: UInt::U32,
+            value,
+        } => (*value).into(),
+        Value::Record(record) => unit.records()[record.record_id().0]
+            .fields
+            .iter()
+            .zip(record.fields())
+            .map(|(field, value)| (field.name.clone(), owned_json(unit, value)))
+            .collect(),
+        _ => panic!("unexpected mixed owned value: {value:?}"),
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
     let [source, manifest, bindings, saved, delta, root] = args.as_slice() else {
@@ -106,6 +122,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ty: UInt::U32,
             value,
         }) => println!("{value}"),
+        Ok(value @ Value::Record(_)) => println!("{}", owned_json(&unit, &value)),
         Err(ExecutionError::Trap(Trap::Overflow)) => println!("overflow"),
         other => panic!("unexpected mixed storage result: {other:?}"),
     }

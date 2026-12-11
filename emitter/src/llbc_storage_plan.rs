@@ -55,12 +55,18 @@ pub struct BorrowSite {
     pub place: StoragePlace,
     pub two_phase: bool,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OwnedReturn {
+    pub(crate) statement: usize,
+    pub(crate) owner: l::Id,
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FunctionPlan {
     pub declaration: l::Id,
     pub parameters: Vec<Shape>,
     pub result: Shape,
     pub storage_locals: BTreeSet<l::Id>,
+    pub(crate) owned_return: Option<OwnedReturn>,
     pub borrows: Vec<BorrowSite>,
     pub callees: BTreeSet<l::Id>,
     pub(crate) unwind_owners: BTreeMap<usize, UnwindOwner>,
@@ -461,6 +467,7 @@ fn analyze_impl(
             parameters,
             result,
             storage_locals: BTreeSet::new(),
+            owned_return: None,
             borrows: vec![],
             callees: BTreeSet::new(),
             unwind_owners: BTreeMap::new(),
@@ -758,6 +765,50 @@ fn inspect(
                     }
                 }
                 let actual = match r {
+                    l::Rvalue::Use(l::Operand::Move(source), mode)
+                        if scope.offset != 0
+                            && matches!(dest.kind, l::PlaceKind::Local(0))
+                            && matches!(dst.shape, Shape::Record(_))
+                            && matches!(source.kind, l::PlaceKind::Local(id)
+                                if plan.storage_locals.contains(&id)) =>
+                    {
+                        let value = place(source, locals, layouts)?;
+                        let (earlier, terminal) =
+                            scope.statements.split_at(position - scope.offset);
+                        // A forged lifetime reset cannot make a previously
+                        // assigned return slot a fresh terminal destination.
+                        let has_prior_return_write = earlier.iter().any(|statement| {
+                            matches!(&statement.kind, l::StatementKind::Assign(place, _)
+                                if matches!(place.kind, l::PlaceKind::Local(0)))
+                        });
+                        if mode != "Yes"
+                            || has_prior_return_write
+                            || !matches!((source.ty.get(), dest.ty.get()),
+                                (l::Type::Adt(source), l::Type::Adt(destination))
+                                if source == destination)
+                            || value.shape != plan.result
+                            || initialized.contains(&0)
+                            || !initialized.remove(&value.local)
+                        {
+                            return Err("owned storage return requires an initialized matching owner and a fresh return slot".into());
+                        }
+                        let Some((last, markers)) = terminal[1..].split_last() else {
+                            return Err("owned storage move must end in a terminal return".into());
+                        };
+                        if !matches!(last.kind, l::StatementKind::Return)
+                            || markers.iter().any(|s| {
+                                !matches!(s.kind, l::StatementKind::StorageDead(id)
+                                if id != 0 && locals.contains_key(&id))
+                            })
+                        {
+                            return Err("owned storage move must end in a terminal return".into());
+                        }
+                        plan.owned_return = Some(OwnedReturn {
+                            statement: position,
+                            owner: value.local,
+                        });
+                        value.shape
+                    }
                     l::Rvalue::Use(l::Operand::Move(source), mode)
                         if scope.offset != 0 && matches!(dst.shape, Shape::Record(_)) =>
                     {

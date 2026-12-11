@@ -28,7 +28,8 @@ pub(super) fn check_parameters(function: &FunctionPlan) -> Result<()> {
             .parameters
             .iter()
             .any(|s| matches!(s, Shape::Record(_)))
-        || matches!(function.result, Shape::Record(_) | Shape::Reference { .. })
+        || matches!(function.result, Shape::Reference { .. })
+        || (matches!(function.result, Shape::Record(_)) && function.owned_return.is_none())
     {
         return Err("storage admission requires ordered private writable/readonly references and scalar values".into());
     }
@@ -168,6 +169,14 @@ pub(super) fn check(
     let mut active_append: Option<VectorAppendSite> = None;
     for (position, statement) in (scope.offset..).zip(scope.statements) {
         owners.check(statement)?;
+        if let Some(exit) = function.owned_return
+            && exit.statement == position
+        {
+            if writable.is_some() || readonly.is_some() || !live.is_empty() {
+                return Err("owned storage return requires all loans to have ended".into());
+            }
+            owners.finish_owned_return(exit.owner)?;
+        }
         let used: Vec<_> = match &statement.kind {
             l::StatementKind::Assign(p, r) => std::iter::once(p).chain(read_places(r)).collect(),
             l::StatementKind::Borrowck(l::Borrowck::FakeRead(p)) => vec![p],

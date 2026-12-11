@@ -5,13 +5,16 @@ import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {requireLeanRejection, requireProcessSuccess} from './lean_rejection.mjs';
 
-const [emitter, reference, source, native, stage, root = 'observe_and_update'] = process.argv.slice(2);
-assert(['observe_and_update', 'observe_owned', 'observe_release', 'observe_text_helper', 'observe_vec_append'].includes(root));
+const [emitter, reference, source, native, stage, root = 'observe_and_update', tsc] = process.argv.slice(2);
+assert(['observe_and_update', 'observe_owned', 'observe_release', 'observe_text_helper', 'observe_vec_append', 'observe_snapshot'].includes(root));
 const observesText = root === 'observe_text_helper' || root === 'observe_vec_append';
 const observesAppend = root === 'observe_vec_append';
 const original = JSON.parse(readFileSync(source, 'utf8'));
 const hasTextHost = original.translated.fun_decls.some(declaration =>
     declaration?.item_meta.is_extern && declaration.item_meta.name.at(-1)?.Ident?.[0] === 'text_word');
+
+const snapshot = root === 'observe_snapshot';
+if (snapshot) assert(tsc, 'expected TSC for the owned result control');
 assert(stage, 'expected EMITTER CORE-REFERENCE INPUT.llbc NATIVE STAGE');
 const out = mkdtempSync(join(stage, 'llbc-mixed-storage-'));
 const manifest = join(out, 'unit.json');
@@ -47,8 +50,26 @@ const emit = (input, output) => run(emitter, [
 ]);
 const output = join(out, 'unit.mjs');
 requireProcessSuccess(emit(source, output), 'mixed storage emission');
-assert(readFileSync(join(out, 'unit.d.mts'), 'utf8').endsWith(
-    `export function ${root}(p0: number): number;\n`));
+const declarations = readFileSync(join(out, 'unit.d.mts'), 'utf8');
+if (snapshot) {
+    assert.match(declarations, /export function observe_snapshot\(p0: number\): \$Record[0-9]+;\n$/);
+    const consumer = join(out, 'consumer.mts');
+    writeFileSync(consumer, `
+import { observe_snapshot } from './unit.mjs';
+type State = { cell: { value: number }; stable: number };
+declare const state: State;
+const returned: ReturnType<typeof observe_snapshot> = state;
+const expected: State = observe_snapshot(0);
+// @ts-expect-error the returned value is a named record, not a number
+const scalar: number = observe_snapshot(0);
+// @ts-expect-error checked scalar arguments use Number
+observe_snapshot(0n);
+`);
+    requireProcessSuccess(run(process.execPath, [tsc, '--strict', '--noEmit', '--target', 'ES2022',
+        '--module', 'NodeNext', consumer]), 'owned result TypeScript consumer');
+} else {
+    assert(declarations.endsWith(`export function ${root}(p0: number): number;\n`));
+}
 const {[root]: observe_and_update} = await import(pathToFileURL(output));
 const {install, installText} = await import(pathToFileURL(host));
 const cases = [
@@ -58,6 +79,7 @@ const cases = [
     ['4294967294', 1, 0xffffffff],
     ['4294967295', 1, 'overflow'],
 ];
+const resultValue = value => snapshot ? {cell: {value}, stable: 5} : value;
 for (const [saved, delta, expected] of cases) {
     const trace = [];
     install(() => {
@@ -71,7 +93,7 @@ for (const [saved, delta, expected] of cases) {
         return 0;
     });
     if (expected === 'overflow') assert.throws(() => observe_and_update(delta), /^Error: Rust panic$/);
-    else assert.equal(observe_and_update(delta), expected);
+    else assert.deepEqual(observe_and_update(delta), resultValue(expected));
     const expectedTrace = saved === 'none' ? ['open'] : ['open', 'value'];
     if (observesText && expected !== 'overflow') expectedTrace.push('text');
     assert.deepEqual(trace, expectedTrace);
@@ -81,14 +103,24 @@ for (const [saved, delta, expected] of cases) {
     ]) {
         requireProcessSuccess(result, runner);
         assert.equal(result.stderr, '');
-        assert.equal(result.stdout, `${expected}\n`);
+        const text = expected === 'overflow' ? expected : JSON.stringify(resultValue(expected));
+        assert.equal(result.stdout, `${text}\n`);
     }
 }
 const failure = new TypeError('selected getter failure');
 install(() => ({value: {get value() { throw failure; }}}));
 assert.throws(() => observe_and_update(0xffffffff), error => error === failure);
 install(() => null);
-assert.equal(observe_and_update(1), 24);
+assert.deepEqual(observe_and_update(1), resultValue(24));
+if (snapshot) {
+    const first = observe_and_update(1);
+    assert.deepEqual(Object.keys(first), ['cell', 'stable']);
+    assert.deepEqual(Object.keys(first.cell), ['value']);
+    assert.equal(Object.getPrototypeOf(first), Object.prototype);
+    first.cell.value = 19;
+    first.stable = 1;
+    assert.deepEqual(observe_and_update(2), {cell: {value: 25}, stable: 5});
+}
 
 function inventory(doc) {
     const declaration = doc.translated.fun_decls.find(f =>
@@ -101,7 +133,39 @@ function inventory(doc) {
     const call = originals.find(s => s.kind.Call?.call.args.some(a =>
         a.Move?.kind.Local === site.kind.Assign[0].kind.Local));
     const choice = originals.find(s => s.kind.Switch);
-    return {originals, site, borrow, receiver, call, choice};
+    const move = originals.find(s => s.kind.Assign?.[0]?.kind.Local === 0
+        && s.kind.Assign[1].Use?.[0]?.Move?.kind.Local === receiver.kind.Local);
+    const owner = move?.kind.Assign[1].Use[0].Move;
+    return {originals, site, borrow, receiver, call, choice, move, owner,
+        locals: declaration.body.Structured.locals.locals};
+}
+
+// Use the genuine receiver and consuming call to build a checked parent/leaf
+// pair. The negative changes only where the parent capability ends.
+function extraReborrow({originals, site, borrow, call, move, locals}, retainParent) {
+    const parent = structuredClone(site.kind.Assign[0]);
+    const leaf = structuredClone(parent);
+    const id = Math.max(...locals.map(local => local.index)) + 1;
+    leaf.kind.Local = id;
+    const declaration = locals.find(local => local.index === parent.kind.Local);
+    assert(declaration);
+    locals.push({...structuredClone(declaration), index: id});
+    const index = originals.indexOf(site);
+    const projected = {...structuredClone(borrow.place), kind: {Projection: [parent, 'Deref']}};
+    const reborrow = {...structuredClone(borrow), place: projected};
+    originals.splice(index, 0, {kind: {StorageLive: id}});
+    originals.splice(index + 2, 0, {kind: {Assign: [leaf, {Ref: reborrow}]}});
+    borrow.kind = 'Mut';
+    const movedLeaf = call.kind.Call.call.args.find(arg => arg.Move?.kind.Local === parent.kind.Local);
+    assert(movedLeaf);
+    movedLeaf.Move.kind.Local = id;
+    originals.splice(originals.indexOf(call) + 1, 0, {kind: {StorageDead: id}});
+    if (retainParent) {
+        const end = originals.findIndex(statement => statement.kind.StorageDead === parent.kind.Local);
+        assert(end > originals.indexOf(call) && end < originals.indexOf(move));
+        const [marker] = originals.splice(end, 1);
+        originals.splice(originals.indexOf(move) + 1, 0, marker);
+    }
 }
 const controls = [
     ['owner-in-prelude', 'mixed storage requires an owned value from the prelude',
@@ -189,7 +253,6 @@ const nominal = name => original.translated.type_decls.find(
 const constructor = (statements, id) => statements.find(statement =>
     statement.kind.Assign?.[1]?.Aggregate?.[0]?.Adt?.[0].id === id &&
     statement.kind.Assign[1].Aggregate[0].Adt[1] !== null);
-const declarations = readFileSync(join(out, 'unit.d.mts'), 'utf8');
 const option = nominal('Option');
 if (option !== undefined && constructor(inventory(original).originals, option)) {
     assert.match(declarations, /"editing": null \| \{ value: number \}/);
@@ -206,6 +269,54 @@ if (mode !== undefined && constructor(inventory(original).originals, mode)) {
             constructor(originals, mode).kind.Assign[1].Aggregate[0].Adt[1] = 1000000;
         }]);
 }
+if (snapshot) {
+    const terminal = 'owned storage move must end in a terminal return';
+    const ready = 'owned storage return requires an initialized matching owner and a fresh return slot';
+    controls.push(
+        ['false-owner-copy', 'storage plan refuses whole-record moves or copies', ({move, owner}) => {
+            move.kind.Assign[1].Use[0] = {Copy: [owner, null]};
+        }],
+        ['false-move-mode', ready, ({move}) => {
+            move.kind.Assign[1].Use[1] = 'No';
+        }],
+        ['wrong-owner-nominal', 'storage-plan place annotation mismatch', ({owner, borrow}) => {
+            owner.ty = structuredClone(borrow.place.ty);
+        }],
+        ['expired-owner', ready, ({originals, move, owner}) => {
+            originals.splice(originals.indexOf(move), 0, {kind: {StorageDead: owner.kind.Local}});
+        }],
+        ['previously-written-return-slot', ready, ({originals, move, owner}) => {
+            const id = owner.kind.Local;
+            const begin = originals.findIndex(s => s.kind.StorageLive === id);
+            const construct = originals.findIndex(s => s.kind.Assign?.[0]?.kind.Local === id
+                && s.kind.Assign[1].Aggregate);
+            assert(begin >= 0 && construct > begin && 'StorageDead' in originals[construct + 1].kind);
+            // The owner slot remains live. Restarting its lifetime would
+            // move the earlier return assignment into the unowned prelude.
+            const reconstruct = structuredClone(originals.slice(begin + 1, construct + 2));
+            originals.splice(construct + 2, 0, structuredClone(move),
+                {kind: {StorageDead: 0}}, {kind: {StorageLive: 0}}, ...reconstruct);
+        }],
+        ['still-reserved-owner', 'effect during two-phase reservation', ({originals, call, move}) => {
+            originals.splice(originals.indexOf(move), 1);
+            originals.splice(originals.indexOf(call), 0, move);
+        }],
+        ['live-reborrow-parent', 'owned storage return requires all loans to have ended',
+            inventory => extraReborrow(inventory, true)],
+        ['read-moved-owner', terminal, ({originals, move, owner}) => {
+            originals.splice(originals.indexOf(move) + 1, 0, {kind: {Borrowck: {FakeRead: owner}}});
+        }],
+        ['replace-moved-owner', terminal, ({originals, move, owner}) => {
+            const constructor = originals.find(s => s.kind.Assign?.[0]?.kind.Local === owner.kind.Local
+                && s.kind.Assign[1].Aggregate);
+            assert(constructor);
+            originals.splice(originals.indexOf(move) + 1, 0, structuredClone(constructor));
+        }],
+        ['drop-moved-owner', terminal, ({originals, move, owner}) => {
+            originals.splice(originals.indexOf(move) + 1, 0, {kind: {Drop: {place: owner}}});
+        }],
+    );
+}
 for (const [name, diagnostic, mutate] of controls) {
     const copy = structuredClone(original);
     mutate(inventory(copy), copy);
@@ -219,5 +330,15 @@ for (const [name, diagnostic, mutate] of controls) {
     assert.equal(result.stdout, '');
     assert.equal(result.stderr.trimEnd(), expected);
     assert(!existsSync(absent) && !existsSync(absent.replace(/\.mjs$/, '.d.mts')));
+}
+if (snapshot) {
+    const endsBeforeReturn = structuredClone(original);
+    extraReborrow(inventory(endsBeforeReturn), false);
+    const input = join(out, 'ended-reborrow-parent.llbc');
+    const output = join(out, 'ended-reborrow-parent.mjs');
+    writeFileSync(input, JSON.stringify(endsBeforeReturn));
+    requireProcessSuccess(emit(input, output), 'reborrow parent ends before owned return');
+    const {observe_snapshot} = await import(pathToFileURL(output));
+    assert.deepEqual(observe_snapshot(3), {cell: {value: 26}, stable: 5});
 }
 console.log(`LLBC mixed storage: ${cases.length} native/Core/Oxc rows and ${controls.length} exact source refusals`);

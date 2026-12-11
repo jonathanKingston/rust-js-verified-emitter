@@ -131,3 +131,21 @@ pub fn observe_vec_append(delta: u32) -> u32 {
     state.bytes.push(prepare_append("suffix-text"));
     state.value
 }
+
+pub struct SnapshotState {
+    pub cell: Cell,
+    pub stable: u32,
+}
+
+pub fn observe_snapshot(delta: u32) -> SnapshotState {
+    let observed = match open_saved("wire-and-storage") {
+        Some(saved) => saved.value,
+        None => 23,
+    };
+    let mut state = SnapshotState {
+        cell: Cell { value: observed },
+        stable: 5,
+    };
+    state.cell.change(delta);
+    state
+}

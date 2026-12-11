@@ -436,8 +436,7 @@ impl Lower<'_> {
                 l::StatementKind::Assign(..) if self.vector_appends.is_reservation(statement) => {}
                 l::StatementKind::Assign(place, value) => {
                     let mut discarded = vec![];
-                    let (value, ty) = self.rvalue(value, &environment, &mut discarded)?;
-                    self.write_place(place, value, ty, &mut environment, &mut discarded)?;
+                    self.assign(place, value, &mut environment, &mut discarded)?;
                 }
                 l::StatementKind::Borrowck(l::Borrowck::FakeRead(place)) => {
                     if !self.storage_fake_read(place, &environment)? {
@@ -743,6 +742,19 @@ impl Lower<'_> {
             );
         }
         Ok((value, ty))
+    }
+    fn assign(
+        &mut self,
+        destination: &l::Place,
+        rvalue: &l::Rvalue,
+        env: &mut Env,
+        out: &mut Vec<c::Instruction>,
+    ) -> Result<()> {
+        if self.storage_owned_return(destination, rvalue, env, out)? {
+            return Ok(());
+        }
+        let (value, ty) = self.rvalue(rvalue, env, out)?;
+        self.write_place(destination, value, ty, env, out)
     }
     fn write_place(
         &mut self,
@@ -1320,8 +1332,7 @@ impl Lower<'_> {
             }
             l::StatementKind::Assign(..) if self.vector_appends.is_reservation(s) => {}
             l::StatementKind::Assign(place, value) => {
-                let (v, t) = self.rvalue(value, env, out)?;
-                self.write_place(place, v, t, env, out)?;
+                self.assign(place, value, env, out)?;
             }
             l::StatementKind::Call(call) if self.records.literal_panic.constructor(call) => {}
             l::StatementKind::Call(call) => {

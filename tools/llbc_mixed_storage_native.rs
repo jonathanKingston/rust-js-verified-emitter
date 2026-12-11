@@ -21,14 +21,21 @@ pub fn text_word(text: &str) -> u32 {
 fn main() {
     let delta: u32 = std::env::args().nth(2).unwrap().parse().unwrap();
     std::panic::set_hook(Box::new(|_| {}));
-    let run = match std::env::args().nth(3).as_deref() {
-        Some("observe_owned") => fixture::observe_owned,
-        Some("observe_release") => fixture::observe_release,
-        Some("observe_text_helper") => fixture::observe_text_helper,
-        Some("observe_vec_append") => fixture::observe_vec_append,
-        _ => fixture::observe_and_update,
-    };
-    match std::panic::catch_unwind(|| run(delta)) {
+    let root = std::env::args().nth(3);
+    match std::panic::catch_unwind(|| match root.as_deref() {
+        Some("observe_snapshot") => {
+            let state = fixture::observe_snapshot(delta);
+            format!(
+                r#"{{"cell":{{"value":{}}},"stable":{}}}"#,
+                state.cell.value, state.stable
+            )
+        }
+        Some("observe_owned") => fixture::observe_owned(delta).to_string(),
+        Some("observe_release") => fixture::observe_release(delta).to_string(),
+        Some("observe_text_helper") => fixture::observe_text_helper(delta).to_string(),
+        Some("observe_vec_append") => fixture::observe_vec_append(delta).to_string(),
+        _ => fixture::observe_and_update(delta).to_string(),
+    }) {
         Ok(result) => println!("{result}"),
         Err(error) if error.downcast_ref::<&str>() == Some(&"attempt to add with overflow") => {
             println!("overflow");

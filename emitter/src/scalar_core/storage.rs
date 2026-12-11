@@ -234,6 +234,41 @@ impl Lower<'_> {
         }
         Ok(Some((value, actual)))
     }
+    pub(super) fn storage_owned_return(
+        &mut self,
+        destination: &l::Place,
+        rvalue: &l::Rvalue,
+        env: &mut Env,
+        out: &mut Vec<c::Instruction>,
+    ) -> Result<bool> {
+        // The split forbids carrying local 0 from the prelude. The checked
+        // suffix admits only this terminal assignment to local 0.
+        let Some(exit) = self.storage_plan.and_then(|plan| plan.owned_return) else {
+            return Ok(false);
+        };
+        let l::Rvalue::Use(l::Operand::Move(source), mode) = rvalue else {
+            return Ok(false);
+        };
+        if !matches!(destination.kind, l::PlaceKind::Local(0))
+            || !matches!(source.kind, l::PlaceKind::Local(id) if id == exit.owner)
+        {
+            return Ok(false);
+        }
+        let (record, access) = self.storage_base(exit.owner)?;
+        let ty = c::Type::Record(record);
+        if mode != "Yes" || self.locate(source)?.2 != ty || self.locate(destination)?.2 != ty {
+            return Err("owned storage return does not match the checked record type".into());
+        }
+        let Some((handle, actual)) = env.remove(&exit.owner) else {
+            return Err("owned storage return requires an initialized handle".into());
+        };
+        if actual != (c::Type::RecordRef { record, access }) {
+            return Err("owned storage return requires the checked owner handle".into());
+        }
+        let value = self.push(c::Operation::RecordSnapshot(handle), out);
+        self.write_place(destination, value, ty, env, out)?;
+        Ok(true)
+    }
     pub(super) fn storage_write(
         &mut self,
         p: &l::Place,
