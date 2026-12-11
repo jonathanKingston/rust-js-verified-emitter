@@ -310,6 +310,7 @@ fn scalar_into(
                     if host_symbols.wire => {}
                 Operation::VectorAppend { .. } => vector_append = true,
                 Operation::VectorLength(_)
+                | Operation::VectorIndex { .. }
                 | Operation::ByteSliceLength(_)
                 | Operation::ByteSliceGet { .. }
                 | Operation::StringFromStr(_)
@@ -470,9 +471,11 @@ fn scalar_into(
             }
         }
         for (instruction_index, i) in block.instructions.iter().enumerate() {
-            if let Operation::WireVectorIndex { vector, index } = i.operation {
+            if let Operation::VectorIndex { vector, index }
+            | Operation::WireVectorIndex { vector, index } = i.operation
+            {
                 let result = m.symbol("value")?;
-                body.push(Stmt::checked_wire_array_read(
+                body.push(Stmt::checked_array_read(
                     &result,
                     &vars[&vector],
                     &vars[&index],

@@ -224,7 +224,7 @@ enum StmtKind {
     RecordWrite(Symbol, u64, Expr),
     CheckedIndex(NumericIndex, Expr, u32),
     CheckedByteIndex(NumericIndex, Symbol, Expr),
-    CheckedWireArrayRead(Symbol, Symbol, Symbol),
+    CheckedArrayRead(Symbol, Symbol, Symbol),
     IndexedWrite(Symbol, NumericIndex, Expr),
     While(Expr, Vec<Stmt>),
     ForEachIndex(Symbol, NumericIndex, Vec<Stmt>),
@@ -324,17 +324,21 @@ impl Stmt {
             source,
         ))
     }
-    /// Bind one element of a captured wire array after its ordinary length check.
-    /// Use captured immutable bindings for the array and a nonnegative integer
-    /// Number or BigInt index. The caller supplies the index representation fact.
-    /// The comparison observes `length` once and the lookup uses the original
-    /// index. Property observations can throw and retain their original effects.
-    pub fn checked_wire_array_read(destination: &Symbol, array: &Symbol, index: &Symbol) -> Self {
-        Self(StmtKind::CheckedWireArrayRead(
+    /// Bind one element of a captured array after its ordinary length check.
+    /// The caller establishes the array shape and nonnegative Number or BigInt
+    /// index. This compares against length before using the original full-width
+    /// index in one lookup. Property effects and exceptions retain their order.
+    pub fn checked_array_read(destination: &Symbol, array: &Symbol, index: &Symbol) -> Self {
+        Self(StmtKind::CheckedArrayRead(
             destination.clone(),
             array.clone(),
             index.clone(),
         ))
+    }
+    /// The caller establishes the wire array shape and index as for
+    /// [Self::checked_array_read].
+    pub fn checked_wire_array_read(destination: &Symbol, array: &Symbol, index: &Symbol) -> Self {
+        Self::checked_array_read(destination, array, index)
     }
     /// Write through a checked numeric token. The array binding need not be
     /// mutable: this changes a property, not the binding or token value.
@@ -792,7 +796,7 @@ fn checked_byte_index_statements(index: &NumericIndex, slice: &Symbol, source: E
     ]
 }
 
-fn checked_wire_array_read_statements(
+fn checked_array_read_statements(
     destination: &Symbol,
     array: &Symbol,
     index: &Symbol,
@@ -949,7 +953,7 @@ impl Validator<'_> {
                         in_function,
                     )?;
                 }
-                StmtKind::CheckedWireArrayRead(destination, array, index) => {
+                StmtKind::CheckedArrayRead(destination, array, index) => {
                     for operand in [array, index] {
                         self.owned(operand)?;
                         if self.mutable.contains(&operand.id) || self.imported.contains(&operand.id)
@@ -958,7 +962,7 @@ impl Validator<'_> {
                         }
                     }
                     self.statements(
-                        &checked_wire_array_read_statements(destination, array, index),
+                        &checked_array_read_statements(destination, array, index),
                         visible,
                         in_function,
                     )?;
@@ -1252,9 +1256,9 @@ fn lower_statements<'a>(body: &[Stmt], ast: &AstBuilder<'a>) -> ArenaVec<'a, Sta
                     ast,
                 ));
             }
-            StmtKind::CheckedWireArrayRead(destination, array, index) => {
+            StmtKind::CheckedArrayRead(destination, array, index) => {
                 statements.extend(lower_statements(
-                    &checked_wire_array_read_statements(destination, array, index),
+                    &checked_array_read_statements(destination, array, index),
                     ast,
                 ));
             }
@@ -1268,7 +1272,7 @@ fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
         StmtKind::FunctionGroup(_)
         | StmtKind::CheckedIndex(..)
         | StmtKind::CheckedByteIndex(..)
-        | StmtKind::CheckedWireArrayRead(..) => {
+        | StmtKind::CheckedArrayRead(..) => {
             unreachable!("statement expansions are flattened before lowering")
         }
         StmtKind::CheckUnsigned(value, admission) => lower_check_unsigned(value, *admission, ast),

@@ -46,6 +46,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/CoreStrTrim.lean
     lean -DwarningAsError=true --root=proof proof/CoreVectorEmpty.lean
     lean -DwarningAsError=true --root=proof proof/CoreVectorLength.lean
+    lean -DwarningAsError=true --root=proof proof/CoreVectorIndex.lean
     lean -DwarningAsError=true --root=proof proof/CoreVectorAppend.lean
     lean -DwarningAsError=true --root=proof proof/LlbcProjectedVectorAppend.lean
     lean -DwarningAsError=true --root=proof proof/CoreFieldlessEnum.lean

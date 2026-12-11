@@ -239,6 +239,11 @@ pub enum Operation {
     VectorEmpty(VectorElement),
     /// Number of elements of an already validated owned vector.
     VectorLength(ValueId),
+    /// Bounds-checked value read of an owned immutable vector.
+    VectorIndex {
+        vector: ValueId,
+        index: ValueId,
+    },
     /// Observe the current length of a captured host array.
     WireVectorLength(ValueId),
     /// Check the current length against the full-width index, then read the element.
@@ -701,6 +706,13 @@ fn operation_type(
                 return Err(ValidationError::ExpectedVector(vector));
             }
             Type::UInt(UInt::Usize)
+        }
+        Operation::VectorIndex { vector, index } => {
+            let Type::Vector(element) = lookup(local, vector)? else {
+                return Err(ValidationError::ExpectedVector(vector));
+            };
+            expect(local, index, Type::UInt(UInt::Usize))?;
+            element.ty()
         }
         Operation::WireVectorLength(vector) => {
             if !matches!(lookup(local, vector)?, Type::WireVector(_)) {
@@ -1424,6 +1436,17 @@ fn evaluate(
                 ty: UInt::Usize,
                 value: elements.len() as u64,
             }
+        }
+        Operation::VectorIndex { vector, index } => {
+            let Value::Vector { elements, .. } = &values[&vector] else {
+                unreachable!("validated vector operand");
+            };
+            let index = integer(&values[&index]);
+            if index >= elements.len() as u128 {
+                return Err(Trap::IndexOutOfBounds);
+            }
+            // The full-width comparison makes the native index conversion lossless.
+            elements[index as usize].clone()
         }
         Operation::OptionalU32None => Value::OptionalU32(None),
         Operation::OptionalU32Some(value) => {
