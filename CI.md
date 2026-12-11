@@ -137,7 +137,7 @@ python3 tools/validate.py rust --crate ast     # restricted builders / Oxc
 python3 tools/validate.py rust --crate core    # validator / interpreter
 python3 tools/validate.py rust --crate js      # Core-to-Oxc lowering
 python3 tools/validate.py rust --crate emitter
-python3 tools/validate.py lean-models          # fourteen fresh Core/model checks
+python3 tools/validate.py lean-models          # fifteen fresh Core/model checks
 
 # Each integration command first runs the existing full build, including proofs.
 # This is deliberately slower than unit checks: there is no stale-build bypass.
@@ -147,6 +147,7 @@ python3 tools/validate.py calls --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py branching --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py signed_float --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py bit_ops --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py wrapping_checked --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py scanner --aeneas-dir "$AENEAS_DIR"
 
 # Unchanged full gate, with optional machine-readable diagnostic timings:
@@ -156,7 +157,7 @@ python3 -m unittest discover -s tools -p test_validation_tooling.py -v
 ```
 
 `lean-models` compiles CoreScalar, CoreUnsignedValues, LlbcUnsigned, CoreInitialization, CoreRecords,
-CoreRecordStorage, CoreStorageEffects, CoreRecordPaths, CoreCalls, CoreControl, ScalarCallLinking, CoreAddJs, CoreScalarJs and ScalarBitOps in
+CoreRecordStorage, CoreStorageEffects, CoreRecordPaths, CoreCalls, CoreControl, ScalarCallLinking, CoreAddJs, CoreScalarJs, ScalarBitOps and ScalarWrapping in
 order into a fresh temporary directory. It does not check Aeneas source/byte
 certificates, extraction or browsers. Each focused success explicitly identifies
 itself as not the full merge gate. Focused checks write only in their own checkout

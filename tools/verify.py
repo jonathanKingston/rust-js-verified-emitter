@@ -203,6 +203,16 @@ def verify_bit_ops(bundle, rust_env, temp):
     run(["node", "tools/bit_ops.mjs", native, output])
 
 
+@timed("wrapping and checked scalar methods")
+def verify_wrapping_checked(bundle, rust_env, temp):
+    output = emit_fixture("wrapping_checked", bundle, rust_env, temp)
+    native = temp / "wrapping-checked-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/wrapping_checked_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/wrapping_checked.mjs", native, output])
+
+
 @timed("branching")
 def verify_branching(bundle, rust_env, temp):
     output = emit_fixture("branching", bundle, rust_env, temp)
@@ -598,6 +608,7 @@ def verify_all(args):
         verify_branching(bundle, native_env, temp)
         verify_signed_float(bundle, native_env, temp)
         verify_bit_ops(bundle, native_env, temp)
+        verify_wrapping_checked(bundle, native_env, temp)
         verify_scanner(bundle, native_env, temp)
         typed_host = extract_fixture("typed_host", bundle, native_env, temp)
         with TIMINGS.stage("typed host integration"):
@@ -606,7 +617,7 @@ def verify_all(args):
         verify_try_from_enum(bundle, native_env, temp)
         verify_dom_rust_types(native_env, temp)
         verify_todo(bundle, native_env, temp)
-        verify_rejection("unsupported", 'rotate: foreign Rust call "rotate_left"',
+        verify_rejection("unsupported", 'rotate: unsupported integer method "rotate_left"',
                          bundle, native_env, temp)
         verify_rejection("unsupported_match", "signed_match: public inputs must be u32, i32, f64 or bool",
                          bundle, native_env, temp)

@@ -136,6 +136,21 @@ impl Module {
         self.std_type(adt, "core", "option", "Option")
     }
 
+    /// `Option<u32>` or `Option<i32>`, the result of `checked_*` arithmetic.
+    /// Default modules can build and match these privately; they still cannot
+    /// cross the public boundary outside the owned collection subset.
+    pub(super) fn scalar_option(&self, ty: &Type) -> bool {
+        let Type::Adt(adt) = ty else { return false };
+        if !self.is_option(adt) {
+            return false;
+        }
+        let Some([element]) = adt.generics.get("types").map(Vec::as_slice) else {
+            return false;
+        };
+        decode::<Untagged<Type>>(element)
+            .is_ok_and(|element| element.get().unsigned("U32") || element.get().i32())
+    }
+
     fn is_string(&self, ty: &Type) -> bool {
         matches!(ty, Type::Adt(adt) if self.std_type(adt, "alloc", "string", "String"))
     }
