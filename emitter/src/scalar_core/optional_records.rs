@@ -54,42 +54,66 @@ impl Lower<'_> {
             _ => return Err("optional record match type mismatch".into()),
         };
         let (none, some) = optional_arms(switch, adt)?;
-        let bad_binding = "Some arm requires an immediate move of its nominal record payload";
-        let [storage, binding, rest @ ..] = switch.branches[some].statements.as_slice() else {
-            return Err(bad_binding.into());
-        };
-        let l::StatementKind::StorageLive(destination) = storage.kind else {
-            return Err(bad_binding.into());
-        };
-        let l::StatementKind::Assign(target, l::Rvalue::Use(l::Operand::Move(payload), mode)) =
-            &binding.kind
-        else {
-            return Err(bad_binding.into());
-        };
-        let l::PlaceKind::Projection(source, l::Projection::Field(Some(SOME_TAG), 0)) =
-            &payload.kind
-        else {
-            return Err(bad_binding.into());
-        };
-        if destination == 0
-            || destination == option_local
-            || mode != "Yes"
-            || !matches!(target.kind, l::PlaceKind::Local(id) if id == destination)
-            || !matches!(source.kind, l::PlaceKind::Local(id) if id == option_local)
-            || !matches!(source.ty.get(), l::Type::Adt(source) if source == adt)
-            || self.records.ty(payload.ty.get())? != payload_type
-            || self.locate(target)?.2 != payload_type
+        let binding = some_binding(&switch.branches[some], option_local, adt)?;
+        if self.records.ty(binding.payload.ty.get())? != payload_type
+            || self.locate(binding.target)?.2 != payload_type
         {
-            return Err(bad_binding.into());
+            return Err(BAD_SOME_BINDING.into());
         }
         Ok(Match {
             option,
             option_local,
             none: &switch.branches[none],
-            some: rest,
-            payload: (destination, payload_type),
+            some: binding.rest,
+            payload: (binding.destination, payload_type),
         })
     }
+}
+
+const BAD_SOME_BINDING: &str = "Some arm requires an immediate move of its nominal record payload";
+
+pub(super) struct SomeBinding<'a> {
+    pub destination: l::Id,
+    pub target: &'a l::Place,
+    pub payload: &'a l::Place,
+    pub rest: &'a [l::Statement],
+}
+
+pub(super) fn some_binding<'a>(
+    block: &'a l::Block,
+    option_local: l::Id,
+    adt: &l::Adt,
+) -> Result<SomeBinding<'a>> {
+    let [storage, binding, rest @ ..] = block.statements.as_slice() else {
+        return Err(BAD_SOME_BINDING.into());
+    };
+    let l::StatementKind::StorageLive(destination) = storage.kind else {
+        return Err(BAD_SOME_BINDING.into());
+    };
+    let l::StatementKind::Assign(target, l::Rvalue::Use(l::Operand::Move(payload), mode)) =
+        &binding.kind
+    else {
+        return Err(BAD_SOME_BINDING.into());
+    };
+    let l::PlaceKind::Projection(source, l::Projection::Field(Some(SOME_TAG), 0)) = &payload.kind
+    else {
+        return Err(BAD_SOME_BINDING.into());
+    };
+    if destination == 0
+        || destination == option_local
+        || mode != "Yes"
+        || !matches!(target.kind, l::PlaceKind::Local(id) if id == destination)
+        || !matches!(source.kind, l::PlaceKind::Local(id) if id == option_local)
+        || !matches!(source.ty.get(), l::Type::Adt(source) if source == adt)
+    {
+        return Err(BAD_SOME_BINDING.into());
+    }
+    Ok(SomeBinding {
+        destination,
+        target,
+        payload,
+        rest,
+    })
 }
 
 pub(super) fn optional_arms(switch: &l::Switch, adt: &l::Adt) -> Result<(usize, usize)> {
