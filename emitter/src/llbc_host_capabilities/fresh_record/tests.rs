@@ -515,3 +515,27 @@ fn compiled_readonly_save_arm() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires unchanged TodoMVC LLBC and its generated checked DOM bindings"]
+fn actual_persist_authorization_selects_the_exact_live_snapshot_producer() {
+    let input = read(std::env::var_os("LLBC_FRESH_RECORD_ACTUAL").unwrap());
+    let bindings = fs::read(std::env::var_os("LLBC_FRESH_RECORD_BINDINGS").unwrap()).unwrap();
+    let handoff = verify(&input, &bindings, "apply", "dom_write_json", 124, |_| {}).unwrap();
+    let source: l::Source = serde_json::from_value(input).unwrap();
+    let producer = source
+        .translated
+        .fun_decls
+        .iter()
+        .flatten()
+        .find(|decl| decl.def_id == handoff.producer)
+        .unwrap();
+    let snapshot = vectors::bounded_map::live_snapshot::certify(&source, producer).unwrap();
+    assert_eq!(snapshot.roles().snapshot, handoff.nominal);
+    assert_eq!(snapshot.declaration().def_id, 126);
+    assert_eq!(
+        (handoff.producer_call, handoff.host, handoff.call),
+        (113, 139, 124)
+    );
+    assert_eq!((handoff.normal_drop, handoff.unwind_drop), (130, 120));
+}

@@ -206,6 +206,10 @@ pub(super) fn copy_u32(source: &l::Source) -> Result<Value> {
     primitive_copy(source, raw_u32(), "u32")
 }
 
+pub(super) fn copy_bool(source: &l::Source) -> Result<Value> {
+    primitive_copy(source, json!({"Untagged":{"Scalar":"Bool"}}), "bool")
+}
+
 fn primitive_copy(source: &l::Source, ty: Value, name: &str) -> Result<Value> {
     let wrong = || format!("readonly leaf requires exact primitive {name} Copy provenance");
     let mut traits = source
@@ -696,9 +700,7 @@ pub(crate) fn check(
     }
 
     let copy = copy_u32(source)?;
-    let copy_bool = boolean_input
-        .then(|| primitive_copy(source, json!({"Untagged":{"Scalar":"Bool"}}), "bool"))
-        .transpose()?;
+    let copy_bool = boolean_input.then(|| copy_bool(source)).transpose()?;
     let mut arguments = Vec::new();
     let mut temporaries = Vec::new();
     let mut host_region = 0;

@@ -41,11 +41,7 @@ impl<'source> Observations<'source> {
         declaration: &'source l::Declaration,
         records: &RecordContext<'source>,
     ) -> Result<Self> {
-        let roles = check(source, declaration, &records.vectors, &records.owned_text)?;
-        let original = &declaration.body["Structured"];
-        let step = &original["body"]["statements"][roles.traversal.position]["kind"]["Loop"];
-        let append = &step["statements"][roles.append.position]["kind"]["Call"];
-        checked_output_release(source, records, original, append)?;
+        let roles = checked_traversal_source(source, declaration, records)?;
         Ok(Self {
             original: &declaration.body,
             roles,
@@ -56,8 +52,13 @@ impl<'source> Observations<'source> {
         self.roles.pointer_width
     }
 
-    pub(crate) fn premise(&self) -> &Premise {
-        &self.roles.premise
+    pub(crate) fn premise(&self) -> Premise {
+        let (input_parameter, input_field) = self.roles.input;
+        Premise {
+            input_parameter,
+            input_field,
+            maximum_length: core_ir::VECTOR_APPEND_MAX_LENGTH,
+        }
     }
 
     /// Use the typed decode of the same original body supplied as `raw`.
@@ -260,6 +261,21 @@ impl<'body> Bound<'body> {
     pub(crate) fn element(&self, id: l::Id) -> bool {
         self.element_locals.contains(&id)
     }
+}
+
+/// The shared source check discharges all original output releases. Target
+/// storage and the behavior of later observations belong to each caller.
+pub(super) fn checked_traversal_source(
+    source: &l::Source,
+    declaration: &l::Declaration,
+    records: &RecordContext<'_>,
+) -> Result<Witness> {
+    let roles = check(source, declaration, &records.vectors, &records.owned_text)?;
+    let original = &declaration.body["Structured"];
+    let step = &original["body"]["statements"][roles.traversal.position]["kind"]["Loop"];
+    let append = &step["statements"][roles.append.position]["kind"]["Call"];
+    checked_output_release(source, records, original, append)?;
+    Ok(roles)
 }
 
 fn checked_output_release(
