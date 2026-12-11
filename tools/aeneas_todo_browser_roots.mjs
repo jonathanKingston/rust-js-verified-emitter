@@ -6,6 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFile
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { requireClosedCompletion } from './aeneas_completion.mjs';
 import { requireEnumCompletion, requireEnumResultConversion } from './aeneas_enum_checks.mjs';
 import { requireKernelFalseClaim, requireLeanRejection, requireLeanSuccess, requireProcessSuccess } from './lean_rejection.mjs';
 
@@ -130,6 +131,30 @@ report.roots.add = { strLiteral: exportRoot('add-str-literal', 'add', eventModes
 report.roots.target_id = { strLiteral: exportRoot('target-id-str-literal', 'target_id', eventModes, missingElement) };
 report.roots.mount.strLiteral = exportRoot('mount-str-literal', 'mount', [...privateModes, privateOption, literalMode],
   nextRefusals.mount);
+const privateOptionalRecord = '--private-optional-record';
+const elementModes = [...eventModes, privateOptionalRecord];
+const opaqueElementHost = 'source has no unfolding theorem: TodoMvcModel.js_dom.dom_closest';
+report.roots.on_event.optionalRecord = exportRoot('on-event-optional-record', 'on_event', elementModes,
+  'functional optional u32 matcher requires separate lowering');
+report.roots.add.optionalRecord = exportRoot('add-optional-record', 'add', elementModes,
+  'source has no unfolding theorem: TodoMvcModel.alloc.string.String.as_str');
+report.roots.target_id.optionalRecord = exportRoot('target-id-optional-record', 'target_id', elementModes, opaqueElementHost);
+report.closestWithOptionalRecord = exportRoot('closest-optional-record', 'js_dom.Event.closest', elementModes, opaqueElementHost);
+const [elementDocument, elementCertificate] = exportRoot('element-sentinel', 'js_dom.optional_element',
+  ['--private-product-results', privateOptionalRecord]);
+const elementEnvelope = json(elementDocument);
+assert.deepEqual(Object.keys(elementEnvelope), ['private_aeneas_result']);
+const elementUnit = elementEnvelope.private_aeneas_result;
+assert.deepEqual(elementUnit.records, [{ name: 'TodoMvcModel.js_dom.Element', fields: [{ name: 'raw', ty: 'u32' }] }]);
+assert.deepEqual(elementUnit.functions, [{
+  name: 'TodoMvcModel.js_dom.optional_element', parameters: ['u32'], result: { optional_record: 0 },
+  body: ['branch', ['equal', ['param', 0], ['literal', 0]], ['ret', ['optional_record_none', 0]],
+    ['ret', ['optional_record_some', 0, ['u32'], ['record', 0, [['param', 0]]]]]],
+}]);
+requireClosedCompletion(runLean('element-sentinel-proof', elementCertificate), read(elementCertificate),
+  'unchanged TodoMVC element sentinel', 1);
+report.elementSentinel = { document: sha(elementDocument), certificate: sha(elementCertificate) };
+
 const conversion = 'Action.Insts.CoreConvertTryFromU32Tuple.try_from';
 const [actionDocument, actionCertificate] = exportRoot('action-conversion', conversion,
   ['--private-product-results', privateEnumResult]);
@@ -218,10 +243,11 @@ const editing = join(out, 'AeneasTodoEditingOption.lean');
 writeFileSync(editing, read(join(root, 'tools/fixtures/AeneasTodoEditingOption.lean')));
 const editingResult = runLean('editing-option', editing);
 const ledger = "'AeneasTodoEditingOption.";
-const claims = ['fromCore_toCore', 'toCore_fromCore', 'decode_editing',
+const claims = ['optional_u32_match_preserves_payload', 'fromCore_toCore', 'toCore_fromCore', 'decode_editing',
   'exported_editing_uses_core_option', 'wrong_functional_value_refused',
   'none_is_null', 'zero_is_present', 'maximum_is_exact', 'wrong_field_refused', 'extra_field_refused'];
 requireLeanSuccess(editingResult, 'actual App.editing codec', ledger + claims.at(-1) + "' ");
+assert(editingResult.stdout.includes('Found the original Option U32 matcher in TodoMVC change'));
 const printed = editingResult.stdout.split('\n').filter(line => line.startsWith(ledger));
 assert.deepEqual(printed.map(line => line.slice(ledger.length).split("' ")[0]), claims);
 for (const line of printed) {

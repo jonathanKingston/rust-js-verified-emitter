@@ -1,6 +1,7 @@
 import TodoDom
 import CoreOptionalU32
 import AeneasScalar
+import Lean.Meta.Match.MatcherApp.Basic
 
 namespace AeneasTodoEditingOption
 open Aeneas.Std
@@ -53,6 +54,30 @@ theorem wrong_field_refused : decode (.object [("id", 0)]) = none := rfl
 
 theorem extra_field_refused : decode (.object [("value", 0), ("other", 1)]) = none := rfl
 
+theorem optional_u32_match_preserves_payload {α : Type} (value : Option U32)
+    (absent : α) (present : U32 → α) :
+    (decode (encode value)).map (fun decoded => Option.elim decoded absent present) =
+      some (Option.elim value absent present) := by
+  unfold decode encode
+  rw [CoreOptionalU32.decode_materialized]
+  simp only [Option.map_some, fromCore_toCore]
+
+open Lean Elab Command Meta in
+run_cmd
+  liftTermElabM do
+    let some source := (← getConstInfo `TodoMvcModel.change).value?
+      | throwError "expected retained TodoMVC change definition"
+    let optionalU32 := mkApp (mkConst ``Option [.zero]) (mkConst ``U32)
+    let mut found := false
+    for used in source.getUsedConstants do
+      if let some matcher ← getMatcherInfo? used then
+        if matcher.numParams == 0 && matcher.numDiscrs == 1 then
+          let .forallE _ _ (.forallE _ discrType _ _) _ := (← getConstInfo used).type | continue
+          if discrType == optionalU32 then found := true
+    unless found do throwError "expected the original Option U32 matcher in TodoMVC change"
+    logInfo "Found the original Option U32 matcher in TodoMVC change"
+
+#print axioms optional_u32_match_preserves_payload
 #print axioms fromCore_toCore
 #print axioms toCore_fromCore
 #print axioms decode_editing

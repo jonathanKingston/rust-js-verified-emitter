@@ -1,6 +1,6 @@
 {
-  "scope": "Current private borrowed literal replay of loop decoder and result adapter refusals",
-  "sourceBase": "Private Rust borrowed literal model; see exact current source and object hashes",
+  "scope": "Current private optional record replay of loop decoder and result adapter refusals",
+  "sourceBase": "Private Rust optional record model; see exact current source and object hashes",
   "kernelFlags": [
     "-j1",
     "-M4096",
@@ -13,16 +13,16 @@
       "compiledSha256": "4c72f6ccedd96824b4aeacf89c9869fb66ebce344ecde5fb6b3a97a1c8cc20b4"
     },
     "AeneasScalar": {
-      "sourceSha256": "3ac1e35c885738b46aaca4607f36930807254e57fc681f9aa9127fce13344514",
-      "compiledSha256": "1b243d814af52266d46780e4d46f97090ce6de6fdb8549ce39d6830487f3ef92"
+      "sourceSha256": "ede5af946693d8179f971acaad2f1d903fd3fa1ec1d221c926e991494aaab2ec",
+      "compiledSha256": "e0640c201ccd5eb5cc920236b6e0689555ac7c208378ba85c2f0525362b8dd5a"
     },
     "AeneasEncoding": {
-      "sourceSha256": "be110807187ae44ea8a60e202e1818156d99fc7fb309c8a24a592bf7cb781229",
-      "compiledSha256": "4ed58a217311d2e98f526d17d3af45d8d8f3f840efb41846def841c5889633fc"
+      "sourceSha256": "26b18c53b5424b168ce1fcf0621264fe07a457087c80052462137d879b90f671",
+      "compiledSha256": "cf444453c7f20831b39907359b5c1c55684a0941573ae59b82a8db7e3dcb9e67"
     },
     "AeneasUnsigned": {
       "sourceSha256": "e4f6972852058f2a5c37a8d9c3241f7c69713e5c3501843c8e60f88f0464a126",
-      "compiledSha256": "1861d95b1b54b05bdef9def1cb13ef406b20c2c8f667ae531ce99c63fe772b26"
+      "compiledSha256": "1d45e42dded1c6750a2aa51b2775713c88a42df4b778f577f3ea79059b0e2eae"
     },
     "AeneasLoopState": {
       "sourceSha256": "3bbe6ae9c7b5804855c2469976426348ddc908b2be96076a3fea03711cd647bd",
@@ -37,7 +37,7 @@
       "compiledSha256": "0dcb059d02a6ca95e5e22fb9709422cada945fe993f3d6e629f7471de86fcdf7"
     }
   },
-  "positiveSourceSha256": "f9bb617bdef743c4abde5a4015fdc0b4e53f95ac24386dd5e2552cec5204ce3c",
+  "positiveSourceSha256": "d4c495350e7a973e30d63bd02ebe3aba59f625a464f499e06b8ff6967627cb1a",
   "retainedActualSourceSha256": "f23e25de0186175b5b80673c8cdcc82cbde15a7364dedf5183c25b9aefe609e3",
   "cases": {
     "result": {
@@ -47,27 +47,27 @@
         "-M4096",
         "-DElab.async=false",
         "-DwarningAsError=true",
-        "/private/tmp/aeneas-str-literal.2PeasC/regression/ResultTests.lean"
+        "/private/tmp/aeneas-optional-element.ttcUJ4/regression/ResultTests.lean"
       ],
       "status": 1,
       "signal": null,
       "error": null,
-      "mutatedSource": "import AeneasLoopResult\nimport AeneasScalar\nimport LoopProofSource\n\n/- Handwritten proof adapters against freshly extracted source, not compiler\noutput. This exercises the actual functional-IR Value return representation. -/\nset_option Aeneas.customDoElab false\nnamespace AeneasLoopResultTests\nopen Aeneas Aeneas.Std AeneasScalar\n\ndef decodeU32 : Value → Option U32\n  | .uint value => some value\n  | _ => none\n\ntheorem codec_roundtrip (value : U32) : decodeU32 (.uint value) = some value := rfl\n\ntheorem codec_sound (value : Value) (source : U32)\n    (decoded : decodeU32 value = some source) : Value.uint source = value := by\n  cases value with\n  | uint number =>\n    simp only [decodeU32, Option.some.injEq] at decoded\n    cases decoded\n    rfl\n  | unit _ => cases decoded\n  | byte _ => cases decoded\n  | boolean _ => cases decoded\n  | record _ _ => cases decoded\n  | usize _ => cases decoded\n  | bytes _ => cases decoded\n  | str _ => cases decoded\n  | string _ => cases decoded\n  | vector _ _ => cases decoded\n  | enumeration _ _ => cases decoded\n  | optionalU32 _ => cases decoded\n  | enumResult _ _ => cases decoded\n\ndef packState : U32 × U32 × U32 → List Value\n  | (n, a, b) => [.uint n, .uint a, .uint b]\ndef encodedStep : List Value → Result (ControlFlow (List Value) Value)\n  | [.uint n, .uint a, .uint b] => do\n      if n > 0#u32 then\n        let n1 ← n - 1#u32\n        .ok (.cont [.uint n1, .uint b, .uint a])\n      else .ok (.done (.uint b))\n  | _ => .fail .undef\n\ntheorem encoded_step : ∀ state, encodedStep (packState state) = Aeneas.Std.bind\n    ((fun (n, a, b) => LoopProof.rotate_loop.body n a b) state)\n    (fun outcome => .ok (AeneasLoopResult.mapControl packState Value.uint outcome)) := by\n  rintro ⟨n, a, b⟩\n  by_cases h : n > 0#u32\n  · simp [AeneasLoopResult.mapControl, packState, encodedStep, LoopProof.rotate_loop.body,\n      h, bind_tc_eq, Aeneas.Std.bind_assoc]\n  · simp [AeneasLoopResult.mapControl, packState, encodedStep, LoopProof.rotate_loop.body, h]\n\ntheorem encoded_source (n a b : U32) :\n    loop encodedStep [.uint n, .uint a, .uint b] =\n      AeneasLoopResult.mapResult Value.uint (LoopProof.rotate n a b) := by\n  simpa only [packState, LoopProof.rotate, LoopProof.rotate_loop] using\n    AeneasLoopResult.state_result_encoding packState Value.uint decodeU32\n      codec_roundtrip codec_sound (fun (n, a, b) => LoopProof.rotate_loop.body n a b)\n      encodedStep encoded_step (n, a, b)\n\n#print axioms codec_roundtrip\n#print axioms codec_sound\n#print axioms encoded_step\n#print axioms encoded_source\nend AeneasLoopResultTests\n",
+      "mutatedSource": "import AeneasLoopResult\nimport AeneasScalar\nimport LoopProofSource\n\n/- Handwritten proof adapters against freshly extracted source, not compiler\noutput. This exercises the actual functional-IR Value return representation. -/\nset_option Aeneas.customDoElab false\nnamespace AeneasLoopResultTests\nopen Aeneas Aeneas.Std AeneasScalar\n\ndef decodeU32 : Value → Option U32\n  | .uint value => some value\n  | _ => none\n\ntheorem codec_roundtrip (value : U32) : decodeU32 (.uint value) = some value := rfl\n\ntheorem codec_sound (value : Value) (source : U32)\n    (decoded : decodeU32 value = some source) : Value.uint source = value := by\n  cases value with\n  | uint number =>\n    simp only [decodeU32, Option.some.injEq] at decoded\n    cases decoded\n    rfl\n  | unit _ => cases decoded\n  | byte _ => cases decoded\n  | boolean _ => cases decoded\n  | record _ _ => cases decoded\n  | usize _ => cases decoded\n  | bytes _ => cases decoded\n  | str _ => cases decoded\n  | string _ => cases decoded\n  | vector _ _ => cases decoded\n  | enumeration _ _ => cases decoded\n  | optionalU32 _ => cases decoded\n  | optionalRecord _ _ => cases decoded\n  | enumResult _ _ => cases decoded\n\ndef packState : U32 × U32 × U32 → List Value\n  | (n, a, b) => [.uint n, .uint a, .uint b]\ndef encodedStep : List Value → Result (ControlFlow (List Value) Value)\n  | [.uint n, .uint a, .uint b] => do\n      if n > 0#u32 then\n        let n1 ← n - 1#u32\n        .ok (.cont [.uint n1, .uint b, .uint a])\n      else .ok (.done (.uint b))\n  | _ => .fail .undef\n\ntheorem encoded_step : ∀ state, encodedStep (packState state) = Aeneas.Std.bind\n    ((fun (n, a, b) => LoopProof.rotate_loop.body n a b) state)\n    (fun outcome => .ok (AeneasLoopResult.mapControl packState Value.uint outcome)) := by\n  rintro ⟨n, a, b⟩\n  by_cases h : n > 0#u32\n  · simp [AeneasLoopResult.mapControl, packState, encodedStep, LoopProof.rotate_loop.body,\n      h, bind_tc_eq, Aeneas.Std.bind_assoc]\n  · simp [AeneasLoopResult.mapControl, packState, encodedStep, LoopProof.rotate_loop.body, h]\n\ntheorem encoded_source (n a b : U32) :\n    loop encodedStep [.uint n, .uint a, .uint b] =\n      AeneasLoopResult.mapResult Value.uint (LoopProof.rotate n a b) := by\n  simpa only [packState, LoopProof.rotate, LoopProof.rotate_loop] using\n    AeneasLoopResult.state_result_encoding packState Value.uint decodeU32\n      codec_roundtrip codec_sound (fun (n, a, b) => LoopProof.rotate_loop.body n a b)\n      encodedStep encoded_step (n, a, b)\n\n#print axioms codec_roundtrip\n#print axioms codec_sound\n#print axioms encoded_step\n#print axioms encoded_source\nend AeneasLoopResultTests\n",
       "inputHashes": [
         {
-          "path": "/private/tmp/aeneas-str-literal.2PeasC/regression/ResultTests.lean",
-          "sha256": "48c47b49992bb0a5f386ef2ace3f722184b2a92c80d5445081f9398edc4d0699"
+          "path": "/private/tmp/aeneas-optional-element.ttcUJ4/regression/ResultTests.lean",
+          "sha256": "ba40414625731d25dfed6710ce239bc70e70017ec1b4d5fdebe56e313690cc85"
         }
       ],
       "rawStreams": {
-        "stdout": "/private/tmp/aeneas-str-literal.2PeasC/regression/ResultTests.lean:54:2: error: unsolved goals\ncase neg\nn a b : U32\nh : ¬n > 0#u32\n⊢ b = a\n'AeneasLoopResultTests.codec_roundtrip' depends on axioms: [propext]\n'AeneasLoopResultTests.codec_sound' depends on axioms: [propext]\n'AeneasLoopResultTests.encoded_step' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]\n'AeneasLoopResultTests.encoded_source' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]\n",
+        "stdout": "/private/tmp/aeneas-optional-element.ttcUJ4/regression/ResultTests.lean:55:2: error: unsolved goals\ncase neg\nn a b : U32\nh : ¬n > 0#u32\n⊢ b = a\n'AeneasLoopResultTests.codec_roundtrip' depends on axioms: [propext]\n'AeneasLoopResultTests.codec_sound' depends on axioms: [propext]\n'AeneasLoopResultTests.encoded_step' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]\n'AeneasLoopResultTests.encoded_source' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]\n",
         "stderr": ""
       },
-      "stdoutSha256": "7896665b83d1275f6cd80b9001f70f429f45df951fa3359a2334c4de34470ff4",
+      "stdoutSha256": "4b3de1c1681b5d73e3410b91bb7ea3e425104e21060929b1955893dbc1d01747",
       "stderrSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "positive": {
         "requiredLedgers": 4,
-        "sourceSha256": "f9bb617bdef743c4abde5a4015fdc0b4e53f95ac24386dd5e2552cec5204ce3c",
+        "sourceSha256": "d4c495350e7a973e30d63bd02ebe3aba59f625a464f499e06b8ff6967627cb1a",
         "stdoutSha256": "8fb10024c3f7583b831e826c42dd171cafc756d0da9deb64ee971b866bbe0d2a",
         "status": 0
       }
@@ -79,27 +79,27 @@
         "-M4096",
         "-DElab.async=false",
         "-DwarningAsError=true",
-        "/private/tmp/aeneas-str-literal.2PeasC/regression/ResultTests.lean"
+        "/private/tmp/aeneas-optional-element.ttcUJ4/regression/ResultTests.lean"
       ],
       "status": 1,
       "signal": null,
       "error": null,
-      "mutatedSource": "import AeneasLoopResult\nimport AeneasScalar\nimport LoopProofSource\n\n/- Handwritten proof adapters against freshly extracted source, not compiler\noutput. This exercises the actual functional-IR Value return representation. -/\nset_option Aeneas.customDoElab false\nnamespace AeneasLoopResultTests\nopen Aeneas Aeneas.Std AeneasScalar\n\ndef decodeU32 : Value → Option U32\n  | .uint value => some 0#u32\n  | _ => none\n\ntheorem codec_roundtrip (value : U32) : decodeU32 (.uint value) = some value := rfl\n\ntheorem codec_sound (value : Value) (source : U32)\n    (decoded : decodeU32 value = some source) : Value.uint source = value := by\n  cases value with\n  | uint number =>\n    simp only [decodeU32, Option.some.injEq] at decoded\n    cases decoded\n    rfl\n  | unit _ => cases decoded\n  | byte _ => cases decoded\n  | boolean _ => cases decoded\n  | record _ _ => cases decoded\n  | usize _ => cases decoded\n  | bytes _ => cases decoded\n  | str _ => cases decoded\n  | string _ => cases decoded\n  | vector _ _ => cases decoded\n  | enumeration _ _ => cases decoded\n  | optionalU32 _ => cases decoded\n  | enumResult _ _ => cases decoded\n\ndef packState : U32 × U32 × U32 → List Value\n  | (n, a, b) => [.uint n, .uint a, .uint b]\ndef encodedStep : List Value → Result (ControlFlow (List Value) Value)\n  | [.uint n, .uint a, .uint b] => do\n      if n > 0#u32 then\n        let n1 ← n - 1#u32\n        .ok (.cont [.uint n1, .uint b, .uint a])\n      else .ok (.done (.uint a))\n  | _ => .fail .undef\n\ntheorem encoded_step : ∀ state, encodedStep (packState state) = Aeneas.Std.bind\n    ((fun (n, a, b) => LoopProof.rotate_loop.body n a b) state)\n    (fun outcome => .ok (AeneasLoopResult.mapControl packState Value.uint outcome)) := by\n  rintro ⟨n, a, b⟩\n  by_cases h : n > 0#u32\n  · simp [AeneasLoopResult.mapControl, packState, encodedStep, LoopProof.rotate_loop.body,\n      h, bind_tc_eq, Aeneas.Std.bind_assoc]\n  · simp [AeneasLoopResult.mapControl, packState, encodedStep, LoopProof.rotate_loop.body, h]\n\ntheorem encoded_source (n a b : U32) :\n    loop encodedStep [.uint n, .uint a, .uint b] =\n      AeneasLoopResult.mapResult Value.uint (LoopProof.rotate n a b) := by\n  simpa only [packState, LoopProof.rotate, LoopProof.rotate_loop] using\n    AeneasLoopResult.state_result_encoding packState Value.uint decodeU32\n      codec_roundtrip codec_sound (fun (n, a, b) => LoopProof.rotate_loop.body n a b)\n      encodedStep encoded_step (n, a, b)\n\n#print axioms codec_roundtrip\n#print axioms codec_sound\n#print axioms encoded_step\n#print axioms encoded_source\nend AeneasLoopResultTests\n",
+      "mutatedSource": "import AeneasLoopResult\nimport AeneasScalar\nimport LoopProofSource\n\n/- Handwritten proof adapters against freshly extracted source, not compiler\noutput. This exercises the actual functional-IR Value return representation. -/\nset_option Aeneas.customDoElab false\nnamespace AeneasLoopResultTests\nopen Aeneas Aeneas.Std AeneasScalar\n\ndef decodeU32 : Value → Option U32\n  | .uint value => some 0#u32\n  | _ => none\n\ntheorem codec_roundtrip (value : U32) : decodeU32 (.uint value) = some value := rfl\n\ntheorem codec_sound (value : Value) (source : U32)\n    (decoded : decodeU32 value = some source) : Value.uint source = value := by\n  cases value with\n  | uint number =>\n    simp only [decodeU32, Option.some.injEq] at decoded\n    cases decoded\n    rfl\n  | unit _ => cases decoded\n  | byte _ => cases decoded\n  | boolean _ => cases decoded\n  | record _ _ => cases decoded\n  | usize _ => cases decoded\n  | bytes _ => cases decoded\n  | str _ => cases decoded\n  | string _ => cases decoded\n  | vector _ _ => cases decoded\n  | enumeration _ _ => cases decoded\n  | optionalU32 _ => cases decoded\n  | optionalRecord _ _ => cases decoded\n  | enumResult _ _ => cases decoded\n\ndef packState : U32 × U32 × U32 → List Value\n  | (n, a, b) => [.uint n, .uint a, .uint b]\ndef encodedStep : List Value → Result (ControlFlow (List Value) Value)\n  | [.uint n, .uint a, .uint b] => do\n      if n > 0#u32 then\n        let n1 ← n - 1#u32\n        .ok (.cont [.uint n1, .uint b, .uint a])\n      else .ok (.done (.uint a))\n  | _ => .fail .undef\n\ntheorem encoded_step : ∀ state, encodedStep (packState state) = Aeneas.Std.bind\n    ((fun (n, a, b) => LoopProof.rotate_loop.body n a b) state)\n    (fun outcome => .ok (AeneasLoopResult.mapControl packState Value.uint outcome)) := by\n  rintro ⟨n, a, b⟩\n  by_cases h : n > 0#u32\n  · simp [AeneasLoopResult.mapControl, packState, encodedStep, LoopProof.rotate_loop.body,\n      h, bind_tc_eq, Aeneas.Std.bind_assoc]\n  · simp [AeneasLoopResult.mapControl, packState, encodedStep, LoopProof.rotate_loop.body, h]\n\ntheorem encoded_source (n a b : U32) :\n    loop encodedStep [.uint n, .uint a, .uint b] =\n      AeneasLoopResult.mapResult Value.uint (LoopProof.rotate n a b) := by\n  simpa only [packState, LoopProof.rotate, LoopProof.rotate_loop] using\n    AeneasLoopResult.state_result_encoding packState Value.uint decodeU32\n      codec_roundtrip codec_sound (fun (n, a, b) => LoopProof.rotate_loop.body n a b)\n      encodedStep encoded_step (n, a, b)\n\n#print axioms codec_roundtrip\n#print axioms codec_sound\n#print axioms encoded_step\n#print axioms encoded_source\nend AeneasLoopResultTests\n",
       "inputHashes": [
         {
-          "path": "/private/tmp/aeneas-str-literal.2PeasC/regression/ResultTests.lean",
-          "sha256": "d9420ca7d3e85678c8dcbdee5c9ef0379bb31000a1e566e906454eb22cd735a2"
+          "path": "/private/tmp/aeneas-optional-element.ttcUJ4/regression/ResultTests.lean",
+          "sha256": "25bde8656068bcd4a4c1c1208db8c0d2c1b164860693970234e4d1bfe5c89cf9"
         }
       ],
       "rawStreams": {
-        "stdout": "/private/tmp/aeneas-str-literal.2PeasC/regression/ResultTests.lean:15:80: error: Type mismatch\n  rfl\nhas type\n  ?m.4 = ?m.4\nbut is expected to have type\n  decodeU32 (Value.uint value) = some value\n/private/tmp/aeneas-str-literal.2PeasC/regression/ResultTests.lean:15:8: error: Not a definitional equality: the left-hand side\n  decodeU32 (Value.uint value)\nis not definitionally equal to the right-hand side\n  some value\n/private/tmp/aeneas-str-literal.2PeasC/regression/ResultTests.lean:23:4: error: Tactic `rfl` failed: The left-hand side\n  Value.uint 0#u32\nis not definitionally equal to the right-hand side\n  Value.uint number\n\ncase uint.refl\nnumber : U32\n⊢ Value.uint 0#u32 = Value.uint number\n'AeneasLoopResultTests.codec_roundtrip' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]\n'AeneasLoopResultTests.codec_sound' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]\n'AeneasLoopResultTests.encoded_step' depends on axioms: [propext, Classical.choice, Quot.sound]\n'AeneasLoopResultTests.encoded_source' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]\n",
+        "stdout": "/private/tmp/aeneas-optional-element.ttcUJ4/regression/ResultTests.lean:15:80: error: Type mismatch\n  rfl\nhas type\n  ?m.4 = ?m.4\nbut is expected to have type\n  decodeU32 (Value.uint value) = some value\n/private/tmp/aeneas-optional-element.ttcUJ4/regression/ResultTests.lean:15:8: error: Not a definitional equality: the left-hand side\n  decodeU32 (Value.uint value)\nis not definitionally equal to the right-hand side\n  some value\n/private/tmp/aeneas-optional-element.ttcUJ4/regression/ResultTests.lean:23:4: error: Tactic `rfl` failed: The left-hand side\n  Value.uint 0#u32\nis not definitionally equal to the right-hand side\n  Value.uint number\n\ncase uint.refl\nnumber : U32\n⊢ Value.uint 0#u32 = Value.uint number\n'AeneasLoopResultTests.codec_roundtrip' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]\n'AeneasLoopResultTests.codec_sound' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]\n'AeneasLoopResultTests.encoded_step' depends on axioms: [propext, Classical.choice, Quot.sound]\n'AeneasLoopResultTests.encoded_source' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]\n",
         "stderr": ""
       },
-      "stdoutSha256": "55156f488bd5d11405546ea70f95810f7943c813e560efecddf8d6752f125e4b",
+      "stdoutSha256": "e4e51421cc4e7a7a87d7ed6cf87ad1a470910cbfdf89aa8c21d6b08cb41af011",
       "stderrSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "positive": {
         "requiredLedgers": 4,
-        "sourceSha256": "f9bb617bdef743c4abde5a4015fdc0b4e53f95ac24386dd5e2552cec5204ce3c",
+        "sourceSha256": "d4c495350e7a973e30d63bd02ebe3aba59f625a464f499e06b8ff6967627cb1a",
         "stdoutSha256": "8fb10024c3f7583b831e826c42dd171cafc756d0da9deb64ee971b866bbe0d2a",
         "status": 0
       }

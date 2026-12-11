@@ -41,11 +41,18 @@ With the option flag enabled, the three roots reach different boundaries.
   `--private-str-literals` after the other flags to admit the exact pinned
   `toStr` call with a closed source byte-length proof. The artifact stores
   the UTF-8 bytes and reuses the borrowed `Str` value. The unchanged
-  `on_event`, `add`, and `target_id` probes now reach
-  `Option TodoMvcModel.js_dom.Element`.
-  The original `optional_element` conversion agrees with the shared Core
-  optional-record representation, including zero and the full-width
-  maximum. The direct `dom_closest` host probe retains its opaque refusal.
+  `on_event`, `add`, and `target_id` probes then reach
+  `Option TodoMvcModel.js_dom.Element`. Add `--private-optional-record`
+  after the other flags to certify flat nominal optional records, their
+  constructors, and a match with a typed Some payload and masked None thunk.
+  The original `optional_element` conversion passes source, callee, and
+  exact-byte checks. Its separate Core proof covers the zero sentinel and
+  preserves `u32::MAX`.
+  With the flag, `on_event` reaches the inner `Option<U32>` match in
+  `change`. The existing Core option codec preserves the selection and
+  full payload for that source shape. Direct `add` reaches the opaque
+  `String::as_str` declaration. `target_id` and `Event::closest` reach
+  the opaque `dom_closest` declaration.
 - `unmount` first reaches `Aeneas.Std.Usize`. With the existing verified
   source-target path and the retained 64-bit LLBC metadata, it reaches
   `Vec.len` on `App.listeners`. The `--private-vector-length` suffix enables
@@ -111,12 +118,24 @@ byte witness. Changing the source witness and artifact together still
 fails the source equation. A borrowed string result remains refused at
 the root, and both public tools refuse the private literal artifact.
 
+## Private optional records
+
+The Rust fixture keeps an ordinary Some with a zero field distinct from
+None and from the separately verified sentinel conversion. The matcher
+checks the nominal layout, field count and field types before transferring
+the payload to the Some arm. The None arm takes the saved fallback.
+The focused kernel replay rejects a wrong nominal, malformed fields,
+stale bytes, and a wrong payload with matching artifact bytes. Optional
+record parameters and record fields retain their separate decoder and
+lowering refusals. Both public consumers refuse the private artifact.
+
 ## Focused replay
 
     node tools/aeneas_private_optional_u32.mjs STAGE BUNDLE LEAN EMITTER CHECKER
     node tools/aeneas_private_action_result.mjs STAGE BUNDLE LEAN EMITTER CHECKER
     node tools/aeneas_private_vector_length.mjs STAGE BUNDLE LEAN EMITTER CHECKER CORE_VECTOR_LENGTH_LEAN
     node tools/aeneas_private_str_literals.mjs STAGE BUNDLE LEAN EMITTER CHECKER CHECKED_BROWSER REPAIRED_AENEAS
+    node tools/aeneas_private_optional_record.mjs STAGE BUNDLE LEAN EMITTER CHECKER
     node tools/aeneas_todo_browser_roots.mjs STAGE BUNDLE LEAN CHECKED_BROWSER LLBC CORE_OPTION_LEAN CORE_VECTOR_LENGTH_LEAN CORE_OPTIONAL_RECORD_LEAN
 
 STAGE contains the updated `ExportAeneasScalar` object and its pinned supporting

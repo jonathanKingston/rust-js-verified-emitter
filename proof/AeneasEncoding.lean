@@ -46,6 +46,10 @@ theorem encode_byteSliceGet_bytes (slice index : ScalarExpr) :
 
 theorem encodeExpr_not_bytes (a : ScalarExpr) :
     encodeExpr (.not a) = "[\"not\"," ++ encodeExpr a ++ "]" := rfl
+theorem encodeExpr_optionalRecordSome_bytes (id : Nat) (fields : List Scalar) (value : ScalarExpr) :
+    encodeExpr (.optionalRecordSome id fields value) = "[\"optional_record_some\"," ++
+      toString id ++ "," ++ encodeOptionalRecordFields fields ++ "," ++ encodeExpr value ++ "]" := rfl
+
 theorem encodeExpr_strLiteral_bytes (text : String) (bound : text.toByteArray.size ≤ Aeneas.Std.U32.max) :
     encodeExpr (.strLiteral text bound) = encodeStrLiteral text := rfl
 
@@ -71,6 +75,10 @@ theorem encodeEnumArms_cons_bytes (tag : Nat) (arm : Tree) (rest : List (Nat × 
     encodeEnumArms ((tag, arm) :: rest) =
       "[" ++ toString tag ++ "," ++ encode arm ++ "]" ++ (if rest.isEmpty then "" else ",") ++
         encodeEnumArms rest := rfl
+theorem encode_matchOptionalRecord_bytes (id : Nat) (fields : List Scalar) (subject : ScalarExpr)
+    (present absent : Tree) : encode (.matchOptionalRecord id fields subject present absent) =
+    "[\"match_optional_record\"," ++ toString id ++ "," ++ encodeOptionalRecordFields fields ++ "," ++
+      encodeExpr subject ++ "," ++ encode present ++ "," ++ encode absent ++ "]" := rfl
 theorem encode_matchEnumResult_bytes (id : Nat) (tags : List Nat) (subject : ScalarExpr) (ok err : Tree) :
     encode (.matchEnumResult id tags subject ok err) = "[\"match_enum_result\"," ++ toString id ++
       ",[" ++ String.intercalate "," (tags.map toString) ++ "]," ++ encodeExpr subject ++

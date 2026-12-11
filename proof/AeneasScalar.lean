@@ -16,6 +16,7 @@ inductive Scalar where
   | vector (element : VectorElement)
   | enumeration (id : Nat)
   | optionalU32
+  | optionalRecord (id : Nat)
   | enumResult (id : Nat)
   deriving Repr, Inhabited, BEq
 inductive Value where
@@ -31,8 +32,13 @@ inductive Value where
   | vector (element : VectorElement) (values : List Value)
   | enumeration (id : Nat) (tag : U32)
   | optionalU32 (value : Option U32)
+  | optionalRecord (id : Nat) (payload : Option Value)
   -- Rust's returned Result<Enum, ()> is a value inside Aeneas's effect Result.
   | enumResult (id : Nat) (okTag : Option U32)
+
+def encodeOptionalRecord (id : Nat) (encode : α → Value) : Option α → Value
+  | none => .optionalRecord id none
+  | some payload => .optionalRecord id (some (encode payload))
 
 def encodeEnumResult (id : Nat) (observe : α → U32) : core.result.Result α Unit → Value
   | .Ok value => .enumResult id (some (observe value))
@@ -74,6 +80,8 @@ inductive ScalarExpr where
   | enumResultOk (id : Nat) (value : ScalarExpr)
   | enumResultErr (id : Nat)
   | strLiteral (text : String) (bound : text.toByteArray.size ≤ U32.max)
+  | optionalRecordNone (id : Nat)
+  | optionalRecordSome (id : Nat) (fields : List Scalar) (value : ScalarExpr)
   deriving Repr
 inductive Condition where
   | atom (value : ScalarExpr)
@@ -97,6 +105,7 @@ inductive Tree where
   | branch (condition : Condition) (yes no : Tree)
   | matchEnum (id : Nat) (subject : ScalarExpr) (arms : List (Nat × Tree))
   | matchEnumResult (id : Nat) (tags : List Nat) (subject : ScalarExpr) (ok err : Tree)
+  | matchOptionalRecord (id : Nat) (fields : List Scalar) (subject : ScalarExpr) (present absent : Tree)
   | bind (ty : Scalar) (value body : Tree)
   | panic
   | assertFail
@@ -155,9 +164,29 @@ theorem evalVectorLength_refuses_width (element : VectorElement) (items : List V
     evalVectorLength element (.vector element items) = none := by
   simp [evalVectorLength, Nat.not_le_of_gt overwide]
 
+def optionalRecordFieldMatches : Scalar → Value → Bool
+  | .u32, .uint _ | .u8, .byte _ | .bool, .boolean _ | .string, .string _ => true
+  | _, _ => false
+
+def optionalRecordFieldsMatch : List Scalar → List Value → Bool
+  | [], [] => true
+  | field :: fields, value :: values =>
+    optionalRecordFieldMatches field value && optionalRecordFieldsMatch fields values
+  | _, _ => false
+
+def optionalRecordPayloadMatches (id : Nat) (fields : List Scalar) : Value → Bool
+  | .record actual values => actual == id && optionalRecordFieldsMatch fields values
+  | _ => false
+
 def evalExpr (params locals : List Value) : ScalarExpr → Option Value
   | .unit => some (.unit ())
   | .strLiteral text bound => some (.str (Aeneas.Std.toStr text bound))
+  | .optionalRecordNone id => some (.optionalRecord id none)
+  | .optionalRecordSome id fields value => do
+      let payload ← evalExpr params locals value
+      if optionalRecordPayloadMatches id fields payload then
+        some (.optionalRecord id (some payload))
+      else none
   | .vectorEmpty element => some (.vector element [])
   | .enumLiteral id tag => some (.enumeration id (U32.ofNatCore tag.val tag.isLt))
   | .optionalU32None => some (.optionalU32 none)
@@ -260,6 +289,19 @@ def evalEnumMatch (id : Nat) (subject : Option Value)
       | none => .fail .undef
   | _ => .fail .undef
 
+-- Only Some transfers a nominal record to its successor. None and malformed
+-- witnesses have distinct outcomes, regardless of any numeric field values.
+def evalOptionalRecord (id : Nat) (fields : List Scalar) (subject : Option Value)
+    (present : Value → Result Value) (absent : Unit → Result Value) : Result Value :=
+  match subject with
+  | some (.optionalRecord actual payload) =>
+    if actual != id then .fail .undef
+    else match payload with
+      | none => absent ()
+      | some value =>
+        if optionalRecordPayloadMatches id fields value then present value else .fail .undef
+  | _ => .fail .undef
+
 mutual
 noncomputable def evalWith (params locals : List Value) : Tree → Result Value
   | .ret a => match evalExpr params locals a with | some v => .ok v | none => .fail .undef
@@ -272,6 +314,10 @@ noncomputable def evalWith (params locals : List Value) : Tree → Result Value
       | none => .fail .undef
   | .matchEnum id subject arms =>
     evalEnumMatch id (evalExpr params locals subject) (evalEnumArmsWith params locals arms)
+  | .matchOptionalRecord id fields subject present absent =>
+    evalOptionalRecord id fields (evalExpr params locals subject)
+      (fun value => evalWith params (locals ++ [value]) present)
+      (fun _ => evalWith params locals absent)
   | .matchEnumResult id tags subject ok err =>
     evalEnumResult id tags (evalExpr params locals subject)
       (fun payload => evalWith params (locals ++ [payload]) ok)
@@ -323,10 +369,14 @@ def encodeScalar : Scalar → String
   | .vector element => "{\"vector\":" ++ encodeVectorElement element ++ "}"
   | .enumeration id => "{\"enum\":" ++ toString id ++ "}"
   | .optionalU32 => "\"optional_u32\""
+  | .optionalRecord id => "{\"optional_record\":" ++ toString id ++ "}"
   | .enumResult id => "{\"enum_result\":" ++ toString id ++ "}"
 
 
 -- A literal carries the Rust UTF-8 bytes independent of JSON string escaping.
+def encodeOptionalRecordFields (fields : List Scalar) : String :=
+  "[" ++ String.intercalate "," (fields.map encodeScalar) ++ "]"
+
 def encodeStrLiteral (text : String) : String :=
   "[\"str_literal\",[" ++ String.intercalate "," (text.toByteArray.toList.map (fun byte => toString byte.toNat)) ++ "]]"
 
@@ -361,6 +411,9 @@ def encodeExprRuntime : ScalarExpr → String
     "[\"enum_result_ok\"," ++ toString id ++ "," ++ encodeExprRuntime value ++ "]"
   | .enumResultErr id => "[\"enum_result_err\"," ++ toString id ++ "]"
   | .strLiteral text _ => encodeStrLiteral text
+  | .optionalRecordNone id => "[\"optional_record_none\"," ++ toString id ++ "]"
+  | .optionalRecordSome id fields value => "[\"optional_record_some\"," ++
+    toString id ++ "," ++ encodeOptionalRecordFields fields ++ "," ++ encodeExprRuntime value ++ "]"
 
 -- Use the nested kernel recursor explicitly. Well-founded encoding through
 -- List.map changes definitional reduction and breaks existing rfl byte witnesses.
@@ -392,6 +445,9 @@ def encodeExpr : ScalarExpr → String :=
     (fun id _ value => "[\"enum_result_ok\"," ++ toString id ++ "," ++ value ++ "]")
     (fun id => "[\"enum_result_err\"," ++ toString id ++ "]")
     (fun text _ => encodeStrLiteral text)
+    (fun id => "[\"optional_record_none\"," ++ toString id ++ "]")
+    (fun id fields _ value => "[\"optional_record_some\"," ++
+      toString id ++ "," ++ encodeOptionalRecordFields fields ++ "," ++ value ++ "]")
     [] (fun _ _ value rest => value :: rest)
 
 def encodeCondition : Condition → String
@@ -412,6 +468,9 @@ def encode : Tree → String
   | .branch c y n => "[\"branch\"," ++ encodeCondition c ++ "," ++ encode y ++ "," ++ encode n ++ "]"
   | .matchEnum id subject arms =>
     "[\"match_enum\"," ++ toString id ++ "," ++ encodeExpr subject ++ ",[" ++ encodeEnumArms arms ++ "]]"
+  | .matchOptionalRecord id fields subject present absent => "[\"match_optional_record\"," ++
+    toString id ++ "," ++ encodeOptionalRecordFields fields ++ "," ++ encodeExpr subject ++
+      "," ++ encode present ++ "," ++ encode absent ++ "]"
   | .matchEnumResult id tags subject ok err => "[\"match_enum_result\"," ++ toString id ++
       ",[" ++ String.intercalate "," (tags.map toString) ++ "]," ++ encodeExpr subject ++
       "," ++ encode ok ++ "," ++ encode err ++ "]"

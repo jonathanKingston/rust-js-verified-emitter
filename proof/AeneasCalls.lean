@@ -20,6 +20,10 @@ noncomputable def evalCalls (calls : CallResolver) (params locals : List Value) 
       | none => .fail .undef
   | .matchEnum id subject arms =>
     evalEnumMatch id (evalExpr params locals subject) (evalEnumArmsCalls calls params locals arms)
+  | .matchOptionalRecord id fields subject present absent =>
+    evalOptionalRecord id fields (evalExpr params locals subject)
+      (fun value => evalCalls calls params (locals ++ [value]) present)
+      (fun _ => evalCalls calls params locals absent)
   | .matchEnumResult id tags subject ok err =>
     evalEnumResult id tags (evalExpr params locals subject)
       (fun payload => evalCalls calls params (locals ++ [payload]) ok)
@@ -69,6 +73,13 @@ theorem bind_enumResult_cases {α β γ : Type}
       core.result.Result.casesOn (motive := fun _ => Result γ) value
         (fun payload => Aeneas.Std.bind (yes payload) next)
         (fun error => Aeneas.Std.bind (no error) next) := by
+  cases value <;> rfl
+
+theorem bind_option_record_cases {α β γ : Type}
+    (value : Option α) (absent : Result β) (present : α → Result β) (next : β → Result γ) :
+    Aeneas.Std.bind (Option.rec (motive := fun _ => Result β) absent present value) next =
+      Option.rec (motive := fun _ => Result γ) (Aeneas.Std.bind absent next)
+        (fun payload => Aeneas.Std.bind (present payload) next) value := by
   cases value <;> rfl
 
 def declarationJSON (entry : String × List Scalar × Scalar × Tree) : String :=
