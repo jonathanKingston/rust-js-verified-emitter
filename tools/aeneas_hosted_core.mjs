@@ -110,6 +110,63 @@ assert.throws(() => save('\ud800', 1), {name: 'TypeError', message: 'Expected a 
 assert.throws(() => save('', 4294967296), {name: 'RangeError', message: 'Expected a Rust u32'});
 assert.equal(observed.length, 2);
 
+// The hosted fixture exercises the same byte literal and private match node
+// forms emitted by the source-scoped mount, before the original checked sink.
+const privateRoot = 'TodoMvcModel.HostedFixture.matchEditing';
+const privateManifest = {...manifest, roots: [privateRoot], exports: [{name: 'saveEditing', function: 0}]};
+const escapedKey = 'é"\\\0🦀\r\n\u2028\u2029</script>;globalThis.aeneasLiteralProbe=true;';
+const privateNodes = structuredClone(doc);
+privateNodes.records.push({name: 'TodoMvcModel.HostedFixture.EditState', fields: [{name: 'editing', ty: 'optional_u32'}]});
+privateNodes.functions.push({
+  name: privateRoot, parameters: ['bool', 'u32', 'u32'], result: 'unit',
+  body: ['bind', 'optional_u32', ['branch', ['param', 0],
+    ['ret', ['optional_u32_some', ['param', 1]]], ['ret', ['optional_u32_none']]],
+  ['bind', {record: 2}, ['ret', ['record', 2, [['local', 0]]]],
+    ['match_optional_u32', ['field', 2, 0, ['local', 1]],
+      ['call', root, [['str_literal', [...Buffer.from(escapedKey)]], ['local', 2]]],
+      ['call', root, [['str_literal', []], ['param', 2]]]]]],
+});
+requireProcessSuccess(emit('private-values', privateNodes, privateManifest), 'hosted literal and optional edit');
+requireProcessSuccess(emit('private-values-repeat', privateNodes, privateManifest), 'repeat private value output');
+for (const extension of ['.mjs', '.d.mts'])
+  assert.deepEqual(readFileSync(path('private-values' + extension)), readFileSync(path('private-values-repeat' + extension)));
+assert.match(readFileSync(path('private-values.d.mts'), 'utf8'), /saveEditing\(p0: boolean, p1: number, p2: number\): void/);
+const {saveEditing} = await import(pathToFileURL(path('private-values.mjs')));
+const beforeEditing = observed.length;
+assert.equal(saveEditing(true, 0, 99), undefined);
+assert.equal(saveEditing(true, 4294967295, 99), undefined);
+assert.equal(saveEditing(false, 2, 17), undefined);
+assert.deepEqual(observed.slice(beforeEditing), [
+  [escapedKey, '{"version":1,"next_id":0,"tasks":[]}'],
+  [escapedKey, '{"version":1,"next_id":4294967295,"tasks":[]}'],
+  ['', '{"version":1,"next_id":17,"tasks":[]}'],
+]);
+assert.equal(globalThis.aeneasLiteralProbe, undefined);
+function refusePrivate(name, mutate, diagnostic) {
+  const candidate = structuredClone(privateNodes);
+  mutate(candidate.functions[1]);
+  const result = emit(name, candidate, privateManifest);
+  requireLeanRejection(result, name, 'scalar unit refused: ' + diagnostic);
+  assert.equal(result.stdout, '');
+  assert(!existsSync(path(name + '.mjs')) && !existsSync(path(name + '.d.mts')));
+}
+for (const [name, bytes, reason] of [
+  ['raw-string-literal', 'text', 'expected UTF-8 byte array for Str literal'],
+  ['nonintegral-byte', [1.5], 'expected u8 byte in Str literal'],
+  ['overwide-byte', [256], 'Str literal byte out of u8 range'],
+  ['invalid-utf8', [0xc0, 0x80], 'functional Str literal requires valid UTF-8'],
+  ['utf8-surrogate', [0xed, 0xa0, 0x80], 'functional Str literal requires valid UTF-8'],
+]) refusePrivate(name, fn => { fn.body[3][3][2][2][0][1] = bytes; }, reason);
+refusePrivate('wrong-edit-payload', fn => { fn.body[2][2][1][1] = ['boolean', true]; },
+  'functional optional u32 payload requires u32');
+refusePrivate('wrong-edit-subject', fn => { fn.body[3][3][1] = ['param', 1]; },
+  'functional optional u32 match requires Option<u32>');
+refusePrivate('absent-payload-escape', fn => { fn.body[3][3][3][2][1] = ['local', 2]; }, 'out-of-scope scalar value');
+refusePrivate('public-edit-parameter', fn => { fn.parameters[0] = 'optional_u32'; },
+  'public Aeneas Option<u32> is outside current admission');
+refusePrivate('public-edit-result', fn => { fn.result = 'optional_u32'; },
+  'public Aeneas Option<u32> is outside current admission');
+
 const reader = 'TodoMvcModel.dom_read_json';
 const readRoot = 'TodoMvcModel.HostedFixture.read';
 const recordElement = {record: 1};
@@ -208,7 +265,8 @@ try {
 write('report.json', {
   complete: true,
   fixture: 'synthetic functional body using original authorized source declaration and checked browser host',
-  artifacts: Object.fromEntries(['first.mjs', 'first.d.mts', 'wire.mjs', 'wire.d.mts'].map(name => [name, digest(readFileSync(path(name)))])),
-  checkedSource: digest(leanSource), originalLlbc: digest(llbcSource), observed, refusalCases: 11,
+  artifacts: Object.fromEntries(['first.mjs', 'first.d.mts', 'wire.mjs', 'wire.d.mts',
+    'private-values.mjs', 'private-values.d.mts'].map(name => [name, digest(readFileSync(path(name)))])),
+  checkedSource: digest(leanSource), originalLlbc: digest(llbcSource), observed, refusalCases: 21,
 });
 console.log(out);

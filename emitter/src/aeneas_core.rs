@@ -21,6 +21,8 @@ enum Primitive {
     Bool,
     Str,
     String,
+    #[serde(rename = "optional_u32")]
+    OptionalU32,
 }
 impl Primitive {
     fn core(self) -> c::Type {
@@ -33,6 +35,7 @@ impl Primitive {
             Self::Bool => c::Type::Bool,
             Self::Str => c::Type::Str,
             Self::String => c::Type::String,
+            Self::OptionalU32 => c::Type::OptionalU32,
         }
     }
 }
@@ -168,6 +171,7 @@ struct Lower<'a> {
     signature: Vec<c::Type>,
     budget: usize,
     expression_budget: usize,
+    private_scalars: bool,
 }
 impl Lower<'_> {
     fn fresh(&mut self) -> c::ValueId {
@@ -305,6 +309,40 @@ impl Lower<'_> {
                         }),
                     ),
                     c::Type::UInt(c::UInt::U8),
+                ))
+            }
+            ("str_literal", [bytes]) if self.private_scalars => {
+                let bytes = bytes
+                    .as_array()
+                    .ok_or("expected UTF-8 byte array for Str literal")?;
+                u32::try_from(bytes.len())
+                    .map_err(|_| "functional Str literal exceeds u32 byte length")?;
+                let bytes = bytes
+                    .iter()
+                    .map(|byte| {
+                        let value = byte.as_u64().ok_or("expected u8 byte in Str literal")?;
+                        u8::try_from(value).map_err(|_| "Str literal byte out of u8 range")
+                    })
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                let literal = String::from_utf8(bytes)
+                    .map_err(|_| "functional Str literal requires valid UTF-8")?;
+                Ok((
+                    self.push(out, c::Operation::Literal(c::Value::Str(literal.into()))),
+                    c::Type::Str,
+                ))
+            }
+            ("optional_u32_none", []) if self.private_scalars => Ok((
+                self.push(out, c::Operation::OptionalU32None),
+                c::Type::OptionalU32,
+            )),
+            ("optional_u32_some", [payload]) if self.private_scalars => {
+                let (value, ty) = self.expression(payload, frame, out)?;
+                if ty != c::Type::UInt(c::UInt::U32) {
+                    return Err("functional optional u32 payload requires u32".into());
+                }
+                Ok((
+                    self.push(out, c::Operation::OptionalU32Some(value)),
+                    c::Type::OptionalU32,
                 ))
             }
             ("byte_slice_len", [slice]) => {
@@ -499,6 +537,35 @@ impl Lower<'_> {
             return Err("functional wire join layout mismatch".into());
         }
         Ok(self.finish_value(index, value, frame, exit))
+    }
+
+    fn optional_edges(
+        &mut self,
+        frame: &[(c::ValueId, c::Type)],
+        payload: c::Type,
+        present: &Value,
+        absent: &Value,
+        mode: Mode,
+    ) -> Result<(c::Edge, c::Edge)> {
+        let arguments: Vec<_> = frame.iter().map(|v| v.0).collect();
+        let mut types: Vec<_> = frame.iter().map(|v| v.1).collect();
+        let none = c::Edge {
+            target: c::BlockId(self.block(absent, &types, mode)?),
+            arguments: arguments.clone(),
+        };
+        types.push(payload);
+        let present = self.block(present, &types, mode)?;
+        // Aeneas adds the payload after the captured locals. Core sends it first.
+        self.blocks[present]
+            .as_mut()
+            .ok_or("unfinished optional branch")?
+            .parameters
+            .rotate_right(1);
+        let some = c::Edge {
+            target: c::BlockId(present),
+            arguments,
+        };
+        Ok((some, none))
     }
 
     fn fill(
@@ -729,29 +796,29 @@ impl Lower<'_> {
                     c::Type::OptionalWireRecord(actual) if id == actual => c::Type::WireRecord(id),
                     _ => return Err("functional optional record nominal type mismatch".into()),
                 };
-                let arguments: Vec<_> = frame.iter().map(|v| v.0).collect();
-                let mut types: Vec<_> = frame.iter().map(|v| v.1).collect();
-                let none = c::Edge {
-                    target: c::BlockId(self.block(absent, &types, mode)?),
-                    arguments: arguments.clone(),
-                };
-                types.push(payload);
-                let present = self.block(present, &types, mode)?;
-                // Aeneas adds the payload after the captured locals. Core sends it first.
-                self.blocks[present]
-                    .as_mut()
-                    .ok_or("unfinished optional branch")?
-                    .parameters
-                    .rotate_right(1);
-                let some = c::Edge {
-                    target: c::BlockId(present),
-                    arguments,
-                };
+                let (some, none) = self.optional_edges(&frame, payload, present, absent, mode)?;
                 c::Terminator::MatchOptionalRecord { option, some, none }
+            }
+            ("match_optional_u32", [subject, present, absent]) if self.private_scalars => {
+                let (option, ty) = self.expression(subject, &frame, &mut out)?;
+                if ty != c::Type::OptionalU32 {
+                    return Err("functional optional u32 match requires Option<u32>".into());
+                }
+                let (some, none) = self.optional_edges(
+                    &frame,
+                    c::Type::UInt(c::UInt::U32),
+                    present,
+                    absent,
+                    mode,
+                )?;
+                c::Terminator::MatchOptionalU32 { option, some, none }
             }
             ("bind", [ty, value, body]) => {
                 let ty: Scalar =
                     serde_json::from_value(ty.clone()).map_err(|_| "unsupported bind type")?;
+                if !self.private_scalars && ty.core() == c::Type::OptionalU32 {
+                    return Err("unsupported bind type".into());
+                }
                 let slot = self.joins.len();
                 self.joins.push(vec![]);
                 let captured = frame.len();
@@ -802,12 +869,18 @@ impl Lower<'_> {
                 let result: Scalar = serde_json::from_value(result.clone())
                     .map_err(|_| "unsupported functional loop result type")?;
                 let result = result.core();
+                if !self.private_scalars && result == c::Type::OptionalU32 {
+                    return Err("unsupported functional loop result type".into());
+                }
                 if matches!(result, c::Type::Record(id) if id.0 >= self.records.len()) {
                     return Err("unknown functional loop result record".into());
                 }
                 let state_types: Vec<Scalar> = serde_json::from_value(state_types.clone())
                     .map_err(|_| "unsupported functional loop state types")?;
                 let state_types: Vec<_> = state_types.into_iter().map(Scalar::core).collect();
+                if !self.private_scalars && state_types.contains(&c::Type::OptionalU32) {
+                    return Err("unsupported functional loop state types".into());
+                }
                 let initial = initial
                     .as_array()
                     .ok_or("expected functional loop initial operands")?;
@@ -900,7 +973,20 @@ pub(crate) fn lower_program(bytes: &[u8], roots: &[String]) -> Result<crate::com
     if !doc.hosts.is_empty() {
         return Err("functional hosts require explicit authorization".into());
     }
-    lower_document(&doc, roots, &mut host_calls::Linked::default())
+    // Retain the plain interchange's refusal of the private scalar types.
+    let optional = |ty: &Scalar| ty.core() == c::Type::OptionalU32;
+    if doc.functions.iter().any(|declaration| {
+        declaration.parameters.iter().any(optional) || optional(&declaration.result)
+    }) || doc
+        .records
+        .iter()
+        .any(|record| record.fields.iter().any(|field| optional(&field.ty)))
+    {
+        return Err(
+            "Aeneas scalar JSON: data did not match any variant of untagged enum Scalar".into(),
+        );
+    }
+    lower_document(&doc, roots, &mut host_calls::Linked::default(), false)
 }
 
 pub(crate) fn lower_hosted_program(
@@ -915,7 +1001,7 @@ pub(crate) fn lower_hosted_program(
 )> {
     let doc = document(bytes)?;
     let mut linked = host_calls::link(&doc, source, authorized, roots)?;
-    let program = lower_document(&doc, roots, &mut linked)?;
+    let program = lower_document(&doc, roots, &mut linked, true)?;
     Ok((program, linked.capabilities, linked.targets))
 }
 
@@ -932,6 +1018,7 @@ fn lower_document(
     doc: &Document,
     roots: &[String],
     linked: &mut host_calls::Linked,
+    private_scalars: bool,
 ) -> Result<crate::compilation::Program> {
     if doc.enums.len() > 256 {
         return Err("functional enum budget exceeded".into());
@@ -1008,7 +1095,12 @@ fn lower_document(
     if ids.len() != roots.len() {
         return Err("duplicate functional root".into());
     }
-    fn dependencies(tree: &Value, remaining: usize, found: &mut Vec<String>) -> Result<()> {
+    fn dependencies(
+        tree: &Value,
+        remaining: usize,
+        found: &mut Vec<String>,
+        private_scalars: bool,
+    ) -> Result<()> {
         if remaining == 0 {
             return Err("functional call discovery depth exceeded".into());
         }
@@ -1019,14 +1111,18 @@ fn lower_document(
                     .into(),
             ),
             ("branch", [_, yes, no]) | ("match_optional_record", [_, _, _, yes, no]) => {
-                dependencies(yes, remaining - 1, found)?;
-                dependencies(no, remaining - 1, found)?;
+                dependencies(yes, remaining - 1, found, private_scalars)?;
+                dependencies(no, remaining - 1, found, private_scalars)?;
+            }
+            ("match_optional_u32", [_, yes, no]) if private_scalars => {
+                dependencies(yes, remaining - 1, found, private_scalars)?;
+                dependencies(no, remaining - 1, found, private_scalars)?;
             }
             ("bind", [_, value, body]) => {
-                dependencies(value, remaining - 1, found)?;
-                dependencies(body, remaining - 1, found)?;
+                dependencies(value, remaining - 1, found, private_scalars)?;
+                dependencies(body, remaining - 1, found, private_scalars)?;
             }
-            ("loop", [_, _, _, body]) => dependencies(body, remaining - 1, found)?,
+            ("loop", [_, _, _, body]) => dependencies(body, remaining - 1, found, private_scalars)?,
             (
                 "ret" | "done" | "str_is_empty" | "string_from_str" | "str_trim" | "string_as_str",
                 [_],
@@ -1048,7 +1144,7 @@ fn lower_document(
             .get(&order[index])
             .ok_or("missing functional root/callee")?;
         let mut found = vec![];
-        dependencies(&declaration.body, 128, &mut found)?;
+        dependencies(&declaration.body, 128, &mut found, private_scalars)?;
         for name in found {
             if hosts.contains_key(&name) {
                 continue;
@@ -1072,6 +1168,14 @@ fn lower_document(
             .any(|ty| matches!(ty, Scalar::OptionalRecord { .. }))
         {
             return Err("public Aeneas optional records are outside current admission".into());
+        }
+        if declaration
+            .parameters
+            .iter()
+            .chain(std::iter::once(&declaration.result))
+            .any(|ty| ty.core() == c::Type::OptionalU32)
+        {
+            return Err("public Aeneas Option<u32> is outside current admission".into());
         }
         if declaration
             .parameters
@@ -1117,6 +1221,7 @@ fn lower_document(
                 signature,
                 budget: 127,
                 expression_budget: 4096,
+                private_scalars,
                 joins: vec![],
                 wire_results: BTreeMap::new(),
                 loops: vec![],
