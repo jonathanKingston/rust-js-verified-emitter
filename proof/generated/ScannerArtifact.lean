@@ -1,10 +1,10 @@
-import ScannerJs
+import ScannerValidation
 
 set_option maxRecDepth 32768
 set_option maxHeartbeats 4000000
 
 namespace ScannerArtifact
-open JsLoops ScannerJs
+open Aeneas Aeneas.Std JsLoops ScannerJs ScannerValidation
 
 -- Exact module bytes read by the validator; parsing is checked by reduction.
 def javascript : String := "// Generated from Charon LLBC.\nimport { addU32 as $add } from \"./scalar-add.mjs\";\n\nfunction $bytes(value) {\n  if (!(value instanceof Uint8Array) || value.length > 0xffffffff) {\n    throw new TypeError(\"Expected a Rust byte slice\");\n  }\n}\n\nfunction $u32(value) {\n  if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) {\n    throw new RangeError(\"Expected a Rust u32\");\n  }\n}\n\nfunction $rust_scan(chunk, phase, headings) {\n  $bytes(chunk);\n  $u32(phase);\n  $u32(headings);\n  let v0, offset, byte;\n  offset = 0;\n  $loop0: while (offset < chunk.length) {\n    byte = chunk[offset];\n    offset += 1;\n    switch (byte) {\n      case 10: {\n        phase = 0;\n        continue $loop0;\n      }\n      case 35: {\n        if (phase === 0) {\n          phase = 1;\n          continue $loop0;\n        }\n        break;\n      }\n      case 32: {\n        if (phase === 1) {\n          headings = ($add(headings, 1));\n        }\n        break;\n      }\n      default: {\n        break;\n      }\n    }\n    phase = 2;\n  }\n  return { phase: phase, headings: headings };\n}\n\nexport { $rust_scan as scan };\n"
@@ -77,7 +77,27 @@ theorem scan_implements_spec (bytes : List Nat) (phase headings fuel : Nat)
       resultValue (scanBytes bytes phase headings) :=
   certified_spec javascript parses bytes phase headings fuel small validPhase validHeadings
 
+/-- The shipped module implements the Aeneas model of `src/scanner.rs`. -/
+theorem scan_implements_model (chunk : Slice U8) (phase headings : U32) (fuel : Nat)
+    (small : chunk.length ≤ U32.max) :
+    execute javascript (fuel + 10 * chunk.length + 20)
+      [.bytes (bytesOf chunk), .num phase.val, .num headings.val] =
+      toJs (MarkdownModel.scan chunk phase headings) :=
+  certified_model javascript parses chunk phase headings fuel small
+
+/-- With a valid phase and room for one heading per byte, the shipped module
+    returns normally with a phase in `0..=2`. -/
+theorem scan_bounded (chunk : Slice U8) (phase headings : U32) (fuel : Nat)
+    (small : chunk.length ≤ U32.max) (valid : phase.val ≤ 2)
+    (room : headings.val + chunk.length ≤ U32.max) :
+    ∃ p h : Nat, p ≤ 2 ∧ execute javascript (fuel + 10 * chunk.length + 20)
+      [.bytes (bytesOf chunk), .num phase.val, .num headings.val] =
+      .ok (.record [(ScannerJs.phase, .num p), (ScannerJs.headings, .num h)]) :=
+  certified_bounded javascript parses chunk phase headings fuel small valid room
+
 end ScannerArtifact
 
 #print axioms ScannerArtifact.parses
 #print axioms ScannerArtifact.scan_implements_spec
+#print axioms ScannerArtifact.scan_implements_model
+#print axioms ScannerArtifact.scan_bounded
