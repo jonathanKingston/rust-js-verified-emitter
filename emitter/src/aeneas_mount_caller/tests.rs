@@ -274,7 +274,12 @@ fn compose_actual_mount_caller() {
         .map(|(i, name)| (name.clone(), c::FunctionId(i)))
         .collect::<BTreeMap<_, _>>();
     let registry = || {
-        let (program, capabilities, targets) = lower(&document, &roots, &replay).unwrap();
+        let aeneas_core::LinkedProgram {
+            program,
+            capabilities,
+            targets,
+            ..
+        } = lower(&document, &roots, &replay).unwrap();
         Registry {
             program,
             capabilities,
@@ -306,73 +311,10 @@ fn compose_actual_mount_caller() {
         let storage = c::FunctionId(registry.program.functions.len());
         let (unit, targets) = caller.assemble(registry, &selects).unwrap();
         owned
-            .check(&unit, unit.exports()[0].function, storage, &roles)
+            .check(&unit, unit.exports()[0].function, storage, &roles, None)
             .unwrap();
         owned_model::refuse_forged_ownership(&unit, unit.exports()[0].function, storage, &roles);
-        let abi = targets.external.unwrap();
-        let effects = abi
-            .capabilities
-            .iter()
-            .map(|effect| effect.id)
-            .collect::<Vec<_>>();
-        let imports = targets
-            .imports
-            .iter()
-            .map(|item| HostImport {
-                capability: item.capability,
-                specifier: &item.specifier,
-                exported_name: &item.exported_name,
-            })
-            .collect::<Vec<_>>();
-        let owned = targets
-            .owned_imports
-            .iter()
-            .map(|item| CheckedOwnedRecordImport {
-                capability: item.capability,
-                specifier: &item.specifier,
-                exported_name: &item.exported_name,
-            })
-            .collect::<Vec<_>>();
-        let wire_imports = targets
-            .wire_imports
-            .iter()
-            .map(|item| CheckedWireImport {
-                capability: item.capability,
-                specifier: &item.specifier,
-                exported_name: &item.exported_name,
-            })
-            .collect::<Vec<_>>();
-        let fields = targets
-            .wire_fields
-            .iter()
-            .map(|item| WireFieldTarget {
-                capability: item.capability,
-                field: item.field,
-            })
-            .collect::<Vec<_>>();
-        let generated = backend_js::lower_unit_with_external_targets(
-            &unit,
-            &imports,
-            &owned,
-            Some(CheckedWireTargets {
-                imports: &wire_imports,
-                fields: &fields,
-            }),
-            CheckedExternalTargets {
-                roots: &abi.roots,
-                effects: &effects,
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            unit.exports()
-                .iter()
-                .map(|entry| entry.name.as_str())
-                .collect::<Vec<_>>(),
-            ["mount", "unmount"]
-        );
-        let declarations = crate::declarations::emit(&unit).unwrap();
-        (generated.source().to_owned(), declarations)
+        emit_artifacts(&unit, targets)
     };
     let (javascript, declarations) = emit();
     let repeated = emit();
@@ -383,4 +325,71 @@ fn compose_actual_mount_caller() {
     fs::write(out.join("repeat.d.mts"), repeated.1).unwrap();
     fs::write(out.join("todo-dom.mjs"), javascript).unwrap();
     fs::write(out.join("todo-dom.d.mts"), declarations).unwrap();
+}
+
+fn emit_artifacts(unit: &c::CompilationUnit, targets: HostTargets) -> (String, String) {
+    let abi = targets.external.unwrap();
+    let effects = abi
+        .capabilities
+        .iter()
+        .map(|effect| effect.id)
+        .collect::<Vec<_>>();
+    let imports = targets
+        .imports
+        .iter()
+        .map(|item| HostImport {
+            capability: item.capability,
+            specifier: &item.specifier,
+            exported_name: &item.exported_name,
+        })
+        .collect::<Vec<_>>();
+    let owned = targets
+        .owned_imports
+        .iter()
+        .map(|item| CheckedOwnedRecordImport {
+            capability: item.capability,
+            specifier: &item.specifier,
+            exported_name: &item.exported_name,
+        })
+        .collect::<Vec<_>>();
+    let wire_imports = targets
+        .wire_imports
+        .iter()
+        .map(|item| CheckedWireImport {
+            capability: item.capability,
+            specifier: &item.specifier,
+            exported_name: &item.exported_name,
+        })
+        .collect::<Vec<_>>();
+    let fields = targets
+        .wire_fields
+        .iter()
+        .map(|item| WireFieldTarget {
+            capability: item.capability,
+            field: item.field,
+        })
+        .collect::<Vec<_>>();
+    let generated = backend_js::lower_unit_with_external_targets(
+        unit,
+        &imports,
+        &owned,
+        Some(CheckedWireTargets {
+            imports: &wire_imports,
+            fields: &fields,
+        }),
+        CheckedExternalTargets {
+            roots: &abi.roots,
+            effects: &effects,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        unit.exports()
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect::<Vec<_>>(),
+        ["mount", "unmount"]
+    );
+    let declarations = crate::declarations::emit(unit).unwrap();
+    (generated.source().to_owned(), declarations)
 }

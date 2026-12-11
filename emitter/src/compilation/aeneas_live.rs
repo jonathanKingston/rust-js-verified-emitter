@@ -59,6 +59,41 @@ impl CheckedFragments {
         self.listeners.declaration()
     }
 
+    pub(crate) fn unmount_declaration(&self) -> &str {
+        self.drain.declaration()
+    }
+
+    /// The separately certified drain may import its original ordinary host
+    /// even when that host is absent from the mount's exact source document.
+    pub(crate) fn enroll_drain_host(&self, registry: &mut Registry<'_>) {
+        let (binding, capability) = self.drain.checked_host();
+        if registry
+            .capabilities
+            .iter()
+            .any(|existing| existing.name == capability.name)
+            || registry
+                .targets
+                .imports
+                .iter()
+                .chain(&registry.targets.owned_imports)
+                .chain(&registry.targets.wire_imports)
+                .any(|existing| {
+                    existing.specifier == binding.specifier
+                        && existing.exported_name == binding.exported_name
+                })
+        {
+            // Assembly still checks an existing import for the exact authority
+            // and rejects a conflicting binding.
+            return;
+        }
+        registry.targets.imports.push(HostMapping {
+            capability: c::HostCapabilityId(registry.capabilities.len()),
+            specifier: binding.specifier.clone(),
+            exported_name: binding.exported_name.clone(),
+        });
+        registry.capabilities.push(capability.clone());
+    }
+
     pub(crate) fn mount_app_nominal(&self) -> &str {
         self.listeners.app_nominal()
     }

@@ -169,7 +169,12 @@ fn authentic_change_site_requires_live_apply_in_the_actual_owned_registry() {
             arity: 3,
         },
     ];
-    let (mut program, capabilities, targets) = aeneas_core::lower_private_render_program(
+    let aeneas_core::LinkedProgram {
+        mut program,
+        capabilities,
+        targets,
+        ..
+    } = aeneas_core::lower_private_render_program(
         &bytes,
         &roots,
         &source,

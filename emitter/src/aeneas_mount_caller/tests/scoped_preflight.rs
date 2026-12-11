@@ -3,6 +3,16 @@ use super::*;
 #[test]
 #[ignore = "requires independently checked whole-mount and storage replays"]
 fn original_scoped_mount_preflight() {
+    check_scope(false);
+}
+
+#[test]
+#[ignore = "requires the pinned source, storage and complete original mount closure replays"]
+fn original_scoped_mount_assembles() {
+    check_scope(true);
+}
+
+fn check_scope(assemble: bool) {
     let read = |name| fs::read(env::var(name).unwrap()).unwrap();
     let source_folder = PathBuf::from(env::var_os("AENEAS_MOUNT_STORAGE_CERTIFICATE_DIR").unwrap());
     let evidence = |name: &str| fs::read(source_folder.join(name)).unwrap();
@@ -161,6 +171,9 @@ fn original_scoped_mount_preflight() {
         "first render requires its exact source witness bytes"
     );
     let out = PathBuf::from(env::var_os("AENEAS_MOUNT_OUT").unwrap());
+    if assemble {
+        checked_assembly(&checked, &out);
+    }
     fs::write(
         out.join("scoped-preflight.json"),
         serde_json::to_vec_pretty(&json!({
@@ -173,4 +186,83 @@ fn original_scoped_mount_preflight() {
         .unwrap(),
     )
     .unwrap();
+}
+
+fn checked_assembly(checked: &scoped::CheckedScope<'_>, out: &std::path::Path) {
+    let report = fs::read(env::var_os("AENEAS_MOUNT_CLOSURE").unwrap()).unwrap();
+    let checked_report = fs::read(env::var_os("AENEAS_MOUNT_CHECKED_CLOSURE").unwrap()).unwrap();
+    let proof = Replay {
+        witness: &report,
+        trusted: &checked_report,
+    };
+    let selected = [
+        SelectedExport {
+            declaration: checked.root(),
+            public_name: "mount",
+        },
+        SelectedExport {
+            declaration: "TodoMvcModel.unmount",
+            public_name: "unmount",
+        },
+    ];
+    let mut wrong: Value = serde_json::from_slice(&report).unwrap();
+    wrong["functions"].as_array_mut().unwrap().pop();
+    let wrong = serde_json::to_vec(&wrong).unwrap();
+    assert_eq!(
+        checked
+            .assemble(
+                Replay {
+                    witness: &wrong,
+                    ..proof
+                },
+                &selected
+            )
+            .err()
+            .unwrap(),
+        "scoped mount requires independently replayed source and byte claims",
+    );
+    assert_eq!(
+        checked
+            .assemble(
+                Replay {
+                    witness: &wrong,
+                    trusted: &wrong
+                },
+                &selected
+            )
+            .err()
+            .unwrap(),
+        "scoped mount proof coverage differs from its original closure",
+    );
+    assert_eq!(
+        checked
+            .assemble(
+                proof,
+                &[
+                    SelectedExport {
+                        declaration: "TodoMvcModel.view.render",
+                        public_name: "mount"
+                    },
+                    SelectedExport {
+                        declaration: "TodoMvcModel.unmount",
+                        public_name: "unmount"
+                    }
+                ]
+            )
+            .err()
+            .unwrap(),
+        "scoped renderer may only be reached by its checked mount closure",
+    );
+    let lower = || {
+        let (unit, targets) = checked.assemble(proof, &selected).unwrap();
+        emit_artifacts(&unit, targets)
+    };
+    let (js, dts) = lower();
+    let again = lower();
+    assert_eq!(js, again.0);
+    assert_eq!(dts, again.1);
+    fs::write(out.join("repeat.mjs"), again.0).unwrap();
+    fs::write(out.join("repeat.d.mts"), again.1).unwrap();
+    fs::write(out.join("todo-dom.mjs"), js).unwrap();
+    fs::write(out.join("todo-dom.d.mts"), dts).unwrap();
 }

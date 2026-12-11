@@ -284,7 +284,8 @@ fn match_schedule(
         header: c::BlockId(header),
     };
     let exit = [&STEP[..5], &[LOOP_EXIT]].concat();
-    let paths: &[(&[bool], bool, &[(u64, Effect)])] = &[
+    type SourcePath<'a> = (&'a [bool], bool, &'a [(u64, Effect)]);
+    let paths: &[SourcePath<'_>] = &[
         (&[true], false, &STEP[..1]),
         (&[false, true], false, &STEP[..2]),
         (&[false, false, false], false, &exit),

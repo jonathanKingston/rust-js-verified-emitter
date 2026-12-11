@@ -119,7 +119,7 @@ function requireLedger(result, label, claim) {
   assert.equal(ledgers.length, 1, label + ': missing or duplicate ' + claim + ' ledger');
 }
 
-function replay(leanPath, certificatePath, documentPath) {
+export function replayClosedCertificate(leanPath, certificatePath, documentPath) {
   const lean = realpathSync(leanPath);
   const certificateBytes = read(certificatePath);
   const certificate = certificateBytes.toString('utf8');
@@ -215,11 +215,12 @@ function replay(leanPath, certificatePath, documentPath) {
     report.complete = true;
   }
   save();
-  assert(report.complete, 'Incomplete closed certificate. See ' + join(out, 'report.json'));
+  return {out, report};
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
   assert.equal(args.length, 3, 'usage: aeneas_staged_replay.mjs LEAN CERTIFICATE REFERENCE_JSON');
-  replay(...args);
+  const {out, report} = replayClosedCertificate(...args);
+  assert(report.complete, 'Incomplete closed certificate. See ' + join(out, 'report.json'));
 }

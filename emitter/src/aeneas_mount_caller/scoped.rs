@@ -2,7 +2,11 @@
 //! evidence. The normal hosted Aeneas frontend retains its own admission.
 use super::*;
 use crate::{
-    aeneas_core::{SourceArtifacts, lower_hosted_program, source_profile},
+    aeneas_core::{
+        LinkedProgram, SourceArtifacts, lower_hosted_program, lower_private_render_program,
+        render_replay::{AppendRole, RenderReplay},
+        source_profile,
+    },
     aeneas_drain::SourceFiles,
     aeneas_restore_prefix::Stamp,
     llbc,
@@ -139,6 +143,7 @@ pub struct CheckedScope<'a> {
     caller: CheckedMountCaller,
     files: SourceFiles<'a>,
     document: &'a [u8],
+    first_render: first_render::FirstRender,
 }
 
 /// Authenticate storage and the exact original whole document, then register
@@ -155,7 +160,7 @@ pub fn prepare<'a>(
     let files = drain.source;
     validate(&scope, storage.trusted, files)?;
     let caller = super::prepare(caller, storage, listeners, drain, drain_replay)?;
-    first_render::FirstRender::from_replay(
+    let first_render = first_render::FirstRender::from_replay(
         scope.first_render.witness,
         scope.first_render.trusted,
         files,
@@ -165,6 +170,7 @@ pub fn prepare<'a>(
         caller,
         files,
         document: scope.document.trusted,
+        first_render,
     })
 }
 
@@ -173,33 +179,112 @@ impl CheckedScope<'_> {
         &self.caller.plan.mount
     }
 
-    /// Try the ordinary supported helper lowering against the authenticated
-    /// source. This preflight never substitutes a private render replay for
-    /// registration of the original source/callee claims.
+    /// Try ordinary hosted lowering without the caller's render authority.
     pub fn preflight_helpers(&self) -> Result<(), String> {
-        let envelope: Value = serde_json::from_slice(self.document).map_err(|e| e.to_string())?;
-        let private = envelope
-            .get("private_aeneas_result")
-            .ok_or("missing exact private mount IR")?;
-        let plan = &self.caller.plan;
-        let declaration = &private["functions"][0]["name"];
-        if declaration.as_str() != Some(&plan.mount) {
-            return Err("scoped document has a different original mount root".into());
+        let document = ScopeDocument::parse(self)?;
+        lower_hosted_program(
+            &document.bytes,
+            &self.helper_roots(),
+            &document.llbc,
+            self.files.bindings,
+        )?;
+        Ok(())
+    }
+
+    /// Assemble exactly the two checked public roots from the replayed
+    /// closure. The independent proof driver supplies the trusted receipt.
+    pub fn assemble(
+        &self,
+        replay: Replay<'_>,
+        selected: &[SelectedExport<'_>],
+    ) -> Result<(c::CompilationUnit, HostTargets), String> {
+        let mount = &self.caller.plan.mount;
+        let unmount = self.caller.fragments.unmount_declaration();
+        if selected.len() != 2
+            || ![mount.as_str(), unmount]
+                .iter()
+                .all(|name| selected.iter().any(|export| export.declaration == *name))
+        {
+            return Err("scoped renderer may only be reached by its checked mount closure".into());
         }
-        let module = private["source_target"]["module_name"]
-            .as_str()
-            .ok_or("missing exact mount module")?;
-        let string = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).map_err(|e| e.to_string());
-        let source = SourceArtifacts {
-            module_name: module.into(),
-            llbc: string(self.files.llbc)?,
-            lean_module: string(self.files.lean)?,
+        let document = ScopeDocument::parse(self)?;
+        let proof = Closure::from_replay(
+            replay,
+            self.document,
+            &document.tree,
+            &self.first_render.first_view,
+        )?;
+        let roots = self.helper_roots();
+        let appends = proof
+            .appends
+            .iter()
+            .map(AppendClaim::role)
+            .collect::<Vec<_>>();
+        let LinkedProgram {
+            program,
+            capabilities,
+            targets,
+            declarations,
+        } = lower_private_render_program(
+            &document.bytes,
+            &roots,
+            &document.llbc,
+            self.files.bindings,
+            &RenderReplay {
+                original: &document.bytes,
+                roots: &roots,
+                roles: &appends,
+            },
+        )?;
+        let render = *declarations
+            .get(&self.first_render.render)
+            .ok_or("missing original scoped renderer")?;
+        let view = *declarations
+            .get(&self.first_render.first_view)
+            .ok_or("missing original scoped view")?;
+        let record_ids = layout_ids(
+            &document.tree,
+            "records",
+            |name| {
+                if name.starts_with("_product") {
+                    format!("{}.{}", document.module, name)
+                } else {
+                    name.to_owned()
+                }
+            },
+            c::RecordId,
+        )?;
+        let enum_ids = layout_ids(&document.tree, "enums", str::to_owned, c::EnumId)?;
+        let mut registry = Registry {
+            program,
+            capabilities,
+            targets,
+            declarations,
+            profile: document.profile,
+            record_ids: &record_ids,
+            enum_ids: &enum_ids,
         };
-        let document = serde_json::to_vec(private).map_err(|e| e.to_string())?;
-        source_profile(&document, Some(&source))?;
-        let llbc: llbc::Source =
-            serde_json::from_slice(self.files.llbc).map_err(|e| e.to_string())?;
-        let roots = [
+        self.caller.fragments.enroll_drain_host(&mut registry);
+        let roles = MountRoles::resolve(&self.caller.plan, &registry)?;
+        let storage = c::FunctionId(registry.program.functions.len());
+        let mount_slot = selected
+            .iter()
+            .position(|export| export.declaration == mount)
+            .ok_or("scoped render requires its original mount")?;
+        let (unit, targets) = self.caller.assemble(registry, selected)?;
+        self.first_render.check(
+            &unit,
+            unit.exports()[mount_slot].function,
+            storage,
+            &roles,
+            Some((render, view)),
+        )?;
+        Ok((unit, targets))
+    }
+
+    fn helper_roots(&self) -> Vec<String> {
+        let plan = &self.caller.plan;
+        [
             &plan.route,
             &plan.install,
             &plan.apply,
@@ -208,8 +293,139 @@ impl CheckedScope<'_> {
         ]
         .into_iter()
         .cloned()
-        .collect::<Vec<_>>();
-        lower_hosted_program(&document, &roots, &llbc, self.files.bindings)?;
-        Ok(())
+        .collect()
+    }
+}
+
+struct ScopeDocument {
+    tree: Value,
+    bytes: Vec<u8>,
+    llbc: llbc::Source,
+    module: String,
+    profile: c::PointerWidth,
+}
+
+impl ScopeDocument {
+    fn parse(scope: &CheckedScope<'_>) -> Result<Self, String> {
+        let envelope: Value = serde_json::from_slice(scope.document).map_err(|e| e.to_string())?;
+        let tree = envelope
+            .get("private_aeneas_result")
+            .cloned()
+            .ok_or("missing exact private mount IR")?;
+        if tree["functions"][0]["name"].as_str() != Some(scope.root()) {
+            return Err("scoped document has a different original mount root".into());
+        }
+        let module = tree["source_target"]["module_name"]
+            .as_str()
+            .ok_or("missing exact mount module")?
+            .to_owned();
+        let string = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).map_err(|e| e.to_string());
+        let source = SourceArtifacts {
+            module_name: module.clone(),
+            llbc: string(scope.files.llbc)?,
+            lean_module: string(scope.files.lean)?,
+        };
+        let bytes = serde_json::to_vec(&tree).map_err(|e| e.to_string())?;
+        let profile = source_profile(&bytes, Some(&source))?;
+        let llbc = serde_json::from_slice(scope.files.llbc).map_err(|e| e.to_string())?;
+        Ok(Self {
+            tree,
+            bytes,
+            llbc,
+            module,
+            profile,
+        })
+    }
+}
+
+fn layout_ids<T>(
+    tree: &Value,
+    key: &str,
+    name: impl Fn(&str) -> String,
+    id: impl Fn(usize) -> T,
+) -> Result<BTreeMap<String, T>, String> {
+    tree[key]
+        .as_array()
+        .ok_or("missing scoped layout inventory")?
+        .iter()
+        .enumerate()
+        .map(|(index, layout)| {
+            Ok((
+                name(
+                    layout["name"]
+                        .as_str()
+                        .ok_or("missing scoped layout name")?,
+                ),
+                id(index),
+            ))
+        })
+        .collect()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Closure {
+    format: String,
+    document: Stamp,
+    functions: Vec<String>,
+    appends: [AppendClaim; 2],
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct AppendClaim {
+    initializer: String,
+    owner: String,
+    element: String,
+    arity: usize,
+}
+
+impl AppendClaim {
+    fn role(&self) -> AppendRole<'_> {
+        AppendRole {
+            initializer: &self.initializer,
+            owner: &self.owner,
+            element: &self.element,
+            arity: self.arity,
+        }
+    }
+}
+
+impl Closure {
+    fn from_replay(
+        replay: Replay<'_>,
+        document: &[u8],
+        tree: &Value,
+        first_view: &str,
+    ) -> Result<Self, String> {
+        if replay.witness != replay.trusted {
+            return Err(
+                "scoped mount requires independently replayed source and byte claims".into(),
+            );
+        }
+        let closure: Self = serde_json::from_slice(replay.trusted).map_err(|e| e.to_string())?;
+        let declarations = tree["functions"]
+            .as_array()
+            .ok_or("missing scoped functional declarations")?;
+        if closure.format != "aeneas-scoped-mount-closure-v1"
+            || !closure.document.matches(document)
+            || !declarations
+                .iter()
+                .map(|entry| entry["name"].as_str())
+                .eq(closure.functions.iter().map(|name| Some(name.as_str())))
+            || closure
+                .appends
+                .iter()
+                .filter(|role| role.initializer == first_view)
+                .count()
+                != 1
+            || closure.appends.iter().any(|role| {
+                !closure.functions.contains(&role.initializer)
+                    || !closure.functions.contains(&role.owner)
+            })
+        {
+            return Err("scoped mount proof coverage differs from its original closure".into());
+        }
+        Ok(closure)
     }
 }

@@ -4,7 +4,6 @@ use core_ir as c;
 use serde::Deserialize;
 use serde_json::Value;
 mod host_calls;
-#[cfg(test)]
 pub(crate) mod render_replay;
 mod source_provenance;
 mod wire_shapes;
@@ -182,7 +181,6 @@ enum Features {
     Hosted,
     #[cfg(test)]
     PrivateHostHelpers,
-    #[cfg(test)]
     RenderReplay,
 }
 
@@ -696,7 +694,6 @@ impl Lower<'_> {
                 );
                 self.finish_value(index, value, &frame, exit)
             }
-            #[cfg(test)]
             ("vector_append", [element, vector, item])
                 if matches!(self.features, Features::RenderReplay) =>
             {
@@ -1148,9 +1145,28 @@ pub(crate) fn lower_program(bytes: &[u8], roots: &[String]) -> Result<crate::com
         roots,
         &mut host_calls::Linked::default(),
         Features::Scalar,
-        #[cfg(test)]
         None,
     )
+    .map(|(program, _)| program)
+}
+
+pub(crate) struct LinkedProgram {
+    pub(crate) program: crate::compilation::Program,
+    pub(crate) capabilities: Vec<c::HostCapability>,
+    pub(crate) targets: crate::compilation::HostTargets,
+    pub(crate) declarations: BTreeMap<String, c::FunctionId>,
+}
+
+impl LinkedProgram {
+    fn ordinary(
+        self,
+    ) -> (
+        crate::compilation::Program,
+        Vec<c::HostCapability>,
+        crate::compilation::HostTargets,
+    ) {
+        (self.program, self.capabilities, self.targets)
+    }
 }
 
 pub(crate) fn lower_hosted_program(
@@ -1163,15 +1179,8 @@ pub(crate) fn lower_hosted_program(
     Vec<c::HostCapability>,
     crate::compilation::HostTargets,
 )> {
-    lower_linked_program(
-        bytes,
-        roots,
-        source,
-        authorized,
-        Features::Hosted,
-        #[cfg(test)]
-        None,
-    )
+    lower_linked_program(bytes, roots, source, authorized, Features::Hosted, None)
+        .map(LinkedProgram::ordinary)
 }
 
 // Check ordinary functional helpers used only inside a compiled test unit.
@@ -1194,21 +1203,17 @@ pub(crate) fn lower_private_host_helpers(
         Features::PrivateHostHelpers,
         None,
     )
+    .map(LinkedProgram::ordinary)
 }
 
-// The scoped mount replay uses the private renderer's typed append candidate.
-#[cfg(test)]
+// The scoped caller must independently verify the reachability premises.
 pub(crate) fn lower_private_render_program(
     bytes: &[u8],
     roots: &[String],
     source: &crate::llbc::Source,
     authorized: &[u8],
     replay: &render_replay::RenderReplay<'_>,
-) -> Result<(
-    crate::compilation::Program,
-    Vec<c::HostCapability>,
-    crate::compilation::HostTargets,
-)> {
+) -> Result<LinkedProgram> {
     replay.check_inputs(bytes, roots)?;
     lower_linked_program(
         bytes,
@@ -1226,23 +1231,17 @@ fn lower_linked_program(
     source: &crate::llbc::Source,
     authorized: &[u8],
     features: Features,
-    #[cfg(test)] replay: Option<&render_replay::RenderReplay<'_>>,
-) -> Result<(
-    crate::compilation::Program,
-    Vec<c::HostCapability>,
-    crate::compilation::HostTargets,
-)> {
+    replay: Option<&render_replay::RenderReplay<'_>>,
+) -> Result<LinkedProgram> {
     let doc = document(bytes)?;
     let mut linked = host_calls::link(&doc, source, authorized, roots)?;
-    let program = lower_document(
-        &doc,
-        roots,
-        &mut linked,
-        features,
-        #[cfg(test)]
-        replay,
-    )?;
-    Ok((program, linked.capabilities, linked.targets))
+    let (program, declarations) = lower_document(&doc, roots, &mut linked, features, replay)?;
+    Ok(LinkedProgram {
+        program,
+        declarations,
+        capabilities: linked.capabilities,
+        targets: linked.targets,
+    })
 }
 
 fn document(bytes: &[u8]) -> Result<Document> {
@@ -1259,8 +1258,8 @@ fn lower_document(
     roots: &[String],
     linked: &mut host_calls::Linked,
     features: Features,
-    #[cfg(test)] replay: Option<&render_replay::RenderReplay<'_>>,
-) -> Result<crate::compilation::Program> {
+    replay: Option<&render_replay::RenderReplay<'_>>,
+) -> Result<(crate::compilation::Program, BTreeMap<String, c::FunctionId>)> {
     if doc.enums.len() > 256 {
         return Err("functional enum budget exceeded".into());
     }
@@ -1368,7 +1367,6 @@ fn lower_document(
                 dependencies(value, remaining - 1, found, features)?;
                 dependencies(body, remaining - 1, found, features)?;
             }
-            #[cfg(test)]
             ("vector_append", [_, vector, value]) if matches!(features, Features::RenderReplay) => {
                 render_replay::check_operand(vector, remaining)?;
                 render_replay::check_operand(value, remaining)?;
@@ -1407,7 +1405,6 @@ fn lower_document(
         }
         index += 1;
     }
-    #[cfg(test)]
     if let Some(replay) = replay {
         replay.check_reachable(doc, &order)?;
     }
@@ -1497,9 +1494,12 @@ fn lower_document(
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(crate::compilation::Program {
-        functions,
-        records,
-        enums,
-    })
+    Ok((
+        crate::compilation::Program {
+            functions,
+            records,
+            enums,
+        },
+        ids,
+    ))
 }
