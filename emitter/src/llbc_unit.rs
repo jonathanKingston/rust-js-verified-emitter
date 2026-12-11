@@ -6,7 +6,8 @@ use crate::{
     llbc_host_capabilities::ResolvedCapability,
     scalar_core::{
         CallSignature, RecordContext, byte_slices, fieldless_enums, host_calls, lower_raw,
-        optional_drops, owned_text, scan_with, selected_call, ty, vectors, wire_views,
+        optional_drops, owned_text, scan_with_vector_appends, selected_call, ty, vector_appends,
+        vectors, wire_views,
     },
 };
 use core_ir as c;
@@ -266,8 +267,10 @@ pub(crate) fn lower_hosted(
             &records,
             records.storage_plans.get(&declaration.def_id),
         )?;
-        let planned = records.storage_plans.contains_key(&declaration.def_id);
-        scan_with(&body.body, &records, &option_drops, planned)?;
+        let storage = records.storage_plans.get(&declaration.def_id);
+        let appends = vector_appends::Sites::bind(&body.body, storage)?;
+        let planned = storage.is_some();
+        scan_with_vector_appends(&body.body, &records, &option_drops, planned, &appends)?;
         let mut sites = vec![];
         call_sites(&body.body, &mut sites);
         for call in sites {
@@ -275,7 +278,8 @@ pub(crate) fn lower_hosted(
                 used_hosts.insert(id);
                 continue;
             }
-            if records.vectors.validate_len_call(call)?
+            if appends.field(call).is_some()
+                || records.vectors.validate_len_call(call)?
                 || records
                     .vectors
                     .validate_new_call(call, option_drops.call_has_elidable_cleanup(call))?
@@ -370,7 +374,9 @@ pub(crate) fn lower_hosted(
             return Err("expected structured body".into());
         };
         let plan = byte_slices::Plan::build(&body, &declaration.body, &records.byte_intrinsics)?;
-        let vector_loans = vectors::length::Plan::build(&body, &declaration.body, &records)?;
+        let appends = vector_appends::Sites::bind(&body.body, records.storage_plans.get(id))?;
+        let vector_loans =
+            vectors::length::Plan::build(&body, &declaration.body, &records, &appends)?;
         for local in &body.locals.locals {
             if vector_loans.locals.contains(&local.index) {
                 let l::Type::Ref(_, inner, l::Mutability::Shared) = local.ty.get() else {

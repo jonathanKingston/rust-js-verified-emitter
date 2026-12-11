@@ -113,3 +113,21 @@ pub fn observe_text_helper(delta: u32) -> u32 {
     let word = load_word("suffix-text");
     state.cell.value + word.value
 }
+
+fn prepare_append(text: &str) -> u32 {
+    text_word(text)
+}
+
+pub fn observe_vec_append(delta: u32) -> u32 {
+    let observed = match open_saved("wire-and-storage") {
+        Some(saved) => saved.value,
+        None => 23,
+    };
+    let mut state = OwnedBuffer {
+        value: observed,
+        bytes: Vec::new(),
+    };
+    state.change(delta);
+    state.bytes.push(prepare_append("suffix-text"));
+    state.value
+}

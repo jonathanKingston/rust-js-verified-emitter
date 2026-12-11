@@ -1,5 +1,6 @@
 use core_ir::{
-    ExecutionError, FunctionId, Host, HostCapability, HostFailure, Trap, Type, UInt, Value,
+    ExecutionError, FunctionId, Host, HostCapability, HostFailure, Operation, Trap, Type, UInt,
+    Value,
 };
 use std::{env, fs};
 
@@ -49,6 +50,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &fs::read(manifest)?,
         &fs::read(bindings)?,
     )?;
+    if root == "observe_vec_append" {
+        let mut found = false;
+        for block in &unit.functions()[0].ir().blocks {
+            for (index, append) in block.instructions.iter().enumerate() {
+                let Operation::VectorAppend { vector, value } = append.operation else {
+                    continue;
+                };
+                let read = &block.instructions[index - 1];
+                let write = &block.instructions[index + 1];
+                let Operation::RecordRead { record, field } = read.operation else {
+                    panic!("projected append must read the private field at activation");
+                };
+                assert_eq!(vector, read.result);
+                assert!(matches!(write.operation,
+                    Operation::RecordWrite { record: target, field: slot, value: stored }
+                        if target == record && slot == field && stored == append.result));
+                assert!(
+                    block.instructions[..index - 1]
+                        .iter()
+                        .any(|instruction| instruction.result == value
+                            && matches!(instruction.operation, Operation::Call { .. }))
+                );
+                found = true;
+            }
+        }
+        assert!(found, "expected a projected append in the lowered Core");
+    }
     let source = (saved != "none").then(|| saved.parse().unwrap());
     let mut fixture = Fixture {
         source,
@@ -69,7 +97,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if source.is_some() {
         expected_trace.push("value");
     }
-    if root == "observe_text_helper" && result.is_ok() {
+    if matches!(root.as_str(), "observe_text_helper" | "observe_vec_append") && result.is_ok() {
         expected_trace.push("text");
     }
     assert_eq!(fixture.trace, expected_trace);

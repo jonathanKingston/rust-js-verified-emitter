@@ -164,6 +164,8 @@ pub(super) fn check(
     let mut reconstructed = BTreeSet::new();
     let mut writable: Option<Loan> = None;
     let mut readonly: Option<Loan> = None;
+    let mut next_append = function.vector_appends.iter().copied().peekable();
+    let mut active_append: Option<VectorAppendSite> = None;
     for (position, statement) in (scope.offset..).zip(scope.statements) {
         owners.check(statement)?;
         let used: Vec<_> = match &statement.kind {
@@ -179,6 +181,49 @@ pub(super) fn check(
         };
         if used.iter().any(|p| retired.contains(&root(p))) {
             return Err("readonly temporary used after its consuming call".into());
+        }
+        if let Some(site) = next_append.next_if(|site| site.reservation == position) {
+            if active_append.is_some()
+                || writable.is_some()
+                || readonly.is_some()
+                || !owners.has_live_owner(site.owner)
+                || origins
+                    .values()
+                    .any(|origin| *origin == Origin::Owned(site.owner))
+            {
+                return Err(
+                    "projected Vec reservation requires an unaliased live private owner".into(),
+                );
+            }
+            active_append = Some(site);
+            owners.observe(position, statement)?;
+            continue;
+        }
+        if let Some(site) = active_append {
+            if !owners.has_live_owner(site.owner)
+                || used.iter().any(|place| {
+                    let local = root(place);
+                    local == site.owner || origins.get(&local) == Some(&Origin::Owned(site.owner))
+                })
+            {
+                return Err("projected Vec reservation overlaps private owner access".into());
+            }
+            if position == site.call {
+                let l::StatementKind::Call(call) = &statement.kind else {
+                    return Err("projected Vec reservation has no activation call".into());
+                };
+                if writable.is_some() || readonly.is_some() {
+                    return Err("projected Vec activation overlaps another storage loan".into());
+                }
+                if let Some(owner) =
+                    exceptional_owned_origin(call, None, None, scope, function, &owners, &origins)?
+                {
+                    function.unwind_owners.insert(position, owner);
+                }
+                active_append = None;
+                owners.observe(position, statement)?;
+                continue;
+            }
         }
         match &statement.kind {
             l::StatementKind::Assign(_, l::Rvalue::Ref(borrow))
@@ -458,7 +503,11 @@ pub(super) fn check(
         }
         owners.observe(position, statement)?;
     }
-    if writable.is_some() || readonly.is_some() {
+    if writable.is_some()
+        || readonly.is_some()
+        || active_append.is_some()
+        || next_append.next().is_some()
+    {
         return Err("storage loan is not consumed".into());
     }
     // Source metadata is read only. The implementation never turns region IDs
