@@ -7,13 +7,19 @@ export function checkDomListenerLifetime(
     if (!Object.is(actual, expected))
       throw Error(`Listener control: ${actual} != ${expected}`);
   };
+  // dom_query returns Rust's Result<u32, DomError> as `{ ok }`.
+  const app_root = () => {
+    const query = dom_query(0, "#app");
+    equal(JSON.stringify(Object.keys(query)), '["ok"]');
+    return query.ok;
+  };
   const traces = [];
   const app = { tag: "same owned application" };
   let mounted = false;
   const failure = new Error("intentional unmount failure");
   const stop = start(
     () => {
-      dom_listen(dom_query(0, "#app"), "typed-host-queued", 19);
+      dom_listen(app_root(), "typed-host-queued", 19);
       target.dispatchEvent(new Event("typed-host-queued"));
       equal(traces.length, 0); // The event is queued while mount owns the frame.
       mounted = true;
@@ -46,7 +52,7 @@ export function checkDomListenerLifetime(
   let first = 0;
   let second = 0;
   const listen = (action) =>
-    dom_listen(dom_query(0, "#app"), "typed-host-isolated", action);
+    dom_listen(app_root(), "typed-host-isolated", action);
   const stopFirst = start(
     () => listen(1),
     () => {
