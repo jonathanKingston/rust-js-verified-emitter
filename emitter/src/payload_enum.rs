@@ -32,6 +32,19 @@ pub(super) enum Payload {
 
 const UNSUPPORTED: &str = "only local non-generic enums are supported";
 
+fn explicit_repr(decl: &TypeDeclaration) -> bool {
+    let Ok(layouts) = decode::<Vec<TargetLayout>>(&decl.layout) else {
+        return true;
+    };
+    layouts.iter().any(|entry| {
+        let repr = &entry.value.repr;
+        repr.repr_algo != "Rust"
+            || repr.align_modif.is_some()
+            || repr.transparent
+            || repr.explicit_discr_type.is_some()
+    })
+}
+
 impl Module {
     /// The variants of a local enum outside the fieldless `#[repr(u32)]`
     /// subset, which keeps its numeric lowering.
@@ -57,8 +70,12 @@ impl Module {
         if !decl.item_meta.is_local || decl.generics.values().any(|args| !args.is_empty()) {
             return Err(UNSUPPORTED.into());
         }
-        if self.u32_variants(adt).is_ok() {
-            return Err("fieldless #[repr(u32)] enums lower to numbers".into());
+        match self.u32_variants(adt) {
+            Ok(_) => return Err("fieldless #[repr(u32)] enums lower to numbers".into()),
+            // An explicit representation asks for numeric codes, which only
+            // the fieldless #[repr(u32)] lowering provides.
+            Err(error) if explicit_repr(decl) => return Err(error),
+            Err(_) => {}
         }
         let variants: Vec<VariantDecl> = decode(variants)?;
         if variants.is_empty() {
