@@ -489,6 +489,7 @@ mod tests {
             vector_loans: Default::default(),
             vector_appends: Default::default(),
             option_captures: Default::default(),
+            fresh_records: Default::default(),
             optional_parameters: Default::default(),
             text_views: Default::default(),
             moved_vectors: super::moved_vectors::Plan::default(),

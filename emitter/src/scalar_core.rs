@@ -2,6 +2,7 @@
 pub(crate) mod byte_slices;
 mod cfg;
 pub(crate) mod fieldless_enums;
+pub(crate) mod fresh_host_records;
 pub(crate) mod host_calls;
 pub(crate) mod literal_panic;
 mod moved_vectors;
@@ -76,6 +77,7 @@ pub(crate) struct RecordContext<'source> {
     pub text_callees: BTreeMap<l::Id, Result<text_calls::Callee>>,
     pub readonly_host_leaves: BTreeMap<l::Id, readonly_host_leaf::Leaf>,
     pub wire_fields: BTreeMap<(c::RecordId, usize), c::HostCapabilityId>,
+    pub fresh_host_records: BTreeMap<l::Id, Vec<fresh_host_records::Witness>>,
     pub host_regions: BTreeMap<l::Id, usize>,
     pub host_signatures: BTreeMap<l::Id, host_calls::HostSignature>,
     pub promoted_globals: BTreeMap<l::Id, &'source l::GlobalDeclaration>,
@@ -325,6 +327,11 @@ pub(crate) fn lower_raw(
     let slice_plan = byte_slices::Plan::build(&body, &decl.body, &records.byte_intrinsics)?;
     let vector_appends = vector_appends::Sites::bind(&body.body, storage_plan)?;
     let option_captures = readonly_option::Captures::bind(&body.body, &decl.body, storage_plan)?;
+    let fresh_sites = records
+        .fresh_host_records
+        .get(&decl.def_id)
+        .map_or(&[][..], Vec::as_slice);
+    let fresh_records = fresh_host_records::Bound::bind(&body.body, &decl.body, fresh_sites)?;
     let optional_parameters: BTreeSet<_> = storage_plan
         .into_iter()
         .flat_map(|plan| plan.parameters.iter().enumerate())
@@ -345,6 +352,7 @@ pub(crate) fn lower_raw(
                     c::Type::OptionalU32
                 } else if option_captures.needs_marker(local.index)
                     || vector_appends.is_loan_local(local.index)
+                    || fresh_records.marker(local.index)
                 {
                     c::Type::Unit // Source-only marker, never emitted as a value.
                 } else if records.literal_panic.erased_local(local.index) {
@@ -380,7 +388,8 @@ pub(crate) fn lower_raw(
     if body.locals.arg_count != inputs.len() || locals.get(&0) != Some(&output) {
         return Err("LLBC scalar signature/locals mismatch".into());
     }
-    let option_drops = optional_drops::Plan::build(&body, &decl.body, records, storage_plan)?;
+    let mut option_drops = optional_drops::Plan::build(&body, &decl.body, records, storage_plan)?;
+    option_drops.bind_fresh_record(&fresh_records);
     if storage_plan.is_none()
         && locals
             .values()
@@ -388,15 +397,16 @@ pub(crate) fn lower_raw(
     {
         return Err("source references require a plan for this declaration".into());
     }
-    if storage_plan.is_some() {
+    if storage_plan.is_some() || !fresh_sites.is_empty() {
         scan_with_sites(
             &body.body,
             records,
             &option_drops,
-            true,
+            storage_plan.is_some(),
             SourceSites {
                 appends: &vector_appends,
                 option_captures: &option_captures,
+                fresh_records: &fresh_records,
             },
             Some(&vector_loans.index),
         )?;
@@ -421,6 +431,7 @@ pub(crate) fn lower_raw(
         vector_loans,
         vector_appends,
         option_captures,
+        fresh_records,
         optional_parameters,
         text_views,
         option_drops,
@@ -482,6 +493,7 @@ struct Lower<'a> {
     vector_loans: vectors::length::Plan,
     vector_appends: vector_appends::Sites<'a>,
     option_captures: readonly_option::Captures<'a>,
+    fresh_records: fresh_host_records::Bound<'a>,
     optional_parameters: BTreeSet<l::Id>,
     text_views: owned_text::view::Plan,
     option_drops: optional_drops::Plan,
@@ -525,7 +537,8 @@ impl Lower<'_> {
             match &statement.kind {
                 l::StatementKind::Assign(..)
                     if self.vector_appends.is_reservation(statement)
-                        || self.option_captures.erases(statement) => {}
+                        || self.option_captures.erases(statement)
+                        || self.fresh_records.assignment(statement) => {}
                 l::StatementKind::Assign(place, value) => {
                     let mut discarded = vec![];
                     self.assign(place, value, &mut environment, &mut discarded)?;
@@ -580,7 +593,11 @@ impl Lower<'_> {
         env: &Env,
         out: &mut Vec<c::Instruction>,
     ) -> Result<(c::ValueId, c::Type)> {
-        if let Some(target) = host_calls::target(call, self.records)? {
+        if let Some(target) = host_calls::target_with_cleanup(
+            call,
+            self.records,
+            self.fresh_records.owner(call).is_some(),
+        )? {
             return self.host_call(call, target, env, out);
         }
         if self.records.vectors.validate_wire_index(call)? {
@@ -1101,22 +1118,31 @@ impl Lower<'_> {
         {
             return Err("host call operand arity or destination type mismatch".into());
         }
-        let arguments = call
-            .call
-            .args
-            .iter()
-            .zip(&signature.parameters)
-            .map(|(operand, &expected)| {
-                if expected == c::Type::Str {
-                    host_calls::check_text_operand(operand, self.body_regions)?;
-                }
-                let (value, actual) = self.operand(operand, env, out)?;
-                if actual != expected {
-                    return Err("host call operand type mismatch".into());
-                }
-                Ok(value)
-            })
-            .collect::<Result<_>>()?;
+        let arguments =
+            call.call
+                .args
+                .iter()
+                .zip(&signature.parameters)
+                .enumerate()
+                .map(|(slot, (operand, &expected))| {
+                    if expected == c::Type::Str {
+                        host_calls::check_text_operand(operand, self.body_regions)?;
+                    }
+                    let (value, actual) = if matches!(expected, c::Type::Record(_)) {
+                        let owner =
+                            self.fresh_records.owner(call).filter(|_| slot == 1).ok_or(
+                                "owned host input requires its checked fresh source record",
+                            )?;
+                        self.read_place(owner, env, out)?
+                    } else {
+                        self.operand(operand, env, out)?
+                    };
+                    if actual != expected {
+                        return Err("host call operand type mismatch".into());
+                    }
+                    Ok(value)
+                })
+                .collect::<Result<_>>()?;
         let value = self.push(
             c::Operation::HostCall {
                 capability: signature.capability,
@@ -1640,7 +1666,9 @@ impl Lower<'_> {
                 }
             }
             l::StatementKind::Assign(..)
-                if self.vector_appends.is_reservation(s) || self.option_captures.erases(s) => {}
+                if self.vector_appends.is_reservation(s)
+                    || self.option_captures.erases(s)
+                    || self.fresh_records.assignment(s) => {}
             l::StatementKind::Assign(place, value) => {
                 self.assign(place, value, env, out)?;
             }
@@ -1658,7 +1686,8 @@ impl Lower<'_> {
                             continue;
                         }
                         if let l::Operand::Move(place) = argument
-                            && !matches!(place.kind, l::PlaceKind::Local(id) if self.text_views.loans.contains(&id))
+                            && !matches!(place.kind, l::PlaceKind::Local(id)
+                                if self.text_views.loans.contains(&id) || self.fresh_records.marker(id))
                             && matches!(self.records.ty(place.ty.get())?, c::Type::RecordRef { .. })
                         {
                             let l::PlaceKind::Local(id) = place.kind else {
@@ -1810,6 +1839,7 @@ pub(crate) fn scan_with(
         SourceSites {
             appends: &Default::default(),
             option_captures: &Default::default(),
+            fresh_records: &Default::default(),
         },
         wire_index,
     )
@@ -1819,6 +1849,7 @@ pub(crate) fn scan_with(
 pub(crate) struct SourceSites<'plan, 'body> {
     pub(crate) appends: &'plan vector_appends::Sites<'body>,
     pub(crate) option_captures: &'plan readonly_option::Captures<'body>,
+    pub(crate) fresh_records: &'plan fresh_host_records::Bound<'body>,
 }
 
 pub(crate) fn scan_with_sites(
@@ -1909,7 +1940,9 @@ fn scan_at(
                     )?;
                 }
             }
-            l::StatementKind::Assign(..) if sites.appends.is_reservation(statement) => {}
+            l::StatementKind::Assign(..)
+                if sites.appends.is_reservation(statement)
+                    || sites.fresh_records.assignment(statement) => {}
             l::StatementKind::Assign(_, l::Rvalue::Ref(b))
                 if records.owned_text.is_string(b.place.ty.get()) => {}
             l::StatementKind::Assign(_, l::Rvalue::Ref(b))
@@ -1972,7 +2005,12 @@ fn scan_at(
                         .validate_str_method(call, option_drops.call_has_elidable_cleanup(call))?
                         .is_none()
                     && byte_slices::intrinsic(call, intrinsics)?.is_none()
-                    && host_calls::target(call, records)?.is_none()
+                    && host_calls::target_with_cleanup(
+                        call,
+                        records,
+                        sites.fresh_records.owner(call).is_some(),
+                    )?
+                    .is_none()
                 {
                     selected_call(
                         call,
@@ -2063,6 +2101,7 @@ mod dispatch_tests {
             vector_loans: Default::default(),
             vector_appends: Default::default(),
             option_captures: Default::default(),
+            fresh_records: Default::default(),
             optional_parameters: Default::default(),
             text_views: Default::default(),
             moved_vectors: moved_vectors::Plan::default(),

@@ -119,7 +119,7 @@ fn actual_apply_passes_one_fresh_snapshot_to_original_write() {
 #[ignore = "requires fresh pinned Charon extractions of the owned host write fixture"]
 fn fresh_nominal_write_observes_original_lifetimes_and_cleanup() {
     let stage = std::path::PathBuf::from(std::env::var_os("LLBC_FRESH_RECORD_FIXTURE").unwrap());
-    for target in ["aarch64-apple-darwin", "wasm32-unknown-unknown"] {
+    for target in ["host", "wasm32"] {
         let input = read(stage.join(format!("{target}.llbc")));
         let observed = verify(&input, AUTHORIZED, "save_fresh", "persist", 38, |_| {}).unwrap();
         assert_eq!(
@@ -315,5 +315,103 @@ fn fresh_nominal_write_observes_original_lifetimes_and_cleanup() {
                 s.insert(23, marker);
             },
         );
+    }
+}
+
+#[test]
+#[ignore = "requires the pinned host and wasm32 fresh host-record extractions"]
+fn compiled_owned_snapshot_call() {
+    use core_ir::{
+        ExecutionError, FunctionId, Host, HostCapability, HostFailure, Type, UInt, Value,
+    };
+
+    struct Save(Vec<u32>);
+
+    fn u32_value(value: u32) -> Value {
+        Value::UInt {
+            ty: UInt::U32,
+            value: u64::from(value),
+        }
+    }
+
+    impl Host for Save {
+        fn call(
+            &mut self,
+            capability: &HostCapability,
+            args: &[Value],
+        ) -> std::result::Result<Value, HostFailure> {
+            let [Value::Str(key), Value::Record(record)] = args else {
+                panic!("host receives a key and an owned record");
+            };
+            assert_eq!(capability.name, "persist");
+            assert_eq!(key.as_ref(), "fixture");
+            let [
+                version,
+                Value::UInt {
+                    ty: UInt::U32,
+                    value,
+                },
+                Value::Vector { elements, .. },
+            ] = record.fields()
+            else {
+                panic!("unexpected snapshot values");
+            };
+            assert_eq!(*version, u32_value(1));
+            assert!(elements.is_empty());
+            let value = u32::try_from(*value).unwrap();
+            self.0.push(value);
+            if value == 14 {
+                return Err(HostFailure {
+                    message: "original persistence failure".into(),
+                });
+            }
+            Ok(Value::Unit)
+        }
+    }
+
+    let manifest = br#"{
+        "roots":["save_fresh"],"exports":[{"name":"save_fresh","function":0}],
+        "boundary":"checked_rust_scalars"
+    }"#;
+    let stage = std::path::PathBuf::from(std::env::var_os("LLBC_FRESH_RECORD_FIXTURE").unwrap());
+    for profile in ["host", "wasm32"] {
+        let input = fs::read(stage.join(format!("{profile}.llbc"))).unwrap();
+        let (unit, targets) =
+            crate::compilation::compile_hosted_llbc_wire(&input, manifest, AUTHORIZED).unwrap();
+        let [mapping] = targets.owned_imports.as_slice() else {
+            panic!("expected the exact opted-in owned host mapping");
+        };
+        assert!(targets.imports.is_empty() && targets.wire_imports.is_empty());
+        let [capability] = unit.host_capabilities() else {
+            panic!("expected one host capability")
+        };
+        assert!(matches!(
+            capability.parameters.as_slice(),
+            [Type::Str, Type::Record(_)]
+        ));
+        let mut host = Save(Vec::new());
+        for next in [0, 9, u32::MAX, 14] {
+            let result = unit.execute_with_host(
+                FunctionId(0),
+                &[u32_value(next)],
+                100,
+                &mut unit.record_storage(),
+                &mut host,
+            );
+            if next == 14 {
+                assert_eq!(
+                    result,
+                    Err(ExecutionError::HostFailure {
+                        capability: mapping.capability,
+                        error: HostFailure {
+                            message: "original persistence failure".into()
+                        },
+                    })
+                );
+            } else {
+                assert_eq!(result, Ok(Value::Unit));
+            }
+        }
+        assert_eq!(host.0, [0, 9, u32::MAX, 14]);
     }
 }

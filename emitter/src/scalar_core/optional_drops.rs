@@ -215,6 +215,12 @@ impl Plan {
         Ok(plan)
     }
 
+    pub(crate) fn bind_fresh_record(&mut self, source: &super::fresh_host_records::Bound<'_>) {
+        let (calls, drops) = source.cleanup_sites();
+        self.calls.extend(calls);
+        self.drops.extend(drops);
+    }
+
     pub(crate) fn call_has_elidable_cleanup(&self, call: &l::CallStatement) -> bool {
         self.calls.contains(&ptr::from_ref(call))
     }

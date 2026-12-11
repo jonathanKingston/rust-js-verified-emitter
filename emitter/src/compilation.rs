@@ -43,6 +43,7 @@ pub struct WireFieldMapping {
 #[derive(Default)]
 pub struct HostTargets {
     pub imports: Vec<HostMapping>,
+    pub owned_imports: Vec<HostMapping>,
     pub wire_imports: Vec<HostMapping>,
     pub wire_fields: Vec<WireFieldMapping>,
 }

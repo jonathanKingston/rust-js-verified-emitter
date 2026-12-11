@@ -63,7 +63,24 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 field: field.field,
             })
             .collect::<Vec<_>>();
-        backend_js::lower_unit_with_wire_targets(&unit, &imports, &wire_imports, &fields)?
+        let owned_imports = mappings
+            .owned_imports
+            .iter()
+            .map(|mapping| backend_js::CheckedOwnedRecordImport {
+                capability: mapping.capability,
+                specifier: &mapping.specifier,
+                exported_name: &mapping.exported_name,
+            })
+            .collect::<Vec<_>>();
+        backend_js::lower_unit_with_checked_host_targets(
+            &unit,
+            &imports,
+            &owned_imports,
+            Some(backend_js::CheckedWireTargets {
+                imports: &wire_imports,
+                fields: &fields,
+            }),
+        )?
     } else {
         backend_js::lower_unit_with_host_imports(&unit, &imports)?
     };

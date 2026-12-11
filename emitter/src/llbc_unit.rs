@@ -9,11 +9,11 @@ mod wire_vector_fixture;
 use crate::{
     compilation::{HostMapping, HostTargets, Program, WireFieldMapping},
     llbc as l,
-    llbc_host_capabilities::ResolvedCapability,
+    llbc_host_capabilities::{ResolvedCapability, fresh_record},
     scalar_core::{
-        CallSignature, RecordContext, SourceSites, byte_slices, fieldless_enums, host_calls,
-        lower_raw, optional_drops, owned_text, readonly_option, scan_with_sites, selected_call, ty,
-        vector_appends, vectors, wire_views,
+        CallSignature, RecordContext, SourceSites, byte_slices, fieldless_enums,
+        fresh_host_records, host_calls, lower_raw, optional_drops, owned_text, readonly_option,
+        scan_with_sites, selected_call, ty, vector_appends, vectors, wire_views,
     },
 };
 use core_ir as c;
@@ -45,6 +45,31 @@ fn calls_wire_producer(block: &l::Block, producers: &BTreeSet<l::Id>) -> bool {
         let l::FunctionKind::Fun(id) = reference.kind;
         producers.contains(&id)
     })
+}
+
+fn host_input_shapes<'a>(
+    signature: &'a l::Signature,
+    witness: &ResolvedCapability,
+    owned: bool,
+) -> Result<Vec<&'a l::Type>> {
+    signature
+        .inputs
+        .iter()
+        .zip(&witness.parameters)
+        .map(|(input, contract)| {
+            if owned && contract.borrowed && contract.contract.starts_with('{') {
+                let l::Type::Ref(_, value, l::Mutability::Shared) = input.get() else {
+                    return Err(
+                        "checked structural host input requires the approved shared source type"
+                            .into(),
+                    );
+                };
+                Ok(value.get())
+            } else {
+                Ok(input.get())
+            }
+        })
+        .collect()
 }
 
 /// Selected roots retain their manifest indices. Reachable dependencies are
@@ -164,6 +189,22 @@ pub(crate) fn lower_hosted(
         }
         order.push(matches[0].def_id);
     }
+    let owned_consumers: BTreeMap<_, _> = hosts
+        .iter()
+        .filter_map(|(&id, &witness)| {
+            (wire
+                && witness
+                    .parameters
+                    .iter()
+                    .any(|arg| arg.borrowed && arg.contract.starts_with('{')))
+            .then_some((id, witness))
+        })
+        .collect();
+    for &id in &order {
+        let declaration = declarations[&id];
+        let sites = fresh_record::sites::discover(source, declaration, &owned_consumers, &records)?;
+        records.fresh_host_records.insert(id, sites);
+    }
     // Only selected roots that contain nominal record references enter the
     // narrower capability planner. Ordinary scalar/slice/owned-text units keep
     // their unchanged discovery and admission path.
@@ -195,12 +236,14 @@ pub(crate) fn lower_hosted(
         else {
             continue;
         };
-        if !body
-            .locals
-            .locals
-            .iter()
-            .any(|local| record_reference(local.ty.get()))
-        {
+        if !body.locals.locals.iter().any(|local| {
+            record_reference(local.ty.get())
+                && !records.fresh_host_records.get(&id).is_some_and(|sites| {
+                    sites
+                        .iter()
+                        .any(|site| local.index == site.loan || local.index == site.forwarded)
+                })
+        }) {
             continue;
         }
         if calls_wire_producer(&body.body, &wire_producers) {
@@ -288,12 +331,23 @@ pub(crate) fn lower_hosted(
             wire_users.insert(declaration.def_id);
         }
         records.wire_scope = wire_users.contains(&declaration.def_id);
-        let option_drops = optional_drops::Plan::build(
+        if !records.fresh_host_records.contains_key(&declaration.def_id) {
+            let sites =
+                fresh_record::sites::discover(source, declaration, &owned_consumers, &records)?;
+            records.fresh_host_records.insert(declaration.def_id, sites);
+        }
+        let fresh_records = fresh_host_records::Bound::bind(
+            &body.body,
+            &declaration.body,
+            &records.fresh_host_records[&declaration.def_id],
+        )?;
+        let mut option_drops = optional_drops::Plan::build(
             &body,
             &declaration.body,
             &records,
             records.storage_plans.get(&declaration.def_id),
         )?;
+        option_drops.bind_fresh_record(&fresh_records);
         records.literal_panic = crate::scalar_core::literal_panic::Plan::build(
             &body,
             source,
@@ -316,6 +370,7 @@ pub(crate) fn lower_hosted(
             SourceSites {
                 appends: &appends,
                 option_captures: &option_captures,
+                fresh_records: &fresh_records,
             },
             Some(&wire_index),
         )?;
@@ -325,7 +380,12 @@ pub(crate) fn lower_hosted(
             if records.literal_panic.constructor(call) {
                 continue;
             }
-            if let Some(id) = host_calls::target(call, &records)? {
+            let host = if fresh_records.owner(call).is_some() {
+                host_calls::target_with_cleanup(call, &records, true)?
+            } else {
+                host_calls::target(call, &records)?
+            };
+            if let Some(id) = host {
                 used_hosts.insert(id);
                 continue;
             }
@@ -470,6 +530,9 @@ pub(crate) fn lower_hosted(
             }
             if plan.locals.contains(&local.index)
                 || literal_panic_plans[id].erased_local(local.index)
+                || records.fresh_host_records[id]
+                    .iter()
+                    .any(|site| local.index == site.loan || local.index == site.forwarded)
             {
                 continue;
             }
@@ -480,12 +543,12 @@ pub(crate) fn lower_hosted(
         records.wire_scope = wire_producers.contains(id);
         let signature: l::Signature = serde_json::from_value(declarations[id].signature.clone())
             .map_err(|error| error.to_string())?;
-        for ty in signature
-            .inputs
-            .iter()
-            .chain(std::iter::once(&signature.output))
+        let inputs = host_input_shapes(&signature, hosts[id], owned_consumers.contains_key(id))?;
+        for ty in inputs
+            .into_iter()
+            .chain(std::iter::once(signature.output.get()))
         {
-            collect_type(ty.get(), &types, &mut records, &mut pending)?;
+            collect_type(ty, &types, &mut records, &mut pending)?;
         }
     }
     records.wire_scope = false;
@@ -614,10 +677,10 @@ pub(crate) fn lower_hosted(
         let witness = hosts[&id];
         let source: l::Signature = serde_json::from_value(declarations[&id].signature.clone())
             .map_err(|error| error.to_string())?;
-        let parameters = source
-            .inputs
-            .iter()
-            .map(|ty| records.ty(ty.get()))
+        let owned_consumer = owned_consumers.contains_key(&id);
+        let parameters = host_input_shapes(&source, witness, owned_consumer)?
+            .into_iter()
+            .map(|ty| records.ty(ty))
             .collect::<Result<Vec<_>>>()?;
         let result = records.ty(source.output.get())?;
         let capability = c::HostCapabilityId(capabilities.len());
@@ -636,6 +699,8 @@ pub(crate) fn lower_hosted(
         });
         let mappings = if matches!(result, c::Type::OptionalWireRecord(_)) {
             &mut targets.wire_imports
+        } else if owned_consumer {
+            &mut targets.owned_imports
         } else {
             &mut targets.imports
         };

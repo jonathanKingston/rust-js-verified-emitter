@@ -1,31 +1,13 @@
 //! Source-only check for a promoted key and a scoped shared borrow of a fresh
 //! owned result at one resolved host write. Branch admission, producer
 //! lowering, and host conversion remain independent.
-#![allow(dead_code)] // Consumed by the opt-in hosted storage path.
 
 use super::{ResolvedCapability, Result, Schemas, l};
 use crate::scalar_core::{RecordContext, owned_text, promoted_str, vectors, wire_drop::Releases};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Witness {
-    pub(crate) host: l::Id,
-    pub(crate) nominal: l::Id,
-    pub(crate) owner: l::Id,
-    pub(crate) producer: l::Id,
-    pub(crate) producer_call: l::Id,
-    pub(crate) loan: l::Id,
-    pub(crate) forwarded: l::Id,
-    pub(crate) borrow_statement: l::Id,
-    pub(crate) reborrow_statement: l::Id,
-    pub(crate) key: l::Id,
-    pub(crate) call: l::Id,
-    pub(crate) drop_glue: l::Id,
-    pub(crate) normal_drop: l::Id,
-    pub(crate) unwind_drop: l::Id,
-    pub(crate) owner_end: l::Id,
-}
+pub(crate) use crate::scalar_core::fresh_host_records::Witness;
 
 struct Scope<'a> {
     source: &'a l::Source,
@@ -646,3 +628,5 @@ pub(crate) fn check(
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) mod sites;

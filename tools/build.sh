@@ -55,6 +55,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/CoreOptionalU32.lean
     lean -DwarningAsError=true --root=proof proof/LlbcReadonlyOption.lean
     lean -DwarningAsError=true --root=proof proof/LlbcReadonlyConditional.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcFreshHostRecord.lean
     lean -DwarningAsError=true --root=proof proof/CoreKnownEmptyOption.lean
     lean -DwarningAsError=true --root=proof proof/CoreVacantSlots.lean
     lean -DwarningAsError=true --root=proof proof/CoreHostCall.lean
@@ -389,6 +390,32 @@ time (
     LLBC_READONLY_OPTION_FIXTURE="$readonly_option_fixture" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
             --lib scalar_core::readonly_option::tests::scoped_readonly_option_identity_and_refusal -- --ignored
+    fresh_record="$staged/fresh-host-record"
+    mkdir "$fresh_record"
+    rustc --edition=2024 -C overflow-checks=on tools/llbc_fresh_host_record_native.rs \
+        -o "$fresh_record/native"
+    for profile in host wasm32; do
+        record_target=()
+        if [[ "$profile" == wasm32 ]]; then record_target+=(--target=wasm32-unknown-unknown); fi
+        for variant in positive without-row-release custom-drop; do
+            record_cfg=()
+            suffix=""
+            if [[ "$variant" != without-row-release ]]; then record_cfg+=(--cfg retain_saved_task_release); fi
+            if [[ "$variant" == custom-drop ]]; then record_cfg+=(--cfg custom_saved_task_drop); fi
+            if [[ "$variant" != positive ]]; then suffix="-$variant"; fi
+            "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$fresh_record/$profile$suffix.llbc" \
+                -- --crate-name=todofreshhost --crate-type=lib --edition=2024 -C overflow-checks=on \
+                "${record_target[@]}" "${record_cfg[@]}" tools/llbc_fresh_host_record_fixture.rs
+        done
+        node tools/verify_llbc_fresh_host_record.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+            "$fresh_record/$profile" "$fresh_record/native" "$fresh_record"
+    done
+    LLBC_FRESH_RECORD_FIXTURE="$fresh_record" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib fresh_nominal_write_observes_original_lifetimes_and_cleanup -- --ignored
+    LLBC_FRESH_RECORD_FIXTURE="$fresh_record" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib compiled_owned_snapshot_call -- --ignored
     "$emitter" "$staged/todo-dom.llbc" "$staged/todo-dom.mjs" "$staged/dom-bindings.json"
     python3 tools/test_dom_signature.py "$emitter" "$staged/todo-dom.llbc" "$staged/dom-bindings.json"
     (
