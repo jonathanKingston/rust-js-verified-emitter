@@ -241,6 +241,96 @@ try {
     equal(dom_value(dom.dom_first_child(root)), "form 🦀");
     equal(dom.dom_get_id(dom.dom_next_sibling(input)), 7);
     equal(dom.dom_next_sibling(handle), 0);
+    equal(dom.dom_get_id(dom.dom_last_child(root)), 7);
+    equal(dom_value(dom.dom_previous_sibling(handle)), "form 🦀");
+    equal(dom.dom_previous_sibling(input), 0);
+    equal(dom.dom_get_id(dom.dom_parent(handle)), 42);
+    equal(dom.dom_parent(root) !== 0, true);
+    equal(dom.dom_parent(dom.dom_create("p")), 0);
+
+    const box = dom.dom_create("div");
+    dom.dom_id(box, 9);
+    dom.dom_append(root, box);
+    const nativeBox = fixture.lastElementChild;
+    const first = dom.dom_create("span");
+    const second = dom.dom_create("em");
+    dom.dom_append(box, first);
+    dom.dom_append(box, second);
+    equal(dom.dom_get_id(dom.dom_parent(first)), 9);
+    dom.dom_remove_child(box, first);
+    equal(nativeBox.firstElementChild.tagName, "EM");
+    equal(dom.dom_parent(first), 0);
+    let notFound = false;
+    try {
+      dom.dom_remove_child(box, first);
+    } catch (error) {
+      notFound = error instanceof DOMException && error.name === "NotFoundError";
+    }
+    equal(notFound, true);
+    dom.dom_replace_children(box, first);
+    equal(nativeBox.children.length, 1);
+    equal(nativeBox.firstElementChild.tagName, "SPAN");
+    equal(dom.dom_parent(second), 0);
+    dom.dom_clear_children(box);
+    equal(nativeBox.childNodes.length, 0);
+    dom.dom_remove_child(root, box);
+    equal(fixture.children.length, 2);
+
+    const flag = dom.dom_create("div");
+    dom.dom_append(root, flag);
+    const nativeFlag = fixture.lastElementChild;
+    equal(dom.dom_has_attribute(flag, "data-雪"), false);
+    dom.dom_attribute(flag, "data-雪", "雪");
+    equal(dom.dom_has_attribute(flag, "data-雪"), true);
+    dom.dom_remove_attribute(flag, "data-雪");
+    equal(nativeFlag.hasAttribute("data-雪"), false);
+    dom.dom_remove_attribute(flag, "absent");
+    equal(dom.dom_toggle_attribute(flag, "open"), true);
+    equal(nativeFlag.getAttribute("open"), "");
+    equal(dom.dom_toggle_attribute(flag, "open"), false);
+    equal(dom.dom_toggle_attribute_with_force(flag, "open", true), true);
+    equal(dom.dom_toggle_attribute_with_force(flag, "open", true), true);
+    equal(dom.dom_toggle_attribute_with_force(flag, "open", false), false);
+    equal(nativeFlag.hasAttribute("open"), false);
+
+    const classes = dom.dom_class_list(flag);
+    equal(classes !== 0, true);
+    let wrongHandle = false;
+    try {
+      dom.dom_token_list_add(flag, "done");
+    } catch (error) {
+      wrongHandle = error instanceof TypeError;
+    }
+    equal(wrongHandle, true);
+    dom.dom_token_list_add(classes, "done");
+    dom.dom_token_list_add(classes, "done");
+    dom.dom_token_list_add(classes, "雪");
+    equal(nativeFlag.className, "done 雪");
+    equal(dom.dom_token_list_contains(classes, "done"), true);
+    equal(dom.dom_token_list_contains(classes, "Done"), false);
+    dom.dom_token_list_remove(classes, "done");
+    equal(nativeFlag.className, "雪");
+    equal(dom.dom_token_list_toggle(classes, "editing"), true);
+    equal(dom.dom_token_list_toggle(classes, "editing"), false);
+    equal(dom.dom_token_list_toggle_with_force(classes, "hidden", false), false);
+    equal(dom.dom_token_list_toggle_with_force(classes, "hidden", true), true);
+    equal(dom.dom_token_list_toggle_with_force(classes, "hidden", true), true);
+    equal(nativeFlag.className, "雪 hidden");
+    let tokenError = false;
+    try {
+      dom.dom_token_list_add(classes, "two words");
+    } catch (error) {
+      tokenError = error instanceof DOMException && error.name === "InvalidCharacterError";
+    }
+    equal(tokenError, true);
+    let attributeError = false;
+    try {
+      dom.dom_toggle_attribute(flag, "");
+    } catch (error) {
+      attributeError = error instanceof DOMException && error.name === "InvalidCharacterError";
+    }
+    equal(attributeError, true);
+    dom.dom_remove(flag);
     dom.dom_set_checked(input, true);
     equal(dom.dom_checked(input), true);
     dom.dom_hidden(input, true);

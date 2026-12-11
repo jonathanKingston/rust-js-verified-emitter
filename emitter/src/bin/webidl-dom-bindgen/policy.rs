@@ -130,6 +130,71 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
     )?;
     select(
         Direct(Element),
+        "lastElementChild",
+        Read,
+        Overrides {
+            abi_name: Some("dom_last_child"),
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(Element),
+        "previousElementSibling",
+        Read,
+        Overrides {
+            abi_name: Some("dom_previous_sibling"),
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(Element),
+        "parentElement",
+        Read,
+        Overrides {
+            abi_name: Some("dom_parent"),
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(Element),
+        "removeChild",
+        Method,
+        Overrides {
+            receiver_name: Some("parent"),
+            argument_names: &["child"],
+            argument_types: &[(0, Rust::ElementRef)],
+            result: ResultPolicy::IgnoreNode,
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(Element),
+        "replaceChildren",
+        Method,
+        Overrides {
+            rust_name: Some("replace_children_with_node_1"),
+            abi_name: Some("dom_replace_children"),
+            receiver_name: Some("parent"),
+            argument_names: &["child"],
+            argument_types: &[(0, Rust::ElementRef)],
+            arity: Some(1),
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(Element),
+        "replaceChildren",
+        Method,
+        Overrides {
+            rust_name: Some("replace_children_with_node_0"),
+            abi_name: Some("dom_clear_children"),
+            receiver_name: Some("parent"),
+            arity: Some(0),
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(Element),
         "remove",
         Method,
         Overrides {
@@ -180,6 +245,74 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
             ..DEFAULT
         },
     )?;
+    for (member, abi_name) in [
+        ("hasAttribute", "dom_has_attribute"),
+        ("removeAttribute", "dom_remove_attribute"),
+        ("toggleAttribute", "dom_toggle_attribute"),
+    ] {
+        select(
+            Direct(Element),
+            member,
+            Method,
+            Overrides {
+                abi_name: Some(abi_name),
+                argument_names: &["name"],
+                arity: Some(1),
+                ..DEFAULT
+            },
+        )?;
+    }
+    select(
+        Direct(Element),
+        "toggleAttribute",
+        Method,
+        Overrides {
+            rust_name: Some("toggle_attribute_with_force"),
+            abi_name: Some("dom_toggle_attribute_with_force"),
+            argument_names: &["name", "force"],
+            arity: Some(2),
+            ..DEFAULT
+        },
+    )?;
+
+    // Element.classList hands Rust a DomTokenList handle, as in web-sys.
+    select(
+        Direct(Element),
+        "classList",
+        Read,
+        Overrides {
+            abi_name: Some("dom_class_list"),
+            ..DEFAULT
+        },
+    )?;
+    const TOKEN: &[&str] = &["token"];
+    const TOKEN_FORCE: &[&str] = &["token", "force"];
+    for (member, rust_name, abi_name, argument_names) in [
+        ("add", "add_1", "dom_token_list_add", TOKEN),
+        ("remove", "remove_1", "dom_token_list_remove", TOKEN),
+        ("toggle", "toggle", "dom_token_list_toggle", TOKEN),
+        (
+            "toggle",
+            "toggle_with_force",
+            "dom_token_list_toggle_with_force",
+            TOKEN_FORCE,
+        ),
+        ("contains", "contains", "dom_token_list_contains", TOKEN),
+    ] {
+        select(
+            Direct(TokenList),
+            member,
+            Method,
+            Overrides {
+                rust_name: Some(rust_name),
+                abi_name: Some(abi_name),
+                argument_names,
+                arity: Some(argument_names.len()),
+                ..DEFAULT
+            },
+        )?;
+    }
+
     select(
         Direct(Html),
         "hidden",

@@ -94,8 +94,10 @@ checked against the Rust bindings during the build. Both modules are tested
 against BigInt for the same 49 operand pairs, including overflow.
 
 The scanner's guard recovery and adjacent comparison forwarding are conservative
-Rust-emitter transformations outside the Lean theorems. They do not extend the
-formal guarantee to emitted scanner control flow. Their syntactic preconditions,
+Rust-emitter transformations outside the Lean theorems. The general rewrites are
+not proved. The scanner text they produce is translation validated instead: a
+Lean certificate parses the shipped module and proves its loop computes the
+scanner's byte-level state machine (see TRANSLATION-VALIDATION.md). Their syntactic preconditions,
 stable typed-array contract and differential/order regression checks are described
 in SCANNER.md. The same scanner LLBC still feeds both direct JavaScript emission
 and Aeneas; ScannerBounds.lean and all existing proof checks remain unchanged.
@@ -130,7 +132,7 @@ fallback. The platform contract covers arity, `u32`, Boolean, well-formed
 text, unit, and the todo snapshot and its optional form.
 
 Lean emits the checked import manifest and guard wrappers. The wrappers for
-the 26 `js-dom` calls use Oxc-built dispatch generated from Web IDL and the
+the 42 `js-dom` calls use Oxc-built dispatch generated from Web IDL and the
 binding policy. The build compares the generated signatures with the Lean
 manifest. TodoMVC's JSON storage uses separate host operations.
 The emitter compares each used import's manifest entry with the actual Charon

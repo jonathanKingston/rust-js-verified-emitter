@@ -60,7 +60,7 @@ The build derives 25 entries in the `js-dom` binding table from selected Web IDL
 members and adds a Rust text equality helper. The resolver reads
 `dom.idl`, `html.idl` and `uievents.idl` from `@webref/idl@3.86.0` and finds
 members on base interfaces, partial declarations and included mixins. The
-same table drives all 26 foreign declarations, the public Rust wrappers and Oxc
+same table drives all 42 foreign declarations, the public Rust wrappers and Oxc
 dispatch. The build compares the generated ABI with the Lean host contract.
 
 Weedle2 5.0.0 needs two compatibility edits to the parser input. Standalone
