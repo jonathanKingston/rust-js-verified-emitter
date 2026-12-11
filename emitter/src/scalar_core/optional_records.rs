@@ -1,4 +1,4 @@
-//! Checked LLBC Option<Record> constructors and immediate Some payload binding.
+//! Checked LLBC Option typing and immediate record payload binding.
 use super::{Lower, RecordContext, Result, c, l};
 use crate::option_bindings::{NONE_TAG, SOME_TAG};
 
@@ -15,14 +15,22 @@ impl RecordContext<'_> {
         l::option_schema::payload(declaration, adt)
     }
 
-    pub(crate) fn optional_record(&self, adt: &l::Adt) -> Result<c::RecordId> {
+    pub(crate) fn optional_type(&self, adt: &l::Adt) -> Result<c::Type> {
         let payload = self
             .optional_payload(adt)?
             .ok_or("missing admitted Option record payload")?;
+        if super::ty(payload.get()) == Ok(c::Type::UInt(c::UInt::U32)) {
+            return Ok(c::Type::OptionalU32);
+        }
         let l::Type::Adt(record) = payload.get() else {
             return Err("optional payload must be a nominal record".into());
         };
-        self.adt(record)
+        let id = self.adt(record)?;
+        Ok(if self.is_wire(payload.get()) {
+            c::Type::OptionalWireRecord(id)
+        } else {
+            c::Type::OptionalRecord(id)
+        })
     }
 }
 
