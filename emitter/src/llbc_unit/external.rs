@@ -16,6 +16,8 @@ mod owned_args;
 #[cfg(test)]
 mod reconcile;
 #[cfg(test)]
+mod render_header;
+#[cfg(test)]
 mod render_rows;
 #[cfg(test)]
 mod route;
