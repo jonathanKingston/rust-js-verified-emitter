@@ -22,6 +22,8 @@ pub enum Rust {
     TokenList,
     Storage,
     MaybeStorage,
+    NodeList,
+    HtmlCollection,
 }
 
 impl Rust {
@@ -41,6 +43,8 @@ impl Rust {
             Self::TokenList => "DomTokenList",
             Self::Storage => "Storage",
             Self::MaybeStorage => "Option<Storage>",
+            Self::NodeList => "NodeList",
+            Self::HtmlCollection => "HtmlCollection",
         }
     }
 
@@ -52,7 +56,9 @@ impl Rust {
             | Self::Listener
             | Self::TokenList
             | Self::Storage
-            | Self::MaybeStorage => Self::U32,
+            | Self::MaybeStorage
+            | Self::NodeList
+            | Self::HtmlCollection => Self::U32,
             Self::StaticStr => Self::Str,
             _ => self,
         }
@@ -79,6 +85,8 @@ pub enum Scope {
     Listener,
     TokenList,
     Storage,
+    NodeList,
+    HtmlCollection,
 }
 
 impl Scope {
@@ -108,6 +116,10 @@ pub enum Receiver {
     Window,
     /// A `Storage` handle such as the one `Window.localStorage` returns.
     Storage,
+    /// A `NodeList` handle such as the one `querySelectorAll` returns.
+    NodeList,
+    /// A live `HTMLCollection` handle such as `Element.children`.
+    HtmlCollection,
 }
 
 impl Receiver {
@@ -124,6 +136,8 @@ impl Receiver {
             Self::TokenList => "DOMTokenList",
             Self::Window => "Window",
             Self::Storage => "Storage",
+            Self::NodeList => "NodeList",
+            Self::HtmlCollection => "HTMLCollection",
         }
     }
 }
@@ -161,6 +175,9 @@ pub enum ResultPolicy {
     /// Return `Option` for a handle the IDL declares non-null, where web-sys
     /// follows Gecko's nullable declaration (`Window.localStorage`).
     Nullable,
+    /// Project a `Node?` collection item to `Option<Element>`, keeping only
+    /// Elements, since js-dom has no `Node` handle.
+    ElementNode,
 }
 
 #[derive(Clone, Copy)]
@@ -241,9 +258,12 @@ impl Binding {
         let (indent, self_param, handle) = match wrapper.scope {
             Scope::Free => ("", None, None),
             Scope::DefaultRoot => ("", None, Some(DEFAULT_ROOT_HANDLE)),
-            Scope::Element | Scope::Event | Scope::TokenList | Scope::Storage => {
-                ("    ", Some("&self"), Some("self.raw"))
-            }
+            Scope::Element
+            | Scope::Event
+            | Scope::TokenList
+            | Scope::Storage
+            | Scope::NodeList
+            | Scope::HtmlCollection => ("    ", Some("&self"), Some("self.raw")),
             Scope::Listener => ("    ", Some("self"), Some("self.raw")),
         };
         let args = &self.params[usize::from(handle.is_some())..];
@@ -282,6 +302,8 @@ impl Binding {
                 Rust::TokenList => Some(format!("DomTokenList {{ {field} }}")),
                 Rust::Storage => Some(format!("Storage {{ {field} }}")),
                 Rust::MaybeStorage => Some(format!("optional_storage({raw})")),
+                Rust::NodeList => Some(format!("NodeList {{ {field} }}")),
+                Rust::HtmlCollection => Some(format!("HtmlCollection {{ {field} }}")),
                 Rust::MaybeElement => Some(format!("optional_element({raw})")),
                 _ => None,
             }
@@ -363,6 +385,8 @@ pub fn rust(bindings: &[Binding]) -> String {
         ("Listener", Scope::Listener),
         ("DomTokenList", Scope::TokenList),
         ("Storage", Scope::Storage),
+        ("NodeList", Scope::NodeList),
+        ("HtmlCollection", Scope::HtmlCollection),
     ]
     .map(|(name, scope)| format!("impl {name} {{\n{}\n}}", wrappers(scope)))
     .join("\n\n");
@@ -383,6 +407,8 @@ pub fn members(bindings: &[Binding]) -> String {
                     Scope::Listener => json!("Listener"),
                     Scope::TokenList => json!("DomTokenList"),
                     Scope::Storage => json!("Storage"),
+                    Scope::NodeList => json!("NodeList"),
+                    Scope::HtmlCollection => json!("HtmlCollection"),
                 };
                 let (interface, member) = binding
                     .idl
