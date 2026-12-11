@@ -6,7 +6,7 @@ import {pathToFileURL} from 'node:url';
 import {requireLeanRejection, requireProcessSuccess} from './lean_rejection.mjs';
 
 const [emitter, reference, source, native, stage, root = 'observe_and_update', tsc] = process.argv.slice(2);
-assert(['observe_and_update', 'observe_owned', 'observe_release', 'observe_text_helper', 'observe_vec_append', 'observe_snapshot', 'observe_snapshot_vec', 'observe_readonly', 'observe_readonly_host'].includes(root));
+assert(['observe_and_update', 'observe_owned', 'observe_release', 'observe_text_helper', 'observe_vec_append', 'observe_snapshot', 'observe_snapshot_vec', 'observe_readonly', 'observe_readonly_host', 'observe_static_host'].includes(root));
 const snapshotVector = root === 'observe_snapshot_vec';
 const observesAppend = root === 'observe_vec_append' || snapshotVector;
 const observesText = root === 'observe_text_helper' || observesAppend;
@@ -15,7 +15,8 @@ const hasTextHost = original.translated.fun_decls.some(declaration =>
     declaration?.item_meta.is_extern && declaration.item_meta.name.at(-1)?.Ident?.[0] === 'text_word');
 
 const snapshot = root === 'observe_snapshot';
-const readonlyHost = root === 'observe_readonly_host';
+const staticHost = root === 'observe_static_host';
+const readonlyHost = root === 'observe_readonly_host' || staticHost;
 const readonly = root === 'observe_readonly' || readonlyHost;
 if (snapshot || snapshotVector) assert(tsc, 'expected TSC for the owned result control');
 assert(stage, 'expected EMITTER CORE-REFERENCE INPUT.llbc NATIVE STAGE');
@@ -163,7 +164,7 @@ function inventory(doc) {
     const borrow = site.kind.Assign[1].Ref;
     const receiver = borrow.place.kind.Projection?.[0] ?? borrow.place;
     const callee = readonly && doc.translated.fun_decls.find(f =>
-        f?.item_meta.name.at(-1)?.Ident?.[0] === (readonlyHost ? 'observe' : 'read_shared')).def_id;
+        f?.item_meta.name.at(-1)?.Ident?.[0] === (staticHost ? 'observe_static' : readonlyHost ? 'observe' : 'read_shared')).def_id;
     const call = originals.find(s => readonly
         ? s.kind.Call?.call.func.Regular.kind.Fun === callee
         : s.kind.Call?.call.args.some(a => a.Move?.kind.Local === site.kind.Assign[0].kind.Local));
@@ -235,6 +236,13 @@ if (readonly) {
                 });
             }],
     );
+}
+if (staticHost) {
+    controls.push(['retired-static-promoted-input', 'readonly host static text must move a promoted string',
+        ({originals, call}) => {
+            const local = call.kind.Call.call.args[1].Move.kind.Local;
+            originals.splice(originals.indexOf(call), 0, {kind: {StorageLive: local}});
+        }]);
 }
 if (root === 'observe_owned') {
     controls.push(

@@ -557,6 +557,7 @@ fn inspect(
 ) -> Result<()> {
     let locals = &scope.locals;
     let mut initialized = scope.inputs.clone();
+    let mut promoted_text = BTreeSet::new();
     let mut references: BTreeMap<l::Id, StoragePlace> = BTreeMap::new();
     let mut pending = None;
     let mut returned = false;
@@ -627,6 +628,7 @@ fn inspect(
                 }
                 initialized.remove(id);
                 references.remove(id);
+                promoted_text.remove(id);
             }
             l::StatementKind::StorageDead(id) => {
                 if !locals.contains_key(id) {
@@ -637,6 +639,7 @@ fn inspect(
                 }
                 initialized.remove(id);
                 references.remove(id);
+                promoted_text.remove(id);
             }
             l::StatementKind::Borrowck(l::Borrowck::FakeRead(p)) => {
                 let q = place(p, scope, layouts)?;
@@ -665,7 +668,10 @@ fn inspect(
                 }
                 // Normal scalar lowering checks the exact promoted literal or
                 // reborrow (including source identity and pointer metadata).
-                if !matches!(b.place.kind, l::PlaceKind::Global(_)) {
+                promoted_text.remove(&dst.local);
+                if matches!(b.place.kind, l::PlaceKind::Global(_)) {
+                    promoted_text.insert(dst.local);
+                } else {
                     let base = crate::scalar_core::promoted_str::reborrow(b)?;
                     if !initialized.contains(&place(base, scope, layouts)?.local) {
                         return Err("mixed storage string reborrow requires a live source".into());
@@ -735,6 +741,7 @@ fn inspect(
             }
             l::StatementKind::Assign(dest, r) => {
                 let dst = place(dest, scope, layouts)?;
+                promoted_text.remove(&dst.local);
                 if (dst.dereference || !dst.fields.is_empty()) && !initialized.contains(&dst.local)
                 {
                     return Err("write through uninitialized/dead/moved base".into());
@@ -1022,10 +1029,20 @@ fn inspect(
                         })
                         && matches!(result, Shape::U32 | Shape::Bool | Shape::Unit)
                 });
-                let readonly_host = scope
+                let leaf = scope
                     .field_types
                     .readonly_hosts
-                    .is_some_and(|leaves| leaves.contains_key(&id));
+                    .and_then(|leaves| leaves.get(&id));
+                let readonly_host = leaf.is_some();
+                if let Some(position) = leaf.and_then(|leaf| leaf.static_text_argument) {
+                    let Some(l::Operand::Move(argument)) = call.call.args.get(position) else {
+                        return Err("readonly host static text must move a promoted string".into());
+                    };
+                    if !matches!(argument.kind, l::PlaceKind::Local(local) if promoted_text.remove(&local))
+                    {
+                        return Err("readonly host static text must move a promoted string".into());
+                    }
+                }
                 let (args, result) = if text_only || enum_only || readonly_host {
                     hosted_signature.expect("checked hosted scalar-only signature")
                 } else {

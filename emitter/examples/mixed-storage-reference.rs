@@ -133,7 +133,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         expected_trace.push("text");
     }
-    if root == "observe_readonly_host" && result.is_ok() {
+    if matches!(
+        root.as_str(),
+        "observe_readonly_host" | "observe_static_host"
+    ) && result.is_ok()
+    {
         expected_trace.push("leaf");
     }
     assert_eq!(fixture.trace, expected_trace);

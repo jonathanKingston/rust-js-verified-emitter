@@ -207,3 +207,21 @@ pub fn observe_readonly_host(delta: u32) -> u32 {
     let argument = observed + delta;
     receiver.observe("leaf-text", argument).value
 }
+
+impl HostReceiver {
+    fn observe_static(&self, label: &'static str, argument: u32) -> HostReceipt {
+        HostReceipt {
+            value: read_host(self.raw, label, argument),
+        }
+    }
+}
+
+pub fn observe_static_host(delta: u32) -> u32 {
+    let observed = match open_saved("wire-and-storage") {
+        Some(saved) => saved.value,
+        None => 23,
+    };
+    let receiver = HostReceiver { raw: observed };
+    let argument = observed + delta;
+    receiver.observe_static("leaf-text", argument).value
+}

@@ -41,6 +41,7 @@ fn main() {
         Some("observe_release") => fixture::observe_release(delta).to_string(),
         Some("observe_readonly") => fixture::observe_readonly(delta).to_string(),
         Some("observe_readonly_host") => fixture::observe_readonly_host(delta).to_string(),
+        Some("observe_static_host") => fixture::observe_static_host(delta).to_string(),
         Some("observe_text_helper") => fixture::observe_text_helper(delta).to_string(),
         Some("observe_vec_append") => fixture::observe_vec_append(delta).to_string(),
         Some("observe_snapshot_vec") => {
