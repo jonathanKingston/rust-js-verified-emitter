@@ -1,0 +1,128 @@
+//! Separate a hosted prelude from a closed, straight-line storage suffix.
+//! Every owner and loan in the suffix must be created and checked afresh.
+use super::*;
+
+pub(crate) fn start(
+    body: &l::StructuredBody,
+    owned_records: &BTreeSet<l::Id>,
+) -> Result<Option<usize>> {
+    for (index, statement) in body.body.statements.iter().enumerate() {
+        let l::StatementKind::Assign(_, l::Rvalue::Ref(borrow)) = &statement.kind else {
+            continue;
+        };
+        let mut source = &borrow.place;
+        while let l::PlaceKind::Projection(base, l::Projection::Field(None, _)) = &source.kind {
+            source = base;
+        }
+        let (l::PlaceKind::Local(owner), l::Type::Adt(record)) = (&source.kind, source.ty.get())
+        else {
+            continue;
+        };
+        if record.builtin.is_some() || !owned_records.contains(&record.id) {
+            continue;
+        }
+        return body.body.statements[..index].iter().rposition(|statement|
+            matches!(statement.kind, l::StatementKind::StorageLive(id) if id == *owner))
+            .map(Some).ok_or_else(|| "mixed storage requires a fresh private owner in the suffix".into());
+    }
+    Ok(None)
+}
+
+fn local_mentions(raw: &Value, locals: &mut BTreeSet<l::Id>, storage_markers: bool) {
+    let keys: &[&str] = if storage_markers {
+        &["Local", "StorageLive", "StorageDead"]
+    } else {
+        &["Local"]
+    };
+    match raw {
+        Value::Object(entries) => {
+            if let Some(id) = keys
+                .iter()
+                .find_map(|key| entries.get(*key).and_then(Value::as_u64))
+                .and_then(|id| l::Id::try_from(id).ok())
+            {
+                locals.insert(id);
+            }
+            for value in entries.values() {
+                local_mentions(value, locals, storage_markers);
+            }
+        }
+        Value::Array(values) => values
+            .iter()
+            .for_each(|value| local_mentions(value, locals, storage_markers)),
+        _ => {}
+    }
+}
+
+pub(super) struct Scope<'a> {
+    pub(super) statements: &'a [l::Statement],
+    pub(super) offset: usize,
+    pub(super) locals: BTreeMap<l::Id, Shape>,
+    pub(super) inputs: BTreeSet<l::Id>,
+}
+
+impl<'a> Scope<'a> {
+    pub(super) fn for_body(
+        body: &'a l::StructuredBody,
+        raw: &Value,
+        start: Option<usize>,
+    ) -> Result<Self> {
+        let mut inputs: BTreeSet<_> = (1..=body.locals.arg_count).collect();
+        let mut selected = None;
+        let offset = start.unwrap_or(0);
+        if start.is_some() {
+            let originals = raw
+                .pointer("/Structured/body/statements")
+                .and_then(Value::as_array)
+                .ok_or("mixed storage requires original statement inventory")?;
+            if originals.len() != body.body.statements.len()
+                || offset == 0
+                || offset >= originals.len()
+            {
+                return Err("mixed storage requires an exact nonempty suffix".into());
+            }
+            let mut prefix = BTreeSet::new();
+            let mut suffix: BTreeSet<_> = (0..=body.locals.arg_count).collect();
+            for statement in &originals[..offset] {
+                local_mentions(&statement["kind"], &mut prefix, false);
+            }
+            for statement in &originals[offset..] {
+                local_mentions(&statement["kind"], &mut suffix, true);
+            }
+            for local in &body.locals.locals {
+                if prefix.contains(&local.index) && suffix.contains(&local.index) {
+                    if !matches!(shape(local.ty.get()), Ok(Shape::Bool | Shape::U32))
+                        || local.index == 0
+                    {
+                        return Err(
+                            "mixed storage accepts only scalar values from the prelude".into()
+                        );
+                    }
+                    // Normal Core lowering checks actual initialization along
+                    // every incoming path. No capability crosses this boundary.
+                    inputs.insert(local.index);
+                }
+            }
+            selected = Some(suffix);
+        }
+        let mut locals = BTreeMap::new();
+        let mut indices = BTreeSet::new();
+        for local in &body.locals.locals {
+            if !indices.insert(local.index) {
+                return Err("duplicate local".into());
+            }
+            if selected
+                .as_ref()
+                .is_none_or(|selected| selected.contains(&local.index))
+            {
+                locals.insert(local.index, shape(local.ty.get())?);
+            }
+        }
+        Ok(Self {
+            statements: &body.body.statements[offset..],
+            offset,
+            locals,
+            inputs,
+        })
+    }
+}
