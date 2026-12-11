@@ -29,15 +29,20 @@ Readonly parameters are a conditional closed-call premise, not a global no-alias
 property of Core handles. Public references, callbacks and recursive capability
 calls remain refused.
 
-Address-taken flat u32/bool records use the existing Core record handles. The
-source local remains logically a record; its live environment stores the actual
-handle type. Placeholder type-only preflight values never allocate/write a heap
-or initialize live source locals. Live lowering uses the original initializedness
-checks and emits writes immediately. Whole-record snapshots/moves, nested records,
-loops with references, drops, public App/reference ABI, Listener capabilities and
-vector mutation remain outside this slice. The same module can still compile
-ordinary previously admitted scalar/owned-text/vector units without selecting
-this restricted storage policy.
+Address-taken records with u32/bool leaves use the existing Core record handles.
+For a nested product, the planner checks every field in the nominal path and
+rejects cyclic layouts. The live lowerer emits `RecordProject` for its record
+steps, retaining child identity and the access of the root handle. Writable
+projected loans may start from an owned local or an initialized mutable reference.
+Their provenance and construction epoch remain those of the whole storage root.
+The disjoint readonly policy continues to require a distinct freshly owned root.
+
+A child value can enter an aggregate through an initialized unborrowed local
+move. That move consumes the local in the source plan. Copying or moving out of
+a projection, replacing a projected record, and shared projected loans remain
+unsupported. The live lowerer emits scalar writes immediately. Reference loops,
+drops, the public App ABI, Listener capabilities and vector mutation remain
+outside this slice.
 
 `tools/llbc_private_reborrow_fixture.rs` is a genuine small source consumer:
 a fresh App-shaped flat record, an explicit mutable borrow/reborrow chain,
@@ -58,6 +63,16 @@ records in native/Core/private-JS observers, checks the public scalar result,
 and rejects same-origin aliases, readonly escape/retirement, phase, metadata,
 reinitialization and cleanup mutants with exact exit1 and absent paired outputs.
 The original mutable-reborrow fixture and every lifetime control remain separate.
+
+`tools/llbc_nested_loans_fixture.rs` covers both an owned parent and an inherited
+mutable parent. Each route takes a projected Model loan, reborrows it, and calls a
+private function. The inherited route reads and writes a child field through
+the parent after the call. Native Rust, Core and generated JavaScript agree on the
+result, stable child identity, unchanged sibling and the write retained before
+overflow. The exact unchanged TodoMVC mount uses this loan shape for
+`route(&mut app.model)`; its collection, cleanup and host requirements remain
+outside the fixture. The small `LlbcProjectedRecord` model checks path composition,
+access propagation, a distinct sibling and failure after a write.
 
 No new source or heap preservation theorem is claimed. Existing CoreRecordStorage
 and CoreStorageEffects models describe conditional alias/error semantics. Actual

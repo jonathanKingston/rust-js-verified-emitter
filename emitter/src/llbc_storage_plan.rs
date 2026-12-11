@@ -1,4 +1,4 @@
-//! Structural plans and a narrower admission policy for private flat-record loans.
+//! Structural plans and a narrower admission policy for private record loans.
 //! The public analyze API alone never authorizes executable lowering.
 //! Region identities are retained, never interpreted as a lifetime certificate.
 use crate::llbc as l;
@@ -30,10 +30,10 @@ pub enum Shape {
     },
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FlatPlace {
+pub struct StoragePlace {
     pub local: l::Id,
     pub dereference: bool,
-    pub field: Option<usize>,
+    pub fields: Vec<usize>,
     pub shape: Shape,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,7 +41,7 @@ pub struct BorrowSite {
     /// Zero-based position in this function's top-level statement sequence.
     pub statement: usize,
     pub destination: l::Id,
-    pub place: FlatPlace,
+    pub place: StoragePlace,
     pub two_phase: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,13 +162,13 @@ fn place(
     p: &l::Place,
     locals: &BTreeMap<l::Id, Shape>,
     layouts: &BTreeMap<l::Id, Vec<Shape>>,
-) -> Result<FlatPlace> {
+) -> Result<StoragePlace> {
     let expected = shape(p.ty.get())?;
     let mut found = match &p.kind {
-        l::PlaceKind::Local(id) => FlatPlace {
+        l::PlaceKind::Local(id) => StoragePlace {
             local: *id,
             dereference: false,
-            field: None,
+            fields: vec![],
             shape: locals
                 .get(id)
                 .cloned()
@@ -176,7 +176,7 @@ fn place(
         },
         l::PlaceKind::Projection(base, l::Projection::Deref) => {
             let mut q = place(base, locals, layouts)?;
-            if q.dereference || q.field.is_some() {
+            if q.dereference || !q.fields.is_empty() {
                 return Err("storage plan refuses nested dereference".into());
             }
             let Shape::Reference { record, .. } = q.shape else {
@@ -188,9 +188,6 @@ fn place(
         }
         l::PlaceKind::Projection(base, l::Projection::Field(None, index)) => {
             let mut q = place(base, locals, layouts)?;
-            if q.field.is_some() {
-                return Err("storage plan refuses nested fields".into());
-            }
             let Shape::Record(id) = q.shape else {
                 return Err("field requires a record".into());
             };
@@ -199,7 +196,7 @@ fn place(
                 .and_then(|f| f.get(*index))
                 .cloned()
                 .ok_or("unknown nominal field")?;
-            q.field = Some(*index);
+            q.fields.push(*index);
             q
         }
         _ => return Err("unsupported storage-plan projection".into()),
@@ -346,33 +343,8 @@ fn analyze_impl(source: &l::Source, roots: &[l::Id], disjoint: bool) -> Result<S
             return Err("signature/local mismatch".into());
         }
         for s in locals.values() {
-            let record = match s {
-                Shape::Record(id) | Shape::Reference { record: id, .. } => Some(*id),
-                _ => None,
-            };
-            if let Some(id) = record
-                && let std::collections::btree_map::Entry::Vacant(e) = layouts.entry(id)
-            {
-                let t = *types.get(&id).ok_or("unknown record declaration")?;
-                if !t.item_meta.is_local
-                    || t.item_meta.is_extern
-                    || t.generics.values().any(|v| !v.is_empty())
-                {
-                    return Err("requires local nongeneric flat record".into());
-                }
-                let l::RecordKind::Struct(fields) =
-                    serde_json::from_value(t.kind.clone()).map_err(|_| "requires struct")?;
-                let fields = fields
-                    .iter()
-                    .map(|f| shape(f.ty.get()))
-                    .collect::<Result<Vec<_>>>()?;
-                if fields
-                    .iter()
-                    .any(|t| !matches!(t, Shape::U32 | Shape::Bool))
-                {
-                    return Err("storage plan refuses nested or unsupported fields".into());
-                }
-                e.insert(fields);
+            if let Shape::Record(id) | Shape::Reference { record: id, .. } = s {
+                collect_layout(*id, &types, &mut layouts)?;
             }
         }
         let mut plan = FunctionPlan {
@@ -402,6 +374,52 @@ fn analyze_impl(source: &l::Source, roots: &[l::Id], disjoint: bool) -> Result<S
     plans.sort_by_key(|p| p.declaration);
     Ok(StoragePlan { functions: plans })
 }
+fn collect_layout(
+    root: l::Id,
+    declarations: &BTreeMap<l::Id, &l::TypeDeclaration>,
+    layouts: &mut BTreeMap<l::Id, Vec<Shape>>,
+) -> Result<()> {
+    let mut pending = vec![(root, None)];
+    let mut active = BTreeSet::new();
+    while let Some((id, fields)) = pending.pop() {
+        if let Some(fields) = fields {
+            active.remove(&id);
+            layouts.insert(id, fields);
+            continue;
+        }
+        if layouts.contains_key(&id) {
+            continue;
+        }
+        if !active.insert(id) {
+            return Err("recursive storage record layout".into());
+        }
+        let declaration = declarations.get(&id).ok_or("unknown record declaration")?;
+        if !declaration.item_meta.is_local
+            || declaration.item_meta.is_extern
+            || declaration.generics.values().any(|v| !v.is_empty())
+        {
+            return Err("requires local nongeneric flat record".into());
+        }
+        let l::RecordKind::Struct(fields) =
+            serde_json::from_value(declaration.kind.clone()).map_err(|_| "requires struct")?;
+        let fields = fields
+            .iter()
+            .map(|f| shape(f.ty.get()))
+            .collect::<Result<Vec<_>>>()?;
+        let mut children = vec![];
+        for field in &fields {
+            match field {
+                Shape::Record(child) => children.push((*child, None)),
+                Shape::U32 | Shape::Bool => {}
+                _ => return Err("storage plan refuses nested or unsupported fields".into()),
+            }
+        }
+        pending.push((id, Some(fields)));
+        pending.extend(children);
+    }
+    Ok(())
+}
+
 fn inspect(
     block: &l::Block,
     locals: &BTreeMap<l::Id, Shape>,
@@ -411,7 +429,7 @@ fn inspect(
     disjoint: bool,
 ) -> Result<()> {
     let mut initialized: BTreeSet<_> = (1..=plan.parameters.len()).collect();
-    let mut references: BTreeMap<l::Id, FlatPlace> = BTreeMap::new();
+    let mut references: BTreeMap<l::Id, StoragePlace> = BTreeMap::new();
     let mut pending = None;
     let mut returned = false;
     for (position, s) in block.statements.iter().enumerate() {
@@ -456,7 +474,7 @@ fn inspect(
                 }
                 if pending.is_some()
                     && (q.dereference
-                        || q.field.is_some()
+                        || !q.fields.is_empty()
                         || !matches!(q.shape, Shape::Bool | Shape::U32))
                 {
                     return Err("non-inert fake read during reservation".into());
@@ -469,8 +487,13 @@ fn inspect(
                 validate_unit_metadata(b)?;
                 let dst = place(dest, locals, layouts)?;
                 let src = place(&b.place, locals, layouts)?;
-                if dst.dereference || dst.field.is_some() || src.field.is_some() {
+                if dst.dereference || !dst.fields.is_empty() {
                     return Err("requires whole flat record borrow/local destination".into());
+                }
+                if !src.fields.is_empty()
+                    && !matches!(b.kind, l::BorrowKind::Mut | l::BorrowKind::TwoPhaseMut)
+                {
+                    return Err("projected storage borrow requires writable access".into());
                 }
                 let Shape::Reference { record, access, .. } = dst.shape else {
                     return Err("borrow destination must be reference".into());
@@ -519,7 +542,8 @@ fn inspect(
             }
             l::StatementKind::Assign(dest, r) => {
                 let dst = place(dest, locals, layouts)?;
-                if (dst.dereference || dst.field.is_some()) && !initialized.contains(&dst.local) {
+                if (dst.dereference || !dst.fields.is_empty()) && !initialized.contains(&dst.local)
+                {
                     return Err("write through uninitialized/dead/moved base".into());
                 }
                 if matches!(dst.shape, Shape::Reference { .. }) {
@@ -527,7 +551,7 @@ fn inspect(
                 }
                 if pending.is_some()
                     && (dst.dereference
-                        || dst.field.is_some()
+                        || !dst.fields.is_empty()
                         || !matches!(r, l::Rvalue::Use(..))
                         || !matches!(dst.shape, Shape::Bool | Shape::U32))
                 {
@@ -568,7 +592,7 @@ fn inspect(
                     l::Rvalue::Aggregate(l::Aggregate::Adt(a, None, None), args) => {
                         if pending.is_some()
                             || dst.dereference
-                            || dst.field.is_some()
+                            || !dst.fields.is_empty()
                             || plan.storage_locals.contains(&dst.local)
                         {
                             return Err(
@@ -591,7 +615,28 @@ fn inspect(
                             return Err("aggregate arity mismatch".into());
                         }
                         for (a, t) in args.iter().zip(fields) {
-                            if operand(a, locals, layouts, &initialized)? != *t {
+                            if matches!(t, Shape::Record(_)) {
+                                let l::Operand::Move(p) = a else {
+                                    return Err(
+                                        "nested record construction requires a local record move"
+                                            .into(),
+                                    );
+                                };
+                                let source = place(p, locals, layouts)?;
+                                if source.dereference
+                                    || !source.fields.is_empty()
+                                    || source.local == 0
+                                    || source.local <= plan.parameters.len()
+                                    || source.local == dst.local
+                                    || plan.storage_locals.contains(&source.local)
+                                    || !initialized.remove(&source.local)
+                                {
+                                    return Err("nested record move requires an initialized unborrowed temporary".into());
+                                }
+                                if source.shape != *t {
+                                    return Err("aggregate field mismatch".into());
+                                }
+                            } else if operand(a, locals, layouts, &initialized)? != *t {
                                 return Err("aggregate field mismatch".into());
                             }
                         }
@@ -635,7 +680,9 @@ fn inspect(
                     if let l::Operand::Move(p) = a {
                         let q = place(p, locals, layouts)?;
                         if matches!(q.shape, Shape::Reference { .. }) {
-                            if q.dereference || q.field.is_some() || !initialized.contains(&q.local)
+                            if q.dereference
+                                || !q.fields.is_empty()
+                                || !initialized.contains(&q.local)
                             {
                                 return Err("uninitialized call reference".into());
                             }
@@ -650,7 +697,7 @@ fn inspect(
                 }
                 let destination = place(&call.dest, locals, layouts)?;
                 if destination.dereference
-                    || destination.field.is_some()
+                    || !destination.fields.is_empty()
                     || !matches!(destination.shape, Shape::U32 | Shape::Bool | Shape::Unit)
                 {
                     return Err("call destination requires scalar/unit local".into());

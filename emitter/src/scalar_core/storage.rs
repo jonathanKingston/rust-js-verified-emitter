@@ -26,7 +26,7 @@ pub(crate) fn discover_call(call: &l::CallStatement) -> Result<l::Id> {
 }
 struct Address {
     local: l::Id,
-    field: Option<usize>,
+    fields: Vec<usize>,
     ty: c::Type,
 }
 impl Lower<'_> {
@@ -44,7 +44,7 @@ impl Lower<'_> {
                     (plan.storage_locals.contains(id) || matches!(ty, c::Type::RecordRef { .. }))
                         .then_some(Address {
                             local: *id,
-                            field: None,
+                            fields: vec![],
                             ty,
                         }),
                 )
@@ -53,7 +53,7 @@ impl Lower<'_> {
                 let Some(mut address) = self.storage_address(base)? else {
                     return Err("storage dereference requires checked reference".into());
                 };
-                if address.field.is_some() {
+                if !address.fields.is_empty() {
                     return Err("nested storage dereference refused".into());
                 }
                 let c::Type::RecordRef { record, .. } = address.ty else {
@@ -72,16 +72,15 @@ impl Lower<'_> {
                 let c::Type::Record(record) = address.ty else {
                     return Err("storage field requires record".into());
                 };
-                if address.field.is_some()
-                    || self.records.layouts[record.0]
-                        .fields
-                        .get(*field)
-                        .map(|f| f.ty)
-                        != Some(ty)
+                if self.records.layouts[record.0]
+                    .fields
+                    .get(*field)
+                    .map(|f| f.ty)
+                    != Some(ty)
                 {
                     return Err("storage field annotation mismatch".into());
                 }
-                address.field = Some(*field);
+                address.fields.push(*field);
                 address.ty = ty;
                 Ok(Some(address))
             }
@@ -108,7 +107,7 @@ impl Lower<'_> {
             return Ok(None);
         };
         self.storage_base(address.local)?;
-        if address.field.is_none() && !matches!(address.ty, c::Type::RecordRef { .. }) {
+        if matches!(address.ty, c::Type::Record(_)) {
             return Err("whole storage value requires explicit snapshot".into());
         }
         Ok(Some((self.fresh(), address.ty)))
@@ -127,7 +126,10 @@ impl Lower<'_> {
             return Err("storage assignment type mismatch".into());
         }
         let (_, access) = self.storage_base(address.local)?;
-        if address.field.is_some() {
+        if !address.fields.is_empty() {
+            if matches!(ty, c::Type::Record(_)) {
+                return Err("projected whole-record replacement refused".into());
+            }
             if access != c::RecordAccess::ReadWrite {
                 return Err("storage write requires writable handle".into());
             }
@@ -152,16 +154,10 @@ impl Lower<'_> {
         let address = self
             .storage_address(&borrow.place)?
             .ok_or("borrow requires planned record storage")?;
-        if address.field.is_some() {
-            return Err("nested storage borrow refused".into());
-        }
         let c::Type::Record(record) = address.ty else {
             return Err("storage borrow requires record pointee".into());
         };
-        let (actual, capability) = self.storage_base(address.local)?;
-        if actual != record {
-            return Err("storage pointee annotation mismatch".into());
-        }
+        let (_, capability) = self.storage_base(address.local)?;
         let access = match borrow.kind {
             l::BorrowKind::Shared => c::RecordAccess::ReadOnly,
             l::BorrowKind::Mut | l::BorrowKind::TwoPhaseMut
@@ -172,6 +168,35 @@ impl Lower<'_> {
             _ => return Err("borrow cannot upgrade read-only access".into()),
         };
         Ok((self.fresh(), c::Type::RecordRef { record, access }))
+    }
+    fn project_storage(
+        &mut self,
+        mut value: c::ValueId,
+        actual: c::Type,
+        fields: &[usize],
+        out: &mut Vec<c::Instruction>,
+    ) -> Result<(c::ValueId, c::Type)> {
+        let c::Type::RecordRef { mut record, access } = actual else {
+            return Err("storage local lacks stable handle".into());
+        };
+        for &field in fields {
+            let Some(c::Type::Record(child)) = self.records.layouts[record.0]
+                .fields
+                .get(field)
+                .map(|field| field.ty)
+            else {
+                return Err("storage projection requires a record field".into());
+            };
+            value = self.push(
+                c::Operation::RecordProject {
+                    record: value,
+                    field,
+                },
+                out,
+            );
+            record = child;
+        }
+        Ok((value, c::Type::RecordRef { record, access }))
     }
     pub(super) fn storage_read(
         &mut self,
@@ -191,15 +216,13 @@ impl Lower<'_> {
         if !matches!(actual, c::Type::RecordRef { .. }) {
             return Err("storage local lacks stable handle".into());
         }
-        if let Some(field) = address.field {
+        if let Some((&field, prefix)) = address.fields.split_last() {
+            if matches!(address.ty, c::Type::Record(_)) {
+                return Err("whole storage value requires explicit snapshot".into());
+            }
+            let (record, _) = self.project_storage(value, actual, prefix, out)?;
             return Ok(Some((
-                self.push(
-                    c::Operation::RecordRead {
-                        record: value,
-                        field,
-                    },
-                    out,
-                ),
+                self.push(c::Operation::RecordRead { record, field }, out),
                 address.ty,
             )));
         }
@@ -225,7 +248,10 @@ impl Lower<'_> {
         if address.ty != ty {
             return Err("storage assignment type mismatch".into());
         }
-        if let Some(field) = address.field {
+        if let Some((&field, prefix)) = address.fields.split_last() {
+            if matches!(ty, c::Type::Record(_)) {
+                return Err("projected whole-record replacement refused".into());
+            }
             let &(record, actual) = env
                 .get(&address.local)
                 .ok_or("storage field requires initialized base")?;
@@ -238,6 +264,7 @@ impl Lower<'_> {
             ) {
                 return Err("storage write requires writable handle".into());
             }
+            let (record, _) = self.project_storage(record, actual, prefix, out)?;
             self.push(
                 c::Operation::RecordWrite {
                     record,
@@ -289,14 +316,12 @@ impl Lower<'_> {
         let address = self
             .storage_address(&borrow.place)?
             .ok_or("borrow requires planned record storage")?;
-        if address.field.is_some() {
-            return Err("nested storage borrow refused".into());
-        }
         let &(value, ty) = env
             .get(&address.local)
             .ok_or("borrow requires initialized storage")?;
+        let (value, ty) = self.project_storage(value, ty, &address.fields, out)?;
         let c::Type::RecordRef { record, access } = ty else {
-            return Err("borrow requires stable handle".into());
+            unreachable!("storage projection returns a reference");
         };
         match borrow.kind {
             l::BorrowKind::Shared => Ok((

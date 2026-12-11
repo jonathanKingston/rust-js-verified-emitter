@@ -49,6 +49,9 @@ fn origin(
 ) -> Result<Origin> {
     match &place.kind {
         l::PlaceKind::Local(id) if owned.contains_key(id) => Ok(Origin::Owned(*id)),
+        l::PlaceKind::Projection(base, l::Projection::Field(None, _)) => {
+            origin(base, owned, references, retired)
+        }
         l::PlaceKind::Projection(base, l::Projection::Deref)
             if matches!(base.kind, l::PlaceKind::Local(_)) =>
         {
@@ -192,8 +195,8 @@ pub(super) fn check(
                             {
                                 return Err("readonly local must be constructed before writable reservation".into());
                             }
-                            // All source records are flat and all value moves/aliases
-                            // refuse. This owned local gets a fresh Core allocation.
+                            // By-value construction owns the entire tree. A distinct
+                            // root gets a fresh Core allocation.
                             readonly = Some(Loan {
                                 leaf: id,
                                 origin: source,

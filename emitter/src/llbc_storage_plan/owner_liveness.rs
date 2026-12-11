@@ -94,18 +94,20 @@ impl OwnerLiveness {
                 let l::PlaceKind::Local(destination) = dest.kind else {
                     return Err("storage loan requires a local destination".into());
                 };
-                let owner = match &borrow.place.kind {
-                    l::PlaceKind::Local(id) if self.owned.contains(id) => Some(Owner {
-                        local: *id,
-                        construction: *self
-                            .active
-                            .get(id)
-                            .ok_or("storage borrow requires a live constructed owner")?,
-                    }),
-                    l::PlaceKind::Projection(base, l::Projection::Deref) => {
-                        root(base).and_then(|id| self.references.get(&id)).copied()
+                let owner = if let Some(id) = root(&borrow.place) {
+                    if self.owned.contains(&id) {
+                        Some(Owner {
+                            local: id,
+                            construction: *self
+                                .active
+                                .get(&id)
+                                .ok_or("storage borrow requires a live constructed owner")?,
+                        })
+                    } else {
+                        self.references.get(&id).copied()
                     }
-                    _ => None,
+                } else {
+                    None
                 };
                 self.references.remove(&destination);
                 if let Some(owner) = owner {
