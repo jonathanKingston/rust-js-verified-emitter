@@ -268,14 +268,9 @@ fn aeneas_double_click_uses_the_real_live_renderer() {
         aeneas_core::source_profile(&matches, Some(&artifacts)).unwrap(),
         profile
     );
-    let (mut helper, caps, bindings_out) = aeneas_core::lower_hosted_program(
-        &matches,
-        &[MATCHES.to_owned()],
-        &source,
-        &artifacts.lean_module,
-        &bindings,
-    )
-    .unwrap();
+    let (mut helper, caps, bindings_out) =
+        aeneas_core::lower_hosted_program(&matches, &[MATCHES.to_owned()], &source, &bindings)
+            .unwrap();
     assert_eq!(helper.functions.len(), 3);
     assert_eq!(helper.records.len(), 2);
     assert!(helper.enums.is_empty());
