@@ -266,6 +266,30 @@ fn local_place_occurrences(v: &serde_json::Value, id: l::Id) -> usize {
     }
 }
 
+pub(crate) fn parameter_types(
+    signature: &l::Signature,
+    storage: Option<&crate::llbc_storage_plan::FunctionPlan>,
+    records: &RecordContext<'_>,
+) -> Result<Vec<c::Type>> {
+    signature
+        .inputs
+        .iter()
+        .enumerate()
+        .map(|(index, input)| {
+            if storage.is_some_and(|plan| {
+                matches!(
+                    plan.parameters.get(index),
+                    Some(crate::llbc_storage_plan::Shape::SharedOptionalU32(_))
+                )
+            }) {
+                Ok(c::Type::OptionalU32)
+            } else {
+                records.ty(input.get())
+            }
+        })
+        .collect()
+}
+
 pub(crate) fn lower_raw(
     decl: &l::Declaration,
     calls: &BTreeMap<l::Id, CallSignature>,
@@ -295,6 +319,18 @@ pub(crate) fn lower_raw(
     };
     let slice_plan = byte_slices::Plan::build(&body, &decl.body, &records.byte_intrinsics)?;
     let vector_appends = vector_appends::Sites::bind(&body.body, storage_plan)?;
+    let option_captures = readonly_option::Captures::bind(
+        &body.body,
+        storage_plan.map_or(&[], |plan| plan.readonly_options.as_slice()),
+    )?;
+    let optional_parameters: BTreeSet<_> = storage_plan
+        .into_iter()
+        .flat_map(|plan| plan.parameters.iter().enumerate())
+        .filter_map(|(index, shape)| {
+            matches!(shape, crate::llbc_storage_plan::Shape::SharedOptionalU32(_))
+                .then_some(index + 1)
+        })
+        .collect();
     let vector_loans = vectors::length::Plan::build(&body, &decl.body, records, &vector_appends)?;
     let text_views =
         owned_text::view::Plan::build(&body, &decl.body, records, &vector_loans.index)?;
@@ -303,7 +339,11 @@ pub(crate) fn lower_raw(
         if locals
             .insert(
                 local.index,
-                if vector_appends.is_loan_local(local.index) {
+                if optional_parameters.contains(&local.index) {
+                    c::Type::OptionalU32
+                } else if option_captures.needs_marker(local.index)
+                    || vector_appends.is_loan_local(local.index)
+                {
                     c::Type::Unit // Source-only marker, never emitted as a value.
                 } else if records.literal_panic.erased_local(local.index) {
                     // Only the witnessed constructor and terminal panic use it.
@@ -333,11 +373,7 @@ pub(crate) fn lower_raw(
             return Err("duplicate LLBC local".into());
         }
     }
-    let inputs: Vec<_> = signature
-        .inputs
-        .iter()
-        .map(|t| records.ty(t.get()))
-        .collect::<Result<_>>()?;
+    let inputs = parameter_types(&signature, storage_plan, records)?;
     let output = records.ty(signature.output.get())?;
     if body.locals.arg_count != inputs.len() || locals.get(&0) != Some(&output) {
         return Err("LLBC scalar signature/locals mismatch".into());
@@ -379,6 +415,8 @@ pub(crate) fn lower_raw(
         moved_vectors,
         vector_loans,
         vector_appends,
+        option_captures,
+        optional_parameters,
         text_views,
         option_drops,
         locals,
@@ -438,6 +476,8 @@ struct Lower<'a> {
     moved_vectors: moved_vectors::Plan,
     vector_loans: vectors::length::Plan,
     vector_appends: vector_appends::Sites<'a>,
+    option_captures: readonly_option::Captures<'a>,
+    optional_parameters: BTreeSet<l::Id>,
     text_views: owned_text::view::Plan,
     option_drops: optional_drops::Plan,
     records: &'a RecordContext<'a>,
@@ -478,7 +518,9 @@ impl Lower<'_> {
             .collect();
         for statement in statements {
             match &statement.kind {
-                l::StatementKind::Assign(..) if self.vector_appends.is_reservation(statement) => {}
+                l::StatementKind::Assign(..)
+                    if self.vector_appends.is_reservation(statement)
+                        || self.option_captures.erases(statement) => {}
                 l::StatementKind::Assign(place, value) => {
                     let mut discarded = vec![];
                     self.assign(place, value, &mut environment, &mut discarded)?;
@@ -713,8 +755,14 @@ impl Lower<'_> {
             .args
             .iter()
             .zip(&signature.parameters)
-            .map(|(argument, expected)| {
-                let (value, actual) = self.operand(argument, env, out)?;
+            .enumerate()
+            .map(|(slot, (argument, expected))| {
+                let (value, actual) = if let Some(field) = self.option_captures.field(call, slot) {
+                    self.storage_read(field, env, out)?
+                        .ok_or("readonly Option requires checked private capture storage")?
+                } else {
+                    self.operand(argument, env, out)?
+                };
                 if actual != *expected {
                     return Err("LLBC call argument type mismatch".into());
                 }
@@ -853,12 +901,30 @@ impl Lower<'_> {
             _ => Err("record frontend refuses references or unsupported projections".into()),
         }
     }
+    fn optional_snapshot_local(&self, place: &l::Place) -> Option<l::Id> {
+        let l::PlaceKind::Projection(base, l::Projection::Deref) = &place.kind else {
+            return None;
+        };
+        let l::PlaceKind::Local(local) = base.kind else {
+            return None;
+        };
+        (self.optional_parameters.contains(&local)
+            && self.records.ty(place.ty.get()) == Ok(c::Type::OptionalU32))
+        .then_some(local)
+    }
+
     fn read_place(
         &mut self,
         p: &l::Place,
         env: &Env,
         out: &mut Vec<c::Instruction>,
     ) -> Result<(c::ValueId, c::Type)> {
+        if let Some(local) = self.optional_snapshot_local(p) {
+            return env
+                .get(&local)
+                .copied()
+                .ok_or_else(|| "uninitialized readonly Option parameter".into());
+        }
         if let Some(value) = self.storage_read(p, env, out)? {
             return Ok(value);
         }
@@ -1567,7 +1633,8 @@ impl Lower<'_> {
                     }
                 }
             }
-            l::StatementKind::Assign(..) if self.vector_appends.is_reservation(s) => {}
+            l::StatementKind::Assign(..)
+                if self.vector_appends.is_reservation(s) || self.option_captures.erases(s) => {}
             l::StatementKind::Assign(place, value) => {
                 self.assign(place, value, env, out)?;
             }
@@ -1580,7 +1647,10 @@ impl Lower<'_> {
                 self.consume_enum_moves(&call.call.args, env)?;
                 self.write_place(&call.dest, value, result, env, out)?;
                 if self.storage_plan.is_some() {
-                    for argument in &call.call.args {
+                    for (slot, argument) in call.call.args.iter().enumerate() {
+                        if self.option_captures.field(call, slot).is_some() {
+                            continue;
+                        }
                         if let l::Operand::Move(place) = argument
                             && !matches!(place.kind, l::PlaceKind::Local(id) if self.text_views.loans.contains(&id))
                             && matches!(self.records.ty(place.ty.get())?, c::Type::RecordRef { .. })
@@ -1975,6 +2045,8 @@ mod dispatch_tests {
             slice_plan: byte_slices::Plan::default(),
             vector_loans: Default::default(),
             vector_appends: Default::default(),
+            option_captures: Default::default(),
+            optional_parameters: Default::default(),
             text_views: Default::default(),
             moved_vectors: moved_vectors::Plan::default(),
             option_drops: optional_drops::Plan::default(),

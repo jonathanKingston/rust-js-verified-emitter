@@ -415,6 +415,8 @@ mod tests {
             slice_plan: byte_slices::Plan::default(),
             vector_loans: Default::default(),
             vector_appends: Default::default(),
+            option_captures: Default::default(),
+            optional_parameters: Default::default(),
             text_views: Default::default(),
             moved_vectors: super::moved_vectors::Plan::default(),
             option_drops: super::optional_drops::Plan::default(),

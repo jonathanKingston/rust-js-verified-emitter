@@ -8,9 +8,9 @@ use super::{
 };
 use crate::option_bindings::SOME_TAG;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Witness {
     pub(crate) callee: l::Id,
     pub(crate) argument: usize,
@@ -24,6 +24,126 @@ pub(crate) struct Witness {
     pub(crate) call_id: l::Id,
     pub(crate) option_matches: Vec<l::Id>,
     pub(crate) payload_reads: Vec<l::Id>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Site {
+    pub(crate) reservation: usize,
+    pub(crate) reborrow: usize,
+    pub(crate) call: usize,
+    pub(crate) witness: Witness,
+}
+
+pub(crate) fn sites(
+    source: &l::Source,
+    caller: &l::Declaration,
+    body: &l::StructuredBody,
+    option: &l::TypeDeclaration,
+) -> Result<Vec<Site>> {
+    let originals = caller
+        .body
+        .pointer("/Structured/body/statements")
+        .and_then(Value::as_array)
+        .ok_or("readonly option requires retained statement positions")?;
+    if originals.len() != body.body.statements.len() {
+        return Err("readonly option statement inventory mismatch".into());
+    }
+    let position = |id| {
+        let mut matches = originals
+            .iter()
+            .enumerate()
+            .filter_map(|(index, raw)| (raw["id"].as_u64() == Some(id as u64)).then_some(index));
+        let index = matches
+            .next()
+            .ok_or("missing readonly option statement identity")?;
+        if matches.next().is_some() {
+            return Err("duplicate readonly option statement identity");
+        }
+        Ok(index)
+    };
+    let mut sites = vec![];
+    for (call, statement) in body.body.statements.iter().enumerate() {
+        let l::StatementKind::Call(call_statement) = &statement.kind else {
+            continue;
+        };
+        for (argument, operand) in call_statement.call.args.iter().enumerate() {
+            let (l::Operand::Move(place) | l::Operand::Copy(place, _)) = operand else {
+                continue;
+            };
+            if let Some((_, adt)) = shared(place.ty.get())
+                && adt.id == option.def_id
+                && l::option_schema::payload(option, adt)?
+                    .is_some_and(|payload| u32_type(payload.get()))
+            {
+                let witness = check(source, caller, call, argument)?;
+                sites.push(Site {
+                    reservation: position(witness.reservation_id)?,
+                    reborrow: position(witness.reborrow_id)?,
+                    call: position(witness.call_id)?,
+                    witness,
+                });
+            }
+        }
+    }
+    Ok(sites)
+}
+
+#[derive(Default)]
+pub(crate) struct Captures<'body> {
+    statements: BTreeSet<*const l::Statement>,
+    arguments: BTreeMap<(*const l::CallStatement, usize), &'body l::Place>,
+    temporaries: BTreeSet<l::Id>,
+}
+
+impl<'body> Captures<'body> {
+    pub(crate) fn bind(block: &'body l::Block, planned: &[Site]) -> Result<Self> {
+        let mut result = Self::default();
+        let statement = |position| {
+            block
+                .statements
+                .get(position)
+                .ok_or("missing planned readonly Option statement")
+        };
+        for site in planned {
+            let reserved = statement(site.reservation)?;
+            let reborrow = statement(site.reborrow)?;
+            let activation = statement(site.call)?;
+            let (l::StatementKind::Assign(_, l::Rvalue::Ref(borrow)), l::StatementKind::Call(call)) =
+                (&reserved.kind, &activation.kind)
+            else {
+                return Err("planned readonly Option statement shape mismatch".into());
+            };
+            if !result.statements.insert(std::ptr::from_ref(reserved))
+                || !result.statements.insert(std::ptr::from_ref(reborrow))
+                || !result.temporaries.insert(site.witness.reserved)
+                || !result.temporaries.insert(site.witness.forwarded)
+                || result
+                    .arguments
+                    .insert(
+                        (std::ptr::from_ref(call), site.witness.argument),
+                        &borrow.place,
+                    )
+                    .is_some()
+            {
+                return Err("duplicate readonly Option capture".into());
+            }
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn erases(&self, statement: &l::Statement) -> bool {
+        self.statements.contains(&std::ptr::from_ref(statement))
+    }
+
+    pub(crate) fn needs_marker(&self, local: l::Id) -> bool {
+        self.temporaries.contains(&local)
+    }
+
+    pub(crate) fn field(&self, call: &l::CallStatement, slot: usize) -> Option<&'body l::Place> {
+        self.arguments
+            .get(&(std::ptr::from_ref(call), slot))
+            .copied()
+    }
 }
 
 struct SourceBody<'a> {

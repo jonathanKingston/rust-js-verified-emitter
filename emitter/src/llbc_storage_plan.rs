@@ -1,7 +1,10 @@
 //! Structural plans and a narrower admission policy for private record loans.
 //! The public analyze API alone never authorizes executable lowering.
 //! Region identities are retained, never interpreted as a lifetime certificate.
-use crate::{llbc as l, scalar_core::vectors::projected_push};
+use crate::{
+    llbc as l,
+    scalar_core::{readonly_option, vectors::projected_push},
+};
 mod owner_liveness;
 mod reservation;
 pub(crate) mod split;
@@ -25,6 +28,7 @@ pub enum Shape {
     Bool,
     U32,
     OptionalU32,
+    SharedOptionalU32(RegionIdentity),
     Vector(Box<Shape>),
     VectorReference {
         region: RegionIdentity,
@@ -72,6 +76,7 @@ pub struct FunctionPlan {
     pub(crate) unwind_owners: BTreeMap<usize, UnwindOwner>,
     pub(crate) drop_owners: BTreeMap<usize, UnwindOwner>,
     pub(crate) vector_appends: Vec<VectorAppendSite>,
+    pub(crate) readonly_options: Vec<readonly_option::Site>,
     value_calls: BTreeSet<l::Id>,
     capacity_call_loans: BTreeMap<usize, Vec<CapacityCallLoan>>,
 }
@@ -207,6 +212,7 @@ fn shaped(t: &l::Type, types: FieldTypes<'_>) -> Result<Shape> {
                     record,
                     access,
                 },
+                Shape::OptionalU32 if access == Access::Shared => Shape::SharedOptionalU32(region),
                 Shape::Vector(element) => Shape::VectorReference {
                     region,
                     element,
@@ -232,6 +238,7 @@ fn compatible(a: &Shape, b: &Shape) -> bool {
                 ..
             },
         ) => a == b && x == y,
+        (Shape::SharedOptionalU32(_), Shape::SharedOptionalU32(_)) => true,
         _ => a == b,
     }
 }
@@ -283,11 +290,12 @@ fn place(
             if q.dereference || !q.fields.is_empty() {
                 return Err("storage plan refuses nested dereference".into());
             }
-            let Shape::Reference { record, .. } = q.shape else {
-                return Err("deref requires a record reference".into());
+            q.shape = match q.shape {
+                Shape::Reference { record, .. } => Shape::Record(record),
+                Shape::SharedOptionalU32(_) => Shape::OptionalU32,
+                _ => return Err("deref requires a supported readonly or record reference".into()),
             };
             q.dereference = true;
-            q.shape = Shape::Record(record);
             q
         }
         l::PlaceKind::Projection(base, l::Projection::Field(None, index)) => {
@@ -424,11 +432,13 @@ fn analyze_impl(
             return Err("storage plan requires local definitions".into());
         }
         let (parameters, result) = signature_with(d, field_types)?;
-        if matches!(result, Shape::Reference { .. })
-            || roots.contains(&id)
-                && parameters
-                    .iter()
-                    .any(|t| matches!(t, Shape::Reference { .. }))
+        if matches!(
+            result,
+            Shape::Reference { .. } | Shape::SharedOptionalU32(_)
+        ) || roots.contains(&id)
+            && parameters
+                .iter()
+                .any(|t| matches!(t, Shape::Reference { .. } | Shape::SharedOptionalU32(_)))
         {
             return Err("storage plan refuses public or returned references".into());
         }
@@ -480,6 +490,12 @@ fn analyze_impl(
             unwind_owners: BTreeMap::new(),
             drop_owners: BTreeMap::new(),
             vector_appends: vec![],
+            readonly_options: scope
+                .field_types
+                .option
+                .map(|option| readonly_option::sites(source, d, &body, option))
+                .transpose()?
+                .unwrap_or_default(),
             value_calls: BTreeSet::new(),
             capacity_call_loans: BTreeMap::new(),
         };
@@ -575,6 +591,28 @@ fn inspect(
     for (position, s) in (scope.offset..).zip(scope.statements) {
         if returned {
             return Err("statement after return".into());
+        }
+        if let Some(site) = plan
+            .readonly_options
+            .iter()
+            .find(|site| site.reservation == position || site.reborrow == position)
+        {
+            let l::StatementKind::Assign(destination, l::Rvalue::Ref(borrow)) = &s.kind else {
+                return Err("missing original readonly Option loan".into());
+            };
+            let destination = place(destination, scope, layouts)?;
+            let source = place(&borrow.place, scope, layouts)?;
+            if pending.is_some()
+                || !matches!(destination.shape, Shape::SharedOptionalU32(_))
+                || source.shape != Shape::OptionalU32
+                || !initialized.contains(&source.local)
+                || !initialized.insert(destination.local)
+            {
+                return Err(
+                    "readonly Option requires a live checked source and fresh local loan".into(),
+                );
+            }
+            continue;
         }
         if let Some(site) = appends.at_reservation(position) {
             if pending.is_some()
@@ -702,8 +740,19 @@ fn inspect(
                 if dst.dereference || !dst.fields.is_empty() {
                     return Err("requires whole flat record borrow/local destination".into());
                 }
+                let inherited_readonly = scope.field_types.hosted
+                    && matches!(b.kind, l::BorrowKind::Shared)
+                    && src.dereference
+                    && matches!(
+                        locals.get(&src.local),
+                        Some(Shape::Reference {
+                            access: Access::Shared,
+                            ..
+                        })
+                    );
                 if !src.fields.is_empty()
                     && !matches!(b.kind, l::BorrowKind::Mut | l::BorrowKind::TwoPhaseMut)
+                    && !inherited_readonly
                 {
                     return Err("projected storage borrow requires writable access".into());
                 }
@@ -1071,8 +1120,10 @@ fn inspect(
                     }
                     if let l::Operand::Move(p) = a {
                         let q = place(p, scope, layouts)?;
-                        if matches!(q.shape, Shape::Reference { .. })
-                            || enum_only && matches!(q.shape, Shape::Enum(_))
+                        if matches!(
+                            q.shape,
+                            Shape::Reference { .. } | Shape::SharedOptionalU32(_)
+                        ) || enum_only && matches!(q.shape, Shape::Enum(_))
                         {
                             if q.dereference
                                 || !q.fields.is_empty()
@@ -1099,7 +1150,11 @@ fn inspect(
                 {
                     return Err("call destination requires scalar/unit local".into());
                 }
-                if matches!(result, Shape::Reference { .. }) || destination.shape != result {
+                if matches!(
+                    result,
+                    Shape::Reference { .. } | Shape::SharedOptionalU32(_)
+                ) || destination.shape != result
+                {
                     return Err("private call result mismatch".into());
                 }
                 let Some((last, prefix)) = call.on_unwind.statements.split_last() else {
@@ -1223,7 +1278,7 @@ pub(crate) fn analyze_for_lowering_with_suffixes(
         let references: Vec<_> = function
             .parameters
             .iter()
-            .filter(|s| matches!(s, Shape::Reference { .. }))
+            .filter(|s| matches!(s, Shape::Reference { .. } | Shape::SharedOptionalU32(_)))
             .collect();
         reservation::check_parameters(function, field_types.hosted)?;
         check_region_binders(declaration, references.len())?;

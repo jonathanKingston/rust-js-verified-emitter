@@ -592,11 +592,11 @@ pub(crate) fn lower_hosted(
                 *id,
                 CallSignature {
                     function: ids[id],
-                    parameters: signature
-                        .inputs
-                        .iter()
-                        .map(|t| records.ty(t.get()))
-                        .collect::<Result<_>>()?,
+                    parameters: crate::scalar_core::parameter_types(
+                        &signature,
+                        records.storage_plans.get(id),
+                        &records,
+                    )?,
                     result: records.ty(signature.output.get())?,
                 },
             ))

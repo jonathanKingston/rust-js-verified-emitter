@@ -265,6 +265,21 @@ pub(super) fn check(
                 _ => return Err("standalone readonly loan must end at its checked call".into()),
             }
         }
+        if let Some(site) = function.readonly_options.iter().find(|site| {
+            site.reservation == position || site.reborrow == position || site.call == position
+        }) {
+            let owner = site.witness.owner;
+            if writable.is_some()
+                || origins.get(&owner) != Some(&Origin::Parameter(owner))
+                || access(locals.get(&owner).ok_or("unknown readonly Option owner")?)
+                    != Some(Access::Shared)
+            {
+                return Err("readonly Option requires the original private readonly owner".into());
+            }
+            if site.call != position {
+                continue;
+            }
+        }
         if let Some(site) = next_append.next_if(|site| site.reservation == position) {
             if active_append.is_some()
                 || writable.is_some()
@@ -373,26 +388,32 @@ pub(super) fn check(
                             }
                             shared.leaf = id;
                         } else {
-                            let Origin::Owned(local) = source else {
-                                return Err(
-                                    "readonly argument requires a fresh disjoint owned local"
-                                        .into(),
-                                );
-                            };
-                            if reconstructed.contains(&local) {
-                                return Err(
-                                    "disjoint owned record must have one fresh construction".into(),
-                                );
+                            match source {
+                                Origin::Owned(local) => {
+                                    if reconstructed.contains(&local) {
+                                        return Err("disjoint owned record must have one fresh construction".into());
+                                    }
+                                    if local <= function.parameters.len()
+                                        || owned.get(&local).is_none_or(|created| {
+                                            *created >= parent.map_or(position, |loan| loan.start)
+                                        })
+                                    {
+                                        return Err("readonly local must be constructed before writable reservation".into());
+                                    }
+                                }
+                                Origin::Parameter(local)
+                                    if scope.field_types.hosted
+                                        && parent.is_none()
+                                        && locals.get(&local).and_then(access)
+                                            == Some(Access::Shared) => {}
+                                _ => {
+                                    return Err(
+                                        "readonly argument requires a fresh disjoint owned local"
+                                            .into(),
+                                    );
+                                }
                             }
-                            if local <= function.parameters.len()
-                                || owned.get(&local).is_none_or(|created| {
-                                    *created >= parent.map_or(position, |loan| loan.start)
-                                })
-                            {
-                                return Err("readonly local must be constructed before writable reservation".into());
-                            }
-                            // By-value construction owns the entire tree. A distinct
-                            // root gets a fresh Core allocation.
+
                             readonly = Some(Loan {
                                 leaf: id,
                                 origin: source,
