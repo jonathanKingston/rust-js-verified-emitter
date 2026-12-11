@@ -52,6 +52,9 @@ impl VectorElement {
     }
 }
 
+/// Maximum length of an owned vector produced by shared append.
+pub const VECTOR_APPEND_MAX_LENGTH: u32 = u32::MAX;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Type {
     /// Read-only borrowed bytes; public inputs retain the existing u32 length cap.
@@ -226,6 +229,13 @@ pub enum Operation {
     WireVectorIndex {
         vector: ValueId,
         index: ValueId,
+    },
+    /// Allocate an ordered vector value with one element appended. The old
+    /// vector stays unchanged. Owned append results are capped at the maximum
+    /// length representable by a dense array in the shared JS backend.
+    VectorAppend {
+        vector: ValueId,
+        value: ValueId,
     },
     OptionalRecordNone(RecordId),
     OptionalRecordSome(ValueId),
@@ -678,6 +688,13 @@ fn operation_type(
         Operation::OptionalU32Some(value) => {
             expect(local, value, Type::UInt(UInt::U32))?;
             Type::OptionalU32
+        }
+        Operation::VectorAppend { vector, value } => {
+            let Type::Vector(element) = lookup(local, vector)? else {
+                return Err(ValidationError::ExpectedVector(vector));
+            };
+            expect(local, value, element.ty())?;
+            Type::Vector(element)
         }
         Operation::OptionalRecordNone(record) => Type::OptionalRecord(record),
         Operation::OptionalRecordSome(value) => {
@@ -1361,6 +1378,17 @@ fn evaluate(
         Operation::OptionalU32None => Value::OptionalU32(None),
         Operation::OptionalU32Some(value) => {
             Value::OptionalU32(Some(integer(&values[&value]) as u32))
+        }
+        Operation::VectorAppend { vector, value } => {
+            let Value::Vector { element, elements } = &values[&vector] else {
+                unreachable!("validated vector operand");
+            };
+            if elements.len() as u128 >= u128::from(VECTOR_APPEND_MAX_LENGTH) {
+                return Err(Trap::Overflow);
+            }
+            let mut result = elements.to_vec();
+            result.push(values[&value].clone());
+            Value::vector(*element, result)
         }
         Operation::OptionalRecordNone(record) => Value::OptionalRecord {
             record,
