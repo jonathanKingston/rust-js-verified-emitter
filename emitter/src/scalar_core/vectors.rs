@@ -7,6 +7,7 @@ pub(crate) mod bounded_map;
 mod drop_glue;
 pub(crate) mod index;
 pub(crate) mod length;
+pub(crate) mod private_observation;
 pub(crate) mod projected_push;
 mod push_intrinsic;
 

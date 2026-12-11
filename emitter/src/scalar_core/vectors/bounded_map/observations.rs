@@ -23,6 +23,8 @@ pub(crate) struct Bound<'body> {
     pub(crate) quiet_calls: Vec<&'body l::CallStatement>,
     pub(crate) vacated_drops: Vec<&'body l::Statement>,
     pub(crate) input: Option<(l::Id, usize)>,
+    pub(crate) owned_input: Option<(l::Id, usize)>,
+    forward: Option<&'body l::Borrow>,
 }
 
 pub(crate) struct Append<'body> {
@@ -215,11 +217,35 @@ impl<'source> Observations<'source> {
             ],
             vacated_drops,
             input: Some((self.premise().input_parameter, self.premise().input_field)),
+            owned_input: None,
+            forward: None,
         })
     }
 }
 
-impl Bound<'_> {
+impl<'body> Bound<'body> {
+    pub(in crate::scalar_core::vectors) fn owned_projection(
+        sites: super::super::private_observation::Binding<'body>,
+    ) -> Self {
+        Self {
+            owned_input: Some(sites.input),
+            vector_loans: BTreeSet::from(sites.vectors),
+            element_locals: BTreeSet::from(sites.elements),
+            captures: Some(sites.captures),
+            reborrow: Some(sites.view),
+            forward: Some(sites.forward),
+            length: Some(sites.length),
+            index: Some(sites.index),
+            quiet_calls: vec![sites.length, sites.index, sites.consumer],
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn forwards(&self, borrow: &l::Borrow) -> bool {
+        self.forward
+            .is_some_and(|original| ptr::eq(original, borrow))
+    }
+
     pub(crate) fn length(&self, call: &l::CallStatement) -> bool {
         self.length.is_some_and(|original| ptr::eq(original, call))
     }

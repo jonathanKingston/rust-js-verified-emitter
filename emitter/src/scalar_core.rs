@@ -1176,6 +1176,20 @@ impl Lower<'_> {
         env: &Env,
         out: &mut Vec<c::Instruction>,
     ) -> Result<(c::ValueId, c::Type)> {
+        if let Some((owner, field)) = self.vector_loans.private.owned_input {
+            let l::PlaceKind::Projection(base, l::Projection::Field(None, ordinal)) = &place.kind
+            else {
+                return Err("private Vec capture requires its checked owned field".into());
+            };
+            if *ordinal != field || !matches!(base.kind, l::PlaceKind::Local(id) if id == owner) {
+                return Err("private Vec capture lost its checked owned local".into());
+            }
+            let (value, ty) = self.read_place(place, env, out)?;
+            if !matches!(ty, c::Type::Vector(c::VectorElement::Record(_))) {
+                return Err("private owned Vec capture requires its nominal element type".into());
+            }
+            return Ok((value, ty));
+        }
         let Some((owner, field)) = self.vector_loans.private.input else {
             return Err("missing private vector input".into());
         };
@@ -1437,6 +1451,17 @@ impl Lower<'_> {
         match r {
             l::Rvalue::Ref(b) if self.records.owned_text.is_string(b.place.ty.get()) => {
                 self.read_place(&b.place, env, out)
+            }
+            l::Rvalue::Ref(b) if self.vector_loans.private.forwards(b) => {
+                let (value, ty) = self.read_place(&b.place, env, out)?;
+                let c::Type::Record(record) = ty else {
+                    return Err("private Vec forwarding requires its indexed record value".into());
+                };
+                let access = c::RecordAccess::ReadOnly;
+                Ok((
+                    self.push(c::Operation::RecordAllocate { value, access }, out),
+                    c::Type::RecordRef { record, access },
+                ))
             }
             l::Rvalue::Ref(b) if self.vector_loans.private.capture(b) => {
                 self.capture_private_vector(&b.place, env, out)
