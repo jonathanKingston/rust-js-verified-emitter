@@ -188,7 +188,7 @@ pub(super) fn validate(
     source: &Value,
     records: &RecordContext<'_>,
 ) -> Result<()> {
-    if records.wire_records.is_empty() {
+    if !records.wire_scope {
         return Ok(());
     }
     let slots: Live = body

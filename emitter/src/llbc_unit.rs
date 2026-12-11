@@ -12,6 +12,34 @@ use crate::{
 use core_ir as c;
 use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, String>;
+fn call_sites<'a>(block: &'a l::Block, sites: &mut Vec<&'a l::CallStatement>) {
+    for statement in &block.statements {
+        match &statement.kind {
+            l::StatementKind::Call(call) => sites.push(call),
+            l::StatementKind::Loop(body) => call_sites(body, sites),
+            l::StatementKind::Switch(switch) => {
+                for branch in &switch.branches {
+                    call_sites(branch, sites);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn calls_wire_producer(block: &l::Block, producers: &BTreeSet<l::Id>) -> bool {
+    if producers.is_empty() {
+        return false;
+    }
+    let mut sites = vec![];
+    call_sites(block, &mut sites);
+    sites.iter().any(|call| {
+        let l::Function::Regular(reference) = &call.call.func;
+        let l::FunctionKind::Fun(id) = reference.kind;
+        producers.contains(&id)
+    })
+}
+
 /// Selected roots retain their manifest indices. Reachable dependencies are
 /// appended once by declaration ID, including back-edges for recursive groups.
 pub fn lower_unit(
@@ -71,6 +99,7 @@ pub(crate) fn lower_hosted(
         option_drops: optional_drops::Intrinsics::identify(source, option)?,
         ..RecordContext::default()
     };
+    let mut wire_producers = BTreeSet::new();
     if wire {
         for witness in witnesses
             .iter()
@@ -92,6 +121,7 @@ pub(crate) fn lower_hosted(
                 return Err("wire record is not part of the checked host result".into());
             }
             records.wire_records.insert(record.id);
+            wire_producers.insert(witness.declaration);
         }
     }
     if !records.wire_records.is_empty() {
@@ -135,14 +165,29 @@ pub(crate) fn lower_hosted(
             if matches!(inner.get(), l::Type::Adt(adt)
                 if adt.builtin.is_none() && local_records.contains(&adt.id)))
     };
-    let needs_storage=order.iter().any(|id| {
-        let declaration=declarations[id];
-        serde_json::from_value::<l::Body>(declaration.body.clone()).ok().is_some_and(|body| {
-            matches!(body,l::Body::Structured(body) if body.locals.locals.iter().any(|local|record_reference(local.ty.get())))
+    let storage_roots: Vec<_> = order
+        .iter()
+        .copied()
+        .filter(|id| {
+            let declaration = declarations[id];
+            serde_json::from_value::<l::Body>(declaration.body.clone())
+                .ok()
+                .is_some_and(|body| {
+                    let l::Body::Structured(body) = body else {
+                        return false;
+                    };
+                    !calls_wire_producer(&body.body, &wire_producers)
+                        && body
+                            .locals
+                            .locals
+                            .iter()
+                            .any(|local| record_reference(local.ty.get()))
+                })
         })
-    });
-    if needs_storage {
-        let plan = crate::llbc_storage_plan::analyze_for_lowering(source, &order)?;
+        .collect();
+    if !storage_roots.is_empty() {
+        let planner_roots = if wire { &storage_roots } else { &order };
+        let plan = crate::llbc_storage_plan::analyze_for_lowering(source, planner_roots)?;
         records.storage_plans = plan
             .functions
             .into_iter()
@@ -155,6 +200,7 @@ pub(crate) fn lower_hosted(
         .map(|(index, id)| (*id, c::FunctionId(index)))
         .collect();
     let mut used_hosts = BTreeSet::new();
+    let mut wire_users = BTreeSet::new();
     let mut index = 0;
     while index < order.len() {
         if order.len() > 256 {
@@ -175,74 +221,45 @@ pub(crate) fn lower_hosted(
         else {
             return Err("scalar Core requires structured body".into());
         };
+        if calls_wire_producer(&body.body, &wire_producers) {
+            wire_users.insert(declaration.def_id);
+        }
+        records.wire_scope = wire_users.contains(&declaration.def_id);
         let option_drops = optional_drops::Plan::build(&body, &declaration.body, &records)?;
         let planned = records.storage_plans.contains_key(&declaration.def_id);
         scan_with(&body.body, &records, &option_drops, planned)?;
-        fn discover(
-            block: &l::Block,
-            order: &mut Vec<l::Id>,
-            ids: &mut BTreeMap<l::Id, c::FunctionId>,
-            records: &RecordContext<'_>,
-            used_hosts: &mut BTreeSet<l::Id>,
-            option_drops: &optional_drops::Plan,
-            planned: bool,
-        ) -> Result<()> {
-            for statement in &block.statements {
-                match &statement.kind {
-                    l::StatementKind::Call(call) => {
-                        if let Some(id) = host_calls::target(call, records)? {
-                            used_hosts.insert(id);
-                            continue;
-                        }
-                        if records.vectors.validate_len_call(call)?
-                            || records.vectors.validate_new_call(call)?
-                            || records.owned_text.validate_from_str_call(call)?
-                            || byte_slices::intrinsic(call, &records.byte_intrinsics)?.is_some()
-                        {
-                            continue;
-                        }
-                        let id = selected_call(
-                            call,
-                            records,
-                            option_drops.call_has_empty_cleanup(call),
-                            planned,
-                            None,
-                        )?;
-                        if let std::collections::btree_map::Entry::Vacant(entry) = ids.entry(id) {
-                            entry.insert(c::FunctionId(order.len()));
-                            order.push(id);
-                        }
-                    }
-                    l::StatementKind::Loop(body) => {
-                        discover(body, order, ids, records, used_hosts, option_drops, planned)?
-                    }
-                    l::StatementKind::Switch(switch) => {
-                        for branch in &switch.branches {
-                            discover(
-                                branch,
-                                order,
-                                ids,
-                                records,
-                                used_hosts,
-                                option_drops,
-                                planned,
-                            )?;
-                        }
-                    }
-                    _ => {}
-                }
+        let mut sites = vec![];
+        call_sites(&body.body, &mut sites);
+        for call in sites {
+            if let Some(id) = host_calls::target(call, &records)? {
+                used_hosts.insert(id);
+                continue;
             }
-            Ok(())
+            if records.vectors.validate_len_call(call)?
+                || records.vectors.validate_new_call(call)?
+                || records.owned_text.validate_from_str_call(call)?
+                || byte_slices::intrinsic(call, &records.byte_intrinsics)?.is_some()
+            {
+                continue;
+            }
+            let id = selected_call(
+                call,
+                &records,
+                option_drops.call_has_empty_cleanup(call),
+                planned,
+                None,
+            )?;
+            if records.wire_scope && records.wire_callees.contains_key(&id) {
+                if ids.get(&id).is_some_and(|known| known.0 <= index) && !wire_users.contains(&id) {
+                    return Err("LLBC wire call reached a function already checked as owned".into());
+                }
+                wire_users.insert(id);
+            }
+            if let std::collections::btree_map::Entry::Vacant(entry) = ids.entry(id) {
+                entry.insert(c::FunctionId(order.len()));
+                order.push(id);
+            }
         }
-        discover(
-            &body.body,
-            &mut order,
-            &mut ids,
-            &records,
-            &mut used_hosts,
-            &option_drops,
-            planned,
-        )?;
         index += 1;
     }
     let mut types = BTreeMap::new();
@@ -294,6 +311,7 @@ pub(crate) fn lower_hosted(
     }
     let mut pending = vec![];
     for id in &order {
+        records.wire_scope = wire_users.contains(id);
         let declaration = declarations[id];
         let signature: l::Signature =
             serde_json::from_value(declaration.signature.clone()).map_err(|e| e.to_string())?;
@@ -326,6 +344,7 @@ pub(crate) fn lower_hosted(
         }
     }
     for id in &used_hosts {
+        records.wire_scope = wire_producers.contains(id);
         let signature: l::Signature = serde_json::from_value(declarations[id].signature.clone())
             .map_err(|error| error.to_string())?;
         for ty in signature
@@ -336,6 +355,7 @@ pub(crate) fn lower_hosted(
             collect_type(ty.get(), &types, &mut records, &mut pending)?;
         }
     }
+    records.wire_scope = false;
     let mut index = 0;
     while index < pending.len() {
         if pending.len() > 256 {
@@ -436,6 +456,7 @@ pub(crate) fn lower_hosted(
     let calls = order
         .iter()
         .map(|id| {
+            records.wire_scope = wire_users.contains(id);
             let declaration = declarations.get(id).ok_or("unknown LLBC callee")?;
             let signature: l::Signature =
                 serde_json::from_value(declaration.signature.clone()).map_err(|e| e.to_string())?;
@@ -456,6 +477,7 @@ pub(crate) fn lower_hosted(
     let mut capabilities = vec![];
     let mut targets = HostTargets::default();
     for id in used_hosts {
+        records.wire_scope = wire_producers.contains(&id);
         let witness = hosts[&id];
         let source: l::Signature = serde_json::from_value(declarations[&id].signature.clone())
             .map_err(|error| error.to_string())?;
@@ -513,7 +535,10 @@ pub(crate) fn lower_hosted(
     }
     let functions = order
         .iter()
-        .map(|id| lower_raw(declarations[id], &calls, &records))
+        .map(|id| {
+            records.wire_scope = wire_users.contains(id);
+            lower_raw(declarations[id], &calls, &records)
+        })
         .collect::<Result<Vec<_>>>()?;
     let program = Program {
         functions,

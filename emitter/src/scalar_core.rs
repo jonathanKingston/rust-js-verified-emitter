@@ -56,6 +56,7 @@ pub(crate) struct RecordContext<'source> {
     pub enums: fieldless_enums::Enums,
     pub option_declaration: Option<&'source l::TypeDeclaration>,
     pub option_drops: optional_drops::Intrinsics,
+    pub wire_scope: bool,
     pub wire_records: BTreeSet<l::Id>,
     pub wire_callees: BTreeMap<l::Id, Result<wire_views::Callee>>,
     pub wire_fields: BTreeMap<(c::RecordId, usize), c::HostCapabilityId>,
@@ -256,7 +257,9 @@ pub(crate) fn lower_raw(
     records: &RecordContext,
 ) -> Result<c::Function> {
     let storage_plan = records.storage_plans.get(&decl.def_id);
-    if let Some(wire_callee) = records.wire_callees.get(&decl.def_id) {
+    if records.wire_scope
+        && let Some(wire_callee) = records.wire_callees.get(&decl.def_id)
+    {
         wire_callee.as_ref().map_err(String::clone)?;
     } else if storage_plan.is_none() && records.shared_profile.is_some() {
         byte_slices::source_regions(decl)?;

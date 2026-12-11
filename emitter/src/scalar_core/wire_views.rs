@@ -5,6 +5,10 @@ use std::collections::BTreeMap;
 
 impl RecordContext<'_> {
     pub(crate) fn is_wire(&self, ty: &l::Type) -> bool {
+        self.wire_scope && self.wire_eligible(ty)
+    }
+
+    fn wire_eligible(&self, ty: &l::Type) -> bool {
         matches!(ty, l::Type::Adt(adt) if self.wire_records.contains(&adt.id))
     }
 }
@@ -59,19 +63,19 @@ pub(crate) fn callees(
                         return None;
                     };
                     records
-                        .is_wire(referent.get())
+                        .wire_eligible(referent.get())
                         .then_some((index, region, access, record.id))
                 });
             let (argument, region, access, record) = wire_inputs.next()?;
             let output = signature.output.get();
-            let wire_result = records.is_wire(output)
+            let wire_result = records.wire_eligible(output)
                 || matches!(output, l::Type::Adt(adt) if records.is_optional(adt)
                     && records.optional_payload(adt).is_ok_and(|payload|
-                        payload.is_some_and(|payload| records.is_wire(payload.get()))));
+                        payload.is_some_and(|payload| records.wire_eligible(payload.get()))));
 
             let result = if wire_inputs.next().is_some()
                 || signature.inputs.iter().any(|ty|
-                    matches!(ty.get(), l::Type::Ref(_, inner, _) if !records.is_wire(inner.get())))
+                    matches!(ty.get(), l::Type::Ref(_, inner, _) if !records.wire_eligible(inner.get())))
                 || *access != l::Mutability::Shared
                 || *region != json!({"Var":{"Free":0}})
                 || declaration.src != "Normal"
@@ -126,6 +130,9 @@ pub(super) fn call(
     empty_cleanup: bool,
     bound: Option<u64>,
 ) -> Result<Option<l::Id>> {
+    if !records.wire_scope {
+        return Ok(None);
+    }
     let l::Function::Regular(reference) = &call.call.func;
     let l::FunctionKind::Fun(id) = reference.kind;
     let Some(callee) = records.wire_callees.get(&id) else {

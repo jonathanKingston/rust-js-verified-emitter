@@ -14,7 +14,7 @@ pub fn read_version() -> u32 {
             let second = &*first;
             if second.enabled { first.version } else { 0 }
         }
-        None => 23,
+        None => default_version(),
     }
 }
 
@@ -28,6 +28,12 @@ pub fn read_version_called() -> u32 {
             let first = &saved;
             selected(first)
         }
-        None => 23,
+        None => default_version(),
     }
+}
+
+
+fn default_version() -> u32 {
+    let owned = Saved { version: 23, enabled: true };
+    owned.version
 }
