@@ -81,11 +81,35 @@ impl Intrinsics {
         function: &Value,
         kind: &Value,
     ) -> Result<bool> {
+        self.validate_instantiation(place, function, kind, "Conditional")
+    }
+
+    pub(crate) fn validate_precise_drop(
+        &self,
+        place: &l::Place,
+        function: &Value,
+        kind: &Value,
+    ) -> Result<bool> {
+        self.validate_instantiation(place, function, kind, "Precise")
+    }
+
+    fn validate_instantiation(
+        &self,
+        place: &l::Place,
+        function: &Value,
+        kind: &Value,
+        expected_kind: &str,
+    ) -> Result<bool> {
         let Some(element) = self.element_json(place.ty.get())? else {
             return Ok(false);
         };
-        if kind != "Conditional" {
-            return Err("only conditional Vec drops can be proved vacuous".into());
+        if kind != expected_kind {
+            return Err(if expected_kind == "Conditional" {
+                "only conditional Vec drops can be proved vacuous"
+            } else {
+                "wire Vec field requires a precise drop"
+            }
+            .into());
         }
         let id = function
             .pointer("/kind/Fun")

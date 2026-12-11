@@ -1,4 +1,4 @@
-//! Witness conditional cleanup after a slot is known to own no value.
+//! Witness conditional cleanup of vacated slots and exact checked wire owners.
 use super::{RecordContext, Result, l, local_place_occurrences, optional_records};
 use crate::option_bindings::{NONE_TAG, SOME_TAG};
 use serde_json::{Value, json};
@@ -84,6 +84,14 @@ impl Intrinsics {
             products,
             panic_in_cleanup,
         })
+    }
+
+    #[allow(dead_code)] // Used by shared-unit wire drop discovery.
+    pub(super) fn product(&self, id: l::Id) -> Result<l::Id> {
+        self.products
+            .get(&id)
+            .ok_or("missing generated record drop glue")?
+            .clone()
     }
 
     fn check_drop(&self, function: &Value, kind: &Value, adt: &l::Adt, bound: u64) -> Result<()> {
@@ -184,11 +192,11 @@ impl Plan {
         Ok(plan)
     }
 
-    pub(crate) fn call_has_empty_cleanup(&self, call: &l::CallStatement) -> bool {
+    pub(crate) fn call_has_elidable_cleanup(&self, call: &l::CallStatement) -> bool {
         self.calls.contains(&ptr::from_ref(call))
     }
 
-    pub(super) fn is_empty_drop(&self, statement: &l::Statement) -> bool {
+    pub(super) fn is_elidable_drop(&self, statement: &l::Statement) -> bool {
         self.drops.contains(&ptr::from_ref(statement))
     }
 
@@ -272,18 +280,12 @@ impl Plan {
                     kind,
                     on_unwind,
                 } => {
-                    if let Some((id, adt)) = witness.empty_place(place, &empty) {
-                        witness.records.option_drops.check_drop(
-                            fn_ptr,
-                            kind,
-                            adt,
-                            witness.bound,
-                        )?;
+                    if let Some(id) = witness.check_local_drop(place, fn_ptr, kind, &empty)? {
                         let cleanup: l::Block = serde_json::from_value(on_unwind.clone())
-                            .map_err(|_| "invalid known empty Option unwind")?;
+                            .map_err(|_| "invalid elided drop unwind")?;
                         empty.remove(&id);
                         if !witness.storage_and_resume(&cleanup)
-                            && !witness.check_cleanup(&cleanup, &empty)?
+                            && !witness.check_cleanup(&cleanup, &empty, Some(id))?
                         {
                             return Err(
                                 "known empty Option requires storage cleanup and resume".into()
@@ -429,6 +431,32 @@ impl Witness<'_, '_> {
         matches!(place.ty.get(), l::Type::Adt(adt) if adt == expected).then_some((id, expected))
     }
 
+    fn check_local_drop(
+        &self,
+        place: &l::Place,
+        glue: &Value,
+        kind: &Value,
+        empty: &Empty<'_>,
+    ) -> Result<Option<l::Id>> {
+        if let Some((id, adt)) = self.empty_place(place, empty) {
+            self.records
+                .option_drops
+                .check_drop(glue, kind, adt, self.bound)?;
+            return Ok(Some(id));
+        }
+        if let (l::PlaceKind::Local(id), l::Type::Adt(adt)) = (&place.kind, place.ty.get())
+            && self.records.is_wire(place.ty.get())
+            && self.local_type(*id, adt)
+            && self
+                .records
+                .wire_releases
+                .accepts(adt, glue, kind, self.bound)?
+        {
+            return Ok(Some(*id));
+        }
+        Ok(None)
+    }
+
     fn storage_and_resume(&self, block: &l::Block) -> bool {
         block.statements.split_last().is_some_and(|(last, prefix)| {
             matches!(last.kind, l::StatementKind::UnwindResume) && prefix.iter().all(|s| {
@@ -443,10 +471,15 @@ impl Witness<'_, '_> {
         if self.records.host_regions.contains_key(&id) {
             return Ok(false);
         }
-        self.check_cleanup(&call.on_unwind, empty)
+        self.check_cleanup(&call.on_unwind, empty, None)
     }
 
-    fn check_cleanup(&self, block: &l::Block, empty: &Empty<'_>) -> Result<bool> {
+    fn check_cleanup(
+        &self,
+        block: &l::Block,
+        empty: &Empty<'_>,
+        retired: Option<l::Id>,
+    ) -> Result<bool> {
         let Some((last, prefix)) = block.statements.split_last() else {
             return Ok(false);
         };
@@ -465,17 +498,34 @@ impl Witness<'_, '_> {
                     kind,
                     on_unwind,
                 } => {
-                    let Some((id, adt)) = self.empty_place(place, empty) else {
+                    // A proved nonthrowing drop's own unwind edge is unreachable. In
+                    // a wire unit, validate its cleanup inventory independently of the
+                    // outer path's move facts. This does not admit an initialized owned
+                    // drop during any reachable call unwind.
+                    let local = self.check_local_drop(place, fn_ptr, kind, empty)?;
+                    let inventory_only = if local.is_none()
+                        && retired.is_some()
+                        && self.records.wire_scope
+                        && let (l::PlaceKind::Local(id), l::Type::Adt(adt)) =
+                            (&place.kind, place.ty.get())
+                        && self.local_type(*id, adt)
+                        && self.records.option_drops.products.contains_key(&adt.id)
+                    {
+                        self.records
+                            .option_drops
+                            .check_drop(fn_ptr, kind, adt, self.bound)?;
+                        Some(*id)
+                    } else {
+                        None
+                    };
+                    let Some(id) = local.or(inventory_only) else {
                         return Ok(false);
                     };
-                    if dead.contains(&id) || !dropped.insert(id) {
+                    if Some(id) == retired || dead.contains(&id) || !dropped.insert(id) {
                         return Err(
                             "known empty Option cleanup repeats or follows storage death".into(),
                         );
                     }
-                    self.records
-                        .option_drops
-                        .check_drop(fn_ptr, kind, adt, self.bound)?;
                     self.records
                         .option_drops
                         .check_double_unwind(on_unwind, &self.locals)?;

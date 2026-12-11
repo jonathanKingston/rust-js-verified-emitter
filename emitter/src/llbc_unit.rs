@@ -126,6 +126,7 @@ pub(crate) fn lower_hosted(
     }
     if !records.wire_records.is_empty() {
         records.wire_callees = wire_views::callees(&declarations, &records);
+        records.wire_releases = crate::scalar_core::wire_drop::Releases::identify(source, &records);
     }
     let mut order = vec![];
     for root in roots {
@@ -245,7 +246,7 @@ pub(crate) fn lower_hosted(
             let id = selected_call(
                 call,
                 &records,
-                option_drops.call_has_empty_cleanup(call),
+                option_drops.call_has_elidable_cleanup(call),
                 planned,
                 None,
             )?;

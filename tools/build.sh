@@ -54,6 +54,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/CoreHostCall.lean
     lean -DwarningAsError=true --root=proof proof/CoreWireRecord.lean
     lean -DwarningAsError=true --root=proof proof/CoreWireLoan.lean
+    lean -DwarningAsError=true --root=proof proof/CoreWireDrop.lean
     lean -DwarningAsError=true --root=proof proof/CoreWireVector.lean
     lean -DwarningAsError=true --root=proof proof/LlbcOwnerLiveness.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreByteSlices.olean" proof/CoreByteSlices.lean
@@ -149,6 +150,9 @@ time (
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/wire-view.llbc" \
         -- --crate-name=wire_loan_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_wire_view_fixture.rs
     rustc --edition=2024 -C overflow-checks=on tools/llbc_wire_view_native.rs -o "$staged/wire-view-native"
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/wire-drop.llbc" \
+        -- --crate-name=wire_drop_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_wire_drop_fixture.rs
+    rustc --edition=2024 -C overflow-checks=on tools/llbc_wire_drop_native.rs -o "$staged/wire-drop-native"
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/private-reborrow.llbc" \
         -- --crate-name=private_reborrow_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_private_reborrow_fixture.rs
     rustc --edition=2024 -C overflow-checks=on tools/llbc_private_reborrow_native.rs -o "$staged/private-reborrow-native"
@@ -188,6 +192,10 @@ time (
     node tools/verify_llbc_wire_views.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/examples/wire-view-reference" "$staged/wire-view.llbc" \
         "$staged/wire-view-native" "$staged" call
+    cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" --example wire-drop-reference
+    node tools/verify_llbc_wire_drop.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/examples/wire-drop-reference" "$staged/wire-drop.llbc" \
+        "$staged/wire-drop-native" "$staged"
     cp tools/wire_target_companion.mjs "$staged/wire-target-companion.mjs"
     wire_specifier=$(node -p 'require("node:url").pathToFileURL(process.argv[1]).href' "$staged/wire-target-companion.mjs")
     for route in forward dispatcher; do

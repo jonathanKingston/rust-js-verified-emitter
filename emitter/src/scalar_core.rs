@@ -11,6 +11,7 @@ pub(crate) mod promoted_str;
 pub(crate) mod storage;
 mod switch_plan;
 pub(crate) mod vectors;
+pub(crate) mod wire_drop;
 mod wire_lifetime;
 pub(crate) mod wire_views;
 use crate::llbc as l;
@@ -58,6 +59,7 @@ pub(crate) struct RecordContext<'source> {
     pub option_drops: optional_drops::Intrinsics,
     pub wire_scope: bool,
     pub wire_records: BTreeSet<l::Id>,
+    pub wire_releases: wire_drop::Releases,
     pub wire_callees: BTreeMap<l::Id, Result<wire_views::Callee>>,
     pub wire_fields: BTreeMap<(c::RecordId, usize), c::HostCapabilityId>,
     pub host_regions: BTreeMap<l::Id, usize>,
@@ -559,7 +561,7 @@ impl Lower<'_> {
         let source = selected_call(
             call,
             self.records,
-            self.option_drops.call_has_empty_cleanup(call),
+            self.option_drops.call_has_elidable_cleanup(call),
             self.storage_plan.is_some(),
             Some(self.body_regions),
         )?;
@@ -1242,7 +1244,7 @@ impl Lower<'_> {
         let l::PlaceKind::Local(id) = place.kind else {
             return Err("conditional Vec drop requires an unaliased local".into());
         };
-        if !self.moved_vectors.contains(id) && !self.option_drops.is_empty_drop(statement) {
+        if !self.moved_vectors.contains(id) && !self.option_drops.is_elidable_drop(statement) {
             return Err("conditional Vec drop is not proved vacuous after one record move".into());
         }
         env.remove(&id);
@@ -1505,7 +1507,7 @@ fn scan_at(
                 fn_ptr,
                 kind,
                 on_unwind: _,
-            } if option_drops.is_empty_drop(statement)
+            } if option_drops.is_elidable_drop(statement)
                 || records
                     .vectors
                     .validate_drop_metadata(place, fn_ptr, kind)? => {}
@@ -1519,7 +1521,7 @@ fn scan_at(
                     selected_call(
                         call,
                         records,
-                        option_drops.call_has_empty_cleanup(call),
+                        option_drops.call_has_elidable_cleanup(call),
                         storage,
                         None,
                     )?;
