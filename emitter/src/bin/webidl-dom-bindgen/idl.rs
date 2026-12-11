@@ -1,7 +1,7 @@
 use weedle::{
     Definition, Definitions, Parse,
     argument::{Argument, ArgumentList},
-    interface::InterfaceMember,
+    interface::{InterfaceMember, Special},
     mixin::MixinMember,
     types::{IntegerType, NonAnyType, ReturnType, SingleType, Type, UnionMemberType, UnionType},
 };
@@ -216,7 +216,11 @@ impl<'a> Candidate<'_, 'a> {
     fn signature(self) -> Result<Signature<'a>, String> {
         match self {
             Self::Interface(InterfaceMember::Operation(op))
-                if op.modifier.is_none() && op.special.is_none() =>
+                // A named indexed getter such as `NodeList.item` is also an
+                // ordinary operation under its own name.
+                if op.modifier.is_none()
+                    && op.identifier.is_some()
+                    && matches!(op.special, None | Some(Special::Getter(_))) =>
             {
                 Ok(method(&op.args.body, &op.return_type))
             }

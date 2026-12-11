@@ -101,6 +101,13 @@ theorem admitted_call (call : Call) (args : List Wire) (value : Wire)
 
 def calls : List Call := [
   ⟨"dom_query", [.u32, .text], .result .u32, .generated⟩,
+  ⟨"dom_query_all", [.u32, .text], .result .u32, .generated⟩,
+  ⟨"dom_node_list_length", [.u32], .u32, .generated⟩,
+  ⟨"dom_node_list_item", [.u32, .u32], .u32, .generated⟩,
+  ⟨"dom_elements_by_class_name", [.u32, .text], .u32, .generated⟩,
+  ⟨"dom_children", [.u32], .u32, .generated⟩,
+  ⟨"dom_collection_length", [.u32], .u32, .generated⟩,
+  ⟨"dom_collection_item", [.u32, .u32], .u32, .generated⟩,
   ⟨"dom_create", [.text], .result .u32, .generated⟩,
   ⟨"dom_get_element_by_id", [.text], .u32, .generated⟩,
   ⟨"dom_closest", [.u32, .text], .result .u32, .generated⟩,
@@ -139,6 +146,8 @@ def calls : List Call := [
   ⟨"dom_token_list_toggle", [.u32, .text], .result .bool, .generated⟩,
   ⟨"dom_token_list_toggle_with_force", [.u32, .text, .bool], .result .bool, .generated⟩,
   ⟨"dom_token_list_contains", [.u32, .text], .bool, .generated⟩,
+  ⟨"dom_token_list_length", [.u32], .u32, .generated⟩,
+  ⟨"dom_token_list_item", [.u32, .u32], .optionalText, .generated⟩,
   ⟨"dom_tag_name", [.u32], .text, .generated⟩,
   ⟨"dom_class_name", [.u32], .text, .generated⟩,
   ⟨"dom_set_class_name", [.u32, .text], .unit, .generated⟩,
