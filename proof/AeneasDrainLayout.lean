@@ -67,10 +67,13 @@ private partial def shape (ty : Expr) (seen : List Name) (fuel : Nat) : MetaM Js
     fields := fields.push (Json.mkObj [("name",toJson label.toString),("type",field)])
   pure (object "record" [("nominal", toJson nominal.toString), ("fields", .arr fields)])
 
+/-- Serialize a closed nominal declaration using the shared live guard schema. -/
+def encodeRecord (nominal : Name) : MetaM Json := shape (mkConst nominal) [] 64
+
 /-- The layout is derived from the same exact checked source as the drain plan.
     No supplemental LLBC layout or Rust record names are read here. -/
 def encode (plan : AeneasDrainWitness.Plan) : MetaM String := do
-  let guard ← shape (mkConst plan.record) [] 64
+  let guard ← encodeRecord plan.record
   let result := Json.mkObj [
     ("format", toJson "aeneas-live-drain-layout-v1"),
     ("root", toJson plan.root.toString),

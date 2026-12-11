@@ -1,6 +1,9 @@
 //! Shared Core lowering for checked external effects.
 use core_ir as c;
 
+mod bool_map;
+pub(crate) use bool_map::{BoolMapLayout, lower_conditional_bool_map};
+
 const RW: c::RecordAccess = c::RecordAccess::ReadWrite;
 const RO: c::RecordAccess = c::RecordAccess::ReadOnly;
 

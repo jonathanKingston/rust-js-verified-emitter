@@ -13,7 +13,7 @@ pub(super) struct Document {
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub(super) enum Shape {
+pub(crate) enum Shape {
     Bool,
     U32,
     String,
@@ -33,16 +33,16 @@ pub(super) enum Shape {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Field {
-    name: String,
+pub(crate) struct Field {
+    pub(crate) name: String,
     #[serde(rename = "type")]
-    kind: Shape,
+    pub(crate) kind: Shape,
 }
 
 #[derive(Default)]
-pub(super) struct Owned {
-    pub(super) records: Vec<c::RecordLayout>,
-    pub(super) enums: Vec<c::EnumLayout>,
+pub(crate) struct Owned {
+    pub(crate) records: Vec<c::RecordLayout>,
+    pub(crate) enums: Vec<c::EnumLayout>,
     pub(super) record_ids: BTreeMap<String, c::RecordId>,
     pub(super) enum_ids: BTreeMap<String, c::EnumId>,
 }
@@ -57,7 +57,7 @@ pub struct LayoutTables<'a> {
 }
 
 impl Owned {
-    pub(super) fn new(root: &Shape) -> Result<Self, String> {
+    pub(crate) fn new(root: &Shape) -> Result<Self, String> {
         let mut layouts = Self::default();
         let mut pending = VecDeque::new();
         let _ = layouts.intern(root, &mut pending)?;
@@ -78,7 +78,7 @@ impl Owned {
         Ok(layouts)
     }
 
-    pub(super) fn tables(&self) -> LayoutTables<'_> {
+    pub(crate) fn tables(&self) -> LayoutTables<'_> {
         LayoutTables {
             record_ids: &self.record_ids,
             enum_ids: &self.enum_ids,
@@ -130,16 +130,16 @@ impl Owned {
     }
 }
 
-pub(super) struct Compare<'a> {
-    pub(super) records: &'a [c::RecordLayout],
-    pub(super) enums: &'a [c::EnumLayout],
+pub(crate) struct Compare<'a> {
+    pub(crate) records: &'a [c::RecordLayout],
+    pub(crate) enums: &'a [c::EnumLayout],
     /// LLBC has independent nominal IDs. Compare its runtime guard shape;
     /// Aeneas IDs must additionally agree with the proven declaration names.
-    pub(super) nominal: Option<&'a LayoutTables<'a>>,
+    pub(crate) nominal: Option<&'a LayoutTables<'a>>,
 }
 
 impl Shape {
-    pub(super) fn matches(&self, ty: c::Type, with: &Compare<'_>) -> bool {
+    pub(crate) fn matches(&self, ty: c::Type, with: &Compare<'_>) -> bool {
         match (self, ty) {
             (Self::Bool, c::Type::Bool)
             | (Self::U32, c::Type::UInt(c::UInt::U32))

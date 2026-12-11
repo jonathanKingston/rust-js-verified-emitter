@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-mod layout;
+pub(crate) mod layout;
 mod live;
 pub use layout::LayoutTables;
 
