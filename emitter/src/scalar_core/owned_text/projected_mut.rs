@@ -7,6 +7,8 @@ use crate::scalar_core::{local_place_occurrences, promoted_str, wire_drop};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
+pub(crate) mod schedule;
+
 const SHAPE: &str =
     "projected mutable call requires its original closed reservation and String preparation";
 const ESCAPE: &str = "projected mutable call contains an escaping or reused local";

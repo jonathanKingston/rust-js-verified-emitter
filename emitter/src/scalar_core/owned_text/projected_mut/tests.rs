@@ -143,3 +143,99 @@ fn fresh_projected_reservation_refuses_forged_places_cleanup_and_scope() {
         );
     assert_eq!(run(&document, caller, capture, callee), Err(ESCAPE.into()));
 }
+
+#[test]
+#[ignore = "requires the exact retained unchanged TodoMVC LLBC"]
+fn model_add_schedule_matches_original_observations_and_refuses_changed_order_or_values() {
+    let path = std::env::var_os("LLBC_SUBMIT_RESERVATION_ACTUAL").unwrap();
+    let document = source(Path::new(&path));
+    let decode = |doc: &Value| -> l::Source { serde_json::from_value(doc.clone()).unwrap() };
+    let expected = schedule::Schedule {
+        scalar_field: 1,
+        vector_field: 0,
+        trim: 1936,
+        empty: 1947,
+        guard_read: 1953,
+        guard_equals_max: 1954,
+        element_read: 1962,
+        capture_vector: 1966,
+        own_text: 1977,
+        construct: 1979,
+        append: 2001,
+        increment: 2005,
+        write: 2007,
+    };
+    assert_eq!(schedule::check_body(&decode(&document), 114), Ok(expected));
+    let mut modified = document.clone();
+    let body = "/translated/fun_decls/114/body/Structured/body/statements";
+    let guarded = format!("{body}/12/kind/Switch/branches/1/statements");
+    let mutate = format!("{guarded}/5/kind/Switch/branches/1/statements");
+    let controls = [
+        (format!("{guarded}/4/kind/Assign/1/BinaryOp/0"), json!("Ne")),
+        (format!("{guarded}/5/kind/Switch/data/fallback"), json!(1)),
+        (
+            format!("{mutate}/8/kind/Assign/1/Ref/kind"),
+            json!("Shared"),
+        ),
+        (
+            format!("{mutate}/17/kind/Assign/1/Aggregate/1/0/Move/kind/Local"),
+            json!(8),
+        ),
+        (
+            format!("{mutate}/21/kind/Call/call/func/Regular/kind/Fun"),
+            json!(114),
+        ),
+        (
+            format!("{mutate}/25/kind/Assign/1/BinaryOp/0/Add"),
+            json!("Wrap"),
+        ),
+        (
+            format!("{mutate}/25/kind/Assign/1/BinaryOp/1/Copy/0/kind"),
+            json!({"Local":9}),
+        ),
+        (
+            format!("{mutate}/26/kind/Assign/0/kind/Projection/1/Field/1"),
+            json!(0),
+        ),
+    ];
+    for (pointer, now) in controls {
+        let old = std::mem::replace(modified.pointer_mut(&pointer).unwrap(), now);
+        assert!(
+            schedule::check_body(&decode(&modified), 114).is_err(),
+            "{pointer}"
+        );
+        *modified.pointer_mut(&pointer).unwrap() = old;
+    }
+    for pair in [(4, 8), (21, 25), (25, 26)] {
+        modified
+            .pointer_mut(&mutate)
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+            .swap(pair.0, pair.1);
+        assert!(
+            schedule::check_body(&decode(&modified), 114).is_err(),
+            "reordered {pair:?}"
+        );
+        modified
+            .pointer_mut(&mutate)
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+            .swap(pair.0, pair.1);
+    }
+}
+
+#[test]
+#[ignore = "requires pinned Charon extraction of the Rust projected reservation fixture"]
+fn fresh_model_schedule_matches_both_target_profiles() {
+    let path = std::env::var_os("LLBC_SUBMIT_RESERVATION_FIXTURE").unwrap();
+    let input = source(Path::new(&path));
+    let callee = function(&input, "change");
+    let source: l::Source = serde_json::from_value(input).unwrap();
+    let witness = schedule::check_body(&source, callee).unwrap();
+    assert_eq!((witness.scalar_field, witness.vector_field), (1, 0));
+    assert!(witness.element_read < witness.capture_vector);
+    assert!(witness.append < witness.increment);
+    assert!(witness.increment < witness.write);
+}

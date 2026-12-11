@@ -1,5 +1,12 @@
+#[derive(Debug, PartialEq, Eq)]
+pub struct Task {
+    id: u32,
+    done: bool,
+    title: String,
+}
+
 pub struct Counter {
-    values: Vec<u32>,
+    values: Vec<Task>,
     next: u32,
 }
 
@@ -25,10 +32,15 @@ fn value(event: &Event) -> String {
 #[inline(never)]
 fn change(counter: &mut Counter, raw: &str) -> bool {
     let title = raw.trim();
-    if title.is_empty() || counter.next == u32::MAX {
+    if title.is_empty() || counter.next == 4_294_967_295_u32 {
         return false;
     }
-    counter.values.push(counter.next);
+    let id = counter.next;
+    counter.values.push(Task {
+        id,
+        done: false,
+        title: String::from(title),
+    });
     counter.next += 1;
     true
 }
@@ -74,7 +86,14 @@ mod tests {
             },
         );
         assert_eq!(parent.counter.next, 4);
-        assert_eq!(parent.counter.values, [3]);
+        assert_eq!(
+            parent.counter.values,
+            [Task {
+                id: 3,
+                done: false,
+                title: "Title".to_owned()
+            }]
+        );
         assert_eq!(parent.other.next, 7);
 
         parent.counter.next = u32::MAX;
@@ -85,6 +104,13 @@ mod tests {
             },
         );
         assert_eq!(parent.counter.next, u32::MAX);
-        assert_eq!(parent.counter.values, [3]);
+        assert_eq!(
+            parent.counter.values,
+            [Task {
+                id: 3,
+                done: false,
+                title: "Title".to_owned()
+            }]
+        );
     }
 }
