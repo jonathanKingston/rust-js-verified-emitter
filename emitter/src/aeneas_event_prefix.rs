@@ -2,7 +2,7 @@
 use crate::{
     aeneas_drain::{
         LayoutTables,
-        layout::{Compare, Shape},
+        layout::{Compare, Owned, Shape},
     },
     compilation::aeneas_live::Registry,
     external_core::lower_dispatch,
@@ -288,8 +288,8 @@ pub fn prepare_dispatch(
 /// Produced by separately checking the live arm for this entire source role.
 /// `function` is the finalized `[RW App, Event] -> Unit` adapter.
 pub struct BoundArm<'a> {
-    pub source: &'a Arm,
-    pub function: c::FunctionId,
+    pub(crate) source: &'a Arm,
+    pub(crate) function: c::FunctionId,
 }
 
 impl CheckedDispatch {
@@ -308,9 +308,31 @@ impl CheckedDispatch {
             || !self.0.artifacts.lean_object.matches(files.lean_object)
             || !self.0.artifacts.llbc.matches(files.llbc)
         {
-            return Err("Aeneas dispatch and Change require the same source artifacts".into());
+            return Err("Aeneas dispatch requires the same original source artifacts".into());
         }
         Ok(self.1)
+    }
+
+    pub(crate) fn event_layout(
+        &self,
+        files: crate::aeneas_drain::SourceFiles<'_>,
+    ) -> Result<(&str, c::RecordLayout), String> {
+        self.source_id(files)?;
+        let Shape::Record { nominal, .. } = &self.0.event else {
+            return Err(SOURCE.into());
+        };
+        let owned = Owned::new(&self.0.event)?;
+        let [event] = owned.records.as_slice() else {
+            return Err("Aeneas dispatcher requires one original Event layout".into());
+        };
+        if !owned.enums.is_empty()
+            || event.fields.iter().any(|field| {
+                !matches!(field.ty, c::Type::UInt(_) | c::Type::Bool | c::Type::String)
+            })
+        {
+            return Err("Aeneas Event enrollment requires an independent scalar layout".into());
+        }
+        Ok((nominal, event.clone()))
     }
 
     /// Enroll the checked public dispatcher alongside the caller's private

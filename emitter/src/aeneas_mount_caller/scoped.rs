@@ -7,12 +7,13 @@ use crate::{
         render_replay::{AppendRole, RenderReplay},
         source_profile,
     },
-    aeneas_drain::SourceFiles,
+    aeneas_drain::{LayoutTables, SourceFiles},
+    aeneas_event_prefix::CheckedDispatch,
     aeneas_restore_prefix::Stamp,
     llbc,
 };
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 #[derive(Clone, Copy)]
 pub struct Scope<'a> {
@@ -198,11 +199,29 @@ impl CheckedScope<'_> {
         replay: Replay<'_>,
         selected: &[SelectedExport<'_>],
     ) -> Result<(c::CompilationUnit, HostTargets), String> {
+        self.assemble_scope(replay, selected, None, |_| {
+            Err("no event appendix supplied for mount-only assembly".into())
+        })
+    }
+
+    pub(crate) fn assemble_scope(
+        &self,
+        replay: Replay<'_>,
+        selected: &[SelectedExport<'_>],
+        event: Option<&CheckedDispatch>,
+        append_event: impl FnOnce(&mut Registry<'_>) -> Result<c::FunctionId, String>,
+    ) -> Result<(c::CompilationUnit, HostTargets), String> {
         let mount = &self.caller.plan.mount;
         let unmount = self.caller.fragments.unmount_declaration();
-        if selected.len() != 2
-            || ![mount.as_str(), unmount]
+        let required = [
+            Some(mount.as_str()),
+            Some(unmount),
+            event.map(CheckedDispatch::declaration),
+        ];
+        if selected.len() != required.iter().flatten().count()
+            || !required
                 .iter()
+                .flatten()
                 .all(|name| selected.iter().any(|export| export.declaration == *name))
         {
             return Err("scoped renderer may only be reached by its checked mount closure".into());
@@ -221,7 +240,7 @@ impl CheckedScope<'_> {
             .map(AppendClaim::role)
             .collect::<Vec<_>>();
         let LinkedProgram {
-            program,
+            mut program,
             capabilities,
             targets,
             declarations,
@@ -242,7 +261,7 @@ impl CheckedScope<'_> {
         let view = *declarations
             .get(&self.first_render.first_view)
             .ok_or("missing original scoped view")?;
-        let record_ids = layout_ids(
+        let mut record_ids = layout_ids(
             &document.tree,
             "records",
             |name| {
@@ -255,6 +274,27 @@ impl CheckedScope<'_> {
             c::RecordId,
         )?;
         let enum_ids = layout_ids(&document.tree, "enums", str::to_owned, c::EnumId)?;
+        if let Some(dispatch) = event {
+            let (nominal, layout) = dispatch.event_layout(self.files)?;
+            match record_ids.entry(nominal.to_owned()) {
+                Entry::Vacant(entry) => {
+                    entry.insert(c::RecordId(program.records.len()));
+                    program.records.push(layout);
+                }
+                Entry::Occupied(entry) if program.records.get(entry.get().0) == Some(&layout) => {}
+                Entry::Occupied(_) => {
+                    return Err(
+                        "combined Aeneas Event layout conflicts with its original nominal".into(),
+                    );
+                }
+            }
+            dispatch.resolve_layouts(&LayoutTables {
+                record_ids: &record_ids,
+                enum_ids: &enum_ids,
+                records: &program.records,
+                enums: &program.enums,
+            })?;
+        }
         let mut registry = Registry {
             program,
             capabilities,
@@ -265,6 +305,16 @@ impl CheckedScope<'_> {
             enum_ids: &enum_ids,
         };
         self.caller.fragments.enroll_drain_host(&mut registry);
+        if let Some(dispatch) = event {
+            let owned_end = registry.program.functions.len();
+            let root = append_event(&mut registry)?;
+            if root.0 < owned_end
+                || registry.declarations.get(dispatch.declaration()) != Some(&root)
+            {
+                return Err("scoped assembly needs the original checked event root".into());
+            }
+            check_event_excludes_owned_append(&registry.program.functions, root, owned_end)?;
+        }
         let roles = MountRoles::resolve(&self.caller.plan, &registry)?;
         let storage = c::FunctionId(registry.program.functions.len());
         let mount_slot = selected
@@ -295,6 +345,33 @@ impl CheckedScope<'_> {
         .cloned()
         .collect()
     }
+}
+
+fn check_event_excludes_owned_append(
+    functions: &[c::Function],
+    event: c::FunctionId,
+    owned_end: usize,
+) -> Result<(), String> {
+    let mut pending = vec![event];
+    let mut checked = BTreeSet::new();
+    while let Some(id) = pending.pop() {
+        if !checked.insert(id.0) {
+            continue;
+        }
+        let body = functions
+            .get(id.0)
+            .ok_or("unknown event function in the checked unit")?;
+        for instruction in body.blocks.iter().flat_map(|block| &block.instructions) {
+            match instruction.operation {
+                c::Operation::Call { function, .. } => pending.push(function),
+                c::Operation::VectorAppend { .. } if id.0 < owned_end => {
+                    return Err("live event cannot reuse a mount-only owned vector bound".into());
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
 }
 
 struct ScopeDocument {
