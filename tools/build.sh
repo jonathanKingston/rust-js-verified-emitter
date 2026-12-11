@@ -61,6 +61,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/CoreMovedVector.lean
     lean -DwarningAsError=true --root=proof proof/CoreOwnedReturn.lean
     lean -DwarningAsError=true --root=proof proof/CoreOptionalRecord.lean
+    lean -DwarningAsError=true --root=proof proof/CoreOptionalU32.lean
     lean -DwarningAsError=true --root=proof proof/CoreKnownEmptyOption.lean
     lean -DwarningAsError=true --root=proof proof/CoreVacantSlots.lean
     lean -DwarningAsError=true --root=proof proof/CoreHostCall.lean
@@ -170,6 +171,9 @@ time (
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/optional-scalar.llbc" \
         -- --crate-name=optional_scalar_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_optional_scalar_fixture.rs
     rustc --edition=2024 tools/llbc_optional_scalar_native.rs -o "$staged/optional-scalar-native"
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/optional-u32.llbc" \
+        -- --crate-name=optional_u32_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_optional_u32_fixture.rs
+    rustc --edition=2024 tools/llbc_optional_u32_native.rs -o "$staged/optional-u32-native"
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/primitive-host.llbc" \
         -- --crate-name=primitive_host_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_primitive_host_fixture.rs
     rustc --edition=2024 tools/llbc_primitive_host_native.rs -o "$staged/primitive-host-native"
@@ -255,6 +259,8 @@ time (
         "$app/target/emitter/debug/scalar-unit-check" "$staged/optional-record.llbc" "$staged/optional-record-native" "$staged"
     node tools/verify_llbc_optional_scalar.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/scalar-unit-check" "$staged/optional-scalar.llbc" "$staged/optional-scalar-native" "$staged"
+    node tools/verify_llbc_optional_u32.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/scalar-unit-check" "$staged/optional-u32.llbc" "$staged/optional-u32-native" "$staged" "$app/node_modules/typescript/bin/tsc"
     node tools/verify_llbc_moved_vector.mjs "$app/target/emitter/debug/scalar-unit-check" \
         "$app/target/emitter/debug/scalar-unit-emit" "$staged/moved-vector.llbc" "$staged/todo.llbc" \
         "$staged/moved-vector-native" "$staged" "$app/node_modules/typescript/bin/tsc"
