@@ -9,13 +9,26 @@ enum End<'a> {
     Return,
     Jump(usize),
     Switch(&'a l::Switch, Vec<usize>),
-    MatchOptionalU32 {
+    MatchOptional {
         option: &'a l::Place,
         some: usize,
         none: usize,
-        payload: l::Id,
+        transfer: EdgeTransfer,
     },
 }
+
+#[derive(Clone, Copy, Default)]
+struct EdgeTransfer {
+    payload: Option<l::Id>,
+    retired: Option<l::Id>,
+}
+
+impl EdgeTransfer {
+    fn carries(self, local: l::Id, outgoing: &BTreeSet<l::Id>) -> bool {
+        self.payload == Some(local) || (self.retired != Some(local) && outgoing.contains(&local))
+    }
+}
+
 struct Node<'a> {
     actions: Vec<&'a l::Statement>,
     end: End<'a>,
@@ -80,17 +93,22 @@ impl<'a> Graph<'a> {
                 if matches!(switch.data.scrutinee, l::Scrutinee::Discriminant(_)) {
                     let plan = lower.optional_match(switch)?;
                     let (payload, payload_type) = plan.payload;
-                    if payload_type != c::Type::UInt(c::UInt::U32) {
-                        return Err("scalar Core refuses discriminant switch".into());
-                    }
+                    let retired = match payload_type {
+                        c::Type::UInt(c::UInt::U32) => None,
+                        c::Type::Record(_) => Some(plan.option_local),
+                        _ => return Err("scalar Core refuses discriminant switch".into()),
+                    };
                     let none = self.sequence(&plan.none.statements, next, loops, lower)?;
                     let some = self.sequence(plan.some, next, loops, lower)?;
                     self.nodes[some].implicit_payload = Some(payload);
-                    End::MatchOptionalU32 {
+                    End::MatchOptional {
                         option: plan.option,
                         some,
                         none,
-                        payload,
+                        transfer: EdgeTransfer {
+                            payload: Some(payload),
+                            retired,
+                        },
                     }
                 } else {
                     let targets = switch
@@ -115,18 +133,21 @@ impl<'a> Graph<'a> {
         self.add(actions, end)
     }
 }
-// Only a typed Some edge introduces a source local beyond the predecessor's
-// normal outgoing state. It has no effect on the None edge or the back edge.
-fn targets(end: &End<'_>) -> Vec<(usize, Option<l::Id>)> {
+// Only Some initializes the immediate binding and, for a nominal record,
+// retires the moved option. Other successors keep their ordinary state.
+fn targets(end: &End<'_>) -> Vec<(usize, EdgeTransfer)> {
     match end {
-        End::Jump(target) => vec![(*target, None)],
-        End::Switch(_, targets) => targets.iter().map(|target| (*target, None)).collect(),
-        End::MatchOptionalU32 {
+        End::Jump(target) => vec![(*target, EdgeTransfer::default())],
+        End::Switch(_, targets) => targets
+            .iter()
+            .map(|target| (*target, EdgeTransfer::default()))
+            .collect(),
+        End::MatchOptional {
             some,
             none,
-            payload,
+            transfer,
             ..
-        } => vec![(*none, None), (*some, Some(*payload))],
+        } => vec![(*none, EdgeTransfer::default()), (*some, *transfer)],
         _ => vec![],
     }
 }
@@ -160,6 +181,54 @@ fn initialized_after(node: &Node<'_>, input: &BTreeSet<l::Id>) -> BTreeSet<l::Id
     output
 }
 
+// Definite initialization is sufficient for reads. A new owned payload also
+// needs a vacant destination on every path, including an earlier iteration.
+fn possibly_initialized_payloads(
+    graph: &Graph<'_>,
+    order: &[usize],
+    predecessors: &[Vec<(usize, EdgeTransfer)>],
+    entry: &Env,
+) -> Option<Vec<BTreeSet<l::Id>>> {
+    let payloads: BTreeSet<_> = order
+        .iter()
+        .filter_map(|&node| match &graph.nodes[node].end {
+            End::MatchOptional { transfer, .. } if transfer.retired.is_some() => transfer.payload,
+            _ => None,
+        })
+        .collect();
+    if payloads.is_empty() {
+        return None;
+    }
+    let mut incoming = vec![BTreeSet::new(); order.len()];
+    incoming[0].extend(
+        payloads
+            .iter()
+            .copied()
+            .filter(|local| entry.contains_key(local)),
+    );
+    loop {
+        let outgoing: Vec<_> = order
+            .iter()
+            .zip(&incoming)
+            .map(|(&node, locals)| initialized_after(&graph.nodes[node], locals))
+            .collect();
+        let mut changed = false;
+        for (index, candidates) in incoming.iter_mut().enumerate().skip(1) {
+            for &local in &payloads {
+                if predecessors[index]
+                    .iter()
+                    .any(|(pred, transfer)| transfer.carries(local, &outgoing[*pred]))
+                {
+                    changed |= candidates.insert(local);
+                }
+            }
+        }
+        if !changed {
+            return Some(incoming);
+        }
+    }
+}
+
 pub(super) fn lower(
     lower: &mut Lower<'_>,
     body: &l::Block,
@@ -189,8 +258,8 @@ pub(super) fn lower(
     }
     let mut predecessors = vec![vec![]; order.len()];
     for (id, &node) in order.iter().enumerate() {
-        for (target, payload) in targets(&graph.nodes[node].end) {
-            predecessors[ids[&target]].push((id, payload));
+        for (target, transfer) in targets(&graph.nodes[node].end) {
+            predecessors[ids[&target]].push((id, transfer));
         }
     }
     let top: BTreeSet<_> = lower.locals.keys().copied().collect();
@@ -207,8 +276,8 @@ pub(super) fn lower(
         let mut changed = false;
         for i in 1..order.len() {
             let mut next = incoming[i].clone();
-            for &(pred, payload) in &predecessors[i] {
-                next.retain(|local| Some(*local) == payload || outgoing[pred].contains(local));
+            for &(pred, transfer) in &predecessors[i] {
+                next.retain(|local| transfer.carries(*local, &outgoing[pred]));
             }
             if next != incoming[i] {
                 incoming[i] = next;
@@ -219,6 +288,8 @@ pub(super) fn lower(
             break;
         }
     }
+    let possible_payloads =
+        possibly_initialized_payloads(&graph, &order, &predecessors, &entry_env);
     lower.blocks = (0..order.len()).map(|_| None).collect();
     let mut environments = vec![entry_env];
     let mut parameters = vec![entry_parameters];
@@ -250,14 +321,20 @@ pub(super) fn lower(
         for statement in &node.actions {
             lower.effect(statement, &mut env, &mut instructions)?;
         }
-        let edge = |target: usize, implicit: Option<l::Id>| -> Result<c::Edge> {
-            if graph.nodes[target].implicit_payload != implicit {
+        let edge = |target: usize, transfer: EdgeTransfer| -> Result<c::Edge> {
+            if graph.nodes[target].implicit_payload != transfer.payload {
                 return Err("optional loop payload edge mismatch".into());
             }
             let target = ids[&target];
+            if transfer
+                .retired
+                .is_some_and(|local| incoming[target].contains(&local))
+            {
+                return Err("optional loop edge retains its moved subject".into());
+            }
             let arguments = incoming[target]
                 .iter()
-                .filter(|&&local| Some(local) != implicit)
+                .filter(|&&local| Some(local) != transfer.payload)
                 .map(|local| {
                     env.get(local)
                         .map(|v| v.0)
@@ -274,24 +351,33 @@ pub(super) fn lower(
             End::Return => {
                 c::Terminator::Return(env.get(&0).ok_or("uninitialized return local")?.0)
             }
-            End::Jump(target) => c::Terminator::Jump(edge(*target, None)?),
-            End::MatchOptionalU32 {
+            End::Jump(target) => c::Terminator::Jump(edge(*target, EdgeTransfer::default())?),
+            End::MatchOptional {
                 option,
                 some,
                 none,
-                payload,
+                transfer,
             } => {
-                if env.contains_key(payload) {
+                let payload = transfer.payload.expect("typed Some edge has a payload");
+                if env.contains_key(&payload)
+                    || (transfer.retired.is_some()
+                        && possible_payloads
+                            .as_ref()
+                            .is_some_and(|seen| seen[index].contains(&payload)))
+                {
                     return Err("optional record payload requires a fresh destination".into());
                 }
                 let (option, ty) = lower.read_place(option, &env, &mut instructions)?;
-                if ty != c::Type::OptionalU32 {
-                    return Err("optional loop match type mismatch".into());
-                }
-                c::Terminator::MatchOptionalU32 {
-                    option,
-                    some: edge(*some, Some(*payload))?,
-                    none: edge(*none, None)?,
+                let some = edge(*some, *transfer)?;
+                let none = edge(*none, EdgeTransfer::default())?;
+                match (ty, transfer.retired) {
+                    (c::Type::OptionalU32, None) => {
+                        c::Terminator::MatchOptionalU32 { option, some, none }
+                    }
+                    (c::Type::OptionalRecord(_), Some(_)) => {
+                        c::Terminator::MatchOptionalRecord { option, some, none }
+                    }
+                    _ => return Err("optional loop match type mismatch".into()),
                 }
             }
             End::Switch(switch, targets) => {
@@ -301,7 +387,7 @@ pub(super) fn lower(
                 let (subject, ty) = lower.operand(operand, &env, &mut instructions)?;
                 let edges = targets
                     .iter()
-                    .map(|&target| edge(target, None))
+                    .map(|&target| edge(target, EdgeTransfer::default()))
                     .collect::<Result<Vec<_>>>()?;
                 switch_end(lower, switch, subject, ty, &env, &mut instructions, &edges)?
             }

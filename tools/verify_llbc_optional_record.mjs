@@ -12,8 +12,8 @@ const manifest = join(directory, 'unit.json');
 writeFileSync(manifest, JSON.stringify({
   roots: ['read'], exports: [{ name: 'read', function: 0 }], boundary: 'checked_rust_scalars',
 }));
-const compile = (input, output) =>
-  spawnSync(emitter, ['llbc', input, manifest, output], { encoding: 'utf8' });
+const compile = (input, output, bindings = manifest) =>
+  spawnSync(emitter, ['llbc', input, bindings, output], { encoding: 'utf8' });
 const source = JSON.parse(readFileSync(llbc, 'utf8'));
 const cases = [[false, 0], [false, 4294967295], [true, 0], [true, 1], [true, 4294967295]];
 const tokens = cases.map(values => values.join(' '));
@@ -124,3 +124,130 @@ for (const [label, reason, change] of controls) {
   assert(!existsSync(output) && !existsSync(join(directory, label + '.d.mts')));
 }
 console.log(`LLBC Option<Record>: native/Core/Oxc equality, coherent arm reorder, ${controls.length} exact refusals`);
+
+
+const loopRoots = ['loop_read', 'loop_none_revisits'];
+const loopManifest = join(directory, 'loops.json');
+writeFileSync(loopManifest, JSON.stringify({
+  roots: loopRoots,
+  exports: loopRoots.map((name, index) => ({ name, function: index })),
+  boundary: 'checked_rust_scalars',
+}));
+const loopOutput = join(directory, 'loops.mjs');
+const maximum = 4294967295;
+const rows = [
+  [false, 0, 0], [true, maximum, 0], [false, maximum, 1], [false, 0, 4],
+  [true, 0, 1], [true, 1, 2], [true, maximum, 3], [true, 17, 4],
+];
+const loopExpected = [9, 9, 23, 23, 0, 1, maximum, 17];
+const calls = (labels) => labels.flatMap(label => rows.map(values => [label, ...values].join(' '))).join('\n') + '\n';
+const loopHost = spawnSync(native, [], { encoding: 'utf8', input: calls(['loop', 'revisit']) });
+requireProcessSuccess(loopHost, 'native Option<Record> loops');
+assert.deepEqual(loopHost.stdout.trim().split('\n').map(Number), [...loopExpected, ...loopExpected]);
+const loopReference = spawnSync(check, ['llbc', llbc, loopManifest], {
+  encoding: 'utf8', input: calls([0, 1]),
+});
+requireProcessSuccess(loopReference, 'Core Option<Record> loops');
+assert.equal(loopReference.stdout, loopHost.stdout);
+requireProcessSuccess(compile(llbc, loopOutput, loopManifest), 'Oxc Option<Record> loops');
+const loopModule = await import(pathToFileURL(loopOutput));
+for (const root of loopRoots) {
+  assert.deepEqual(rows.map(args => loopModule[root](...args)), loopExpected);
+  assert(Object.is(loopModule[root](true, -0, 3), -0));
+}
+const declarations = readFileSync(join(directory, 'loops.d.mts'), 'utf8').split('\n')
+  .filter(line => line.startsWith('export'));
+assert.deepEqual(declarations, loopRoots.map(root =>
+  `export function ${root}(p0: boolean, p1: number, p2: number): number;`));
+
+function loopNodes(document) {
+  const named = (entry, name) => entry?.item_meta.name.at(-1)?.Ident?.[0] === name;
+  const root = document.translated.fun_decls.find(entry => named(entry, 'loop_read'));
+  const other = document.translated.type_decls.find(entry => named(entry, 'OtherCount'));
+  function find(block) {
+    for (const [position, statement] of block.statements.entries()) {
+      const match = statement.kind.Switch;
+      if (match?.data.scrutinee.Discriminant) return {loop: block, position, match};
+      const nested = statement.kind.Loop ? [statement.kind.Loop] : match?.branches ?? [];
+      for (const child of nested) {
+        const found = find(child);
+        if (found) return found;
+      }
+    }
+  }
+  const found = find(root.body.Structured.body);
+  assert(found, 'missing pinned record match in a loop');
+  const {loop, position, match} = found;
+  const arm = tag => match.branches[match.data.branches.find(([tagValue]) =>
+    tagValue.Untagged.kind.Discriminant[1] === tag)[1]].statements;
+  const some = arm(1);
+  return {
+    loop, position, match, some, none: arm(0), subject: match.data.scrutinee.Discriminant,
+    destination: some[1].kind.Assign[0], binding: some[1].kind.Assign[1].Use, other,
+  };
+}
+function mutantWrite(expectation, mutator) {
+  const document = structuredClone(source);
+  mutator(loopNodes(document));
+  const file = join(directory, expectation + '.llbc');
+  writeFileSync(file, JSON.stringify(document));
+  return file;
+}
+const reorderedLoop = mutantWrite('loop-reordered', ({match}) => {
+  match.branches.reverse();
+  for (const arm of match.data.branches) arm[1] = 1 - arm[1];
+  match.data.branches.reverse();
+});
+const reorderedOutput = join(directory, 'loop-reordered.mjs');
+requireProcessSuccess(compile(reorderedLoop, reorderedOutput, loopManifest), 'Oxc reordered record match');
+const reorderedModule = await import(pathToFileURL(reorderedOutput));
+assert.deepEqual(rows.map(args => reorderedModule.loop_read(...args)), loopExpected);
+
+const missing = 'uninitialized record/scalar local';
+const fakeRead = place => ({ id: 1000000, kind: { Borrowck: { FakeRead: structuredClone(place) } } });
+const loopControls = [
+  ['loop-some-reads-retired-owner', missing, ({some, subject}) => {
+    some.splice(2, 0, fakeRead(subject));
+  }],
+  ['loop-joined-owner-is-not-definitely-initialized', missing, ({loop, position, subject}) => {
+    loop.statements.splice(position + 1, 0, fakeRead(subject));
+  }],
+  ['loop-none-cannot-read-payload', missing, ({none, destination}) => {
+    none.unshift(fakeRead(destination));
+  }],
+  ['loop-retained-payload-is-not-fresh', 'optional record payload requires a fresh destination',
+    ({some, destination}) => {
+      const end = some.findIndex(statement => statement.kind.StorageDead === destination.kind.Local);
+      assert(end >= 0);
+      some.splice(end, 1);
+    }],
+  ['loop-wrong-nominal-payload', wrongMove, ({binding, other}) => {
+    binding[0].Move.ty.Untagged.Adt.id = other.def_id;
+  }],
+  ['loop-copied-record-payload', wrongMove, ({binding}) => {
+    binding[0] = { Copy: [binding[0].Move, null] };
+  }],
+  ['loop-missing-immediate-storage-live', wrongMove, ({some, destination}) => {
+    some[0].kind = { StorageDead: destination.kind.Local };
+  }],
+  ['loop-wrong-discriminant-type', tagMismatch, ({match, other}) => {
+    match.data.branches[0][0].Untagged.kind.Discriminant[0].generics.types[0].Untagged.Adt.id = other.def_id;
+  }],
+  ['loop-unproved-option-cleanup', 'scalar Core refuses statement/effect', ({some, subject}) => {
+    some.splice(2, 0, { id: 1000000, kind: { Drop: {
+      place: structuredClone(subject), kind: 'Conditional', fn_ptr: {},
+      on_unwind: {statements:[{ kind: 'UnwindResume' }]},
+    } } });
+  }],
+];
+for (const [label, reason, change] of loopControls) {
+  const input = mutantWrite(label, change);
+  const output = join(directory, label + '.mjs');
+  const result = compile(input, output, loopManifest);
+  const expectedError = 'scalar unit refused: ' + reason + '\n';
+  requireLeanRejection(result, label, expectedError);
+  assert.equal(result.stderr, expectedError);
+  assert.equal(result.stdout, '');
+  assert(!existsSync(output) && !existsSync(join(directory, label + '.d.mts')));
+}
+console.log(`LLBC owned Option<Record> loops: ${rows.length * loopRoots.length} native/Core/Oxc comparisons, reordered arms, and ${loopControls.length} exact refusals`);

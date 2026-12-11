@@ -5,7 +5,21 @@ use std::io::{self, BufRead};
 fn main() {
     for input in io::stdin().lock().lines() {
         let input = input.unwrap();
-        let (flag, word) = input.split_once(' ').unwrap();
-        println!("{}", fixture::read(flag.parse().unwrap(), word.parse().unwrap()));
+        let fields: Vec<_> = input.split_whitespace().collect();
+        let outcome = match fields.as_slice() {
+            [flag, word] => fixture::read(flag.parse().unwrap(), word.parse().unwrap()),
+            ["loop", flag, word, steps] => fixture::loop_read(
+                flag.parse().unwrap(),
+                word.parse().unwrap(),
+                steps.parse().unwrap(),
+            ),
+            ["revisit", flag, word, steps] => fixture::loop_none_revisits(
+                flag.parse().unwrap(),
+                word.parse().unwrap(),
+                steps.parse().unwrap(),
+            ),
+            _ => unreachable!("invalid native fixture input"),
+        };
+        println!("{outcome}");
     }
 }

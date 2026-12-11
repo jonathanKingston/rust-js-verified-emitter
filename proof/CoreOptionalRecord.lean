@@ -30,6 +30,36 @@ theorem dispatch_preserves_tag_and_argument_order (value : Option α)
       (if value.isSome then someTarget else noneTarget, arguments value noneArgs someArgs) := by
   cases value <;> rfl
 
+/- The graph must identify the scoped binder and its distinct source owner.
+   This model checks the edge effects and the definite meet. It does not
+   establish the source metadata, generated cleanup, or CFG refinement. -/
+def someEdge (owner payload : Nat) (previous : Nat → Bool) (slot : Nat) : Bool :=
+  if slot = payload then true else if slot = owner then false else previous slot
+
+theorem some_initializes_only_the_fresh_payload (owner payload : Nat)
+    (previous : Nat → Bool) : someEdge owner payload previous payload = true := by
+  simp [someEdge]
+
+theorem some_retires_owner (owner payload : Nat) (distinct : owner ≠ payload)
+    (previous : Nat → Bool) : someEdge owner payload previous owner = false := by
+  simp [someEdge, distinct]
+
+theorem some_preserves_ordinary_slot (owner payload slot : Nat)
+    (differentPayload : slot ≠ payload) (differentOwner : slot ≠ owner) (previous : Nat → Bool) :
+    someEdge owner payload previous slot = previous slot := by
+  simp [someEdge, differentPayload, differentOwner]
+
+theorem some_none_join_does_not_initialize_owner_or_payload (owner payload : Nat)
+    (distinct : owner ≠ payload) (noneState someState : Nat → Bool)
+    (fresh : noneState payload = false) :
+    (someEdge owner payload someState owner && noneState owner) = false ∧
+      (someEdge owner payload someState payload && noneState payload) = false := by
+  simp [someEdge, distinct, fresh]
+
 end CoreOptionalRecord
 #print axioms CoreOptionalRecord.representations_disjoint
 #print axioms CoreOptionalRecord.dispatch_preserves_tag_and_argument_order
+#print axioms CoreOptionalRecord.some_initializes_only_the_fresh_payload
+#print axioms CoreOptionalRecord.some_retires_owner
+#print axioms CoreOptionalRecord.some_preserves_ordinary_slot
+#print axioms CoreOptionalRecord.some_none_join_does_not_initialize_owner_or_payload
