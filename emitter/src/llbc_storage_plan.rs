@@ -207,6 +207,7 @@ pub(crate) struct FieldTypes<'a> {
     vectors: Option<&'a crate::scalar_core::vectors::Intrinsics>,
     enums: Option<&'a crate::scalar_core::fieldless_enums::Enums>,
     readonly_hosts: Option<&'a BTreeMap<l::Id, crate::scalar_core::readonly_host_leaf::Leaf>>,
+    getter_strings: Option<&'a crate::scalar_core::owned_text::Intrinsics>,
     context: Option<&'a crate::scalar_core::RecordContext<'a>>,
 }
 
@@ -218,8 +219,33 @@ impl<'a> FieldTypes<'a> {
             vectors: Some(&records.vectors),
             enums: Some(&records.enums),
             readonly_hosts: Some(&records.readonly_host_leaves),
+            getter_strings: None,
             context: Some(records),
         }
+    }
+
+    pub(crate) fn for_direct_getters(records: &'a crate::scalar_core::RecordContext<'a>) -> Self {
+        Self {
+            readonly_hosts: Some(&records.readonly_host_leaves),
+            getter_strings: Some(&records.owned_text),
+            ..Self::default()
+        }
+    }
+
+    fn readonly_leaf(self, id: l::Id) -> Option<&'a crate::scalar_core::readonly_host_leaf::Leaf> {
+        self.readonly_hosts?
+            .get(&id)
+            .filter(|leaf| self.hosted || leaf.is_text_or_bool_getter())
+    }
+
+    fn direct_getter_call(
+        self,
+        call: &l::CallStatement,
+    ) -> Option<&'a crate::scalar_core::readonly_host_leaf::Leaf> {
+        let l::Function::Regular(reference) = &call.call.func;
+        let l::FunctionKind::Fun(id) = reference.kind;
+        self.readonly_leaf(id)
+            .filter(|leaf| leaf.is_text_or_bool_getter())
     }
 }
 
@@ -250,6 +276,9 @@ fn shaped(t: &l::Type, types: FieldTypes<'_>) -> Result<Shape> {
     if types
         .context
         .is_some_and(|records| records.owned_text.is_string(t))
+        || types
+            .getter_strings
+            .is_some_and(|strings| strings.is_string(t))
     {
         return Ok(Shape::String);
     }
@@ -608,12 +637,51 @@ fn analyze_impl(
         {
             return Err("signature/local mismatch".into());
         }
+        if field_types.getter_strings.is_some() {
+            // Ordinary caller planning recognizes an owned String only at the
+            // original result local of an authenticated direct getter.
+            let getter_results: BTreeSet<_> = scope
+                .statements
+                .iter()
+                .filter_map(|statement| {
+                    let l::StatementKind::Call(call) = &statement.kind else {
+                        return None;
+                    };
+                    let l::PlaceKind::Local(destination) = call.dest.kind else {
+                        return None;
+                    };
+                    field_types
+                        .direct_getter_call(call)
+                        .is_some_and(|leaf| {
+                            leaf.result
+                                == crate::scalar_core::readonly_host_leaf::Output::OwnedString
+                        })
+                        .then_some(destination)
+                })
+                .collect();
+            if locals.iter().any(|(&id, shape)| {
+                *shape == Shape::String
+                    && ((1..=parameters.len()).contains(&id) || !getter_results.contains(&id))
+            }) {
+                return Err(
+                    "ordinary storage String requires an authenticated getter destination".into(),
+                );
+            }
+        }
         for s in locals.values() {
             if let Shape::Record(id)
             | Shape::OptionalRecord(id)
             | Shape::Reference { record: id, .. } = s
             {
-                collect_layout(*id, &types, &mut layouts, scope.field_types)?;
+                collect_layout(
+                    *id,
+                    &types,
+                    &mut layouts,
+                    FieldTypes {
+                        getter_strings: None,
+                        ..scope.field_types
+                    },
+                )?;
             }
         }
         let mut plan = FunctionPlan::empty(id, parameters, result);
@@ -880,6 +948,12 @@ fn inspect(
                 if !locals.contains_key(id) {
                     return Err("unknown storage local".into());
                 }
+                if scope.field_types.getter_strings.is_some()
+                    && locals.get(id) == Some(&Shape::String)
+                    && initialized.contains(id)
+                {
+                    return Err("cannot renew a live owned String getter result".into());
+                }
                 initialized.remove(id);
                 references.remove(id);
                 promoted_text.remove(id);
@@ -890,6 +964,12 @@ fn inspect(
                 }
                 if pending.is_some() && !matches!(locals.get(id), Some(Shape::U32 | Shape::Bool)) {
                     return Err("two-phase borrow died before call".into());
+                }
+                if scope.field_types.getter_strings.is_some()
+                    && locals.get(id) == Some(&Shape::String)
+                    && initialized.contains(id)
+                {
+                    return Err("cannot end storage for a live owned String getter result".into());
                 }
                 initialized.remove(id);
                 references.remove(id);
@@ -1326,9 +1406,9 @@ fn inspect(
                     && crate::scalar_core::text_calls::describe(d)
                         .transpose()?
                         .is_some();
-                let hosted_signature = scope
-                    .field_types
-                    .hosted
+                let leaf = scope.field_types.readonly_leaf(id);
+                let readonly_host = leaf.is_some();
+                let hosted_signature = (scope.field_types.hosted || readonly_host)
                     .then(|| signature_with(d, scope.field_types))
                     .transpose()?;
                 let enum_only = hosted_signature.as_ref().is_some_and(|(inputs, result)| {
@@ -1365,11 +1445,6 @@ fn inspect(
                                 Shape::U32 | Shape::Bool | Shape::Unit | Shape::OptionalRecord(_)
                             )
                     });
-                let leaf = scope
-                    .field_types
-                    .readonly_hosts
-                    .and_then(|leaves| leaves.get(&id));
-                let readonly_host = leaf.is_some();
                 if let Some(position) = leaf.and_then(|leaf| leaf.static_text_argument) {
                     let Some(l::Operand::Move(argument)) = call.call.args.get(position) else {
                         return Err("readonly host static text must move a promoted string".into());
@@ -1435,11 +1510,33 @@ fn inspect(
                     return Err("reserved borrow not consumed by immediate call".into());
                 }
                 let destination = place(&call.dest, scope, layouts)?;
+                let string_getter = destination.shape == Shape::String
+                    && leaf.is_some_and(|leaf| {
+                        leaf.result == crate::scalar_core::readonly_host_leaf::Output::OwnedString
+                    });
+                if string_getter && scope.field_types.getter_strings.is_some() {
+                    let live = scope.statements[..position - scope.offset]
+                        .iter()
+                        .rev()
+                        .find_map(|statement| match statement.kind {
+                            l::StatementKind::StorageLive(id) if id == destination.local => {
+                                Some(true)
+                            }
+                            l::StatementKind::StorageDead(id) if id == destination.local => {
+                                Some(false)
+                            }
+                            _ => None,
+                        });
+                    if live != Some(true) || initialized.contains(&destination.local) {
+                        return Err("owned String getter requires a vacant live local".into());
+                    }
+                }
                 let owned_result =
                     ((text_only || readonly_host || fresh_producer || readonly_product)
                         && matches!(destination.shape, Shape::Record(_)))
                         || ((readonly_host || optional_call)
-                            && matches!(destination.shape, Shape::OptionalRecord(_)));
+                            && matches!(destination.shape, Shape::OptionalRecord(_)))
+                        || string_getter;
                 if destination.dereference
                     || !destination.fields.is_empty()
                     || !(matches!(destination.shape, Shape::U32 | Shape::Bool | Shape::Unit)

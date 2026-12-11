@@ -18,6 +18,14 @@ impl Element {
     fn value(&self) -> String {
         dom_value(self.raw)
     }
+    fn unwitnessed(&self) -> String {
+        if dom_checked(self.raw) {
+            dom_value(self.raw)
+        } else {
+            dom_key(self.raw)
+        }
+    }
+
     fn checked(&self) -> bool {
         dom_checked(self.raw)
     }
@@ -39,6 +47,11 @@ pub fn read_key(raw: u32) -> String {
 pub fn read_checked(raw: u32) -> bool {
     let element = Element { raw };
     element.checked()
+}
+
+pub fn read_unwitnessed(raw: u32) -> String {
+    let element = Element { raw };
+    element.unwitnessed()
 }
 
 #[cfg(native_oracle)]

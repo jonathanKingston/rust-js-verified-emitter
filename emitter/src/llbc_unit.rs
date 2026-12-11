@@ -244,6 +244,7 @@ fn lower_configured(
             .then_some((id, witness))
         })
         .collect();
+    let mut reachable_direct_getter = false;
     if wire || !owned_consumers.is_empty() {
         // Storage planning needs each selected arm's exact source witness
         // before it walks the private source call graph.
@@ -263,6 +264,10 @@ fn lower_configured(
             else {
                 continue;
             };
+            reachable_direct_getter |= records
+                .readonly_host_leaves
+                .get(&id)
+                .is_some_and(crate::scalar_core::readonly_host_leaf::Leaf::is_text_or_bool_getter);
             if !owned_consumers.is_empty() {
                 let sites =
                     fresh_record::sites::discover(source, declaration, &owned_consumers, &records)?;
@@ -361,7 +366,17 @@ fn lower_configured(
             && records.private_vec_observations.is_empty()
             && records.conditional_vec_producers.is_empty()
         {
-            crate::llbc_storage_plan::analyze_for_lowering(source, planner_roots)?
+            if reachable_direct_getter {
+                crate::llbc_storage_plan::analyze_for_lowering_with_suffixes(
+                    source,
+                    planner_roots,
+                    &mixed,
+                    &records.wire_records,
+                    crate::llbc_storage_plan::FieldTypes::for_direct_getters(&records),
+                )?
+            } else {
+                crate::llbc_storage_plan::analyze_for_lowering(source, planner_roots)?
+            }
         } else {
             crate::llbc_storage_plan::analyze_for_lowering_with_suffixes(
                 source,

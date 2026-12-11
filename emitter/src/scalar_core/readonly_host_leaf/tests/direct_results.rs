@@ -495,3 +495,114 @@ fn source_controls(bytes: &[u8], source: &l::Source, ctx: &RecordContext<'_>) {
         );
     }
 }
+
+fn caller_refusals(bytes: &[u8]) {
+    let raw: Value = serde_json::from_slice(bytes).unwrap();
+    let source: l::Source = serde_json::from_slice(bytes).unwrap();
+    let caller = named(&source, "read_value").def_id;
+    let manifest = manifest(&["read_value"]);
+    let refuse = |input: &Value, diagnostic: &str| {
+        let error = llbc_emit_js::compilation::compile_hosted_llbc_wire(
+            &serde_json::to_vec(input).unwrap(),
+            &manifest,
+            FIXTURE_BINDINGS,
+        )
+        .err()
+        .expect("caller mutation must refuse");
+        assert!(
+            error.contains(diagnostic),
+            "expected {diagnostic}, found {error}"
+        );
+    };
+    for (mutation, expected) in [
+        (
+            "overwrite",
+            "owned String getter requires a vacant live local",
+        ),
+        ("reset", "cannot renew a live owned String getter result"),
+        (
+            "end",
+            "cannot end storage for a live owned String getter result",
+        ),
+        (
+            "unopened",
+            "owned String getter requires a vacant live local",
+        ),
+        (
+            "interrupt",
+            "readonly argument requires an active writable reservation",
+        ),
+        ("cleanup", "nontrivial unwind effects"),
+    ] {
+        let mut edited = raw.clone();
+        let rows = raw_function(&mut edited, caller)["body"]["Structured"]["body"]["statements"]
+            .as_array_mut()
+            .unwrap();
+        let target = rows
+            .iter()
+            .position(|row| row["kind"].get("Call").is_some())
+            .unwrap();
+        match mutation {
+            "overwrite" | "reset" | "end" => {
+                let mut reuse = rows[target - 2..target + 2].to_vec();
+                for (index, row) in reuse.iter_mut().enumerate() {
+                    row["id"] = json!(20_000 + index);
+                }
+                if mutation == "end" {
+                    reuse.insert(0, json!({"id": 31_000, "kind":{"StorageDead":0}}));
+                } else if mutation == "reset" {
+                    reuse.insert(0, json!({"id": 30_000, "kind":{"StorageLive":0}}));
+                }
+                rows.splice(target + 2..target + 2, reuse);
+            }
+            "unopened" => {
+                rows.remove(0);
+            }
+            "interrupt" => rows.insert(target, json!({"id":40_000,"kind":{"StorageLive":3}})),
+            "cleanup" => {
+                rows[target]["kind"]["Call"]["on_unwind"]["statements"][0]["kind"] =
+                    json!("UndefinedBehavior")
+            }
+            _ => unreachable!(),
+        }
+        refuse(&edited, expected);
+    }
+}
+
+#[test]
+#[ignore = "requires freshly pinned native and Wasm getter callers"]
+fn fresh_direct_getter_callers() {
+    let fixture = std::env::var_os("LLBC_GETTER_FIXTURE").unwrap();
+    let roots = ["read_value", "read_key", "read_checked"];
+    for file in ["host.llbc", "wasm32.llbc"] {
+        let bytes = fs::read(Path::new(&fixture).join(file)).unwrap();
+        let (unit, _) = llbc_emit_js::compilation::compile_hosted_llbc_wire(
+            &bytes,
+            &manifest(&roots),
+            FIXTURE_BINDINGS,
+        )
+        .unwrap();
+        runtime(&unit);
+        caller_refusals(&bytes);
+        assert!(
+            llbc_emit_js::compilation::compile_hosted_llbc(
+                &bytes,
+                &manifest(&roots),
+                FIXTURE_BINDINGS
+            )
+            .is_err()
+        );
+
+        let error = llbc_emit_js::compilation::compile_hosted_llbc_wire(
+            &bytes,
+            &manifest(&["read_value", "read_unwitnessed"]),
+            FIXTURE_BINDINGS,
+        )
+        .err()
+        .expect("a reachable authenticated getter must not admit an unrelated owned result");
+        assert!(
+            error.contains("ordinary storage String requires an authenticated getter destination"),
+            "{error}"
+        );
+    }
+}

@@ -47,6 +47,10 @@ pub(crate) enum Output {
 }
 
 impl Leaf {
+    pub(crate) fn is_text_or_bool_getter(&self) -> bool {
+        matches!(self.result, Output::OwnedString | Output::ScalarBool)
+    }
+
     pub(crate) fn helper(&self) -> Option<l::Id> {
         match self.result {
             Output::OptionalRecord { helper, .. } => Some(helper),
