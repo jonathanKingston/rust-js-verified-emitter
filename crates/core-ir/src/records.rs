@@ -185,6 +185,7 @@ pub(crate) fn check_value(
             Value::WireRecord { .. }
             | Value::OptionalWireRecord { .. }
             | Value::OptionalRecord { payload: None, .. }
+            | Value::OptionalU32(_)
             | Value::Str(_)
             | Value::String(_)
             | Value::Bool(_)

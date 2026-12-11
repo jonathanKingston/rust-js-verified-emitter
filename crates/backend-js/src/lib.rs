@@ -215,6 +215,7 @@ fn scalar_into(
                 | Type::ByteSlice
                 | Type::Str
                 | Type::String
+                | Type::OptionalU32
                 | Type::Vector(
                     VectorElement::Bool | VectorElement::UInt(_) | VectorElement::String
                 )
@@ -262,7 +263,9 @@ fn scalar_into(
                 Operation::VectorEmpty(element) if accepted(Type::Vector(element)) => {}
                 Operation::OptionalRecordNone(record) if accepted(Type::OptionalRecord(record)) => {
                 }
-                Operation::OptionalRecordSome(_) => {}
+                Operation::OptionalRecordSome(_)
+                | Operation::OptionalU32None
+                | Operation::OptionalU32Some(_) => {}
                 Operation::VectorLength(_)
                 | Operation::ByteSliceLength(_)
                 | Operation::ByteSliceGet { .. }
@@ -277,6 +280,7 @@ fn scalar_into(
                                 | Type::String
                                 | Type::Vector(_)
                                 | Type::OptionalRecord(_)
+                                | Type::OptionalU32
                                 | Type::Enum(_)
                                 | Type::RecordRef { .. }
                         ) => {}
@@ -478,10 +482,12 @@ fn scalar_into(
                 }
                 Operation::EnumDiscriminant(value) => Expr::local(&vars[&value]),
                 Operation::VectorEmpty(_) => Expr::record(vec![]),
-                // A private record is always a dense array. `void 0` is
-                // disjoint from that representation and requires no global.
-                Operation::OptionalRecordNone(_) => Expr::unit(),
-                Operation::OptionalRecordSome(value) => Expr::local(&vars[&value]),
+                // The private absence sentinel is disjoint from dense
+                // records and u32 Numbers, with no global lookup.
+                Operation::OptionalRecordNone(_) | Operation::OptionalU32None => Expr::unit(),
+                Operation::OptionalRecordSome(value) | Operation::OptionalU32Some(value) => {
+                    Expr::local(&vars[&value])
+                }
                 Operation::Literal(Value::Unit) => Expr::unit(),
                 Operation::Literal(Value::UInt { value, .. }) => unsigned::literal(value)?,
                 Operation::Literal(Value::Bool(b)) => Expr::boolean(b),
@@ -801,7 +807,12 @@ fn lower_with_targets(
     let accepted = |ty: Type| {
         matches!(
             ty,
-            Type::Unit | Type::Bool | Type::UInt(_) | Type::String | Type::Vector(_)
+            Type::Unit
+                | Type::Bool
+                | Type::UInt(_)
+                | Type::String
+                | Type::Vector(_)
+                | Type::OptionalU32
         ) || matches!(ty,Type::Record(id) if id.0<unit.records().len())
             || matches!(ty,Type::Enum(id) if id.0<unit.enums().len())
     };
@@ -838,6 +849,32 @@ fn lower_with_targets(
         .into_iter()
         .map(|element| Ok((element, m.symbol("vectorArray")?)))
         .collect::<Result<Vec<_>, BuildError>>()?;
+    // The private carrier is undefined or a u32 Number. Emit a fresh object
+    // for each present field, keeping zero distinct from undefined.
+    let optional_u32 = if unit.records().iter().any(|record| {
+        record
+            .fields
+            .iter()
+            .any(|field| field.ty == Type::OptionalU32)
+    }) {
+        let converter = m.symbol("optionalU32Object")?;
+        let argument = m.symbol("value")?;
+        let absent = Expr::binary(Binary::Equal, Expr::local(&argument), Expr::unit());
+        decls.push(Stmt::function(
+            &converter,
+            vec![argument.clone()],
+            vec![
+                Stmt::if_else(absent, vec![Stmt::return_(Expr::null())], vec![]),
+                Stmt::return_(Expr::object(vec![(
+                    "value".into(),
+                    Expr::local(&argument),
+                )])?),
+            ],
+        ));
+        Some(converter)
+    } else {
+        None
+    };
     for (index, layout) in unit.records().iter().enumerate() {
         let argument = m.symbol("record")?;
         let fields = layout
@@ -846,7 +883,12 @@ fn lower_with_targets(
             .enumerate()
             .map(|(field, shape)| {
                 let read = Expr::record_field(Expr::local(&argument), field)?;
-                let value = return_expression(shape.ty, read, &conversions, &vector_codecs);
+                let value = if shape.ty == Type::OptionalU32 {
+                    let converter = optional_u32.as_ref().expect("collected optional u32 codec");
+                    Expr::call(Expr::local(converter), vec![read])
+                } else {
+                    return_expression(shape.ty, read, &conversions, &vector_codecs)
+                };
                 Ok((shape.name.clone(), value))
             })
             .collect::<Result<Vec<_>, BuildError>>()?;
@@ -926,7 +968,7 @@ fn lower_with_targets(
         let ir = unit.functions()[export.function.0].ir();
         if matches!(
             ir.result,
-            Type::ByteSlice | Type::Str | Type::OptionalRecord(_)
+            Type::ByteSlice | Type::Str | Type::OptionalRecord(_) | Type::OptionalU32
         ) {
             return Err(LoweringError::UnsupportedSignature);
         }
