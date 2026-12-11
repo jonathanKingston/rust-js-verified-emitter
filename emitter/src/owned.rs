@@ -4,6 +4,8 @@ use super::*;
 #[derive(PartialEq, Eq)]
 pub(super) enum OwnedType {
     Number,
+    I32,
+    F64,
     Bool,
     Text,
     NumericEnum(Vec<u32>),
@@ -15,7 +17,7 @@ pub(super) enum OwnedType {
 impl OwnedType {
     pub(super) fn typescript(&self) -> String {
         match self {
-            Self::Number => "number".into(),
+            Self::Number | Self::I32 | Self::F64 => "number".into(),
             Self::Bool => "boolean".into(),
             Self::Text => "string".into(),
             Self::NumericEnum(tags) => tags
@@ -39,6 +41,8 @@ impl OwnedType {
     pub(super) fn contract(&self) -> Result<String> {
         Ok(match self {
             Self::Number => "u32".into(),
+            Self::I32 => "i32".into(),
+            Self::F64 => "f64".into(),
             Self::Bool => "bool".into(),
             Self::Text => "text".into(),
             Self::NumericEnum(_) => {
@@ -73,6 +77,10 @@ impl OwnedType {
             Self::Number => {
                 format!("Number.isInteger({value}) && {value} >= 0 && {value} <= 0xffffffff")
             }
+            Self::I32 => format!(
+                "Number.isInteger({value}) && {value} >= -0x80000000 && {value} <= 0x7fffffff && !Object.is({value}, -0)"
+            ),
+            Self::F64 => format!("typeof {value} === \"number\""),
             Self::Bool => format!("typeof {value} === \"boolean\""),
             Self::Text => format!("$text({value})"),
             Self::NumericEnum(tags) => {
@@ -142,6 +150,12 @@ impl Module {
         }
         if ty.unsigned("U32") {
             return Ok(OwnedType::Number);
+        }
+        if ty.i32() {
+            return Ok(OwnedType::I32);
+        }
+        if ty.f64() {
+            return Ok(OwnedType::F64);
         }
         if ty.boolean() {
             return Ok(OwnedType::Bool);
