@@ -3,7 +3,10 @@ use weedle::{
     argument::{Argument, ArgumentList},
     interface::InterfaceMember,
     mixin::MixinMember,
-    types::{NonAnyType, ReturnType, SingleType, Type, UnionMemberType, UnionType},
+    types::{
+        FloatingPointType, IntegerType, NonAnyType, ReturnType, SingleType, Type, UnionMemberType,
+        UnionType,
+    },
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -11,6 +14,12 @@ pub enum Value<'a> {
     Unit,
     Text,
     Bool,
+    /// Web IDL `long`, which web-sys and js-dom project to `i32`.
+    Long,
+    /// Web IDL `double`, which rejects NaN and the infinities on input.
+    Double,
+    /// Web IDL `unrestricted double`, exactly a JavaScript number.
+    UnrestrictedDouble,
     Object(&'a str),
     Optional(Box<Self>),
     Union(Vec<Self>),
@@ -22,6 +31,14 @@ impl<'a> Value<'a> {
         match self {
             Self::Optional(inner) => inner.admits(supplied) || self == supplied,
             Self::Union(choices) => choices.iter().any(|choice| choice.admits(supplied)),
+            // Every `long` is exactly a double.
+            Self::Double => matches!(supplied, Self::Double | Self::Long),
+            Self::UnrestrictedDouble => {
+                matches!(
+                    supplied,
+                    Self::UnrestrictedDouble | Self::Double | Self::Long
+                )
+            }
             _ => self == supplied,
         }
     }
@@ -285,6 +302,23 @@ fn single<'a>(ty: &NonAnyType<'a>) -> Value<'a> {
         NonAnyType::DOMString(ty) => optional(Value::Text, ty.q_mark.is_some()),
         NonAnyType::USVString(ty) => optional(Value::Text, ty.q_mark.is_some()),
         NonAnyType::Boolean(ty) => optional(Value::Bool, ty.q_mark.is_some()),
+        NonAnyType::Integer(ty) => match &ty.type_ {
+            IntegerType::Long(long) if long.unsigned.is_none() => {
+                optional(Value::Long, ty.q_mark.is_some())
+            }
+            _ => Value::Other,
+        },
+        NonAnyType::FloatingPoint(ty) => match &ty.type_ {
+            FloatingPointType::Double(double) => optional(
+                if double.unrestricted.is_some() {
+                    Value::UnrestrictedDouble
+                } else {
+                    Value::Double
+                },
+                ty.q_mark.is_some(),
+            ),
+            FloatingPointType::Float(_) => Value::Other,
+        },
         NonAnyType::Identifier(ty) => optional(Value::Object(ty.type_.0), ty.q_mark.is_some()),
         _ => Value::Other,
     }

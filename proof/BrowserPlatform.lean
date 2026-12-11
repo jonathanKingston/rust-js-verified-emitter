@@ -99,6 +99,8 @@ const capabilities = {
   put,
   stringify: value => String(value),
   number: value => Number(value),
+  // ECMAScript ToInt32, as when a JavaScript number becomes a Wasm i32.
+  int32: value => value | 0,
   optional: value => value === null ? null : { value },
   same: value => value,
   ignore: () => undefined,

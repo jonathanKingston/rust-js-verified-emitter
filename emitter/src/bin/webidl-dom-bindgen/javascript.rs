@@ -20,6 +20,7 @@ const CAPABILITIES: &[&str] = &[
     "put",
     "stringify",
     "number",
+    "int32",
     "optional",
     "same",
     "ignore",
@@ -105,6 +106,8 @@ fn argument_type(arg: Arg, binding: &Binding) -> Result<Value<'static>, String> 
         Arg::Forward(i) => match binding.params[i].1 {
             Rust::Str | Rust::StaticStr | Rust::String => Ok(Value::Text),
             Rust::Bool => Ok(Value::Bool),
+            Rust::I32 => Ok(Value::Long),
+            Rust::F64 => Ok(Value::UnrestrictedDouble),
             Rust::ElementRef => Ok(Value::Object("Node")),
             _ => Err("argument needs an explicit native projection".into()),
         },
@@ -132,8 +135,8 @@ fn lower(
                 ResultPolicy::Native => result_type(binding.result)?,
                 ResultPolicy::IgnoreNode => Value::Object("Node"),
                 ResultPolicy::NumericId => optional(Value::Text),
-                ResultPolicy::ElementTarget => {
-                    return Err("only event reads project event targets".into());
+                ResultPolicy::ElementTarget | ResultPolicy::Int32 => {
+                    return Err("only attribute reads use this result policy".into());
                 }
             };
             let member = method(idl, kind.interface(), name, &inputs, &output)?;
@@ -143,7 +146,9 @@ fn lower(
             let mut arguments = vec![receiver(kind, params, caps), Expr::string(member)];
             arguments.extend(args.iter().map(|&arg| argument(arg, binding, params, caps)));
             let lifted = match policy {
-                ResultPolicy::Native | ResultPolicy::ElementTarget => lifter(binding.result),
+                ResultPolicy::Native | ResultPolicy::ElementTarget | ResultPolicy::Int32 => {
+                    lifter(binding.result)
+                }
                 // A throwing call still returns `{ ok }`, so drop the node there.
                 ResultPolicy::IgnoreNode => binding.throws.then_some("ignore"),
                 ResultPolicy::NumericId => Some("number"),
@@ -158,6 +163,19 @@ fn lower(
                 "read",
                 vec![receiver(kind, params, caps), Expr::string(member)],
                 lifter(binding.result),
+            )
+        }
+        Plan::ReadInt32(kind, name) => {
+            if binding.result != Rust::I32 {
+                return Err("an int32 read projects only to i32".into());
+            }
+            let member = read(idl, kind.interface(), name, &Value::UnrestrictedDouble)?;
+            emit(
+                caps,
+                binding,
+                "read",
+                vec![receiver(kind, params, caps), Expr::string(member)],
+                Some("int32"),
             )
         }
         Plan::Write(kind, name, arguments) => {
@@ -296,6 +314,8 @@ fn result_type(ty: Rust) -> Result<Value<'static>, String> {
     match ty {
         Rust::Unit => Ok(Value::Unit),
         Rust::Bool => Ok(Value::Bool),
+        Rust::I32 => Ok(Value::Long),
+        Rust::F64 => Ok(Value::UnrestrictedDouble),
         Rust::String => Ok(Value::Text),
         Rust::MaybeString => Ok(optional(Value::Text)),
         Rust::Element => Ok(Value::Object("Element")),
@@ -388,7 +408,8 @@ fn attribute<'a>(
         let compatible = if write {
             !readonly && value.admits(expected)
         } else {
-            value == expected
+            // Every `double` reading is also an unrestricted one.
+            value == expected || (*expected == Value::UnrestrictedDouble && *value == Value::Double)
         };
         if compatible {
             return Ok(member.name);

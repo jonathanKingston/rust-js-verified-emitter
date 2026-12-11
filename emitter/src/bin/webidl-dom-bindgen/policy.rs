@@ -376,6 +376,49 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
     )?;
     select(Direct(Input), "checked", Property, DEFAULT)?;
     select(Direct(Input), "value", Property, DEFAULT)?;
+
+    // CSSOM View geometry. web-sys keeps the older `long` signatures, so the
+    // `unrestricted double` scroll offsets are read as `i32` (truncated like
+    // a Wasm `i32`) and written from `i32`.
+    for member in ["scrollTop", "scrollLeft"] {
+        select(
+            Direct(Element),
+            member,
+            Read,
+            Overrides {
+                result: ResultPolicy::Int32,
+                ..DEFAULT
+            },
+        )?;
+        select(
+            Direct(Element),
+            member,
+            Write,
+            Overrides {
+                argument_types: &[(0, Rust::I32)],
+                ..DEFAULT
+            },
+        )?;
+    }
+    for member in [
+        "scrollWidth",
+        "scrollHeight",
+        "clientTop",
+        "clientLeft",
+        "clientWidth",
+        "clientHeight",
+    ] {
+        select(Direct(Element), member, Read, DEFAULT)?;
+    }
+    for member in [
+        "offsetParent",
+        "offsetTop",
+        "offsetLeft",
+        "offsetWidth",
+        "offsetHeight",
+    ] {
+        select(Direct(Html), member, Read, DEFAULT)?;
+    }
     select(
         Direct(Html),
         "focus",
