@@ -367,7 +367,7 @@ pub(crate) fn lower_raw(
         return Err("scalar Core requires structured body".into());
     };
     let slice_plan = byte_slices::Plan::build(&body, &decl.body, &records.byte_intrinsics)?;
-    let mut vector_appends = vector_appends::Sites::bind(&body.body, storage_plan)?;
+    let mut vector_appends = vector_appends::Sites::bind(&body, &decl.body, records, storage_plan)?;
     let option_captures = readonly_option::Captures::bind(&body.body, &decl.body, storage_plan)?;
     let fresh_sites = records
         .fresh_host_records

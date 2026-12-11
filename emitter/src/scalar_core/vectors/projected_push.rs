@@ -189,12 +189,8 @@ pub(crate) fn cleanup_reservation<'body>(
     else {
         return None;
     };
-    let Some(loan) = local(place) else {
-        return None;
-    };
-    let Some(count) = raw["Structured"]["bound_body_regions"].as_u64() else {
-        return None;
-    };
+    let loan = local(place)?;
+    let count = raw["Structured"]["bound_body_regions"].as_u64()?;
     let l::Type::Ref(region, vector, l::Mutability::Mut) = place.ty.get() else {
         return None;
     };

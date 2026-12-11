@@ -1,6 +1,7 @@
 //! Bind checked projected append sites to this typed LLBC body.
 use super::*;
 use crate::llbc_storage_plan::FunctionPlan;
+use serde_json::Value;
 use std::ptr;
 
 #[derive(Default)]
@@ -9,10 +10,17 @@ pub(crate) struct Sites<'body> {
     calls: BTreeMap<*const l::CallStatement, &'body l::Place>,
     locals: BTreeSet<l::Id>,
     direct: Option<*const l::CallStatement>,
+    wire: BTreeSet<*const l::CallStatement>,
 }
 
 impl<'body> Sites<'body> {
-    pub(crate) fn bind(body: &'body l::Block, plan: Option<&FunctionPlan>) -> Result<Self> {
+    pub(crate) fn bind(
+        structured: &'body l::StructuredBody,
+        raw: &Value,
+        records: &RecordContext<'_>,
+        plan: Option<&FunctionPlan>,
+    ) -> Result<Self> {
+        let body = &structured.body;
         let mut sites = Self::default();
         for site in plan.into_iter().flat_map(|plan| &plan.vector_appends) {
             if !site
@@ -48,7 +56,55 @@ impl<'body> Sites<'body> {
                 return Err("planned Vec activation inventory mismatch".into());
             }
         }
+        if records.wire_scope {
+            let cleanup = wire_drop::Cleanup::build(structured, raw, records)?;
+            sites.bind_wire(body, &cleanup, plan)?;
+        }
         Ok(sites)
+    }
+
+    fn bind_wire(
+        &mut self,
+        block: &'body l::Block,
+        cleanup: &wire_drop::Cleanup,
+        plan: Option<&FunctionPlan>,
+    ) -> Result<()> {
+        for reservation in &block.statements {
+            match &reservation.kind {
+                l::StatementKind::Switch(switch) => {
+                    for branch in &switch.branches {
+                        self.bind_wire(branch, cleanup, plan)?;
+                    }
+                }
+                l::StatementKind::Loop(body) => self.bind_wire(body, cleanup, plan)?,
+                l::StatementKind::Assign(destination, l::Rvalue::Ref(borrow)) => {
+                    let Some(activation) = cleanup.loop_push(reservation) else {
+                        continue;
+                    };
+                    let l::PlaceKind::Local(loan) = destination.kind else {
+                        return Err("wire Vec activation requires its original loan local".into());
+                    };
+                    let l::PlaceKind::Projection(base, l::Projection::Field(None, _)) =
+                        &borrow.place.kind
+                    else {
+                        return Err("wire Vec activation requires an owned projected field".into());
+                    };
+                    let l::PlaceKind::Local(owner) = base.kind else {
+                        return Err("wire Vec activation requires an owned product local".into());
+                    };
+                    if plan.is_some_and(|plan| plan.storage_locals.contains(&owner))
+                        || !self.reservations.insert(ptr::from_ref(reservation))
+                        || self.calls.insert(activation, &borrow.place).is_some()
+                        || !self.locals.insert(loan)
+                        || !self.wire.insert(activation)
+                    {
+                        return Err("wire Vec activation requires an unaliased product".into());
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn bind_direct(
@@ -103,15 +159,17 @@ impl Lower<'_> {
         if !self.option_drops.call_has_elidable_cleanup(call) {
             cleanup_free_call(call)?;
         }
-        let direct = self.vector_appends.direct == Some(ptr::from_ref(call));
-        if direct && !self.records.vectors.validate_push_call(call)? {
-            return Err("direct traversal Vec call lost its checked source operation".into());
+        let site = ptr::from_ref(call);
+        let wire = self.vector_appends.wire.contains(&site);
+        let by_value = wire || self.vector_appends.direct == Some(site);
+        if by_value && !self.records.vectors.validate_push_call(call)? {
+            return Err("by-value Vec call lost its checked source operation".into());
         }
         self.check_unwind_storage(call)?;
         // The source plan protects the owner. The field is read at activation,
         // once the instructions that produced the element have run.
         let (item, item_type) = self.operand(argument, env, out)?;
-        let (vector, vector_type) = if direct {
+        let (vector, vector_type) = if by_value {
             self.read_place(place, env, out)?
         } else {
             self.storage_read(place, env, out)?
@@ -123,14 +181,21 @@ impl Lower<'_> {
         if item_type != element_type.ty() {
             return Err("planned Vec activation element type mismatch".into());
         }
-        let appended = self.push(
+        let operation = if wire {
+            // The wire length can change. Preserve the capacity failure at
+            // the original activation without assuming a static loop bound.
+            c::Operation::VectorAppendWithCapacityTrap {
+                vector,
+                value: item,
+            }
+        } else {
             c::Operation::VectorAppend {
                 vector,
                 value: item,
-            },
-            out,
-        );
-        if direct {
+            }
+        };
+        let appended = self.push(operation, out);
+        if by_value {
             self.write_place(place, appended, vector_type, env, out)?;
         } else if !self.storage_write(place, appended, vector_type, env, out)? {
             return Err("planned Vec activation lacks writable storage".into());

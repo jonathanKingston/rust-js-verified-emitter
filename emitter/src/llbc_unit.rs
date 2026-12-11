@@ -443,7 +443,7 @@ pub(crate) fn lower_hosted(
         )?;
         literal_panic_plans.insert(declaration.def_id, records.literal_panic.clone());
         let storage = records.storage_plans.get(&declaration.def_id);
-        let mut appends = vector_appends::Sites::bind(&body.body, storage)?;
+        let mut appends = vector_appends::Sites::bind(&body, &declaration.body, &records, storage)?;
         if let Some(site) = &private_vectors.append {
             appends.bind_direct(site)?;
         }
@@ -622,7 +622,12 @@ pub(crate) fn lower_hosted(
         };
         let plan = byte_slices::Plan::build(&body, &declaration.body, &records.byte_intrinsics)?;
         let private_vectors = records.private_vectors(declaration, &body)?;
-        let mut appends = vector_appends::Sites::bind(&body.body, records.storage_plans.get(id))?;
+        let mut appends = vector_appends::Sites::bind(
+            &body,
+            &declaration.body,
+            &records,
+            records.storage_plans.get(id),
+        )?;
         if let Some(site) = &private_vectors.append {
             appends.bind_direct(site)?;
         }
@@ -666,6 +671,7 @@ pub(crate) fn lower_hosted(
                 continue;
             }
             if plan.locals.contains(&local.index)
+                || appends.is_loan_local(local.index)
                 || literal_panic_plans[id].erased_local(local.index)
                 || records.fresh_host_records[id]
                     .iter()
