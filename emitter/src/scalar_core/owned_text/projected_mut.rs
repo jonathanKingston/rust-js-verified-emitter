@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 
 pub(crate) mod hash_change;
 pub(crate) mod schedule;
+pub(crate) mod submit;
 
 const SHAPE: &str =
     "projected mutable call requires its original closed reservation and String preparation";
