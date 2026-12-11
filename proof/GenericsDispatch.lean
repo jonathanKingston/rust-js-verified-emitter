@@ -37,7 +37,7 @@ theorem dispatch_supertrait (item : Square) :
         label + doubled) := rfl
 
 theorem dispatch_method_generic (square : Square) (rect : Rect) :
-    Square.Insts.GenericsShape.plus Rect.Insts.GenericsShape square rect =
+    Square.Insts.GenericsPairing.plus Rect.Insts.GenericsShape square rect =
       (do
         let left ← Square.Insts.GenericsShape.area square
         let right ← Rect.Insts.GenericsShape.area rect
@@ -63,6 +63,33 @@ theorem square_total_spec (side : U32) (room : 4 * side.val ≤ U32.max) :
   step with U32.add_spec
   scalar_tac
 
+/-- For every `Shape` instance, not only the ones the fixture uses, `repeat`
+sums the area `times` times and is defined unless that sum overflows. This is
+the property each monomorphic copy of `repeat` inherits. -/
+theorem repeat_spec {S : Type} (inst : Shape S) (shape : S) (area : U32)
+    (measured : inst.area shape = ok area) :
+    ∀ (n : Nat) (times : U32), times.val = n → n * area.val ≤ U32.max →
+      «repeat» inst shape times ⦃ sum => sum.val = n * area.val ⦄ := by
+  intro n
+  induction n with
+  | zero =>
+    intro times counted _
+    have zero : times = 0#u32 := by scalar_tac
+    rw [«repeat»]
+    simp [zero]
+  | succ n ih =>
+    intro times counted room
+    have nonzero : times ≠ 0#u32 := by
+      intro h; subst h; simp at counted
+    rw [«repeat»]
+    simp only [nonzero, ite_false, measured]
+    step with U32.sub_spec
+    step with ih
+    have total : area.val + n * area.val = (n + 1) * area.val := by ring
+    step with U32.add_spec
+    scalar_tac
+
+#print axioms repeat_spec
 #print axioms pick_eq
 #print axioms dispatch_supertrait
 #print axioms chosen_total_eq

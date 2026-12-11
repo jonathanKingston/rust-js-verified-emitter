@@ -18,11 +18,6 @@ pub trait Shape {
         self.area() + self.area()
     }
 
-    // A method with its own type parameter.
-    fn plus<O: Shape>(&self, other: &O) -> u32 {
-        self.area() + other.area()
-    }
-
     // An associated function without a receiver.
     fn sides() -> u32;
 }
@@ -35,6 +30,18 @@ pub trait Labelled: Shape {
         self.label() + self.doubled()
     }
 }
+
+// A method with its own type parameter, in a separate trait: Aeneas cannot
+// extract a trait whose method is bounded by the trait itself.
+pub trait Pairing: Shape {
+    fn plus<O: Shape>(&self, other: &O) -> u32 {
+        self.area() + other.area()
+    }
+}
+
+impl Pairing for Square {}
+
+impl Pairing for Rect {}
 
 impl Shape for Square {
     fn area(&self) -> u32 {
@@ -144,3 +151,4 @@ pub fn repeated(side: u32, times: u32) -> u32 {
 pub fn chosen_total(first: bool, side: u32, width: u32) -> u32 {
     pick(first, total(&Square { side }), total(&Rect { width, height: width }))
 }
+

@@ -372,7 +372,13 @@ impl Pass {
                 {
                     let original = function.clone();
                     if let Err(err) = self.resolve(function) {
-                        if instance {
+                        // A local generic callee is dropped below, so its call
+                        // must always resolve.
+                        let generic_callee = original["kind"]["Fun"]
+                            .as_u64()
+                            .and_then(|id| self.decls.get(&Id::try_from(id).ok()?))
+                            .is_some_and(|decl| local(decl) && generic(decl));
+                        if instance || generic_callee {
                             return Err(err);
                         }
                         *function = original;

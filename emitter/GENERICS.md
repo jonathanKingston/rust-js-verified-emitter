@@ -58,5 +58,6 @@ is monomorphic and every call names a concrete function.
 - `proof/GenericsDispatch.lean` proves, over the Aeneas extraction of
   `tools/generics.rs`, that instance passing reduces to the same direct impl calls
   the emitter generates, including inherited defaults, overrides, supertraits and
-  method-level generics, and proves `pick` independent of its instance and the
-  value and overflow bound of `square_total`.
+  method-level generics. It also proves `pick` independent of its instance, the
+  value and overflow bound of `square_total`, and, for every `Shape` instance, the
+  result of the generically recursive `repeat`.
