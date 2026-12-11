@@ -22,6 +22,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         "uievents.idl",
         "cssom-view.idl",
         "geometry.idl",
+        "pointerevents.idl",
     ]
     .map(|name| {
         fs::read_to_string(input.join(name)).map(|source| (name, idl::normalize(name, &source)))

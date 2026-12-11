@@ -517,7 +517,41 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         },
     )?;
 
+    // Mouse reads live on MouseEvent, reached by `dyn_ref_mouse_event`. web-sys
+    // keeps `long` coordinates, so CSSOM View's `double` ones are truncated.
+    for (member, abi_name, truncate) in [
+        ("screenX", "dom_mouse_screen_x", false),
+        ("screenY", "dom_mouse_screen_y", false),
+        ("clientX", "dom_mouse_client_x", false),
+        ("clientY", "dom_mouse_client_y", false),
+        ("x", "dom_mouse_x", true),
+        ("y", "dom_mouse_y", true),
+        ("pageX", "dom_mouse_page_x", true),
+        ("pageY", "dom_mouse_page_y", true),
+        ("offsetX", "dom_mouse_offset_x", true),
+        ("offsetY", "dom_mouse_offset_y", true),
+        ("ctrlKey", "dom_mouse_ctrl_key", false),
+        ("shiftKey", "dom_mouse_shift_key", false),
+        ("altKey", "dom_mouse_alt_key", false),
+        ("metaKey", "dom_mouse_meta_key", false),
+    ] {
+        select(
+            MouseEvent,
+            member,
+            Read,
+            Overrides {
+                abi_name: Some(abi_name),
+                result: if truncate {
+                    ResultPolicy::Int32
+                } else {
+                    ResultPolicy::Native
+                },
+                ..DEFAULT
+            },
+        )?;
+    }
     bindings.push(table::resolve_event_cast(idl, "KeyboardEvent")?);
+    bindings.push(table::resolve_event_cast(idl, "MouseEvent")?);
     bindings.push(Binding::new(
         "text_eq",
         None,
