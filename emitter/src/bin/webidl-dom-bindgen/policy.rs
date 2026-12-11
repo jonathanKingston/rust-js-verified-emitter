@@ -173,6 +173,7 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         Method,
         Overrides {
             rust_name: Some("replace_children_with_node_1"),
+            abi_name: Some("dom_replace_children"),
             receiver_name: Some("parent"),
             argument_names: &["child"],
             argument_types: &[(0, Rust::ElementRef)],
