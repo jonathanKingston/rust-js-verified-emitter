@@ -37,6 +37,7 @@ pub(crate) struct Callee {
     record: l::Id,
 }
 
+#[allow(dead_code)] // Source admission is called only by shared-unit discovery.
 pub(crate) fn callees(
     declarations: &BTreeMap<l::Id, &l::Declaration>,
     records: &RecordContext<'_>,

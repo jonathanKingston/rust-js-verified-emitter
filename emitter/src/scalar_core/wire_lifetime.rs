@@ -114,13 +114,14 @@ fn changed_locals(block: &l::Block, live: &mut Live) {
     }
 }
 
-fn walk(block: &l::Block, source: &Value, slots: &Live, live: &mut Live) -> Result<()> {
+fn walk(block: &l::Block, source: &Value, slots: &Live, live: &mut Live) -> Result<bool> {
     let originals = source["statements"]
         .as_array()
         .ok_or("missing original wire block")?;
     if originals.len() != block.statements.len() {
         return Err("wire statement inventory mismatch".into());
     }
+    let mut reaches_end = true;
     for (statement, original) in block.statements.iter().zip(originals) {
         let kind = &original["kind"];
         match &statement.kind {
@@ -147,16 +148,21 @@ fn walk(block: &l::Block, source: &Value, slots: &Live, live: &mut Live) -> Resu
             l::StatementKind::Switch(switch) => {
                 let source = &kind["Switch"];
                 check(live, slots, &source["data"])?;
-                let mut branches = switch.branches.iter().enumerate();
-                if let Some((index, branch)) = branches.next() {
-                    let mut merged = live.clone();
-                    walk(branch, &source["branches"][index], slots, &mut merged)?;
-                    for (index, branch) in branches {
-                        let mut exit = live.clone();
-                        walk(branch, &source["branches"][index], slots, &mut exit)?;
-                        merged.retain(|id, fact| exit.get(id) == Some(fact));
+                let mut merged: Option<Live> = None;
+                for (index, branch) in switch.branches.iter().enumerate() {
+                    let mut exit = live.clone();
+                    if walk(branch, &source["branches"][index], slots, &mut exit)? {
+                        if let Some(merged) = &mut merged {
+                            merged.retain(|id, fact| exit.get(id) == Some(fact));
+                        } else {
+                            merged = Some(exit);
+                        }
                     }
+                }
+                if let Some(merged) = merged {
                     *live = merged;
+                } else {
+                    reaches_end = false;
                 }
             }
             l::StatementKind::Loop(body) => {
@@ -164,10 +170,17 @@ fn walk(block: &l::Block, source: &Value, slots: &Live, live: &mut Live) -> Resu
                 changed_locals(body, live);
                 walk(body, &kind["Loop"], slots, &mut live.clone())?;
             }
+            l::StatementKind::Return
+            | l::StatementKind::Panic(_)
+            | l::StatementKind::Break(_)
+            | l::StatementKind::Continue(_) => {
+                check(live, slots, kind)?;
+                reaches_end = false;
+            }
             _ => check(live, slots, kind)?,
         }
     }
-    Ok(())
+    Ok(reaches_end)
 }
 
 pub(super) fn validate(
@@ -202,5 +215,5 @@ pub(super) fn validate(
         .iter()
         .filter_map(|(&id, &fact)| (id != 0 && id <= body.locals.arg_count).then_some((id, fact)))
         .collect();
-    walk(&body.body, &source["Structured"]["body"], &slots, &mut live)
+    walk(&body.body, &source["Structured"]["body"], &slots, &mut live).map(|_| ())
 }

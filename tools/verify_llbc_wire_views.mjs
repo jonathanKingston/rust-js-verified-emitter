@@ -151,6 +151,12 @@ if (route === 'call') {
             const operand = call.call.args[0].Move;
             operand.ty = structuredClone(operand.ty.Untagged.Ref[1]);
         }],
+        ['dead-loan-on-fallthrough', 'wire use requires a live owner or shared loan', ({callee}) => {
+            const body = callee.body.Structured.body.statements;
+            const branch = body.find(s => s.kind.Switch).kind.Switch.branches
+                .find(arm => arm.statements.at(-1)?.kind === 'Return');
+            assert.equal(branch.statements.pop().kind, 'Return');
+        }],
         ['added-unwind-effect', 'scalar Core refuses call unwind effects', ({call}) => {
             call.on_unwind.statements.unshift({kind: 'UndefinedBehavior'});
         }],
