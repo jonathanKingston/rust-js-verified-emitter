@@ -1,8 +1,4 @@
 use super::*;
-use backend_js::{
-    CheckedExternalTargets, CheckedOwnedRecordImport, CheckedWireImport, CheckedWireTargets,
-    HostImport, WireFieldTarget,
-};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -149,110 +145,12 @@ fn unchanged_aeneas_click_emits_with_real_selectors_and_live_removal() {
         .unwrap()
         .function;
 
-    let layouts = LayoutTables {
-        record_ids: &record_ids,
-        enum_ids: &enum_ids,
-        records: &registry.program.records,
-        enums: &registry.program.enums,
-    };
-    let (app, event) = dispatch.resolve_layouts(&layouts).unwrap();
-    let app = c::Type::External(c::ExternalType::Record {
-        record: app,
-        access: RW,
-    });
-    let wrapper = c::FunctionId(registry.program.functions.len());
-    registry.program.functions.push(c::Function {
-        parameters: vec![app, U32],
-        result: c::Type::Unit,
-        blocks: vec![c::Block {
-            parameters: vec![(c::ValueId(0), app), (c::ValueId(1), U32)],
-            instructions: vec![
-                crate::external_core::instruction(
-                    2,
-                    c::Operation::Record {
-                        record: event,
-                        fields: vec![c::ValueId(1)],
-                    },
-                ),
-                crate::external_core::call(3, root, &[0, 2]),
-            ],
-            terminator: c::Terminator::Return(c::ValueId(3)),
-        }],
-    });
-    let mut abi = registry.targets.external.take().unwrap();
-    abi.roots.push(wrapper);
-    let effects = abi
-        .capabilities
-        .iter()
-        .map(|effect| effect.id)
-        .collect::<Vec<_>>();
-    let unit = c::CompilationUnit::validate_with_external_hosts(
-        registry.program.functions,
-        vec![c::Export {
-            name: "checked_click".into(),
-            function: wrapper,
-        }],
-        registry.profile,
-        registry.program.records,
-        registry.program.enums,
-        registry.capabilities,
-        abi.clone(),
-    )
-    .unwrap();
-    let targets = registry.targets;
-    let imports = targets
-        .imports
-        .iter()
-        .map(|binding| HostImport {
-            capability: binding.capability,
-            specifier: &binding.specifier,
-            exported_name: &binding.exported_name,
-        })
-        .collect::<Vec<_>>();
-    let owned = targets
-        .owned_imports
-        .iter()
-        .map(|binding| CheckedOwnedRecordImport {
-            capability: binding.capability,
-            specifier: &binding.specifier,
-            exported_name: &binding.exported_name,
-        })
-        .collect::<Vec<_>>();
-    let wire = targets
-        .wire_imports
-        .iter()
-        .map(|binding| CheckedWireImport {
-            capability: binding.capability,
-            specifier: &binding.specifier,
-            exported_name: &binding.exported_name,
-        })
-        .collect::<Vec<_>>();
-    let fields = targets
-        .wire_fields
-        .iter()
-        .map(|field| WireFieldTarget {
-            capability: field.capability,
-            field: field.field,
-        })
-        .collect::<Vec<_>>();
-    let generated = backend_js::lower_unit_with_external_targets(
-        &unit,
-        &imports,
-        &owned,
-        Some(CheckedWireTargets {
-            imports: &wire,
-            fields: &fields,
-        }),
-        CheckedExternalTargets {
-            roots: &abi.roots,
-            effects: &effects,
-        },
-    )
-    .unwrap();
-    let declarations = crate::declarations::emit(&unit).unwrap();
-    if let Some(out) = std::env::var_os("AENEAS_LIVE_CLICK_OUT") {
-        let out = std::path::PathBuf::from(out);
-        std::fs::write(out.join("checked-click.mjs"), generated.source()).unwrap();
-        std::fs::write(out.join("checked-click.d.mts"), declarations).unwrap();
-    }
+    crate::compilation::aeneas_live::scoped_event::emit(
+        registry,
+        &dispatch,
+        root,
+        "checked_click",
+        "checked-click",
+        "AENEAS_LIVE_CLICK_OUT",
+    );
 }

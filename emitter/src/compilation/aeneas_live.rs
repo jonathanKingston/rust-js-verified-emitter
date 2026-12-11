@@ -8,6 +8,9 @@ use crate::{
 use core_ir as c;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(test)]
+pub(crate) mod scoped_event;
+
 pub struct CheckedFragments {
     drain: CheckedDrain,
     listeners: CheckedMountListeners,

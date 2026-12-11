@@ -33,6 +33,7 @@ pub(crate) use event_source::{
     ChangeSetAllSite, LiveClickSite, append_change, append_submit, check_change_set_all_site,
     check_click_site,
 };
+pub(crate) use event_source::{LinkedHashChange, LiveHashChangeSite, check_hash_change_site};
 
 const RW: c::RecordAccess = c::RecordAccess::ReadWrite;
 const RO: c::RecordAccess = c::RecordAccess::ReadOnly;

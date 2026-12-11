@@ -1,30 +1,30 @@
 //! Lower the ordered option clear, live capture, and checked route policy.
 use super::{Effects, RO, RW, edge, host, instruction, text};
-use crate::{
-    llbc as l, llbc_unit::LoweredLlbc, scalar_core::owned_text::projected_mut::hash_change,
-};
+use crate::{llbc_unit::LoweredLlbc, scalar_core::owned_text::projected_mut::hash_change};
 use core_ir as c;
-use std::collections::BTreeMap;
 
-fn route(
+#[derive(Clone, Copy)]
+pub(super) enum RouteCall {
+    Host(c::HostCapabilityId),
+    Function(c::FunctionId),
+}
+
+impl RouteCall {
+    fn invoke(self, value: usize, arguments: &[usize]) -> c::Instruction {
+        match self {
+            Self::Host(capability) => host(value, capability, arguments),
+            Self::Function(function) => super::call(value, function, arguments),
+        }
+    }
+}
+
+pub(super) fn route(
     source: &hash_change::Route,
     model: c::RecordId,
-    enums: &BTreeMap<l::Id, c::EnumId>,
-    hosts: &BTreeMap<l::Id, c::HostCapabilityId>,
+    enum_id: c::EnumId,
+    [produce, compare1, compare2]: [RouteCall; 3],
     effects: &mut Effects<'_>,
-) -> super::Result<c::Function> {
-    let checked = |id| {
-        hosts
-            .get(&id)
-            .copied()
-            .ok_or("route requires its original checked text hosts")
-    };
-    let produce = checked(source.producer_host)?;
-    let compare1 = checked(source.comparison_hosts[0])?;
-    let compare2 = checked(source.comparison_hosts[1])?;
-    let enum_id = *enums
-        .get(&source.enum_type)
-        .ok_or("route requires its original nominal enum")?;
+) -> c::Function {
     let record = model;
     let model = c::Type::External(c::ExternalType::Record { record, access: RW });
     let filter = c::Type::Enum(enum_id);
@@ -50,10 +50,10 @@ fn route(
         c::Block {
             parameters: vec![(c::ValueId(0), model)],
             instructions: vec![
-                host(1, produce, &[]),
+                produce.invoke(1, &[]),
                 instruction(2, c::Operation::StringAsStr(c::ValueId(1))),
                 text(3, &source.labels[0]),
-                host(4, compare1, &[2, 3]),
+                compare1.invoke(4, &[2, 3]),
             ],
             terminator: c::Terminator::Branch {
                 condition: c::ValueId(4),
@@ -63,7 +63,7 @@ fn route(
         },
         c::Block {
             parameters: vec![(c::ValueId(5), model), (c::ValueId(6), c::Type::Str)],
-            instructions: vec![text(7, &source.labels[1]), host(8, compare2, &[6, 7])],
+            instructions: vec![text(7, &source.labels[1]), compare2.invoke(8, &[6, 7])],
             terminator: c::Terminator::Branch {
                 condition: c::ValueId(8),
                 yes: edge(3, &[5]),
@@ -84,14 +84,14 @@ fn route(
         instructions: vec![host(17, write, &[15, 16])],
         terminator: c::Terminator::Return(c::ValueId(17)),
     });
-    Ok(c::Function {
+    c::Function {
         parameters: vec![model],
         result: c::Type::Unit,
         blocks,
-    })
+    }
 }
 
-fn clear_and_route(
+pub(super) fn clear_and_route(
     sites: &hash_change::Sites,
     app: c::RecordId,
     model: c::RecordId,
@@ -183,12 +183,19 @@ pub(super) fn append(
         .enums
         .selected_layout(sites.routing.enum_type)
         .ok_or("route requires its original nominal enum layout")?;
-    let hosts = unit
-        .records
-        .host_signatures
-        .iter()
-        .map(|(&id, host)| (id, host.capability))
-        .collect();
+    let checked = |id| {
+        unit.records
+            .host_signatures
+            .get(&id)
+            .map(|host| RouteCall::Host(host.capability))
+            .ok_or("route requires its original checked text hosts")
+    };
+    let routing = &sites.routing;
+    let calls = [
+        checked(routing.producer_host)?,
+        checked(routing.comparison_hosts[0])?,
+        checked(routing.comparison_hosts[1])?,
+    ];
     let route_id = c::FunctionId(unit.functions.len());
     let arm = c::FunctionId(route_id.0 + 1);
     let mut effects = Effects {
@@ -200,13 +207,7 @@ pub(super) fn append(
             .as_mut()
             .ok_or("routing requires its enclosing external ABI")?,
     };
-    let route = route(
-        &sites.routing,
-        model,
-        &BTreeMap::from([(sites.routing.enum_type, enum_id)]),
-        &hosts,
-        &mut effects,
-    )?;
+    let route = route(routing, model, enum_id, calls, &mut effects);
     effects.function = arm;
     let dispatch = clear_and_route(sites, app, model, event, route_id, apply, &mut effects);
     unit.functions.extend([route, dispatch]);

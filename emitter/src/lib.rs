@@ -8,6 +8,7 @@ pub mod aeneas_click;
 pub mod aeneas_core;
 pub mod aeneas_drain;
 pub mod aeneas_event_prefix;
+pub mod aeneas_hash_change;
 pub mod aeneas_indexed_removal;
 pub mod aeneas_mount_caller;
 pub mod aeneas_mount_listeners;

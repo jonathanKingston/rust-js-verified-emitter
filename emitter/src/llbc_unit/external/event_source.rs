@@ -30,6 +30,7 @@ pub(in crate::llbc_unit) struct Source<'s> {
     pub(super) dispatch: direct_arms::Dispatch,
     pub(super) route_tag: u32,
     pub(super) route: hash_change::Sites,
+    route_declaration: l::Id,
     pub(super) apply: llbc_host_capabilities::apply::Sites,
     pub(super) apply_declaration: l::Id,
     pub(super) snapshot: live_snapshot::LiveSnapshot<'s>,
@@ -360,6 +361,7 @@ pub(in crate::llbc_unit) fn check<'s>(
         route_tag: *route_tag,
         dispatch,
         route,
+        route_declaration,
         apply,
         apply_declaration,
         snapshot,
@@ -439,6 +441,79 @@ pub(crate) fn check_change_set_all_site(
         model: event.arms.mutations.set_all.model,
         model_field,
     })
+}
+
+pub(crate) struct LiveHashChangeSite {
+    pub(crate) route: l::Id,
+    pub(crate) apply: l::Id,
+    pub(crate) sites: hash_change::Sites,
+}
+
+pub(crate) fn check_hash_change_site(
+    source: &l::Source,
+    root: l::Id,
+    tag: u32,
+    approved: &[ResolvedCapability],
+) -> Result<LiveHashChangeSite> {
+    let records = crate::llbc_unit::source_records(
+        source,
+        source.translated.pointer_width()?,
+        approved,
+        true,
+    )?;
+    let graph = Graph::new(source)?;
+    let original = check(source, graph.get(root)?, &records, approved)?;
+    if tag != original.route_tag {
+        return Err("Aeneas HashChange must bind the original inline action".into());
+    }
+    Ok(LiveHashChangeSite {
+        route: original.route_declaration,
+        apply: original.apply_declaration,
+        sites: original.route,
+    })
+}
+
+pub(crate) struct LinkedHashChange {
+    pub(crate) app: c::RecordId,
+    pub(crate) model: c::RecordId,
+    pub(crate) event: c::RecordId,
+    pub(crate) filter: c::EnumId,
+    pub(crate) hash: c::FunctionId,
+    pub(crate) compare: c::FunctionId,
+    pub(crate) apply: c::FunctionId,
+}
+
+impl LiveHashChangeSite {
+    pub(crate) fn lower(
+        &self,
+        linked: LinkedHashChange,
+        effects: &mut super::Effects<'_>,
+    ) -> [c::Function; 2] {
+        use super::route::{self, RouteCall::Function};
+        let route_id = effects.function;
+        let route = route::route(
+            &self.sites.routing,
+            linked.model,
+            linked.filter,
+            [
+                Function(linked.hash),
+                Function(linked.compare),
+                Function(linked.compare),
+            ],
+            effects,
+        );
+        effects.function = c::FunctionId(route_id.0 + 1);
+        let arm = route::clear_and_route(
+            &self.sites,
+            linked.app,
+            linked.model,
+            linked.event,
+            route_id,
+            linked.apply,
+            effects,
+        );
+        [route, arm]
+    }
 }
 
 pub(crate) struct LiveClickSite {
