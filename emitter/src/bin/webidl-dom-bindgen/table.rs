@@ -27,6 +27,7 @@ impl Target {
         match self {
             Self::Direct(Receiver::Document) | Self::WindowLocation => (Scope::Free, None),
             Self::Direct(Receiver::QueryRoot) => (Scope::Element, Some("root")),
+            Self::Direct(Receiver::TokenList) => (Scope::TokenList, Some("list")),
             Self::Direct(_) => (Scope::Element, Some("node")),
             _ => (Scope::Event, Some("event")),
         }
@@ -50,7 +51,11 @@ impl Target {
                 Ok(Plan::Write(receiver, member, policy.call_arguments()))
             }
             (Self::EventClosest, Access::Method) => Ok(Plan::Closest(member)),
-            (Self::Event, Access::Method) => Ok(Plan::PreventDefault(member)),
+            (Self::Event, Access::Method) => Ok(Plan::EventMethod(member)),
+            (Self::Event, Access::Read) => Ok(match policy.result {
+                ResultPolicy::ElementTarget => Plan::EventElement(member),
+                _ => Plan::EventRead(member),
+            }),
             (Self::KeyboardEvent, Access::Read) => Ok(Plan::Key(member)),
             (Self::WindowLocation, Access::Read) => Ok(Plan::Hash(member)),
             _ => Err(format!(
@@ -84,6 +89,8 @@ pub struct Overrides {
     pub arity: Option<usize>,
     pub adapter: Option<ArgumentAdapter>,
     pub result: ResultPolicy,
+    /// Report DOMExceptions to Rust as `Err(DomError)`.
+    pub throws: bool,
 }
 
 impl Overrides {
@@ -97,6 +104,7 @@ impl Overrides {
         arity: None,
         adapter: None,
         result: ResultPolicy::Native,
+        throws: false,
     };
 
     fn call_arguments(&self) -> Arguments {
@@ -224,6 +232,9 @@ fn resolve_member(
             ResultPolicy::NumericId if matches!(native_output, Value::Optional(inner) if **inner == Value::Text) => {
                 Rust::U32
             }
+            ResultPolicy::ElementTarget if matches!(native_output, Value::Optional(inner) if **inner == Value::Object("EventTarget")) => {
+                Rust::MaybeElement
+            }
             _ => return Err(format!("result policy cannot project {native_output:?}")),
         };
 
@@ -234,6 +245,11 @@ fn resolve_member(
         let name = policy.rust_name.unwrap_or(&name);
         let plan = target.plan(member, access, policy)?;
         let mut binding = Binding::new(name, policy.abi_name, scope, params, result, plan);
+        // Adapter helpers reshape the native call, so they have no IDL twin.
+        if policy.adapter.is_none() {
+            binding.idl = Some((target.interface(), member));
+        }
+        binding.throws = policy.throws;
         if let Some((alias, scope)) = policy.extra_wrapper {
             binding.add_wrapper(alias, scope);
         }
@@ -296,8 +312,10 @@ fn output_type(value: &Value<'_>) -> Result<Rust, String> {
     match value {
         Value::Unit => Ok(Rust::Unit),
         Value::Text => Ok(Rust::String),
+        Value::Optional(inner) if **inner == Value::Text => Ok(Rust::MaybeString),
         Value::Bool => Ok(Rust::Bool),
         Value::Object("Element") => Ok(Rust::Element),
+        Value::Object("DOMTokenList") => Ok(Rust::TokenList),
         Value::Optional(inner) if **inner == Value::Object("Element") => Ok(Rust::MaybeElement),
         _ => Err(format!(
             "result {value:?} needs an explicit Rust projection"
@@ -408,6 +426,11 @@ mod tests {
                 "Element findEntry(boolean includeHidden);",
                 ("include_hidden", Rust::Bool),
                 Rust::Element,
+            ),
+            (
+                "DOMString? findEntry(DOMString entryName);",
+                ("entry_name", Rust::Str),
+                Rust::MaybeString,
             ),
         ] {
             let source = format!("interface Element {{ {declaration} }};");

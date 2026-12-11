@@ -183,7 +183,8 @@ impl RecordStorage {
                         pending.push((child_slot, child.clone()));
                         Field::Record(child_slot)
                     }
-                    Value::ByteSlice(_)
+                    Value::Array(_)
+                    | Value::ByteSlice(_)
                     | Value::Str(_)
                     | Value::RecordRef(_)
                     | Value::WireRecord { .. }
@@ -285,7 +286,8 @@ impl RecordStorage {
         let ty = self.field_type(handle, field)?;
         self.check(&value, ty)?;
         let field_value = match value {
-            Value::ByteSlice(_)
+            Value::Array(_)
+            | Value::ByteSlice(_)
             | Value::Str(_)
             | Value::RecordRef(_)
             | Value::WireRecord { .. }

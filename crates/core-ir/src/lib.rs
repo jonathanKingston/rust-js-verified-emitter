@@ -93,6 +93,10 @@ impl OptionPayload {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Type {
+    Array {
+        element: UInt,
+        length: u64,
+    },
     /// Read-only borrowed bytes; public inputs retain the existing u32 length cap.
     ByteSlice,
     /// Immutable UTF-8 text, currently used only by private string lowering.
@@ -123,6 +127,7 @@ pub enum Type {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
+    Array(ArrayValue),
     ByteSlice(Arc<[u8]>),
     Str(Arc<str>),
     String(Arc<str>),
@@ -164,6 +169,11 @@ pub enum Value {
     Bool(bool),
 }
 impl Value {
+    /// Raw aggregate constructor; function argument admission validates every
+    /// element and its profile-specific range before reference execution.
+    pub fn array(element: UInt, elements: Vec<Value>) -> Self {
+        Self::Array(ArrayValue::new(element, elements))
+    }
     pub fn bytes(bytes: Vec<u8>) -> Self {
         Self::ByteSlice(bytes.into())
     }
@@ -178,6 +188,10 @@ impl Value {
     }
     pub fn ty(&self) -> Type {
         match self {
+            Self::Array(value) => Type::Array {
+                element: value.element_type(),
+                length: value.length(),
+            },
             Self::ByteSlice(_) => Type::ByteSlice,
             Self::Str(_) => Type::Str,
             Self::String(_) => Type::String,
@@ -208,7 +222,8 @@ impl Value {
                 value: Some(value),
             } => value.ty() == payload.ty() && value.in_range(profile),
             // Owned and aggregate values require typed construction operations.
-            Self::ByteSlice(_)
+            Self::Array(_)
+            | Self::ByteSlice(_)
             | Self::String(_)
             | Self::Vector { .. }
             | Self::OptionalRecord { .. }
@@ -281,6 +296,20 @@ pub enum Operation {
     OptionSome(ValueId),
     StringFromStr(ValueId),
     StringAsStr(ValueId),
+    Array {
+        element: UInt,
+        values: Vec<ValueId>,
+    },
+    ArrayLength(ValueId),
+    ArrayGet {
+        array: ValueId,
+        index: ValueId,
+    },
+    ArraySetCopy {
+        array: ValueId,
+        index: ValueId,
+        value: ValueId,
+    },
     ByteSliceLength(ValueId),
     ByteSliceGet {
         slice: ValueId,
@@ -398,6 +427,8 @@ pub struct Function {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ValidationError {
+    ExpectedArray(ValueId),
+    ArrayLengthOutOfRange(u64),
     ExpectedRecordReference(ValueId),
     ReadOnlyReference(ValueId),
     ExpectedScalarField {
@@ -494,7 +525,14 @@ impl Function {
         enums: &Arc<[EnumLayout]>,
         capabilities: &[HostCapability],
     ) -> Result<ValidatedFunction, ValidationError> {
-        let check_type = |ty| check_type(ty, records, enums);
+        let check_type = |ty: Type| -> Result<(), ValidationError> {
+            if let Type::Array { length, .. } = ty
+                && u128::from(length) >= UInt::Usize.modulus(profile)
+            {
+                return Err(ValidationError::ArrayLengthOutOfRange(length));
+            }
+            check_type(ty, records, enums)
+        };
         check_type(self.result)?;
         for ty in &self.parameters {
             check_type(*ty)?;
@@ -647,6 +685,15 @@ fn expect(
     }
     Ok(())
 }
+fn array_type(
+    local: &BTreeMap<ValueId, Type>,
+    value: ValueId,
+) -> Result<(UInt, u64), ValidationError> {
+    match lookup(local, value)? {
+        Type::Array { element, length } => Ok((element, length)),
+        _ => Err(ValidationError::ExpectedArray(value)),
+    }
+}
 fn reference_type(
     local: &BTreeMap<ValueId, Type>,
     value: ValueId,
@@ -747,6 +794,37 @@ fn operation_type(
             expect(local, string, Type::String)?;
             Type::Str
         }
+        Operation::Array {
+            element,
+            ref values,
+        } => {
+            for value in values {
+                expect(local, *value, Type::UInt(element))?;
+            }
+            Type::Array {
+                element,
+                length: u64::try_from(values.len()).expect("32/64-bit host length fits Core u64"),
+            }
+        }
+        Operation::ArrayLength(array) => {
+            array_type(local, array)?;
+            Type::UInt(UInt::Usize)
+        }
+        Operation::ArrayGet { array, index } => {
+            let (element, _) = array_type(local, array)?;
+            expect(local, index, Type::UInt(UInt::Usize))?;
+            Type::UInt(element)
+        }
+        Operation::ArraySetCopy {
+            array,
+            index,
+            value,
+        } => {
+            let (element, length) = array_type(local, array)?;
+            expect(local, index, Type::UInt(UInt::Usize))?;
+            expect(local, value, Type::UInt(element))?;
+            Type::Array { element, length }
+        }
         Operation::ByteSliceLength(slice) => {
             expect(local, slice, Type::ByteSlice)?;
             Type::UInt(UInt::Usize)
@@ -788,7 +866,11 @@ fn operation_type(
             let ty = storage_field_type(records, id, field)?;
             if matches!(
                 ty,
-                Type::ByteSlice | Type::Str | Type::Record(_) | Type::RecordRef { .. }
+                Type::Array { .. }
+                    | Type::ByteSlice
+                    | Type::Str
+                    | Type::Record(_)
+                    | Type::RecordRef { .. }
             ) {
                 return Err(ValidationError::ExpectedScalarField { record: id, field });
             }
@@ -934,7 +1016,8 @@ fn operation_type(
         } => {
             if matches!(
                 ty,
-                Type::ByteSlice
+                Type::Array { .. }
+                    | Type::ByteSlice
                     | Type::Vector(_)
                     | Type::OptionalRecord(_)
                     | Type::Option(_)
@@ -1250,7 +1333,8 @@ impl<'a> Frame<'a> {
 fn integer(value: &Value) -> u128 {
     match value {
         Value::UInt { value, .. } => u128::from(*value),
-        Value::ByteSlice(_)
+        Value::Array(_)
+        | Value::ByteSlice(_)
         | Value::Str(_)
         | Value::String(_)
         | Value::Vector { .. }
@@ -1271,7 +1355,8 @@ fn integer(value: &Value) -> u128 {
 fn boolean(value: &Value) -> bool {
     match value {
         Value::Bool(value) => *value,
-        Value::ByteSlice(_)
+        Value::Array(_)
+        | Value::ByteSlice(_)
         | Value::Str(_)
         | Value::String(_)
         | Value::Vector { .. }
@@ -1367,6 +1452,44 @@ fn evaluate(
     profile: PointerWidth,
 ) -> Result<Value, Trap> {
     Ok(match *op {
+        Operation::Array {
+            element,
+            values: ref operands,
+        } => Value::array(
+            element,
+            operands.iter().map(|id| values[id].clone()).collect(),
+        ),
+        Operation::ArrayLength(id) => {
+            let Value::Array(array) = &values[&id] else {
+                unreachable!("validated array")
+            };
+            Value::UInt {
+                ty: UInt::Usize,
+                value: array.length(),
+            }
+        }
+        Operation::ArrayGet { array, index } => {
+            let Value::Array(array) = &values[&array] else {
+                unreachable!("validated array")
+            };
+            let Value::UInt { value: index, .. } = &values[&index] else {
+                unreachable!("validated usize index")
+            };
+            array.get(*index)?
+        }
+        Operation::ArraySetCopy {
+            array,
+            index,
+            value,
+        } => {
+            let Value::Array(array) = &values[&array] else {
+                unreachable!("validated array")
+            };
+            let Value::UInt { value: index, .. } = &values[&index] else {
+                unreachable!("validated usize index")
+            };
+            Value::Array(array.set_copy(*index, &values[&value])?)
+        }
         Operation::Record { record, ref fields } => {
             Value::record(record, fields.iter().map(|id| values[id].clone()).collect())
         }
@@ -1556,7 +1679,8 @@ fn evaluate(
                         _ => unreachable!("validated text equality"),
                     }));
                 }
-                Type::ByteSlice
+                Type::Array { .. }
+                | Type::ByteSlice
                 | Type::Vector(_)
                 | Type::OptionalRecord(_)
                 | Type::Option(_)
@@ -1600,3 +1724,5 @@ pub use storage::{RecordAccess, RecordHandle, RecordStorage, StorageError};
 
 mod host;
 pub use host::{Host, HostCapability, HostCapabilityError, HostCapabilityId, HostFailure};
+mod arrays;
+pub use arrays::ArrayValue;

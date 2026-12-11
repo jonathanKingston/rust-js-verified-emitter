@@ -37,6 +37,7 @@ impl RecordValue {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecordError {
+    ArrayField { record: RecordId, field: usize },
     ByteSliceField { record: RecordId, field: usize },
     StringField { record: RecordId, field: usize },
     ReferenceField { record: RecordId, field: usize },
@@ -58,6 +59,12 @@ pub(crate) fn validate_layouts(layouts: &[RecordLayout]) -> Result<(), RecordErr
     for (i, layout) in layouts.iter().enumerate() {
         let mut names = BTreeSet::new();
         for (index, field) in layout.fields.iter().enumerate() {
+            if matches!(field.ty, Type::Array { .. }) {
+                return Err(RecordError::ArrayField {
+                    record: RecordId(i),
+                    field: index,
+                });
+            }
             if field.ty == Type::ByteSlice {
                 return Err(RecordError::ByteSliceField {
                     record: RecordId(i),
@@ -141,6 +148,23 @@ pub(crate) fn check_value(
             return Err(ValueError::Shape);
         }
         match value {
+            Value::Array(array) => {
+                let Type::Array { element, length } = ty else {
+                    return Err(ValueError::Shape);
+                };
+                if array.element_type() != element || array.length() != length {
+                    return Err(ValueError::Shape);
+                }
+                if u128::from(length) >= crate::UInt::Usize.modulus(profile) {
+                    return Err(ValueError::Range);
+                }
+                work.extend(
+                    array
+                        .elements()
+                        .iter()
+                        .map(|value| (value, Type::UInt(element))),
+                );
+            }
             Value::Record(value)
             | Value::OptionalRecord {
                 payload: Some(value),

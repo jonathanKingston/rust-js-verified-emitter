@@ -64,7 +64,7 @@ repeatable verification recipe, not a hermetic or bit-reproducible OS image.
 - Native Rust versus emitted JavaScript over 30 transitions per entry point and
   JavaScript scalar-input rejection.
 - TypeScript checking of generated declarations.
-- Regenerating all 26 `js-dom` bindings and comparing their signatures with
+- Regenerating all 52 `js-dom` bindings and comparing their signatures with
   the independently checked Lean contract. The browser fixtures cover every
   generated call, including element and window listener teardown, wrong-kind
   and stale handles, attributes and input state, focus, and composed adapters.
@@ -145,6 +145,9 @@ python3 tools/validate.py build --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py records --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py calls --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py branching --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py signed_float --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py payload_enum --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py result_try --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py scanner --aeneas-dir "$AENEAS_DIR"
 
 # Unchanged full gate, with optional machine-readable diagnostic timings:
@@ -154,7 +157,7 @@ python3 -m unittest discover -s tools -p test_validation_tooling.py -v
 ```
 
 `lean-models` compiles CoreScalar, CoreUnsignedValues, LlbcUnsigned, CoreInitialization, CoreRecords,
-CoreRecordStorage, CoreStorageEffects, CoreRecordPaths, CoreCalls, CoreControl, ScalarCallLinking, CoreAddJs and CoreScalarJs in
+CoreRecordStorage, CoreStorageEffects, CoreArrays, CoreRecordPaths, CoreCalls, CoreControl, ScalarCallLinking, CoreAddJs and CoreScalarJs in
 order into a fresh temporary directory. It does not check Aeneas source/byte
 certificates, extraction or browsers. Each focused success explicitly identifies
 itself as not the full merge gate. Focused checks write only in their own checkout

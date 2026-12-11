@@ -204,7 +204,9 @@ pub(crate) fn u32_enum_variants(
     let mut tags = BTreeSet::new();
     let mut result = BTreeMap::new();
     for variant in variants {
-        let IntegerConstant::Unsigned(width, value) = &variant.discriminant;
+        let IntegerConstant::Unsigned(width, value) = &variant.discriminant else {
+            return Err(unsupported.into());
+        };
         if !variant.fields.is_empty() || width != "U32" {
             return Err(unsupported.into());
         }
@@ -300,6 +302,7 @@ pub enum Type {
 #[derive(Deserialize)]
 pub enum Scalar {
     Integer(IntegerType),
+    Float(String),
     Bool,
     #[serde(other)]
     Unsupported,
@@ -308,7 +311,7 @@ pub enum Scalar {
 #[derive(Deserialize)]
 pub enum IntegerType {
     Unsigned(String),
-    Signed(Value),
+    Signed(String),
     #[serde(other)]
     Unsupported,
 }
@@ -443,14 +446,23 @@ pub struct Constant {
 #[derive(Deserialize)]
 pub enum ConstantKind {
     Integer(IntegerConstant),
+    Float(FloatConstant),
     Bool(bool),
     Str(String),
     Discriminant(Adt, Id),
 }
 
+/// A float literal. `bits` is the exact IEEE 754 encoding.
+#[derive(Deserialize)]
+pub struct FloatConstant {
+    pub bits: String,
+    pub ty: String,
+}
+
 #[derive(Deserialize)]
 pub enum IntegerConstant {
     Unsigned(String, String),
+    Signed(String, String),
 }
 
 #[derive(Deserialize)]
@@ -473,12 +485,19 @@ pub enum BinaryOp {
     Ge,
     Add(Overflow),
     Sub(Overflow),
-    Rem(IgnoredAny),
+    Mul(Overflow),
+    Div(Overflow),
+    Rem(Overflow),
 }
 
 #[derive(Deserialize)]
 pub enum Overflow {
     Panic,
+    /// Float arithmetic, which never panics.
+    Wrap,
+    /// Float division and remainder.
+    #[serde(rename = "UB")]
+    Ub,
     #[serde(other)]
     Unsupported,
 }
@@ -487,6 +506,7 @@ pub enum Overflow {
 pub enum UnaryOp {
     Cast(Type),
     Not,
+    Neg(Overflow),
 }
 
 #[derive(Deserialize)]

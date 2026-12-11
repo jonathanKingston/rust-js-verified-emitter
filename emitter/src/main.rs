@@ -1,4 +1,5 @@
 mod emitter;
+mod enum_bindings;
 mod llbc;
 #[allow(dead_code)] // The legacy executable never activates planned source storage.
 mod llbc_storage_plan;
