@@ -118,6 +118,17 @@ if (root === 'observe_owned') {
     );
 }
 const original = JSON.parse(readFileSync(source, 'utf8'));
+const optionalConstructor = statements => statements.find(statement =>
+    statement.kind.Assign?.[1]?.Aggregate?.[0]?.Adt?.[1] !== undefined &&
+    statement.kind.Assign[1].Aggregate[0].Adt[1] !== null);
+if (optionalConstructor(inventory(original).originals)) {
+    assert.match(readFileSync(join(out, 'unit.d.mts'), 'utf8'),
+        /"editing": null \| \{ value: number \}/);
+    controls.push(['wrong-editing-tag', 'storage optional constructor variant or payload mismatch',
+        ({originals}) => {
+            optionalConstructor(originals).kind.Assign[1].Aggregate[0].Adt[1] = 1000000;
+        }]);
+}
 for (const [name, diagnostic, mutate] of controls) {
     const copy = structuredClone(original);
     mutate(inventory(copy));

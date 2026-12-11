@@ -202,6 +202,7 @@ pub(crate) fn lower_hosted(
                 planner_roots,
                 &mixed,
                 &records.wire_records,
+                records.option_declaration,
             )?
         };
         records.storage_plans = plan
