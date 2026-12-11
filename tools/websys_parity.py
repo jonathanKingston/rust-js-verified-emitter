@@ -38,6 +38,7 @@ CHAINS = {
     "KeyboardEvent": ["KeyboardEvent", "UiEvent", "Event"],
     "MouseEvent": ["MouseEvent", "UiEvent", "Event"],
     "Location": ["Location"],
+    "EventTarget": ["EventTarget"],
     "Window": ["Window", "EventTarget"],
     "Storage": ["Storage"],
 }

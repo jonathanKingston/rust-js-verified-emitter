@@ -68,21 +68,66 @@ function eventProperty(id, prototype, property) {
   return get.call(frame?.values.get(id));
 }
 
-function registerListener(id, kind, action, add, remove) {
+// A Function handle names one Rust callback for the life of the application.
+// Calling the native function queues the callback, which then runs with the
+// application state and, for an event, a handle valid during that call.
+function hostFunction(handler, native) {
   const { scope } = frame;
-  const target = id === 0 ? window : element(id);
-  const listener = scope.nextListener++;
-  if (listener > 0xffffffff) throw new RangeError("DOM listener handle exhausted");
-  const dispatch = event => scope.dispatch(action, event);
-  target[add](kind, dispatch);
-  scope.listeners.set(listener, () => target[remove](kind, dispatch));
-  return listener;
+  let id = scope.functionIds.get(handler);
+  if (id === undefined) {
+    id = scope.nextFunction++;
+    if (id > 0xffffffff) throw new RangeError("DOM function handle exhausted");
+    scope.functionIds.set(handler, id);
+    scope.functions.set(id, native(scope));
+  }
+  return { raw: id };
 }
 
-function removeListener(id) {
-  const { listeners } = frame.scope;
-  listeners.get(id)?.();
-  listeners.delete(id);
+const eventFunction = handler => hostFunction(handler, scope =>
+  event => scope.dispatch((app, id) => handler(app, { raw: id }), event));
+const timerFunction = handler => hostFunction(handler, scope =>
+  () => scope.dispatch(app => handler(app)));
+
+function callback(id) {
+  const native = frame?.scope.functions.get(id);
+  if (native === undefined) throw new TypeError("Invalid DOM function handle");
+  return native;
+}
+
+const eventTarget = id => id === 0 ? window : element(id);
+
+// Stopping the application removes the listeners it still has.
+function registerListener(id, type, listener, add, remove) {
+  const target = eventTarget(id);
+  const native = callback(listener);
+  target[add](type, native);
+  frame.scope.listeners.push({ target, type, native, remove });
+}
+
+function removeListener(id, type, listener, remove) {
+  const target = eventTarget(id);
+  const native = callback(listener);
+  target[remove](type, native);
+  const { scope } = frame;
+  scope.listeners = scope.listeners.filter(entry =>
+    entry.target !== target || entry.type !== type || entry.native !== native);
+}
+
+// Stopping the application also cancels its pending timers and frames.
+function schedule(id, set, clear, ...delay) {
+  const native = callback(id);
+  const { timers } = frame.scope;
+  const handle = window[set](() => {
+    timers.delete(`${set}:${handle}`);
+    native();
+  }, ...delay);
+  timers.set(`${set}:${handle}`, () => window[clear](handle));
+  return handle;
+}
+
+function cancel(handle, set, clear) {
+  window[clear](handle);
+  frame.scope.timers.delete(`${set}:${handle}`);
 }
 
 // Event subinterfaces Rust may narrow an event handle to, each with an
@@ -150,21 +195,26 @@ const capabilities = {
   eventMethod: (id, member) => Event.prototype[member].call(frame?.values.get(id)),
   listen: registerListener,
   unlisten: removeListener,
+  schedule,
+  cancel,
 };
 const generatedDom = Object.create(null);
 bindDom(name => capabilities[name], (name, operation) => { generatedDom[name] = operation; });
 
-export function start(mount, onEvent, unmount) {
+export function start(mount, unmount) {
   const pending = [];
   let busy = true;
   let stopped = false;
   let app;
   const scope = {
-    listeners: new Map(),
-    nextListener: 1,
-    dispatch(action, event) {
+    listeners: [],
+    timers: new Map(),
+    functions: new Map(),
+    functionIds: new Map(),
+    nextFunction: 1,
+    dispatch(run, event) {
       if (stopped) return;
-      pending.push([action, event]);
+      pending.push([run, event]);
       drain();
     },
   };
@@ -174,8 +224,8 @@ export function start(mount, onEvent, unmount) {
     busy = true;
     try {
       while (pending.length) {
-        const [action, event] = pending.shift();
-        scopeCall(scope, id => onEvent(app, action, id), event);
+        const [run, event] = pending.shift();
+        scopeCall(scope, id => run(app, id), event);
       }
     } finally {
       pending.length = 0;
@@ -184,8 +234,10 @@ export function start(mount, onEvent, unmount) {
   }
 
   function dispose() {
-    for (const detach of scope.listeners.values()) detach();
-    scope.listeners.clear();
+    for (const { target, type, native, remove } of scope.listeners) target[remove](type, native);
+    scope.listeners = [];
+    for (const clear of scope.timers.values()) clear();
+    scope.timers.clear();
   }
 
   try {

@@ -40,6 +40,8 @@ const CAPABILITIES: &[&str] = &[
     "eventMethod",
     "listen",
     "unlisten",
+    "schedule",
+    "cancel",
 ];
 
 type Capabilities = BTreeMap<&'static str, Symbol>;
@@ -353,21 +355,60 @@ fn lower(
                 None,
             )
         }
-        Plan::Listen { .. } | Plan::Unlisten | Plan::TextEq if binding.throws => {
+        Plan::TextEq if binding.throws => {
             return Err("this js-dom helper cannot report DOM exceptions".into());
         }
-        Plan::Listen { add, remove } => call(
+        Plan::Listen { add, remove } => {
+            let [_, _, _] = params else {
+                return Err("listeners take a target, an event type and a callback".into());
+            };
+            emit(
+                caps,
+                binding,
+                "listen",
+                vec![
+                    local(0),
+                    local(1),
+                    local(2),
+                    Expr::string(add),
+                    Expr::string(remove),
+                ],
+                None,
+            )
+        }
+        Plan::Unlisten { remove } => {
+            let [_, _, _] = params else {
+                return Err("listeners take a target, an event type and a callback".into());
+            };
+            emit(
+                caps,
+                binding,
+                "unlisten",
+                vec![local(0), local(1), local(2), Expr::string(remove)],
+                None,
+            )
+        }
+        Plan::Schedule {
+            set,
+            clear,
+            timeout,
+        } => {
+            // `schedule(callback, set, clear, ...delay)`: an animation frame has no delay.
+            let mut arguments = vec![local(0), Expr::string(set), Expr::string(clear)];
+            match (timeout, params) {
+                (true, [_, _]) => arguments.push(local(1)),
+                (false, [_]) => {}
+                _ => return Err("timers take a callback and, for setTimeout, a delay".into()),
+            }
+            emit(caps, binding, "schedule", arguments, None)
+        }
+        Plan::Cancel { set, clear } => emit(
             caps,
-            "listen",
-            vec![
-                local(0),
-                local(1),
-                local(2),
-                Expr::string(add),
-                Expr::string(remove),
-            ],
+            binding,
+            "cancel",
+            vec![local(0), Expr::string(set), Expr::string(clear)],
+            None,
         ),
-        Plan::Unlisten => call(caps, "unlisten", vec![local(0)]),
         Plan::TextEq => Expr::binary(Binary::Equal, local(0), local(1)),
     };
     Ok(native)

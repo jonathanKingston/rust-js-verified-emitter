@@ -50,7 +50,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     )?;
     fs::write(
         output.join("core-dom-hosts.json"),
-        bindings::core_hosts(&bindings, "./dom-checked.mjs"),
+        bindings::core_hosts(&bindings),
     )?;
     Ok(())
 }

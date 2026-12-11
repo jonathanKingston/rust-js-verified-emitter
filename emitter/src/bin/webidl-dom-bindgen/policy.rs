@@ -785,5 +785,22 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         "addEventListener",
         "removeEventListener",
     )?);
+    bindings.extend(table::resolve_timer_pair(
+        idl,
+        "setTimeout",
+        "clearTimeout",
+        "TimerHandler",
+        (
+            "set_timeout_with_callback_and_timeout_and_arguments_0",
+            "clear_timeout_with_handle",
+        ),
+    )?);
+    bindings.extend(table::resolve_timer_pair(
+        idl,
+        "requestAnimationFrame",
+        "cancelAnimationFrame",
+        "FrameRequestCallback",
+        ("request_animation_frame", "cancel_animation_frame"),
+    )?);
     Ok(bindings)
 }
