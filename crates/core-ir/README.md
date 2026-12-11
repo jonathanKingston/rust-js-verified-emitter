@@ -269,3 +269,8 @@ capability may return `?bool`, `?u32` or `?text` in the same layout.
 
 `Str` and `String` admit `==`/`!=` by content (JS `===` on well-formed
 strings), not ordering. No Lean model covers these operations yet.
+
+The LLBC frontend lowers `Option<u32>` and `Option<bool>` constructors, copies
+and matches to this type; Some arms copy their scalar payload. Record payloads
+keep `OptionalRecord`. `Option<String>` values need source move/drop analysis
+and the Aeneas frontend does not emit options yet.
