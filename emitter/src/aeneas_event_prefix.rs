@@ -4,6 +4,7 @@ use crate::{
         LayoutTables,
         layout::{Compare, Shape},
     },
+    compilation::aeneas_live::Registry,
     external_core::lower_dispatch,
     llbc as l,
     scalar_core::dispatch_prefix::direct_arms,
@@ -297,6 +298,47 @@ impl CheckedDispatch {
     }
     pub fn arms(&self) -> &[Arm] {
         &self.0.arms
+    }
+
+    /// Enroll the checked public dispatcher alongside the caller's private
+    /// live arm functions. Mount and unmount can then use the same registry.
+    pub fn append_to(
+        &self,
+        registry: &mut Registry<'_>,
+        linked: &[BoundArm<'_>],
+    ) -> Result<c::FunctionId, String> {
+        let root = c::FunctionId(registry.program.functions.len());
+        if registry.profile != c::PointerWidth::Bits64
+            || registry.declarations.contains_key(self.declaration())
+            || registry
+                .targets
+                .external
+                .as_ref()
+                .is_some_and(|abi| abi.roots.iter().any(|existing| existing.0 >= root.0))
+        {
+            return Err("Aeneas event root conflicts with the checked caller registry".into());
+        }
+        let layouts = LayoutTables {
+            record_ids: registry.record_ids,
+            enum_ids: registry.enum_ids,
+            records: &registry.program.records,
+            enums: &registry.program.enums,
+        };
+        let function = self.lower(&layouts, &registry.program.functions, root, linked)?;
+        registry
+            .targets
+            .external
+            .get_or_insert_with(|| c::ExternalAbi {
+                roots: vec![],
+                capabilities: vec![],
+            })
+            .roots
+            .push(root);
+        registry.program.functions.push(function);
+        registry
+            .declarations
+            .insert(self.declaration().to_owned(), root);
+        Ok(root)
     }
 
     /// Assemble only the pure selection CFG. The caller supplies checked live

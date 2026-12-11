@@ -1,5 +1,8 @@
 use super::*;
-use crate::aeneas_drain::layout::Owned;
+use crate::{
+    aeneas_drain::layout::Owned,
+    compilation::{HostTargets, Program},
+};
 use backend_js::{CheckedExternalTargets, HostImport};
 use std::{
     env, fs,
@@ -86,7 +89,6 @@ fn unchanged_aeneas_dispatch_selects_only_the_exact_arm() {
     );
 
     let owned = Owned::new(&checked.0.app).unwrap();
-    let root = c::FunctionId(0);
     let mut names = owned.tables().record_ids.clone();
     let enum_ids = owned.tables().enum_ids.clone();
     let mut records = owned.records;
@@ -109,7 +111,7 @@ fn unchanged_aeneas_dispatch_selects_only_the_exact_arm() {
         records: &records,
         enums: &enums,
     };
-    let mut functions = vec![arm(app, c::Type::Record(event), 0)];
+    let mut functions = Vec::new();
     let linked: Vec<_> = checked
         .arms()
         .iter()
@@ -119,6 +121,7 @@ fn unchanged_aeneas_dispatch_selects_only_the_exact_arm() {
             BoundArm { source, function }
         })
         .collect();
+    let root = c::FunctionId(functions.len());
     assert!(
         checked
             .lower(&tables, &functions, root, &linked[1..])
@@ -141,25 +144,48 @@ fn unchanged_aeneas_dispatch_selects_only_the_exact_arm() {
     };
     swapped[0].source = &wrong;
     assert!(checked.lower(&tables, &functions, root, &swapped).is_err());
-    functions[0] = checked.lower(&tables, &functions, root, &linked).unwrap();
+    let mut registry = Registry {
+        program: Program {
+            functions,
+            records,
+            enums,
+        },
+        profile: c::PointerWidth::Bits64,
+        declarations: BTreeMap::new(),
+        record_ids: &names,
+        enum_ids: &enum_ids,
+        capabilities: vec![c::HostCapability {
+            name: "probe".into(),
+            parameters: vec![WORD, WORD],
+            result: c::Type::Unit,
+        }],
+        targets: HostTargets::default(),
+    };
+    assert!(checked.append_to(&mut registry, &swapped).is_err());
+    assert_eq!(registry.program.functions.len(), root.0);
+    assert!(registry.declarations.is_empty());
+    assert!(registry.targets.external.is_none());
+    assert_eq!(checked.append_to(&mut registry, &linked).unwrap(), root);
+    assert!(checked.append_to(&mut registry, &linked).is_err());
+    assert_eq!(registry.declarations[checked.declaration()], root);
+    let abi = registry.targets.external.unwrap();
+    assert_eq!(abi.roots, [root]);
+    let Program {
+        functions,
+        records,
+        enums,
+    } = registry.program;
     let unit = c::CompilationUnit::validate_with_external_hosts(
         functions,
         vec![c::Export {
             name: "run".into(),
             function: root,
         }],
-        c::PointerWidth::Bits64,
+        registry.profile,
         records,
         enums,
-        vec![c::HostCapability {
-            name: "probe".into(),
-            parameters: vec![WORD, WORD],
-            result: c::Type::Unit,
-        }],
-        c::ExternalAbi {
-            roots: vec![root],
-            capabilities: vec![],
-        },
+        registry.capabilities,
+        abi,
     )
     .unwrap();
     let generated = backend_js::lower_unit_with_external_targets(&unit, &[HostImport {

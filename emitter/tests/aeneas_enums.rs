@@ -1,6 +1,6 @@
 use core_ir::{EnumId, FunctionId, Value};
 use llbc_emit_js::{aeneas_core, compilation};
-use serde_json::{json, Value as Json};
+use serde_json::{Value as Json, json};
 fn fixture() -> Json {
     json!({"version":1,"enums":[{"name":"Source.Filter","discriminants":[1,9,42]}],
         "functions":[{"name":"make","parameters":[],"result":{"enum":0},

@@ -1,6 +1,6 @@
 use core_ir::{FunctionId, PointerWidth, RecordId, Value, VectorElement};
 use llbc_emit_js::compilation;
-use serde_json::{json, Value as Json};
+use serde_json::{Value as Json, json};
 
 fn fixture(element: Json, body: Json) -> Json {
     json!({"version":1,"records":[{"name":"Source.Task","fields":[
