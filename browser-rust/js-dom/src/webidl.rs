@@ -11,6 +11,12 @@ unsafe extern "Rust" {
     safe fn dom_insert_before(parent: u32, child: u32, next: u32);
     safe fn dom_first_child(node: u32) -> u32;
     safe fn dom_next_sibling(node: u32) -> u32;
+    safe fn dom_last_child(node: u32) -> u32;
+    safe fn dom_previous_sibling(node: u32) -> u32;
+    safe fn dom_parent(node: u32) -> u32;
+    safe fn dom_remove_child(parent: u32, child: u32);
+    safe fn dom_replace_children(parent: u32, child: u32);
+    safe fn dom_clear_children(parent: u32);
     safe fn dom_remove(node: u32);
     safe fn dom_attribute(node: u32, name: &str, value: &str);
     safe fn dom_id(node: u32, id: u32);
@@ -80,6 +86,30 @@ impl Element {
 
     pub fn next_element_sibling(&self) -> Option<Element> {
         optional_element(dom_next_sibling(self.raw))
+    }
+
+    pub fn last_element_child(&self) -> Option<Element> {
+        optional_element(dom_last_child(self.raw))
+    }
+
+    pub fn previous_element_sibling(&self) -> Option<Element> {
+        optional_element(dom_previous_sibling(self.raw))
+    }
+
+    pub fn parent_element(&self) -> Option<Element> {
+        optional_element(dom_parent(self.raw))
+    }
+
+    pub fn remove_child(&self, child: &Element) {
+        dom_remove_child(self.raw, child.raw);
+    }
+
+    pub fn replace_children_with_node_1(&self, child: &Element) {
+        dom_replace_children(self.raw, child.raw);
+    }
+
+    pub fn replace_children_with_node_0(&self) {
+        dom_clear_children(self.raw);
     }
 
     pub fn remove_node(&self) {

@@ -130,6 +130,71 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
     )?;
     select(
         Direct(Element),
+        "lastElementChild",
+        Read,
+        Overrides {
+            abi_name: Some("dom_last_child"),
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(Element),
+        "previousElementSibling",
+        Read,
+        Overrides {
+            abi_name: Some("dom_previous_sibling"),
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(Element),
+        "parentElement",
+        Read,
+        Overrides {
+            abi_name: Some("dom_parent"),
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(Element),
+        "removeChild",
+        Method,
+        Overrides {
+            receiver_name: Some("parent"),
+            argument_names: &["child"],
+            argument_types: &[(0, Rust::ElementRef)],
+            result: ResultPolicy::IgnoreNode,
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(Element),
+        "replaceChildren",
+        Method,
+        Overrides {
+            rust_name: Some("replace_children_with_node_1"),
+            abi_name: Some("dom_replace_children"),
+            receiver_name: Some("parent"),
+            argument_names: &["child"],
+            argument_types: &[(0, Rust::ElementRef)],
+            arity: Some(1),
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(Element),
+        "replaceChildren",
+        Method,
+        Overrides {
+            rust_name: Some("replace_children_with_node_0"),
+            abi_name: Some("dom_clear_children"),
+            receiver_name: Some("parent"),
+            arity: Some(0),
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(Element),
         "remove",
         Method,
         Overrides {
