@@ -86,12 +86,24 @@ unsafe extern "Rust" {
     safe fn dom_offset_width(node: u32) -> i32;
     safe fn dom_offset_height(node: u32) -> i32;
     safe fn dom_key(event: u32) -> String;
+    safe fn dom_code(event: u32) -> String;
+    safe fn dom_repeat(event: u32) -> bool;
+    safe fn dom_is_composing(event: u32) -> bool;
+    safe fn dom_ctrl_key(event: u32) -> bool;
+    safe fn dom_shift_key(event: u32) -> bool;
+    safe fn dom_alt_key(event: u32) -> bool;
+    safe fn dom_meta_key(event: u32) -> bool;
     safe fn dom_prevent_default(event: u32);
     safe fn dom_stop_propagation(event: u32);
+    safe fn dom_stop_immediate_propagation(event: u32);
+    safe fn dom_bubbles(event: u32) -> bool;
+    safe fn dom_cancelable(event: u32) -> bool;
+    safe fn dom_default_prevented(event: u32) -> bool;
     safe fn dom_event_type(event: u32) -> String;
     safe fn dom_target(event: u32) -> u32;
     safe fn dom_current_target(event: u32) -> u32;
     safe fn dom_hash() -> Result<String, DomError>;
+    safe fn dom_keyboard_event(event: u32) -> u32;
     safe fn dom_text_eq(left: &str, right: &str) -> bool;
     safe fn dom_listen(node: u32, kind: &str, action: u32) -> u32;
     safe fn dom_unlisten(listener: u32);
@@ -438,16 +450,28 @@ impl Event {
         }
     }
 
-    pub fn key(&self) -> String {
-        dom_key(self.raw)
-    }
-
     pub fn prevent_default(&self) {
         dom_prevent_default(self.raw);
     }
 
     pub fn stop_propagation(&self) {
         dom_stop_propagation(self.raw);
+    }
+
+    pub fn stop_immediate_propagation(&self) {
+        dom_stop_immediate_propagation(self.raw);
+    }
+
+    pub fn bubbles(&self) -> bool {
+        dom_bubbles(self.raw)
+    }
+
+    pub fn cancelable(&self) -> bool {
+        dom_cancelable(self.raw)
+    }
+
+    pub fn default_prevented(&self) -> bool {
+        dom_default_prevented(self.raw)
     }
 
     pub fn type_(&self) -> String {
@@ -460,6 +484,44 @@ impl Event {
 
     pub fn current_target(&self) -> Option<Element> {
         optional_element(dom_current_target(self.raw))
+    }
+
+    pub fn dyn_ref_keyboard_event(&self) -> Option<KeyboardEvent> {
+        optional_keyboard_event(dom_keyboard_event(self.raw))
+    }
+}
+
+impl KeyboardEvent {
+    pub fn key(&self) -> String {
+        dom_key(self.raw)
+    }
+
+    pub fn code(&self) -> String {
+        dom_code(self.raw)
+    }
+
+    pub fn repeat(&self) -> bool {
+        dom_repeat(self.raw)
+    }
+
+    pub fn is_composing(&self) -> bool {
+        dom_is_composing(self.raw)
+    }
+
+    pub fn ctrl_key(&self) -> bool {
+        dom_ctrl_key(self.raw)
+    }
+
+    pub fn shift_key(&self) -> bool {
+        dom_shift_key(self.raw)
+    }
+
+    pub fn alt_key(&self) -> bool {
+        dom_alt_key(self.raw)
+    }
+
+    pub fn meta_key(&self) -> bool {
+        dom_meta_key(self.raw)
     }
 }
 
