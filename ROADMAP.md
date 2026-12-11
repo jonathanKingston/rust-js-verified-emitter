@@ -9,9 +9,9 @@ and rejected cases; `.github/PULL_REQUEST_TEMPLATE.md` supplies those fields.
 ## Delivery order and landed baseline
 
 The current baseline includes verified scalar expression emission, Aeneas counter
-bounds proofs, and counter-specific JavaScript translation validation. The latter
-checks one complete counter AST under an abstract target semantics; it does not
-prove the generic LLBC operation-to-JavaScript mapping.
+bounds proofs, and JavaScript translation validation of the shipped counter and
+scanner modules. Each checks one complete AST under an abstract target semantics;
+neither proves the generic LLBC operation-to-JavaScript mapping.
 
 | Milestone | Status and scope | Acceptance check |
 | --- | --- | --- |
