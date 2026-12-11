@@ -181,6 +181,27 @@ against the declaration. Public enum inputs pass a generated guard that accepts
 only own `$tag` and field properties of the lowered shape. Node compares
 native Rust with the emitted module (`tools/payload_enum.mjs`).
 
+## Result and `?`
+
+`proof/LlbcResult.lean` checks general `Result<T, E>` values, which use the
+`{ ok: T } | { err: E }` layout of host results, and the lowering of `?`.
+`lowering_preserves_match` shows the emitted `Object.hasOwn(x, "ok")` test
+selects Rust's arm with the right payload, and `lower_injective` that Ok and
+Err stay distinct. `try_lowering_correct` covers `?`: Rust's
+`match Try::branch(r) { Continue(t) => rest(t), Break(e) => return from_residual(e) }`
+equals the emitted code, where `branch` is the identity, `Continue` reads
+`x.ok`, the residual is `x` itself and `from_residual` builds
+`{ err: from(x.err) }`, for every value and conversion, provided the rest of the
+function is lowered correctly. A mutation that stores Err under the Ok key is
+rejected.
+
+The emitter admits `?` only for `ControlFlow<Result<!, E>, T>` from
+`core::ops::control_flow`, checks the type arguments of `branch` and
+`from_residual` against their operands, and accepts the reflexive
+`impl<T> From<T> for T` (lowered to the identity) or a local non-generic
+`impl From<E> for F` (calling its `from`). Node compares native Rust with the
+emitted module (`tools/result_try.mjs`).
+
 ## Readable TodoMVC bundle
 
 The compact profile forwards literals and local references within a block. It

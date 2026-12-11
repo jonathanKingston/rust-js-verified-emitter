@@ -193,6 +193,16 @@ def verify_payload_enum(bundle, rust_env, temp):
     run(["node", "tools/payload_enum.mjs", native, output])
 
 
+@timed("Result and ?")
+def verify_result_try(bundle, rust_env, temp):
+    output = emit_fixture("result_try", bundle, rust_env, temp)
+    native = temp / "result-try-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/result_try_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/result_try.mjs", native, output])
+
+
 @timed("branching")
 def verify_branching(bundle, rust_env, temp):
     output = emit_fixture("branching", bundle, rust_env, temp)
@@ -587,6 +597,7 @@ def verify_all(args):
             verify_calls(ROOT, bundle, native_env, temp)
         verify_branching(bundle, native_env, temp)
         verify_payload_enum(bundle, native_env, temp)
+        verify_result_try(bundle, native_env, temp)
         verify_scanner(bundle, native_env, temp)
         typed_host = extract_fixture("typed_host", bundle, native_env, temp)
         with TIMINGS.stage("typed host integration"):
@@ -601,6 +612,8 @@ def verify_all(args):
                          bundle, native_env, temp)
         verify_rejection("owned_drop", "trait implementations are outside the owned collection subset",
                          bundle, native_env, temp, "todo-bindings.json")
+        verify_rejection("result_unwrap", 'force: foreign Rust call "unwrap"',
+                         bundle, native_env, temp)
         # Generate diagnostic call modules outside dist and production packaging.
         call_fixtures = ROOT / "target/browser-fixtures"
         call_fixtures.mkdir(parents=True, exist_ok=True)

@@ -146,6 +146,7 @@ python3 tools/validate.py records --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py calls --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py branching --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py payload_enum --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py result_try --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py scanner --aeneas-dir "$AENEAS_DIR"
 
 # Unchanged full gate, with optional machine-readable diagnostic timings:

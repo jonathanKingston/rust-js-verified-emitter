@@ -26,6 +26,8 @@ pub(super) enum Payload {
     Bool,
     Record(Id),
     Enum(Id),
+    /// `Result<T, E>` as `{ ok: T } | { err: E }`.
+    Result(Box<result::Side>, Box<result::Side>),
 }
 
 const UNSUPPORTED: &str = "only local non-generic enums are supported";
@@ -91,7 +93,10 @@ impl Module {
             .collect()
     }
 
-    fn payload(&self, ty: &Type, depth: usize) -> Result<Payload> {
+    pub(super) fn payload(&self, ty: &Type, depth: usize) -> Result<Payload> {
+        if depth == 0 {
+            return Err("recursive or deeply nested enums are unsupported".into());
+        }
         if ty.unsigned("U32") {
             return Ok(Payload::Number);
         }
@@ -101,6 +106,13 @@ impl Module {
         let Type::Adt(adt) = ty else {
             return Err("enum fields must be u32, bool, records or enums".into());
         };
+        if self.is_result(adt) && self.result_enum(adt).is_err() {
+            let (ok, err) = self.result_sides_at(adt, depth - 1)?;
+            if matches!(ok, result::Side::Never) {
+                return Err("a residual is not a value".into());
+            }
+            return Ok(Payload::Result(Box::new(ok), Box::new(err)));
+        }
         let decl = lookup(&self.records, adt.id, "type")?;
         if decl.kind.get("Enum").is_some() {
             self.payload_enum_at(adt, depth - 1)?;
@@ -130,10 +142,17 @@ impl Module {
         Ok(members.join(" | "))
     }
 
-    fn payload_typescript(&self, payload: &Payload) -> Result<String> {
+    pub(super) fn payload_typescript(&self, payload: &Payload) -> Result<String> {
         Ok(match payload {
             Payload::Number => "number".into(),
             Payload::Bool => "boolean".into(),
+            Payload::Result(ok, err) => format!(
+                "({{ {}: {} }} | {{ {}: {} }})",
+                owned::OK_KEY,
+                self.side_typescript(ok)?,
+                owned::ERR_KEY,
+                self.side_typescript(err)?
+            ),
             Payload::Record(id) | Payload::Enum(id) => {
                 let adt = self.adt(*id);
                 if matches!(payload, Payload::Enum(_)) {
@@ -215,6 +234,21 @@ impl Module {
                 format!("Number.isInteger({value}) && {value} >= 0 && {value} <= 0xffffffff")
             }
             Payload::Bool => format!("typeof {value} === \"boolean\""),
+            Payload::Result(ok, err) => {
+                let side = |side: &result::Side, value: &str, guards: &mut BTreeSet<Id>| match side
+                {
+                    result::Side::Unit => Ok(format!("{value} === undefined")),
+                    result::Side::Never => Err("a residual is not a value".to_owned()),
+                    result::Side::Value(payload) => self.payload_predicate(payload, value, guards),
+                };
+                let ok = side(ok, &format!("{value}.{}", owned::OK_KEY), guards)?;
+                let err = side(err, &format!("{value}.{}", owned::ERR_KEY), guards)?;
+                format!(
+                    "({value} !== null && typeof {value} === \"object\" && !Array.isArray({value}) && Object.keys({value}).length === 1 && (Object.hasOwn({value}, \"{}\") ? {ok} : Object.hasOwn({value}, \"{}\") && {err}))",
+                    owned::OK_KEY,
+                    owned::ERR_KEY
+                )
+            }
             Payload::Enum(id) => {
                 guards.insert(*id);
                 format!("{}({value})", self.enum_guard_name(*id)?)

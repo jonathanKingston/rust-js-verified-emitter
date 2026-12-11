@@ -91,6 +91,8 @@ time (
         exit 1
     fi
     python3 tools/test_enum_mapping.py proof/LlbcEnum.lean
+    lean -DwarningAsError=true proof/LlbcResult.lean
+    python3 tools/test_result_mapping.py proof/LlbcResult.lean
     lean -DwarningAsError=true --root=proof -o "$staged/BrowserPlatform.olean" proof/BrowserPlatform.lean
     lean -DwarningAsError=true --root=proof -o "$staged/BrowserWire.olean" proof/BrowserWire.lean
     lean -DwarningAsError=true --root=proof -o "$staged/TodoSnapshot.olean" proof/TodoSnapshot.lean

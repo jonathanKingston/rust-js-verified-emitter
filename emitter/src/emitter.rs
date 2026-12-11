@@ -22,6 +22,9 @@ mod owned;
 #[path = "payload_enum.rs"]
 mod payload_enum;
 
+#[path = "result.rs"]
+mod result;
+
 #[path = "try_from.rs"]
 mod try_from;
 
@@ -199,6 +202,7 @@ struct Module {
     records: BTreeMap<Id, TypeDeclaration>,
     globals: BTreeMap<Id, GlobalDeclaration>,
     traits: BTreeMap<Id, TraitDeclaration>,
+    trait_impls: Vec<Value>,
     bindings: Bindings,
 }
 
@@ -238,6 +242,12 @@ pub fn emit(source: Source, bindings: Bindings) -> Result<(String, String)> {
             .into_iter()
             .flatten()
             .map(|d| (d.def_id, d))
+            .collect(),
+        trait_impls: crate_
+            .trait_impls
+            .into_iter()
+            .flatten()
+            .filter(|item| !item.is_null())
             .collect(),
         bindings,
     }
@@ -627,6 +637,24 @@ impl<'a> FunctionEmitter<'a> {
             {
                 Ok(format!("{}.{PAYLOAD}", self.place(base, false)?))
             }
+            PlaceKind::Projection(base, Projection::Field(Some(variant), 0))
+                if !writing
+                    && matches!(base.ty.get(), Type::Adt(flow) if self.module.try_flow(flow)) =>
+            {
+                self.flow_field(base, *variant)
+            }
+            PlaceKind::Projection(base, Projection::Field(Some(variant), 0))
+                if !writing
+                    && let Type::Adt(result) = base.ty.get()
+                    && self.module.owned_result(result) =>
+            {
+                let key = match *variant {
+                    try_from::OK_TAG => owned::OK_KEY,
+                    try_from::ERR_TAG => owned::ERR_KEY,
+                    _ => return Err("invalid Result variant projection".into()),
+                };
+                Ok(format!("{}.{key}", self.place(base, false)?))
+            }
             PlaceKind::Projection(base, Projection::Field(Some(variant), index))
                 if !writing
                     && matches!(base.ty.get(), Type::Adt(adt) if self.module.is_payload_enum(adt)) =>
@@ -680,7 +708,9 @@ impl<'a> FunctionEmitter<'a> {
                     || ty.unsigned("U8")
                     || ty.boolean()
                     || matches!(ty, Type::Adt(adt) if self.module.u32_variants(adt).is_ok()
-                        || self.module.is_payload_enum(adt))
+                        || self.module.is_payload_enum(adt)
+                        || (!self.module.bindings.owned_collections && self.module.owned_result(adt)))
+                    || (!self.module.bindings.owned_collections && ty.unit())
                     || (self.module.bindings.owned_collections
                         && matches!(ty, Type::Ref(_, base, Mutability::Shared)
                             if base.get().builtin("Str") || self.module.owned_type(base.get()).is_ok())))
@@ -829,6 +859,25 @@ impl<'a> FunctionEmitter<'a> {
             Rvalue::Aggregate(shape, operands) => {
                 let values = self.operands(operands)?;
                 match shape {
+                    Aggregate::Adt(adt, Some(variant), None) if module.owned_result(adt) => {
+                        if !matches!(target, Type::Adt(target) if target == adt) {
+                            return Err("invalid Result constructor".into());
+                        }
+                        let key = match *variant {
+                            try_from::OK_TAG => owned::OK_KEY,
+                            try_from::ERR_TAG => owned::ERR_KEY,
+                            _ => return Err("invalid Result variant".into()),
+                        };
+                        let ([operand], [value]) = (operands.as_slice(), values.as_slice()) else {
+                            return Err("a Result variant has one payload".into());
+                        };
+                        let value = if operand.ty().unit() {
+                            "undefined"
+                        } else {
+                            value
+                        };
+                        Ok(format!("{{ {key}: {value} }}"))
+                    }
                     Aggregate::Adt(adt, Some(variant), None) if module.is_payload_enum(adt) => {
                         self.enum_value(adt, *variant, target, operands, &values)
                     }
@@ -985,6 +1034,9 @@ impl<'a> FunctionEmitter<'a> {
         {
             return Ok(code);
         }
+        if let Some(code) = self.try_call(meta, name, call, &args, destination)? {
+            return Ok(code);
+        }
         match (meta.name.as_slice(), name, call.args.as_slice()) {
             ([root, slice, PathPart::Other(_), _], "len", [receiver])
                 if root.ident() == Some("core")
@@ -1042,6 +1094,12 @@ impl<'a> FunctionEmitter<'a> {
                 };
                 if self.module.is_option(adt) {
                     return self.option_switch(switch, depth, lines);
+                }
+                if self.module.owned_result(adt) {
+                    return self.owned_result_switch(switch, place, adt, depth, lines);
+                }
+                if self.module.try_flow(adt) {
+                    return self.flow_switch(switch, place, adt, depth, lines);
                 }
                 if self.module.is_result(adt) {
                     return self.result_switch(switch, place, adt, depth, lines);
@@ -1806,6 +1864,8 @@ impl<'a> FunctionEmitter<'a> {
             } else if let Type::Adt(adt) = ret {
                 if self.module.is_payload_enum(adt) {
                     self.module.enum_typescript(adt)?
+                } else if self.module.owned_result(adt) {
+                    self.module.result_typescript(adt)?
                 } else {
                     self.module.record_typescript(adt)?
                 }
