@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Private Core record storage</title>
+<p>Handbuilt Core storage diagnostics. No Rust mutable frontend, public reference ABI, or timing measurement.</p>
+<p id="result">RUNNING</p>
+<script type="module">
+import * as byte from '../target/browser-fixtures/core-storage-u8.mjs';
+import * as word from '../target/browser-fixtures/core-storage-u32.mjs';
+import * as size32 from '../target/browser-fixtures/core-storage-usize32.mjs';
+import * as size64 from '../target/browser-fixtures/core-storage-usize64.mjs';
+import {checkStorage} from '../tools/core_storage_checks.mjs';
+try {
+  for (const [module, lane] of [[byte, 'u8'], [word, 'u32'], [size32, 'usize32'], [size64, 'usize64']]) checkStorage(module, lane);
+  document.querySelector('#result').textContent = 'CORE STORAGE PASS';
+} catch (error) {
+  document.querySelector('#result').textContent = String(error.stack || error);
+}
+</script>

@@ -143,6 +143,17 @@ The suite rejects altered host signatures, invalid JS argument and result types,
 stale or wrong-kind DOM handles, and using an event as an element in Rust.
 Chromium exercises the app's behavior, persistence failures and listener removal.
 
+Lean also proves model invariants over the Aeneas translation of
+`src/todo.rs` in `proof/TodoInvariants.lean`. A model is valid when its task
+IDs are positive, strictly increasing and below `next_id`. A new model is
+valid, `dispatch` (add, toggle, remove, set filter), `edit`, `set_all` and
+`clear_completed` preserve validity, and `restore` returns a valid model for
+any snapshot. So task IDs stay unique and are never reused. The string
+functions stay opaque in `proof/TodoFunsExternal.lean`, so the results hold
+for any `trim` or `is_empty`; the build checks that file declares exactly the
+externals Aeneas leaves open. These are partial-correctness results about the
+Rust model; they do not cover the emitted JavaScript or the DOM layer.
+
 These checks are checked in as `tools/todo.mjs`, `tools/todo_sequences.mjs` and
 `browser/todo/test.html`, and run through `tools/verify.py` in the main CI gate.
 The model tests cover the shipped build and all four combinations of readable
