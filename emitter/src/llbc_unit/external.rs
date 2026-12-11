@@ -1,0 +1,135 @@
+//! Lower the exact witnessed external collection loop as ordered Core effects.
+use super::Result;
+use crate::scalar_core::{RecordContext, vectors::external_remove::Witness};
+use core_ir as c;
+
+const RW: c::RecordAccess = c::RecordAccess::ReadWrite;
+const RO: c::RecordAccess = c::RecordAccess::ReadOnly;
+
+pub(super) fn root_type(witness: &Witness, records: &RecordContext<'_>) -> Result<c::Type> {
+    let &record = records
+        .ids
+        .get(&witness.record)
+        .ok_or("external ABI root nominal is missing from the shared layout table")?;
+    Ok(c::Type::External(c::ExternalType::Record {
+        record,
+        access: RW,
+    }))
+}
+
+pub(super) fn lower(
+    witness: &Witness,
+    id: c::FunctionId,
+    records: &RecordContext<'_>,
+    caps: &mut Vec<c::HostCapability>,
+    abi: &mut c::ExternalAbi,
+) -> Result<c::Function> {
+    let input = root_type(witness, records)?;
+    let c::Type::External(c::ExternalType::Record { record, .. }) = input else {
+        unreachable!("external root type")
+    };
+    let &element = records
+        .ids
+        .get(&witness.element)
+        .ok_or("external ABI Vec element nominal is missing from the shared layout table")?;
+    let host = records
+        .host_signatures
+        .get(&witness.host)
+        .ok_or("external ABI requires the original authorized checked host")?;
+    let row = c::Type::External(c::ExternalType::Record {
+        record: element,
+        access: RO,
+    });
+    let vector = |access| c::Type::External(c::ExternalType::Vector { element, access });
+    let capture = |access| c::ExternalEffect::CaptureVector {
+        record,
+        field: witness.field,
+        access,
+    };
+    abi.roots.push(id);
+    let mut effect = |name, effect, parameter, result| {
+        let capability = c::HostCapabilityId(caps.len());
+        caps.push(c::HostCapability {
+            name: format!("@external/{}/{name}", id.0),
+            parameters: vec![parameter],
+            result,
+        });
+        abi.capabilities.push(c::ExternalCapability {
+            id: capability,
+            effect,
+        });
+        capability
+    };
+    let capture_read = effect("read", capture(RO), input, vector(RO));
+    let positive = effect(
+        "nonempty",
+        c::ExternalEffect::LengthPositive { element },
+        vector(RO),
+        c::Type::Bool,
+    );
+    let capture_write = effect("write", capture(RW), input, vector(RW));
+    let remove = effect(
+        "remove_first",
+        c::ExternalEffect::RemoveFirst { element },
+        vector(RW),
+        row,
+    );
+    let invoke = effect(
+        "invoke",
+        c::ExternalEffect::CallU32Field {
+            record: element,
+            field: witness.scalar_field,
+            checked_host: host.capability,
+        },
+        row,
+        c::Type::Unit,
+    );
+    let observe = |result, capability, argument| c::Instruction {
+        result: c::ValueId(result),
+        operation: c::Operation::HostCall {
+            capability,
+            arguments: vec![c::ValueId(argument)],
+        },
+    };
+    Ok(c::Function {
+        parameters: vec![input],
+        result: c::Type::Unit,
+        blocks: vec![
+            c::Block {
+                parameters: vec![(c::ValueId(0), input)],
+                instructions: vec![observe(1, capture_read, 0), observe(2, positive, 1)],
+                terminator: c::Terminator::Branch {
+                    condition: c::ValueId(2),
+                    yes: c::Edge {
+                        target: c::BlockId(1),
+                        arguments: vec![c::ValueId(0)],
+                    },
+                    no: c::Edge {
+                        target: c::BlockId(2),
+                        arguments: vec![],
+                    },
+                },
+            },
+            c::Block {
+                parameters: vec![(c::ValueId(3), input)],
+                instructions: vec![
+                    observe(4, capture_write, 3),
+                    observe(5, remove, 4),
+                    observe(6, invoke, 5),
+                ],
+                terminator: c::Terminator::Jump(c::Edge {
+                    target: c::BlockId(0),
+                    arguments: vec![c::ValueId(3)],
+                }),
+            },
+            c::Block {
+                parameters: vec![],
+                instructions: vec![c::Instruction {
+                    result: c::ValueId(7),
+                    operation: c::Operation::Literal(c::Value::Unit),
+                }],
+                terminator: c::Terminator::Return(c::ValueId(7)),
+            },
+        ],
+    })
+}

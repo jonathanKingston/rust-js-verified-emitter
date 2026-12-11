@@ -1,7 +1,6 @@
 //! Source witness for an exported writable record with one captured vector
 //! read and a fresh checked remove/consume on each selected loop iteration.
 //! It supplies source roles and required effects to an external ABI backend.
-#![allow(dead_code)] // Opt-in source witness until a live ABI consumes it.
 
 use super::{
     Result, l,
@@ -33,6 +32,7 @@ pub(crate) enum Effect {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+#[allow(dead_code)] // Original sites are retained for source validation.
 pub(crate) struct Witness {
     pub(crate) function: l::Id,
     pub(crate) argument: l::Id,

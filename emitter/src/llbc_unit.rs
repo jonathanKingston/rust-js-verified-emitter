@@ -1,4 +1,5 @@
 //! Closed LLBC dependency discovery; the legacy single-function CLI stays separate.
+mod external;
 mod private_vector_domain;
 mod record_traits;
 #[cfg(test)]
@@ -89,6 +90,27 @@ pub(crate) fn lower_hosted(
     profile: c::PointerWidth,
     witnesses: &[ResolvedCapability],
     wire: bool,
+) -> Result<(Program, Vec<c::HostCapability>, HostTargets)> {
+    lower_configured(source, roots, profile, witnesses, wire, None)
+}
+
+pub(crate) fn lower_hosted_external(
+    source: &l::Source,
+    roots: &[String],
+    profile: c::PointerWidth,
+    witnesses: &[ResolvedCapability],
+    exported: &BTreeSet<usize>,
+) -> Result<(Program, Vec<c::HostCapability>, HostTargets)> {
+    lower_configured(source, roots, profile, witnesses, true, Some(exported))
+}
+
+fn lower_configured(
+    source: &l::Source,
+    roots: &[String],
+    profile: c::PointerWidth,
+    witnesses: &[ResolvedCapability],
+    wire: bool,
+    external_roots: Option<&BTreeSet<usize>>,
 ) -> Result<(Program, Vec<c::HostCapability>, HostTargets)> {
     let mut declarations = BTreeMap::new();
     for declaration in source.translated.fun_decls.iter().flatten() {
@@ -190,6 +212,27 @@ pub(crate) fn lower_hosted(
         }
         order.push(matches[0].def_id);
     }
+    let mut external = BTreeMap::new();
+    if let Some(exported) = external_roots {
+        for &index in exported {
+            let id = order
+                .get(index)
+                .ok_or("export must refer to a selected root")?;
+            let declaration = declarations[id];
+            let signature: l::Signature = serde_json::from_value(declaration.signature.clone())
+                .map_err(|error| error.to_string())?;
+            if signature.inputs.iter().any(|input| {
+                matches!(input.get(), l::Type::Ref(_, inner, l::Mutability::Mut)
+                    if matches!(inner.get(), l::Type::Adt(adt) if adt.builtin.is_none()))
+            }) {
+                let witness = vectors::external_remove::check(source, declaration, &records)?;
+                external.insert(*id, witness);
+            }
+        }
+        if external.is_empty() {
+            return Err("external ABI requires an exported witnessed mutable record root".into());
+        }
+    }
     let owned_consumers: BTreeMap<_, _> = hosts
         .iter()
         .filter_map(|(&id, &witness)| {
@@ -207,7 +250,7 @@ pub(crate) fn lower_hosted(
         let mut todo = order.clone();
         let mut seen = BTreeSet::new();
         while let Some(id) = todo.pop() {
-            if !seen.insert(id) {
+            if external.contains_key(&id) || !seen.insert(id) {
                 continue;
             }
             if seen.len() > 256 {
@@ -283,6 +326,9 @@ pub(crate) fn lower_hosted(
     let mut storage_roots = Vec::new();
     let mut mixed = BTreeMap::new();
     for &id in &order {
+        if external.contains_key(&id) {
+            continue;
+        }
         let declaration = declarations[&id];
         let Ok(l::Body::Structured(body)) =
             serde_json::from_value::<l::Body>(declaration.body.clone())
@@ -382,6 +428,14 @@ pub(crate) fn lower_hosted(
         let declaration = declarations
             .get(&order[index])
             .ok_or("unknown LLBC callee")?;
+        if let Some(witness) = external.get(&declaration.def_id) {
+            if !hosts.contains_key(&witness.host) {
+                return Err("external ABI source host is not authorized".into());
+            }
+            used_hosts.insert(witness.host);
+            index += 1;
+            continue;
+        }
         if let Some(leaf) = records.readonly_host_leaves.get(&declaration.def_id) {
             used_hosts.insert(leaf.host);
             if let Some(helper) = leaf.helper()
@@ -604,6 +658,19 @@ pub(crate) fn lower_hosted(
         let declaration = declarations[id];
         let signature: l::Signature =
             serde_json::from_value(declaration.signature.clone()).map_err(|e| e.to_string())?;
+        if let Some(witness) = external.get(id) {
+            let [input] = signature.inputs.as_slice() else {
+                return Err("external ABI root signature lost its exact argument".into());
+            };
+            let l::Type::Ref(_, inner, l::Mutability::Mut) = input.get() else {
+                return Err("external ABI root signature lost its mutable record".into());
+            };
+            if !matches!(inner.get(), l::Type::Adt(adt) if adt.id == witness.record) {
+                return Err("external ABI root signature changed nominal identity".into());
+            }
+            collect_type(inner.get(), &types, &mut records, &mut pending)?;
+            continue;
+        }
         for t in signature
             .inputs
             .iter()
@@ -790,6 +857,16 @@ pub(crate) fn lower_hosted(
         .iter()
         .map(|id| {
             records.wire_scope = wire_users.contains(id);
+            if let Some(witness) = external.get(id) {
+                return Ok((
+                    *id,
+                    CallSignature {
+                        function: ids[id],
+                        parameters: vec![external::root_type(witness, &records)?],
+                        result: c::Type::Unit,
+                    },
+                ));
+            }
             let declaration = declarations.get(id).ok_or("unknown LLBC callee")?;
             let signature: l::Signature =
                 serde_json::from_value(declaration.signature.clone()).map_err(|e| e.to_string())?;
@@ -911,10 +988,25 @@ pub(crate) fn lower_hosted(
                 .push(WireFieldMapping { capability, field });
         }
     }
+    if !external.is_empty() {
+        targets.external = Some(c::ExternalAbi {
+            roots: vec![],
+            capabilities: vec![],
+        });
+    }
     let functions = order
         .iter()
         .map(|id| {
             records.wire_scope = wire_users.contains(id);
+            if let Some(witness) = external.get(id) {
+                return external::lower(
+                    witness,
+                    ids[id],
+                    &records,
+                    &mut capabilities,
+                    targets.external.as_mut().expect("planned external ABI"),
+                );
+            }
             if let Some(leaf) = records.readonly_host_leaves.get(id) {
                 return crate::scalar_core::readonly_host_leaf::lower(
                     leaf, &calls[id], &records, &calls,

@@ -1,5 +1,5 @@
 //! Declaration text for an admitted shared unit. Runtime JS remains Oxc built.
-use core_ir::{CompilationUnit, Type, UInt};
+use core_ir::{CompilationUnit, ExternalType, RecordAccess, Type, UInt};
 use std::collections::BTreeSet;
 pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
     for export in unit.exports() {
@@ -38,11 +38,22 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
     }
     for (index, export) in unit.exports().iter().enumerate() {
         let function = unit.functions()[export.function.0].ir();
+        let external = unit
+            .external_abi()
+            .is_some_and(|abi| abi.roots.contains(&export.function));
         let params = function
             .parameters
             .iter()
             .enumerate()
             .map(|(index, t)| {
+                if external
+                    && let Type::External(ExternalType::Record {
+                        record,
+                        access: RecordAccess::ReadWrite,
+                    }) = t
+                {
+                    return Ok(format!("p{index}: {}", ty(Type::Record(*record))?));
+                }
                 if !matches!(t, Type::UInt(_) | Type::Bool | Type::ByteSlice) {
                     return Err("public declaration requires admitted scalar parameters".into());
                 }
