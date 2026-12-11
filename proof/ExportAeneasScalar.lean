@@ -880,17 +880,51 @@ private structure ClosedDeclaration where
   loopInfo : Option SourceLoopProof
 
 -- Decode only exact aggregate layouts when resolving actual source calls.
-private partial def decodePattern (records : Array RecordInfo) (ty : Scalar) (stem : String) (fuel := 256) : IO (String × String) := do
+private structure ParameterPlan where
+  pattern : String
+  source : String
+  checks : List String := []
+  recordCodecs : List Nat := []
+  vectorCodecs : List VectorElement := []
+
+private def vectorDecoderName : VectorElement → String
+  | .u32 => "decodePrivateVectorU32"
+  | .u8 => "decodePrivateVectorU8"
+  | .bool => "decodePrivateVectorBool"
+  | .string => "decodePrivateVectorString"
+  | .record id => s!"decodePrivateVectorRecord{id}"
+
+private partial def parameterPlan (records : Array RecordInfo) (ty : Scalar) (stem : String)
+    (privateVectors : Bool) (fuel := 256) : IO ParameterPlan := do
   if fuel == 0 then throw (IO.userError "record codec depth exceeded")
   match ty with
-  | .vector _ => throw (IO.userError "functional vector parameters require a separate decoder")
+  | .vector element =>
+      unless privateVectors do
+        throw (IO.userError "functional vector parameters require a separate decoder")
+      let raw := stem ++ "raw"
+      return {
+        pattern := raw
+        source := stem
+        vectorCodecs := [element]
+        checks := [s!"let some {stem} := {vectorDecoderName element} {raw} | .fail .undef"] }
   | .enumeration _ => throw (IO.userError "functional enum parameters require a separate decoder")
   | .record id =>
       let record := records[id]!
-      let fields ← record.fields.toList.zipIdx |>.mapM (fun (field,index) => decodePattern records field.ty s!"{stem}f{index}" (fuel-1))
-      return (s!"(Value.record {id} [" ++ String.intercalate "," (fields.map Prod.fst) ++ "])",
-        "(_root_." ++ record.ctor.toString ++ " " ++ String.intercalate " " (fields.map Prod.snd) ++ ")")
-  | _ => return (s!"({valueCtor ty} {stem})", stem)
+      let fields ← record.fields.toList.zipIdx |>.mapM (fun (field,index) =>
+        parameterPlan records field.ty s!"{stem}f{index}" privateVectors (fuel-1))
+      return {
+        pattern := s!"(Value.record {id} [" ++ String.intercalate "," (fields.map (·.pattern)) ++ "])"
+        source := "(_root_." ++ record.ctor.toString ++ " " ++ String.intercalate " " (fields.map (·.source)) ++ ")"
+        checks := fields.flatMap (·.checks)
+        recordCodecs := id :: fields.flatMap (·.recordCodecs)
+        vectorCodecs := fields.flatMap (·.vectorCodecs) }
+  | _ => return {pattern := s!"({valueCtor ty} {stem})", source := stem}
+
+private def decodePattern (records : Array RecordInfo) (ty : Scalar) (stem : String) :
+    IO (String × String) := do
+  let plan ← parameterPlan records ty stem false
+  return (plan.pattern, plan.source)
+
 private def codecDefinitions (records : Array RecordInfo) : IO String := do
   let mut emitted : List Nat := []
   let mut code := ""
@@ -939,20 +973,48 @@ private partial def needsZeroCases (records : Array RecordInfo) (ty : Scalar) (f
   if fuel == 0 then false else match ty with
   | .record id => records[id]!.fields.isEmpty || records[id]!.fields.any (fun f => needsZeroCases records f.ty (fuel-1))
   | _ => false
-private partial def calleeProof (records : Array RecordInfo) (bindings : List (Scalar × String)) (indent := 2) : String :=
+private partial def calleeProof (records : Array RecordInfo) (bindings : List (Scalar × String))
+    (indent := 2) (finish := "rfl\n") : String :=
   let pad := String.ofList (List.replicate indent ' ')
   match bindings with
-  | [] => pad ++ "rfl\n"
+  | [] => pad ++ finish
   | (ty,stem) :: rest =>
-    if !needsZeroCases records ty then calleeProof records rest indent else
+    if !needsZeroCases records ty then calleeProof records rest indent finish else
     match ty with
     | .record id =>
       let record := records[id]!
-      if record.fields.isEmpty then pad ++ "cases " ++ stem ++ "\n" ++ calleeProof records rest indent else
+      if record.fields.isEmpty then pad ++ "cases " ++ stem ++ "\n" ++ calleeProof records rest indent finish else
       let fields := record.fields.toList.zipIdx.map (fun (field,index) => (field.ty,s!"{stem}f{index}"))
       pad ++ "cases " ++ stem ++ " with\n" ++ pad ++ "| " ++ record.ctor.getString! ++ " " ++
-        String.intercalate " " (fields.map Prod.snd) ++ " =>\n" ++ calleeProof records (fields ++ rest) (indent+2)
-    | _ => calleeProof records rest indent
+        String.intercalate " " (fields.map Prod.snd) ++ " =>\n" ++ calleeProof records (fields ++ rest) (indent+2) finish
+    | _ => calleeProof records rest indent finish
+
+private def privateVectorDefinitions (records : Array RecordInfo) (elements : List VectorElement) :
+    IO String := do
+  let mut code := ""
+  for element in elements do
+    let ty := elementScalar element
+    let label := vectorDecoderName element
+    let checkedElement := label ++ "Element"
+    let (pattern, value) ← decodePattern records ty "item"
+    let encoder := elementValueCtor element
+    let elementType := typeName records ty
+    let vectorType := typeName records (.vector element)
+    let term := elementTerm element
+    code := code ++
+      s!"def {checkedElement} : Value → Option {elementType}\n  | {pattern} => some {value}\n  | _ => none\n" ++
+      s!"theorem {checkedElement}_roundtrip (item : {elementType}) :\n  {checkedElement} ({encoder} item) = some item := by\n" ++
+        calleeProof records [(ty,"item")] ++
+      s!"theorem {checkedElement}_sound (value : Value) (item : {elementType}) (decoded : {checkedElement} value = some item) :\n" ++
+      s!"  {encoder} item = value := by\n  scalar_decoder_sound value decoded {checkedElement}\n" ++
+      s!"def {label} : Value → Option {vectorType} := AeneasPrivateDecoders.decodeVector {term} {checkedElement}\n" ++
+      s!"theorem {label}_roundtrip (vec : {vectorType}) :\n  {label} (encodeVector {term} {encoder} vec) = some vec :=\n" ++
+      s!"  AeneasPrivateDecoders.decodeVector_roundtrip {term} {encoder} {checkedElement} {checkedElement}_roundtrip vec\n" ++
+      s!"theorem {label}_sound (value : Value) (vec : {vectorType}) (decoded : {label} value = some vec) :\n" ++
+      s!"  encodeVector {term} {encoder} vec = value :=\n" ++
+      s!"  AeneasPrivateDecoders.decodeVector_sound {term} {encoder} {checkedElement} {checkedElement}_sound value vec decoded\n" ++
+      s!"#print axioms {label}_roundtrip\n#print axioms {label}_sound\n"
+  return code
 
 -- Each encoder application is checked against its literal bytes once. Parent
 -- witnesses rewrite child equalities instead of normalizing their IR again.
@@ -1115,7 +1177,7 @@ private def privateResultPrefix : String := "{\"private_aeneas_result\":"
 
 private def exportClosed (moduleText rootsText output certificate reference : String) (nominals : Array Name := #[]) (sourceEnv : Option Environment := none)
     (sourceTarget : Option AeneasSourceTarget.Header := none) (borrowedText := false)
-    (vectorAppend := false) (privateProductResults := false) : IO UInt32 := do
+    (vectorAppend := false) (privateProductResults := false) (privateVectors := false) : IO UInt32 := do
   let roots := rootsText.splitOn ","
   unless validName moduleText && !roots.isEmpty && roots.all validName && roots.eraseDups.length == roots.length do
     throw (IO.userError "invalid/duplicate closed scalar roots")
@@ -1186,7 +1248,11 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       let some owner := env.getModuleIdxFor? observedName | throw (IO.userError "enum observation has no source owner")
       unless env.header.moduleNames[owner.toNat]? == some moduleText.toName do
         throw (IO.userError "enum observation is outside selected source module")
-  let codecs := enumCodecDefinitions enums ++ (← codecDefinitions records)
+  let plans ← entries.mapM fun entry => entry.parameters.zipIdx |>.mapM fun (ty,index) =>
+    parameterPlan records ty s!"p{index}" privateVectors
+  let decodedVectors := (plans.flatten.flatMap (·.vectorCodecs)).eraseDups
+  let codecs := enumCodecDefinitions enums ++ (← codecDefinitions records) ++
+    (← privateVectorDefinitions records decodedVectors)
   let codecNames := (List.range records.size).map (fun id => s!"encodeRecord{id}") ++ (enums.toList.zipIdx.flatMap (fun (info,id) => (List.range info.constructors.size).map (fun index => s!"enum_observe{id}_{index}")))
   let layouts := layoutTerms records
   let mut programs := ""
@@ -1197,23 +1263,30 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   let mut byteProofs := ""
   let mut encodingState : EncodingState := {}
   let mut byteLemmas : List String := []
-  for (entry,i) in entries.zipIdx do
+  for ((entry,parameters),i) in (entries.zip plans).zipIdx do
     let program := s!"program{i}"
     programs := programs ++ s!"def {program} : Tree := {term entry.tree}\n"
     let names := entry.parameters.zipIdx |>.map (fun (_,j) => s!"p{j}")
     let binders := entry.parameters.zip names |>.map (fun (ty,p) => s!"({p} : {typeName records ty})")
     let values := entry.parameters.zip names |>.map (fun (ty,p) => s!"{valueCtor ty} {p}")
     let source := "_root_." ++ entry.callee ++ " " ++ String.intercalate " " names
-    let patterns ← entry.parameters.zip names |>.mapM (fun (ty,p) => decodePattern records ty p)
-    let decodedSource := "_root_." ++ entry.callee ++ " " ++ String.intercalate " " (patterns.map Prod.snd)
-    resolver := resolver ++ "  | " ++ reprStr entry.callee ++ ", [" ++ String.intercalate "," (patterns.map Prod.fst) ++
-      "] => do return " ++ valueCtor entry.result ++ " (← " ++ decodedSource ++ ")\n"
+    let decodedSource := "_root_." ++ entry.callee ++ " " ++ String.intercalate " " (parameters.map (·.source))
+    let checks := parameters.flatMap (·.checks)
+    let checkedReturn := "return " ++ valueCtor entry.result ++ " (← " ++ decodedSource ++ ")\n"
+    resolver := resolver ++ "  | " ++ reprStr entry.callee ++ ", [" ++ String.intercalate "," (parameters.map (·.pattern)) ++
+      "] => do" ++ (if checks.isEmpty then " " else "\n    " ++ String.intercalate "\n    " checks ++ "\n    ") ++ checkedReturn
+    let roundtripRules := (parameters.flatMap (·.vectorCodecs)).eraseDups.map
+      (fun element => vectorDecoderName element ++ "_roundtrip")
+    let calleeFinish := if checks.isEmpty then "rfl\n" else
+      "simp only [" ++ String.intercalate "," (["calls"] ++
+        (parameters.flatMap (·.recordCodecs)).eraseDups.map (fun id => s!"encodeRecord{id}") ++ roundtripRules) ++ "]\n"
     let textAliases := entry.textCalls.filterMap fun aliasDecl =>
       if aliasDecl.getPrefix.toString == "AeneasBorrowedText" then none else some ("_root_." ++ aliasDecl.toString)
     let simps := [program,"calls","evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue",
       "Aeneas.Std.lift","massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.u8_cases","AeneasScalar.unit_eta"] ++
       codecNames ++
       (if entry.textCalls.isEmpty then [] else "evalText" :: textAliases) ++
+      decodedVectors.map (fun element => vectorDecoderName element ++ "_roundtrip") ++
       (if vectorAppend then ["evalVectorAppend","encodeVector","AeneasVectorAppend.push_bounded",
         "Aeneas.Std.alloc.vec.Vec.from_val","List.map_append","List.map_cons","List.map_nil",
         "List.length_append","List.length_nil","List.length_cons","List.nil_append","U32.max_eq",
@@ -1221,7 +1294,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       (if records.any (·.product) then ["Aeneas.Std.uncurry"] else []) ++ ["List.mapM", "List.mapM.loop"]
     proofs := proofs ++ "theorem callee_eq" ++ toString i ++ " " ++ String.intercalate " " binders ++
       " : calls " ++ reprStr entry.callee ++ " [" ++ String.intercalate "," values ++
-      "] = (do return " ++ valueCtor entry.result ++ " (← " ++ source ++ ")) := by\n" ++ calleeProof records (entry.parameters.zip names) ++
+      "] = (do return " ++ valueCtor entry.result ++ " (← " ++ source ++ ")) := by\n" ++ calleeProof records (entry.parameters.zip names) (finish := calleeFinish) ++
       "#print axioms callee_eq" ++ toString i ++ "\n"
     if let some loopInfo := entry.loopInfo then
       proofs := proofs ++ (← loopProofText records i entry.parameters program source entry.equation.toString loopInfo simps)
@@ -1262,6 +1335,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (if sourceTarget.isSome then "documentWithSourceTarget,source_target_bytes," else "")
   let cert := "import " ++ moduleText ++ "\nimport AeneasScalarTactics\nimport AeneasScalarMatcher\nimport AeneasCalls\nimport AeneasEncoding\n" ++ (if loops then "import AeneasFunctionalLoops\n" else "") ++
     (if vectorAppend then "import AeneasVectorAppend\n" else "") ++
+    (if decodedVectors.isEmpty then "" else "import AeneasPrivateDecoders\n") ++
     "set_option Aeneas.customDoElab false\nset_option maxRecDepth 32768\nset_option maxHeartbeats 4000000\n" ++
     "open Aeneas Aeneas.Std AeneasScalar\nnamespace AeneasCallsArtifact\n" ++ codecs ++ programs ++ resolver ++ proofs ++ encodingState.code ++ byteProofs ++ targetProof ++
     "theorem json_matches : " ++ documentCode ++ " = include_str " ++ reprStr reference ++
@@ -1279,22 +1353,27 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   return 0
 
 private def exportOne (args : List String) (sourceEnv : Option Environment := none) : IO UInt32 := do
+  let privateVectors := args[5]? == some "--closed-calls" &&
+    args.getLast? == some "--private-vector-parameters"
+  let args := if privateVectors then args.dropLast else args
   let privateProductResults := args[5]? == some "--closed-calls" &&
     args.getLast? == some "--private-product-results"
   let args := if privateProductResults then args.dropLast else args
+  if privateVectors && !privateProductResults then
+    throw (IO.userError "private vector parameters require --private-product-results")
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--source-target64", header, source, leanModule] := args then
     let target ← AeneasSourceTarget.load moduleText header source leanModule
-    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target) (privateProductResults := privateProductResults)
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target) (privateProductResults := privateProductResults) (privateVectors := privateVectors)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--nominal-types", translation, source] := args then
-    return ← exportClosed moduleText roots output certificate reference (← AeneasNominal.load moduleText translation source) sourceEnv none (privateProductResults := privateProductResults)
+    return ← exportClosed moduleText roots output certificate reference (← AeneasNominal.load moduleText translation source) sourceEnv none (privateProductResults := privateProductResults) (privateVectors := privateVectors)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--vector-append"] := args then
-    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv none false true (privateProductResults := privateProductResults)
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv none false true (privateProductResults := privateProductResults) (privateVectors := privateVectors)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--borrowed-text", "--vector-append"] := args then
-    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv none true true (privateProductResults := privateProductResults)
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv none true true (privateProductResults := privateProductResults) (privateVectors := privateVectors)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--borrowed-text"] := args then
-    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv none true (privateProductResults := privateProductResults)
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv none true (privateProductResults := privateProductResults) (privateVectors := privateVectors)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls"] := args then
-    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (privateProductResults := privateProductResults)
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (privateProductResults := privateProductResults) (privateVectors := privateVectors)
   let [moduleText, rootText, output, certificate, reference] := args
     | throw (IO.userError "usage: ExportAeneasScalar.lean MODULE ROOT OUTPUT.json CERTIFICATE.lean BYTE_REFERENCE")
   unless validName moduleText && validName rootText do throw (IO.userError "invalid module/declaration callee")
