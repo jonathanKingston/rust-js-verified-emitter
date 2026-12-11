@@ -127,3 +127,49 @@ ASTs remain artifact-specific; the compiler interfaces do not assume counter
 names or parameter positions. The existing Core certificate explicitly unfolds
 the shared parser in its character-list bridge. See [shared units and remaining
 proof obligations](emitter/SHARED-UNITS.md) for the precise scope.
+
+## Scanner JavaScript translation validation
+
+`proof/JsLoops.lean` extends the same approach to the structured-loop subset the
+default emitter prints for the Markdown scanner. Its fail-closed, line-oriented
+parser accepts labelled `while` loops, labelled and plain `continue`, `break`,
+`switch` with literal cases and a default, `if`/`else`, `let` declarations,
+typed-array `length` and integer indexing, `<` and `===` on numbers, `+=` with a
+literal and the checked-add import. Its interpreter gives `switch` JavaScript's
+fall-through semantics, matches `continue` labels against the enclosing loop and
+evaluates the loop test before every iteration. Reading an undeclared local or
+any value outside the modeled shapes is stuck rather than coerced. Numbers are
+exact naturals, and `+=` at or above `2^53` is stuck.
+
+`proof/ScannerJs.lean` fixes the accepted preamble (the import and the
+`$bytes`/`$u32` guards) and one reference AST for `dist/scanner.mjs`. As for the
+counter, the reference AST is **not assumed correct**. `expected_scan` executes it
+symbolically for every byte list of length at most `u32::MAX` and every `u32`
+phase and heading count. The result equals `scanBytes`, a byte-at-a-time state
+machine, and heading-count overflow is a thrown exception. Execution uses fuel,
+and any fuel of at least `10 * length + 20` gives that result. The loop proof is
+an induction on the remaining bytes, with one lemma for a single iteration.
+
+`proof/ValidateScannerMain.lean` writes `proof/generated/ScannerArtifact.lean`,
+which the build checks with the kernel:
+
+- `ScannerArtifact.bytes_match` and `characters_match` tie the embedded text to
+  the independently read `dist/scanner.mjs`.
+- `ScannerArtifact.parses`: the exact text parses to the reference AST.
+- `ScannerArtifact.scan_implements_spec`: calling the parsed `scan` export
+  computes `scanBytes`, or throws on overflow.
+
+`tools/test_scanner_validation.py` checks that 22 mutations are rejected. They
+change the loop bound and label, the indexed local, the offset increment, a case
+label, a `continue` or a `break` (changing fall-through), strict equality, the
+checked add, the phase reset, the byte guard, the import, the export and the
+returned fields. Malformed numerals, a missing semicolon, an undeclared local, an
+extra statement, `return` followed by a newline, trailing code, a duplicated module
+and truncation are also rejected. The kernel also rejects a forged parse certificate.
+
+This certificate covers the shipped scanner text, not the emitter's general loop
+lowering or its readability rewrites. The same JavaScript assumptions as the
+counter apply. In addition, the chunk is a genuine `Uint8Array` whose length and
+contents are stable during the call, and `addU32` implements checked addition
+(see [EMISSION-PROOF.md](EMISSION-PROOF.md)). `scanBytes` is a Lean definition.
+Connecting it to the Aeneas model of `src/scanner.rs` is the next step.

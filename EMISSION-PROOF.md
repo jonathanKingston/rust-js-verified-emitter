@@ -94,8 +94,10 @@ checked against the Rust bindings during the build. Both modules are tested
 against BigInt for the same 49 operand pairs, including overflow.
 
 The scanner's guard recovery and adjacent comparison forwarding are conservative
-Rust-emitter transformations outside the Lean theorems. They do not extend the
-formal guarantee to emitted scanner control flow. Their syntactic preconditions,
+Rust-emitter transformations outside the Lean theorems. The general rewrites are
+not proved. The scanner text they produce is translation validated instead: a
+Lean certificate parses the shipped module and proves its loop computes the
+scanner's byte-level state machine (see TRANSLATION-VALIDATION.md). Their syntactic preconditions,
 stable typed-array contract and differential/order regression checks are described
 in SCANNER.md. The same scanner LLBC still feeds both direct JavaScript emission
 and Aeneas; ScannerBounds.lean and all existing proof checks remain unchanged.
