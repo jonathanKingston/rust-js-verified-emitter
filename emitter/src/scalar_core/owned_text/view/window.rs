@@ -21,6 +21,11 @@ impl Analyzer<'_, '_> {
             receiver,
             receiver_dead: false,
             views: Vec::new(),
+            readonly_field: self
+                .plan
+                .readonly_field
+                .as_ref()
+                .is_some_and(|sites| sites.receiver == receiver),
         };
         let mut uses = Uses::default();
         self.add_view(&mut scope, &mut uses, view, place, Origin::Owner)?;
@@ -103,6 +108,10 @@ impl Analyzer<'_, '_> {
                         view.state = ViewState::Retired;
                     }
                 }
+                l::StatementKind::Borrowck(l::Borrowck::FakeRead(place))
+                    if scope.readonly_field
+                        && matches!(place.kind, l::PlaceKind::Local(id) if !scope.protects(id)) => {
+                }
                 l::StatementKind::Borrowck(l::Borrowck::FakeRead(place)) => {
                     scope.use_view(uses, place, 1)?;
                 }
@@ -117,9 +126,17 @@ impl Analyzer<'_, '_> {
                         return Err("String view reborrow does not preserve its source".into());
                     }
                     self.add_view(scope, uses, alias, dest, origin)?;
+                    if scope.readonly_field {
+                        self.plan
+                            .readonly_field
+                            .as_mut()
+                            .expect("registered field view")
+                            .aliases
+                            .insert(alias);
+                    }
                 }
                 l::StatementKind::Assign(dest, l::Rvalue::Use(l::Operand::Copy(input, _), _))
-                    if scope.view_base(input) =>
+                    if !scope.readonly_field && scope.view_base(input) =>
                 {
                     let origin = scope.use_view(uses, input, 1)?.origin;
                     let alias = self.fresh_ref(dest, &statements[..pos])?;
@@ -151,6 +168,9 @@ impl Analyzer<'_, '_> {
                     if matches!(&choice.data.scrutinee, l::Scrutinee::Value(value)
                         if self.scalar_read(scope, value)) =>
                 {
+                    if scope.readonly_field {
+                        crate::scalar_core::switch_plan::validate(choice, core_ir::Type::Bool)?;
+                    }
                     uses.control_flow = true;
                     if !self.window_switch(choice, scope, uses)? {
                         return Ok(Transition::Terminated);
@@ -161,6 +181,17 @@ impl Analyzer<'_, '_> {
                 | l::StatementKind::Continue(_)
                     if scope.receiver_dead =>
                 {
+                    if scope.readonly_field
+                        && (!matches!(statement.kind, l::StatementKind::Return)
+                            || scope
+                                .views
+                                .iter()
+                                .any(|view| view.state != ViewState::Retired))
+                    {
+                        return Err(
+                            "private String view requires all loans retired on return".into()
+                        );
+                    }
                     return Ok(Transition::Terminated);
                 }
                 _ => return Err("String view must be consumed in its local readonly scope".into()),
@@ -176,7 +207,7 @@ impl Analyzer<'_, '_> {
                 // Across a conditional, unused storage can remain after the
                 // last Rust reference access. All raw place uses must already
                 // belong to this witness before ordinary lowering takes over.
-                if uses.control_flow && uses.complete() {
+                if !scope.readonly_field && uses.control_flow && uses.complete() {
                     return Ok(Transition::Complete);
                 }
             }
@@ -233,6 +264,9 @@ impl Analyzer<'_, '_> {
         scope: &mut Window<'window>,
         uses: &mut Uses,
     ) -> Result<()> {
+        if scope.readonly_field {
+            return self.consume_readonly_field(call, scope, uses);
+        }
         if self.host_comparison(scope) == Some(host_window::target(call)) {
             return self.compare_host_text(call, scope, uses);
         }
@@ -280,6 +314,41 @@ impl Analyzer<'_, '_> {
             self.add_view(scope, uses, alias, &call.dest, origin)?;
         }
         Ok(())
+    }
+
+    fn consume_readonly_field(
+        &self,
+        call: &l::CallStatement,
+        scope: &mut Window<'_>,
+        uses: &mut Uses,
+    ) -> Result<()> {
+        if !matches!(call.dest.kind, l::PlaceKind::Local(id) if !scope.protects(id))
+            || matches!(call.dest.ty.get(), l::Type::Ref(..))
+        {
+            return Err(
+                "private String window call can neither return a reference nor replace its owner"
+                    .into(),
+            );
+        }
+        let mut text = Vec::new();
+        for (slot, argument) in call.call.args.iter().enumerate() {
+            match argument {
+                l::Operand::Move(place) if scope.view_base(place) => {
+                    scope.use_view(uses, place, 1)?.state = ViewState::Moved;
+                    text.push(slot);
+                }
+                l::Operand::Move(place) | l::Operand::Copy(place, _)
+                    if local_base(place).is_some_and(|id| scope.protects(id)) =>
+                {
+                    return Err(
+                        "private String window call cannot pass its owner or bypass the view"
+                            .into(),
+                    );
+                }
+                _ => {}
+            }
+        }
+        self.readonly_field_call(call, &text)
     }
 
     fn host_comparison(&self, scope: &Window<'_>) -> Option<l::Id> {
@@ -337,6 +406,34 @@ impl Analyzer<'_, '_> {
             }
             l::Rvalue::Ref(borrow) if matches!(borrow.place.kind, l::PlaceKind::Global(_)) => {
                 promoted_str::literal(borrow, self.records).is_ok()
+            }
+            l::Rvalue::Aggregate(l::Aggregate::Adt(adt, None, None), values)
+                if scope.readonly_field =>
+            {
+                values.is_empty()
+                    && crate::scalar_core::unit_adt(adt)
+                    && matches!(self.records.ty(dest.ty.get()), Ok(core_ir::Type::Unit))
+            }
+            l::Rvalue::Ref(borrow) if scope.readonly_field => {
+                local_base(&borrow.place).is_some_and(|id| !scope.protects(id))
+                    && (promoted_str::reborrow(borrow).is_ok()
+                        || (matches!(borrow.kind, l::BorrowKind::Shared)
+                            && matches!(
+                                &borrow.place.kind,
+                                l::PlaceKind::Local(_)
+                                    | l::PlaceKind::Projection(_, l::Projection::Deref)
+                            )
+                            && matches!(
+                                self.records.ty(borrow.place.ty.get()),
+                                Ok(core_ir::Type::Record(_))
+                            )
+                            && crate::llbc_storage_plan::validate_unit_metadata(borrow).is_ok()))
+                    && local_place_occurrences(&borrow.ptr_metadata, scope.owner) == 0
+                    && local_place_occurrences(&borrow.ptr_metadata, scope.receiver) == 0
+                    && scope
+                        .views
+                        .iter()
+                        .all(|view| local_place_occurrences(&borrow.ptr_metadata, view.id) == 0)
             }
             l::Rvalue::Aggregate(l::Aggregate::Adt(adt, Some(variant), None), values)
                 if self.host_comparison(scope).is_some() =>
@@ -454,6 +551,7 @@ struct Window<'a> {
     receiver: l::Id,
     receiver_dead: bool,
     views: Vec<View<'a>>,
+    readonly_field: bool,
 }
 
 impl<'window> Window<'window> {

@@ -65,6 +65,7 @@ pub(crate) struct RecordContext<'source> {
     pub byte_intrinsics: byte_slices::Intrinsics,
     pub owned_text: owned_text::Intrinsics,
     pub hosted_text: BTreeMap<l::Id, owned_text::host_window::Contract>,
+    pub readonly_field_text: BTreeMap<l::Id, owned_text::view::readonly_field::Contract<'source>>,
     pub literal_panic: literal_panic::Plan,
     pub vectors: vectors::Intrinsics,
     // Register only after the enclosing storage/ABI analysis establishes the
@@ -413,6 +414,18 @@ pub(crate) fn lower_raw(
             records,
             &vector_loans.index,
         )?)
+    } else if let Some(contract) = records.readonly_field_text.get(&decl.def_id) {
+        if records.wire_scope {
+            return Err("private String field cannot mix with wire storage".into());
+        }
+        contract.check_plan(&decl.body, storage_plan)?;
+        owned_text::view::Plan::build_for_readonly_field(
+            &body,
+            &decl.body,
+            records,
+            &vector_loans.index,
+            contract,
+        )?
     } else {
         owned_text::view::Plan::build(&body, &decl.body, records, &vector_loans.index)?
     };

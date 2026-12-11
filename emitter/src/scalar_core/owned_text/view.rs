@@ -1,5 +1,6 @@
 //! A short-lived shared String view with no escaping source loan.
 pub(crate) mod method;
+pub(crate) mod readonly_field;
 mod window;
 use super::{Intrinsics, Result, adt, l, parameters, signature, tag};
 use crate::scalar_core::{
@@ -90,6 +91,7 @@ fn owner(
     borrow: &l::Borrow,
     records: &RecordContext<'_>,
     indexed: &vectors::index::Plan,
+    readonly: Option<l::Id>,
 ) -> Result<l::Id> {
     if !matches!(borrow.kind, l::BorrowKind::Shared)
         || !records.owned_text.is_string(borrow.place.ty.get())
@@ -106,6 +108,9 @@ fn owner(
         }))})
     {
         return Err("String::as_str loan requires exact unit pointer metadata".into());
+    }
+    if let Some(owner) = readonly {
+        return Ok(owner);
     }
     match &borrow.place.kind {
         l::PlaceKind::Local(id) => Ok(*id),
@@ -135,6 +140,7 @@ fn owner(
 pub(crate) struct Plan {
     pub(crate) loans: BTreeSet<l::Id>,
     methods: BTreeSet<(l::Id, l::Id)>,
+    readonly_field: Option<readonly_field::Sites>,
     pub(super) host_comparisons: BTreeSet<*const l::CallStatement>,
 }
 
@@ -162,7 +168,7 @@ impl Plan {
         records: &RecordContext<'_>,
         indexed: &vectors::index::Plan,
     ) -> Result<Self> {
-        Self::build_with_comparison(body, raw, records, indexed, None)
+        Self::build_scoped(body, raw, records, indexed, None, None)
     }
 
     pub(super) fn build_for_host_text(
@@ -173,15 +179,26 @@ impl Plan {
         owner: l::Id,
         comparison: l::Id,
     ) -> Result<Self> {
-        Self::build_with_comparison(body, raw, records, indexed, Some((owner, comparison)))
+        Self::build_scoped(body, raw, records, indexed, Some((owner, comparison)), None)
     }
 
-    fn build_with_comparison(
+    pub(crate) fn build_for_readonly_field(
+        body: &l::StructuredBody,
+        raw: &Value,
+        records: &RecordContext<'_>,
+        indexed: &vectors::index::Plan,
+        contract: &readonly_field::Contract<'_>,
+    ) -> Result<Self> {
+        Self::build_scoped(body, raw, records, indexed, None, Some(contract))
+    }
+
+    fn build_scoped(
         body: &l::StructuredBody,
         raw: &Value,
         records: &RecordContext<'_>,
         indexed: &vectors::index::Plan,
         comparison: Option<(l::Id, l::Id)>,
+        readonly_field: Option<&readonly_field::Contract<'_>>,
     ) -> Result<Self> {
         let bound = raw["Structured"]["bound_body_regions"]
             .as_u64()
@@ -193,6 +210,7 @@ impl Plan {
             indexed,
             bound,
             comparison,
+            readonly_field,
             plan: Self::default(),
         };
         witness.walk(&body.body)?;
@@ -207,6 +225,7 @@ struct Analyzer<'a, 'source> {
     indexed: &'a vectors::index::Plan,
     bound: u64,
     comparison: Option<(l::Id, l::Id)>,
+    readonly_field: Option<&'a readonly_field::Contract<'a>>,
     plan: Plan,
 }
 
@@ -266,7 +285,15 @@ impl Analyzer<'_, '_> {
         dest: &l::Place,
         borrow: &l::Borrow,
     ) -> Result<()> {
-        let owner = owner(borrow, self.records, self.indexed)?;
+        let readonly = self
+            .readonly_field
+            .filter(|contract| contract.matches_field(&borrow.place, self.body, self.bound));
+        let owner = owner(
+            borrow,
+            self.records,
+            self.indexed,
+            readonly.map(|r| r.owner.parameter),
+        )?;
         let receiver = self.fresh_ref(dest, &statements[..index])?;
         if owner == receiver
             || !matches!(shared_ref(dest.ty.get()), Some((_, adt)) if matches!(borrow.place.ty.get(), l::Type::Adt(source) if adt == source))
@@ -297,6 +324,17 @@ impl Analyzer<'_, '_> {
         let view = self.fresh_ref(&call.dest, &statements[..index])?;
         if view == receiver || view == owner {
             return Err("String::as_str result must be a distinct local".into());
+        }
+        if readonly.is_some() {
+            if self.plan.readonly_field.is_some() {
+                return Err("private String scope requires one original field view".into());
+            }
+            self.readonly_field_unwind(call)?;
+            self.plan.readonly_field = Some(readonly_field::Sites {
+                receiver,
+                carrier: view,
+                ..Default::default()
+            });
         }
         self.check_window(statements, index + 2, owner, receiver, view, &call.dest)
     }
