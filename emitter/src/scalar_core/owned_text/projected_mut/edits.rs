@@ -6,6 +6,7 @@ use std::{collections::BTreeMap, ptr};
 
 pub(crate) mod begin;
 pub(crate) mod finish;
+pub(crate) mod keyboard;
 
 const SOURCE: &str = "editing requires its original closed call, branch and store schedule";
 const CLEANUP: &str = "editing requires its original scope and unwind order";
