@@ -3,7 +3,9 @@
 //! private kernels require their caller to supply admission.
 mod byte_bounds;
 mod host_imports;
-pub use host_imports::{CheckedWireImport, HostImport, WireFieldTarget};
+pub use host_imports::{
+    CheckedOwnedRecordImport, CheckedWireImport, CheckedWireTargets, HostImport, WireFieldTarget,
+};
 mod record_storage;
 mod text;
 mod unsigned;
@@ -203,6 +205,7 @@ pub fn lower_scalar_private(
                 entries: BTreeMap::new(),
                 wire: false,
             },
+            record_objects: &[],
             copies: None,
         },
     )?;
@@ -220,6 +223,7 @@ struct ScalarTables<'a> {
     records: &'a [RecordLayout],
     enums: &'a [EnumLayout],
     host_symbols: &'a host_imports::Targets,
+    record_objects: &'a [Symbol],
     copies: Option<&'a [Symbol]>,
 }
 
@@ -235,6 +239,7 @@ fn scalar_into(
         records,
         enums,
         host_symbols,
+        record_objects,
         copies,
     } = tables;
     let ir = function.ir();
@@ -536,6 +541,22 @@ fn scalar_into(
                             .map(|value| Expr::local(&vars[value]))
                             .collect(),
                     ),
+                    host_imports::Target::OwnedRecordImport(symbol) => Expr::call(
+                        Expr::local(symbol),
+                        arguments
+                            .iter()
+                            .map(|value| {
+                                let local = Expr::local(&vars[value]);
+                                match function.value_type(BlockId(index), *value) {
+                                    Some(Type::Record(record)) => Expr::call(
+                                        Expr::local(&record_objects[record.0]),
+                                        vec![local],
+                                    ),
+                                    _ => local,
+                                }
+                            })
+                            .collect(),
+                    ),
                     host_imports::Target::Field(field) => {
                         Expr::schema_field_read(&vars[&arguments[0]], field)
                     }
@@ -793,7 +814,7 @@ pub fn lower_unit_with_host_imports(
     unit: &core_ir::CompilationUnit,
     imports: &[HostImport<'_>],
 ) -> Result<GeneratedModule, LoweringError> {
-    lower_with_targets(unit, imports, &[], &[], false)
+    lower_unit_with_checked_host_targets(unit, imports, &[], None)
 }
 
 /// Explicit private lazy-wire target mode. Producer modules are authorized by
@@ -806,15 +827,25 @@ pub fn lower_unit_with_wire_targets(
     wire_imports: &[CheckedWireImport<'_>],
     fields: &[WireFieldTarget],
 ) -> Result<GeneratedModule, LoweringError> {
-    lower_with_targets(unit, imports, wire_imports, fields, true)
+    lower_unit_with_checked_host_targets(
+        unit,
+        imports,
+        &[],
+        Some(CheckedWireTargets {
+            imports: wire_imports,
+            fields,
+        }),
+    )
 }
 
-fn lower_with_targets(
+/// Lower calls to explicitly authorized checked exports. Owned record imports
+/// receive fresh public objects and arrays, never the compiler's private
+/// storage. Structural results still require their own boundary contract.
+pub fn lower_unit_with_checked_host_targets(
     unit: &core_ir::CompilationUnit,
     imports: &[HostImport<'_>],
-    wire_imports: &[CheckedWireImport<'_>],
-    fields: &[WireFieldTarget],
-    wire: bool,
+    owned_imports: &[CheckedOwnedRecordImport<'_>],
+    wire: Option<CheckedWireTargets<'_>>,
 ) -> Result<GeneratedModule, LoweringError> {
     let core_ir::Boundary::CheckedRustScalars = unit.boundary();
     if unit.exports().iter().any(|export| {
@@ -844,7 +875,7 @@ fn lower_with_targets(
             })
     });
     let mut m = ModuleBuilder::new();
-    let host_symbols = host_imports::bind(&mut m, unit, imports, wire_imports, fields, wire)?;
+    let host_symbols = host_imports::bind(&mut m, unit, imports, owned_imports, wire)?;
     let mut decls = vec![];
     let check_u32 = m.symbol("checkU32")?;
     let u = m.symbol("value")?;
@@ -1013,6 +1044,7 @@ fn lower_with_targets(
         records: unit.records(),
         enums: unit.enums(),
         host_symbols: &host_symbols,
+        record_objects: &conversions,
         copies: copies.as_deref(),
     };
     let entries = if has_calls {
