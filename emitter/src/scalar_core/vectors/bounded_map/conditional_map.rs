@@ -23,6 +23,9 @@ pub(crate) struct Conditional {
     pub(crate) clone_target: l::Id,
     pub(crate) append: Site,
     pub(crate) increment: Site,
+    pub(crate) terminal_move: Site,
+    pub(crate) result: Site,
+    pub(crate) cases: Vec<(u32, usize)>,
     pub(crate) drop_moved: Site,
     pub(crate) drop_output: Site,
 }
@@ -138,7 +141,7 @@ pub(crate) fn check(
     )?;
     let (selection, show, _) = copy(*read_show)?;
     require(selection["ty"] == bool_type())?;
-    check_selector(*select, selector, flag, show, adt, enums)?;
+    let cases = check_selector(*select, selector, flag, show, adt, enums)?;
 
     let (when_selected, reject_row) = bool_switch(*conditional_append, selection)?;
     require(array(&reject_row["statements"])?.is_empty())?;
@@ -251,6 +254,9 @@ pub(crate) fn check(
         clone_target,
         append: site(append)?,
         increment: site(*increment)?,
+        terminal_move: site(*move_vec)?,
+        result: site(*finish)?,
+        cases,
         drop_moved: site(*drop_moved)?,
         drop_output: site(*drop_vec)?,
     })
@@ -317,7 +323,7 @@ fn check_selector(
     show: &Value,
     adt: &l::Adt,
     enums: &mut Enums,
-) -> Result<()> {
+) -> Result<Vec<(u32, usize)>> {
     let switch = &kind(row)["Switch"];
     let data = &switch["data"];
     let branches = array(&switch["branches"])?;
@@ -333,6 +339,7 @@ fn check_selector(
     let known = &enums.layouts[enum_id.0].discriminants;
     let mut seen_tags = BTreeSet::new();
     let mut seen_branches = BTreeSet::new();
+    let mut cases = Vec::new();
     for criterion in criteria {
         let [constant, branch] = array(criterion)? else {
             return Err(FLOW.into());
@@ -341,12 +348,14 @@ fn check_selector(
         let [tagged, variant] = array(&constant["kind"]["Discriminant"])? else {
             return Err(FLOW.into());
         };
+        let tag = enums.constructor_tag(adt, id(variant)?)?;
         require(
             u32_type(&constant["ty"])
                 && *tagged == selector["ty"]["Untagged"]["Adt"]
-                && seen_tags.insert(enums.constructor_tag(adt, id(variant)?)?)
+                && seen_tags.insert(tag)
                 && seen_branches.insert(id(branch)?),
         )?;
+        cases.push((tag, id(branch)?));
         let branch = branches.get(id(branch)?).ok_or(FLOW)?;
         let steps = activity(branch)?;
         match steps.as_slice() {
@@ -378,7 +387,8 @@ fn check_selector(
             _ => return Err(FLOW.into()),
         }
     }
-    require(seen_tags.len() == known.len() && known.iter().all(|tag| seen_tags.contains(tag)))
+    require(seen_tags.len() == known.len() && known.iter().all(|tag| seen_tags.contains(tag)))?;
+    Ok(cases)
 }
 
 // Accept one exact readonly record projection and standard text clone.

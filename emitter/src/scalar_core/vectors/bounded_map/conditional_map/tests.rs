@@ -39,6 +39,11 @@ fn context<'a>(source: &'a l::Source, decl: &l::Declaration) -> RecordContext<'a
         enums: Enums::identify(source),
         vectors: Intrinsics::identify(source).unwrap(),
         owned_text: owned_text::Intrinsics::identify(source).unwrap(),
+        option_drops: crate::scalar_core::optional_drops::Intrinsics::identify(
+            source,
+            l::option_schema::identify(source).unwrap(),
+        )
+        .unwrap(),
         shared_profile: Some(source.translated.pointer_width().unwrap()),
         ..RecordContext::default()
     };
@@ -81,13 +86,20 @@ fn run(path: &Path, exact: bool) {
     let bytes = fs::read(path).unwrap();
     let source: l::Source = serde_json::from_slice(&bytes).unwrap();
     let declaration = find(&source);
-    let ctx = context(&source, declaration);
+    let mut ctx = context(&source, declaration);
     let baseline = crate::scalar_core::lower_raw(declaration, &BTreeMap::new(), &ctx)
         .err()
         .expect("current standalone producer must still require the checked path");
     if exact {
         assert_eq!(baseline, "Vec::len cleanup termination mismatch");
     }
+    let enrolled =
+        super::super::observations::ConditionalObservation::certify(&source, declaration, &ctx)
+            .unwrap();
+    ctx.conditional_vec_producers
+        .insert(declaration.def_id, enrolled);
+    let compiled = crate::scalar_core::lower_raw(declaration, &BTreeMap::new(), &ctx).unwrap();
+    run_generated(&source, ctx, compiled, exact);
     let witness = certify(&source, declaration).unwrap();
     assert_eq!(witness.premise.maximum_length, u32::MAX);
     if exact {
@@ -188,4 +200,173 @@ fn original_conditional_producer_has_closed_source_witness() {
     for target in ["host.llbc", "wasm32.llbc"] {
         run(&Path::new(&fresh).join(target), false);
     }
+}
+
+const ROWS: [(u32, bool, &str); 4] = [
+    (19, true, "🚀"),
+    (2, false, ""),
+    (13, false, "a\0b"),
+    (3, true, "x\ny"),
+];
+const TASK: c::RecordId = c::RecordId(0);
+const MODEL: c::RecordId = c::RecordId(1);
+const PAGE: c::RecordId = c::RecordId(2);
+
+fn word(value: u32) -> c::Value {
+    c::Value::UInt {
+        ty: c::UInt::U32,
+        value: value.into(),
+    }
+}
+
+fn harness(rows: &[(u32, bool, &str)], layout: c::EnumId, tag: u32) -> c::Function {
+    use c::Operation::*;
+    let mut instructions = Vec::new();
+    let mut emit = |operation| {
+        let result = c::ValueId(instructions.len());
+        instructions.push(c::Instruction { result, operation });
+        result
+    };
+    let mut input = emit(VectorEmpty(c::VectorElement::Record(TASK)));
+    for &(id, done, title) in rows {
+        let id = emit(Literal(word(id)));
+        let done = emit(Literal(c::Value::Bool(done)));
+        let title = emit(Literal(c::Value::Str(title.into())));
+        let title = emit(StringFromStr(title));
+        let row = emit(Record {
+            record: TASK,
+            fields: vec![id, done, title],
+        });
+        input = emit(VectorAppend {
+            vector: input,
+            value: row,
+        });
+    }
+    let next_id = emit(Literal(word(88)));
+    let filter = emit(EnumConstruct {
+        layout,
+        discriminant: tag,
+    });
+    let model = emit(Record {
+        record: MODEL,
+        fields: vec![input, next_id, filter],
+    });
+    let model = emit(RecordAllocate {
+        value: model,
+        access: c::RecordAccess::ReadOnly,
+    });
+    let page = emit(Call {
+        function: c::FunctionId(0),
+        arguments: vec![model],
+    });
+    c::Function {
+        parameters: vec![],
+        result: c::Type::Record(PAGE),
+        blocks: vec![c::Block {
+            parameters: vec![],
+            instructions,
+            terminator: c::Terminator::Return(page),
+        }],
+    }
+}
+
+fn run_generated(source: &l::Source, ctx: RecordContext<'_>, compiled: c::Function, exact: bool) {
+    let c::Type::Enum(layout) = ctx.layouts[MODEL.0].fields[2].ty else {
+        panic!("source fixture lacks its nominal selector");
+    };
+    let tags = if exact { [0, 1, 2] } else { [17, 7, 9000] };
+    let mut functions = vec![compiled];
+    let mut exports = vec![];
+    let mut expected = vec![];
+    for (role, tag) in tags.into_iter().enumerate() {
+        for length in [0, 1, ROWS.len()] {
+            let rows = &ROWS[..length];
+            let selected: Vec<_> = rows
+                .iter()
+                .filter(|(_, done, _)| match role {
+                    0 => true,
+                    1 => !done,
+                    _ => *done,
+                })
+                .collect();
+            let active = rows.iter().filter(|(_, done, _)| !done).count();
+            let model = c::Value::record(
+                PAGE,
+                vec![
+                    c::Value::vector(
+                        c::VectorElement::Record(TASK),
+                        selected
+                            .iter()
+                            .map(|(id, done, title)| {
+                                c::Value::record(
+                                    TASK,
+                                    vec![
+                                        word(*id),
+                                        c::Value::Bool(*done),
+                                        c::Value::String((*title).into()),
+                                    ],
+                                )
+                            })
+                            .collect(),
+                    ),
+                    word(u32::try_from(active).unwrap()),
+                    word(u32::try_from(length).unwrap()),
+                    c::Value::Enum {
+                        layout,
+                        discriminant: tag,
+                    },
+                ],
+            );
+            let name = format!("run_{role}_{length}");
+            let function = c::FunctionId(functions.len());
+            exports.push(c::Export {
+                name: name.clone(),
+                function,
+            });
+            functions.push(harness(rows, layout, tag));
+            let json = json!({
+                "rows":selected.iter().map(|(id,done,title)| json!({"id":id,"done":done,"title":title})).collect::<Vec<_>>(),
+                "active":active,"total":length,"filter":tag
+            });
+            expected.push((function, model, name, json));
+        }
+    }
+    let unit = c::CompilationUnit::validate_with_layouts(
+        functions,
+        exports,
+        c::Boundary::CheckedRustScalars,
+        source.translated.pointer_width().unwrap(),
+        ctx.layouts,
+        ctx.enums.layouts,
+    )
+    .unwrap();
+    for (function, model, _, _) in &expected {
+        assert_eq!(unit.execute(*function, &[], 2000), Ok(model.clone()));
+    }
+    let generated = backend_js::lower_unit(&unit).unwrap();
+    let expected: BTreeMap<_, _> = expected
+        .into_iter()
+        .map(|(_, _, name, value)| (name, value))
+        .collect();
+    let script = r#"
+        import assert from "node:assert/strict";
+        const module = await import("data:text/javascript," + encodeURIComponent(process.argv[1]));
+        const tests = JSON.parse(process.argv[2]);
+        for (const [name, result] of Object.entries(tests)) assert.deepEqual(module[name](), result);
+    "#;
+    let output = std::process::Command::new("node")
+        .args([
+            "--input-type=module",
+            "-e",
+            script,
+            generated.source(),
+            &serde_json::to_string(&expected).unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

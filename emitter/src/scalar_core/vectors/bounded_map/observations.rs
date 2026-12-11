@@ -25,6 +25,7 @@ pub(crate) struct Bound<'body> {
     pub(crate) input: Option<(l::Id, usize)>,
     pub(crate) owned_input: Option<(l::Id, usize)>,
     forward: Option<&'body l::Borrow>,
+    pub(crate) conditional: Option<ConditionalSites<'body>>,
 }
 
 pub(crate) struct Append<'body> {
@@ -44,40 +45,7 @@ impl<'source> Observations<'source> {
         let original = &declaration.body["Structured"];
         let step = &original["body"]["statements"][roles.traversal.position]["kind"]["Loop"];
         let append = &step["statements"][roles.append.position]["kind"]["Call"];
-        let element_drop = &append["on_unwind"]["statements"][0]["kind"]["Drop"];
-        let vector_drop = &append["on_unwind"]["statements"][1]["kind"]["Drop"];
-        let element = parsed_type(&element_drop["place"]["ty"])?;
-        let l::Type::Adt(element) = element.get() else {
-            return Err("private Vec observation requires a nominal output element".into());
-        };
-        let count = original["bound_body_regions"].as_u64().ok_or(SHAPE)?;
-        let releases = Releases::identify_records(source, records, &BTreeSet::from([element.id]));
-        if !releases.accepts(
-            element,
-            &element_drop["fn_ptr"],
-            &element_drop["kind"],
-            count,
-        )? {
-            return Err(
-                "private Vec observation requires allocation-only output element drop".into(),
-            );
-        }
-        // The source witness ties both earlier edges to this same owned local,
-        // exact canonical Vec glue and nested storage-end/terminate order.
-        // The standard Vec implementation must stay opaque; the only invoked
-        // element glue is the generated, allocation-only product above.
-        let vector_glue = id(&vector_drop["fn_ptr"]["kind"]["Fun"])?;
-        let mut declarations = source
-            .translated
-            .fun_decls
-            .iter()
-            .flatten()
-            .filter(|d| d.def_id == vector_glue);
-        if !matches!(declarations.next(), Some(d) if d.body == "Opaque")
-            || declarations.next().is_some()
-        {
-            return Err("private Vec observation requires opaque standard Vec drop glue".into());
-        }
+        checked_output_release(source, records, original, append)?;
         Ok(Self {
             original: &declaration.body,
             roles,
@@ -202,6 +170,7 @@ impl<'source> Observations<'source> {
                 loan: reservation_local,
             }),
             text_loan: Some(local(borrow(self.roles.title_loan.position)?.0)?),
+            conditional: None,
             moves: vec![
                 moved_field(statement(steps, self.roles.row)?)?,
                 source_move(statement(root, self.roles.terminal_move)?)?,
@@ -262,6 +231,10 @@ impl<'body> Bound<'body> {
     pub(crate) fn reborrow(&self, borrow: &l::Borrow) -> bool {
         self.reborrow
             .is_some_and(|original| ptr::eq(original, borrow))
+            || self
+                .conditional
+                .as_ref()
+                .is_some_and(|sites| ptr::eq(sites.clone_loan, borrow))
     }
 
     /// An independently checked direct output append is outside this read plan.
@@ -286,6 +259,207 @@ impl<'body> Bound<'body> {
 
     pub(crate) fn element(&self, id: l::Id) -> bool {
         self.element_locals.contains(&id)
+    }
+}
+
+fn checked_output_release(
+    source: &l::Source,
+    records: &RecordContext<'_>,
+    original: &Value,
+    append: &Value,
+) -> Result<()> {
+    let element_drop = &append["on_unwind"]["statements"][0]["kind"]["Drop"];
+    let vector_drop = &append["on_unwind"]["statements"][1]["kind"]["Drop"];
+    let element = parsed_type(&element_drop["place"]["ty"])?;
+    let l::Type::Adt(element) = element.get() else {
+        return Err("private Vec observation requires a nominal output element".into());
+    };
+    let count = original["bound_body_regions"].as_u64().ok_or(SHAPE)?;
+    let releases = Releases::identify_records(source, records, &BTreeSet::from([element.id]));
+    if !releases.accepts(
+        element,
+        &element_drop["fn_ptr"],
+        &element_drop["kind"],
+        count,
+    )? {
+        return Err("private Vec observation requires allocation-only output element drop".into());
+    }
+    // The source witness ties both earlier edges to this same owned local,
+    // exact canonical Vec glue and nested storage-end/terminate order.
+    // The standard Vec implementation must stay opaque; the only invoked
+    // element glue is the generated, allocation-only product above.
+    let vector_glue = id(&vector_drop["fn_ptr"]["kind"]["Fun"])?;
+    let mut declarations = source
+        .translated
+        .fun_decls
+        .iter()
+        .flatten()
+        .filter(|d| d.def_id == vector_glue);
+    if !matches!(declarations.next(), Some(d) if d.body == "Opaque")
+        || declarations.next().is_some()
+    {
+        return Err("private Vec observation requires opaque standard Vec drop glue".into());
+    }
+    Ok(())
+}
+
+// A separate enrollment path keeps the unconditional snapshot inventory
+// and projected/wire overloads independent of this traversal.
+pub(crate) struct ConditionalObservation<'source> {
+    original: &'source Value,
+    pub(crate) roles: conditional_map::Conditional,
+    width: core_ir::PointerWidth,
+}
+
+pub(crate) struct ConditionalSites<'body> {
+    pub(crate) mention: &'body l::Statement,
+    pub(crate) switch: &'body l::Switch,
+    pub(crate) clone_call: &'body l::CallStatement,
+    clone_loan: &'body l::Borrow,
+    pub(crate) cases: Vec<(u32, usize)>,
+}
+
+impl<'source> ConditionalObservation<'source> {
+    pub(crate) fn certify(
+        source: &'source l::Source,
+        declaration: &'source l::Declaration,
+        records: &RecordContext<'source>,
+    ) -> Result<Self> {
+        let roles = conditional_map::check(
+            source,
+            declaration,
+            &records.vectors,
+            &records.owned_text,
+            &mut crate::scalar_core::fieldless_enums::Enums::identify(source),
+        )?;
+        let original = &declaration.body["Structured"];
+        let steps =
+            &original["body"]["statements"][roles.traversal.position]["kind"]["Loop"]["statements"];
+        let append = &steps[roles.selection_switch.position]["kind"]["Switch"]["branches"][0]["statements"]
+            [roles.append.position]["kind"]["Call"];
+        checked_output_release(source, records, original, append)?;
+        Ok(Self {
+            original: &declaration.body,
+            roles,
+            width: source.translated.pointer_width()?,
+        })
+    }
+
+    pub(crate) fn pointer_width(&self) -> core_ir::PointerWidth {
+        self.width
+    }
+
+    pub(crate) fn bind<'body>(
+        &self,
+        body: &'body l::StructuredBody,
+        raw: &Value,
+    ) -> Result<Bound<'body>> {
+        if !ptr::eq(self.original, raw) {
+            return Err("conditional Vec producer requires its original checked body".into());
+        }
+        let roles = &self.roles;
+        let root = &body.body;
+        let l::StatementKind::Loop(steps) = &statement(root, roles.traversal)?.kind else {
+            return Err(SHAPE.into());
+        };
+        let l::StatementKind::Switch(selection) = &statement(steps, roles.selection_switch)?.kind
+        else {
+            return Err(SHAPE.into());
+        };
+        let l::StatementKind::Switch(switch) = &statement(steps, roles.enum_switch)?.kind else {
+            return Err(SHAPE.into());
+        };
+        let selected = selection.branches.first().ok_or(SHAPE)?;
+        let length = orig_call(steps, roles.length)?;
+        let index = orig_call(steps, roles.index)?;
+        let clone_call = orig_call(selected, roles.clone_call)?;
+        let append = orig_call(selected, roles.append)?;
+        let ((len_dest, len_borrow), (index_dest, index_borrow)) = (
+            orig_borrow(steps, roles.length_loan)?,
+            orig_borrow(steps, roles.index_loan)?,
+        );
+        let (alias, reborrow) = orig_borrow(steps, roles.element_loan)?;
+        let (res_dest, res_borrow) = orig_borrow(selected, roles.reservation)?;
+        let (clone_dest, clone_loan) = orig_borrow(selected, roles.clone_loan)?;
+        let terminal = statement(root, roles.terminal_move)?;
+        let l::StatementKind::Assign(_, l::Rvalue::Use(output @ l::Operand::Move(_), _)) =
+            &terminal.kind
+        else {
+            return Err(FLOW.into());
+        };
+        let l::StatementKind::Assign(_, l::Rvalue::Aggregate(_, fields)) =
+            &statement(root, roles.result)?.kind
+        else {
+            return Err(FLOW.into());
+        };
+        let moved = fields.first().ok_or(FLOW)?;
+        Ok(Bound {
+            vector_loans: BTreeSet::from([typed_local(len_dest)?, typed_local(index_dest)?]),
+            element_locals: BTreeSet::from([
+                typed_local(&index.dest)?,
+                typed_local(alias)?,
+                typed_local(clone_dest)?,
+            ]),
+            length: Some(length),
+            index: Some(index),
+            captures: Some([len_borrow, index_borrow]),
+            reborrow: Some(reborrow),
+            append: Some(Append {
+                reservation: statement(selected, roles.reservation)?,
+                receiver: res_borrow,
+                call: append,
+                loan: typed_local(res_dest)?,
+            }),
+            moves: vec![output, moved],
+            quiet_calls: vec![
+                orig_call(root, roles.initializer)?,
+                length,
+                index,
+                clone_call,
+                append,
+            ],
+            vacated_drops: vec![
+                statement(root, roles.drop_moved)?,
+                statement(root, roles.drop_output)?,
+            ],
+            input: Some((roles.premise.input_parameter, roles.premise.input_field)),
+            conditional: Some(ConditionalSites {
+                mention: statement(steps, roles.enum_mention)?,
+                switch,
+                clone_call,
+                clone_loan,
+                cases: roles.cases.clone(),
+            }),
+            ..Bound::default()
+        })
+    }
+}
+
+fn statement(block: &l::Block, site: Site) -> Result<&l::Statement> {
+    block
+        .statements
+        .get(site.position)
+        .ok_or_else(|| SHAPE.into())
+}
+
+fn orig_call(block: &l::Block, site: Site) -> Result<&l::CallStatement> {
+    match &statement(block, site)?.kind {
+        l::StatementKind::Call(call) => Ok(call),
+        _ => Err(SHAPE.into()),
+    }
+}
+
+fn orig_borrow(block: &l::Block, site: Site) -> Result<(&l::Place, &l::Borrow)> {
+    match &statement(block, site)?.kind {
+        l::StatementKind::Assign(dest, l::Rvalue::Ref(borrow)) => Ok((dest, borrow)),
+        _ => Err(SHAPE.into()),
+    }
+}
+
+fn typed_local(place: &l::Place) -> Result<l::Id> {
+    match place.kind {
+        l::PlaceKind::Local(id) => Ok(id),
+        _ => Err(FLOW.into()),
     }
 }
 

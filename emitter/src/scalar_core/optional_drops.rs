@@ -178,6 +178,8 @@ pub(crate) struct Plan {
     calls: BTreeSet<*const l::CallStatement>,
     drops: BTreeSet<*const l::Statement>,
     host_text_targets: BTreeMap<*const l::CallStatement, l::Id>,
+    traversal_mention: Option<*const l::Statement>,
+    traversal_clone: Option<*const l::CallStatement>,
 }
 
 type Empty<'a> = BTreeMap<l::Id, &'a l::Adt>;
@@ -250,6 +252,18 @@ impl Plan {
                 .iter()
                 .map(|&statement| ptr::from_ref(statement)),
         );
+        if let Some(sites) = &bound.conditional {
+            self.traversal_mention = Some(ptr::from_ref(sites.mention));
+            self.traversal_clone = Some(ptr::from_ref(sites.clone_call));
+        }
+    }
+
+    pub(super) fn traversal_mention(&self, statement: &l::Statement) -> bool {
+        self.traversal_mention == Some(ptr::from_ref(statement))
+    }
+
+    pub(super) fn traversal_clone(&self, call: &l::CallStatement) -> bool {
+        self.traversal_clone == Some(ptr::from_ref(call))
     }
 
     pub(crate) fn bind_host_text(

@@ -93,7 +93,9 @@ impl<'a> Graph<'a> {
             }
             l::StatementKind::Switch(switch) => {
                 let next = self.sequence(&statements[position + 1..], after, loops, lower)?;
-                if matches!(switch.data.scrutinee, l::Scrutinee::Discriminant(_)) {
+                if matches!(switch.data.scrutinee, l::Scrutinee::Discriminant(_))
+                    && lower.private_enum_sites(switch).is_none()
+                {
                     let plan = lower.optional_match(switch)?;
                     let (payload, payload_type) = plan.payload;
                     let retired = match payload_type {
@@ -442,10 +444,7 @@ pub(super) fn lower(
                 }
             }
             End::Switch(switch, targets) => {
-                let l::Scrutinee::Value(operand) = &switch.data.scrutinee else {
-                    return Err("scalar Core refuses discriminant switch".into());
-                };
-                let (subject, ty) = lower.operand(operand, &env, &mut instructions)?;
+                let (subject, ty) = lower.switch_subject(switch, &env, &mut instructions)?;
                 let edges = targets
                     .iter()
                     .map(|&target| edge(target, EdgeTransfer::default()))
@@ -471,7 +470,18 @@ fn switch_end(
     instructions: &mut Vec<c::Instruction>,
     edges: &[c::Edge],
 ) -> Result<c::Terminator> {
-    let (kind, cases, fallback) = match switch_plan::validate(switch, ty)? {
+    let plan = if let Some(sites) = lower.private_enum_sites(switch) {
+        let mut cases = sites.cases.clone();
+        let (_, fallback) = cases.pop().ok_or("private enum has no checked cases")?;
+        switch_plan::SwitchPlan::Unsigned {
+            kind: c::UInt::U32,
+            cases,
+            fallback,
+        }
+    } else {
+        switch_plan::validate(switch, ty)?
+    };
+    let (kind, cases, fallback) = match plan {
         switch_plan::SwitchPlan::Bool(arms) => {
             return Ok(c::Terminator::Branch {
                 condition: subject,
