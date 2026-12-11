@@ -793,7 +793,7 @@ JS
             llbc_unit::external::model_append:: llbc_unit::external::render:: llbc_unit::external::render_header:: \
             llbc_unit::external::route:: llbc_unit::external::snapshot:: llbc_unit::external::submit:: \
             llbc_unit::external::change_click:: llbc_unit::external::edits:: \
-            llbc_unit::external::model_edit:: \
+            external_core::model_edit:: \
             original_indexed_removal_matches_standalone_legacy_traces \
             actual_removal_at_a_live_cursor_binds_all_three_captures_and_both_cursor_paths \
             original_change_and_click_preserve_selector_priority_and_live_capture_order

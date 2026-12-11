@@ -13,7 +13,7 @@ mod edits;
 mod event_source;
 use crate::external_core::indexed_removal;
 mod model_append;
-mod model_edit;
+use crate::external_core::model_edit;
 mod owned_args;
 mod reconcile;
 mod render;

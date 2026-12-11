@@ -5,6 +5,7 @@ mod apply;
 mod bool_map;
 mod dispatch;
 pub(crate) mod indexed_removal;
+pub(crate) mod model_edit;
 pub(crate) mod snapshot;
 pub(crate) use apply::{ApplyLayout, lower_live_apply};
 pub(crate) use bool_map::{BoolMapLayout, lower_conditional_bool_map};
