@@ -15,6 +15,7 @@ inductive Scalar where
   | string
   | vector (element : VectorElement)
   | enumeration (id : Nat)
+  | optionalU32
   deriving Repr, Inhabited, BEq
 inductive Value where
   | unit (value : Unit)
@@ -28,6 +29,7 @@ inductive Value where
   | string (value : String)
   | vector (element : VectorElement) (values : List Value)
   | enumeration (id : Nat) (tag : U32)
+  | optionalU32 (value : Option U32)
 
 -- Immutable value view only: no pointer/capacity/element-alias information is
 -- erased from an admitted mutation, because no vector mutation is admitted.
@@ -59,6 +61,8 @@ inductive ScalarExpr where
   | byteSliceLength (slice : ScalarExpr)
   | vectorEmpty (element : VectorElement)
   | enumLiteral (id : Nat) (tag : Fin 4294967296)
+  | optionalU32None
+  | optionalU32Some (value : ScalarExpr)
   deriving Repr
 inductive Condition where
   | atom (value : ScalarExpr)
@@ -119,6 +123,10 @@ def evalExpr (params locals : List Value) : ScalarExpr → Option Value
   | .unit => some (.unit ())
   | .vectorEmpty element => some (.vector element [])
   | .enumLiteral id tag => some (.enumeration id (U32.ofNatCore tag.val tag.isLt))
+  | .optionalU32None => some (.optionalU32 none)
+  | .optionalU32Some value => match evalExpr params locals value with
+      | some (.uint payload) => some (.optionalU32 (some payload))
+      | _ => none
   | .param i => params[i]?
   | .local i => locals[i]?
   | .literal v => some (.uint (U32.ofNatCore v.val v.isLt))
@@ -234,6 +242,7 @@ def encodeScalar : Scalar → String
   | .record id => "{\"record\":" ++ toString id ++ "}"
   | .vector element => "{\"vector\":" ++ encodeVectorElement element ++ "}"
   | .enumeration id => "{\"enum\":" ++ toString id ++ "}"
+  | .optionalU32 => "\"optional_u32\""
 
 
 -- Untrusted executable encoder. The pinned Lean compiler cannot generate native
@@ -259,6 +268,8 @@ def encodeExprRuntime : ScalarExpr → String
   | .byteSliceLength slice => "[\"byte_slice_len\"," ++ encodeExprRuntime slice ++ "]"
   | .vectorEmpty element => "[\"vector_empty\"," ++ encodeVectorElement element ++ "]"
   | .enumLiteral id tag => "[\"enum_literal\"," ++ toString id ++ "," ++ toString tag.val ++ "]"
+  | .optionalU32None => "[\"optional_u32_none\"]"
+  | .optionalU32Some value => "[\"optional_u32_some\"," ++ encodeExprRuntime value ++ "]"
 
 -- Use the nested kernel recursor explicitly. Well-founded encoding through
 -- List.map changes definitional reduction and breaks existing rfl byte witnesses.
@@ -284,6 +295,8 @@ def encodeExpr : ScalarExpr → String :=
     (fun _ slice => "[\"byte_slice_len\"," ++ slice ++ "]")
     (fun element => "[\"vector_empty\"," ++ encodeVectorElement element ++ "]")
     (fun id tag => "[\"enum_literal\"," ++ toString id ++ "," ++ toString tag.val ++ "]")
+    "[\"optional_u32_none\"]"
+    (fun _ value => "[\"optional_u32_some\"," ++ value ++ "]")
     [] (fun _ _ value rest => value :: rest)
 
 def encodeCondition : Condition → String

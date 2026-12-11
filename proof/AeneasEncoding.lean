@@ -9,6 +9,10 @@ namespace AeneasScalar
 theorem encodeExpr_enumLiteral_bytes (id : Nat) (tag : Fin 4294967296) :
     encodeExpr (.enumLiteral id tag) = "[\"enum_literal\"," ++ toString id ++ "," ++ toString tag.val ++ "]" := rfl
 
+theorem encodeExpr_optionalU32Some_bytes (value : ScalarExpr) :
+    encodeExpr (.optionalU32Some value) =
+      "[\"optional_u32_some\"," ++ encodeExpr value ++ "]" := rfl
+
 theorem encodeExpr_vectorEmpty_bytes (element : VectorElement) :
     encodeExpr (.vectorEmpty element) = "[\"vector_empty\"," ++ encodeVectorElement element ++ "]" := rfl
 

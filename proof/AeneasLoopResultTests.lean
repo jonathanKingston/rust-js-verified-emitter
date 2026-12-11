@@ -31,6 +31,7 @@ theorem codec_sound (value : Value) (source : U32)
   | string _ => cases decoded
   | vector _ _ => cases decoded
   | enumeration _ _ => cases decoded
+  | optionalU32 _ => cases decoded
 
 def packState : U32 × U32 × U32 → List Value
   | (n, a, b) => [.uint n, .uint a, .uint b]

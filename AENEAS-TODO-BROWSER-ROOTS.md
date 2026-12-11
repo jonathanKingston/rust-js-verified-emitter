@@ -11,33 +11,44 @@ that has already imported `TodoDom`. Both drivers use the same exporter
 logic. The generated certificate still independently checks source, callee
 and exact JSON bytes.
 
-The ordinary and proof-only closed-call probes for `mount`, `on_event`
-and `unmount` all refuse `Option Aeneas.Std.U32`. The common field is
-`App.editing`. The separately probed constructor `TodoMvcModel.todo.new_model`
-passes the source, callee and byte checks against the same `TodoDom` module.
+The ordinary closed-call probes and the prior proof-only modes refuse
+`Option Aeneas.Std.U32` in `App.editing`. Add the
+`--private-optional-u32` suffix after the other private flags to enable the
+checked option type, constructors, parameters and record fields. This
+requires the `--private-product-results` envelope, which the public emitter
+and checker refuse. The proof covers `None`, `Some(0)` and `Some(u32::MAX)`,
+a closed call, a private record update, and wrong-width and malformed
+witnesses. Option matches and other payload types retain their refusals.
 
-The editing fixture connects the actual `Option U32` field to the existing
-`CoreOptionalU32` proof through identical 32-bit payloads. Lean checks both
-conversion directions, roundtrip on the field, `None`, zero, the maximum
-payload and malformed object field lists. The fixture leaves the exporter
-signature refusal in force until the Aeneas adapter can carry the optional
-value through the shared route.
+With the option flag enabled, the three roots reach different boundaries.
 
-The retained source also exposes the next dependencies for the effectful
-paths. Direct probes of `dom_read_json` and `js_dom.Listener.remove`
-reach a callee with no unfolding theorem. Mount needs the approved optional
-snapshot host return and ordered listener registration. Unmount needs the
-approved listener removal effect and an explicit relationship to the shared
-mutable receiver contract.
+- `mount` reaches the `Option TodoMvcModel.todo.Snapshot` binding from
+  `dom_read_json`. The direct host probe refuses the opaque declaration.
+  This is the shared optional snapshot host return.
+- `on_event` reaches `Aeneas.Std.core.result.Result TodoMvcModel.Action Unit`
+  at action conversion.
+- `unmount` first reaches `Aeneas.Std.Usize`. With the existing verified
+  source-target path and the retained 64-bit LLBC metadata, it reaches
+  `Vec.len` on `App.listeners`. The listener fixture checks equality with
+  the shared Core length model and retains the source width bound. The
+  direct removal probe still reaches the opaque host declaration.
+
+The separately probed `TodoMvcModel.todo.new_model` passes the source,
+callee and byte checks against the same `TodoDom` module. The editing
+fixture connects the typed Aeneas value for the actual `App.editing`
+field to the existing `CoreOptionalU32` proof through identical
+32-bit payloads.
 
 ## Focused replay
 
-    node tools/aeneas_todo_browser_roots.mjs STAGE BUNDLE LEAN CHECKED_BROWSER LLBC CORE_OPTION_LEAN
+    node tools/aeneas_private_optional_u32.mjs STAGE BUNDLE LEAN EMITTER CHECKER
+    node tools/aeneas_todo_browser_roots.mjs STAGE BUNDLE LEAN CHECKED_BROWSER LLBC CORE_OPTION_LEAN CORE_VECTOR_LENGTH_LEAN
 
 STAGE contains the updated `ExportAeneasScalar` object and its pinned supporting
 proofs. CHECKED_BROWSER points to the retained `TodoDom`, its manifest and
 completion receipt. CORE_OPTION_LEAN points to the existing
-`proof/CoreOptionalU32.lean` from the shared TodoMVC integration. The replay
+`proof/CoreOptionalU32.lean` from the shared TodoMVC integration. The final argument points to its
+`proof/CoreVectorLength.lean`. The replay
 produces local receipts, including the exact root diagnostics and a rejected
 constructor byte mutation. These checks cover private source and artifact
 evidence. Browser execution remains a separate gate.

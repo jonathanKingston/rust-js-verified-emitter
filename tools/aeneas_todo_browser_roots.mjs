@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,8 +10,9 @@ import { requireEnumCompletion } from './aeneas_enum_checks.mjs';
 import { requireKernelFalseClaim, requireLeanRejection, requireLeanSuccess, requireProcessSuccess } from './lean_rejection.mjs';
 
 const args = process.argv.slice(2);
-assert.equal(args.length, 6, 'usage: aeneas_todo_browser_roots.mjs STAGE BUNDLE LEAN CHECKED_BROWSER LLBC CORE_OPTION_LEAN');
-const [stage, bundle, lean, checked, llbc, coreOption] = args.map(path => resolve(path));
+assert([6, 7].includes(args.length),
+  'usage: aeneas_todo_browser_roots.mjs STAGE BUNDLE LEAN CHECKED_BROWSER LLBC CORE_OPTION_LEAN [CORE_VECTOR_LENGTH_LEAN]');
+const [stage, bundle, lean, checked, llbc, coreOption, coreLength] = args.map(path => resolve(path));
 const root = fileURLToPath(new URL('..', import.meta.url));
 const out = mkdtempSync(join(tmpdir(), 'aeneas-todo-browser-roots-'));
 console.log(out);
@@ -99,12 +100,38 @@ function exportRoot(label, name, flags, refusal, module = 'TodoDom') {
 const privateModes = ['--borrowed-text', '--vector-append', '--private-product-results',
   '--private-vector-parameters', '--private-enum-parameters'];
 const optionRefusal = 'unsupported functional type: Option Aeneas.Std.U32';
-for (const name of ['mount', 'on_event', 'unmount']) {
+const nextRefusals = {
+  mount: 'unsupported functional type: Option TodoMvcModel.todo.Snapshot',
+  on_event: 'unsupported functional type: Aeneas.Std.core.result.Result TodoMvcModel.Action Unit',
+  unmount: 'unsupported or erased nominal functional type: Aeneas.Std.Usize',
+};
+const privateOption = '--private-optional-u32';
+for (const name of Object.keys(nextRefusals)) {
   report.roots[name] = {
     ordinary: exportRoot(name, name, [], optionRefusal),
     private: exportRoot(name + '-private', name, privateModes, optionRefusal),
+    optionalU32: exportRoot(name + '-option', name, [...privateModes, privateOption], nextRefusals[name]),
   };
 }
+const target = json(llbc).translated.target_information;
+assert.equal(target.length, 1);
+assert.equal(target[0].value.target_pointer_size, 8);
+const sourceLean = join(checked, 'TodoDom.lean');
+const headerFile = join(out, 'source-target.json');
+writeFileSync(headerFile, JSON.stringify({
+  version: 1, module_name: 'TodoDom', target_key: target[0].key, pointer_bytes: target[0].value.target_pointer_size,
+  lean_pointer_bits: 64, llbc_sha256: report.inputs.llbc, llbc_bytes: statSync(llbc).size,
+  lean_sha256: accepted.generated, lean_bytes: statSync(sourceLean).size,
+}));
+report.roots.unmount.withSourceTarget = exportRoot('unmount-target', 'unmount', [
+  '--source-target64', headerFile, llbc, sourceLean, ...privateModes.slice(2), privateOption,
+], [
+  'unsupported scalar expression: Lean.Expr.app',
+  '  (Lean.Expr.app',
+  '    (Lean.Expr.const `Aeneas.Std.alloc.vec.Vec.len [Lean.Level.zero])',
+  '    (Lean.Expr.const `TodoMvcModel.js_dom.Listener []))',
+  '  (Lean.Expr.app (Lean.Expr.const `TodoMvcModel.App.listeners []) (Lean.Expr.bvar 0))',
+].join('\n'));
 const opaque = 'source has no unfolding theorem';
 report.hostControls = {
   read: exportRoot('storage-read', 'dom_read_json', ['--borrowed-text'], opaque),
@@ -140,6 +167,7 @@ writeFileSync(editing, read(join(root, 'tools/fixtures/AeneasTodoEditingOption.l
 const editingResult = runLean('editing-option', editing);
 const ledger = "'AeneasTodoEditingOption.";
 const claims = ['fromCore_toCore', 'toCore_fromCore', 'decode_editing',
+  'exported_editing_uses_core_option', 'wrong_functional_value_refused',
   'none_is_null', 'zero_is_present', 'maximum_is_exact', 'wrong_field_refused', 'extra_field_refused'];
 requireLeanSuccess(editingResult, 'actual App.editing codec', ledger + claims.at(-1) + "' ");
 const printed = editingResult.stdout.split('\n').filter(line => line.startsWith(ledger));
@@ -149,6 +177,18 @@ for (const line of printed) {
   if (axioms) assert(axioms[1].split(',').every(name => ['propext', 'Classical.choice', 'Quot.sound'].includes(name.trim())));
 }
 report.editingProof = sha(editing);
+if (coreLength) {
+  const coreSource = join(out, 'CoreVectorLength.lean');
+  writeFileSync(coreSource, read(coreLength));
+  requireProcessSuccess(runLean('core-vector-length', coreSource,
+    ['-o', join(out, 'CoreVectorLength.olean')]), 'existing Core vector length proof');
+  const listener = join(out, 'AeneasTodoListenerLength.lean');
+  writeFileSync(listener, read(join(root, 'tools/fixtures/AeneasTodoListenerLength.lean')));
+  const listenerResult = runLean('listener-length', listener);
+  requireLeanSuccess(listenerResult, 'actual listener length', "'todo_listener_length_fits_source' ");
+  assert.match(listenerResult.stdout, /^'todo_listener_length_matches_core' /m);
+  report.listenerLength = { source: sha(listener), coreModel: sha(coreLength) };
+}
 report.complete = true;
 save();
 console.log('Checked browser-root refusals, unchanged new_model, and the Core option codec for App.editing.');

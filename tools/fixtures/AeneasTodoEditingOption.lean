@@ -1,5 +1,6 @@
 import TodoDom
 import CoreOptionalU32
+import AeneasScalar
 
 namespace AeneasTodoEditingOption
 open Aeneas.Std
@@ -32,6 +33,16 @@ theorem decode_editing (app : TodoMvcModel.App) :
   rw [CoreOptionalU32.decode_materialized]
   exact congrArg some (fromCore_toCore app.editing)
 
+def toPublic : AeneasScalar.Value → Option CoreOptionalU32.Public
+  | .optionalU32 value => some (encode value)
+  | _ => none
+
+theorem exported_editing_uses_core_option (app : TodoMvcModel.App) :
+    (toPublic (.optionalU32 app.editing)).bind decode = some app.editing :=
+  decode_editing app
+
+theorem wrong_functional_value_refused : toPublic (.uint 0#u32) = none := rfl
+
 theorem none_is_null : encode none = .null := rfl
 
 theorem zero_is_present : encode (some 0#u32) = .object [("value", 0)] := rfl
@@ -45,6 +56,8 @@ theorem extra_field_refused : decode (.object [("value", 0), ("other", 1)]) = no
 #print axioms fromCore_toCore
 #print axioms toCore_fromCore
 #print axioms decode_editing
+#print axioms exported_editing_uses_core_option
+#print axioms wrong_functional_value_refused
 #print axioms none_is_null
 #print axioms zero_is_present
 #print axioms maximum_is_exact
