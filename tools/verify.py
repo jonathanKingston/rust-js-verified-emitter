@@ -400,7 +400,7 @@ def verify_dom_rust_types(rust_env, temp):
         cwd=ROOT, text=True, capture_output=True, env=rust_env,
     )
     require_rejection(result, "Rust wrong-DOM-type control",
-                      diagnostic="no method named `set_text`")
+                      diagnostic="no method named `set_text_content`")
     if output.exists():
         raise SystemExit("Rust wrong-DOM-type control unexpectedly produced metadata")
     print("Rust rejected using an Event where an Element operation is required.")

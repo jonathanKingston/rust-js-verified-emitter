@@ -62,7 +62,7 @@ class VerifyRefusals(TestCase):
                 def run(command, **kwargs):
                     if output:
                         (temp / "dom-wrong-handle.rmeta").write_text("bad")
-                    return CompletedProcess(command, code, "", "no method named `set_text`")
+                    return CompletedProcess(command, code, "", "no method named `set_text_content`")
 
                 with patch.object(verify, "subprocess", SimpleNamespace(run=run)), \
                         redirect_stdout(StringIO()):

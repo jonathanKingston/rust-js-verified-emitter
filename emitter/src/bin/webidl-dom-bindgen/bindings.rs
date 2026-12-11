@@ -253,12 +253,20 @@ impl Binding {
             .collect::<Vec<_>>()
             .join(", ");
         let invoke = format!("{}({arguments})", self.symbol);
-        let wrap = |raw: &str| match self.result {
-            Rust::Element => Some(format!("Element {{ raw: {raw} }}")),
-            Rust::Listener => Some(format!("Listener {{ raw: {raw} }}")),
-            Rust::TokenList => Some(format!("DomTokenList {{ raw: {raw} }}")),
-            Rust::MaybeElement => Some(format!("optional_element({raw})")),
-            _ => None,
+        let wrap = |raw: &str| {
+            // `Ok(raw)` binds the handle as `raw`, so use field shorthand there.
+            let field = if raw == "raw" {
+                "raw".to_owned()
+            } else {
+                format!("raw: {raw}")
+            };
+            match self.result {
+                Rust::Element => Some(format!("Element {{ {field} }}")),
+                Rust::Listener => Some(format!("Listener {{ {field} }}")),
+                Rust::TokenList => Some(format!("DomTokenList {{ {field} }}")),
+                Rust::MaybeElement => Some(format!("optional_element({raw})")),
+                _ => None,
+            }
         };
         let body = match (self.throws, wrap("raw")) {
             (true, Some(value)) => format!(
