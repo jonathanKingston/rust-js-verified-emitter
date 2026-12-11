@@ -3,9 +3,10 @@
 //! Region identities are retained, never interpreted as a lifetime certificate.
 use crate::{
     llbc as l,
-    scalar_core::{readonly_option, vectors::projected_push},
+    scalar_core::{fresh_host_records, readonly_option, vectors::projected_push},
 };
 mod conditional;
+mod fresh_arm;
 mod hosted_text_suffix;
 mod owner_liveness;
 mod readonly_flow;
@@ -83,6 +84,8 @@ pub struct FunctionPlan {
     pub(crate) readonly_options: Vec<readonly_option::Site>,
     pub(crate) readonly_option_mentions: BTreeSet<l::Id>,
     hosted_text_suffix: Option<HostedTextSuffix>,
+    fresh_host_records: Vec<fresh_host_records::Witness>,
+    fresh_host_producer: bool,
     value_calls: BTreeSet<l::Id>,
     capacity_call_loans: BTreeMap<usize, Vec<CapacityCallLoan>>,
 }
@@ -103,6 +106,8 @@ impl FunctionPlan {
             readonly_options: vec![],
             readonly_option_mentions: BTreeSet::new(),
             hosted_text_suffix: None,
+            fresh_host_records: vec![],
+            fresh_host_producer: false,
             value_calls: BTreeSet::new(),
             capacity_call_loans: BTreeMap::new(),
         }
@@ -522,6 +527,16 @@ fn analyze_impl(
         }
         let mut plan = FunctionPlan::empty(id, parameters, result);
         plan.hosted_text_suffix = hosted_text;
+        if let Some(context) = field_types.context {
+            if let Some(records) = context.fresh_host_records.get(&id) {
+                plan.fresh_host_records.clone_from(records);
+            }
+            plan.fresh_host_producer = context
+                .fresh_host_records
+                .values()
+                .flatten()
+                .any(|site| site.producer == id);
+        }
         if let Some(option) = scope.field_types.option {
             plan.readonly_options = readonly_option::sites(source, d, &body, option)?;
         }
@@ -736,6 +751,8 @@ fn inspect(
                     return Err("non-inert fake read during reservation".into());
                 }
             }
+            l::StatementKind::Assign(dest, l::Rvalue::Ref(_))
+                if scope.fallthrough && fresh_arm::is_loan(plan, dest) => {}
             l::StatementKind::Assign(dest, l::Rvalue::Ref(b))
                 if scope.field_types.hosted
                     && crate::scalar_core::promoted_str::is_str(b.place.ty.get()) =>
@@ -1078,6 +1095,25 @@ fn inspect(
                 initialized.insert(dst.local);
             }
             l::StatementKind::Call(call) => {
+                if scope.fallthrough
+                    && let Some(witness) = fresh_arm::consumer(plan, call)
+                {
+                    let destination = place(&call.dest, scope, layouts)?;
+                    if pending.is_some()
+                        || !initialized.contains(&witness.owner)
+                        || !initialized.contains(&witness.key)
+                        || destination.shape != Shape::Unit
+                        || destination.dereference
+                        || !destination.fields.is_empty()
+                        || !initialized.insert(destination.local)
+                    {
+                        return Err(
+                            "fresh readonly host write requires the original live record and key"
+                                .into(),
+                        );
+                    }
+                    continue;
+                }
                 if let Some(vectors) = scope.field_types.vectors
                     && vectors.matches_new_call(call)?
                 {
@@ -1142,6 +1178,7 @@ fn inspect(
                     .iter()
                     .any(|site| site.call == position);
                 let witnessed_text_setter = text_suffix.is_some_and(|proof| proof.call == position);
+                let fresh_producer = scope.fallthrough && fresh_arm::producer(plan, call);
                 let (args, result) = if text_only
                     || enum_only
                     || readonly_host
@@ -1186,7 +1223,7 @@ fn inspect(
                 if destination.dereference
                     || !destination.fields.is_empty()
                     || !(matches!(destination.shape, Shape::U32 | Shape::Bool | Shape::Unit)
-                        || (text_only || readonly_host)
+                        || (text_only || readonly_host || fresh_producer)
                             && matches!(destination.shape, Shape::Record(_))
                             && !initialized.contains(&destination.local))
                 {
@@ -1230,6 +1267,28 @@ fn inspect(
                 } else if !readonly_host {
                     plan.callees.insert(id);
                 }
+            }
+            l::StatementKind::Drop { place, .. }
+                if scope.fallthrough && fresh_arm::is_drop(plan, place) =>
+            {
+                let l::PlaceKind::Local(owner) = place.kind else {
+                    return Err("fresh host drop requires its owned local".into());
+                };
+                if !initialized.remove(&owner) || pending.is_some() {
+                    return Err(
+                        "fresh host drop requires a live owner without a writable loan".into(),
+                    );
+                }
+            }
+            l::StatementKind::Drop { place, .. }
+                if plan.fresh_host_producer
+                    && pending.is_none()
+                    && matches!(place.kind, l::PlaceKind::Local(id)
+                        if !initialized.contains(&id) && !plan.storage_locals.contains(&id)
+                            && matches!(locals.get(&id), Some(Shape::Vector(_)))) =>
+            {
+                // The typed source lowering still witnesses the exact
+                // producer move and verifies the original destructor edge.
             }
             l::StatementKind::Drop { place, .. }
                 if plan
@@ -1277,6 +1336,9 @@ fn inspect(
                         plan.parameters.clone(),
                         plan.result.clone(),
                     );
+                    branch
+                        .fresh_host_records
+                        .clone_from(&plan.fresh_host_records);
                     inspect(
                         &arm,
                         layouts,

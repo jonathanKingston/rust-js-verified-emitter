@@ -31,7 +31,9 @@ pub(super) fn check_parameters(function: &FunctionPlan, hosted: bool) -> Result<
             .iter()
             .any(|s| matches!(s, Shape::Record(_)))
         || matches!(function.result, Shape::Reference { .. })
-        || (matches!(function.result, Shape::Record(_)) && function.owned_return.is_none())
+        || (matches!(function.result, Shape::Record(_))
+            && function.owned_return.is_none()
+            && !function.fresh_host_producer)
     {
         return Err("storage admission requires ordered private writable/readonly references and scalar values".into());
     }
@@ -222,6 +224,15 @@ pub(super) fn check(
         if text_suffix.is_some_and(|proof| proof.ignored.contains(&position)) {
             continue;
         }
+        if scope.fallthrough
+            && matches!(&statement.kind, l::StatementKind::Assign(dest, l::Rvalue::Ref(_))
+                if fresh_arm::is_loan(function, dest))
+        {
+            if writable.is_some() || readonly.is_some() || active_append.is_some() {
+                return Err("fresh host record loan overlaps another storage loan".into());
+            }
+            continue;
+        }
         owners.check(statement)?;
         if let Some(exit) = function.owned_return
             && exit.statement == position
@@ -358,6 +369,9 @@ pub(super) fn check(
                         function.result.clone(),
                     );
                     branch.value_calls.clone_from(&function.value_calls);
+                    branch
+                        .fresh_host_records
+                        .clone_from(&function.fresh_host_records);
                     check(&mut branch, &arm, count, declarations)?;
                 }
             }
@@ -465,6 +479,21 @@ pub(super) fn check(
                 live.insert(id);
             }
             l::StatementKind::Call(call) => {
+                if scope.fallthrough
+                    && let Some(witness) = fresh_arm::consumer(function, call)
+                {
+                    if writable.is_some()
+                        || readonly.is_some()
+                        || active_append.is_some()
+                        || !owners.has_live_owner(witness.owner)
+                    {
+                        return Err(
+                            "fresh host record consumer requires its own active record".into()
+                        );
+                    }
+                    owners.observe(position, statement)?;
+                    continue;
+                }
                 if let Some(vectors) = scope.field_types.vectors
                     && vectors.matches_new_call(call)?
                 {
@@ -668,6 +697,12 @@ pub(super) fn check(
                 let l::PlaceKind::Local(id) = dest.kind else {
                     return Err("fresh disjoint record requires a local constructor".into());
                 };
+                if id == 0 && function.fresh_host_producer {
+                    // The exact producer constructs its ordinary by-value
+                    // return; it never introduces a private storage loan here.
+                    owners.observe(position, statement)?;
+                    continue;
+                }
                 if id == 0 || id <= function.parameters.len() {
                     return Err("fresh disjoint record requires an owned local".into());
                 }

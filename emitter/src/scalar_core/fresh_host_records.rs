@@ -6,7 +6,7 @@ use std::{
     ptr,
 };
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Witness {
     pub(crate) host: l::Id,
     pub(crate) nominal: l::Id,

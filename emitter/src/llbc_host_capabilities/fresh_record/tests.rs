@@ -415,3 +415,103 @@ fn compiled_owned_snapshot_call() {
         assert_eq!(host.0, [0, 9, u32::MAX, 14]);
     }
 }
+
+#[test]
+#[ignore = "requires pinned Charon extractions of the readonly save arm"]
+fn compiled_readonly_save_arm() {
+    use core_ir::{
+        ExecutionError, FunctionId, Host, HostCapability, HostFailure, Type, UInt, Value,
+    };
+
+    fn u32_value(value: u32) -> Value {
+        Value::UInt {
+            ty: UInt::U32,
+            value: u64::from(value),
+        }
+    }
+
+    struct Browser {
+        fail: bool,
+        writes: usize,
+    }
+    impl Host for Browser {
+        fn call(
+            &mut self,
+            capability: &HostCapability,
+            args: &[Value],
+        ) -> std::result::Result<Value, HostFailure> {
+            match (capability.name.as_str(), args) {
+                ("open_saved", [Value::Str(key)]) => {
+                    assert_eq!(key.as_ref(), "read-count");
+                    let Type::OptionalWireRecord(record) = capability.result else {
+                        panic!("wire shape")
+                    };
+                    Ok(Value::OptionalWireRecord {
+                        record,
+                        token: None,
+                    })
+                }
+                ("persist", [Value::Str(key), Value::Record(snapshot)]) => {
+                    assert_eq!(key.as_ref(), "fixture");
+                    let [version, next_id, Value::Vector { elements, .. }] = snapshot.fields()
+                    else {
+                        panic!("snapshot shape")
+                    };
+                    assert_eq!(*version, u32_value(1));
+                    assert_eq!(*next_id, u32_value(92));
+                    assert!(elements.is_empty());
+                    self.writes += 1;
+                    if self.fail {
+                        return Err(HostFailure {
+                            message: "persistence".into(),
+                        });
+                    }
+                    Ok(Value::Unit)
+                }
+                _ => panic!("unexpected save effect"),
+            }
+        }
+    }
+
+    let mut bindings: serde_json::Value = serde_json::from_slice(AUTHORIZED).unwrap();
+    bindings["imports"]["open_saved"] = json!(["./fixture-host.mjs", "open_saved"]);
+    bindings["host_signatures"]["open_saved"] = json!([["text"], "?{value:u32}"]);
+    let bindings = serde_json::to_vec(&bindings).unwrap();
+    let manifest = br#"{
+        "roots":["save_readonly_if"],"exports":[{"name":"save_readonly_if","function":0}],
+        "boundary":"checked_rust_scalars"
+    }"#;
+    let stage = std::path::PathBuf::from(std::env::var_os("LLBC_SAVE_ARM_FIXTURE").unwrap());
+    for profile in ["host", "wasm32"] {
+        let input = fs::read(stage.join(format!("save-{profile}.llbc"))).unwrap();
+        let (unit, targets) =
+            crate::compilation::compile_hosted_llbc_wire(&input, manifest, &bindings).unwrap();
+        let [consumer] = targets.owned_imports.as_slice() else {
+            panic!("one checked host consumer")
+        };
+        for (enabled, fail) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut kernel_host = Browser { fail, writes: 0 };
+            let outcome = unit.execute_with_host(
+                FunctionId(0),
+                &[u32_value(u32::from(enabled))],
+                300,
+                &mut unit.record_storage(),
+                &mut kernel_host,
+            );
+            assert_eq!(kernel_host.writes, usize::from(enabled));
+            if enabled && fail {
+                assert_eq!(
+                    outcome,
+                    Err(ExecutionError::HostFailure {
+                        capability: consumer.capability,
+                        error: HostFailure {
+                            message: "persistence".into()
+                        },
+                    })
+                );
+            } else {
+                assert_eq!(outcome, Ok(u32_value(92)));
+            }
+        }
+    }
+}

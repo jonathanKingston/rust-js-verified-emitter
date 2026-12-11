@@ -200,10 +200,41 @@ pub(crate) fn lower_hosted(
             .then_some((id, witness))
         })
         .collect();
-    for &id in &order {
-        let declaration = declarations[&id];
-        let sites = fresh_record::sites::discover(source, declaration, &owned_consumers, &records)?;
-        records.fresh_host_records.insert(id, sites);
+    if !owned_consumers.is_empty() {
+        // Storage planning needs each selected arm's exact source witness
+        // before it walks the private source call graph.
+        let mut todo = order.clone();
+        let mut seen = BTreeSet::new();
+        while let Some(id) = todo.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if seen.len() > 256 {
+                return Err("fresh host record source dependency budget exceeded".into());
+            }
+            let Some(declaration) = declarations
+                .get(&id)
+                .copied()
+                .filter(|decl| decl.item_meta.is_local && !decl.item_meta.is_extern)
+            else {
+                continue;
+            };
+            let sites =
+                fresh_record::sites::discover(source, declaration, &owned_consumers, &records)?;
+            records.fresh_host_records.insert(id, sites);
+            let Ok(l::Body::Structured(body)) =
+                serde_json::from_value::<l::Body>(declaration.body.clone())
+            else {
+                continue;
+            };
+            let mut calls = vec![];
+            call_sites(&body.body, &mut calls);
+            todo.extend(calls.into_iter().map(|call| {
+                let l::Function::Regular(reference) = &call.call.func;
+                let l::FunctionKind::Fun(target) = reference.kind;
+                target
+            }));
+        }
     }
     // Only selected roots that contain nominal record references enter the
     // narrower capability planner. Ordinary scalar/slice/owned-text units keep

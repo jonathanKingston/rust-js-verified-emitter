@@ -40,7 +40,7 @@ pub(super) fn arms<'a>(
         .branches
         .iter()
         .map(|branch| {
-            validate_temporaries(scope, function.parameters.len(), branch, outer)?;
+            validate_temporaries(scope, function, branch, outer)?;
             Ok(split::Scope {
                 statements: &branch.statements,
                 offset: 0,
@@ -55,7 +55,7 @@ pub(super) fn arms<'a>(
 
 fn validate_temporaries(
     scope: &split::Scope<'_>,
-    arity: usize,
+    function: &FunctionPlan,
     block: &l::Block,
     outer: &BTreeSet<l::Id>,
 ) -> Result<()> {
@@ -64,7 +64,7 @@ fn validate_temporaries(
     for statement in &block.statements {
         match &statement.kind {
             l::StatementKind::StorageLive(id) => {
-                if *id <= arity || outer.contains(id) || !locals.insert(*id) {
+                if *id <= function.parameters.len() || outer.contains(id) || !locals.insert(*id) {
                     return Err("readonly conditional requires fresh arm-local temporaries".into());
                 }
                 if !matches!(
@@ -79,7 +79,8 @@ fn validate_temporaries(
                                 ..
                             }
                     )
-                ) {
+                ) && !fresh_arm::owner(function, *id)
+                {
                     return Err(
                         "readonly conditional does not yet admit an owned composite temporary"
                             .into(),
@@ -93,8 +94,12 @@ fn validate_temporaries(
                         if !matches!(borrow.kind, l::BorrowKind::Shared)) => {}
             l::StatementKind::Borrowck(l::Borrowck::FakeRead(_)) => {}
             l::StatementKind::Call(call) if local(&call.dest, &locals) => {
-                crate::scalar_core::cleanup_free_call(call)?;
+                if fresh_arm::consumer(function, call).is_none() {
+                    crate::scalar_core::cleanup_free_call(call)?;
+                }
             }
+            l::StatementKind::Drop { place, .. }
+                if local(place, &locals) && fresh_arm::is_drop(function, place) => {}
             _ => return Err("readonly conditional refuses a non-local effect or exit".into()),
         }
     }

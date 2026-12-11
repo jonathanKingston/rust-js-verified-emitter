@@ -419,6 +419,8 @@ time (
     mkdir "$fresh_record"
     rustc --edition=2024 -C overflow-checks=on tools/llbc_fresh_host_record_native.rs \
         -o "$fresh_record/native"
+    rustc --edition=2024 -C overflow-checks=on --cfg retain_saved_task_release --cfg save_arm_fixture \
+        tools/llbc_readonly_save_native.rs -o "$fresh_record/save-native"
     for profile in host wasm32; do
         record_target=()
         if [[ "$profile" == wasm32 ]]; then record_target+=(--target=wasm32-unknown-unknown); fi
@@ -434,7 +436,16 @@ time (
         done
         node tools/verify_llbc_fresh_host_record.mjs "$app/target/emitter/debug/scalar-unit-emit" \
             "$fresh_record/$profile" "$fresh_record/native" "$fresh_record"
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$fresh_record/save-$profile.llbc" \
+            -- --crate-name=todo_save_arm --crate-type=lib --edition=2024 -C overflow-checks=on \
+            --cfg retain_saved_task_release --cfg save_arm_fixture "${record_target[@]}" \
+            tools/llbc_fresh_host_record_fixture.rs
+        node tools/verify_llbc_save_arm.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+            "$fresh_record/save-$profile.llbc" "$fresh_record/save-native" "$fresh_record"
     done
+    LLBC_SAVE_ARM_FIXTURE="$fresh_record" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib compiled_readonly_save_arm -- --ignored
     LLBC_FRESH_RECORD_FIXTURE="$fresh_record" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
             --lib fresh_nominal_write_observes_original_lifetimes_and_cleanup -- --ignored
