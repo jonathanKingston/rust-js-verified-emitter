@@ -218,6 +218,10 @@ pub(super) fn check(
     let mut next_append = function.vector_appends.iter().copied().peekable();
     let mut active_append: Option<VectorAppendSite> = None;
     for (position, statement) in (scope.offset..).zip(scope.statements) {
+        let text_suffix = function.hosted_text_suffix.as_ref();
+        if text_suffix.is_some_and(|proof| proof.ignored.contains(&position)) {
+            continue;
+        }
         owners.check(statement)?;
         if let Some(exit) = function.owned_return
             && exit.statement == position
@@ -522,6 +526,7 @@ pub(super) fn check(
                     return Err("storage call must consume exactly its reserved loan".into());
                 }
                 if scope.field_types.hosted
+                    && !text_suffix.is_some_and(|proof| proof.call == position)
                     && let Some(owner) = exceptional_owned_origin(
                         call,
                         writable.as_ref(),
@@ -579,7 +584,8 @@ pub(super) fn check(
             }
             l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id) => {
                 if writable.is_some() {
-                    let scalar = matches!(locals.get(id), Some(Shape::U32 | Shape::Bool));
+                    let scalar = matches!(locals.get(id), Some(Shape::U32 | Shape::Bool))
+                        || text_suffix.is_some_and(|proof| proof.enum_live == position);
                     let new_readonly = matches!(statement.kind, l::StatementKind::StorageLive(_))
                         && matches!(
                             locals.get(id),
@@ -604,6 +610,9 @@ pub(super) fn check(
                 origins.remove(id);
                 retired.remove(id);
             }
+            l::StatementKind::Assign(_, l::Rvalue::Use(l::Operand::Copy(..), _))
+                if writable.is_some()
+                    && text_suffix.is_some_and(|proof| proof.enum_copy == position) => {}
             l::StatementKind::Assign(dest, l::Rvalue::Use(operand, _)) if writable.is_some() => {
                 if !matches!(dest.kind, l::PlaceKind::Local(_))
                     || !matches!(shape(dest.ty.get())?, Shape::U32 | Shape::Bool)

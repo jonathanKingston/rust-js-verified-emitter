@@ -55,6 +55,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/CoreOptionalU32.lean
     lean -DwarningAsError=true --root=proof proof/LlbcReadonlyOption.lean
     lean -DwarningAsError=true --root=proof proof/LlbcReadonlyConditional.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcHostedEnumSetter.lean
     lean -DwarningAsError=true --root=proof proof/CoreKnownEmptyOption.lean
     lean -DwarningAsError=true --root=proof proof/CoreVacantSlots.lean
     lean -DwarningAsError=true --root=proof proof/CoreHostCall.lean
@@ -147,6 +148,15 @@ time (
         -- --crate-name=llbc_route_owned_text --crate-type=lib --edition=2024 --target wasm32-unknown-unknown \
         -C overflow-checks=on tools/llbc_route_owned_text_fixture.rs
     rustc --edition=2024 --cfg native_oracle tools/llbc_route_owned_text_fixture.rs -o "$staged/route-text-native"
+    for profile in host wasm32; do
+        route_target=()
+        if [[ "$profile" == wasm32 ]]; then route_target+=(--target=wasm32-unknown-unknown); fi
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/route-storage-$profile.llbc" \
+            -- --crate-name=llbc_route_storage --crate-type=lib --edition=2024 -C overflow-checks=on \
+            "${route_target[@]}" tools/llbc_route_storage_fixture.rs
+    done
+    rustc --edition=2024 --cfg native_oracle -C overflow-checks=on tools/llbc_route_storage_fixture.rs \
+        -o "$staged/route-storage-native"
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/vector-new.llbc" \
         -- --crate-name=vector_new_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_vector_new_fixture.rs
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/vec-ctor-owned.llbc" \
@@ -304,6 +314,13 @@ time (
         node tools/verify_llbc_route_owned_text.mjs "$app/target/emitter/debug/scalar-unit-emit" \
             "$staged/route-text-$profile.llbc" "$staged/route-text-native" "$staged"
     done
+    for profile in host wasm32; do
+        node tools/verify_llbc_route_owned_text.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+            "$staged/route-storage-$profile.llbc" "$staged/route-storage-native" "$staged" storage "$app/node_modules/typescript/bin/tsc"
+    done
+    LLBC_ROUTE_STORAGE_FIXTURES="$staged" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib extracted_hosted_route_preserves_mutable_suffix -- --ignored
     node tools/verify_llbc_vector_new.mjs "$app/target/emitter/debug/scalar-unit-emit" "$staged/vector-new.llbc" "$staged"
     node tools/verify_llbc_vec_ctor_owned.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/scalar-unit-check" "$staged/vec-ctor-owned.llbc" \

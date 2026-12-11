@@ -6,11 +6,13 @@ use crate::{
     scalar_core::{readonly_option, vectors::projected_push},
 };
 mod conditional;
+mod hosted_text_suffix;
 mod owner_liveness;
 mod readonly_flow;
 mod reservation;
 pub(crate) mod split;
 mod transfer;
+use hosted_text_suffix::HostedTextSuffix;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, String>;
@@ -80,6 +82,7 @@ pub struct FunctionPlan {
     pub(crate) vector_appends: Vec<VectorAppendSite>,
     pub(crate) readonly_options: Vec<readonly_option::Site>,
     pub(crate) readonly_option_mentions: BTreeSet<l::Id>,
+    hosted_text_suffix: Option<HostedTextSuffix>,
     value_calls: BTreeSet<l::Id>,
     capacity_call_loans: BTreeMap<usize, Vec<CapacityCallLoan>>,
 }
@@ -99,6 +102,7 @@ impl FunctionPlan {
             vector_appends: vec![],
             readonly_options: vec![],
             readonly_option_mentions: BTreeSet::new(),
+            hosted_text_suffix: None,
             value_calls: BTreeSet::new(),
             capacity_call_loans: BTreeMap::new(),
         }
@@ -165,16 +169,18 @@ pub(crate) struct FieldTypes<'a> {
     vectors: Option<&'a crate::scalar_core::vectors::Intrinsics>,
     enums: Option<&'a crate::scalar_core::fieldless_enums::Enums>,
     readonly_hosts: Option<&'a BTreeMap<l::Id, crate::scalar_core::readonly_host_leaf::Leaf>>,
+    context: Option<&'a crate::scalar_core::RecordContext<'a>>,
 }
 
 impl<'a> FieldTypes<'a> {
-    pub(crate) fn shared(records: &'a crate::scalar_core::RecordContext<'_>) -> Self {
+    pub(crate) fn shared(records: &'a crate::scalar_core::RecordContext<'a>) -> Self {
         Self {
             hosted: true,
             option: records.option_declaration,
             vectors: Some(&records.vectors),
             enums: Some(&records.enums),
             readonly_hosts: Some(&records.readonly_host_leaves),
+            context: Some(records),
         }
     }
 }
@@ -487,7 +493,18 @@ fn analyze_impl(
             return Err("requires structured body".into());
         };
         let start = mixed.get(&id).copied();
-        let scope = split::Scope::for_body(&body, &d.body, start, wire_records, field_types)?;
+        let hosted_text = match (start, field_types.context) {
+            (None, Some(records)) => HostedTextSuffix::find(source, &d.body, &body, records)?,
+            _ => None,
+        };
+        let scope = split::Scope::for_body(
+            &body,
+            &d.body,
+            start,
+            wire_records,
+            field_types,
+            hosted_text.as_ref(),
+        )?;
         let locals = &scope.locals;
         if body.locals.arg_count != parameters.len()
             || locals.get(&0) != Some(&result)
@@ -504,6 +521,7 @@ fn analyze_impl(
             }
         }
         let mut plan = FunctionPlan::empty(id, parameters, result);
+        plan.hosted_text_suffix = hosted_text;
         if let Some(option) = scope.field_types.option {
             plan.readonly_options = readonly_option::sites(source, d, &body, option)?;
         }
@@ -597,6 +615,10 @@ fn inspect(
     let mut pending = None;
     let mut returned = false;
     for (position, s) in (scope.offset..).zip(scope.statements) {
+        let text_suffix = plan.hosted_text_suffix.as_ref();
+        if text_suffix.is_some_and(|proof| proof.ignored.contains(&position)) {
+            continue;
+        }
         if returned {
             return Err("statement after return".into());
         }
@@ -671,6 +693,7 @@ fn inspect(
             l::StatementKind::StorageLive(id) => {
                 if pending.is_some()
                     && !matches!(locals.get(id), Some(Shape::U32 | Shape::Bool))
+                    && !text_suffix.is_some_and(|proof| proof.enum_live == position)
                     && !(disjoint
                         && matches!(
                             locals.get(id),
@@ -823,7 +846,8 @@ fn inspect(
                     && (dst.dereference
                         || !dst.fields.is_empty()
                         || !matches!(r, l::Rvalue::Use(..))
-                        || !matches!(dst.shape, Shape::Bool | Shape::U32))
+                        || (!matches!(dst.shape, Shape::Bool | Shape::U32)
+                            && !text_suffix.is_some_and(|proof| proof.enum_copy == position)))
                 {
                     return Err("effect during two-phase reservation".into());
                 }
@@ -1117,7 +1141,13 @@ fn inspect(
                     .readonly_options
                     .iter()
                     .any(|site| site.call == position);
-                let (args, result) = if text_only || enum_only || readonly_host || captures_option {
+                let witnessed_text_setter = text_suffix.is_some_and(|proof| proof.call == position);
+                let (args, result) = if text_only
+                    || enum_only
+                    || readonly_host
+                    || captures_option
+                    || witnessed_text_setter
+                {
                     hosted_signature.ok_or("call requires a checked hosted signature")?
                 } else {
                     signature(d)?
@@ -1179,7 +1209,9 @@ fn inspect(
                     }
                     _ => false,
                 });
-                if !matches!(last.kind, l::StatementKind::UnwindResume) || !checked_inventory {
+                if !witnessed_text_setter
+                    && (!matches!(last.kind, l::StatementKind::UnwindResume) || !checked_inventory)
+                {
                     return Err("nontrivial unwind effects".into());
                 }
                 // A direct generated Drop is only an inventory here. The
@@ -1338,6 +1370,7 @@ pub(crate) fn analyze_for_lowering_with_suffixes(
             mixed.get(&function.declaration).copied(),
             wire_records,
             field_types,
+            function.hosted_text_suffix.as_ref(),
         )?;
         for local in &body.locals.locals {
             if scope.locals.contains_key(&local.index)
