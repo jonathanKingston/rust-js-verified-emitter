@@ -426,11 +426,7 @@ fn switch_rejects_wrong_subject_and_payload_types() {
     *option = ValueId(1);
     assert_eq!(
         wrong_subject.validate(PointerWidth::Bits64).unwrap_err(),
-        ValidationError::TypeMismatch {
-            value: ValueId(1),
-            expected: Type::Option(OptionPayload::UInt(UInt::U32)),
-            actual: Type::UInt(UInt::U32),
-        }
+        ValidationError::ExpectedOptionalRecord(ValueId(1))
     );
 
     let mut wrong_payload = dispatch();
