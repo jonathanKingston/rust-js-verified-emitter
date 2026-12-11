@@ -46,6 +46,10 @@ fn owned_json(unit: &core_ir::CompilationUnit, value: &Value) -> serde_json::Val
             ty: UInt::U32,
             value,
         } => (*value).into(),
+        Value::Vector { elements, .. } => elements
+            .iter()
+            .map(|value| owned_json(unit, value))
+            .collect(),
         Value::Record(record) => unit.records()[record.record_id().0]
             .fields
             .iter()
@@ -66,7 +70,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &fs::read(manifest)?,
         &fs::read(bindings)?,
     )?;
-    if root == "observe_vec_append" {
+    if matches!(root.as_str(), "observe_vec_append" | "observe_snapshot_vec") {
         let mut found = false;
         for block in &unit.functions()[0].ir().blocks {
             for (index, append) in block.instructions.iter().enumerate() {
@@ -113,7 +117,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if source.is_some() {
         expected_trace.push("value");
     }
-    if matches!(root.as_str(), "observe_text_helper" | "observe_vec_append") && result.is_ok() {
+    if matches!(
+        root.as_str(),
+        "observe_text_helper" | "observe_vec_append" | "observe_snapshot_vec"
+    ) && result.is_ok()
+    {
         expected_trace.push("text");
     }
     assert_eq!(fixture.trace, expected_trace);

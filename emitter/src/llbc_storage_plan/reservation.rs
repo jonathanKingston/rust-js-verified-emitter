@@ -172,7 +172,11 @@ pub(super) fn check(
         if let Some(exit) = function.owned_return
             && exit.statement == position
         {
-            if writable.is_some() || readonly.is_some() || !live.is_empty() {
+            if writable.is_some()
+                || readonly.is_some()
+                || active_append.is_some()
+                || !live.is_empty()
+            {
                 return Err("owned storage return requires all loans to have ended".into());
             }
             owners.finish_owned_return(exit.owner)?;

@@ -149,3 +149,17 @@ pub fn observe_snapshot(delta: u32) -> SnapshotState {
     state.cell.change(delta);
     state
 }
+
+pub fn observe_snapshot_vec(delta: u32) -> OwnedBuffer {
+    let observed = match open_saved("wire-and-storage") {
+        Some(saved) => saved.value,
+        None => 23,
+    };
+    let mut state = OwnedBuffer {
+        value: observed,
+        bytes: Vec::new(),
+    };
+    state.change(delta);
+    state.bytes.push(prepare_append("suffix-text"));
+    state
+}

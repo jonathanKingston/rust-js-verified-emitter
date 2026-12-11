@@ -795,12 +795,34 @@ fn inspect(
                         let Some((last, markers)) = terminal[1..].split_last() else {
                             return Err("owned storage move must end in a terminal return".into());
                         };
-                        if !matches!(last.kind, l::StatementKind::Return)
-                            || markers.iter().any(|s| {
-                                !matches!(s.kind, l::StatementKind::StorageDead(id)
-                                if id != 0 && locals.contains_key(&id))
-                            })
-                        {
+                        let mut dropped = BTreeSet::new();
+                        let mut dead = BTreeSet::new();
+                        let valid_epilogue =
+                            markers.iter().all(|statement| match &statement.kind {
+                                l::StatementKind::StorageDead(id) => {
+                                    *id != 0 && locals.contains_key(id) && dead.insert(*id)
+                                }
+                                l::StatementKind::Drop {
+                                    place,
+                                    fn_ptr,
+                                    kind,
+                                    on_unwind,
+                                } if kind == "Conditional"
+                                    && fn_ptr.is_object()
+                                    && on_unwind.is_object() =>
+                                {
+                                    let l::PlaceKind::Local(id) = place.kind else {
+                                        return false;
+                                    };
+                                    id != 0
+                                        && matches!(locals.get(&id), Some(Shape::Record(_)))
+                                        && !initialized.contains(&id)
+                                        && !dead.contains(&id)
+                                        && dropped.insert(id)
+                                }
+                                _ => false,
+                            });
+                        if !matches!(last.kind, l::StatementKind::Return) || !valid_epilogue {
                             return Err("owned storage move must end in a terminal return".into());
                         }
                         plan.owned_return = Some(OwnedReturn {
@@ -1075,6 +1097,16 @@ fn inspect(
                 if !text_only && !enum_only {
                     plan.callees.insert(id);
                 }
+            }
+            l::StatementKind::Drop { place, .. }
+                if plan
+                    .owned_return
+                    .is_some_and(|exit| exit.statement < position)
+                    && matches!(place.kind, l::PlaceKind::Local(id)
+                        if !initialized.contains(&id)) =>
+            {
+                // The epilogue shape above admits only vacated local candidates.
+                // Scalar lowering independently checks each original drop edge.
             }
             l::StatementKind::Drop { place, .. }
                 if scope.field_types.hosted

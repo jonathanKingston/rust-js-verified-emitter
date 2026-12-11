@@ -354,7 +354,11 @@ impl Plan {
                 _ => {}
             }
             let moved = if let l::StatementKind::Assign(destination, value) = &statement.kind {
-                witness.product_move(destination, value, original)?
+                let retired_owner = storage
+                    .and_then(|plan| plan.owned_return)
+                    .filter(|exit| exit.statement == position)
+                    .map(|exit| exit.owner);
+                witness.product_move(destination, value, original, retired_owner)?
             } else {
                 None
             };
@@ -476,6 +480,7 @@ impl Witness<'_, '_> {
         destination: &l::Place,
         value: &'a l::Rvalue,
         original: &Value,
+        retired_owner: Option<l::Id>,
     ) -> Result<Option<(l::Id, &'a l::Adt)>> {
         let (l::PlaceKind::Local(dest), l::Type::Adt(written)) =
             (&destination.kind, destination.ty.get())
@@ -487,7 +492,13 @@ impl Witness<'_, '_> {
         }
         let operands = match value {
             l::Rvalue::Use(operand @ l::Operand::Move(_), mode) if mode == "Yes" => {
-                return Ok(self.moved_product(*dest, operand, Some(written), original));
+                return Ok(self.moved_product(
+                    *dest,
+                    operand,
+                    Some(written),
+                    original,
+                    retired_owner,
+                ));
             }
             l::Rvalue::Aggregate(l::Aggregate::Adt(option, Some(SOME_TAG), None), fields)
                 if self.records.is_optional(option)
@@ -498,7 +509,7 @@ impl Witness<'_, '_> {
                 let Some(l::Type::Adt(expected)) = payload.as_ref().map(l::Untagged::get) else {
                     return Ok(None);
                 };
-                return Ok(self.moved_product(*dest, operand, Some(expected), original));
+                return Ok(self.moved_product(*dest, operand, Some(expected), original, None));
             }
             l::Rvalue::Aggregate(l::Aggregate::Adt(record, None, None), fields)
                 if record == written && record.builtin.is_none() =>
@@ -511,7 +522,7 @@ impl Witness<'_, '_> {
         // A unique Move of this whole local vacates it only on the normal edge.
         let mut moves = operands
             .iter()
-            .filter_map(|operand| self.moved_product(*dest, operand, None, original));
+            .filter_map(|operand| self.moved_product(*dest, operand, None, original, None));
         let first = moves.next();
         Ok(first.filter(|_| moves.next().is_none()))
     }
@@ -522,6 +533,7 @@ impl Witness<'_, '_> {
         operand: &'a l::Operand,
         expected: Option<&l::Adt>,
         original: &Value,
+        retired_owner: Option<l::Id>,
     ) -> Option<(l::Id, &'a l::Adt)> {
         let l::Operand::Move(source) = operand else {
             return None;
@@ -530,7 +542,7 @@ impl Witness<'_, '_> {
             return None;
         };
         (*id != dest
-            && !self.borrowed.contains(id)
+            && (!self.borrowed.contains(id) || retired_owner == Some(*id))
             && self.records.option_drops.products.contains_key(&adt.id)
             && expected.is_none_or(|ty| ty == adt)
             && self.local_type(*id, adt)

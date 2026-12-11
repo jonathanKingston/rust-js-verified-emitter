@@ -6,15 +6,16 @@ import {pathToFileURL} from 'node:url';
 import {requireLeanRejection, requireProcessSuccess} from './lean_rejection.mjs';
 
 const [emitter, reference, source, native, stage, root = 'observe_and_update', tsc] = process.argv.slice(2);
-assert(['observe_and_update', 'observe_owned', 'observe_release', 'observe_text_helper', 'observe_vec_append', 'observe_snapshot'].includes(root));
-const observesText = root === 'observe_text_helper' || root === 'observe_vec_append';
-const observesAppend = root === 'observe_vec_append';
+assert(['observe_and_update', 'observe_owned', 'observe_release', 'observe_text_helper', 'observe_vec_append', 'observe_snapshot', 'observe_snapshot_vec'].includes(root));
+const snapshotVector = root === 'observe_snapshot_vec';
+const observesAppend = root === 'observe_vec_append' || snapshotVector;
+const observesText = root === 'observe_text_helper' || observesAppend;
 const original = JSON.parse(readFileSync(source, 'utf8'));
 const hasTextHost = original.translated.fun_decls.some(declaration =>
     declaration?.item_meta.is_extern && declaration.item_meta.name.at(-1)?.Ident?.[0] === 'text_word');
 
 const snapshot = root === 'observe_snapshot';
-if (snapshot) assert(tsc, 'expected TSC for the owned result control');
+if (snapshot || snapshotVector) assert(tsc, 'expected TSC for the owned result control');
 assert(stage, 'expected EMITTER CORE-REFERENCE INPUT.llbc NATIVE STAGE');
 const out = mkdtempSync(join(stage, 'llbc-mixed-storage-'));
 const manifest = join(out, 'unit.json');
@@ -51,19 +52,19 @@ const emit = (input, output) => run(emitter, [
 const output = join(out, 'unit.mjs');
 requireProcessSuccess(emit(source, output), 'mixed storage emission');
 const declarations = readFileSync(join(out, 'unit.d.mts'), 'utf8');
-if (snapshot) {
-    assert.match(declarations, /export function observe_snapshot\(p0: number\): \$Record[0-9]+;\n$/);
+if (snapshot || snapshotVector) {
+    assert.match(declarations, new RegExp('export function ' + root + '\\(p0: number\\): \\$Record[0-9]+;\\n$'));
     const consumer = join(out, 'consumer.mts');
     writeFileSync(consumer, `
-import { observe_snapshot } from './unit.mjs';
-type State = { cell: { value: number }; stable: number };
+import { ${root} as result } from './unit.mjs';
+type State = ${snapshot ? '{ cell: { value: number }; stable: number }' : '{ value: number; bytes: number[] }'};
 declare const state: State;
-const returned: ReturnType<typeof observe_snapshot> = state;
-const expected: State = observe_snapshot(0);
+const returned: ReturnType<typeof result> = state;
+const expected: State = result(0);
 // @ts-expect-error the returned value is a named record, not a number
-const scalar: number = observe_snapshot(0);
+const scalar: number = result(0);
 // @ts-expect-error checked scalar arguments use Number
-observe_snapshot(0n);
+result(0n);
 `);
     requireProcessSuccess(run(process.execPath, [tsc, '--strict', '--noEmit', '--target', 'ES2022',
         '--module', 'NodeNext', consumer]), 'owned result TypeScript consumer');
@@ -79,7 +80,7 @@ const cases = [
     ['4294967294', 1, 0xffffffff],
     ['4294967295', 1, 'overflow'],
 ];
-const resultValue = value => snapshot ? {cell: {value}, stable: 5} : value;
+const resultValue = value => snapshot ? {cell: {value}, stable: 5} : snapshotVector ? {value, bytes: [0]} : value;
 for (const [saved, delta, expected] of cases) {
     const trace = [];
     install(() => {
@@ -103,8 +104,8 @@ for (const [saved, delta, expected] of cases) {
     ]) {
         requireProcessSuccess(result, runner);
         assert.equal(result.stderr, '');
-        const text = expected === 'overflow' ? expected : JSON.stringify(resultValue(expected));
-        assert.equal(result.stdout, `${text}\n`);
+        if (expected === 'overflow') assert.equal(result.stdout, 'overflow\n');
+        else assert.deepEqual(JSON.parse(result.stdout), resultValue(expected));
     }
 }
 const failure = new TypeError('selected getter failure');
@@ -172,7 +173,7 @@ const controls = [
         ({originals, receiver, choice}) => {
             originals.splice(originals.indexOf(choice), 0, {kind: {Borrowck: {FakeRead: receiver}}});
         }],
-    ['forged-shared-reservation', ['observe_release', 'observe_vec_append'].includes(root) ? 'borrow kind/access mismatch' : 'projected storage borrow requires writable access',
+    ['forged-shared-reservation', (root === 'observe_release' || observesAppend) ? 'borrow kind/access mismatch' : 'projected storage borrow requires writable access',
         ({borrow}) => { borrow.kind = 'Shared'; }],
     ['kill-owner-during-reservation', 'two-phase borrow died before call',
         ({originals, call, receiver}) => {
@@ -314,6 +315,25 @@ if (snapshot) {
         }],
         ['drop-moved-owner', terminal, ({originals, move, owner}) => {
             originals.splice(originals.indexOf(move) + 1, 0, {kind: {Drop: {place: owner}}});
+        }],
+    );
+}
+if (snapshotVector) {
+    const terminalDrop = ({originals, receiver}) => {
+        const returned = originals.findIndex(({kind}) =>
+            kind.Assign?.[0]?.kind.Local === 0 && kind.Assign[1]?.Use?.[0]?.Move);
+        assert(returned >= 0, 'missing terminal owned move');
+        const statement = originals.slice(returned + 1).find(({kind}) =>
+            kind.Drop?.place.kind.Local === receiver.kind.Local);
+        assert(statement, 'missing generated post-move drop');
+        return statement.kind.Drop;
+    };
+    controls.push(
+        ['unknown-terminal-drop', 'moved record requires exact conditional drop glue', inventory => {
+            terminalDrop(inventory).fn_ptr.kind.Fun = 1000000;
+        }],
+        ['forged-terminal-unwind', 'known empty Option requires storage cleanup and resume', inventory => {
+            terminalDrop(inventory).on_unwind.statements.unshift({kind: 'UndefinedBehavior'});
         }],
     );
 }

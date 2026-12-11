@@ -34,6 +34,11 @@ fn main() {
         Some("observe_release") => fixture::observe_release(delta).to_string(),
         Some("observe_text_helper") => fixture::observe_text_helper(delta).to_string(),
         Some("observe_vec_append") => fixture::observe_vec_append(delta).to_string(),
+        Some("observe_snapshot_vec") => {
+            let state = fixture::observe_snapshot_vec(delta);
+            format!(r#"{{"value":{},"bytes":{:?}}}"#, state.value, state.bytes)
+        }
+
         _ => fixture::observe_and_update(delta).to_string(),
     }) {
         Ok(result) => println!("{result}"),
