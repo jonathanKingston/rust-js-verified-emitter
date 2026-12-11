@@ -22,6 +22,8 @@ pub enum Rust {
     ElementRef,
     Listener,
     TokenList,
+    Storage,
+    MaybeStorage,
     NodeList,
     HtmlCollection,
     MaybeKeyboardEvent,
@@ -44,6 +46,8 @@ impl Rust {
             Self::ElementRef => "&Element",
             Self::Listener => "Listener",
             Self::TokenList => "DomTokenList",
+            Self::Storage => "Storage",
+            Self::MaybeStorage => "Option<Storage>",
             Self::NodeList => "NodeList",
             Self::HtmlCollection => "HtmlCollection",
             Self::MaybeKeyboardEvent => "Option<KeyboardEvent>",
@@ -57,6 +61,8 @@ impl Rust {
             | Self::ElementRef
             | Self::Listener
             | Self::TokenList
+            | Self::Storage
+            | Self::MaybeStorage
             | Self::NodeList
             | Self::HtmlCollection
             | Self::MaybeKeyboardEvent => Self::U32,
@@ -88,6 +94,7 @@ pub enum Scope {
     KeyboardEvent,
     Listener,
     TokenList,
+    Storage,
     NodeList,
     HtmlCollection,
 }
@@ -115,6 +122,10 @@ pub enum Receiver {
     Input,
     /// A `DOMTokenList` handle such as the one `Element.classList` returns.
     TokenList,
+    /// The current global `Window`, which js-dom never hands to Rust.
+    Window,
+    /// A `Storage` handle such as the one `Window.localStorage` returns.
+    Storage,
     /// A `NodeList` handle such as the one `querySelectorAll` returns.
     NodeList,
     /// A live `HTMLCollection` handle such as `Element.children`.
@@ -123,7 +134,7 @@ pub enum Receiver {
 
 impl Receiver {
     pub fn first_argument(self) -> usize {
-        usize::from(!matches!(self, Self::Document))
+        usize::from(!matches!(self, Self::Document | Self::Window))
     }
 
     pub fn interface(self) -> &'static str {
@@ -133,6 +144,8 @@ impl Receiver {
             Self::Html => "HTMLElement",
             Self::Input => "HTMLInputElement",
             Self::TokenList => "DOMTokenList",
+            Self::Window => "Window",
+            Self::Storage => "Storage",
             Self::NodeList => "NodeList",
             Self::HtmlCollection => "HTMLCollection",
         }
@@ -169,6 +182,9 @@ pub enum ResultPolicy {
     IgnoreNode,
     NumericId,
     ElementTarget,
+    /// Return `Option` for a handle the IDL declares non-null, where web-sys
+    /// follows Gecko's nullable declaration (`Window.localStorage`).
+    Nullable,
     /// Read a `double` attribute as `i32`, as web-sys does for `scrollTop`.
     /// The value is truncated with ECMAScript ToInt32, which is how a
     /// JavaScript number becomes a Wasm `i32`.
@@ -269,6 +285,7 @@ impl Binding {
             | Scope::Event
             | Scope::KeyboardEvent
             | Scope::TokenList
+            | Scope::Storage
             | Scope::NodeList
             | Scope::HtmlCollection => ("    ", Some("&self"), Some("self.raw")),
             Scope::Listener => ("    ", Some("self"), Some("self.raw")),
@@ -307,6 +324,8 @@ impl Binding {
                 Rust::Element => Some(format!("Element {{ {field} }}")),
                 Rust::Listener => Some(format!("Listener {{ {field} }}")),
                 Rust::TokenList => Some(format!("DomTokenList {{ {field} }}")),
+                Rust::Storage => Some(format!("Storage {{ {field} }}")),
+                Rust::MaybeStorage => Some(format!("optional_storage({raw})")),
                 Rust::NodeList => Some(format!("NodeList {{ {field} }}")),
                 Rust::HtmlCollection => Some(format!("HtmlCollection {{ {field} }}")),
                 Rust::MaybeElement => Some(format!("optional_element({raw})")),
@@ -391,6 +410,7 @@ pub fn rust(bindings: &[Binding]) -> String {
         ("KeyboardEvent", Scope::KeyboardEvent),
         ("Listener", Scope::Listener),
         ("DomTokenList", Scope::TokenList),
+        ("Storage", Scope::Storage),
         ("NodeList", Scope::NodeList),
         ("HtmlCollection", Scope::HtmlCollection),
     ]
@@ -413,6 +433,7 @@ pub fn members(bindings: &[Binding]) -> String {
                     Scope::KeyboardEvent => json!("KeyboardEvent"),
                     Scope::Listener => json!("Listener"),
                     Scope::TokenList => json!("DomTokenList"),
+                    Scope::Storage => json!("Storage"),
                     Scope::NodeList => json!("NodeList"),
                     Scope::HtmlCollection => json!("HtmlCollection"),
                 };

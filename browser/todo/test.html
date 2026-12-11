@@ -462,6 +462,26 @@ try {
     equal(dom.dom_text_content(field).value, "");
     dom.dom_remove(field);
     equal(ok(dom.dom_hash()), window.location.hash);
+    const storage = ok(dom.dom_local_storage());
+    equal(storage !== 0, true);
+    let wrongStorage = false;
+    try {
+      dom.dom_storage_get_item(flag, "js-dom-test");
+    } catch (error) {
+      wrongStorage = error instanceof TypeError;
+    }
+    equal(wrongStorage, true);
+    const storageTestKey = "js-dom-test 🦀";
+    localStorage.removeItem(storageTestKey);
+    equal(ok(dom.dom_storage_get_item(storage, storageTestKey)), null);
+    ok(dom.dom_storage_set_item(storage, storageTestKey, "雪"));
+    equal(localStorage.getItem(storageTestKey), "雪");
+    equal(JSON.stringify(ok(dom.dom_storage_get_item(storage, storageTestKey))), '{"value":"雪"}');
+    equal(err(dom.dom_storage_set_item(storage, storageTestKey, "x".repeat(6 * 1024 * 1024))),
+      "QuotaExceededError");
+    equal(localStorage.getItem(storageTestKey), "雪");
+    ok(dom.dom_storage_remove_item(storage, storageTestKey));
+    equal(localStorage.getItem(storageTestKey), null);
     const scroller = ok(dom.dom_create("div"));
     ok(dom.dom_attribute(scroller, "style",
       "position: relative; overflow: scroll; width: 50px; height: 40px; border: 3px solid; padding: 0"));
