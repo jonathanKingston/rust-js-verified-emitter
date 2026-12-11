@@ -248,6 +248,43 @@ zero in Node and `browser/core-unsigned-test.html`. The browser document imports
 handbuilt Core ABI checks, not extracted Rust or generated TypeScript; declaration
 frontend admission has not been widened by this work.
 
+### Explicit lazy wire target fixture
+
+`lower_unit_with_wire_targets` is a separate opt-in target API. A trusted caller
+supplies `CheckedWireImport` for an already checked producer with the fixed
+`null | { value: payload }` ABI. As with `HostImport`, the caller authenticates the
+module and its schema contract; the backend does not infer or verify JavaScript
+exports. Source/BrowserBoundary metadata authorization remains outside this API.
+An ordinary `HostImport` still refuses structural results.
+
+`WireFieldTarget { capability, field }` accepts exactly one nominal `WireRecord`
+receiver. The index selects the receiver's Core layout field; its type must equal
+the capability result and be an admitted primitive (unit, bool, u32 or text).
+Labels are derived from that layout into module-owned literal schema fields.
+Unknown, duplicate, out-of-range or mismatched mappings refuse, including unused
+wire mappings. Nonprimitive observations and wire public boundaries remain out
+of scope.
+
+Optional wire matches test exact null and read `value` only on the Some edge,
+once per match. Both forward and dispatcher lowering pass the resulting object
+identity. Field HostCalls emit ordered ordinary property reads, so repeated reads
+remain repeated, a captured payload survives wrapper replacement, and exceptions
+propagate unchanged. There is no eager structural copy, coercion, read validation
+or second boundary normalization. The trusted wire contract and its preservation
+under later JavaScript alias writes are separate from the Core value model.
+Owned-record options retain the existing dense-array/undefined representation.
+
+`examples/wire-observation.rs` supplies the actual Snapshot/SavedTask field layout
+for a scoped observation of two version reads. `tools/wire_target_checks.mjs`
+uses unchanged checked `dom_read_json` and native task-owned Node localStorage.
+Its controlled getter writes are **after** the existing normalizer, explicitly
+JavaScript alias observations, not native Rust evidence. It checks null,
+structural invalidity, empty/nonempty Some, semantic invalidity, getter and failure
+order, captured child identity and absent `value`. A test-only producer companion
+calls the unchanged checked producer before exposing the alias hook; all module,
+companion and generated authority-table bytes are recorded. This is not a full
+Snapshot codec, Rust/LLBC admission, restore implementation or TodoMVC milestone.
+
 ## Private immutable arrays (prepared backend stage)
 
 The general lowering path also accepts flat `Core::Array { element, length }`
@@ -289,16 +326,3 @@ immutable get/set and failure-before-conversion. No new array semantics were
 introduced to justify duplicate model lemmas. Actual TypeFact preservation,
 private shape/alias discipline, native JavaScript operations and Oxc printing
 remain open proof bridges.
-
-## Typed host imports
-
-`lower_unit` emits one `import { name as $sN_host } from "module"` per declared
-host import, through the restricted `ModuleBuilder::import`. A `HostCall`
-lowers to a direct call of that binding with the already-evaluated arguments.
-`u32` results pass the same `checkU32` guard as public arguments, and `bool`
-results pass `checkBool`, before any later use. `unit` results are discarded,
-because Rust observes only `()`. Host exceptions propagate unchanged.
-`lower_scalar_private` has no import table and refuses host calls.
-`tests/hosts.rs` runs a DOM-shaped fixture against a scripted
-`./dom-checked.mjs` in Node, covering call order, panics between calls, thrown
-`DOMException`s and ill-typed results. `examples/dom-hosts.rs` prints the module.

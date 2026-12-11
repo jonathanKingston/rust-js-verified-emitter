@@ -5,29 +5,40 @@ use core_ir::*;
 
 pub const MODULE: &str = "./dom-checked.mjs";
 
-/// Host imports in the same contract spelling as `dom-idl-signatures.json`.
-pub fn imports() -> Vec<HostImport> {
-    [
-        ("dom_first_child", &["u32"][..], "u32"),
-        ("dom_append", &["u32", "u32"][..], "unit"),
-        ("dom_is_connected", &["u32"][..], "bool"),
+/// Checked host capabilities for the scalar js-dom members this fixture calls.
+/// Their names match the generated `./dom-checked.mjs` exports.
+pub fn capabilities() -> Vec<HostCapability> {
+    let u32 = Type::UInt(UInt::U32);
+    vec![
+        HostCapability {
+            name: "dom_first_child".into(),
+            parameters: vec![u32],
+            result: u32,
+        },
+        HostCapability {
+            name: "dom_append".into(),
+            parameters: vec![u32, u32],
+            result: Type::Unit,
+        },
+        HostCapability {
+            name: "dom_is_connected".into(),
+            parameters: vec![u32],
+            result: Type::Bool,
+        },
     ]
-    .into_iter()
-    .map(|(name, params, result)| HostImport::from_contract(MODULE, name, params, result).unwrap())
-    .collect()
 }
-pub const FIRST_CHILD: HostId = HostId(0);
-pub const APPEND: HostId = HostId(1);
-pub const IS_CONNECTED: HostId = HostId(2);
+pub const FIRST_CHILD: HostCapabilityId = HostCapabilityId(0);
+pub const APPEND: HostCapabilityId = HostCapabilityId(1);
+pub const IS_CONNECTED: HostCapabilityId = HostCapabilityId(2);
 
 fn id(n: usize) -> ValueId {
     ValueId(n)
 }
-fn host(result: usize, import: HostId, arguments: &[usize]) -> Instruction {
+fn host(result: usize, capability: HostCapabilityId, arguments: &[usize]) -> Instruction {
     Instruction {
         result: id(result),
         operation: Operation::HostCall {
-            import,
+            capability,
             arguments: arguments.iter().copied().map(id).collect(),
         },
     }
@@ -99,6 +110,7 @@ pub fn unit(profile: PointerWidth) -> Result<CompilationUnit, UnitError> {
         Boundary::CheckedRustScalars,
         profile,
         vec![],
-        imports(),
+        vec![],
+        capabilities(),
     )
 }

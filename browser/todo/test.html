@@ -5,6 +5,7 @@
 <script type="module">
 import { mount, unmount } from "../../dist/todo-dom.mjs";
 import * as dom from "../../dist/dom-checked.mjs";
+import { checkDomListenerLifetime } from "../../tools/dom_listener_lifetime_checks.mjs";
 const { dom_query, dom_text, dom_value, start } = dom;
 
 const result = document.querySelector("#result");
@@ -731,6 +732,7 @@ try {
   }
   app.dispatchEvent(new Event("test-mount"));
   equal(mountDelivered, false);
+  checkDomListenerLifetime({ start, dom_query, dom_event_function: dom.dom_event_function, dom_add_event_listener: dom.dom_add_event_listener }, app);
   result.textContent = "TODO BROWSER PASS";
 } catch (error) {
   result.textContent = error.stack;

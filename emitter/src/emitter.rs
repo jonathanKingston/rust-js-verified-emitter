@@ -1867,7 +1867,7 @@ impl<'a> FunctionEmitter<'a> {
                 | StatementKind::PlaceMention(_)
                 | StatementKind::StorageDead(_)
                 | StatementKind::Borrowck(Borrowck::FakeRead(_)) => {}
-                StatementKind::Drop { place }
+                StatementKind::Drop { place, .. }
                     if self.module.bindings.owned_collections
                         && self.module.owned_type(place.ty.get()).is_ok() => {}
                 StatementKind::Assign(dest, value) => {
@@ -1906,7 +1906,7 @@ impl<'a> FunctionEmitter<'a> {
                             StatementKind::StorageDead(_)
                             | StatementKind::UnwindResume
                             | StatementKind::UndefinedBehavior => false,
-                            StatementKind::Drop { place } => {
+                            StatementKind::Drop { place, .. } => {
                                 !self.module.bindings.owned_collections
                                     || self.module.owned_type(place.ty.get()).is_err()
                             }

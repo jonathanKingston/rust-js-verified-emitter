@@ -4,8 +4,13 @@ extern crate self as llbc_emit_js;
 pub mod aeneas_core;
 pub mod compilation;
 pub mod llbc;
+pub mod llbc_host_capabilities;
+pub mod option_bindings;
 pub mod scalar_core;
 
 mod llbc_unit;
 
 pub mod declarations;
+
+/// Checked source storage planning; source admission requires its checked per-function plan.
+pub mod llbc_storage_plan;
