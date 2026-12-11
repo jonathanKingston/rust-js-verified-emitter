@@ -31,46 +31,7 @@ impl Module {
     }
 
     pub(super) fn u32_variants(&self, adt: &Adt) -> Result<BTreeMap<Id, u32>> {
-        let decl = lookup(&self.records, adt.id, "enum")?;
-        let unsupported = "only local fieldless #[repr(u32)] enums are supported";
-        if !decl.item_meta.is_local
-            || adt.builtin.is_some()
-            || adt.generics.values().any(|args| !args.is_empty())
-        {
-            return Err(unsupported.into());
-        }
-
-        let layouts: Vec<TargetLayout> = decode(&decl.layout)?;
-        if layouts.is_empty()
-            || layouts.iter().any(|entry| {
-                let repr = &entry.value.repr;
-                repr.repr_algo != "Rust"
-                    || repr.align_modif.is_some()
-                    || repr.transparent
-                    || !matches!(&repr.explicit_discr_type, Some(IntegerType::Unsigned(width)) if width == "U32")
-            })
-        {
-            return Err(unsupported.into());
-        }
-
-        let variants: Vec<EnumVariant> = decode(decl.kind.get("Enum").ok_or(unsupported)?)?;
-        let mut tags = BTreeSet::new();
-        let mut result = BTreeMap::new();
-        for variant in variants {
-            let IntegerConstant::Unsigned(width, value) = &variant.discriminant else {
-                return Err(unsupported.into());
-            };
-            if !variant.fields.is_empty() || width != "U32" {
-                return Err(unsupported.into());
-            }
-            let tag = value
-                .parse::<u32>()
-                .map_err(|_| "invalid enum discriminant")?;
-            if !tags.insert(tag) || result.insert(variant.id, tag).is_some() {
-                return Err("duplicate enum variant or discriminant".into());
-            }
-        }
-        Ok(result)
+        u32_enum_variants(lookup(&self.records, adt.id, "enum")?, adt)
     }
 }
 

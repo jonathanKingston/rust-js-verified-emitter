@@ -269,7 +269,19 @@ fn booleans_comparisons_copy_and_not_preserve_types() {
             .validate(PointerWidth::Bits64)
             .unwrap();
             let (a, b) = match ty {
-                Type::Array { .. } | Type::ByteSlice | Type::Record(_) | Type::RecordRef { .. } => {
+                Type::Array { .. }
+                | Type::ByteSlice
+                | Type::Str
+                | Type::String
+                | Type::Vector(_)
+                | Type::OptionalRecord(_)
+                | Type::Option(_)
+                | Type::OptionalWireRecord(_)
+                | Type::WireRecord(_)
+                | Type::WireVector(_)
+                | Type::Enum(_)
+                | Type::Record(_)
+                | Type::RecordRef { .. } => {
                     unreachable!("scalar-only test table")
                 }
                 Type::Unit => (Value::Unit, Value::Unit),

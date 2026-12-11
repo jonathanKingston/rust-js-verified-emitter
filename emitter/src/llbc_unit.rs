@@ -1,21 +1,62 @@
 //! Closed LLBC dependency discovery; the legacy single-function CLI stays separate.
 mod record_traits;
 use crate::{
+    compilation::{HostMapping, HostTargets, Program, WireFieldMapping},
     llbc as l,
+    llbc_host_capabilities::ResolvedCapability,
     scalar_core::{
-        CallSignature, RecordContext, byte_slices, direct_call, lower_raw, scan_with, ty,
+        CallSignature, RecordContext, byte_slices, fieldless_enums, host_calls, lower_raw,
+        optional_drops, owned_text, scan_with, selected_call, ty, vectors, wire_views,
     },
 };
 use core_ir as c;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, String>;
+fn call_sites<'a>(block: &'a l::Block, sites: &mut Vec<&'a l::CallStatement>) {
+    for statement in &block.statements {
+        match &statement.kind {
+            l::StatementKind::Call(call) => sites.push(call),
+            l::StatementKind::Loop(body) => call_sites(body, sites),
+            l::StatementKind::Switch(switch) => {
+                for branch in &switch.branches {
+                    call_sites(branch, sites);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn calls_wire_producer(block: &l::Block, producers: &BTreeSet<l::Id>) -> bool {
+    if producers.is_empty() {
+        return false;
+    }
+    let mut sites = vec![];
+    call_sites(block, &mut sites);
+    sites.iter().any(|call| {
+        let l::Function::Regular(reference) = &call.call.func;
+        let l::FunctionKind::Fun(id) = reference.kind;
+        producers.contains(&id)
+    })
+}
+
 /// Selected roots retain their manifest indices. Reachable dependencies are
 /// appended once by declaration ID, including back-edges for recursive groups.
 pub fn lower_unit(
     source: &l::Source,
     roots: &[String],
     profile: c::PointerWidth,
-) -> Result<crate::compilation::Program> {
+) -> Result<Program> {
+    Ok(lower_hosted(source, roots, profile, &[], false)?.0)
+}
+
+pub(crate) fn lower_hosted(
+    source: &l::Source,
+    roots: &[String],
+    profile: c::PointerWidth,
+    witnesses: &[ResolvedCapability],
+    wire: bool,
+) -> Result<(Program, Vec<c::HostCapability>, HostTargets)> {
     let mut declarations = BTreeMap::new();
     for declaration in source.translated.fun_decls.iter().flatten() {
         if declarations
@@ -26,6 +67,67 @@ pub fn lower_unit(
         }
     }
     let byte_intrinsics = byte_slices::identify(source)?;
+    let mut promoted_globals = BTreeMap::new();
+    for global in source.translated.global_decls.iter().flatten() {
+        if promoted_globals.insert(global.def_id, global).is_some() {
+            return Err("duplicate LLBC global identity".into());
+        }
+    }
+    let option = l::option_schema::identify(source)?;
+    let option_declaration = source
+        .translated
+        .type_decls
+        .iter()
+        .flatten()
+        .find(|declaration| Some(declaration.def_id) == option);
+    let hosts: BTreeMap<_, _> = witnesses
+        .iter()
+        .map(|witness| (witness.declaration, witness))
+        .collect();
+    let mut records = RecordContext {
+        host_regions: witnesses
+            .iter()
+            .map(|witness| (witness.declaration, witness.readonly_regions))
+            .collect(),
+        shared_profile: Some(profile),
+        byte_intrinsics,
+        owned_text: owned_text::Intrinsics::identify(source)?,
+        vectors: vectors::Intrinsics::identify(source)?,
+        enums: fieldless_enums::Enums::identify(source),
+        promoted_globals,
+        option_declaration,
+        option_drops: optional_drops::Intrinsics::identify(source, option)?,
+        ..RecordContext::default()
+    };
+    let mut wire_producers = BTreeSet::new();
+    if wire {
+        for witness in witnesses
+            .iter()
+            .filter(|w| w.result.contract.starts_with("?{"))
+        {
+            let signature: l::Signature =
+                serde_json::from_value(declarations[&witness.declaration].signature.clone())
+                    .map_err(|err| err.to_string())?;
+            let l::Type::Adt(option) = signature.output.get() else {
+                return Err("wire producer requires an exact Option output".into());
+            };
+            let payload = records
+                .optional_payload(option)?
+                .ok_or("wire producer requires the standard Option identity")?;
+            let l::Type::Adt(record) = payload.get() else {
+                return Err("wire producer requires a nominal record payload".into());
+            };
+            if !witness.result.nominal_types.contains(&record.id) {
+                return Err("wire record is not part of the checked host result".into());
+            }
+            records.wire_records.insert(record.id);
+            wire_producers.insert(witness.declaration);
+        }
+    }
+    if !records.wire_records.is_empty() {
+        records.wire_callees = wire_views::callees(&declarations, &records);
+        records.wire_releases = crate::scalar_core::wire_drop::Releases::identify(source, &records);
+    }
     let mut order = vec![];
     for root in roots {
         let matches: Vec<_> = declarations
@@ -42,11 +144,64 @@ pub fn lower_unit(
         }
         order.push(matches[0].def_id);
     }
+    // Only selected roots that contain nominal record references enter the
+    // narrower capability planner. Ordinary scalar/slice/owned-text units keep
+    // their unchanged discovery and admission path.
+    let local_records: BTreeSet<_> = source
+        .translated
+        .type_decls
+        .iter()
+        .flatten()
+        .filter(|declaration| {
+            declaration.item_meta.is_local
+                && !declaration.item_meta.is_extern
+                && declaration.src == "Normal"
+                && declaration.kind.get("Struct").is_some()
+                && !records.wire_records.contains(&declaration.def_id)
+        })
+        .map(|declaration| declaration.def_id)
+        .collect();
+    let record_reference = |ty: &l::Type| {
+        matches!(ty, l::Type::Ref(_, inner, _)
+            if matches!(inner.get(), l::Type::Adt(adt)
+                if adt.builtin.is_none() && local_records.contains(&adt.id)))
+    };
+    let storage_roots: Vec<_> = order
+        .iter()
+        .copied()
+        .filter(|id| {
+            let declaration = declarations[id];
+            serde_json::from_value::<l::Body>(declaration.body.clone())
+                .ok()
+                .is_some_and(|body| {
+                    let l::Body::Structured(body) = body else {
+                        return false;
+                    };
+                    !calls_wire_producer(&body.body, &wire_producers)
+                        && body
+                            .locals
+                            .locals
+                            .iter()
+                            .any(|local| record_reference(local.ty.get()))
+                })
+        })
+        .collect();
+    if !storage_roots.is_empty() {
+        let planner_roots = if wire { &storage_roots } else { &order };
+        let plan = crate::llbc_storage_plan::analyze_for_lowering(source, planner_roots)?;
+        records.storage_plans = plan
+            .functions
+            .into_iter()
+            .map(|p| (p.declaration, p))
+            .collect();
+    }
     let mut ids: BTreeMap<_, _> = order
         .iter()
         .enumerate()
         .map(|(index, id)| (*id, c::FunctionId(index)))
         .collect();
+    let mut used_hosts = BTreeSet::new();
+    let mut wire_users = BTreeSet::new();
     let mut index = 0;
     while index < order.len() {
         if order.len() > 256 {
@@ -57,7 +212,8 @@ pub fn lower_unit(
             .ok_or("unknown LLBC callee")?;
         if !declaration.item_meta.is_local
             || declaration.item_meta.is_extern
-            || declaration.src != "Normal"
+            || (declaration.src != "Normal"
+                && !records.storage_plans.contains_key(&declaration.def_id))
         {
             return Err("scalar Core requires local normal callees".into());
         }
@@ -66,44 +222,49 @@ pub fn lower_unit(
         else {
             return Err("scalar Core requires structured body".into());
         };
-        scan_with(&body.body, &byte_intrinsics)?;
-        fn discover(
-            block: &l::Block,
-            order: &mut Vec<l::Id>,
-            ids: &mut BTreeMap<l::Id, c::FunctionId>,
-            intrinsics: &byte_slices::Intrinsics,
-        ) -> Result<()> {
-            for statement in &block.statements {
-                match &statement.kind {
-                    l::StatementKind::Call(call) => {
-                        if byte_slices::intrinsic(call, intrinsics)?.is_some() {
-                            continue;
-                        }
-                        let id = direct_call(call)?;
-                        if let std::collections::btree_map::Entry::Vacant(entry) = ids.entry(id) {
-                            entry.insert(c::FunctionId(order.len()));
-                            order.push(id);
-                        }
-                    }
-                    l::StatementKind::Loop(body) => discover(body, order, ids, intrinsics)?,
-                    l::StatementKind::Switch(switch) => {
-                        for branch in &switch.branches {
-                            discover(branch, order, ids, intrinsics)?;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            Ok(())
+        if calls_wire_producer(&body.body, &wire_producers) {
+            wire_users.insert(declaration.def_id);
         }
-        discover(&body.body, &mut order, &mut ids, &byte_intrinsics)?;
+        records.wire_scope = wire_users.contains(&declaration.def_id);
+        let option_drops = optional_drops::Plan::build(&body, &declaration.body, &records)?;
+        let planned = records.storage_plans.contains_key(&declaration.def_id);
+        scan_with(&body.body, &records, &option_drops, planned)?;
+        let mut sites = vec![];
+        call_sites(&body.body, &mut sites);
+        for call in sites {
+            if let Some(id) = host_calls::target(call, &records)? {
+                used_hosts.insert(id);
+                continue;
+            }
+            if records.vectors.validate_len_call(call)?
+                || records
+                    .vectors
+                    .validate_new_call(call, option_drops.call_has_elidable_cleanup(call))?
+                || records.owned_text.validate_from_str_call(call)?
+                || byte_slices::intrinsic(call, &records.byte_intrinsics)?.is_some()
+            {
+                continue;
+            }
+            let id = selected_call(
+                call,
+                &records,
+                option_drops.call_has_elidable_cleanup(call),
+                planned,
+                None,
+            )?;
+            if records.wire_scope && records.wire_callees.contains_key(&id) {
+                if ids.get(&id).is_some_and(|known| known.0 <= index) && !wire_users.contains(&id) {
+                    return Err("LLBC wire call reached a function already checked as owned".into());
+                }
+                wire_users.insert(id);
+            }
+            if let std::collections::btree_map::Entry::Vacant(entry) = ids.entry(id) {
+                entry.insert(c::FunctionId(order.len()));
+                order.push(id);
+            }
+        }
         index += 1;
     }
-    let mut records = RecordContext {
-        shared_profile: Some(profile),
-        byte_intrinsics,
-        ..RecordContext::default()
-    };
     let mut types = BTreeMap::new();
     for declaration in source.translated.type_decls.iter().flatten() {
         if types.insert(declaration.def_id, declaration).is_some() {
@@ -116,12 +277,29 @@ pub fn lower_unit(
         records: &mut RecordContext,
         pending: &mut Vec<l::Id>,
     ) -> Result<()> {
-        if ty(t).is_ok() {
+        if let l::Type::Adt(adt) = t
+            && let Some(payload) = records.optional_payload(adt)?
+        {
+            return collect_type(payload.get(), types, records, pending);
+        }
+        if let l::Type::Ref(_, inner, access) = t
+            && (!records.storage_plans.is_empty()
+                || (matches!(access, l::Mutability::Shared) && records.is_wire(inner.get())))
+        {
+            return collect_type(inner.get(), types, records, pending);
+        }
+        if let Some(element) = records.vectors.element(t)? {
+            return collect_type(element.get(), types, records, pending);
+        }
+        if ty(t).is_ok() || records.owned_text.is_string(t) {
             return Ok(());
         }
         let l::Type::Adt(adt) = t else {
             return Err("record/scalar frontend refuses reference or unsupported type".into());
         };
+        if records.enums.select(adt)? {
+            return Ok(());
+        }
         if adt.builtin.is_some() || adt.generics.values().any(|v| !v.is_empty()) {
             return Err("unsupported generic or builtin record".into());
         }
@@ -136,6 +314,7 @@ pub fn lower_unit(
     }
     let mut pending = vec![];
     for id in &order {
+        records.wire_scope = wire_users.contains(id);
         let declaration = declarations[id];
         let signature: l::Signature =
             serde_json::from_value(declaration.signature.clone()).map_err(|e| e.to_string())?;
@@ -152,13 +331,34 @@ pub fn lower_unit(
             return Err("expected structured body".into());
         };
         let plan = byte_slices::Plan::build(&body, &declaration.body, &records.byte_intrinsics)?;
+        let vector_loans = vectors::length::Plan::build(&body, &declaration.body, &records)?;
         for local in &body.locals.locals {
+            if vector_loans.locals.contains(&local.index) {
+                let l::Type::Ref(_, inner, l::Mutability::Shared) = local.ty.get() else {
+                    return Err("planned Vec loan type mismatch".into());
+                };
+                collect_type(inner.get(), &types, &mut records, &mut pending)?;
+                continue;
+            }
             if plan.locals.contains(&local.index) {
                 continue;
             }
             collect_type(local.ty.get(), &types, &mut records, &mut pending)?;
         }
     }
+    for id in &used_hosts {
+        records.wire_scope = wire_producers.contains(id);
+        let signature: l::Signature = serde_json::from_value(declarations[id].signature.clone())
+            .map_err(|error| error.to_string())?;
+        for ty in signature
+            .inputs
+            .iter()
+            .chain(std::iter::once(&signature.output))
+        {
+            collect_type(ty.get(), &types, &mut records, &mut pending)?;
+        }
+    }
+    records.wire_scope = false;
     let mut index = 0;
     while index < pending.len() {
         if pending.len() > 256 {
@@ -190,7 +390,7 @@ pub fn lower_unit(
             }
             collect_type(field.ty.get(), &types, &mut records, &mut pending)?;
             let ty = records.ty(field.ty.get())?;
-            if matches!(ty, c::Type::Unit | c::Type::ByteSlice) {
+            if matches!(ty, c::Type::Unit | c::Type::ByteSlice | c::Type::Str) {
                 return Err("record fields must be unsigned/bool or admitted records".into());
             }
             layout.push(c::RecordField {
@@ -259,6 +459,7 @@ pub fn lower_unit(
     let calls = order
         .iter()
         .map(|id| {
+            records.wire_scope = wire_users.contains(id);
             let declaration = declarations.get(id).ok_or("unknown LLBC callee")?;
             let signature: l::Signature =
                 serde_json::from_value(declaration.signature.clone()).map_err(|e| e.to_string())?;
@@ -276,12 +477,76 @@ pub fn lower_unit(
             ))
         })
         .collect::<Result<BTreeMap<_, _>>>()?;
+    let mut capabilities = vec![];
+    let mut targets = HostTargets::default();
+    for id in used_hosts {
+        records.wire_scope = wire_producers.contains(&id);
+        let witness = hosts[&id];
+        let source: l::Signature = serde_json::from_value(declarations[&id].signature.clone())
+            .map_err(|error| error.to_string())?;
+        let parameters = source
+            .inputs
+            .iter()
+            .map(|ty| records.ty(ty.get()))
+            .collect::<Result<Vec<_>>>()?;
+        let result = records.ty(source.output.get())?;
+        let capability = c::HostCapabilityId(capabilities.len());
+        records.host_signatures.insert(
+            id,
+            host_calls::HostSignature {
+                capability,
+                parameters: parameters.clone(),
+                result,
+            },
+        );
+        capabilities.push(c::HostCapability {
+            name: witness.symbol.clone(),
+            parameters,
+            result,
+        });
+        let mappings = if matches!(result, c::Type::OptionalWireRecord(_)) {
+            &mut targets.wire_imports
+        } else {
+            &mut targets.imports
+        };
+        mappings.push(HostMapping {
+            capability,
+            specifier: witness.target_module.clone(),
+            exported_name: witness.target_export.clone(),
+        });
+    }
+    for (&nominal, &record) in &records.ids {
+        if !records.wire_records.contains(&nominal) {
+            continue;
+        }
+        for (field, layout) in records.layouts[record.0].fields.iter().enumerate() {
+            let result = layout.ty;
+            if !matches!(result, c::Type::UInt(c::UInt::U32) | c::Type::Bool) {
+                continue;
+            }
+            let capability = c::HostCapabilityId(capabilities.len());
+            capabilities.push(c::HostCapability {
+                name: format!("@wire/{}/{field}", record.0),
+                parameters: vec![c::Type::WireRecord(record)],
+                result,
+            });
+            records.wire_fields.insert((record, field), capability);
+            targets
+                .wire_fields
+                .push(WireFieldMapping { capability, field });
+        }
+    }
     let functions = order
         .iter()
-        .map(|id| lower_raw(declarations[id], &calls, &records))
+        .map(|id| {
+            records.wire_scope = wire_users.contains(id);
+            lower_raw(declarations[id], &calls, &records)
+        })
         .collect::<Result<Vec<_>>>()?;
-    Ok(crate::compilation::Program {
+    let program = Program {
         functions,
         records: records.layouts,
-    })
+        enums: records.enums.layouts,
+    };
+    Ok((program, capabilities, targets))
 }

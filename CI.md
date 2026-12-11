@@ -150,6 +150,7 @@ python3 tools/validate.py payload_enum --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py result_try --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py bit_ops --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py wrapping_checked --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py generics --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py scanner --aeneas-dir "$AENEAS_DIR"
 
 # Unchanged full gate, with optional machine-readable diagnostic timings:

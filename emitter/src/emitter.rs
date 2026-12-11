@@ -1176,10 +1176,17 @@ impl<'a> FunctionEmitter<'a> {
                     {
                         return self.place(&borrow.place, false);
                     }
-                    if matches!(borrow.kind, BorrowKind::Mut | BorrowKind::TwoPhaseMut)
+                    // A shared borrow of a local record passes the JS object: the
+                    // accepted record fields have no interior mutability, so the
+                    // callee cannot observe or cause a write through it.
+                    let shared = matches!(borrow.kind, BorrowKind::Shared)
+                        && *mutability == Mutability::Shared;
+                    if (matches!(borrow.kind, BorrowKind::Mut | BorrowKind::TwoPhaseMut)
                         && *mutability == Mutability::Mut
+                        || shared)
                         && let Type::Adt(adt) = ty
-                        && matches!(borrow.place.kind, PlaceKind::Local(_))
+                        && (matches!(borrow.place.kind, PlaceKind::Local(_))
+                            || shared && borrowed_local(&borrow.place).is_some())
                     {
                         module.fields(adt)?;
                         return self.place(&borrow.place, false);
@@ -2078,7 +2085,7 @@ impl<'a> FunctionEmitter<'a> {
                 | StatementKind::PlaceMention(_)
                 | StatementKind::StorageDead(_)
                 | StatementKind::Borrowck(Borrowck::FakeRead(_)) => {}
-                StatementKind::Drop { place }
+                StatementKind::Drop { place, .. }
                     if self.module.bindings.owned_collections
                         && self.module.owned_type(place.ty.get()).is_ok() => {}
                 StatementKind::Assign(dest, value) => {
@@ -2117,7 +2124,7 @@ impl<'a> FunctionEmitter<'a> {
                             StatementKind::StorageDead(_)
                             | StatementKind::UnwindResume
                             | StatementKind::UndefinedBehavior => false,
-                            StatementKind::Drop { place } => {
+                            StatementKind::Drop { place, .. } => {
                                 !self.module.bindings.owned_collections
                                     || self.module.owned_type(place.ty.get()).is_err()
                             }

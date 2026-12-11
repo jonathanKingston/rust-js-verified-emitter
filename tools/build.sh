@@ -40,6 +40,7 @@ time (
     target/emitter/debug/webidl-dom-bindgen node_modules/@webref/idl "$staged"
     diff -u browser-rust/js-dom/src/webidl.rs "$staged/webidl.rs"
     python3 tools/websys_parity.py "$staged/dom-idl-members.json"
+    diff -u emitter/CORE-DOM-HOSTS.json "$staged/core-dom-hosts.json"
     python3 tools/gen_todo_snapshot.py schemas/todo_snapshot.json "$staged"
     diff -u src/todo_snapshot.rs "$staged/todo_snapshot.rs"
     diff -u proof/TodoSnapshot.lean "$staged/TodoSnapshot.lean"
@@ -52,6 +53,22 @@ time (
         lean -DwarningAsError=true --root=proof -o "$staged/CoreUnsignedValues.olean" proof/CoreUnsignedValues.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof -o "$staged/LlbcUnsigned.olean" proof/LlbcUnsigned.lean
+    lean -DwarningAsError=true --root=proof proof/CorePromotedStr.lean
+    lean -DwarningAsError=true --root=proof proof/CoreOwnedText.lean
+    lean -DwarningAsError=true --root=proof proof/CoreVectorEmpty.lean
+    lean -DwarningAsError=true --root=proof proof/CoreVectorLength.lean
+    lean -DwarningAsError=true --root=proof proof/CoreFieldlessEnum.lean
+    lean -DwarningAsError=true --root=proof proof/CoreMovedVector.lean
+    lean -DwarningAsError=true --root=proof proof/CoreOwnedReturn.lean
+    lean -DwarningAsError=true --root=proof proof/CoreOptionalRecord.lean
+    lean -DwarningAsError=true --root=proof proof/CoreKnownEmptyOption.lean
+    lean -DwarningAsError=true --root=proof proof/CoreVacantSlots.lean
+    lean -DwarningAsError=true --root=proof proof/CoreHostCall.lean
+    lean -DwarningAsError=true --root=proof proof/CoreWireRecord.lean
+    lean -DwarningAsError=true --root=proof proof/CoreWireLoan.lean
+    lean -DwarningAsError=true --root=proof proof/CoreWireDrop.lean
+    lean -DwarningAsError=true --root=proof proof/CoreWireVector.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcOwnerLiveness.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreByteSlices.olean" proof/CoreByteSlices.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof -o "$staged/CoreByteBoundsReuse.olean" proof/CoreByteBoundsReuse.lean
@@ -59,6 +76,8 @@ time (
     lean -DwarningAsError=true --root=proof -o "$staged/CoreArrays.olean" proof/CoreArrays.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreRecords.olean" proof/CoreRecords.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreRecordStorage.olean" proof/CoreRecordStorage.lean
+    LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
+        lean -DwarningAsError=true --root=proof proof/LlbcProjectedRecord.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof -o "$staged/CoreStorageEffects.olean" proof/CoreStorageEffects.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
@@ -116,9 +135,125 @@ time (
         -- --crate-name=counter_host --crate-type=lib --edition=2024 src/host.rs
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/scanner.llbc" \
         -- --crate-name=scanner --crate-type=lib --edition=2024 -C overflow-checks=on src/scanner.rs
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/generics.llbc" \
+        -- --crate-name=generics --crate-type=lib --edition=2024 -C overflow-checks=on tools/generics.rs
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/todo.llbc" \
         -- --crate-name=todo --crate-type=lib --edition=2024 -C overflow-checks=on src/todo.rs
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/promoted-str.llbc" \
+        -- --crate-name=promoted_str_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_promoted_str_fixture.rs
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/owned-text.llbc" \
+        -- --crate-name=owned_text_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_owned_text_fixture.rs
+    rustc --edition=2024 tools/llbc_owned_text_native.rs -o "$staged/owned-text-native"
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/vector-new.llbc" \
+        -- --crate-name=vector_new_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_vector_new_fixture.rs
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/vec-ctor-owned.llbc" \
+        -- --crate-name=vec_ctor_owned_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_vec_ctor_owned_fixture.rs
+    rustc --edition=2024 tools/llbc_vec_ctor_owned_native.rs -o "$staged/vec-ctor-owned-native"
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/fieldless-enum.llbc" \
+        -- --crate-name=fieldless_enum_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_fieldless_enum_fixture.rs
+    rustc --edition=2024 tools/llbc_fieldless_enum_native.rs -o "$staged/fieldless-enum-native"
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/moved-vector.llbc" \
+        -- --crate-name=moved_vector_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_moved_vector_fixture.rs
+    rustc --edition=2024 tools/llbc_moved_vector_native.rs -o "$staged/moved-vector-native"
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/vector-length-host.llbc" \
+        -- --crate-name=vector_length_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_vector_length_fixture.rs
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/vector-length-wasm.llbc" \
+        -- --crate-name=vector_length_fixture --crate-type=lib --edition=2024 --target wasm32-unknown-unknown \
+        -C overflow-checks=on tools/llbc_vector_length_fixture.rs
+    rustc --edition=2024 tools/llbc_vector_length_native.rs -o "$staged/vector-length-native"
+    rustc --edition=2024 --crate-type cdylib --target wasm32-unknown-unknown \
+        tools/llbc_vector_length_wasm.rs -o "$staged/vector-length-control.wasm"
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/optional-record.llbc" \
+        -- --crate-name=optional_record_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_optional_record_fixture.rs
+    rustc --edition=2024 tools/llbc_optional_record_native.rs -o "$staged/optional-record-native"
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/optional-scalar.llbc" \
+        -- --crate-name=optional_scalar_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_optional_scalar_fixture.rs
+    rustc --edition=2024 tools/llbc_optional_scalar_native.rs -o "$staged/optional-scalar-native"
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/primitive-host.llbc" \
+        -- --crate-name=primitive_host_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_primitive_host_fixture.rs
+    rustc --edition=2024 tools/llbc_primitive_host_native.rs -o "$staged/primitive-host-native"
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/known-none.llbc" \
+        -- --crate-name=known_none_cleanup --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_known_none_fixture.rs
+    rustc --edition=2024 -C overflow-checks=on tools/llbc_known_none_native.rs -o "$staged/known-none-native"
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/moved-slots.llbc" \
+        -- --crate-name=moved_slots_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_moved_slots_fixture.rs
+    rustc --edition=2024 -C overflow-checks=on tools/llbc_moved_slots_native.rs -o "$staged/moved-slots-native"
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/wire-view.llbc" \
+        -- --crate-name=wire_loan_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_wire_view_fixture.rs
+    rustc --edition=2024 -C overflow-checks=on tools/llbc_wire_view_native.rs -o "$staged/wire-view-native"
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/wire-drop.llbc" \
+        -- --crate-name=wire_drop_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_wire_drop_fixture.rs
+    rustc --edition=2024 -C overflow-checks=on tools/llbc_wire_drop_native.rs -o "$staged/wire-drop-native"
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/private-reborrow.llbc" \
+        -- --crate-name=private_reborrow_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_private_reborrow_fixture.rs
+    rustc --edition=2024 -C overflow-checks=on tools/llbc_private_reborrow_native.rs -o "$staged/private-reborrow-native"
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/disjoint-loans.llbc" \
+        -- --crate-name=llbc_disjoint_loans_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_disjoint_loans_fixture.rs
+    rustc --edition=2024 -C overflow-checks=on tools/llbc_disjoint_loans_native.rs -o "$staged/disjoint-loans-native"
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/nested-loans.llbc" \
+        -- --crate-name=llbc_nested_loans_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_nested_loans_fixture.rs
+    rustc --edition=2024 -C overflow-checks=on tools/llbc_nested_loans_native.rs -o "$staged/nested-loans-native"
     cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter"
+    node tools/verify_llbc_vector_length.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/scalar-unit-check" "$staged/vector-length-host.llbc" "$staged/vector-length-native" "$staged"
+    node tools/verify_llbc_vector_length.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/scalar-unit-check" "$staged/vector-length-wasm.llbc" "$staged/vector-length-native" \
+        "$staged" "$staged/vector-length-control.wasm"
+    node tools/verify_llbc_known_none.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/scalar-unit-check" "$staged/known-none.llbc" "$staged/known-none-native" "$staged"
+    node tools/verify_llbc_moved_slots.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/scalar-unit-check" "$staged/moved-slots.llbc" "$staged/moved-slots-native" "$staged"
+    cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" --example private-reborrow-reference
+    node tools/verify_llbc_private_reborrow.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/examples/private-reborrow-reference" "$staged/private-reborrow.llbc" \
+        "$staged/private-reborrow-native" "$staged"
+    cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" --example disjoint-loans-reference
+    node tools/verify_llbc_disjoint_loans.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/examples/disjoint-loans-reference" "$staged/disjoint-loans.llbc" \
+        "$staged/disjoint-loans-native" "$staged"
+    cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" --example nested-loans-reference
+    node tools/verify_llbc_nested_loans.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/examples/nested-loans-reference" "$staged/nested-loans.llbc" \
+        "$staged/nested-loans-native" "$staged"
+    cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" --example primitive-host-reference
+    cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" --example wire-view-reference
+    node tools/verify_llbc_wire_views.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/examples/wire-view-reference" "$staged/wire-view.llbc" \
+        "$staged/wire-view-native" "$staged"
+    node tools/verify_llbc_wire_views.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/examples/wire-view-reference" "$staged/wire-view.llbc" \
+        "$staged/wire-view-native" "$staged" call
+    cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" --example wire-drop-reference
+    node tools/verify_llbc_wire_drop.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/examples/wire-drop-reference" "$staged/wire-drop.llbc" \
+        "$staged/wire-drop-native" "$staged"
+    cp tools/wire_target_companion.mjs "$staged/wire-target-companion.mjs"
+    wire_specifier=$(node -p 'require("node:url").pathToFileURL(process.argv[1]).href' "$staged/wire-target-companion.mjs")
+    for route in forward dispatcher; do
+        cargo run --quiet --locked --manifest-path crates/backend-js/Cargo.toml \
+            --target-dir "$app/target/lint" --example wire-observation -- "$wire_specifier" "$route" \
+            > "$staged/wire-$route.mjs"
+    done
+    node --experimental-webstorage --localstorage-file="$staged/wire-storage.json" tools/wire_target_checks.mjs \
+        "$staged/wire-forward.mjs" "$staged/wire-dispatcher.mjs" "$staged/wire-target-companion.mjs" \
+        "$staged/dom-checked.mjs" "$staged/dom-bindings.json" "$staged/wire-checks.json"
+    node tools/verify_llbc_primitive_host.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/examples/primitive-host-reference" "$staged/primitive-host.llbc" \
+        "$staged/primitive-host-native" "$staged/dom-bindings.json" "$staged/dom-checked.mjs" "$staged"
+    node tools/verify_llbc_optional_record.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/scalar-unit-check" "$staged/optional-record.llbc" "$staged/optional-record-native" "$staged"
+    node tools/verify_llbc_optional_scalar.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/scalar-unit-check" "$staged/optional-scalar.llbc" "$staged/optional-scalar-native" "$staged"
+    node tools/verify_llbc_moved_vector.mjs "$app/target/emitter/debug/scalar-unit-check" \
+        "$app/target/emitter/debug/scalar-unit-emit" "$staged/moved-vector.llbc" "$staged/todo.llbc" \
+        "$staged/moved-vector-native" "$staged" "$app/node_modules/typescript/bin/tsc"
+    node tools/verify_llbc_promoted_str.mjs "$app/target/emitter/debug/scalar-unit-emit" "$staged/promoted-str.llbc" "$staged"
+    node tools/verify_llbc_owned_text.mjs "$app/target/emitter/debug/scalar-unit-emit" "$staged/owned-text.llbc" "$staged/owned-text-native" "$staged"
+    node tools/verify_llbc_vector_new.mjs "$app/target/emitter/debug/scalar-unit-emit" "$staged/vector-new.llbc" "$staged"
+    node tools/verify_llbc_vec_ctor_owned.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/scalar-unit-check" "$staged/vec-ctor-owned.llbc" \
+        "$staged/vec-ctor-owned-native" "$staged"
+    node tools/verify_llbc_fieldless_enums.mjs "$app/target/emitter/debug/scalar-unit-emit" "$staged/fieldless-enum.llbc" "$staged/fieldless-enum-native" "$staged"
     mkdir -p "$app/target/browser-fixtures"
     cargo run --quiet --locked --manifest-path crates/backend-js/Cargo.toml \
         --target-dir "$app/target/lint" --example cycles > "$app/target/browser-fixtures/core-cycles.mjs"
@@ -131,6 +266,11 @@ time (
         cargo run --quiet --locked --manifest-path crates/backend-js/Cargo.toml \
             --target-dir "$app/target/lint" --example record-storage -- "$storage_lane" \
             > "$app/target/browser-fixtures/core-storage-${storage_lane}.mjs"
+    done
+    for array_lane in u8 u32 usize32 usize64; do
+        cargo run --quiet --locked --manifest-path crates/backend-js/Cargo.toml \
+            --target-dir "$app/target/lint" --example immutable-arrays -- "$array_lane" \
+            > "$app/target/browser-fixtures/core-arrays-${array_lane}.mjs"
     done
     emitter="$app/target/emitter/debug/llbc-emit-js"
     "$emitter" "$staged/counter.llbc" "$staged/counter.mjs" bindings.json
@@ -159,6 +299,7 @@ time (
 )
 "$aeneas/aeneas" -backend lean "$staged/counter.llbc" -dest "$staged" -namespace CounterModel
 "$aeneas/aeneas" -backend lean "$staged/scanner.llbc" -dest "$staged" -namespace MarkdownModel
+"$aeneas/aeneas" -backend lean "$staged/generics.llbc" -dest "$staged" -namespace GenericsModel
 "$aeneas/aeneas" -backend lean "$staged/todo.llbc" -dest "$staged/Todo" -namespace TodoModel -split-files
 # The filled-in externals must declare exactly what Aeneas left open.
 diff -u <(sed -n 's/^axiom \([^ ]*\).*/\1/p' "$staged/Todo/FunsExternal_Template.lean") \
@@ -179,6 +320,8 @@ time (
         check lean -DwarningAsError=true --root="$1" -o "$1/Counter.olean" "$1/Counter.lean"
         check lean -DwarningAsError=true --root="$1" -o "$1/Scanner.olean" "$1/Scanner.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/ScannerBounds.olean" "$2/proof/ScannerBounds.lean"
+        check lean -DwarningAsError=true --root="$1" -o "$1/Generics.olean" "$1/Generics.lean"
+        check lean -DwarningAsError=true --root="$2/proof" "$2/proof/GenericsDispatch.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/Bounded.olean" "$2/proof/Bounded.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/CounterValidation.olean" "$2/proof/CounterValidation.lean"
         check lean -DwarningAsError=true --run "$2/proof/ValidateCounterMain.lean" \

@@ -28,6 +28,81 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         },
     )?;
     select(
+        Direct(QueryRoot),
+        "querySelectorAll",
+        Method,
+        Overrides {
+            rust_name: Some("query_selector_all"),
+            abi_name: Some("dom_query_all"),
+            extra_wrapper: Some(("query_selector_all", Scope::DefaultRoot)),
+            argument_names: &["selector"],
+            throws: true,
+            ..DEFAULT
+        },
+    )?;
+    // A NodeList crosses as a handle read by index, as in web-sys, so no
+    // array value crosses the boundary. `get` is web-sys's indexing getter.
+    select(
+        Direct(NodeList),
+        "length",
+        Read,
+        Overrides {
+            abi_name: Some("dom_node_list_length"),
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(NodeList),
+        "item",
+        Method,
+        Overrides {
+            abi_name: Some("dom_node_list_item"),
+            extra_wrapper: Some(("get", Scope::NodeList)),
+            result: ResultPolicy::ElementNode,
+            ..DEFAULT
+        },
+    )?;
+    // HTMLCollection is live and holds only Elements. web-sys names its
+    // indexing getter `get_with_index`.
+    select(
+        Direct(QueryRoot),
+        "getElementsByClassName",
+        Method,
+        Overrides {
+            abi_name: Some("dom_elements_by_class_name"),
+            extra_wrapper: Some(("get_elements_by_class_name", Scope::DefaultRoot)),
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(Element),
+        "children",
+        Read,
+        Overrides {
+            abi_name: Some("dom_children"),
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(HtmlCollection),
+        "length",
+        Read,
+        Overrides {
+            abi_name: Some("dom_collection_length"),
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(HtmlCollection),
+        "item",
+        Method,
+        Overrides {
+            abi_name: Some("dom_collection_item"),
+            extra_wrapper: Some(("get_with_index", Scope::HtmlCollection)),
+            ..DEFAULT
+        },
+    )?;
+    select(
         Direct(Document),
         "createElement",
         Method,
@@ -40,6 +115,7 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
             ..DEFAULT
         },
     )?;
+    select(Direct(Document), "getElementById", Method, DEFAULT)?;
     select(
         EventClosest,
         "closest",
@@ -75,6 +151,7 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
             ..DEFAULT
         },
     )?;
+    select(Direct(Element), "textContent", Read, DEFAULT)?;
     select(
         Direct(Element),
         "textContent",
@@ -105,6 +182,54 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
             ..DEFAULT
         },
     )?;
+    // The variadic `(Node or DOMString)...` insertions take one node, like
+    // web-sys `*_with_node_1`.
+    for (member, rust_name, abi_name, receiver_name, argument_names) in [
+        (
+            "prepend",
+            "prepend_with_node_1",
+            "dom_prepend",
+            Some("parent"),
+            &["child"],
+        ),
+        (
+            "before",
+            "before_with_node_1",
+            "dom_before",
+            None,
+            &["sibling"],
+        ),
+        (
+            "after",
+            "after_with_node_1",
+            "dom_after",
+            None,
+            &["sibling"],
+        ),
+        (
+            "replaceWith",
+            "replace_with_with_node_1",
+            "dom_replace_with",
+            None,
+            &["replacement"],
+        ),
+    ] {
+        select(
+            Direct(Element),
+            member,
+            Method,
+            Overrides {
+                rust_name: Some(rust_name),
+                abi_name: Some(abi_name),
+                receiver_name,
+                argument_names,
+                argument_types: &[(0, Rust::ElementRef)],
+                arity: Some(1),
+                throws: true,
+                ..DEFAULT
+            },
+        )?;
+    }
     select(
         Direct(Element),
         "insertBefore",
@@ -163,6 +288,9 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
             ..DEFAULT
         },
     )?;
+    select(Direct(Element), "childElementCount", Read, DEFAULT)?;
+    select(Direct(Element), "hasChildNodes", Method, DEFAULT)?;
+    select(Direct(Element), "isConnected", Read, DEFAULT)?;
     select(
         Direct(Element),
         "removeChild",
@@ -225,12 +353,13 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
     )?;
 
     // The numeric helpers hide the native attribute name from the Rust API.
+    // They are `data_id` rather than `id` because `id` is Element.id in web-sys.
     select(
         Direct(Element),
         "setAttribute",
         Method,
         Overrides {
-            rust_name: Some("set_id"),
+            rust_name: Some("set_data_id"),
             abi_name: Some("dom_id"),
             adapter: Some(ArgumentAdapter {
                 rust_inputs: &[("id", Rust::U32)],
@@ -244,7 +373,7 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         "getAttribute",
         Method,
         Overrides {
-            rust_name: Some("id"),
+            rust_name: Some("data_id"),
             abi_name: Some("dom_get_id"),
             adapter: Some(ArgumentAdapter {
                 rust_inputs: &[],
@@ -296,6 +425,25 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
     )?;
 
     select(Direct(Element), "tagName", Read, DEFAULT)?;
+    // `dom_id` already carries the numeric data-id helper.
+    select(
+        Direct(Element),
+        "id",
+        Read,
+        Overrides {
+            abi_name: Some("dom_element_id"),
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(Element),
+        "id",
+        Write,
+        Overrides {
+            abi_name: Some("dom_set_element_id"),
+            ..DEFAULT
+        },
+    )?;
     select(Direct(Element), "className", Property, DEFAULT)?;
     select(
         Direct(Element),
@@ -364,6 +512,39 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         )?;
     }
 
+    // Iterate a token list by index, as in web-sys.
+    select(
+        Direct(TokenList),
+        "length",
+        Read,
+        Overrides {
+            abi_name: Some("dom_token_list_length"),
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(TokenList),
+        "item",
+        Method,
+        Overrides {
+            abi_name: Some("dom_token_list_item"),
+            extra_wrapper: Some(("get", Scope::TokenList)),
+            ..DEFAULT
+        },
+    )?;
+
+    // HTML types `hidden` as `(boolean or unrestricted double or DOMString)?`.
+    // web-sys reads and writes it as `bool`, so js-dom does too.
+    select(
+        Direct(Html),
+        "hidden",
+        Read,
+        Overrides {
+            abi_name: Some("dom_get_hidden"),
+            result: ResultPolicy::BoolUnion,
+            ..DEFAULT
+        },
+    )?;
     select(
         Direct(Html),
         "hidden",
@@ -374,21 +555,123 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
             ..DEFAULT
         },
     )?;
-    select(Direct(Input), "checked", Property, DEFAULT)?;
-    select(Direct(Input), "value", Property, DEFAULT)?;
-    select(
-        Direct(Html),
-        "focus",
-        Method,
-        Overrides {
-            arity: Some(0),
-            throws: true,
-            ..DEFAULT
-        },
-    )?;
-    select(KeyboardEvent, "key", Read, DEFAULT)?;
-    select(Event, "preventDefault", Method, DEFAULT)?;
-    select(Event, "stopPropagation", Method, DEFAULT)?;
+    // js-dom has one Element handle, so HTMLInputElement members sit on it
+    // without the dyn_into cast web-sys needs.
+    for member in ["checked", "value", "disabled", "placeholder"] {
+        select(Direct(Input), member, Property, DEFAULT)?;
+    }
+    select(Direct(Input), "select", Method, DEFAULT)?;
+    for member in ["focus", "blur"] {
+        select(
+            Direct(Html),
+            member,
+            Method,
+            Overrides {
+                arity: Some(0),
+                throws: true,
+                ..DEFAULT
+            },
+        )?;
+    }
+
+    // CSSOM View geometry. web-sys keeps the older `long` signatures, so the
+    // `unrestricted double` scroll offsets are read as `i32` (truncated like
+    // a Wasm `i32`) and written from `i32`.
+    for member in ["scrollTop", "scrollLeft"] {
+        select(
+            Direct(Element),
+            member,
+            Read,
+            Overrides {
+                result: ResultPolicy::Int32,
+                ..DEFAULT
+            },
+        )?;
+        select(
+            Direct(Element),
+            member,
+            Write,
+            Overrides {
+                argument_types: &[(0, Rust::I32)],
+                ..DEFAULT
+            },
+        )?;
+    }
+    for member in [
+        "scrollWidth",
+        "scrollHeight",
+        "clientTop",
+        "clientLeft",
+        "clientWidth",
+        "clientHeight",
+    ] {
+        select(Direct(Element), member, Read, DEFAULT)?;
+    }
+    for member in [
+        "offsetParent",
+        "offsetTop",
+        "offsetLeft",
+        "offsetWidth",
+        "offsetHeight",
+    ] {
+        select(Direct(Html), member, Read, DEFAULT)?;
+    }
+    // Key reads live on KeyboardEvent, reached from Event by `dyn_ref_keyboard_event`.
+    for member in [
+        "key",
+        "code",
+        "repeat",
+        "isComposing",
+        "ctrlKey",
+        "shiftKey",
+        "altKey",
+        "metaKey",
+    ] {
+        select(KeyboardEvent, member, Read, DEFAULT)?;
+    }
+    for member in [
+        "preventDefault",
+        "stopPropagation",
+        "stopImmediatePropagation",
+    ] {
+        select(Event, member, Method, DEFAULT)?;
+    }
+    for member in ["bubbles", "cancelable", "defaultPrevented"] {
+        select(Event, member, Read, DEFAULT)?;
+    }
+    // getBoundingClientRect hands Rust a DomRect handle, as in web-sys.
+    select(Direct(Element), "getBoundingClientRect", Method, DEFAULT)?;
+    for (member, abi_name, setter) in [
+        ("x", "dom_rect_x", Some("dom_rect_set_x")),
+        ("y", "dom_rect_y", Some("dom_rect_set_y")),
+        ("width", "dom_rect_width", Some("dom_rect_set_width")),
+        ("height", "dom_rect_height", Some("dom_rect_set_height")),
+        ("top", "dom_rect_top", None),
+        ("right", "dom_rect_right", None),
+        ("bottom", "dom_rect_bottom", None),
+        ("left", "dom_rect_left", None),
+    ] {
+        select(
+            Direct(DomRect),
+            member,
+            Read,
+            Overrides {
+                abi_name: Some(abi_name),
+                ..DEFAULT
+            },
+        )?;
+        if let Some(abi_name) = setter {
+            select(
+                Direct(DomRect),
+                member,
+                Write,
+                Overrides {
+                    abi_name: Some(abi_name),
+                    ..DEFAULT
+                },
+            )?;
+        }
+    }
     // `type` is a Rust keyword, so the wrapper is `type_` as in web-sys.
     select(
         Event,
@@ -421,6 +704,39 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         },
     )?;
 
+    // Window.localStorage throws a SecurityError for opaque origins. web-sys
+    // returns `Result<Option<Storage>, _>`, so js-dom does too.
+    select(
+        Direct(Window),
+        "localStorage",
+        Read,
+        Overrides {
+            result: ResultPolicy::Nullable,
+            throws: true,
+            ..DEFAULT
+        },
+    )?;
+    // Storage operations throw QuotaExceededError (setItem) and SecurityError.
+    const KEY: &[&str] = &["key"];
+    for (member, abi_name, argument_names) in [
+        ("getItem", "dom_storage_get_item", KEY),
+        ("setItem", "dom_storage_set_item", &["key", "value"]),
+        ("removeItem", "dom_storage_remove_item", KEY),
+    ] {
+        select(
+            Direct(Storage),
+            member,
+            Method,
+            Overrides {
+                abi_name: Some(abi_name),
+                argument_names,
+                throws: true,
+                ..DEFAULT
+            },
+        )?;
+    }
+
+    bindings.push(table::resolve_event_cast(idl, "KeyboardEvent")?);
     bindings.push(Binding::new(
         "text_eq",
         None,

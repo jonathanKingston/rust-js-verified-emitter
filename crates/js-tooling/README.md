@@ -48,9 +48,13 @@ ID, so equal hints never shadow or capture each other. Export names are separate
 validated aliases; they do not create lexical bindings. String input is always
 literal data and Oxc handles escaping.
 
-No raw AST/source constructor, snippets, arbitrary global references, imports,
+No raw AST/source constructor, snippets, arbitrary global references,
 member access, assignments, loops, async/generators or eval construct is exposed.
-Future host imports/intrinsics need their own explicit policy. Generated functions
+`ModuleBuilder::import(specifier, name, hint)` is the only import form: one named
+binding from a relative `./`/`../` `.mjs`/`.js` path of plain ASCII segments,
+bound to a fresh hygienic local before the body. Bare packages, URLs, queries,
+quotes and repeated (specifier, name) pairs refuse. Imported bindings count in
+the scope report like any other module binding. Generated functions
 may receive callbacks as parameters; this API is not a hostile-code sandbox.
 `Binary` operations are JavaScript operations, **not checked Rust arithmetic**.
 Typed Core IR and overflow semantics belong to later PRs.
@@ -217,3 +221,28 @@ admission. They do not prove that this builder's check, native BigInt/Number
 conversion, lexical expansion, Oxc AST/printing or JavaScript effects implement
 the models. Those preservation bridges remain open; passing tests will not
 complete Rust-to-JavaScript verification.
+
+## Literal schema-field observations
+
+`Expr::null()` is a closed null literal, distinct from `Expr::unit()` (`void 0`).
+`Expr::is_null(&symbol)` uses strict equality, never truthiness or coercion.
+A trusted caller explicitly registers a constant label with
+`ModuleBuilder::admit_schema_field(label)` and passes its opaque module-owned
+`SchemaField` to `Expr::schema_field_read(&symbol, &field)`. The receiver must be
+visible and owned; a label minted by another module refuses. Labels are string
+literal data, including escaped names, never dynamic key expressions or source.
+
+A read performs exactly one ordinary property observation. It does not check
+own-property membership, schema validity, receiver shape or field type; nor does
+it copy, coerce, freeze or normalize. Getters, proxies, inherited properties and
+original exceptions remain observable. Labels are caller assertions, not proof
+certificates. Capturing a child in a const retains that child's identity even if
+a later source operation replaces the parent's property.
+
+This narrow exception to the older member-access restriction introduces no
+arbitrary dynamic key, raw AST/source escape, setter, Core type, HostCapability,
+wire codec or source admission. The syntax-only `partial-wire-observation`
+example can observe null/value/version through an explicitly selected real
+checked boundary import. Its fixture is a partial observation, not Snapshot
+restoration, typed host lowering or TodoMVC parity. Caller/schema/effect and
+Oxc/printing/native-JavaScript preservation bridges remain open.
