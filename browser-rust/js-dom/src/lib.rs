@@ -22,6 +22,12 @@ pub struct DomTokenList {
     raw: u32,
 }
 
+/// A `Storage` area such as `local_storage()`, valid within the current browser
+/// callback.
+pub struct Storage {
+    raw: u32,
+}
+
 /// A registered listener. Call `remove` to detach it.
 pub struct Listener {
     raw: u32,
@@ -32,6 +38,14 @@ fn optional_element(raw: u32) -> Option<Element> {
         None
     } else {
         Some(Element { raw })
+    }
+}
+
+fn optional_storage(raw: u32) -> Option<Storage> {
+    if raw == 0 {
+        None
+    } else {
+        Some(Storage { raw })
     }
 }
 

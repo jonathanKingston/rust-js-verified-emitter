@@ -34,6 +34,8 @@ CHAINS = {
     "Event": ["Event"],
     "KeyboardEvent": ["KeyboardEvent", "UiEvent", "Event"],
     "Location": ["Location"],
+    "Window": ["Window", "EventTarget"],
+    "Storage": ["Storage"],
 }
 
 DECLARATION = re.compile(

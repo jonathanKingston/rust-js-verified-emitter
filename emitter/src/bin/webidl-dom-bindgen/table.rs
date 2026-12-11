@@ -25,9 +25,12 @@ impl Target {
 
     fn receiver(self) -> (Scope, Option<&'static str>) {
         match self {
-            Self::Direct(Receiver::Document) | Self::WindowLocation => (Scope::Free, None),
+            Self::Direct(Receiver::Document | Receiver::Window) | Self::WindowLocation => {
+                (Scope::Free, None)
+            }
             Self::Direct(Receiver::QueryRoot) => (Scope::Element, Some("root")),
             Self::Direct(Receiver::TokenList) => (Scope::TokenList, Some("list")),
+            Self::Direct(Receiver::Storage) => (Scope::Storage, Some("storage")),
             Self::Direct(_) => (Scope::Element, Some("node")),
             _ => (Scope::Event, Some("event")),
         }
@@ -235,6 +238,9 @@ fn resolve_member(
             ResultPolicy::ElementTarget if matches!(native_output, Value::Optional(inner) if **inner == Value::Object("EventTarget")) => {
                 Rust::MaybeElement
             }
+            ResultPolicy::Nullable if *native_output == Value::Object("Storage") => {
+                Rust::MaybeStorage
+            }
             _ => return Err(format!("result policy cannot project {native_output:?}")),
         };
 
@@ -316,6 +322,7 @@ fn output_type(value: &Value<'_>) -> Result<Rust, String> {
         Value::Bool => Ok(Rust::Bool),
         Value::Object("Element") => Ok(Rust::Element),
         Value::Object("DOMTokenList") => Ok(Rust::TokenList),
+        Value::Object("Storage") => Ok(Rust::Storage),
         Value::Optional(inner) if **inner == Value::Object("Element") => Ok(Rust::MaybeElement),
         _ => Err(format!(
             "result {value:?} needs an explicit Rust projection"
@@ -501,6 +508,23 @@ mod tests {
             "interface Element { attribute boolean textContent; };",
         )])?;
         assert!(javascript::generate(&incompatible, &bindings).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn named_special_operations_resolve_by_name() -> Result<(), String> {
+        let idl = Idl::parse(&[(
+            "test.idl",
+            "interface Storage {
+                getter DOMString? getItem(DOMString key);
+                legacycaller undefined call();
+            };",
+        )])?;
+        let storage = Target::Direct(Receiver::Storage);
+        let bindings = resolve(&idl, storage, "getItem", Access::Method, Overrides::NONE)?;
+        assert_eq!(bindings[0].params[0], ("storage".into(), Rust::U32));
+        assert_eq!(bindings[0].result, Rust::MaybeString);
+        assert!(resolve(&idl, storage, "call", Access::Method, Overrides::NONE).is_err());
         Ok(())
     }
 

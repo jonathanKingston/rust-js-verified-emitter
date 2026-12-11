@@ -20,6 +20,8 @@ pub enum Rust {
     ElementRef,
     Listener,
     TokenList,
+    Storage,
+    MaybeStorage,
 }
 
 impl Rust {
@@ -37,6 +39,8 @@ impl Rust {
             Self::ElementRef => "&Element",
             Self::Listener => "Listener",
             Self::TokenList => "DomTokenList",
+            Self::Storage => "Storage",
+            Self::MaybeStorage => "Option<Storage>",
         }
     }
 
@@ -46,7 +50,9 @@ impl Rust {
             | Self::MaybeElement
             | Self::ElementRef
             | Self::Listener
-            | Self::TokenList => Self::U32,
+            | Self::TokenList
+            | Self::Storage
+            | Self::MaybeStorage => Self::U32,
             Self::StaticStr => Self::Str,
             _ => self,
         }
@@ -72,6 +78,7 @@ pub enum Scope {
     Event,
     Listener,
     TokenList,
+    Storage,
 }
 
 impl Scope {
@@ -97,11 +104,15 @@ pub enum Receiver {
     Input,
     /// A `DOMTokenList` handle such as the one `Element.classList` returns.
     TokenList,
+    /// The current global `Window`, which js-dom never hands to Rust.
+    Window,
+    /// A `Storage` handle such as the one `Window.localStorage` returns.
+    Storage,
 }
 
 impl Receiver {
     pub fn first_argument(self) -> usize {
-        usize::from(!matches!(self, Self::Document))
+        usize::from(!matches!(self, Self::Document | Self::Window))
     }
 
     pub fn interface(self) -> &'static str {
@@ -111,6 +122,8 @@ impl Receiver {
             Self::Html => "HTMLElement",
             Self::Input => "HTMLInputElement",
             Self::TokenList => "DOMTokenList",
+            Self::Window => "Window",
+            Self::Storage => "Storage",
         }
     }
 }
@@ -145,6 +158,9 @@ pub enum ResultPolicy {
     IgnoreNode,
     NumericId,
     ElementTarget,
+    /// Return `Option` for a handle the IDL declares non-null, where web-sys
+    /// follows Gecko's nullable declaration (`Window.localStorage`).
+    Nullable,
 }
 
 #[derive(Clone, Copy)]
@@ -225,7 +241,7 @@ impl Binding {
         let (indent, self_param, handle) = match wrapper.scope {
             Scope::Free => ("", None, None),
             Scope::DefaultRoot => ("", None, Some(DEFAULT_ROOT_HANDLE)),
-            Scope::Element | Scope::Event | Scope::TokenList => {
+            Scope::Element | Scope::Event | Scope::TokenList | Scope::Storage => {
                 ("    ", Some("&self"), Some("self.raw"))
             }
             Scope::Listener => ("    ", Some("self"), Some("self.raw")),
@@ -264,6 +280,8 @@ impl Binding {
                 Rust::Element => Some(format!("Element {{ {field} }}")),
                 Rust::Listener => Some(format!("Listener {{ {field} }}")),
                 Rust::TokenList => Some(format!("DomTokenList {{ {field} }}")),
+                Rust::Storage => Some(format!("Storage {{ {field} }}")),
+                Rust::MaybeStorage => Some(format!("optional_storage({raw})")),
                 Rust::MaybeElement => Some(format!("optional_element({raw})")),
                 _ => None,
             }
@@ -344,6 +362,7 @@ pub fn rust(bindings: &[Binding]) -> String {
         ("Event", Scope::Event),
         ("Listener", Scope::Listener),
         ("DomTokenList", Scope::TokenList),
+        ("Storage", Scope::Storage),
     ]
     .map(|(name, scope)| format!("impl {name} {{\n{}\n}}", wrappers(scope)))
     .join("\n\n");
@@ -363,6 +382,7 @@ pub fn members(bindings: &[Binding]) -> String {
                     Scope::Event => json!("Event"),
                     Scope::Listener => json!("Listener"),
                     Scope::TokenList => json!("DomTokenList"),
+                    Scope::Storage => json!("Storage"),
                 };
                 let (interface, member) = binding
                     .idl
