@@ -35,5 +35,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         bindings::contracts(&bindings),
     )?;
     fs::write(output.join("dom-idl.mjs"), javascript)?;
+    fs::write(
+        output.join("dom-idl-members.json"),
+        bindings::members(&bindings),
+    )?;
     Ok(())
 }

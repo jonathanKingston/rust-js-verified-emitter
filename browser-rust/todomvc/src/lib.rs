@@ -4,7 +4,7 @@
 mod todo;
 mod view;
 
-use js_dom::{self as dom, Event, Listener};
+use js_dom::{self as dom, Element, Event, Listener};
 use todo::{
     Filter, Model, Snapshot, clear_completed, edit, new_model, restore, set_all, set_filter,
     snapshot,
@@ -65,14 +65,19 @@ impl TryFrom<u32> for Action {
 }
 
 fn route(model: &mut Model) {
-    let hash = dom::hash();
-    let value = hash.as_str();
-    let filter = if dom::text_eq(value, "#/active") {
-        Filter::Active
-    } else if dom::text_eq(value, "#/completed") {
-        Filter::Completed
-    } else {
-        Filter::All
+    // An unreadable location shows every task.
+    let filter = match dom::hash() {
+        Ok(hash) => {
+            let value = hash.as_str();
+            if dom::text_eq(value, "#/active") {
+                Filter::Active
+            } else if dom::text_eq(value, "#/completed") {
+                Filter::Completed
+            } else {
+                Filter::All
+            }
+        }
+        Err(_) => Filter::All,
     };
     set_filter(model, filter);
 }
@@ -84,8 +89,21 @@ fn apply(app: &App, save: bool) {
     view::render(&app.model, &app.editing);
 }
 
+/// Every selector here is a literal, so a selector error would be a bug in
+/// this file. Treat it as no match rather than stopping the event.
+#[expect(
+    clippy::manual_unwrap_or_default,
+    reason = "Result::unwrap_or_default is outside the emitter subset"
+)]
+fn closest(event: &Event, selector: &str) -> Option<Element> {
+    match event.closest(selector) {
+        Ok(found) => found,
+        Err(_) => None,
+    }
+}
+
 fn target_id(event: &Event) -> Option<u32> {
-    match event.closest("li[data-id]") {
+    match closest(event, "li[data-id]") {
         Some(node) => {
             let id = node.id();
             if id == 0 { None } else { Some(id) }
@@ -99,7 +117,7 @@ fn target_id(event: &Event) -> Option<u32> {
     reason = "Option::is_some is outside the emitter subset"
 )]
 fn matches(event: &Event, selector: &str) -> bool {
-    match event.closest(selector) {
+    match closest(event, selector) {
         Some(_) => true,
         None => false,
     }
@@ -121,7 +139,7 @@ fn add(app: &mut App, event: &Event) {
     reason = "Charon lowers if let to an Option switch with a fallback, outside the emitter subset"
 )]
 fn change(app: &mut App, event: &Event) {
-    match event.closest(".toggle-all") {
+    match closest(event, ".toggle-all") {
         Some(toggle) => {
             let changed = set_all(&mut app.model, toggle.checked());
             apply(app, changed);
@@ -174,7 +192,7 @@ fn finish_edit(app: &mut App, event: &Event, save: bool) {
     if !same_row {
         return;
     }
-    match event.closest(".edit") {
+    match closest(event, ".edit") {
         Some(field) => {
             app.editing = None;
             let mut changed = false;
@@ -222,7 +240,7 @@ pub fn mount() -> App {
     route(&mut app.model);
     view::install();
     apply(&app, false);
-    view::required(".new-todo").focus();
+    view::done(view::required(".new-todo").focus());
     let root = view::required(".todoapp");
     app.listeners
         .push(root.listen("submit", Action::Submit.code()));

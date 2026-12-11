@@ -11,7 +11,19 @@ assert.throws(() => dom_text_eq("x", "x", "extra"), /expected arity/);
 globalThis.window = { location: { hash: true } };
 assert.throws(dom_hash, /expected text/);
 window.location.hash = "#/active";
-assert.equal(dom_hash(), "#/active");
+assert.deepEqual(dom_hash(), { ok: "#/active" });
+// A DOMException reaches Rust as Err(DomError); other errors still throw.
+globalThis.DOMException ??= class DOMException extends Error {};
+Object.defineProperty(window.location, "hash", {
+  get() { throw new DOMException("blocked", "SecurityError"); },
+  configurable: true,
+});
+assert.deepEqual(dom_hash(), { err: { name: "SecurityError" } });
+Object.defineProperty(window.location, "hash", {
+  get() { throw new RangeError("not a DOM error"); },
+  configurable: true,
+});
+assert.throws(dom_hash, RangeError);
 
 let stored = '{ "version": 1, "next_id": 2, "tasks": [{"id":1,"completed":true,"title":"🦀"}] }';
 globalThis.localStorage = {

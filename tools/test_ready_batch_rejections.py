@@ -30,7 +30,7 @@ class BatchRejections(TestCase):
     def test_recorded_actual_cli_diagnostics_pass_the_shared_guard(self):
         records = json.loads(Path(__file__).with_name("fixtures").joinpath("pr33-compiler-refusals.json").read_text())["cases"]
         expected = ["scalar unit refused: UnsupportedSignature",
-                    "LLBC emission failed: unit_argument: public inputs must be u32 or bool",
+                    "LLBC emission failed: unit_argument: public inputs must be u32, i32, f64 or bool",
                     "scalar unit refused: scalar Core supports only u32/bool/unit",
                     "scalar-core-check supports only u32/bool results; Unit result refused"]
         for record, diagnostic in zip(records, expected):
