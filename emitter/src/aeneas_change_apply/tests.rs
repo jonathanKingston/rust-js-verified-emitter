@@ -194,10 +194,16 @@ fn with_mounted_registry(
     use sha2::{Digest, Sha256};
     use std::collections::BTreeMap;
     let raw = input("AENEAS_CHANGE_OWNED_MOUNT_IR");
-    assert_eq!(
-        format!("{:x}", Sha256::digest(&raw)),
-        "96da17cbf960515cd0a7fb749264c1c62bcd27c4e7943ad399808921b4a59e8f"
-    );
+    if env::var_os("AENEAS_MOUNT_CHECKED_WHOLE_IR").is_some() {
+        // Clean CI replays the original certificate with the actual source
+        // target header. Read its independently checked copy before lowering.
+        assert_eq!(raw, input("AENEAS_MOUNT_CHECKED_WHOLE_IR"));
+    } else {
+        assert_eq!(
+            format!("{:x}", Sha256::digest(&raw)),
+            "96da17cbf960515cd0a7fb749264c1c62bcd27c4e7943ad399808921b4a59e8f"
+        );
+    }
     let package: Value = serde_json::from_slice(&raw).unwrap();
     let document = &package["private_aeneas_result"];
     let bytes = serde_json::to_vec(document).unwrap();

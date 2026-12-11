@@ -103,6 +103,7 @@ function refuse(name, input, artifact, certificate) {
 }
 refuse('OnEvent', driver, artifactPaths[1], artifactPaths[2]);
 const scoped = driver.replace('TodoMvcModel.on_event', 'TodoMvcModel.todo.set_all')
+  .replace(', "--host-wire-records"', '')
   .replace(`, "--host-declarations", "${hostFile}"`, '')
   .replaceAll('"' + artifactPaths[1] + '"', '"set-all.json"')
   .replace('"' + artifactPaths[2] + '"', '"set-all-certificate.lean"');

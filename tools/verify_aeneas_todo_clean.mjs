@@ -39,7 +39,11 @@ const env = {
   ...process.env, ELAN_TOOLCHAIN:read(join(root, 'lean-toolchain')).trim(), TMPDIR:scratch,
   LEAN_PATH:[linked, stage, process.env.LEAN_PATH].filter(Boolean).join(delimiter),
 };
-const report = {complete:false, inputs:{rust:stamp(rust), llbc:stamp(llbc), bindings:stamp(bindings)}, checks:[]};
+const revision = read(join(original, 'source-revision')).trim();
+assert.equal(revision, read(join(fixtures, 'original-todo-revision')).trim(), 'Original app revision changed');
+assert.equal(stamp(checkedDom).sha256, 'e42f38da5c3cde00d43c9924632f12977168c91ef3b6502ac2b7d41a8c9f261c',
+  'Original Lean-generated host boundary changed');
+const report = {complete:false, revision, inputs:{rust:stamp(rust), llbc:stamp(llbc), bindings:stamp(bindings)}, checks:[]};
 const save = () => writeFileSync(join(out, 'report.json'), JSON.stringify(report, null, 2) + '\n');
 const kernel = ['-j1', '-M4096', '-DElab.async=false', '-DwarningAsError=true'];
 function invoke(label, exe, argv, {cwd=out, extra={}, input}={}) {
@@ -54,7 +58,11 @@ function invoke(label, exe, argv, {cwd=out, extra={}, input}={}) {
 }
 function run(label, exe, argv, options) {
   const result = invoke(label, exe, argv, options);
-  requireProcessSuccess(result, label);
+  try {
+    requireProcessSuccess(result, label);
+  } catch (error) {
+    throw new Error(label + ' failed. See ' + join(out, label + '.stderr'), {cause:error});
+  }
   return result;
 }
 function check(label, file, ledger, {object, cwd=out, extra={}, flags=kernel}={}) {
@@ -208,10 +216,7 @@ const storage = script('aeneas_mount_restore_prefix', [lean, imports, linked, ll
 
 // The staged proofs run each check in a new module, retaining both exact bytes
 // and the genuine rejections of the unrestricted loop claims.
-Object.assign(process.env, {
-  ELAN_TOOLCHAIN:env.ELAN_TOOLCHAIN, TMPDIR:env.TMPDIR, LEAN_PATH:env.LEAN_PATH,
-  AENEAS_MOUNT_OWNED_ARTIFACTS:artifactFile, AENEAS_MOUNT_OWNED_WITNESS:owned,
-});
+Object.assign(env, {AENEAS_MOUNT_OWNED_ARTIFACTS:artifactFile, AENEAS_MOUNT_OWNED_WITNESS:owned});
 console.log('Aeneas TodoMVC: check whole mount proof closure');
 const mountReplay = invoke('whole-mount', process.execPath,
   [join(root, 'tools/aeneas_todo_mount_closure.mjs'), lean, mount.certificate, mount.document]);
@@ -247,12 +252,15 @@ const eventImports = join(out, 'event-lean-path');
 writeFileSync(eventImports, env.LEAN_PATH + '\n', {flag:'wx'});
 const receipt = folder => join(folder, 'report.json');
 const captured = script('aeneas_todo_captured_index', [lean, eventImports, checked, linked, llbc, eventDriver]);
-const setAll = script('aeneas_todo_live_set_all', [lean, eventImports, linked, llbc, receipt(captured)]);
-const change = script('aeneas_todo_change_set_all', [lean, eventImports, linked, llbc, bindings, eventPrefix, setAll]);
-const changeApply = script('aeneas_todo_change_apply', [lean, eventImports, linked, llbc, bindings,
+env.LEAN_PATH = [captured, env.LEAN_PATH].join(delimiter);
+const indexedImports = join(out, 'indexed-lean-path');
+writeFileSync(indexedImports, env.LEAN_PATH + '\n', {flag:'wx'});
+const setAll = script('aeneas_todo_live_set_all', [lean, indexedImports, linked, llbc, receipt(captured)]);
+const change = script('aeneas_todo_change_set_all', [lean, indexedImports, linked, llbc, bindings, receipt(eventPrefix), receipt(setAll)]);
+const changeApply = script('aeneas_todo_change_apply', [lean, indexedImports, linked, llbc, bindings,
   receipt(change), eventPrefix, setAll]);
-const removal = script('aeneas_todo_live_removal', [lean, eventImports, linked, llbc, receipt(eventPrefix)]);
-const title = script('aeneas_todo_live_edit', [lean, eventImports, linked, llbc, receipt(removal)]);
+const removal = script('aeneas_todo_live_removal', [lean, indexedImports, linked, llbc, receipt(eventPrefix)]);
+const title = script('aeneas_todo_live_edit', [lean, indexedImports, linked, llbc, receipt(removal)]);
 env.LEAN_PATH = [changeApply, change, setAll, env.LEAN_PATH].join(delimiter);
 
 function eventProof(name, ledger, replacements=[]) {
@@ -274,16 +282,51 @@ eventProof('AeneasTodoFocusOut', 'AeneasTodoFocusOut.source_finish_edit');
 eventProof('AeneasTodoSubmitSource', 'TodoSubmitSource.changed_submit_order');
 eventProof('AeneasTodoLiveSubmit', 'TodoSubmitSource.checked_owned_append_uses_original_task');
 eventProof('AeneasTodoLiveFinishReplay', 'AeneasTodoFocusOut.source_focusout');
-eventProof('AeneasTodoClosestHost', 'AeneasTodoClosestHost.closest_binding', [['import TodoDom\n','import TodoDomLinked\n']]);
+// Compare the unlinked source's opaque stdlib edge and the linked
+// source's borrowed-string implementation in independent Lean modules.
+const closestFixture = join(fixtures, 'AeneasTodoClosestHost.lean');
+check('closest-unlinked', closestFixture, 'Checked exact Event::closest host declaration and four opaque boundaries',
+  {cwd:fixtures, extra:{LEAN_PATH:[checked, env.LEAN_PATH].join(delimiter)}});
+eventProof('AeneasTodoClosestHost', 'AeneasTodoClosestHost.closest_binding', [
+  ['import TodoDom\n','import TodoDomLinked\n'],
+  ['`TodoMvcModel.alloc.string.String.as_str, ', ''],
+]);
+const linkedBorrowProof = join(eventDir, 'LinkedClosestBorrow.lean');
+writeFileSync(linkedBorrowProof, [
+  'import AeneasTodoClosestHost', 'open Aeneas.Std',
+  'example : TodoMvcModel.alloc.string.String.as_str = AeneasBorrowedText.borrowOwned := rfl', '',
+].join('\n'), {flag:'wx'});
+check('closest-linked-borrow', linkedBorrowProof, null, {cwd:eventDir});
 eventProof('AeneasTodoBeginEdit', 'AeneasTodoBeginEdit.');
 eventProof('AeneasTodoClosestCaller', 'AeneasTodoClosestCaller.');
 
+function roleForgery(file, label, variable, extra, mutate, diagnostic) {
+  const path = join(eventDir, label + '-forged.json');
+  const original = json(file);
+  const changed = structuredClone(original);
+  mutate(changed);
+  assert.notDeepEqual(changed, original);
+  write(path, changed);
+  const fixture = join(linked, label + '.lean');
+  assert.match(requireLeanRejection(invoke(label + '-forged', lean, [...kernel, '--root=' + linked, fixture],
+    {cwd:linked, extra:{...extra,[variable]:path}}), label + ' forged replay'), diagnostic);
+}
 const liveApply = replay('AeneasTodoLiveApplyReplay', 'AENEAS_LIVE_APPLY_WITNESS', 'AENEAS_LIVE_APPLY_MODE',
   'live-apply.json', {AENEAS_LIVE_APPLY_ARTIFACTS:artifactFile}, 'AeneasTodoLiveApplyReplay.original_schedule');
 const liveClick = replay('AeneasTodoLiveClickReplay', 'AENEAS_LIVE_CLICK_WITNESS', 'AENEAS_LIVE_CLICK_MODE',
   'live-click.json', {AENEAS_LIVE_CLICK_ARTIFACTS:artifactFile}, 'original_click_binding');
 const liveHash = replay('AeneasTodoLiveHashChangeReplay', 'AENEAS_LIVE_HASH_WITNESS', 'AENEAS_LIVE_HASH_MODE',
   'live-hash.json', {AENEAS_LIVE_HASH_ARTIFACTS:artifactFile}, 'original_hash_change_binding');
+roleForgery(liveApply, 'AeneasTodoLiveApplyReplay', 'AENEAS_LIVE_APPLY_WITNESS',
+  {AENEAS_LIVE_APPLY_ARTIFACTS:artifactFile}, changed => { changed.key = 'wrong-storage'; },
+  /differs from exact checked source roles/);
+roleForgery(liveClick, 'AeneasTodoLiveClickReplay', 'AENEAS_LIVE_CLICK_WITNESS',
+  {AENEAS_LIVE_CLICK_ARTIFACTS:artifactFile}, changed => { changed.destroySelector = '.edit'; },
+  /differs from exact checked source roles/);
+roleForgery(liveHash, 'AeneasTodoLiveHashChangeReplay', 'AENEAS_LIVE_HASH_WITNESS',
+  {AENEAS_LIVE_HASH_ARTIFACTS:artifactFile}, changed => { changed.labels.reverse(); },
+  /differs from exact checked source roles/);
+
 
 function eventCertificate(label, lines, ledger) {
   const file = join(eventDir, label + '.lean');
@@ -302,8 +345,8 @@ function roleBytes(prefix, module, forbidden) {
     'private def stamps : String := ' + JSON.stringify(stamps),
     'theorem exact_header : roleHeader = include_str "' + header + '" := by rfl',
     'theorem exact_stamps : stamps = include_str "' + stampsFile + '" := by rfl',
-    'theorem fresh_role_bytes : document stamps = include_str "' + header + '" ++ include_str "' +
-      stampsFile + '" ++ "}\\n" := by rw [document, exact_header, exact_stamps]',
+    'theorem fresh_role_bytes : document stamps = (include_str "' + header + '") ++ (include_str "' +
+      stampsFile + '") ++ "}\\n" := by rw [document, exact_header, exact_stamps]',
     '#print axioms fresh_role_bytes',
   ];
   eventCertificate(prefix + '-bytes', proofs, "'fresh_role_bytes'");
@@ -364,9 +407,10 @@ const doubleBody = join(eventDir, 'doubleclick-body.json');
 writeFileSync(doubleBody, JSON.stringify(privateUnit.functions[0].body), {flag:'wx'});
 const doubleProof = [
   'import ReplaySource0', 'import ReplayBytes0',
+  'set_option maxRecDepth 32768',
   'open AeneasScalar AeneasCallsArtifact',
   'theorem exact_begin_edit_body : encode program0 = include_str "doubleclick-body.json" := by',
-  '  rw [program_bytes0]', '  rfl', '#print axioms exact_begin_edit_body',
+  '  rw [program_bytes0] <;> rfl', '#print axioms exact_begin_edit_body',
 ];
 env.LEAN_PATH = doubleEnv.LEAN_PATH;
 eventCertificate('DoubleClickSource', doubleProof, "'exact_begin_edit_body'");

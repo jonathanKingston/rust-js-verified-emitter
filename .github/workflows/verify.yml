@@ -135,6 +135,8 @@ jobs:
             target/browser-fixtures/todo-shared-aeneas/run-*/proof/*.stdout
             target/browser-fixtures/todo-shared-aeneas/run-*/proof/*.stderr
             target/browser-fixtures/todo-shared-aeneas/run-*/proof/scratch/*/report.json
+            target/browser-fixtures/todo-shared-aeneas/run-*/proof/scratch/*/*.stdout
+            target/browser-fixtures/todo-shared-aeneas/run-*/proof/scratch/*/*.stderr
             target/browser-fixtures/todo-shared-aeneas/run-*/browser/build.json
             target/browser-fixtures/todo-shared-aeneas/run-*/browser/chromium/*/result.json
           if-no-files-found: ignore
