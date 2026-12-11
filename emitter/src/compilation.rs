@@ -5,6 +5,8 @@ use core_ir::{
 };
 use serde::Deserialize;
 use std::collections::BTreeSet;
+
+pub mod aeneas_live;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ExportSpec {
@@ -52,7 +54,8 @@ pub struct HostTargets {
     pub wire_fields: Vec<WireFieldMapping>,
     pub external: Option<ExternalAbi>,
 }
-pub(crate) struct Program {
+/// Raw frontend output. Close and validate it before target generation.
+pub struct Program {
     pub functions: Vec<core_ir::Function>,
     pub records: Vec<core_ir::RecordLayout>,
     pub enums: Vec<core_ir::EnumLayout>,
@@ -230,6 +233,17 @@ fn close_program(
             function: FunctionId(e.function),
         })
         .collect();
+    validate_program(program, profile, boundary, exports, capabilities, external)
+}
+
+fn validate_program(
+    program: Program,
+    profile: core_ir::PointerWidth,
+    boundary: Boundary,
+    exports: Vec<Export>,
+    capabilities: Vec<HostCapability>,
+    external: Option<ExternalAbi>,
+) -> Result<CompilationUnit, String> {
     if let Some(external) = external {
         CompilationUnit::validate_with_external_hosts(
             program.functions,

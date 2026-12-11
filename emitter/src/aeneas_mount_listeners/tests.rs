@@ -1,6 +1,12 @@
 use super::*;
-use crate::aeneas_drain::{DrainArtifacts, FunctionalReplay, prepare_drain};
-use backend_js::HostImport;
+use crate::{
+    aeneas_drain::{DrainArtifacts, FunctionalReplay, prepare_drain},
+    compilation::{
+        HostTargets, Program,
+        aeneas_live::{self, Registry, SelectedExport},
+    },
+};
+use backend_js::{CheckedExternalTargets, HostImport};
 use std::{
     collections::BTreeMap,
     fs,
@@ -54,20 +60,19 @@ fn original_aeneas_mount_listener_tail_uses_the_checked_browser_frame() {
     let drain = file("AENEAS_DRAIN_PLAN");
     let layout = file("AENEAS_DRAIN_PUBLIC_LAYOUT");
     let provenance = file("AENEAS_DRAIN_LIVE");
-    let app = prepare_drain(
-        DrainArtifacts {
-            witness: &drain,
-            layout: &layout,
-            live_provenance: &provenance,
-            source,
-        },
-        FunctionalReplay {
-            witness: &drain,
-            layout: &layout,
-        },
-    )
-    .unwrap();
-    let (app, _) = app.compile("unmount").unwrap();
+    let artifacts = || DrainArtifacts {
+        witness: &drain,
+        layout: &layout,
+        live_provenance: &provenance,
+        source,
+    };
+    let replay = || FunctionalReplay {
+        witness: &drain,
+        layout: &layout,
+    };
+    let checked = prepare_drain(artifacts(), replay()).unwrap();
+    let (app, drain_targets) = checked.compile("unmount").unwrap();
+    let fragments = aeneas_live::prepare(artifacts(), replay(), &witness, &witness).unwrap();
     let mut records = app.records().to_vec();
     let element = c::RecordId(records.len());
     records.push(c::RecordLayout {
@@ -111,39 +116,145 @@ fn original_aeneas_mount_listener_tail_uses_the_checked_browser_frame() {
         exported_name: "dom_remove".into(),
     };
     assert!(tail.lower(&layouts, &wrong, &caps).is_err());
-    let listeners = tail.lower(&layouts, &binding, &caps).unwrap();
-    let driver = driver(element, tail.selectors().1);
-    let unit = c::CompilationUnit::validate_with_hosts(
-        vec![driver, listeners],
-        vec![c::Export {
-            name: "mount_listener_fixture".into(),
-            function: c::FunctionId(0),
-        }],
-        c::Boundary::CheckedRustScalars,
-        c::PointerWidth::Bits64,
-        records,
-        app.enums().to_vec(),
-        caps,
-    )
-    .unwrap();
-    let imports = [
-        HostImport {
-            capability: c::HostCapabilityId(0),
-            specifier: &binding.specifier,
-            exported_name: "dom_query",
+    let mount_export = "mount_listener_fixture";
+    let unmount_export = "unmount_listener_fixture";
+    let selected = [
+        SelectedExport {
+            declaration: checked.declaration(),
+            public_name: unmount_export,
         },
-        HostImport {
-            capability: binding.capability,
-            specifier: &binding.specifier,
-            exported_name: &binding.exported_name,
+        SelectedExport {
+            declaration: tail.declaration(),
+            public_name: mount_export,
         },
     ];
-    let emitted = backend_js::lower_unit_with_host_imports(&unit, &imports).unwrap();
+    let registry = || {
+        let mut capabilities = caps.clone();
+        capabilities.push(app.host_capabilities()[0].clone());
+        let original_unlisten = &drain_targets.imports[0];
+        let specifier = &binding.specifier;
+        Registry {
+            program: Program {
+                functions: vec![zero_root()],
+                records: records.clone(),
+                enums: app.enums().to_vec(),
+            },
+            profile: c::PointerWidth::Bits64,
+            declarations: BTreeMap::from([("Fixture.documentRoot".into(), c::FunctionId(0))]),
+            record_ids: &ids,
+            enum_ids: &enums,
+            capabilities,
+            targets: HostTargets {
+                imports: vec![
+                    HostMapping {
+                        capability: c::HostCapabilityId(0),
+                        specifier: specifier.clone(),
+                        exported_name: "dom_query".into(),
+                    },
+                    HostMapping {
+                        capability: binding.capability,
+                        specifier: specifier.clone(),
+                        exported_name: binding.exported_name.clone(),
+                    },
+                    HostMapping {
+                        capability: c::HostCapabilityId(2),
+                        specifier: original_unlisten.specifier.clone(),
+                        exported_name: original_unlisten.exported_name.clone(),
+                    },
+                ],
+                ..HostTargets::default()
+            },
+        }
+    };
+    let prefix = |tail| Ok(fixture_prefix(element, fragments.selectors().1, tail));
+    let mut registry_mismatch = registry();
+    registry_mismatch.profile = c::PointerWidth::Bits32;
     assert!(
-        crate::declarations::emit(&unit)
-            .unwrap()
-            .contains("Array<$Record2>")
+        fragments
+            .assemble(registry_mismatch, &selected, prefix)
+            .is_err()
     );
+    let mut registry_mismatch = registry();
+    registry_mismatch.targets.imports[1].specifier = "./substitute.mjs".into();
+    assert!(
+        fragments
+            .assemble(registry_mismatch, &selected, prefix)
+            .is_err()
+    );
+    let mut aliases = ids.clone();
+    aliases.insert("Forged.App".into(), c::RecordId(0));
+    let mut registry_mismatch = registry();
+    registry_mismatch.record_ids = &aliases;
+    assert!(
+        fragments
+            .assemble(registry_mismatch, &selected, prefix)
+            .is_err()
+    );
+    assert!(
+        fragments
+            .assemble(
+                registry(),
+                &[
+                    SelectedExport {
+                        declaration: "Forged.unmount",
+                        public_name: unmount_export
+                    },
+                    SelectedExport {
+                        declaration: selected[1].declaration,
+                        public_name: mount_export
+                    },
+                ],
+                prefix
+            )
+            .is_err()
+    );
+    assert!(
+        fragments
+            .assemble(registry(), &selected, |tail| {
+                let mut prefix = prefix(tail)?;
+                prefix.blocks[0].terminator = c::Terminator::Return(c::ValueId(3));
+                Ok(prefix)
+            })
+            .is_err()
+    );
+
+    let (unit, targets) = fragments.assemble(registry(), &selected, prefix).unwrap();
+    assert_eq!(
+        unit.exports()
+            .iter()
+            .map(|e| e.function)
+            .collect::<Vec<_>>(),
+        [c::FunctionId(2), c::FunctionId(1)]
+    );
+    let abi = targets.external.as_ref().unwrap();
+    assert_eq!(abi.roots, [c::FunctionId(2)]);
+    assert_eq!(unit.external_abi(), Some(abi));
+    let effects: Vec<_> = abi.capabilities.iter().map(|effect| effect.id).collect();
+    let imports: Vec<_> = targets
+        .imports
+        .iter()
+        .map(|target| HostImport {
+            capability: target.capability,
+            specifier: &target.specifier,
+            exported_name: &target.exported_name,
+        })
+        .collect();
+    let emitted = backend_js::lower_unit_with_external_targets(
+        &unit,
+        &imports,
+        &[],
+        None,
+        CheckedExternalTargets {
+            roots: &abi.roots,
+            effects: &effects,
+        },
+    )
+    .unwrap();
+    let declarations = crate::declarations::emit(&unit).unwrap();
+    assert!(declarations.contains("Array<$Record2>"));
+    assert!(declarations.contains("export function mount_listener_fixture(): $Record0;"));
+    assert!(declarations.contains("export function unmount_listener_fixture(p0: $Record0): void;"));
+    assert_eq!(declarations.matches("export function").count(), 2);
     let mut process = Command::new("node")
         .args([
             "--input-type=module",
@@ -169,7 +280,31 @@ fn original_aeneas_mount_listener_tail_uses_the_checked_browser_frame() {
     );
 }
 
-fn driver(element: c::RecordId, selector: &str) -> c::Function {
+fn zero_root() -> c::Function {
+    c::Function {
+        parameters: vec![],
+        result: WORD,
+        blocks: vec![c::Block {
+            parameters: vec![],
+            instructions: vec![c::Instruction {
+                result: c::ValueId(0),
+                operation: c::Operation::Literal(c::Value::UInt {
+                    ty: c::UInt::U32,
+                    value: 0,
+                }),
+            }],
+            terminator: c::Terminator::Return(c::ValueId(0)),
+        }],
+    }
+}
+
+// This driver only builds the fixture Model and calls the original query host.
+// It stands in for the not-yet-linked restore, route, and renderer prefix.
+fn fixture_prefix(
+    element: c::RecordId,
+    selector: &str,
+    listener_tail: c::FunctionId,
+) -> c::Function {
     use c::{Operation as Op, ValueId as V};
     let instructions = [
         Op::VectorEmpty(c::VectorElement::Record(c::RecordId(3))),
@@ -185,10 +320,10 @@ fn driver(element: c::RecordId, selector: &str) -> c::Function {
             record: c::RecordId(1),
             fields: vec![V(0), V(1), V(2)],
         },
-        Op::Literal(c::Value::UInt {
-            ty: c::UInt::U32,
-            value: 0,
-        }),
+        Op::Call {
+            function: c::FunctionId(0),
+            arguments: vec![],
+        },
         Op::Literal(c::Value::Str(selector.into())),
         Op::HostCall {
             capability: c::HostCapabilityId(0),
@@ -199,7 +334,7 @@ fn driver(element: c::RecordId, selector: &str) -> c::Function {
             fields: vec![V(6)],
         },
         Op::Call {
-            function: c::FunctionId(1),
+            function: listener_tail,
             arguments: vec![V(3), V(7)],
         },
     ]

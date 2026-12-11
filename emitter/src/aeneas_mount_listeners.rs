@@ -140,6 +140,14 @@ impl CheckedMountListeners {
         &self.tail.root
     }
 
+    pub(crate) fn app_nominal(&self) -> &str {
+        &self.tail.app
+    }
+
+    pub(crate) fn checked_host(&self) -> (&HostMapping, &c::HostCapability) {
+        (&self.binding, &self.host)
+    }
+
     pub fn selectors(&self) -> (&str, &str) {
         (&self.tail.focus_selector, &self.tail.root_selector)
     }

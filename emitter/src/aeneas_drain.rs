@@ -190,6 +190,10 @@ impl CheckedDrain {
         &self.witness.record
     }
 
+    pub(crate) fn checked_host(&self) -> (&HostMapping, &c::HostCapability) {
+        (&self.binding, &self.authorized)
+    }
+
     /// Append one checked live root to the caller's combined Aeneas layout
     /// and host registry. The exact qualified App name is necessary to share
     /// the public guard with other roots. A similar layout does not suffice.

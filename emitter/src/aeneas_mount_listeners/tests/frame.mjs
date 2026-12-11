@@ -6,9 +6,11 @@ for await (const chunk of process.stdin) emitted += chunk;
 const url = pathToFileURL(process.env.AENEAS_MOUNT_CHECKED_DOM).href;
 const {start} = await import(url);
 const code = emitted.replaceAll('"./dom-checked.mjs"', JSON.stringify(url));
-const {mount_listener_fixture: mount} = await import(
+const compiled = await import(
   'data:text/javascript;base64,' + Buffer.from(code).toString('base64'),
 );
+assert.deepEqual(Object.keys(compiled), ['mount_listener_fixture', 'unmount_listener_fixture']);
+const {mount_listener_fixture: mount, unmount_listener_fixture: unmount} = compiled;
 
 const trace = [];
 const failure = new Error('registration failed');
@@ -51,7 +53,11 @@ const stop = start(mount, (app, action) => {
   assert.equal(app.editing, null);
   assert.deepEqual(app.model, {tasks: [], next_id: 1, filter: 0});
   if (!finished) finished = app;
-}, app => assert.equal(app, finished));
+}, app => {
+  assert.equal(app, finished);
+  unmount(app);
+  assert.deepEqual(app.listeners, []);
+});
 assert.deepEqual(trace, registrations);
 assert.deepEqual(handled, [0]);
 window.dispatchEvent(new Event('hashchange'));
