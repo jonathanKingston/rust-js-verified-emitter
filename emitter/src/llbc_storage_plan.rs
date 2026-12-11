@@ -4,6 +4,8 @@
 use crate::llbc as l;
 mod owner_liveness;
 mod reservation;
+pub(crate) mod split;
+mod transfer;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, String>;
@@ -257,9 +259,15 @@ fn signature(d: &l::Declaration) -> Result<(Vec<Shape>, Shape)> {
 /// Structural planning only; shared lowering additionally requires the stricter policy.
 /// Success is structural readiness, not borrow checking or translation validity.
 pub fn analyze(source: &l::Source, roots: &[l::Id]) -> Result<StoragePlan> {
-    analyze_impl(source, roots, false)
+    analyze_impl(source, roots, false, &BTreeMap::new(), &BTreeSet::new())
 }
-fn analyze_impl(source: &l::Source, roots: &[l::Id], disjoint: bool) -> Result<StoragePlan> {
+fn analyze_impl(
+    source: &l::Source,
+    roots: &[l::Id],
+    disjoint: bool,
+    mixed: &BTreeMap<l::Id, usize>,
+    wire_records: &BTreeSet<l::Id>,
+) -> Result<StoragePlan> {
     if source.has_errors
         || source.charon_version != "0.1.336"
         || source.translated.preset != "Aeneas"
@@ -327,12 +335,8 @@ fn analyze_impl(source: &l::Source, roots: &[l::Id], disjoint: bool) -> Result<S
         else {
             return Err("requires structured body".into());
         };
-        let mut locals = BTreeMap::new();
-        for local in &body.locals.locals {
-            if locals.insert(local.index, shape(local.ty.get())?).is_some() {
-                return Err("duplicate local".into());
-            }
-        }
+        let scope = split::Scope::for_body(&body, &d.body, mixed.get(&id).copied(), wire_records)?;
+        let locals = &scope.locals;
         if body.locals.arg_count != parameters.len()
             || locals.get(&0) != Some(&result)
             || parameters
@@ -366,7 +370,7 @@ fn analyze_impl(source: &l::Source, roots: &[l::Id], disjoint: bool) -> Result<S
         {
             crate::scalar_core::lower(d).map_err(|e| format!("scalar dependency: {e}"))?;
         } else {
-            inspect(&body.body, &locals, &layouts, &decls, &mut plan, disjoint)?;
+            inspect(&scope, &layouts, &decls, &mut plan, disjoint)?;
         }
         queue.extend(plan.callees.iter().copied());
         plans.push(plan);
@@ -421,18 +425,18 @@ fn collect_layout(
 }
 
 fn inspect(
-    block: &l::Block,
-    locals: &BTreeMap<l::Id, Shape>,
+    scope: &split::Scope<'_>,
     layouts: &BTreeMap<l::Id, Vec<Shape>>,
     decls: &BTreeMap<l::Id, &l::Declaration>,
     plan: &mut FunctionPlan,
     disjoint: bool,
 ) -> Result<()> {
-    let mut initialized: BTreeSet<_> = (1..=plan.parameters.len()).collect();
+    let locals = &scope.locals;
+    let mut initialized = scope.inputs.clone();
     let mut references: BTreeMap<l::Id, StoragePlace> = BTreeMap::new();
     let mut pending = None;
     let mut returned = false;
-    for (position, s) in block.statements.iter().enumerate() {
+    for (position, s) in (scope.offset..).zip(scope.statements) {
         if returned {
             return Err("statement after return".into());
         }
@@ -570,6 +574,26 @@ fn inspect(
                     }
                 }
                 let actual = match r {
+                    l::Rvalue::Use(l::Operand::Move(source), mode)
+                        if scope.offset != 0 && matches!(dst.shape, Shape::Record(_)) =>
+                    {
+                        let value = place(source, locals, layouts)?;
+                        if mode != "Yes"
+                            || value.dereference
+                            || !value.fields.is_empty()
+                            || value.local == 0
+                            || value.local <= plan.parameters.len()
+                            || dst.dereference
+                            || !dst.fields.is_empty()
+                            || plan.storage_locals.contains(&value.local)
+                            || plan.storage_locals.contains(&dst.local)
+                            || initialized.contains(&dst.local)
+                            || !initialized.remove(&value.local)
+                        {
+                            return Err("mixed storage record move requires an initialized unborrowed source and fresh local destination".into());
+                        }
+                        value.shape
+                    }
                     l::Rvalue::Use(o, _) => operand(o, locals, layouts, &initialized)?,
                     l::Rvalue::BinaryOp(op, a, b) => {
                         let a = operand(a, locals, layouts, &initialized)?;
@@ -717,6 +741,15 @@ fn inspect(
                 pending = None;
                 plan.callees.insert(id);
             }
+            l::StatementKind::Drop { place, .. }
+                if scope.offset != 0
+                    && matches!(place.kind, l::PlaceKind::Local(id)
+                        if !initialized.contains(&id) && !plan.storage_locals.contains(&id)
+                        && matches!(locals.get(&id), Some(Shape::Record(_)))) =>
+            {
+                // The original drop and unwind still need a separate checked
+                // vacancy witness in scalar Core discovery and lowering.
+            }
             l::StatementKind::Return => {
                 if pending.is_some() {
                     return Err("unconsumed two-phase borrow".into());
@@ -743,7 +776,16 @@ fn inspect(
 /// call; one fresh disjoint local readonly argument may be prepared alongside it.
 /// No public references, arbitrary aliases, callbacks or reentrant calls.
 pub(crate) fn analyze_for_lowering(source: &l::Source, roots: &[l::Id]) -> Result<StoragePlan> {
-    let plan = analyze_impl(source, roots, true)?;
+    analyze_for_lowering_with_suffixes(source, roots, &BTreeMap::new(), &BTreeSet::new())
+}
+
+pub(crate) fn analyze_for_lowering_with_suffixes(
+    source: &l::Source,
+    roots: &[l::Id],
+    mixed: &BTreeMap<l::Id, usize>,
+    wire_records: &BTreeSet<l::Id>,
+) -> Result<StoragePlan> {
+    let plan = analyze_impl(source, roots, true, mixed, wire_records)?;
     let declarations: BTreeMap<_, _> = source
         .translated
         .fun_decls
@@ -776,15 +818,22 @@ pub(crate) fn analyze_for_lowering(source: &l::Source, roots: &[l::Id]) -> Resul
         let count = declaration.body["Structured"]["bound_body_regions"]
             .as_u64()
             .ok_or("storage admission requires body region metadata")?;
+        let scope = split::Scope::for_body(
+            &body,
+            &declaration.body,
+            mixed.get(&function.declaration).copied(),
+            wire_records,
+        )?;
         for local in &body.locals.locals {
-            if let l::Type::Ref(region, _, _) = local.ty.get()
+            if scope.locals.contains_key(&local.index)
+                && let l::Type::Ref(region, _, _) = local.ty.get()
                 && (!matches!(region.as_object(),Some(o) if o.len()==1)
                     || region["Body"].as_u64().is_none_or(|n| n >= count))
             {
                 return Err("storage local region is unknown or out of scope".into());
             }
         }
-        reservation::check(function, &body, count, &declarations)?;
+        reservation::check(function, &scope, count, &declarations)?;
     }
     fn visit(
         id: l::Id,
