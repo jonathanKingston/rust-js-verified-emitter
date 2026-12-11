@@ -5,6 +5,8 @@ use super::super::view::method::Method;
 use super::*;
 use crate::scalar_core::{readonly_host_leaf, vectors, wire_views};
 
+mod cleanup;
+
 const SCHEDULE: &str = "external append/increment source schedule mismatch";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -57,7 +59,16 @@ pub(crate) fn check_body(source: &l::Source, callee: l::Id) -> Result<Schedule> 
     let result = local_place(0, &bool_ty);
 
     let prefix = effects(&body["body"], slots)?;
-    let [trim_loan, trim, empty_loan, empty, short_circuit, no, exit] = prefix.as_slice() else {
+    let [
+        trim_loan,
+        trim,
+        empty_loan,
+        empty,
+        short_circuit,
+        no,
+        root_exit,
+    ] = prefix.as_slice()
+    else {
         return Err(SCHEDULE.into());
     };
     let trim_loan = view_borrow(trim_loan, &input, str_ty, slots, bound)?;
@@ -67,7 +78,7 @@ pub(crate) fn check_body(source: &l::Source, callee: l::Id) -> Result<Schedule> 
     }
     let empty_loan = view_borrow(empty_loan, title, str_ty, slots, bound)?;
     let is_empty = string_method(empty, &empty_loan, Method::IsEmpty, &string, bound, slots)?;
-    if is_empty["ty"] != bool_ty || exit["kind"] != "Return" {
+    if is_empty["ty"] != bool_ty || root_exit["kind"] != "Return" {
         return Err(SCHEDULE.into());
     }
     check_assignment(
@@ -272,6 +283,29 @@ pub(crate) fn check_body(source: &l::Source, callee: l::Id) -> Result<Schedule> 
             .filter(|id| ids.insert(*id) && occurrences.get(id) == Some(&1))
             .ok_or(SCHEDULE)
     };
+    cleanup::check(
+        source,
+        cleanup::Normal {
+            root: &body["body"],
+            empty: empty_arm,
+            nonempty: not_empty,
+            full,
+            mutation: append_arm,
+            locals: [
+                check_local(slots, sum)?,
+                check_local(slots, item)?,
+                check_local(slots, title_value)?,
+                check_local(slots, vector_loan)?,
+                check_local(slots, pushed_to)?,
+            ],
+            root_rows: [trim, empty, own_text, short_circuit, no, root_exit],
+            mutation_rows: [
+                capture, construct, release, append, increment, write, yes, exit,
+            ],
+            task: item,
+            bound,
+        },
+    )?;
     Ok(Schedule {
         scalar_field,
         vector_field,

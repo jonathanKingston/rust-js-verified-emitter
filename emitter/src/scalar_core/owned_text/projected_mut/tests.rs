@@ -239,3 +239,59 @@ fn fresh_model_schedule_matches_both_target_profiles() {
     assert!(witness.append < witness.increment);
     assert!(witness.increment < witness.write);
 }
+
+#[test]
+#[ignore = "requires the exact retained unchanged TodoMVC LLBC"]
+fn model_add_cleanup_refuses_early_death_duplicate_drop_and_wrong_termination() {
+    let path = std::env::var_os("LLBC_SUBMIT_RESERVATION_ACTUAL").unwrap();
+    let mut document = source(Path::new(&path));
+    let verify = |doc: &Value| {
+        let source: l::Source = serde_json::from_value(doc.clone()).unwrap();
+        schedule::check_body(&source, 114)
+    };
+    assert!(verify(&document).is_ok());
+    let root = "/translated/fun_decls/114/body/Structured/body/statements";
+    let branch =
+        format!("{root}/12/kind/Switch/branches/1/statements/5/kind/Switch/branches/1/statements");
+    let append = format!("{branch}/21/kind/Call/on_unwind/statements");
+    let release = format!("{branch}/18/kind/Drop/on_unwind/statements");
+    let prep = |row| format!("{root}/{row}/kind/Call/on_unwind/statements");
+    let controls = [
+        (format!("{}/0/kind", prep(5)), json!({"StorageDead":14})),
+        (format!("{}/2/kind", prep(11)), json!({"StorageDead":12})),
+        (
+            format!("{branch}/15/kind/Call/on_unwind/statements/3/kind"),
+            json!("Return"),
+        ),
+        (format!("{branch}/20/kind"), json!({"StorageDead":12})), // Before append.
+        (format!("{branch}/19/kind"), json!({"StorageDead":11})), // Retire the wrong loan.
+        (format!("{branch}/22/kind"), json!({"StorageLive":12})), // After appending.
+        (
+            format!("{append}/0/kind/Drop/place/kind"),
+            json!({"Local":14}),
+        ),
+        (format!("{append}/0/kind/Drop/fn_ptr/kind/Fun"), json!(196)),
+        (
+            format!("{append}/0/kind/Drop/on_unwind/statements/3/kind/UnwindTerminate/1/id"),
+            json!(114),
+        ),
+        (
+            format!("{release}/0/kind/Drop/on_unwind/statements/1/kind"),
+            json!({"StorageDead":1}),
+        ),
+        (format!("{release}/1/kind"), json!({"StorageDead":12})),
+        (format!("{append}/3/kind"), json!({"StorageDead":2})),
+    ];
+    for (path, replacement) in controls {
+        let original = std::mem::replace(document.pointer_mut(&path).unwrap(), replacement);
+        assert!(verify(&document).is_err(), "{path}");
+        *document.pointer_mut(&path).unwrap() = original;
+    }
+    let statements = document
+        .pointer_mut(&append)
+        .unwrap()
+        .as_array_mut()
+        .unwrap();
+    statements.insert(1, statements[0].clone());
+    assert!(verify(&document).is_err());
+}
