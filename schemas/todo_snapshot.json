@@ -1,0 +1,12 @@
+{
+  "SavedTask": {
+    "id": "u32",
+    "completed": "bool",
+    "title": "text"
+  },
+  "Snapshot": {
+    "version": "u32",
+    "next_id": "u32",
+    "tasks": ["SavedTask"]
+  }
+}

@@ -12,7 +12,14 @@
   "identicalTestedToolingInputs": true,
   "scope": "AST construction only; no new Core/source/backend admission or formal AST/native-JS preservation proof",
   "pending": [
-    "88 lands onmain",
-    "Retargetthisdraft tomain afterdependencies, actualcombined-treefullLinuxgate"
-  ]
+    "93 reachesmain (88alreadylanded)",
+    "Full main-combined authoritative Linux gate and exacttreeaudit"
+  ],
+  "pendingLlbc93Prefix": {
+    "source": "59d03a8b492a795791653b76f249ac6b2e7d65e6",
+    "mergedHeadBeforeReceipt": "f3a6698ead5d73f1d7095e15e9e1713274b34bad",
+    "lightTests": "85Node+52Python PASS",
+    "exactTestedToolingInputs": true,
+    "receiptSha256": "301d46df912c8d3d86371d4d3a56ac48ef4a60028d50f0b56dc0715f475bc456"
+  }
 }

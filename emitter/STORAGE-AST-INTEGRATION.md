@@ -19,3 +19,8 @@ after merging final storage/exporter dependency receipts. The machine receipt
 retains exact source/tree/log identities. No new model theorem is claimed; actual
 AST/native-JS semantics and printer preservation remain open. A fresh complete
 Linux merge gate on the final main-combined tree is required before landing.
+
+The draft now includes final #93 unsigned frontend prefix59d03a8 so its gate can
+verify the intended main sequence88→93→89. All tested js-tooling inputs remain
+byte-identical;85 Node and52 Python light checks passed on this union. No new
+source model/AST preservation claim follows; the final full gate is required.

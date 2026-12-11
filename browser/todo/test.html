@@ -4,7 +4,8 @@
 <p id="result">WAITING</p>
 <script type="module">
 import { mount, on_event, unmount } from "../../dist/todo-dom.mjs";
-import { dom_listen, dom_query, dom_value, start } from "../../dist/dom-checked.mjs";
+import * as dom from "../../dist/dom-checked.mjs";
+const { dom_listen, dom_query, dom_text, dom_value, start } = dom;
 
 const result = document.querySelector("#result");
 const storageKey = "todos-rust-llbc";
@@ -188,6 +189,98 @@ try {
   title.value = "No listener";
   equal(form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })), true);
   equal(app.querySelectorAll(".todo-list li").length, 1);
+
+  const fixture = document.createElement("div");
+  fixture.id = "idl-fixture";
+  const target = document.createElement("span");
+  target.id = "résumé-🦀";
+  fixture.append(target);
+  document.body.append(fixture);
+
+  start(() => {
+    const root = dom_query(0, "#idl-fixture");
+    const handle = dom_query(root, "#résumé-🦀");
+    equal(handle !== 0, true);
+    equal(dom_query(root, ".new-todo"), 0);
+
+    dom_text(handle, "Updated");
+    equal(target.textContent, "Updated");
+    const text = "<b>雪 & 🦀</b>";
+    dom_text(handle, text);
+    equal(target.textContent, text);
+    equal(target.childElementCount, 0);
+
+    let syntaxError = false;
+    try {
+      dom_query(root, "[");
+    } catch (error) {
+      syntaxError = error instanceof DOMException && error.name === "SyntaxError";
+    }
+    equal(syntaxError, true);
+
+    dom.dom_id(root, 42);
+    dom.dom_id(handle, 7);
+    equal(fixture.getAttribute("data-id"), "42");
+    equal(dom.dom_get_id(handle), 7);
+    dom.dom_html(handle, "<b>Markup</b>");
+    equal(target.firstElementChild.tagName, "B");
+
+    const marker = dom.dom_create("p");
+    equal(dom.dom_get_id(marker), 0);
+    dom.dom_append(root, marker);
+    dom.dom_number_text(marker, 4294967295);
+    equal(fixture.lastElementChild.textContent, "4294967295");
+    dom.dom_remove(marker);
+    equal(fixture.children.length, 1);
+
+    const input = dom.dom_create("input");
+    dom.dom_attribute(input, "id", "idl-input");
+    dom.dom_attribute(input, "type", "checkbox");
+    dom.dom_insert_before(root, input, handle);
+    dom.dom_set_value(input, "form 🦀");
+    equal(dom_value(dom.dom_first_child(root)), "form 🦀");
+    equal(dom.dom_get_id(dom.dom_next_sibling(input)), 7);
+    equal(dom.dom_next_sibling(handle), 0);
+    dom.dom_set_checked(input, true);
+    equal(dom.dom_checked(input), true);
+    dom.dom_hidden(input, true);
+    const nativeInput = fixture.firstElementChild;
+    equal(nativeInput.hidden, true);
+    dom.dom_hidden(input, false);
+    equal(nativeInput.hidden, false);
+    dom.dom_focus(input);
+    equal(document.activeElement, nativeInput);
+    equal(dom.dom_hash(), window.location.hash);
+    equal(dom.dom_text_eq("🦀", "🦀"), true);
+    equal(dom.dom_text_eq("🦀", "x"), false);
+  }, () => {}, () => {})();
+
+  const deliveredActions = [];
+  const stopFixture = start(() => ({
+    keyListener: dom_listen(dom_query(0, "#idl-input"), "keydown", 1),
+    windowListener: dom_listen(0, "js-dom-test", 2),
+  }), (state, action, event) => {
+    deliveredActions.push(action);
+    if (action === 1) {
+      equal(dom.dom_key(event), "Ω");
+      equal(dom.dom_get_id(dom.dom_closest(event, "#idl-fixture")), 42);
+      equal(dom.dom_closest(event, "#missing"), 0);
+      dom.dom_prevent_default(event);
+      dom.dom_unlisten(state.keyListener);
+    } else {
+      equal(dom.dom_closest(event, "#idl-fixture"), 0);
+      dom.dom_unlisten(state.windowListener);
+    }
+  }, () => {});
+  const keyboard = new KeyboardEvent("keydown", { key: "Ω", cancelable: true });
+  equal(fixture.firstElementChild.dispatchEvent(keyboard), false);
+  equal(keyboard.defaultPrevented, true);
+  fixture.firstElementChild.dispatchEvent(new KeyboardEvent("keydown", { key: "x" }));
+  window.dispatchEvent(new Event("js-dom-test"));
+  window.dispatchEvent(new Event("js-dom-test"));
+  equal(deliveredActions.join(","), "1,2");
+  stopFixture();
+  fixture.remove();
 
   let oldInput;
   start(() => {

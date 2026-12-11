@@ -2,7 +2,10 @@
 set -euo pipefail
 
 app=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-node --test "$app/tools/aeneas_return_checks.test.mjs" "$app/tools/aeneas_completion.test.mjs" "$app/tools/lean_rejection.test.mjs" "$app/tools/record_rejection_checks.test.mjs" "$app/tools/aeneas_certificate.test.mjs" "$app/tools/loop_rejection_checks.test.mjs" "$app/tools/closed_call_certificate.test.mjs" "$app/tools/aeneas_loop_rejections.test.mjs" "$app/tools/loop_certificate.test.mjs" "$app/tools/product_certificate.test.mjs" "$app/tools/product_alias_checks.test.mjs" "$app/tools/exporter_reuse.test.mjs"
+node --test "$app/tools/scanner_unit_freshness.test.mjs" "$app/tools/aeneas_byte_matches.test.mjs" "$app/tools/llbc_u8_switch_tools.test.mjs" "$app/tools/aeneas_unsigned_controls.test.mjs" "$app/tools/aeneas_return_checks.test.mjs" "$app/tools/aeneas_completion.test.mjs" "$app/tools/lean_rejection.test.mjs" "$app/tools/record_rejection_checks.test.mjs" "$app/tools/aeneas_certificate.test.mjs" "$app/tools/loop_rejection_checks.test.mjs" "$app/tools/closed_call_certificate.test.mjs" "$app/tools/aeneas_loop_rejections.test.mjs" "$app/tools/loop_certificate.test.mjs" "$app/tools/product_certificate.test.mjs" "$app/tools/product_alias_checks.test.mjs" "$app/tools/exporter_reuse.test.mjs" "$app/tools/llbc_unsigned_tools.test.mjs" "$app/tools/llbc_unsigned_outputs.test.mjs"
+node "$app/tools/scanner_slice_refusals.mjs" --self-test
+node --test "$app/tools/aeneas_scanner_certificate.test.mjs" "$app/tools/aeneas_scanner_controls.test.mjs"
+python3 "$app/tools/test_scanner_unit_freshness.py"
 python3 "$app/tools/test_verify_refusals.py"
 python3 "$app/tools/test_refusal_timings.py"
 python3 "$app/tools/test_pr28_rejections.py"
@@ -29,13 +32,24 @@ staged=$(mktemp -d)
 trap 'rm -rf -- "$staged"' EXIT
 artifacts=(counter-aeneas.mjs counter-aeneas.d.mts counter-aeneas.json counter-unit-llbc.mjs counter-unit-llbc.d.mts counter-core.mjs counter-core.d.mts counter.mjs counter.d.mts host.mjs host.d.mts scalar.mjs scalar-add.mjs
     scanner.mjs scanner.d.mts todo.mjs todo.d.mts todo-dom.mjs todo-dom.d.mts
-    dom-checked.mjs todo-entry.mjs todo-app.mjs)
+    dom-checked.mjs dom-idl.mjs todo-entry.mjs todo-app.mjs)
 TIMEFORMAT="[validation] build core models and runtime: %3R s"
 time (
     cd "$app"
+    RUSTUP_TOOLCHAIN="$toolchain" cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter"
+    target/emitter/debug/webidl-dom-bindgen node_modules/@webref/idl "$staged"
+    diff -u browser-rust/js-dom/src/webidl.rs "$staged/webidl.rs"
+    python3 tools/gen_todo_snapshot.py schemas/todo_snapshot.json "$staged"
+    diff -u src/todo_snapshot.rs "$staged/todo_snapshot.rs"
+    diff -u proof/TodoSnapshot.lean "$staged/TodoSnapshot.lean"
     lean -DwarningAsError=true --root=proof -o "$staged/CoreScalar.olean" proof/CoreScalar.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof -o "$staged/CoreUnsignedValues.olean" proof/CoreUnsignedValues.lean
+    LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
+        lean -DwarningAsError=true --root=proof -o "$staged/LlbcUnsigned.olean" proof/LlbcUnsigned.lean
+    lean -DwarningAsError=true --root=proof -o "$staged/CoreByteSlices.olean" proof/CoreByteSlices.lean
+    LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
+        lean -DwarningAsError=true --root=proof -o "$staged/CoreByteBoundsReuse.olean" proof/CoreByteBoundsReuse.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreInitialization.olean" proof/CoreInitialization.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreArrays.olean" proof/CoreArrays.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreRecords.olean" proof/CoreRecords.lean
@@ -73,6 +87,8 @@ time (
     fi
     python3 tools/test_option_mapping.py proof/LlbcOption.lean
     lean -DwarningAsError=true --root=proof -o "$staged/BrowserPlatform.olean" proof/BrowserPlatform.lean
+    lean -DwarningAsError=true --root=proof -o "$staged/BrowserWire.olean" proof/BrowserWire.lean
+    lean -DwarningAsError=true --root=proof -o "$staged/TodoSnapshot.olean" proof/TodoSnapshot.lean
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean bindings > "$staged/dom-bindings.json"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean js > "$staged/dom-checked.mjs"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean entry > "$staged/todo-entry.mjs"
@@ -123,7 +139,8 @@ time (
             --dest-file="$staged/todo-dom.llbc" -- --locked --workspace
     )
     "$emitter" "$staged/todo-dom.llbc" "$staged/todo-dom.mjs" "$staged/dom-bindings.json"
-    python3 tools/test_dom_signature.py "$emitter" "$staged/todo-dom.llbc" "$staged/dom-bindings.json"
+    python3 tools/test_dom_signature.py "$emitter" "$staged/todo-dom.llbc" \
+        "$staged/dom-bindings.json" "$staged/dom-idl-signatures.json"
     (
         cd "$staged"
         "$app/node_modules/.bin/esbuild" todo-entry.mjs \
@@ -162,8 +179,12 @@ time (
         check lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/CoreCounterArtifact.lean"
         check python3 "$2/tools/test_core_counter_validation.py" "$1/dist/counter-core.mjs" "$2/proof/ValidateCoreCounterMain.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasNominal.olean" "$2/proof/AeneasNominal.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasSourceTarget.olean" "$2/proof/AeneasSourceTarget.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasScalar.olean" "$2/proof/AeneasScalar.lean"
+        check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasByteSlices.olean" "$2/proof/AeneasByteSlices.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasEncoding.olean" "$2/proof/AeneasEncoding.lean"
+        check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasUnsigned.olean" "$2/proof/AeneasUnsigned.lean"
+        check node "$2/tools/aeneas_matcher_checks.mjs" "$1" "$2"
         check node "$2/tools/aeneas_encoding.mjs" "$1" "$2"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasLoopState.olean" "$2/proof/AeneasLoopState.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasLoopResult.olean" "$2/proof/AeneasLoopResult.lean"
@@ -185,10 +206,22 @@ time (
         check lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/AeneasCounterArtifact.lean"
         check python3 "$2/tools/test_aeneas_counter_validation.py" "$1/dist/counter-aeneas.mjs" "$2/proof/ValidateAeneasCounterMain.lean"
         check python3 "$2/tools/verify_compilation_unit.py" "$1" "$2" "$3"
+        check node "$2/tools/aeneas_unsigned.mjs" "$1" "$2" "$3"
+        check node "$2/tools/aeneas_byte_matches.mjs" "$1" "$2" "$3"
         check node "$2/tools/export_names.mjs" "$1" "$2"
         check node "$2/tools/aeneas_records.mjs" "$1" "$2" "$3"
         check node "$2/tools/empty_records.mjs" "$1" "$2" "$3"
         check node "$2/tools/llbc_loops.mjs" "$1" "$2" "$3"
+        scanner_report="$2/target/browser-fixtures/aeneas-scanner/report.json"
+        if [[ -f "$scanner_report" ]]; then
+            cp "$scanner_report" "$1/prior-aeneas-scanner-report.json"
+        fi
+        check node "$2/tools/aeneas_scanner.mjs" "$1" "$2" "$1/scanner.llbc" \
+            "$1/Scanner.lean" MarkdownModel "$1/dist/scanner.mjs"
+        if [[ ! -s "$scanner_report" ]] || cmp -s "$scanner_report" "$1/prior-aeneas-scanner-report.json"; then
+            echo "Aeneas scanner verification did not publish a fresh receipt." >&2
+            exit 1
+        fi
 
     ' _ "$staged" "$app" "$aeneas"
 )

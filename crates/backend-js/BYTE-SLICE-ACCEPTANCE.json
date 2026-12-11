@@ -1,0 +1,32 @@
+{
+  "base": "f67540632226e54456d8fc59a9f0429f20f253b2",
+  "selectedFromCombinedScanner": "c81aac5",
+  "sourceByteIdentity": {
+    "crates/core-ir/src/lib.rs": "cf87ed54a4cfc9c6d9d1ac8a8186b05890110bd39272d6e2074e97bbef46a5da",
+    "crates/core-ir/src/records.rs": "ec8622c3af1dd35f16e2bd8fbdc484eba41a99f1e657087acc17f3b85fd71393",
+    "crates/core-ir/src/storage.rs": "73777d5e10e913df9d32e0c767b3b38d5aa371f64967955a70a5c3d86020cfed",
+    "crates/js-tooling/src/builders.rs": "036412bbb13534e6a1306b383427d398411e747e5336315d343067224e2f3d4e",
+    "crates/backend-js/src/lib.rs": "1e7bf262226badac76074623f294bf10ff3b2b485731e5815ba8ffb491d03f5f",
+    "crates/backend-js/src/byte_bounds.rs": "7384e3df4404690bc3bced4c1e04ba681af06aafdb4ac4461be11d8b90d186d4",
+    "proof/CoreByteSlices.lean": "9a300e7cfc0fd9ebe1293ae4c1eb9f69cfc109cde6066750fd219e3076326135",
+    "proof/CoreByteBoundsReuse.lean": "b74a6928a336f01e3bc18e640330829d63eff2850d0a70f8c946606ab7a56e3b"
+  },
+  "foundationOnlyFreshChecks": {
+    "emitterTestExecutions": 79,
+    "strictEmitterAllTargetClippy": true,
+    "focusedStdModelModules": 15,
+    "logs": "/private/tmp/byte-slice-foundation-01"
+  },
+  "separateBoundsAcceptance": {
+    "commit": "2fa75b09eefb95abefcfb63bdee9b2a1deb95b1f",
+    "receiptSha256": "38b196c6ef3a503524521032a3337ace69b717f32dbf0b89e3b239d5f0976b3a",
+    "backendExecutions": 34,
+    "strictBackendClippy": true,
+    "histories": 4247,
+    "coreTransitions": 6526,
+    "changingLengthControls": 8,
+    "freshChromeCorrectnessDocuments": 1,
+    "attribution": "fresh native/emitter/module; actual pinned LLBC extraction and production legacy/runtime explicitly reused; Core transition states supplied by legacy; complete histories independently native-checked; no timings"
+  },
+  "scope": "Generic Core/Oxc foundation only; neither frontend admits borrowed byte-slice Rust source here. Immediate unchanged-scanner consumer follows. Public slice results/record fields refused. No production-default switch. Complete combined Linux merge gate required. Small model facts do not establish actual analysis/TypeFact/native JS/Oxc/source preservation."
+}

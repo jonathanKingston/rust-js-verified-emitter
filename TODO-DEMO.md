@@ -56,10 +56,53 @@ current Rust callback returns. Handles are never reused and each use checks
 the browser class, including the input-element requirement for value and
 checked operations. Native event accessors check events across browser windows. The host also detaches listeners if mount fails.
 
-The build generates the DOM host, typed wrappers and launcher. The entries in
-`proof/BrowserBoundary.lean` select native DOM operations and supply their
-checked foreign signatures. `proof/BrowserPlatform.lean` supplies the
-JavaScript templates for Web IDL access, scoped handles and listener dispatch.
+The build derives 25 entries in the `js-dom` binding table from selected Web IDL
+members and adds a Rust text equality helper. The resolver reads
+`dom.idl`, `html.idl` and `uievents.idl` from `@webref/idl@3.86.0` and finds
+members on base interfaces, partial declarations and included mixins. The
+same table drives all 26 foreign declarations, the public Rust wrappers and Oxc
+dispatch. The build compares the generated ABI with the Lean host contract.
+
+Weedle2 5.0.0 needs two compatibility edits to the parser input. Standalone
+`[Exposed=*]` lines are skipped, and the unrelated floating-point
+`ReflectDefault=1.0` metadata on `HTMLProgressElement.max` is omitted.
+Selected member names, types and annotations come from the pinned declarations.
+
+The generator derives ordinary Rust names, argument names, parameter and result
+types, and accessors from the resolved member. For example, `Element?` gives
+`Option<Element>`, and each writable input property (`checked` or `value`)
+generates a getter and a setter. Compatibility overrides in
+[`policy.rs`](emitter/src/bin/webidl-dom-bindgen/policy.rs) preserve existing Rust
+and ABI names and narrow the native signatures. For example, `set_text(&str)`
+accepts a string for nullable `textContent`, variadic `append` takes one
+`&Element`, and `insert_before` requires a reference element and discards the
+returned node. The policy also defines numeric `data-id` conversion and the
+cross-realm event adapters.
+
+Listener generation resolves the `EventTarget.addEventListener` and
+`EventTarget.removeEventListener` pair, including inheritance on `Element` and
+`Window`. The Rust bridge uses an action code in place of the callback, omits
+the optional native settings, and returns an owned `Listener` handle.
+The host saves the target, event kind and callback in a detach closure.
+`Listener::remove(self)` consumes the handle and runs that closure.
+
+TodoMVC's typed storage adapter uses [the snapshot schema](schemas/todo_snapshot.json).
+The schema generates the Rust records, Lean decoder and ABI shape, and
+JavaScript structural guard. Rust's restore logic handles version checks, task
+ID ordering, and title normalization.
+
+After editing the schema, regenerate its two checked-in outputs.
+
+```sh
+out=$(mktemp -d)
+python3 tools/gen_todo_snapshot.py schemas/todo_snapshot.json "$out"
+cp "$out/todo_snapshot.rs" src/todo_snapshot.rs
+cp "$out/TodoSnapshot.lean" proof/TodoSnapshot.lean
+```
+
+Restricted Oxc builders generate the dispatch in `dist/dom-idl.mjs`. The
+Lean-generated host supplies the browser capabilities, validates arguments
+and results, and owns the scoped handle table and listener lifecycle.
 Native DOM and storage behavior remains part of the trusted browser platform.
 
 ## Supported Rust and verification
@@ -105,7 +148,9 @@ emitted modules remain available for inspection and diagnostics.
 | Startup JavaScript | Raw | Gzip |
 | --- | ---: | ---: |
 | Previous five-file Rust build | 41.5 KB | 10.3 KB |
-| Readable Rust bundle | 31.4 KB | 7.4 KB |
+| Readable Rust bundle before Web IDL dispatch | 31.4 KB | 7.4 KB |
+| Rust bundle with Web IDL dispatch for query and text | 32.2 KB | 7.7 KB |
+| Rust bundle with the full generated `js-dom` surface | 37.2 KB | 8.7 KB |
 | [Published vanilla TodoMVC](https://todomvc.com/examples/javascript-es6/dist/) | 12.1 KB | 4.5 KB |
 
 Run `python3 tools/todo_size.py` after the build to measure the bundled and

@@ -1,5 +1,6 @@
 import Counter
 import AeneasScalarTactics
+import AeneasScalarMatcher
 set_option Aeneas.customDoElab false
 set_option maxRecDepth 32768
 set_option maxHeartbeats 4000000
@@ -9,7 +10,7 @@ def program : Tree := (.branch (.atom (.param 1)) (.branch (.less (.param 0) (.l
 theorem source_eq (p0 : U32) (p1 : Bool) :
   eval program [Value.uint p0,Value.boolean p1] =
     (do return Value.uint (← _root_.CounterModel.update_count p0 p1)) := by
-  scalar_finish [program, eval, evalWith, evalExpr, equalValues, evalCondition, massert, bne, Bool.beq_eq_decide_eq, _root_.CounterModel.update_count, pure_tc_eq, bind_tc_eq, UScalar.eq_equiv_bv_eq, AeneasScalar.u32_cases]
+  scalar_finish [program, eval, evalWith, evalExpr, equalValues, evalCondition, massert, bne, Bool.beq_eq_decide_eq, _root_.CounterModel.update_count, pure_tc_eq, bind_tc_eq, UScalar.eq_equiv_bv_eq, AeneasScalar.u32_cases, AeneasScalar.u8_cases]
 #print axioms source_eq
 theorem json_matches : document "CounterModel.update_count" [.u32,.bool] .u32 program = include_str "../../dist/counter-aeneas.json" := by rfl
 #print axioms json_matches

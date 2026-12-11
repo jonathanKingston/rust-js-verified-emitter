@@ -14,6 +14,19 @@ theorem encodeExpr_less_bytes (a b : ScalarExpr) :
     encodeExpr (.less a b) = "[\"less\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
 theorem encodeExpr_greater_bytes (a b : ScalarExpr) :
     encodeExpr (.greater a b) = "[\"greater\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
+theorem encodeExpr_lessEqual_bytes (a b : ScalarExpr) :
+    encodeExpr (.lessEqual a b) = "[\"less_equal\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
+theorem encodeExpr_greaterEqual_bytes (a b : ScalarExpr) :
+    encodeExpr (.greaterEqual a b) = "[\"greater_equal\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
+theorem encodeExpr_cast_bytes (target : Scalar) (value : ScalarExpr) :
+    encodeExpr (.cast target value) = "[\"cast\"," ++ encodeScalar target ++ "," ++ encodeExpr value ++ "]" := rfl
+
+theorem encodeExpr_byteSliceLength_bytes (slice : ScalarExpr) :
+    encodeExpr (.byteSliceLength slice) = "[\"byte_slice_len\"," ++ encodeExpr slice ++ "]" := rfl
+
+theorem encode_byteSliceGet_bytes (slice index : ScalarExpr) :
+    encode (.byteSliceGet slice index) = "[\"byte_slice_get\"," ++ encodeExpr slice ++ "," ++ encodeExpr index ++ "]" := rfl
+
 theorem encodeExpr_not_bytes (a : ScalarExpr) :
     encodeExpr (.not a) = "[\"not\"," ++ encodeExpr a ++ "]" := rfl
 theorem encodeExpr_field_bytes (id index : Nat) (base : ScalarExpr) :

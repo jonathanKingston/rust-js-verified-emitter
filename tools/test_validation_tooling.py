@@ -107,6 +107,7 @@ class FocusedTests(unittest.TestCase):
         self.assertTrue(all("-DwarningAsError=true" in c.args[0] for c in calls))
         self.assertEqual(len({c.kwargs["env"]["LEAN_PATH"] for c in calls}), 1)
         self.assertIn("CoreScalarJs", validate.MODELS)
+        self.assertEqual(validate.MODELS[:3], ("CoreScalar", "CoreUnsignedValues", "LlbcUnsigned"))
         self.assertEqual(validate.MODELS[:2], ("CoreScalar", "CoreUnsignedValues"))
         self.assertIn("CoreArrays", validate.MODELS)
         self.assertIn("CoreRecordStorage", validate.MODELS)
@@ -143,7 +144,7 @@ class FocusedTests(unittest.TestCase):
 
     def test_full_gate_keeps_all_integration_checks(self):
         events = []
-        helpers = ["verify_generated_scalars", "verify_scalar_core", "verify_calls", "verify_branching", "verify_scanner",
+        helpers = ["verify_llbc_unsigned", "verify_llbc_u8_switches", "verify_generated_scalars", "verify_scalar_core", "verify_calls", "verify_branching", "verify_scanner",
                    "verify_typed_host", "verify_numeric_enum", "verify_try_from_enum",
                    "verify_dom_rust_types", "verify_todo", "verify_records", "verify_browser"]
         commands = []
@@ -205,6 +206,103 @@ curl() { printf 'fetch\\n' >> "$CALLS"; cp "$SOURCE" "${@: -1}"; }
             source.write_bytes(b"wrong remote bytes")
             self.assertNotEqual(run().returncode, 0)
             self.assertFalse(cached.exists())
+
+
+class UnsignedPublicationTests(unittest.TestCase):
+    """Text fixtures exercise the caller protocol, not compiler/source behavior."""
+    def check_publication(self, mode):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "tools").mkdir()
+            script = root / "tools/verify_llbc_unsigned.mjs"
+            script.write_text("// synthetic controller bytes\n")
+            output = root / "target/llbc-unsigned-source"
+            output.mkdir(parents=True)
+            report = output / "report.json"
+            report.write_text('{"old":true}')
+            calls = []
+            def mocked(command, **kwargs):
+                calls.append(command)
+                if "verify_llbc_unsigned.mjs" not in str(command[1]):
+                    return
+                if mode == "stale":
+                    return  # A silent exit0 must not consume the old report.
+                hashes = {}
+                for name in ["host.mjs", "host.d.mts", "wasm32.mjs", "wasm32.d.mts"]:
+                    data = ("synthetic " + name).encode()
+                    (output / name).write_bytes(data)
+                    hashes[name] = hashlib.sha256(data).hexdigest()
+                data = {"complete": mode != "incomplete",
+                        "harnessSourceSha256": hashlib.sha256(script.read_bytes()).hexdigest(),
+                        "publishedFiles": hashes}
+                if mode == "wrong-source":
+                    data["harnessSourceSha256"] = "wrong"
+                if mode == "wrong-output":
+                    (output / "host.mjs").write_text("changed")
+                report.write_text(json.dumps(data))
+            with patch.object(verify, "ROOT", root), patch.object(verify.TIMINGS, "run", side_effect=mocked):
+                verify.verify_llbc_unsigned(Path("/unused-bundle"), {})
+            return calls
+
+    def test_complete_fresh_report_binds_source_and_both_profile_outputs(self):
+        self.assertEqual(len(self.check_publication("good")), 2)
+
+    def test_silent_stale_incomplete_or_mismatched_reports_fail_before_ts(self):
+        for mode in ["stale", "incomplete", "wrong-source", "wrong-output"]:
+            with self.subTest(mode=mode), self.assertRaises(SystemExit):
+                self.check_publication(mode)
+
+
+class U8SwitchPublicationTests(unittest.TestCase):
+    """Synthetic controller receipts only; no compiler/extraction is mocked as proof."""
+    def check_stage(self, mode):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            tools = root / "tools"
+            tools.mkdir()
+            inputs = ("verify_llbc_u8_switches.mjs", "llbc_u8_switch_fixture.rs",
+                      "llbc_u8_switch_bridge.rs", "llbc_u8_switch_native.rs",
+                      "llbc_u8_switch_wasm.rs", "llbc_u8_switch_assertions.mjs",
+                      "llbc_u8_switch_checks.mjs", "llbc_u8_switch_mutations.mjs",
+                      "lean_rejection.mjs", "llbc_unsigned_outputs.mjs")
+            inputs = tuple("tools/" + name for name in inputs) + ("dist/scalar.mjs",)
+            for name in inputs:
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text("synthetic input " + name)
+            output = root / "target/llbc-u8-switch-source"
+            output.mkdir(parents=True)
+            report = output / "report.json"
+            report.write_text('{"old":true}')
+            def mocked(command, **kwargs):
+                if mode == "silent":
+                    return
+                published = {}
+                for name in ["host.mjs", "host.d.mts", "wasm32.mjs", "wasm32.d.mts"]:
+                    data = ("synthetic fixture " + name).encode()
+                    (output / name).write_bytes(data)
+                    published[name] = hashlib.sha256(data).hexdigest()
+                hashes = {name: hashlib.sha256((root / name).read_bytes()).hexdigest()
+                          for name in inputs}
+                if mode == "missing-input":
+                    hashes.pop("tools/llbc_u8_switch_fixture.rs")
+                report.write_text(json.dumps({"complete": mode != "incomplete",
+                    "harnessSourceSha256": hashes["tools/verify_llbc_u8_switches.mjs"],
+                    "sourceInputHashes": hashes, "publishedFiles": published}))
+                if mode == "stale-input":
+                    (tools / "llbc_u8_switch_fixture.rs").write_text("changed")
+                if mode == "wrong-output":
+                    (output / "host.mjs").write_text("changed")
+            with patch.object(verify, "ROOT", root), patch.object(verify.TIMINGS, "run", side_effect=mocked) as run:
+                verify.verify_llbc_u8_switches(Path("/unused-bundle"), {})
+                return run.call_count
+
+    def test_fresh_complete_u8_stage_binds_every_input_and_output(self):
+        self.assertEqual(self.check_stage("good"), 1)
+
+    def test_silent_incomplete_or_stale_u8_stage_never_reuses_fixtures(self):
+        for mode in ["silent", "incomplete", "missing-input", "stale-input", "wrong-output"]:
+            with self.subTest(mode=mode), self.assertRaises(SystemExit):
+                self.check_stage(mode)
 
 
 if __name__ == "__main__":

@@ -3,6 +3,8 @@
 use core_ir as c;
 use serde::Deserialize;
 use serde_json::Value;
+mod source_provenance;
+pub(crate) use source_provenance::{SourceArtifacts, source_profile};
 use std::collections::BTreeMap;
 type Result<T> = std::result::Result<T, String>;
 #[derive(Deserialize, Clone, Copy)]
@@ -10,6 +12,10 @@ type Result<T> = std::result::Result<T, String>;
 enum Primitive {
     Unit,
     U32,
+    U8,
+    Usize,
+    #[serde(rename = "byte_slice")]
+    ByteSlice,
     Bool,
 }
 impl Primitive {
@@ -17,6 +23,9 @@ impl Primitive {
         match self {
             Self::Unit => c::Type::Unit,
             Self::U32 => c::Type::UInt(c::UInt::U32),
+            Self::U8 => c::Type::UInt(c::UInt::U8),
+            Self::Usize => c::Type::UInt(c::UInt::Usize),
+            Self::ByteSlice => c::Type::ByteSlice,
             Self::Bool => c::Type::Bool,
         }
     }
@@ -62,6 +71,8 @@ struct Document {
     functions: Vec<Declaration>,
     #[serde(default)]
     records: Vec<Record>,
+    #[serde(default)]
+    source_target: Option<source_provenance::SourceTarget>,
 }
 fn parts(v: &Value) -> Result<(&str, &[Value])> {
     let a = v.as_array().ok_or("expected tagged array")?;
@@ -163,6 +174,49 @@ impl Lower<'_> {
                     c::Type::UInt(c::UInt::U32),
                 ))
             }
+            ("byte_literal", [n]) => {
+                let value = u8::try_from(n.as_u64().ok_or("expected u8 literal")?)
+                    .map_err(|_| "u8 literal out of range")?;
+                Ok((
+                    self.push(
+                        out,
+                        c::Operation::Literal(c::Value::UInt {
+                            ty: c::UInt::U8,
+                            value: value.into(),
+                        }),
+                    ),
+                    c::Type::UInt(c::UInt::U8),
+                ))
+            }
+            ("byte_slice_len", [slice]) => {
+                let (slice, ty) = self.expression(slice, frame, out)?;
+                if ty != c::Type::ByteSlice {
+                    return Err("byte slice length requires a byte slice".into());
+                }
+                Ok((
+                    self.push(out, c::Operation::ByteSliceLength(slice)),
+                    c::Type::UInt(c::UInt::Usize),
+                ))
+            }
+            ("cast", [target, value]) => {
+                let target = match target.as_str() {
+                    Some("u8") => c::UInt::U8,
+                    Some("u32") => c::UInt::U32,
+                    Some("usize") => c::UInt::Usize,
+                    _ => return Err("unsupported fixed unsigned cast target".into()),
+                };
+                let (value, source) = self.expression(value, frame, out)?;
+                if target == c::UInt::Usize && source != c::Type::UInt(c::UInt::U32) {
+                    return Err("Aeneas usize cast admission requires a u32 source".into());
+                }
+                if !matches!(source, c::Type::UInt(c::UInt::U8 | c::UInt::U32)) {
+                    return Err("unsupported fixed unsigned cast source".into());
+                }
+                Ok((
+                    self.push(out, c::Operation::Cast { value, target }),
+                    c::Type::UInt(target),
+                ))
+            }
             ("boolean", [b]) => Ok((
                 self.push(
                     out,
@@ -212,20 +266,21 @@ impl Lower<'_> {
                 let (value, _) = self.expression(a, frame, out)?;
                 Ok((self.push(out, c::Operation::Not(value)), c::Type::Bool))
             }
-            (tag @ ("equal" | "different" | "less" | "greater"), [a, b]) => {
+            (
+                tag @ ("equal" | "different" | "less" | "greater" | "less_equal" | "greater_equal"),
+                [a, b],
+            ) => {
                 let (left, left_type) = self.expression(a, frame, out)?;
                 let (right, _) = self.expression(b, frame, out)?;
                 let op = match tag {
                     "equal" => c::Comparison::Equal,
                     "different" => c::Comparison::NotEqual,
                     "less" => c::Comparison::Less,
-                    _ => c::Comparison::Greater,
+                    "greater" => c::Comparison::Greater,
+                    "less_equal" => c::Comparison::LessEqual,
+                    _ => c::Comparison::GreaterEqual,
                 };
-                let ty = if matches!(op, c::Comparison::Less | c::Comparison::Greater) {
-                    c::Type::UInt(c::UInt::U32)
-                } else {
-                    left_type
-                };
+                let ty = left_type;
                 Ok((
                     self.push(
                         out,
@@ -282,6 +337,22 @@ impl Lower<'_> {
     ) -> Result<()> {
         let mut out = vec![];
         let terminator = match parts(t)? {
+            ("byte_slice_get", [slice, subscript]) => {
+                let exit = mode.value()?;
+                let (slice, slice_type) = self.expression(slice, &frame, &mut out)?;
+                let (index_value, index_type) = self.expression(subscript, &frame, &mut out)?;
+                if slice_type != c::Type::ByteSlice || index_type != c::Type::UInt(c::UInt::Usize) {
+                    return Err("byte slice read requires byte slice and usize index".into());
+                }
+                let value = self.push(
+                    &mut out,
+                    c::Operation::ByteSliceGet {
+                        slice,
+                        index: index_value,
+                    },
+                );
+                self.finish_value(index, value, &frame, exit)
+            }
             ("ret", [a]) => {
                 let exit = mode.value()?;
                 let (value, _) = self.expression(a, &frame, &mut out)?;
@@ -488,6 +559,15 @@ pub fn lower(bytes: &[u8], roots: &[String]) -> Result<Vec<c::ValidatedFunction>
 
 pub fn lower_unit(bytes: &[u8], roots: &[String]) -> Result<Vec<c::Function>> {
     let program = lower_program(bytes, roots)?;
+    if program.functions.iter().any(|function| {
+        function
+            .parameters
+            .iter()
+            .chain(std::iter::once(&function.result))
+            .any(|ty| matches!(ty, c::Type::ByteSlice | c::Type::UInt(c::UInt::Usize)))
+    }) {
+        return Err("pointer-aware Aeneas requires validated whole-unit source artifacts".into());
+    }
     if !program.records.is_empty() {
         return Err("functional record functions require whole-unit layout validation".into());
     }
@@ -574,7 +654,7 @@ pub(crate) fn lower_program(bytes: &[u8], roots: &[String]) -> Result<crate::com
             ("loop", [_, _, _, body]) => dependencies(body, remaining - 1, found)?,
             ("ret" | "done", [_])
             | ("continue", [_])
-            | ("add" | "sub", [_, _])
+            | ("add" | "sub" | "byte_slice_get", [_, _])
             | ("panic" | "assert_fail", []) => {}
             _ => return Err("unsupported Aeneas result/effect node".into()),
         }
@@ -597,6 +677,33 @@ pub(crate) fn lower_program(bytes: &[u8], roots: &[String]) -> Result<crate::com
             }
         }
         index += 1;
+    }
+    // Initial pointer-aware slice admission does not expose usize or nested
+    // borrowed slices through public results/records. Direct byte-view inputs
+    // are checked by the shared Core/backend boundary.
+    for root in roots {
+        let declaration = declarations.get(root).ok_or("missing functional root")?;
+        if declaration
+            .parameters
+            .iter()
+            .any(|ty| matches!(ty, Scalar::Named(Primitive::Usize)))
+            || matches!(
+                declaration.result,
+                Scalar::Named(Primitive::Usize | Primitive::ByteSlice)
+            )
+        {
+            return Err("public Aeneas usize/slice results are outside current admission".into());
+        }
+    }
+    if doc.records.iter().any(|record| {
+        record.fields.iter().any(|field| {
+            matches!(
+                field.ty,
+                Scalar::Named(Primitive::Usize | Primitive::ByteSlice)
+            )
+        })
+    }) {
+        return Err("pointer-aware Aeneas aggregate fields are outside current admission".into());
     }
     let calls = order
         .iter()
