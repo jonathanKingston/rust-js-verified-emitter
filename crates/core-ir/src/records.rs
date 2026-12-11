@@ -73,6 +73,7 @@ pub(crate) fn validate_layouts(layouts: &[RecordLayout]) -> Result<(), RecordErr
             if matches!(
                 field.ty,
                 Type::RecordRef { .. }
+                    | Type::External(_)
                     | Type::WireRecord(_)
                     | Type::OptionalWireRecord(_)
                     | Type::WireVector(_)
@@ -185,7 +186,8 @@ pub(crate) fn check_value(
                 }
             }
             Value::RecordRef(_) => return Err(ValueError::Shape),
-            Value::WireRecord { .. }
+            Value::External(_)
+            | Value::WireRecord { .. }
             | Value::WireVector { .. }
             | Value::OptionalWireRecord { .. }
             | Value::OptionalRecord { payload: None, .. }

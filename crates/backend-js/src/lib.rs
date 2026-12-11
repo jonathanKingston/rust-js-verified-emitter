@@ -2,6 +2,8 @@
 //! Complete units include checked primitive public boundaries; standalone
 //! private kernels require their caller to supply admission.
 mod byte_bounds;
+mod external;
+pub use external::CheckedExternalTargets;
 mod host_imports;
 pub use host_imports::{
     CheckedOwnedRecordImport, CheckedWireImport, CheckedWireTargets, HostImport, WireFieldTarget,
@@ -11,8 +13,8 @@ mod text;
 mod unsigned;
 
 use core_ir::{
-    Arithmetic, BlockId, EnumLayout, HostCapabilityId, Operation, Overflow, RecordLayout,
-    Terminator, Type, UInt, ValidatedFunction, Value, ValueId, VectorElement,
+    Arithmetic, BlockId, EnumLayout, ExternalType, HostCapabilityId, Operation, Overflow,
+    RecordLayout, Terminator, Type, UInt, ValidatedFunction, Value, ValueId, VectorElement,
 };
 use js_tooling::{Binary, BuildError, Expr, GeneratedModule, ModuleBuilder, Stmt, Symbol};
 use std::{collections::BTreeMap, fmt};
@@ -39,6 +41,7 @@ pub enum LoweringError {
     UnsupportedOperation(ValueId),
     InvalidHostImport(HostCapabilityId),
     InvalidWireField(HostCapabilityId),
+    InvalidExternalTargets,
     UnsupportedHostSignature(HostCapabilityId),
     Construction(BuildError),
 }
@@ -217,6 +220,7 @@ pub fn lower_scalar_private(
             host_symbols: &host_imports::Targets {
                 entries: BTreeMap::new(),
                 wire: false,
+                external: false,
             },
             record_objects: &[],
             copies: None,
@@ -272,6 +276,7 @@ fn scalar_into(
         ) || matches!(t, Type::Record(id) | Type::OptionalRecord(id) | Type::Vector(VectorElement::Record(id)) if id.0 < records.len())
             || matches!(t, Type::RecordRef {record,..} if copies.is_some() && record.0 < records.len())
             || matches!(t, Type::Enum(id) if id.0 < enums.len())
+            || (host_symbols.external && matches!(t, Type::External(_)))
             || (host_symbols.wire
                 && matches!(t, Type::WireRecord(id) | Type::OptionalWireRecord(id) | Type::WireVector(id) if id.0 < records.len()))
     };
@@ -344,6 +349,7 @@ fn scalar_into(
                                 | Type::OptionalU32
                                 | Type::Enum(_)
                                 | Type::RecordRef { .. }
+                                | Type::External(_)
                         ) => {}
                 Operation::Cast { value, target } => {
                     let Some(Type::UInt(source)) = function.value_type(BlockId(index), value)
@@ -505,6 +511,26 @@ fn scalar_into(
                 vars.insert(i.result, result);
                 continue;
             }
+            if let Operation::HostCall {
+                capability,
+                ref arguments,
+            } = i.operation
+                && matches!(
+                    host_symbols.entries.get(&capability.0),
+                    Some(host_imports::Target::ExternalRemoveFirst)
+                )
+            {
+                let zero = m.symbol("firstIndex")?;
+                let result = m.symbol("value")?;
+                body.push(Stmt::constant(&zero, Expr::number(0)?));
+                body.push(Stmt::checked_wire_array_remove(
+                    &result,
+                    &vars[&arguments[0]],
+                    &zero,
+                ));
+                vars.insert(i.result, result);
+                continue;
+            }
             let record_layout = |value| {
                 let Some(Type::Record(id)) = function.value_type(BlockId(index), value) else {
                     unreachable!("validated record fact");
@@ -584,6 +610,18 @@ fn scalar_into(
                     ),
                     host_imports::Target::Field(field) => {
                         Expr::schema_field_read(&vars[&arguments[0]], field)
+                    }
+                    host_imports::Target::ExternalLengthPositive(length) => Expr::binary(
+                        Binary::Less,
+                        Expr::number(0)?,
+                        Expr::schema_field_read(&vars[&arguments[0]], length),
+                    ),
+                    host_imports::Target::ExternalCheckedField { field, host } => Expr::call(
+                        Expr::local(host),
+                        vec![Expr::schema_field_read(&vars[&arguments[0]], field)],
+                    ),
+                    host_imports::Target::ExternalRemoveFirst => {
+                        unreachable!("external removal emits an ordered statement sequence")
                     }
                 },
                 Operation::EnumConstruct { discriminant, .. } => {
@@ -880,6 +918,30 @@ pub fn lower_unit_with_checked_host_targets(
     owned_imports: &[CheckedOwnedRecordImport<'_>],
     wire: Option<CheckedWireTargets<'_>>,
 ) -> Result<GeneratedModule, LoweringError> {
+    lower_unit_with_targets(unit, imports, owned_imports, wire, None)
+}
+
+/// Lower explicitly authorized live public external references without copying
+/// them. The selected roots are guarded against their ordered nominal schemas.
+/// Checked scalar sinks still require their ordinary authorized host imports.
+pub fn lower_unit_with_external_targets(
+    unit: &core_ir::CompilationUnit,
+    imports: &[HostImport<'_>],
+    owned_imports: &[CheckedOwnedRecordImport<'_>],
+    wire: Option<CheckedWireTargets<'_>>,
+    external: CheckedExternalTargets<'_>,
+) -> Result<GeneratedModule, LoweringError> {
+    lower_unit_with_targets(unit, imports, owned_imports, wire, Some(external))
+}
+
+fn lower_unit_with_targets(
+    unit: &core_ir::CompilationUnit,
+    imports: &[HostImport<'_>],
+    owned_imports: &[CheckedOwnedRecordImport<'_>],
+    wire: Option<CheckedWireTargets<'_>>,
+    external: Option<CheckedExternalTargets<'_>>,
+) -> Result<GeneratedModule, LoweringError> {
+    let external = external::authorize(unit, external)?;
     let core_ir::Boundary::CheckedRustScalars = unit.boundary();
     if unit.exports().iter().any(|export| {
         let ir = unit.functions()[export.function.0].ir();
@@ -908,7 +970,7 @@ pub fn lower_unit_with_checked_host_targets(
             })
     });
     let mut m = ModuleBuilder::new();
-    let host_symbols = host_imports::bind(&mut m, unit, imports, owned_imports, wire)?;
+    let host_symbols = host_imports::bind(&mut m, unit, imports, owned_imports, wire, external)?;
     let mut decls = vec![];
     let check_u32 = m.symbol("checkU32")?;
     let u = m.symbol("value")?;
@@ -1106,6 +1168,7 @@ pub fn lower_unit_with_checked_host_targets(
         }
         entries
     };
+    let external_schemas = external::schemas(&mut m, unit, external, &mut decls)?;
     let mut exports = vec![];
     for export in unit.exports() {
         let ir = unit.functions()[export.function.0].ir();
@@ -1126,6 +1189,15 @@ pub fn lower_unit_with_checked_host_targets(
                 core_ir::Type::Bool => &check_bool,
                 core_ir::Type::Vector(_) | core_ir::Type::Enum(_) => {
                     return Err(LoweringError::UnsupportedSignature);
+                }
+                Type::External(ExternalType::Record { .. }) => {
+                    let schema = external_schemas
+                        .get(&export.function.0)
+                        .ok_or(LoweringError::InvalidExternalTargets)?;
+                    body.push(Stmt::check_rust_value(schema.predicate(&p)));
+                    arguments.push(Expr::local(&p));
+                    params.push(p);
+                    continue;
                 }
                 core_ir::Type::ByteSlice => {
                     body.push(Stmt::check_byte_slice(&p));

@@ -1,7 +1,8 @@
 //! Target mapping for Core calls to already checked ESM exports.
 use crate::LoweringError;
 use core_ir::{
-    CompilationUnit, HostCapability, HostCapabilityId, Operation, Type, UInt, VectorElement,
+    CompilationUnit, ExternalAbi, ExternalEffect, HostCapability, HostCapabilityId, Operation,
+    Type, UInt, VectorElement,
 };
 use js_tooling::{ModuleBuilder, SchemaField, Symbol};
 use std::collections::{BTreeMap, BTreeSet};
@@ -50,11 +51,15 @@ pub(crate) enum Target {
     Import(Symbol),
     OwnedRecordImport(Symbol),
     Field(SchemaField),
+    ExternalLengthPositive(SchemaField),
+    ExternalRemoveFirst,
+    ExternalCheckedField { field: SchemaField, host: Symbol },
 }
 
 pub(crate) struct Targets {
     pub entries: BTreeMap<usize, Target>,
     pub wire: bool,
+    pub external: bool,
 }
 
 fn primitive(ty: Type) -> bool {
@@ -101,6 +106,7 @@ pub(crate) fn bind(
     imports: &[HostImport<'_>],
     owned_imports: &[CheckedOwnedRecordImport<'_>],
     wire: Option<CheckedWireTargets<'_>>,
+    external: Option<&ExternalAbi>,
 ) -> Result<Targets, LoweringError> {
     let declared = unit.host_capabilities();
     let mut mappings = BTreeMap::new();
@@ -110,7 +116,7 @@ pub(crate) fn bind(
             return Err(LoweringError::InvalidHostImport(id));
         }
     }
-    let used: BTreeSet<_> = unit
+    let mut used: BTreeSet<_> = unit
         .functions()
         .iter()
         .flat_map(|function| &function.ir().blocks)
@@ -120,6 +126,15 @@ pub(crate) fn bind(
             _ => None,
         })
         .collect();
+    if let Some(external) = external {
+        for entry in &external.capabilities {
+            if used.contains(&entry.id.0)
+                && let ExternalEffect::CallU32Field { checked_host, .. } = entry.effect
+            {
+                used.insert(checked_host.0);
+            }
+        }
+    }
     let mut symbols = BTreeMap::new();
     for &index in &used {
         let Some(import) = mappings.get(&index) else {
@@ -205,8 +220,44 @@ pub(crate) fn bind(
             symbols.insert(id.0, Target::Field(module.admit_schema_field(&field.name)));
         }
     }
+    if let Some(external) = external {
+        for entry in &external.capabilities {
+            let id = entry.id;
+            if !assigned.insert(id.0) {
+                return Err(LoweringError::InvalidHostImport(id));
+            }
+            if !used.contains(&id.0) {
+                continue;
+            }
+            let target = match entry.effect {
+                ExternalEffect::CaptureVector { record, field, .. } => Target::Field(
+                    module.admit_schema_field(&unit.records()[record.0].fields[field].name),
+                ),
+                ExternalEffect::LengthPositive { .. } => {
+                    Target::ExternalLengthPositive(module.admit_schema_field("length"))
+                }
+                ExternalEffect::RemoveFirst { .. } => Target::ExternalRemoveFirst,
+                ExternalEffect::CallU32Field {
+                    record,
+                    field,
+                    checked_host,
+                } => {
+                    let Some(Target::Import(host)) = symbols.get(&checked_host.0) else {
+                        return Err(LoweringError::InvalidHostImport(checked_host));
+                    };
+                    Target::ExternalCheckedField {
+                        field: module
+                            .admit_schema_field(&unit.records()[record.0].fields[field].name),
+                        host: host.clone(),
+                    }
+                }
+            };
+            symbols.insert(id.0, target);
+        }
+    }
     Ok(Targets {
         entries: symbols,
         wire: wire_enabled,
+        external: external.is_some(),
     })
 }

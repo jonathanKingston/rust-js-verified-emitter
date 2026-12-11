@@ -66,6 +66,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/CoreKnownEmptyOption.lean
     lean -DwarningAsError=true --root=proof proof/CoreVacantSlots.lean
     lean -DwarningAsError=true --root=proof proof/CoreHostCall.lean
+    lean -DwarningAsError=true --root=proof proof/CoreExternalRemove.lean
     lean -DwarningAsError=true --root=proof proof/CoreWireRecord.lean
     lean -DwarningAsError=true --root=proof proof/CoreWireLoan.lean
     lean -DwarningAsError=true --root=proof proof/CoreWireDrop.lean
@@ -591,6 +592,48 @@ mount(1);
 TS
     node "$app/node_modules/typescript/bin/tsc" --strict --noEmit --target es2024 \
         --module NodeNext "$staged/todo-shared-mount-consumer.mts"
+
+    external_unmount="$staged/external-unmount"
+    mkdir "$external_unmount"
+    rustc --edition=2024 -C overflow-checks=on tools/llbc_external_unmount_native.rs \
+        -o "$external_unmount/native"
+    for profile in host wasm32; do
+        external_target=()
+        if [[ "$profile" == wasm32 ]]; then external_target+=(--target=wasm32-unknown-unknown); fi
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$external_unmount/$profile.llbc" \
+            -- --crate-name=external_unmount_fixture --crate-type=lib --edition=2024 \
+            -C overflow-checks=on "${external_target[@]}" tools/llbc_external_unmount_fixture.rs
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$external_unmount/$profile-custom-drop.llbc" \
+            -- --crate-name=external_unmount_fixture --crate-type=lib --edition=2024 \
+            --cfg custom_entry_drop -C overflow-checks=on "${external_target[@]}" tools/llbc_external_unmount_fixture.rs
+    done
+    LLBC_EXTERNAL_REMOVE_FIXTURE="$external_unmount" LLBC_EXTERNAL_REMOVE_ACTUAL="$staged/todo-dom.llbc" \
+        LLBC_EXTERNAL_REMOVE_BINDINGS="$staged/dom-bindings.json" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib scalar_core::vectors::external_remove::tests -- --ignored
+    LLBC_EXTERNAL_REMOVE_ACTUAL="$staged/todo-dom.llbc" LLBC_EXTERNAL_REMOVE_BINDINGS="$staged/dom-bindings.json" \
+        LLBC_EXTERNAL_REMOVE_NATIVE="$external_unmount/host.llbc" LLBC_EXTERNAL_REMOVE_WASM="$external_unmount/wasm32.llbc" \
+        LLBC_EXTERNAL_REMOVE_CUSTOM_DROP="$external_unmount/host-custom-drop.llbc" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --test llbc_external_unmount -- --ignored
+    node tools/verify_llbc_external_unmount.mjs "$app/target/emitter/debug/scalar-unit-emit" "$external_unmount" \
+        "$external_unmount/native" "$staged/todo-dom.llbc" "$staged/dom-bindings.json" \
+        "$staged/dom-checked.mjs" "$app/node_modules/typescript/bin/tsc"
+    cat > "$staged/todo-shared-lifecycle.json" <<'JSON'
+{"roots":["mount","unmount"],"exports":[{"name":"mount","function":0},{"name":"unmount","function":1}],"boundary":"checked_rust_scalars"}
+JSON
+    "$app/target/emitter/debug/scalar-unit-emit" llbc "$staged/todo-dom.llbc" \
+        "$staged/todo-shared-lifecycle.json" "$staged/todo-shared-lifecycle.mjs" \
+        --host-bindings "$staged/dom-bindings.json" --wire-views --external-views
+    cat > "$staged/todo-shared-lifecycle-consumer.mts" <<'TS'
+import {mount, unmount} from './todo-shared-lifecycle.mjs';
+const app = mount();
+unmount(app);
+// @ts-expect-error the shared unmount requires the full structural App
+unmount({listeners: []});
+TS
+    node "$app/node_modules/typescript/bin/tsc" --strict --noEmit --target es2024 \
+        --module NodeNext "$staged/todo-shared-lifecycle-consumer.mts"
     "$emitter" "$staged/todo-dom.llbc" "$staged/todo-dom.mjs" "$staged/dom-bindings.json"
     python3 tools/test_dom_signature.py "$emitter" "$staged/todo-dom.llbc" "$staged/dom-bindings.json"
     (

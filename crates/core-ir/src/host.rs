@@ -1,8 +1,8 @@
 //! Typed host operations in the reference interpreter. Target bindings and
 //! public validation remain the responsibility of the selected backend.
 use crate::{
-    EnumLayout, ExecutionError, Operation, PointerWidth, RecordId, RecordLayout, Trap, Type, UInt,
-    ValidationError, Value, ValueId, check_type, records,
+    EnumLayout, ExecutionError, ExternalAbi, Operation, PointerWidth, RecordId, RecordLayout, Trap,
+    Type, UInt, ValidationError, Value, ValueId, check_type, records,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -65,6 +65,7 @@ pub(crate) fn validate_capabilities(
     capabilities: &[HostCapability],
     records: &[RecordLayout],
     enums: &[EnumLayout],
+    external: Option<&ExternalAbi>,
 ) -> Result<(), HostCapabilityError> {
     let mut names = BTreeSet::new();
     for (index, entry) in capabilities.iter().enumerate() {
@@ -80,7 +81,10 @@ pub(crate) fn validate_capabilities(
             .iter()
             .chain(std::iter::once(&entry.result))
         {
-            if matches!(ty, Type::ByteSlice | Type::RecordRef { .. }) {
+            if matches!(ty, Type::ByteSlice | Type::RecordRef { .. })
+                || matches!(ty, Type::External(_))
+                    && external.is_none_or(|abi| abi.effect(capability).is_none())
+            {
                 return Err(HostCapabilityError::BorrowedStorage { capability, ty });
             }
             check_type(ty, records, enums)

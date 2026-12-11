@@ -1,0 +1,418 @@
+//! Handbuilt Core fixture for target authorization and live JavaScript effects.
+use backend_js::{
+    CheckedExternalTargets, CheckedOwnedRecordImport, HostImport, LoweringError, lower_unit,
+    lower_unit_with_external_targets, lower_unit_with_host_imports,
+};
+use core_ir::*;
+use js_tooling::{GeneratedModule, analyse_module};
+use std::{
+    io::Write,
+    process::{Command, Stdio},
+};
+
+const ROOT: FunctionId = FunctionId(0);
+const APP: RecordId = RecordId(0);
+const LISTENER: RecordId = RecordId(1);
+const MODEL: RecordId = RecordId(2);
+const ITEM: RecordId = RecordId(3);
+const RW: RecordAccess = RecordAccess::ReadWrite;
+const RO: RecordAccess = RecordAccess::ReadOnly;
+const U32: Type = Type::UInt(UInt::U32);
+const EFFECT_IDS: [HostCapabilityId; 5] = [
+    HostCapabilityId(0),
+    HostCapabilityId(1),
+    HostCapabilityId(2),
+    HostCapabilityId(3),
+    HostCapabilityId(4),
+];
+const SINK: HostCapabilityId = HostCapabilityId(5);
+
+fn host(result: usize, effect: usize, arg: usize) -> Instruction {
+    Instruction {
+        result: ValueId(result),
+        operation: Operation::HostCall {
+            capability: EFFECT_IDS[effect],
+            arguments: vec![ValueId(arg)],
+        },
+    }
+}
+
+fn layout(fields: &[(&str, Type)]) -> RecordLayout {
+    RecordLayout {
+        fields: fields
+            .iter()
+            .map(|&(name, ty)| RecordField {
+                name: name.into(),
+                ty,
+            })
+            .collect(),
+    }
+}
+
+fn unit_with_item_id(ty: Type) -> CompilationUnit {
+    let record = |record, access| Type::External(ExternalType::Record { record, access });
+    let vector = |access| {
+        Type::External(ExternalType::Vector {
+            element: LISTENER,
+            access,
+        })
+    };
+    let root = record(APP, RW);
+    let edge = |target, arguments| Edge {
+        target: BlockId(target),
+        arguments,
+    };
+    let function = Function {
+        parameters: vec![root],
+        result: Type::Unit,
+        blocks: vec![
+            Block {
+                parameters: vec![(ValueId(0), root)],
+                instructions: vec![host(1, 0, 0), host(2, 1, 1)],
+                terminator: Terminator::Branch {
+                    condition: ValueId(2),
+                    yes: edge(1, vec![ValueId(0)]),
+                    no: edge(2, vec![]),
+                },
+            },
+            Block {
+                parameters: vec![(ValueId(3), root)],
+                instructions: vec![host(4, 2, 3), host(5, 3, 4), host(6, 4, 5)],
+                terminator: Terminator::Jump(edge(0, vec![ValueId(3)])),
+            },
+            Block {
+                parameters: vec![],
+                instructions: vec![Instruction {
+                    result: ValueId(7),
+                    operation: Operation::Literal(Value::Unit),
+                }],
+                terminator: Terminator::Return(ValueId(7)),
+            },
+        ],
+    };
+    let capture = |access| ExternalEffect::CaptureVector {
+        record: APP,
+        field: 2,
+        access,
+    };
+    let effects = [
+        capture(RO),
+        ExternalEffect::LengthPositive { element: LISTENER },
+        capture(RW),
+        ExternalEffect::RemoveFirst { element: LISTENER },
+        ExternalEffect::CallU32Field {
+            record: LISTENER,
+            field: 0,
+            checked_host: SINK,
+        },
+    ];
+    let hosts = [
+        ("capture_read", root, vector(RO)),
+        ("nonempty", vector(RO), Type::Bool),
+        ("capture_write", root, vector(RW)),
+        ("remove_first", vector(RW), record(LISTENER, RO)),
+        ("forward_raw", record(LISTENER, RO), Type::Unit),
+        ("checked_host", U32, Type::Unit),
+    ]
+    .into_iter()
+    .map(|(name, parameter, result)| HostCapability {
+        name: name.into(),
+        parameters: vec![parameter],
+        result,
+    })
+    .collect();
+    CompilationUnit::validate_with_external_hosts(
+        vec![function],
+        vec![Export {
+            name: "unmount".into(),
+            function: ROOT,
+        }],
+        PointerWidth::Bits64,
+        vec![
+            layout(&[
+                ("model", Type::Record(MODEL)),
+                ("editing", Type::OptionalU32),
+                ("listeners", Type::Vector(VectorElement::Record(LISTENER))),
+            ]),
+            layout(&[("raw", U32)]),
+            layout(&[
+                ("tasks", Type::Vector(VectorElement::Record(ITEM))),
+                ("next_id", U32),
+                ("filter", Type::Enum(EnumId(0))),
+            ]),
+            layout(&[("id", ty), ("done", Type::Bool), ("title", Type::String)]),
+        ],
+        vec![EnumLayout {
+            discriminants: vec![0, 1, 2],
+        }],
+        hosts,
+        ExternalAbi {
+            roots: vec![ROOT],
+            capabilities: EFFECT_IDS
+                .into_iter()
+                .zip(effects)
+                .map(|(id, effect)| ExternalCapability { id, effect })
+                .collect(),
+        },
+    )
+    .unwrap()
+}
+
+fn targets() -> CheckedExternalTargets<'static> {
+    CheckedExternalTargets {
+        roots: &[ROOT],
+        effects: &EFFECT_IDS,
+    }
+}
+
+fn sink(capability: HostCapabilityId) -> HostImport<'static> {
+    HostImport {
+        capability,
+        specifier: "./dom-checked.mjs",
+        exported_name: "dom_unlisten",
+    }
+}
+
+fn module() -> GeneratedModule {
+    lower_unit_with_external_targets(&unit_with_item_id(U32), &[sink(SINK)], &[], None, targets())
+        .unwrap()
+}
+
+#[test]
+fn only_exact_root_effect_and_checked_host_authorizations_lower() {
+    let unit = unit_with_item_id(U32);
+    assert_eq!(
+        lower_unit(&unit).unwrap_err(),
+        LoweringError::UnsupportedSignature
+    );
+    assert_eq!(
+        lower_unit_with_host_imports(&unit, &[sink(SINK)]).unwrap_err(),
+        LoweringError::UnsupportedSignature
+    );
+    for mapping in [
+        CheckedExternalTargets {
+            roots: &[],
+            effects: &EFFECT_IDS,
+        },
+        CheckedExternalTargets {
+            roots: &[ROOT, ROOT],
+            effects: &EFFECT_IDS,
+        },
+        CheckedExternalTargets {
+            roots: &[FunctionId(1)],
+            effects: &EFFECT_IDS,
+        },
+        CheckedExternalTargets {
+            roots: &[ROOT],
+            effects: &EFFECT_IDS[..4],
+        },
+        CheckedExternalTargets {
+            roots: &[ROOT],
+            effects: &[SINK, SINK, SINK, SINK, SINK],
+        },
+    ] {
+        assert_eq!(
+            lower_unit_with_external_targets(&unit, &[sink(SINK)], &[], None, mapping).unwrap_err(),
+            LoweringError::InvalidExternalTargets
+        );
+    }
+    for imports in [vec![], vec![sink(SINK), sink(SINK)]] {
+        assert_eq!(
+            lower_unit_with_external_targets(&unit, &imports, &[], None, targets()).unwrap_err(),
+            LoweringError::InvalidHostImport(SINK)
+        );
+    }
+    assert_eq!(
+        lower_unit_with_external_targets(&unit, &[sink(EFFECT_IDS[0])], &[], None, targets())
+            .unwrap_err(),
+        LoweringError::UnsupportedHostSignature(EFFECT_IDS[0])
+    );
+    let owned = CheckedOwnedRecordImport {
+        capability: SINK,
+        specifier: "./dom-checked.mjs",
+        exported_name: "dom_unlisten",
+    };
+    assert_eq!(
+        lower_unit_with_external_targets(&unit, &[], &[owned], None, targets()).unwrap_err(),
+        LoweringError::UnsupportedHostSignature(SINK)
+    );
+    assert_eq!(
+        lower_unit_with_external_targets(
+            &unit_with_item_id(Type::UInt(UInt::U8)),
+            &[sink(SINK)],
+            &[],
+            None,
+            targets()
+        )
+        .unwrap_err(),
+        LoweringError::UnsupportedSignature
+    );
+}
+
+#[test]
+fn output_is_deterministic_hygienic_and_contains_only_the_registered_operations() {
+    let generated = module();
+    let source = generated.source();
+    assert_eq!(source, module().source());
+    assert_eq!(&analyse_module(source).unwrap(), generated.scopes());
+    assert_eq!(
+        generated.scopes().unresolved,
+        [
+            "Array",
+            "Error",
+            "Number",
+            "Object",
+            "RangeError",
+            "TypeError"
+        ]
+    );
+    assert_eq!(source.matches("from \"./dom-checked.mjs\"").count(), 1);
+    assert_eq!(source.matches(".splice(").count(), 1);
+    assert!(source.find(".splice(").unwrap() < source.rfind(r#"["raw"]"#).unwrap());
+}
+
+#[test]
+fn live_captures_comparisons_splice_and_checked_host_preserve_order_and_exceptions() {
+    let script = r#"
+import assert from 'node:assert/strict';
+import {mkdtemp, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+let source = '';
+for await (const chunk of process.stdin) source += chunk;
+const folder = await mkdtemp(join(tmpdir(), 'external-target-'));
+try {
+    const checked = join(folder, 'dom-checked.mjs');
+    const subject = join(folder, 'fixture.mjs');
+    await writeFile(subject, source);
+    await writeFile(checked, `
+export const calls = [];
+export let failure;
+export const failWith = error => failure = error;
+export function dom_unlisten(raw) {
+    if (!Number.isInteger(raw) || raw < 0 || raw > 0xffffffff) {
+        throw new TypeError('Invalid DOM boundary value: expected u32');
+    }
+    calls.push(raw);
+    if (failure) throw failure;
+}`);
+    const {unmount} = await import(pathToFileURL(subject));
+    const host = await import(pathToFileURL(checked));
+    const app = listeners => ({model: {tasks:[], next_id:1, filter:0}, editing:null, listeners});
+    const invalid = error => error.constructor === TypeError && error.message === 'Invalid Rust value';
+    assert.throws(() => unmount(null), invalid);
+    assert.throws(() => unmount({...app([]), editing: {value:'7'}}), invalid);
+    assert.throws(() => unmount({...app([]), model:{tasks:[], next_id:1, filter:7}}), invalid);
+    const malformed = app([]);
+    malformed.model.tasks.push({id:1, done:false, title:'\ud800'});
+    assert.throws(() => unmount(malformed), invalid);
+    const guardError = new Error('before guard');
+    const guard = app([]);
+    Object.defineProperty(guard,'listeners',{get(){throw guardError;}});
+    assert.throws(() => unmount(guard), error => error === guardError);
+
+    const remaining = {raw:2};
+    const late = new RangeError('late raw');
+    const listeners = [];
+    const otherRoot = app(listeners);
+    const trace = [];
+    const removed = {get raw(){
+        const stillPresent = listeners.includes(removed);
+        trace.push(stillPresent ? 'guard.raw' : 'removed.raw');
+        if (!stillPresent) throw late;
+        return 9;
+    }};
+    listeners.push(removed, remaining);
+    assert.throws(() => unmount(app(listeners)), error => error === late);
+    assert.deepEqual(trace.splice(0), ['guard.raw','guard.raw','guard.raw','removed.raw']);
+    assert.equal(otherRoot.listeners, listeners);
+    assert.deepEqual(otherRoot.listeners, [remaining]);
+    assert.deepEqual(host.calls, []);
+    assert.equal(unmount(otherRoot), undefined);
+    assert.deepEqual(listeners, []);
+    assert.deepEqual(host.calls.splice(0), [2]);
+
+    const hasLength = label => ({[Symbol.toPrimitive](hint){
+        trace.push(label + '.' + hint);
+        return label === 'header' ? '1' : NaN;
+    }});
+    const value = {get raw(){trace.push('raw');return -0;}};
+    const backing = [value];
+    const header = {get length(){trace.push('header.length');return hasLength('header');}};
+    const captured = {get length(){trace.push('captured.length');return hasLength('captured');},
+        get splice() {
+            trace.push('splice get');
+            return function(index, count) {
+                trace.push('splice call');
+                assert.equal(this, captured);
+                assert.ok(Object.is(index, 0));
+                assert.equal(count, 1);
+                backing.splice(index, count);
+                return {get 0(){trace.push('result[0]');return value;}};
+            };
+        }
+    };
+    const rotating = app([]);
+    let captures = 0;
+    Object.defineProperty(rotating,'listeners',{get(){
+        trace.push('app.listeners');
+        return [[], header, captured, []][captures++];
+    }});
+    assert.equal(unmount(rotating), undefined);
+    assert.deepEqual(trace.splice(0), [
+        'app.listeners','app.listeners','header.length','header.number',
+        'app.listeners','captured.length','captured.number','splice get','splice call','result[0]',
+        'raw','app.listeners',
+    ]);
+    assert.deepEqual(backing, []);
+    assert.equal(host.calls.length, 1);
+    assert.ok(Object.is(host.calls.pop(), -0));
+
+    const short = app([]);
+    captures = 0;
+    Object.defineProperty(short,'listeners',{get(){
+        return [[], header, {length:0, get splice(){throw new Error('no lookup');}}][captures++];
+    }});
+    assert.throws(() => unmount(short), error => error.constructor === Error && error.message === 'Rust panic');
+    assert.equal(captures, 3);
+
+    let coercions = 0;
+    const scalar = {[Symbol.toPrimitive](){coercions++;return 7;}};
+    let rawReads = 0;
+    const invalidLate = [{get raw(){return ++rawReads <= 3 ? 4 : scalar;}}, remaining];
+    assert.throws(() => unmount(app(invalidLate)),
+        error => error.constructor === TypeError && error.message === 'Invalid DOM boundary value: expected u32');
+    assert.equal(coercions, 0);
+    assert.deepEqual(invalidLate, [remaining]);
+
+    const hostError = {};
+    host.failWith(hostError);
+    const hostFailure = [{raw:7}, remaining];
+    assert.throws(() => unmount(app(hostFailure)), error => error === hostError);
+    assert.deepEqual(hostFailure, [remaining]);
+    assert.deepEqual(host.calls, [7]);
+} finally {
+    await rm(folder, {force:true, recursive:true});
+}
+"#;
+    let mut child = Command::new("node")
+        .args(["--input-type=module", "-e", script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(module().source().as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
