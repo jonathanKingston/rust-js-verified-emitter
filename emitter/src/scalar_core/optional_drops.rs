@@ -180,6 +180,7 @@ pub(crate) struct Plan {
     host_text_targets: BTreeMap<*const l::CallStatement, l::Id>,
     traversal_mention: Option<*const l::Statement>,
     traversal_clone: Option<*const l::CallStatement>,
+    ignored_optional_payload: Option<*const l::Switch>,
 }
 
 type Empty<'a> = BTreeMap<l::Id, &'a l::Adt>;
@@ -228,6 +229,14 @@ impl Plan {
         plan.calls.extend(calls);
         plan.drops.extend(drops);
         Ok(plan)
+    }
+
+    pub(super) fn bind_ignored_optional_payload(&mut self, switch: &l::Switch) {
+        self.ignored_optional_payload = Some(ptr::from_ref(switch));
+    }
+
+    pub(super) fn ignores_optional_payload(&self, switch: &l::Switch) -> bool {
+        self.ignored_optional_payload == Some(ptr::from_ref(switch))
     }
 
     pub(crate) fn bind_fresh_record(&mut self, source: &super::fresh_host_records::Bound<'_>) {

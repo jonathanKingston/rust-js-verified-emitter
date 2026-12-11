@@ -1,5 +1,6 @@
 //! Effects of the checked leaf plus its ordinarily lowered source constructor.
 use super::*;
+mod observer;
 use std::{
     io::Write,
     process::{Command, Stdio},
@@ -43,6 +44,15 @@ fn actual_readonly_optional_element_leaves() {
             }
         );
     }
+    let closest = witness(&input, &bindings, "closest").unwrap();
+    assert_eq!(closest.receiver, 7);
+    assert_eq!(closest.host, named(&source, "dom_closest").def_id);
+    assert_eq!(
+        closest.arguments,
+        [Input::ReceiverField(0), Input::Argument(1)]
+    );
+    assert_eq!(closest.static_text_argument, None);
+    assert_eq!(closest.result, Output::OptionalRecord { record, helper });
 }
 
 fn statements(declaration: &mut Value) -> &mut Vec<Value> {

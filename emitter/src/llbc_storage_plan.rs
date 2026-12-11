@@ -591,6 +591,13 @@ fn analyze_impl(
         else {
             return Err("requires structured body".into());
         };
+        if !roots.contains(&id)
+            && let Some(records) = field_types.context
+            && crate::scalar_core::optional_records::observer::check(&body, &d.body, records)?
+                .is_some()
+        {
+            readonly_frames.insert(id);
+        }
         let start = mixed.get(&id).copied();
         let hosted_text = match (start, field_types.context) {
             (None, Some(records)) => HostedTextSuffix::find(source, &d.body, &body, records)?,
@@ -2013,4 +2020,63 @@ fn check_inherent_identity(
         return Err("storage inherent path and Self identity mismatch".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn check_optional_observer_for_test(
+    source: &l::Source,
+    declaration: &l::Declaration,
+    records: &crate::scalar_core::RecordContext<'_>,
+) -> Result<FunctionPlan> {
+    let l::Body::Structured(body) =
+        serde_json::from_value(declaration.body.clone()).map_err(|error| error.to_string())?
+    else {
+        return Err("expected structured observer".into());
+    };
+    crate::scalar_core::optional_records::observer::check(&body, &declaration.body, records)?
+        .ok_or("expected its checked original Option observation")?;
+    let fields = FieldTypes::shared(records);
+    let scope = split::Scope::for_body(
+        &body,
+        &declaration.body,
+        None,
+        &BTreeSet::new(),
+        fields,
+        None,
+        &BTreeSet::new(),
+    )?;
+    let (inputs, output) = signature_with(declaration, fields)?;
+    let mut plan = FunctionPlan::empty(declaration.def_id, inputs, output);
+    let types = source
+        .translated
+        .type_decls
+        .iter()
+        .flatten()
+        .map(|ty| (ty.def_id, ty))
+        .collect();
+    let declarations = source
+        .translated
+        .fun_decls
+        .iter()
+        .flatten()
+        .map(|def| (def.def_id, def))
+        .collect();
+    let mut layouts = BTreeMap::new();
+    for shape in scope.locals.values() {
+        if let Shape::Record(id) | Shape::OptionalRecord(id) | Shape::Reference { record: id, .. } =
+            shape
+        {
+            collect_layout(*id, &types, &mut layouts, fields)?;
+        }
+    }
+    readonly_frame::check(
+        &scope,
+        &layouts,
+        &declarations,
+        &mut plan,
+        declaration,
+        &Default::default(),
+    )?;
+    plan.readonly_frame = true;
+    Ok(plan)
 }

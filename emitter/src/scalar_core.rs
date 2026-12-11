@@ -404,6 +404,12 @@ pub(crate) fn lower_raw(
     } else {
         optional_drops::Plan::build(&body, &decl.body, records, storage_plan)?
     };
+    if storage_plan.is_some_and(|plan| plan.readonly_frame)
+        && let Some(observer) = optional_records::observer::check(&body, &decl.body, records)?
+        && let Some(switch) = observer.ignored_payload
+    {
+        option_drops.bind_ignored_optional_payload(switch);
+    }
     option_drops.bind_private_observations(&vector_loans.private);
     option_drops.bind_fresh_record(&fresh_records);
     let text_views = if let Some(loan) = vector_loans.private.text_loan {
@@ -1853,7 +1859,7 @@ impl Lower<'_> {
         &mut self,
         sequence: Vec<&l::Statement>,
         env: &Env,
-        payload: Option<(l::Id, c::Type)>,
+        payload: Option<optional_records::Payload>,
     ) -> Result<c::Edge> {
         if self.blocks.len() >= 128 {
             return Err("scalar Core block budget exceeded".into());
@@ -1863,12 +1869,14 @@ impl Lower<'_> {
         let mut inner = Env::new();
         let mut params = vec![];
         let mut arguments = vec![];
-        if let Some((local, ty)) = payload {
-            if env.contains_key(&local) {
-                return Err("optional record payload requires a fresh destination".into());
+        if let Some(payload) = payload {
+            let parameter = (self.fresh(), payload.ty);
+            if let Some(local) = payload.local {
+                if env.contains_key(&local) {
+                    return Err("optional record payload requires a fresh destination".into());
+                }
+                inner.insert(local, parameter);
             }
-            let parameter = (self.fresh(), ty);
-            inner.insert(local, parameter);
             params.push(parameter);
         }
         for (&local, &(value, t)) in env {
