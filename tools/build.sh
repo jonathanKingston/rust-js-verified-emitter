@@ -160,7 +160,7 @@ time (
         export LEAN_PATH="$1${LEAN_PATH:+:$LEAN_PATH}"
         check lean -DwarningAsError=true --root="$1" -o "$1/Counter.olean" "$1/Counter.lean"
         check lean -DwarningAsError=true --root="$1" -o "$1/Scanner.olean" "$1/Scanner.lean"
-        check lean -DwarningAsError=true --root="$2/proof" "$2/proof/ScannerBounds.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/ScannerBounds.olean" "$2/proof/ScannerBounds.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/Bounded.olean" "$2/proof/Bounded.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/CounterValidation.olean" "$2/proof/CounterValidation.lean"
         check lean -DwarningAsError=true --run "$2/proof/ValidateCounterMain.lean" \
@@ -169,6 +169,7 @@ time (
         check python3 "$2/tools/test_validation.py" "$1/dist/counter.mjs" "$2/proof/ValidateCounterMain.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsLoops.olean" "$2/proof/JsLoops.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/ScannerJs.olean" "$2/proof/ScannerJs.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/ScannerValidation.olean" "$2/proof/ScannerValidation.lean"
         check lean -DwarningAsError=true --run "$2/proof/ValidateScannerMain.lean" \
             "$1/dist/scanner.mjs" "$1/proof/generated/ScannerArtifact.lean"
         check lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/ScannerArtifact.lean"
