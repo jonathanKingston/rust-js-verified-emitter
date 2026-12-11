@@ -2,23 +2,23 @@
 use super::{Effects, RO, U32, call, edge, host, instruction, params};
 use core_ir as c;
 
-struct Layout {
-    element: c::RecordId,
-    row: c::RecordId,
-    id: usize,
+pub(super) struct Layout {
+    pub(super) element: c::RecordId,
+    pub(super) row: c::RecordId,
+    pub(super) id: usize,
 }
 
-struct Calls {
-    new_row: c::FunctionId,
-    update: c::FunctionId,
-    item_id: c::FunctionId,
-    append: c::FunctionId,
-    insert_before: c::FunctionId,
-    next: c::FunctionId,
-    remove: c::FunctionId,
+pub(super) struct Calls {
+    pub(super) new_row: c::FunctionId,
+    pub(super) update: c::FunctionId,
+    pub(super) item_id: c::FunctionId,
+    pub(super) append: c::FunctionId,
+    pub(super) insert_before: c::FunctionId,
+    pub(super) next: c::FunctionId,
+    pub(super) remove: c::FunctionId,
 }
 
-fn lower(layout: Layout, calls: Calls, effects: &mut Effects<'_>) -> c::Function {
+pub(super) fn lower(layout: Layout, calls: Calls, effects: &mut Effects<'_>) -> c::Function {
     let Layout {
         element: element_id,
         row,

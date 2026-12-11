@@ -1,5 +1,6 @@
 //! Checked target scheduling for a live readonly row consumed by DOM hosts.
 use super::{Effects, RO, U32, call, edge, host, instruction, params, text};
+use crate::scalar_core::render_header::{row::Producers, tail::Tail};
 use core_ir as c;
 
 struct Layout {
@@ -237,6 +238,101 @@ fn create(recipe: CreateRow<'_>, effects: &mut Effects<'_>) -> c::Function {
             terminator: c::Terminator::Return(c::ValueId(6)),
         }],
     }
+}
+
+pub(super) fn lower_producers(
+    source: &Producers<'_>,
+    tail: &Tail,
+    child: c::FunctionId,
+    creation: c::FunctionId,
+    update_id: c::FunctionId,
+    unit: &mut super::super::LoweredLlbc<'_>,
+) -> super::Result<[c::Function; 2]> {
+    let records = &unit.records;
+    let record = |id| {
+        records
+            .ids
+            .get(&id)
+            .copied()
+            .ok_or("live DOM row is missing a declared layout")
+    };
+    let host = |id, parameters: &[c::Type], result| {
+        let signature = records
+            .host_signatures
+            .get(&id)
+            .ok_or("missing approved row host")?;
+        if signature.parameters != parameters || signature.result != result {
+            return Err("live DOM row approved host signature mismatch");
+        }
+        Ok(signature.capability)
+    };
+    let element = record(source.new.element)?;
+    let task = record(source.update.task)?;
+    if source.update.task != tail.row
+        || !matches!(records.layouts[element.0].fields.as_slice(), [field] if field.ty == U32)
+    {
+        return Err("live DOM row requires its checked Task and scalar Element layouts".into());
+    }
+    let layout = Layout {
+        element,
+        raw: 0,
+        task,
+        done: source.update.done_field,
+        title: source.update.title_field,
+    };
+    let abi = unit
+        .targets
+        .external
+        .as_mut()
+        .ok_or("row lowering requires an enclosing external root")?;
+    let text_ty = c::Type::Str;
+    let unit_ty = c::Type::Unit;
+    let make = create(
+        CreateRow {
+            layout: &layout,
+            id_field: tail.id_field,
+            tag: source.new.tag,
+            markup: source.new.markup,
+            create: host(source.new.create.host, &[text_ty], U32)?,
+            set_id: host(source.new.set_id.host, &[U32, U32], unit_ty)?,
+            set_markup: host(source.new.set_markup.host, &[U32, text_ty], unit_ty)?,
+        },
+        &mut Effects {
+            function: creation,
+            capabilities: &mut unit.capabilities,
+            abi,
+        },
+    );
+    let original = &source.update;
+    let [[editing_done, editing_undone], [done, undone]] = original.classes;
+    if original.class.host != original.label_attribute.host {
+        return Err("live DOM row must use its original checked attribute host".into());
+    }
+    let row = update(
+        &layout,
+        Targets {
+            attribute: host(original.class.host, &[U32, text_ty, text_ty], unit_ty)?,
+            checked: host(original.checked.host, &[U32, c::Type::Bool], unit_ty)?,
+            label: host(original.label_text.host, &[U32, text_ty], unit_ty)?,
+            value: host(original.edit_value.host, &[U32, text_ty], unit_ty)?,
+            focus: host(original.focus.host, &[U32], unit_ty)?,
+            child,
+        },
+        Text {
+            classes: [undone, done, editing_undone, editing_done],
+            class: original.class_key,
+            checked_selector: original.toggle.selector,
+            aria_label: original.label_key,
+            label_selector: original.label.selector,
+            edit_selector: original.edit.selector,
+        },
+        &mut Effects {
+            function: update_id,
+            capabilities: &mut unit.capabilities,
+            abi,
+        },
+    );
+    Ok([make, row])
 }
 
 #[cfg(test)]

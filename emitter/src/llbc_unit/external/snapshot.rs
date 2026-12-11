@@ -17,7 +17,7 @@ pub(super) struct Layout {
 }
 
 impl Layout {
-    fn from_source(
+    pub(super) fn from_source(
         source: &LiveSnapshot<'_>,
         records: &BTreeMap<l::Id, c::RecordId>,
     ) -> super::Result<Self> {

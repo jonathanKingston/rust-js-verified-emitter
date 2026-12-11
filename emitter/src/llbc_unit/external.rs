@@ -8,6 +8,8 @@ mod apply;
 #[cfg(test)]
 mod dispatch;
 #[cfg(test)]
+mod event_source;
+#[cfg(test)]
 mod indexed_removal;
 #[cfg(test)]
 mod model_append;
@@ -15,6 +17,8 @@ mod model_append;
 mod owned_args;
 #[cfg(test)]
 mod reconcile;
+#[cfg(test)]
+mod render;
 #[cfg(test)]
 mod render_header;
 #[cfg(test)]

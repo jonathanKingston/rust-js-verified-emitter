@@ -16,7 +16,6 @@ pub(super) struct Layout {
 }
 
 impl Layout {
-    #[allow(dead_code)]
     pub(super) fn from_source(
         header: &Header<'_>,
         tail: &Tail,

@@ -1,6 +1,7 @@
 //! Audit the pure prefix of a public dispatch. Successful arms remain unvalidated.
 #![allow(dead_code)] // No frontend admits a root from this witness alone.
 
+pub(crate) mod direct_arms;
 mod nominals;
 
 use super::{Result, l, readonly_host_leaf, wire_views};

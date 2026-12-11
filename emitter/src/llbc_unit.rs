@@ -91,7 +91,16 @@ pub(crate) fn lower_hosted(
     witnesses: &[ResolvedCapability],
     wire: bool,
 ) -> Result<(Program, Vec<c::HostCapability>, HostTargets)> {
-    lower_configured(source, roots, profile, witnesses, wire, None)
+    lower_configured(
+        source,
+        roots,
+        profile,
+        witnesses,
+        wire,
+        None,
+        PrivateDependencies::default(),
+    )
+    .map(LoweredLlbc::into_artifacts)
 }
 
 pub(crate) fn lower_hosted_external(
@@ -101,17 +110,54 @@ pub(crate) fn lower_hosted_external(
     witnesses: &[ResolvedCapability],
     exported: &BTreeSet<usize>,
 ) -> Result<(Program, Vec<c::HostCapability>, HostTargets)> {
-    lower_configured(source, roots, profile, witnesses, true, Some(exported))
+    lower_configured(
+        source,
+        roots,
+        profile,
+        witnesses,
+        true,
+        Some(exported),
+        PrivateDependencies::default(),
+    )
+    .map(LoweredLlbc::into_artifacts)
 }
 
-fn lower_configured(
-    source: &l::Source,
+#[derive(Default)]
+struct PrivateDependencies<'a> {
+    callees: &'a [l::Id],
+    hosts: &'a [l::Id],
+}
+
+struct LoweredLlbc<'source> {
+    functions: Vec<c::Function>,
+    records: RecordContext<'source>,
+    // Private closures link using declaration identity before final assembly.
+    #[allow(dead_code)]
+    calls: BTreeMap<l::Id, CallSignature>,
+    capabilities: Vec<c::HostCapability>,
+    targets: HostTargets,
+}
+
+impl LoweredLlbc<'_> {
+    fn into_artifacts(self) -> (Program, Vec<c::HostCapability>, HostTargets) {
+        let program = Program {
+            functions: self.functions,
+            records: self.records.layouts,
+            enums: self.records.enums.layouts,
+        };
+        (program, self.capabilities, self.targets)
+    }
+}
+
+fn lower_configured<'source>(
+    source: &'source l::Source,
     roots: &[String],
     profile: c::PointerWidth,
     witnesses: &[ResolvedCapability],
     wire: bool,
     external_roots: Option<&BTreeSet<usize>>,
-) -> Result<(Program, Vec<c::HostCapability>, HostTargets)> {
+    private: PrivateDependencies<'_>,
+) -> Result<LoweredLlbc<'source>> {
     let mut declarations = BTreeMap::new();
     for declaration in source.translated.fun_decls.iter().flatten() {
         if declarations
@@ -231,6 +277,23 @@ fn lower_configured(
         }
         if external.is_empty() {
             return Err("external ABI requires an exported witnessed mutable record root".into());
+        }
+    }
+    // A source plan may need ordinary checked helpers that its custom Core
+    // bodies call directly. Their indices follow the selected public roots,
+    // and they still use normal declaration and transitive validation below.
+    let mut private_dependencies = BTreeSet::new();
+    for &id in private.callees {
+        if !declarations.get(&id).is_some_and(|declaration| {
+            declaration.item_meta.is_local && !declaration.item_meta.is_extern
+        }) {
+            return Err(
+                "checked private dependency requires its original local declaration".into(),
+            );
+        }
+        if !order.contains(&id) {
+            private_dependencies.insert(id);
+            order.push(id);
         }
     }
     let owned_consumers: BTreeMap<_, _> = hosts
@@ -361,7 +424,8 @@ fn lower_configured(
     }
     if !storage_roots.is_empty() {
         let planner_roots = if wire { &storage_roots } else { &order };
-        let plan = if mixed.is_empty()
+        let plan = if private.callees.is_empty()
+            && mixed.is_empty()
             && records.private_field_observations.is_empty()
             && records.private_vec_observations.is_empty()
             && records.conditional_vec_producers.is_empty()
@@ -373,6 +437,7 @@ fn lower_configured(
                     &mixed,
                     &records.wire_records,
                     crate::llbc_storage_plan::FieldTypes::for_direct_getters(&records),
+                    &private_dependencies,
                 )?
             } else {
                 crate::llbc_storage_plan::analyze_for_lowering(source, planner_roots)?
@@ -384,6 +449,7 @@ fn lower_configured(
                 &mixed,
                 &records.wire_records,
                 crate::llbc_storage_plan::FieldTypes::shared(&records),
+                &private_dependencies,
             )?
         };
         records.storage_plans = plan
@@ -424,7 +490,7 @@ fn lower_configured(
             &unwind_records,
         );
     }
-    if !mixed.is_empty() {
+    if !mixed.is_empty() || !private.callees.is_empty() {
         records.text_callees = crate::scalar_core::text_calls::identify(source);
     }
     let mut ids: BTreeMap<_, _> = order
@@ -433,6 +499,12 @@ fn lower_configured(
         .map(|(index, id)| (*id, c::FunctionId(index)))
         .collect();
     let mut used_hosts = BTreeSet::new();
+    for &id in private.hosts {
+        if !hosts.contains_key(&id) {
+            return Err("checked private closure requires its original authorized host".into());
+        }
+        used_hosts.insert(id);
+    }
     let mut wire_users = BTreeSet::new();
     let mut literal_panic_plans = BTreeMap::new();
     let mut index = 0;
@@ -1052,10 +1124,110 @@ fn lower_configured(
             .collect();
         private_vector_domain::check(&functions, roots.len(), &capabilities, &witnesses)?;
     }
-    let program = Program {
+    Ok(LoweredLlbc {
         functions,
-        records: records.layouts,
-        enums: records.enums.layouts,
-    };
-    Ok((program, capabilities, targets))
+        records,
+        calls,
+        capabilities,
+        targets,
+    })
+}
+
+#[cfg(test)]
+mod private_dependencies {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires the retained unchanged TodoMVC source and authorized bindings"]
+    fn checked_dom_helpers_lower_by_original_private_identity() {
+        let input = std::env::var_os("LLBC_RENDER_HEADER_ACTUAL").unwrap();
+        let bindings = std::env::var_os("LLBC_RENDER_HEADER_BINDINGS").unwrap();
+        let source: l::Source = serde_json::from_slice(&std::fs::read(input).unwrap()).unwrap();
+        let resolved =
+            crate::llbc_host_capabilities::resolve(&source, &std::fs::read(bindings).unwrap())
+                .unwrap();
+        let names = ["required", "child", "remove_remaining"];
+        let selected: Vec<_> = names
+            .iter()
+            .map(|name| {
+                source
+                    .translated
+                    .fun_decls
+                    .iter()
+                    .flatten()
+                    .find(|decl| {
+                        decl.item_meta.name.last().and_then(l::PathPart::ident) == Some(*name)
+                    })
+                    .unwrap()
+                    .def_id
+            })
+            .collect();
+        let profile = source.translated.pointer_width().unwrap();
+        let lowered = lower_configured(
+            &source,
+            &[],
+            profile,
+            &resolved,
+            true,
+            None,
+            PrivateDependencies {
+                callees: &selected,
+                hosts: &[],
+            },
+        )
+        .unwrap_or_else(|failure| {
+            let isolated: Vec<_> = selected
+                .iter()
+                .zip(names)
+                .map(|(&callee, name)| {
+                    let error = lower_configured(
+                        &source,
+                        &[],
+                        profile,
+                        &resolved,
+                        true,
+                        None,
+                        PrivateDependencies {
+                            callees: &[callee],
+                            hosts: &[],
+                        },
+                    )
+                    .err();
+                    (name, error)
+                })
+                .collect();
+            panic!("{failure}; private helper checks: {isolated:?}");
+        });
+        assert_eq!(lowered.functions[0].parameters, [c::Type::Str]);
+        assert!(matches!(lowered.functions[0].result, c::Type::Record(_)));
+        assert!(matches!(
+            lowered.functions[1].parameters.as_slice(),
+            [
+                c::Type::RecordRef {
+                    access: c::RecordAccess::ReadOnly,
+                    ..
+                },
+                c::Type::Str
+            ]
+        ));
+        assert!(matches!(
+            lowered.functions[2].parameters.as_slice(),
+            [c::Type::OptionalRecord(_)]
+        ));
+        assert!(
+            lower_configured(
+                &source,
+                &[],
+                profile,
+                &resolved,
+                true,
+                None,
+                PrivateDependencies {
+                    callees: &[l::Id::MAX],
+                    hosts: &[]
+                }
+            )
+            .is_err()
+        );
+    }
 }

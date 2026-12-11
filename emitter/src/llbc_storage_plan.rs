@@ -500,6 +500,7 @@ pub fn analyze(source: &l::Source, roots: &[l::Id]) -> Result<StoragePlan> {
         source,
         roots,
         false,
+        &BTreeSet::new(),
         &BTreeMap::new(),
         &BTreeSet::new(),
         FieldTypes::default(),
@@ -509,6 +510,7 @@ fn analyze_impl(
     source: &l::Source,
     roots: &[l::Id],
     disjoint: bool,
+    private_dependencies: &BTreeSet<l::Id>,
     mixed: &BTreeMap<l::Id, usize>,
     wire_records: &BTreeSet<l::Id>,
     field_types: FieldTypes<'_>,
@@ -558,10 +560,28 @@ fn analyze_impl(
             return Err("storage plan requires local definitions".into());
         }
         let (parameters, result) = signature_with(d, field_types)?;
+        let checked_private = private_dependencies.contains(&id);
+        let public_root = roots.contains(&id) && !checked_private;
+        if checked_private
+            && parameters.iter().any(|ty| {
+                matches!(
+                    ty,
+                    Shape::Reference {
+                        access: Access::Writable,
+                        ..
+                    }
+                )
+            })
+        {
+            return Err("checked private helper refuses writable formal references".into());
+        }
+        if checked_private {
+            readonly_frames.insert(id);
+        }
         if matches!(
             result,
             Shape::Reference { .. } | Shape::SharedOptionalU32(_) | Shape::SharedString(_)
-        ) || roots.contains(&id)
+        ) || public_root
             && parameters.iter().any(|t| {
                 matches!(
                     t,
@@ -591,7 +611,7 @@ fn analyze_impl(
         else {
             return Err("requires structured body".into());
         };
-        if !roots.contains(&id)
+        if !public_root
             && let Some(records) = field_types.context
             && crate::scalar_core::optional_records::observer::check(&body, &d.body, records)?
                 .is_some()
@@ -713,7 +733,7 @@ fn analyze_impl(
             .context
             .is_some_and(|context| context.bounded_vector_producer(id))
         {
-            if scope.offset != 0 || roots.contains(&id) || !plan.record_value_result {
+            if scope.offset != 0 || public_root || !plan.record_value_result {
                 return Err("bounded private Vec producer requires a closed readonly call and record result".into());
             }
             // The original-body witness owns all local loans, loop effects
@@ -722,7 +742,7 @@ fn analyze_impl(
             continue;
         }
         if readonly_frames.contains(&id) {
-            if roots.contains(&id)
+            if public_root
                 || scope.offset != 0
                 || plan.parameters.iter().any(|shape| {
                     matches!(
@@ -1767,6 +1787,7 @@ pub(crate) fn analyze_for_lowering(source: &l::Source, roots: &[l::Id]) -> Resul
         &BTreeMap::new(),
         &BTreeSet::new(),
         FieldTypes::default(),
+        &BTreeSet::new(),
     )
 }
 
@@ -1776,8 +1797,17 @@ pub(crate) fn analyze_for_lowering_with_suffixes(
     mixed: &BTreeMap<l::Id, usize>,
     wire_records: &BTreeSet<l::Id>,
     field_types: FieldTypes<'_>,
+    private_dependencies: &BTreeSet<l::Id>,
 ) -> Result<StoragePlan> {
-    let mut plan = analyze_impl(source, roots, true, mixed, wire_records, field_types)?;
+    let mut plan = analyze_impl(
+        source,
+        roots,
+        true,
+        private_dependencies,
+        mixed,
+        wire_records,
+        field_types,
+    )?;
     let declarations: BTreeMap<_, _> = source
         .translated
         .fun_decls
