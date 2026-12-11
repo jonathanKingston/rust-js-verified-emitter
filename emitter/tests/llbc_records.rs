@@ -628,3 +628,113 @@ fn cfg_field_calls_reuse_typed_calls_and_immutable_destination_writes() {
         );
     }
 }
+
+// Synthetic metadata-only joins; no generated method body is executed.
+fn generated_record_metadata_fixture() -> Json {
+    let mut source = fixture();
+    let data: Json =
+        serde_json::from_str(include_str!("fixtures/generated-destruct/metadata.json")).unwrap();
+    source["translated"]["trait_impls"] = json!([data["entry"].clone()]);
+    source["translated"]["trait_decls"] = json!([data["trait"].clone()]);
+    source["translated"]["type_decls"]
+        .as_array_mut()
+        .unwrap()
+        .push(data["unit"].clone());
+    source["translated"]["fun_decls"]
+        .as_array_mut()
+        .unwrap()
+        .push(data["method"].clone());
+    source
+}
+#[test]
+fn checked_generated_destruct_metadata_is_inert_but_not_a_general_trait_exemption() {
+    let source = fixture();
+    let generated = generated_record_metadata_fixture();
+    let bytes = |s: &Json| {
+        backend_js::lower_unit(&compile(s).unwrap())
+            .unwrap()
+            .source()
+            .to_string()
+    };
+    assert_eq!(bytes(&source), bytes(&generated));
+    // Every old selected and blanket refusal remains applicable alongside the generated row.
+    for self_ty in [
+        a(41),
+        json!({"Untagged":{"Ref":[null,a(41),"Shared"]}}),
+        json!({"Untagged":{"TypeVar":{"Free":0}}}),
+        json!({"Untagged":{"Adt":{"id":5,"builtin":null,"generics":{"types":[a(41)]}}}}),
+    ] {
+        let mut changed = generated.clone();
+        let mut entry = implementation(self_ty);
+        entry["def_id"] = json!(71);
+        changed["translated"]["trait_impls"]
+            .as_array_mut()
+            .unwrap()
+            .push(entry);
+        assert!(compile(&changed).is_err());
+    }
+}
+#[test]
+fn generated_destruct_join_refuses_forged_metadata() {
+    for mutation in 0..23 {
+        let mut s = generated_record_metadata_fixture();
+        match mutation {
+            0 => s["translated"]["trait_impls"][0]["src"] = json!("Unknown"),
+            1 => s["translated"]["trait_decls"][0]["item_meta"]["is_local"] = json!(true),
+            2 => {
+                s["translated"]["trait_decls"][0]["item_meta"]["name"][2] =
+                    json!({"Ident":["Drop",0]})
+            }
+            3 => s["translated"]["trait_impls"][0]["methods"] = json!([]),
+            4 => s["translated"]["trait_impls"][0]["methods"][0]["skip_binder"]["id"] = json!(9999),
+            5 => {
+                s["translated"]["trait_impls"][0]["methods"][0]["kind"] =
+                    json!({"TraitMethod":[7,1]})
+            }
+            6 => {
+                s["translated"]["fun_decls"][1]["item_meta"]["name"][3] =
+                    json!({"Ident":["drop_glue",0]})
+            }
+            7 => s["translated"]["fun_decls"][1]["src"]["TraitImpl"]["impl_ref"]["id"] = json!(71),
+            8 => s["translated"]["fun_decls"][1]["src"]["TraitImpl"]["trait_ref"]["id"] = json!(99),
+            9 => {
+                s["translated"]["fun_decls"][1]["src"]["TraitImpl"]["reuses_default"] = json!(true)
+            }
+            10 => s["translated"]["fun_decls"][1]["signature"]["inputs"] = json!([]),
+            11 => s["translated"]["fun_decls"][1]["signature"]["is_unsafe"] = json!(false),
+            12 => s["translated"]["fun_decls"][1]["signature"]["abi"] = json!("C"),
+            13 => s["translated"]["fun_decls"][1]["generics"]["regions"] = json!([]),
+            14 => {
+                s["translated"]["trait_impls"][0]["item_meta"]["name"][2]["Impl"]["Trait"]["impl_id"] =
+                    json!(71)
+            }
+            15 => s["translated"]["trait_impls"][0]["is_negative"] = json!(true),
+            16 => {
+                s["translated"]["trait_impls"][0]["generics"]["types"] =
+                    json!([{"index":0,"name":"T","variance":"Covariant"}])
+            }
+            17 => {
+                s["translated"]["trait_impls"][0]["impl_trait"]["generics"]["types"] =
+                    json!([{"Untagged":{"Ref":[null,a(41),"Shared"]}}])
+            }
+            18 => {
+                s["translated"]["trait_decls"][0]["methods"][0]["skip_binder"]["signature"]["abi"] =
+                    json!("C")
+            }
+            19 => s["translated"]["fun_decls"][1]["src"]["TraitImpl"]["item_id"] = json!(1),
+            21 => {
+                s["translated"]["type_decls"][1]["item_meta"]["name"] =
+                    json!([{"Ident":["Other",0]}])
+            }
+            22 => s["translated"]["type_decls"][2]["src"] = json!("Normal"),
+            _ => {
+                s["translated"]["trait_impls"][0]["methods"][0]["skip_binder"]["generics"]["regions"] =
+                    json!([])
+            }
+        }
+        assert!(
+            compile(&s).is_err(),
+            "generated metadata mutation {mutation}"
+        );
+    }
+}

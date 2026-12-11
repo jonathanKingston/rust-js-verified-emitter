@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { checkDomStorageBoundary } from "./dom_storage_boundary_checks.mjs";
 import { on_event } from "../dist/todo-dom.mjs";
 import { dom_hash, dom_read_json, dom_text_eq, dom_write_json } from "../dist/dom-checked.mjs";
 
@@ -61,3 +62,6 @@ assert.throws(() => on_event({ ...app, editing: 8 }, 7, 0), /Invalid Rust value/
 assert.throws(() => on_event({ ...app, model: { ...model, filter: 9 } }, 7, 0), /Invalid Rust value/);
 assert.throws(() => on_event(app, "submit", 0), /Expected a Rust u32/);
 console.log("The callback kept numeric action codes and ignores unknown u32 values.");
+
+checkDomStorageBoundary({ dom_read_json, dom_write_json });
+console.log("Typed storage boundary preserves None, identity, errors, getter order and signed zero.");

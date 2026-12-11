@@ -1,9 +1,12 @@
 use weedle::{
     Definition, Definitions, Parse,
     argument::{Argument, ArgumentList},
-    interface::InterfaceMember,
+    interface::{InterfaceMember, Special, StringifierOrInheritOrStatic},
     mixin::MixinMember,
-    types::{NonAnyType, ReturnType, SingleType, Type, UnionMemberType, UnionType},
+    types::{
+        FloatingPointType, IntegerType, NonAnyType, ReturnType, SingleType, Type, UnionMemberType,
+        UnionType,
+    },
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -11,6 +14,14 @@ pub enum Value<'a> {
     Unit,
     Text,
     Bool,
+    /// Web IDL `long`, which web-sys and js-dom project to `i32`.
+    Long,
+    /// Web IDL `double`, which rejects NaN and the infinities on input.
+    Double,
+    /// Web IDL `unrestricted double`, exactly a JavaScript number.
+    UnrestrictedDouble,
+    /// Web IDL `unsigned long`, which web-sys and js-dom project to `u32`.
+    UnsignedLong,
     Object(&'a str),
     Optional(Box<Self>),
     Union(Vec<Self>),
@@ -22,7 +33,24 @@ impl<'a> Value<'a> {
         match self {
             Self::Optional(inner) => inner.admits(supplied) || self == supplied,
             Self::Union(choices) => choices.iter().any(|choice| choice.admits(supplied)),
+            // Every `long` is exactly a double.
+            Self::Double => matches!(supplied, Self::Double | Self::Long),
+            Self::UnrestrictedDouble => {
+                matches!(
+                    supplied,
+                    Self::UnrestrictedDouble | Self::Double | Self::Long
+                )
+            }
             _ => self == supplied,
+        }
+    }
+
+    /// Whether this is a union, nullable or not, with a `boolean` branch.
+    pub fn bool_union(&self) -> bool {
+        match self {
+            Self::Optional(inner) => inner.bool_union(),
+            Self::Union(choices) => choices.contains(&Self::Bool),
+            _ => false,
         }
     }
 }
@@ -134,16 +162,39 @@ impl<'a> Idl<'a> {
                     .map(Candidate::Mixin),
             );
         }
-        let matching = direct.chain(mixed).filter_map(|candidate| {
-            let name = candidate.name()?;
-            (name == member).then_some((name, candidate))
-        });
+        let mut matching = direct
+            .chain(mixed)
+            .filter_map(|candidate| {
+                let name = candidate.name()?;
+                (name == member).then_some((name, candidate))
+            })
+            .peekable();
         let qualified = format!("{receiver}.{member}");
-        let (name, candidate) = exactly_one(matching, &qualified)?;
+        // `inherit attribute` redeclares exactly one ancestor attribute, and
+        // lineage order puts the most derived declaration first.
+        let (name, candidate) = match matching.peek() {
+            Some((_, first)) if first.inherits() => {
+                let first = matching.next().ok_or("missing inherited attribute")?;
+                let ancestor = exactly_one(matching, &qualified)?;
+                if !matches!(
+                    ancestor.1,
+                    Candidate::Interface(InterfaceMember::Attribute(_))
+                ) {
+                    return Err(format!("{qualified}: inherit needs an ancestor attribute"));
+                }
+                first
+            }
+            _ => exactly_one(matching, &qualified)?,
+        };
         let signature = candidate
             .signature()
             .map_err(|err| format!("{qualified}: {err}"))?;
         Ok(Member { name, signature })
+    }
+
+    /// Whether `interface` is `ancestor` or inherits from it.
+    pub fn inherits(&self, interface: &'a str, ancestor: &str) -> Result<bool, String> {
+        Ok(self.lineage(interface)?.contains(&ancestor))
     }
 
     fn lineage(&self, first: &'a str) -> Result<Vec<&'a str>, String> {
@@ -211,17 +262,32 @@ impl<'a> Candidate<'_, 'a> {
         }
     }
 
+    fn inherits(&self) -> bool {
+        matches!(self, Self::Interface(InterfaceMember::Attribute(attr))
+            if matches!(attr.modifier, Some(StringifierOrInheritOrStatic::Inherit(_))))
+    }
+
     fn signature(self) -> Result<Signature<'a>, String> {
         match self {
+            // A named getter, setter or deleter such as `Storage.getItem` is
+            // also an ordinary operation under its own name.
             Self::Interface(InterfaceMember::Operation(op))
-                if op.modifier.is_none() && op.special.is_none() =>
+                if op.modifier.is_none()
+                    && op.identifier.is_some()
+                    && !matches!(op.special, Some(Special::LegacyCaller(_))) =>
             {
                 Ok(method(&op.args.body, &op.return_type))
             }
             Self::Mixin(MixinMember::Operation(op)) if op.stringifier.is_none() => {
                 Ok(method(&op.args.body, &op.return_type))
             }
-            Self::Interface(InterfaceMember::Attribute(attr)) if attr.modifier.is_none() => {
+            Self::Interface(InterfaceMember::Attribute(attr))
+                if attr.modifier.is_none()
+                    || matches!(
+                        attr.modifier,
+                        Some(StringifierOrInheritOrStatic::Inherit(_))
+                    ) =>
+            {
                 Ok(Signature::Attribute {
                     value: type_value(&attr.type_.type_),
                     readonly: attr.readonly.is_some(),
@@ -285,6 +351,28 @@ fn single<'a>(ty: &NonAnyType<'a>) -> Value<'a> {
         NonAnyType::DOMString(ty) => optional(Value::Text, ty.q_mark.is_some()),
         NonAnyType::USVString(ty) => optional(Value::Text, ty.q_mark.is_some()),
         NonAnyType::Boolean(ty) => optional(Value::Bool, ty.q_mark.is_some()),
+        NonAnyType::Integer(ty) => match &ty.type_ {
+            IntegerType::Long(long) => optional(
+                if long.unsigned.is_some() {
+                    Value::UnsignedLong
+                } else {
+                    Value::Long
+                },
+                ty.q_mark.is_some(),
+            ),
+            _ => Value::Other,
+        },
+        NonAnyType::FloatingPoint(ty) => match &ty.type_ {
+            FloatingPointType::Double(double) => optional(
+                if double.unrestricted.is_some() {
+                    Value::UnrestrictedDouble
+                } else {
+                    Value::Double
+                },
+                ty.q_mark.is_some(),
+            ),
+            FloatingPointType::Float(_) => Value::Other,
+        },
         NonAnyType::Identifier(ty) => optional(Value::Object(ty.type_.0), ty.q_mark.is_some()),
         _ => Value::Other,
     }

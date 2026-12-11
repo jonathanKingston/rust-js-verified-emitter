@@ -31,7 +31,8 @@ impl Symbol {
     }
 }
 
-/// An opaque module-owned index binding, usable only after `checked_index`.
+/// An opaque module-owned numeric index binding, usable only after a checked
+/// binding or inside the controlled `for_each_index` body.
 /// There is no unchecked constructor or public access to its internal Symbol.
 /// ```compile_fail
 /// use js_tooling::{ModuleBuilder, NumericIndex};
@@ -46,6 +47,18 @@ impl Symbol {
 /// ```
 #[derive(Debug, Clone)]
 pub struct NumericIndex(Symbol);
+
+/// A literal schema label explicitly admitted by this module's caller.
+/// This token checks builder ownership, not schema validity or object shape.
+/// ```compile_fail
+/// use js_tooling::SchemaField;
+/// let forged = SchemaField { name: "value".into() };
+/// ```
+#[derive(Debug, Clone)]
+pub struct SchemaField {
+    owner: Arc<()>,
+    name: String,
+}
 
 pub const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
@@ -76,12 +89,14 @@ pub struct Expr(ExprKind);
 enum ExprKind {
     Record(Vec<Expr>),
     RecordField(Box<Expr>, u64),
-    IndexedRead(Symbol, NumericIndex),
+    SchemaFieldRead(Symbol, SchemaField),
+    IndexedRead(Symbol, Symbol),
     IndexValue(NumericIndex),
     ByteSliceLength(Symbol),
     IsInteger(Symbol),
     Object(Vec<(String, Expr)>),
     Unit,
+    Null,
     Number(u64),
     BigInt(u128),
     IsBigInt(Symbol),
@@ -113,14 +128,14 @@ impl Expr {
     /// let read = Expr::indexed_read(&array, &unchecked);
     /// ```
     pub fn indexed_read(array: &Symbol, index: &NumericIndex) -> Self {
-        Self(ExprKind::IndexedRead(array.clone(), index.clone()))
+        Self(ExprKind::IndexedRead(array.clone(), index.0.clone()))
     }
     /// Read only the fixed `length` property of a caller-admitted byte view.
     /// View shape, ordinary-property semantics and stability remain caller facts.
     pub fn byte_slice_length(slice: &Symbol) -> Self {
         Self(ExprKind::ByteSliceLength(slice.clone()))
     }
-    /// The successfully checked Number value, without exposing its binding.
+    /// The checked or controlled-loop Number value, without exposing its binding.
     pub fn index_value(index: &NumericIndex) -> Self {
         Self(ExprKind::IndexValue(index.clone()))
     }
@@ -133,6 +148,21 @@ impl Expr {
             }
         }
         Ok(Self(ExprKind::Object(fields)))
+    }
+    /// One ordinary property observation using an owned, literal schema label.
+    /// There is no optional chaining, own-property guard, coercion, copying or
+    /// hidden reread. Getters/proxies/prototypes and exceptions remain observable.
+    /// The caller supplies schema admission and all type/alias/effect facts.
+    pub fn schema_field_read(object: &Symbol, field: &SchemaField) -> Self {
+        Self(ExprKind::SchemaFieldRead(object.clone(), field.clone()))
+    }
+    /// A closed null literal, distinct from Rust Unit (`void 0`).
+    pub fn null() -> Self {
+        Self(ExprKind::Null)
+    }
+    /// Strict equality to null; undefined and null-like coercions do not match.
+    pub fn is_null(value: &Symbol) -> Self {
+        Self::binary(Binary::Equal, Self::local(value), Self::null())
     }
     /// Rust unit as a closed `void 0` AST expression, with no global lookup.
     pub fn unit() -> Self {
@@ -194,8 +224,10 @@ enum StmtKind {
     RecordWrite(Symbol, u64, Expr),
     CheckedIndex(NumericIndex, Expr, u32),
     CheckedByteIndex(NumericIndex, Symbol, Expr),
+    CheckedWireArrayRead(Symbol, Symbol, Symbol),
     IndexedWrite(Symbol, NumericIndex, Expr),
     While(Expr, Vec<Stmt>),
+    ForEachIndex(Symbol, NumericIndex, Vec<Stmt>),
     Continue,
     Function(Symbol, Vec<Symbol>, Vec<Stmt>),
     Block(Vec<Stmt>),
@@ -292,6 +324,18 @@ impl Stmt {
             source,
         ))
     }
+    /// Bind one element of a captured wire array after its ordinary length check.
+    /// Use captured immutable bindings for the array and a nonnegative integer
+    /// Number or BigInt index. The caller supplies the index representation fact.
+    /// The comparison observes `length` once and the lookup uses the original
+    /// index. Property observations can throw and retain their original effects.
+    pub fn checked_wire_array_read(destination: &Symbol, array: &Symbol, index: &Symbol) -> Self {
+        Self(StmtKind::CheckedWireArrayRead(
+            destination.clone(),
+            array.clone(),
+            index.clone(),
+        ))
+    }
     /// Write through a checked numeric token. The array binding need not be
     /// mutable: this changes a property, not the binding or token value.
     pub fn indexed_write(array: &Symbol, index: &NumericIndex, value: Expr) -> Self {
@@ -314,6 +358,14 @@ impl Stmt {
     }
     pub fn while_(test: Expr, body: Vec<Self>) -> Self {
         Self(StmtKind::While(test, body))
+    }
+    /// Iterate numeric indices of a compiler-owned dense native array, binding
+    /// the opaque token only within the loop body. The loop owns zero/increment;
+    /// its counter is not exposed for assignment. Array shape/length and the
+    /// absence of mutation during traversal are caller facts, not AST proofs.
+    /// No iterator, array method, coercion or overridable global helper is used.
+    pub fn for_each_index(array: &Symbol, index: &NumericIndex, body: Vec<Self>) -> Self {
+        Self(StmtKind::ForEachIndex(array.clone(), index.clone(), body))
     }
     pub fn continue_() -> Self {
         Self(StmtKind::Continue)
@@ -348,12 +400,16 @@ pub enum BuildError {
     InvalidName(String),
     InexactNumber,
     ForeignSymbol,
+    ForeignSchemaField,
+    UncapturedWireOperand(String),
     DuplicateBinding(String),
     OutOfScope(String),
     ReturnOutsideFunction,
     ContinueOutsideLoop,
     ImmutableAssignment(String),
     DuplicateExport(String),
+    DuplicateImport(String),
+    InvalidSpecifier(String),
     Tooling(String),
     BindingMismatch,
 }
@@ -379,9 +435,18 @@ impl GeneratedModule {
     }
 }
 
-/// Allocates unique symbols and finishes a closed JavaScript module.
-/// No arbitrary globals, imports, named-property reads, assignments, eval, or raw AST/source
-/// injection are exposed. This is a syntax subset, not a Rust type/effect checker.
+#[derive(Debug)]
+struct NamedImport {
+    specifier: String,
+    exported: String,
+    local: Symbol,
+}
+
+/// Allocates unique symbols and finishes a restricted JavaScript module.
+/// Only explicit named imports are exposed; no arbitrary globals, namespace or
+/// dynamic imports, dynamic property keys, eval, or raw AST/source injection.
+/// Literal schema-field reads require explicit caller admission.
+/// This is a syntax subset, not a Rust type/effect or capability checker.
 ///
 /// ```
 /// use js_tooling::{Expr, ModuleBuilder, Stmt};
@@ -405,10 +470,20 @@ impl GeneratedModule {
 pub struct ModuleBuilder {
     owner: Arc<()>,
     next: usize,
+    imports: Vec<NamedImport>,
 }
 impl ModuleBuilder {
     pub fn new() -> Self {
         Self::default()
+    }
+    /// Register an already-admitted schema label as literal data. This does
+    /// not validate a host schema or authorize a read; the trusted caller does.
+    /// Labels need not be JavaScript identifiers and never become source text.
+    pub fn admit_schema_field(&self, label: impl Into<String>) -> SchemaField {
+        SchemaField {
+            owner: self.owner.clone(),
+            name: label.into(),
+        }
     }
     pub fn symbol(&mut self, hint: &str) -> Result<Symbol, BuildError> {
         valid_name(hint)?;
@@ -419,6 +494,72 @@ impl ModuleBuilder {
             id,
             name: format!("$s{id}_{hint}"),
         })
+    }
+    /// Bind a named ESM export to a fresh immutable, module-owned local.
+    /// Export names use the same restricted IdentifierName policy as exports,
+    /// including keywords. The specifier is literal data, never source text.
+    /// All imports are module-visible before the body, in registration order.
+    /// This does not resolve/authorize/evaluate modules or establish imported
+    /// signatures, purity, deep immutability, or capability/effect policy. ESM
+    /// bindings remain live; direct writes/rebinding through this symbol are
+    /// rejected, but alias/object effects are not analyzed here.
+    pub fn import_named(
+        &mut self,
+        specifier: &str,
+        exported_name: &str,
+        local_hint: &str,
+    ) -> Result<Symbol, BuildError> {
+        validate_export_name(exported_name)?;
+        let local = self.symbol(local_hint)?;
+        self.imports.push(NamedImport {
+            specifier: specifier.into(),
+            exported: exported_name.into(),
+            local: local.clone(),
+        });
+        Ok(local)
+    }
+    /// Import one named binding from a relative ES module, as a fresh local
+    /// symbol bound for the whole module. The specifier must be a relative
+    /// `./` or `../` path to a `.mjs`/`.js` file using only ASCII letters,
+    /// digits, `_`, `-`, `.` and `/` segments. Each (specifier, name) pair is
+    /// imported at most once.
+    ///
+    /// ```
+    /// use js_tooling::{Expr, ModuleBuilder, Stmt};
+    /// let mut module = ModuleBuilder::new();
+    /// let tick = module.import("./host.mjs", "tick", "host")?;
+    /// let run = module.symbol("run")?;
+    /// let output = module.finish(
+    ///     vec![Stmt::function(&run, vec![], vec![Stmt::return_(Expr::call(Expr::local(&tick), vec![]))])],
+    ///     vec![("run".into(), run)],
+    /// )?;
+    /// assert!(output.source().starts_with("import { tick as $s0_host } from \"./host.mjs\";"));
+    /// # Ok::<(), js_tooling::BuildError>(())
+    /// ```
+    pub fn import(
+        &mut self,
+        specifier: &str,
+        imported: &str,
+        hint: &str,
+    ) -> Result<Symbol, BuildError> {
+        validate_specifier(specifier)?;
+        validate_export_name(imported)?;
+        if self
+            .imports
+            .iter()
+            .any(|import| import.specifier == specifier && import.exported == imported)
+        {
+            return Err(BuildError::DuplicateImport(format!(
+                "{specifier}#{imported}"
+            )));
+        }
+        let symbol = self.symbol(hint)?;
+        self.imports.push(NamedImport {
+            specifier: specifier.into(),
+            exported: imported.into(),
+            local: symbol.clone(),
+        });
+        Ok(symbol)
     }
     /// Mint an opaque unbound index token; only checked_index may bind it.
     pub fn numeric_index(&mut self, hint: &str) -> Result<NumericIndex, BuildError> {
@@ -438,9 +579,13 @@ impl ModuleBuilder {
             expected: BTreeMap::new(),
             globals: BTreeSet::new(),
             mutable: BTreeSet::new(),
+            imported: self.imports.iter().map(|import| import.local.id).collect(),
             loop_depth: 0,
         };
         let mut visible = BTreeSet::new();
+        for import in &self.imports {
+            validator.bind(&import.local, &mut visible)?;
+        }
         validator.statements(&body, &mut visible, false)?;
         let mut names = BTreeSet::new();
         for (name, symbol) in &exports {
@@ -453,6 +598,44 @@ impl ModuleBuilder {
         let allocator = Allocator::default();
         let ast = AstBuilder::new(&allocator);
         let mut statements = lower_statements(&body, &ast);
+        // Leave the zero-import construction path and all symbol allocation
+        // unchanged. Imports themselves are native owned Oxc declarations.
+        if !self.imports.is_empty() {
+            let mut prefixed = ArenaVec::new_in(&ast);
+            for import in &self.imports {
+                let specifier = ImportDeclarationSpecifier::new_import_specifier(
+                    SPAN,
+                    ModuleExportName::new_identifier_name(
+                        SPAN,
+                        Ident::from_str_in(&import.exported, &ast),
+                        &ast,
+                    ),
+                    BindingIdentifier::new(
+                        SPAN,
+                        Ident::from_str_in(&import.local.name, &ast),
+                        &ast,
+                    ),
+                    ImportOrExportKind::Value,
+                    &ast,
+                );
+                prefixed.push(Statement::new_import_declaration(
+                    SPAN,
+                    Some(ArenaVec::from_array_in([specifier], &ast)),
+                    StringLiteral::new(
+                        SPAN,
+                        oxc::str::JSStr::from_str_in(&import.specifier, &ast),
+                        None,
+                        &ast,
+                    ),
+                    None,
+                    None,
+                    ImportOrExportKind::Value,
+                    &ast,
+                ));
+            }
+            prefixed.extend(statements);
+            statements = prefixed;
+        }
         for (name, symbol) in &exports {
             let specifier = ExportSpecifier::new(
                 SPAN,
@@ -510,6 +693,37 @@ pub fn validate_export_name(name: &str) -> Result<(), BuildError> {
     } else {
         Err(BuildError::InvalidName(name.into()))
     }
+}
+
+/// Relative `.mjs`/`.js` module paths only: no bare packages, URLs, queries,
+/// escapes, quotes, empty or `.`-only file names, or backslashes.
+fn validate_specifier(specifier: &str) -> Result<(), BuildError> {
+    let invalid = || BuildError::InvalidSpecifier(specifier.into());
+    let rest = specifier
+        .strip_prefix("./")
+        .or_else(|| specifier.strip_prefix("../"))
+        .ok_or_else(invalid)?;
+    let mut segments: Vec<&str> = rest.split('/').collect();
+    let file = segments.pop().ok_or_else(invalid)?;
+    let stem = file
+        .strip_suffix(".mjs")
+        .or_else(|| file.strip_suffix(".js"))
+        .ok_or_else(invalid)?;
+    let plain = |segment: &str| {
+        !segment.is_empty()
+            && segment
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    };
+    if !plain(stem) || stem.chars().all(|c| c == '.') {
+        return Err(invalid());
+    }
+    for segment in segments {
+        if segment != ".." && (!plain(segment) || segment.chars().all(|c| c == '.')) {
+            return Err(invalid());
+        }
+    }
+    Ok(())
 }
 
 fn valid_name(name: &str) -> Result<(), BuildError> {
@@ -653,12 +867,35 @@ fn checked_byte_index_statements(index: &NumericIndex, slice: &Symbol, source: E
     ]
 }
 
+fn checked_wire_array_read_statements(
+    destination: &Symbol,
+    array: &Symbol,
+    index: &Symbol,
+) -> [Stmt; 2] {
+    [
+        Stmt::if_else(
+            Expr::binary(
+                Binary::GreaterEqual,
+                Expr::local(index),
+                Expr::byte_slice_length(array),
+            ),
+            vec![Stmt::rust_panic()],
+            vec![],
+        ),
+        Stmt::constant(
+            destination,
+            Expr(ExprKind::IndexedRead(array.clone(), index.clone())),
+        ),
+    ]
+}
+
 struct Validator<'a> {
     owner: &'a Arc<()>,
     bound: BTreeSet<usize>,
     expected: BTreeMap<String, usize>,
     globals: BTreeSet<String>,
     mutable: BTreeSet<usize>,
+    imported: BTreeSet<usize>,
     loop_depth: usize,
 }
 impl Validator<'_> {
@@ -704,9 +941,15 @@ impl Validator<'_> {
                 Ok(())
             }
             ExprKind::RecordField(record, _) => self.expr(record, visible),
+            ExprKind::SchemaFieldRead(object, field) => {
+                if !Arc::ptr_eq(self.owner, &field.owner) {
+                    return Err(BuildError::ForeignSchemaField);
+                }
+                self.reference(object, visible)
+            }
             ExprKind::IndexedRead(array, index) => {
                 self.reference(array, visible)?;
-                self.reference(&index.0, visible)
+                self.reference(index, visible)
             }
             ExprKind::IndexValue(index) => self.reference(&index.0, visible),
             ExprKind::ByteSliceLength(slice) => self.reference(slice, visible),
@@ -731,6 +974,7 @@ impl Validator<'_> {
                 Ok(())
             }
             ExprKind::Unit
+            | ExprKind::Null
             | ExprKind::Number(_)
             | ExprKind::BigInt(_)
             | ExprKind::Bool(_)
@@ -780,8 +1024,25 @@ impl Validator<'_> {
                         in_function,
                     )?;
                 }
+                StmtKind::CheckedWireArrayRead(destination, array, index) => {
+                    for operand in [array, index] {
+                        self.owned(operand)?;
+                        if self.mutable.contains(&operand.id) || self.imported.contains(&operand.id)
+                        {
+                            return Err(BuildError::UncapturedWireOperand(operand.name.clone()));
+                        }
+                    }
+                    self.statements(
+                        &checked_wire_array_read_statements(destination, array, index),
+                        visible,
+                        in_function,
+                    )?;
+                }
                 StmtKind::IndexedWrite(array, index, value) => {
                     self.reference(array, visible)?;
+                    if self.imported.contains(&array.id) {
+                        return Err(BuildError::ImmutableAssignment(array.name.clone()));
+                    }
                     self.reference(&index.0, visible)?;
                     self.expr(value, visible)?;
                 }
@@ -825,12 +1086,28 @@ impl Validator<'_> {
                 }
                 StmtKind::RecordWrite(record, _, value) => {
                     self.reference(record, visible)?;
+                    if self.imported.contains(&record.id) {
+                        return Err(BuildError::ImmutableAssignment(record.name.clone()));
+                    }
                     self.expr(value, visible)?;
                 }
                 StmtKind::While(test, body) => {
                     self.expr(test, visible)?;
                     self.loop_depth += 1;
                     self.statements(body, &mut visible.clone(), in_function)?;
+                    self.loop_depth -= 1;
+                }
+                StmtKind::ForEachIndex(array, index, body) => {
+                    self.reference(array, visible)?;
+                    let mut inner = visible.clone();
+                    self.bind(&index.0, &mut inner)?;
+                    // Condition and the two update references; the controlled
+                    // update is not a user-visible mutable binding capability.
+                    for _ in 0..3 {
+                        self.reference(&index.0, &inner)?;
+                    }
+                    self.loop_depth += 1;
+                    self.statements(body, &mut inner, in_function)?;
                     self.loop_depth -= 1;
                 }
                 StmtKind::Continue => {
@@ -893,10 +1170,22 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
             false,
             ast,
         ),
+        ExprKind::SchemaFieldRead(object, field) => Expression::new_computed_member_expression(
+            SPAN,
+            lower_expr(&Expr::local(object), ast),
+            Expression::new_string_literal(
+                SPAN,
+                oxc::str::JSStr::from_str_in(&field.name, ast),
+                None,
+                ast,
+            ),
+            false,
+            ast,
+        ),
         ExprKind::IndexedRead(array, index) => Expression::new_computed_member_expression(
             SPAN,
             lower_expr(&Expr::local(array), ast),
-            lower_expr(&Expr::local(&index.0), ast),
+            lower_expr(&Expr::local(index), ast),
             false,
             ast,
         ),
@@ -944,6 +1233,7 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
             ),
             ast,
         ),
+        ExprKind::Null => Expression::new_null_literal(SPAN, ast),
         ExprKind::Unit => Expression::new_unary_expression(
             SPAN,
             oxc::syntax::operator::UnaryOperator::Void,
@@ -1037,6 +1327,12 @@ fn lower_statements<'a>(body: &[Stmt], ast: &AstBuilder<'a>) -> ArenaVec<'a, Sta
                     ast,
                 ));
             }
+            StmtKind::CheckedWireArrayRead(destination, array, index) => {
+                statements.extend(lower_statements(
+                    &checked_wire_array_read_statements(destination, array, index),
+                    ast,
+                ));
+            }
             _ => statements.push(lower_statement(stmt, ast)),
         }
     }
@@ -1046,7 +1342,8 @@ fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
     match &stmt.0 {
         StmtKind::FunctionGroup(_)
         | StmtKind::CheckedIndex(..)
-        | StmtKind::CheckedByteIndex(..) => {
+        | StmtKind::CheckedByteIndex(..)
+        | StmtKind::CheckedWireArrayRead(..) => {
             unreachable!("statement expansions are flattened before lowering")
         }
         StmtKind::CheckUnsigned(value, admission) => lower_check_unsigned(value, *admission, ast),
@@ -1127,6 +1424,42 @@ fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
             Statement::new_block_statement(SPAN, lower_statements(body, ast), ast),
             ast,
         ),
+        StmtKind::ForEachIndex(array, index, body) => {
+            let Statement::VariableDeclaration(initial) = lower_statement(
+                &Stmt::mutable(&index.0, Expr::number(0).expect("exact zero")),
+                ast,
+            ) else {
+                unreachable!("controlled index initializer")
+            };
+            let Statement::ExpressionStatement(update) = lower_statement(
+                &Stmt::assign(
+                    &index.0,
+                    Expr::binary(
+                        Binary::Add,
+                        Expr::local(&index.0),
+                        Expr::number(1).expect("exact one"),
+                    ),
+                ),
+                ast,
+            ) else {
+                unreachable!("controlled index update")
+            };
+            Statement::new_for_statement(
+                SPAN,
+                Some(ForStatementInit::VariableDeclaration(initial)),
+                Some(lower_expr(
+                    &Expr::binary(
+                        Binary::Less,
+                        Expr::local(&index.0),
+                        Expr::byte_slice_length(array),
+                    ),
+                    ast,
+                )),
+                Some(update.unbox().expression),
+                Statement::new_block_statement(SPAN, lower_statements(body, ast), ast),
+                ast,
+            )
+        }
         StmtKind::Continue => Statement::new_continue_statement(SPAN, None, ast),
         StmtKind::Const(symbol, expr) | StmtKind::Mutable(symbol, expr) => {
             Statement::new_variable_declaration(

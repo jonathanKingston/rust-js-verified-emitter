@@ -13,8 +13,8 @@ use oxc::{ast, span, syntax};
 
 mod builders;
 pub use builders::{
-    Binary, BuildError, Expr, GeneratedModule, MAX_SAFE_INTEGER, ModuleBuilder, NumericIndex, Stmt,
-    Symbol, validate_export_name,
+    Binary, BuildError, Expr, GeneratedModule, MAX_SAFE_INTEGER, ModuleBuilder, NumericIndex,
+    SchemaField, Stmt, Symbol, validate_export_name,
 };
 use oxc::{
     allocator::Allocator,
