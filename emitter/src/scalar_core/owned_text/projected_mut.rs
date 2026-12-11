@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 pub(crate) mod change_click;
+pub(crate) mod edits;
 pub(crate) mod hash_change;
 pub(crate) mod schedule;
 pub(crate) mod submit;
