@@ -202,6 +202,7 @@ pub(crate) fn lower_hosted(
                 planner_roots,
                 &mixed,
                 &records.wire_records,
+                crate::llbc_storage_plan::FieldTypes::shared(&records),
             )?
         };
         records.storage_plans = plan
