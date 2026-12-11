@@ -295,7 +295,8 @@ pub(crate) fn lower_raw(
     let slice_plan = byte_slices::Plan::build(&body, &decl.body, &records.byte_intrinsics)?;
     let vector_appends = vector_appends::Sites::bind(&body.body, storage_plan)?;
     let vector_loans = vectors::length::Plan::build(&body, &decl.body, records, &vector_appends)?;
-    let text_views = owned_text::view::Plan::build(&body, &decl.body, records)?;
+    let text_views =
+        owned_text::view::Plan::build(&body, &decl.body, records, &vector_loans.index)?;
     let mut locals = BTreeMap::new();
     for local in &body.locals.locals {
         if locals
@@ -349,7 +350,14 @@ pub(crate) fn lower_raw(
         return Err("source references require a plan for this declaration".into());
     }
     if storage_plan.is_some() {
-        scan_with_vector_appends(&body.body, records, &option_drops, true, &vector_appends, Some(&vector_loans.index))?;
+        scan_with_vector_appends(
+            &body.body,
+            records,
+            &option_drops,
+            true,
+            &vector_appends,
+            Some(&vector_loans.index),
+        )?;
     } else if records.shared_profile.is_none() {
         scan(&body.body)?;
     } else {
@@ -1708,7 +1716,14 @@ pub(crate) fn scan_with(
     storage: bool,
     wire_index: Option<&vectors::index::Plan>,
 ) -> Result<()> {
-    scan_with_vector_appends(block, records, option_drops, storage, &Default::default(), wire_index)
+    scan_with_vector_appends(
+        block,
+        records,
+        option_drops,
+        storage,
+        &Default::default(),
+        wire_index,
+    )
 }
 
 pub(crate) fn scan_with_vector_appends(
@@ -1719,7 +1734,15 @@ pub(crate) fn scan_with_vector_appends(
     appends: &vector_appends::Sites<'_>,
     wire_index: Option<&vectors::index::Plan>,
 ) -> Result<()> {
-    scan_at(block, 0, records, option_drops, storage, appends, wire_index)
+    scan_at(
+        block,
+        0,
+        records,
+        option_drops,
+        storage,
+        appends,
+        wire_index,
+    )
 }
 fn scan_at(
     block: &l::Block,
@@ -1787,7 +1810,15 @@ fn scan_at(
             ) => {}
             l::StatementKind::Switch(switch) => {
                 for branch in &switch.branches {
-                    scan_at(branch, depth, records, option_drops, storage, appends, wire_index)?;
+                    scan_at(
+                        branch,
+                        depth,
+                        records,
+                        option_drops,
+                        storage,
+                        appends,
+                        wire_index,
+                    )?;
                 }
             }
             l::StatementKind::Assign(..) if appends.is_reservation(statement) => {}
@@ -1864,9 +1895,15 @@ fn scan_at(
                     )?;
                 }
             }
-            l::StatementKind::Loop(body) => {
-                scan_at(body, depth + 1, records, option_drops, storage, appends, wire_index)?
-            }
+            l::StatementKind::Loop(body) => scan_at(
+                body,
+                depth + 1,
+                records,
+                option_drops,
+                storage,
+                appends,
+                wire_index,
+            )?,
             l::StatementKind::Break(level) | l::StatementKind::Continue(level) => {
                 if *level >= depth {
                     return Err("loop jump has no target".into());

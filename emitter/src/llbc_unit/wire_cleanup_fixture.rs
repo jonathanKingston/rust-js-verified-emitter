@@ -358,8 +358,17 @@ fn retained_model_glue_is_allocation_only_and_restore_keeps_its_loan_boundary() 
     let l::Body::Structured(body) = serde_json::from_value(restore.body.clone()).unwrap() else {
         panic!("structured restore")
     };
+    // The source loan and view can be checked independently of the occupied
+    // Model catch. Executable lowering still needs that separate witness.
+    let loan = super::vectors::index::check_loans_independently(&body, &restore.body, &records)
+        .expect("exact retained index and element uses");
+    assert!(loan.element_type(15).is_some());
+    assert_eq!(loan.element_type(15), loan.element_type(16));
+    let text = super::owned_text::view::Plan::build(&body, &restore.body, &records, &loan)
+        .expect("exact retained conditional String view");
+    assert!(text.loans.contains(&23));
     assert_eq!(
-        super::vectors::length::Plan::build(&body, &restore.body, &records)
+        super::vectors::length::Plan::build(&body, &restore.body, &records, &Default::default())
             .err()
             .as_deref(),
         Some("wire Vec::len refuses unwind effects")

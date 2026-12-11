@@ -306,7 +306,14 @@ pub(crate) fn lower_hosted(
         let appends = vector_appends::Sites::bind(&body.body, storage)?;
         let planned = storage.is_some();
         let wire_index = vectors::index::Plan::build(&body, &declaration.body, &records)?;
-        scan_with_vector_appends(&body.body, &records, &option_drops, planned, &appends, Some(&wire_index))?;
+        scan_with_vector_appends(
+            &body.body,
+            &records,
+            &option_drops,
+            planned,
+            &appends,
+            Some(&wire_index),
+        )?;
         let mut sites = vec![];
         call_sites(&body.body, &mut sites);
         for call in sites {
@@ -435,8 +442,12 @@ pub(crate) fn lower_hosted(
         let appends = vector_appends::Sites::bind(&body.body, records.storage_plans.get(id))?;
         let vector_loans =
             vectors::length::Plan::build(&body, &declaration.body, &records, &appends)?;
-        let text_views =
-            crate::scalar_core::owned_text::view::Plan::build(&body, &declaration.body, &records)?;
+        let text_views = crate::scalar_core::owned_text::view::Plan::build(
+            &body,
+            &declaration.body,
+            &records,
+            &vector_loans.index,
+        )?;
         for local in &body.locals.locals {
             if text_views.loans.contains(&local.index) {
                 // The view plan checks this ephemeral reference against its

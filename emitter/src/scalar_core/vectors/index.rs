@@ -1,4 +1,5 @@
 //! Pinned Vec Index<usize> admission and nonescaping checked wire loans.
+mod observation;
 use super::{Intrinsics, Result, l, length, vector};
 use crate::scalar_core::{RecordContext, byte_slices, c, local_place_occurrences, wire_views};
 use serde_json::{Value, json};
@@ -408,6 +409,15 @@ impl Plan {
         self.elements.get(&local).copied()
     }
 
+    fn insert(&mut self, result: l::Id, reborrow: l::Id, record: l::Id) -> Result<()> {
+        if self.elements.insert(result, record).is_some()
+            || self.elements.insert(reborrow, record).is_some()
+        {
+            return Err("wire Vec::index repeats an element loan".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn build(
         body: &l::StructuredBody,
         raw: &Value,
@@ -417,7 +427,7 @@ impl Plan {
             .as_u64()
             .unwrap_or(0);
         let mut plan = Self::default();
-        let cleanup = super::super::wire_drop::Cleanup::build(body,raw,records)?;
+        let cleanup = super::super::wire_drop::Cleanup::build(body, raw, records)?;
         each_block(&body.body, |block| {
             for (position, statement) in block.statements.iter().enumerate() {
                 let l::StatementKind::Call(call) = &statement.kind else {
@@ -426,13 +436,16 @@ impl Plan {
                 if !records.vectors.validate_wire_index(call)? {
                     continue;
                 }
-                let (result, reborrow, record) =
-                    check_scope(body, raw, &block.statements, position, call, count, (records,&cleanup))?;
-                if plan.elements.insert(result, record).is_some()
-                    || plan.elements.insert(reborrow, record).is_some()
-                {
-                    return Err("wire Vec::index repeats an element loan".into());
-                }
+                let (result, reborrow, record) = check_scope(
+                    body,
+                    raw,
+                    &block.statements,
+                    position,
+                    call,
+                    count,
+                    (records, &cleanup),
+                )?;
+                plan.insert(result, reborrow, record)?;
             }
             Ok(())
         })?;
@@ -447,7 +460,7 @@ fn check_scope(
     position: usize,
     call: &l::CallStatement,
     count: u64,
-    (records,cleanup): (&RecordContext<'_>,&super::super::wire_drop::Cleanup),
+    (records, cleanup): (&RecordContext<'_>, &super::super::wire_drop::Cleanup),
 ) -> Result<(l::Id, l::Id, l::Id)> {
     // Unlike owned Vec::len, both bounds failure and wire observations can
     // throw. The source may require only inert lifetime ends and resume.
@@ -457,6 +470,18 @@ fn check_scope(
         "wire Vec::index refuses unwind effects",
         cleanup,
     )?;
+    check_element_use(body, raw, statements, position, call, count, records)
+}
+
+fn check_element_use(
+    body: &l::StructuredBody,
+    raw: &Value,
+    statements: &[l::Statement],
+    position: usize,
+    call: &l::CallStatement,
+    count: u64,
+    records: &RecordContext<'_>,
+) -> Result<(l::Id, l::Id, l::Id)> {
     let [l::Operand::Move(receiver), l::Operand::Move(index)] = call.call.args.as_slice() else {
         unreachable!("validated index call")
     };
@@ -538,10 +563,7 @@ fn check_scope(
     {
         return Err(before());
     }
-    let after = || {
-        "wire Vec::index requires one immediate shared element observation without escapes"
-            .to_owned()
-    };
+    let after = || observation::REFUSAL.to_owned();
     let Some(
         [
             l::Statement {
@@ -556,74 +578,82 @@ fn check_scope(
             l::Statement {
                 kind: l::StatementKind::Borrowck(l::Borrowck::FakeRead(inspected)),
             },
-            l::Statement {
-                kind:
-                    l::StatementKind::Assign(observation, l::Rvalue::Use(l::Operand::Copy(field, _), _)),
-            },
-            l::Statement {
-                kind: l::StatementKind::StorageDead(dead_result),
-            },
-            l::Statement {
-                kind: l::StatementKind::StorageDead(dead_reborrow),
-            },
         ],
-    ) = statements.get(position + 1..position + 8)
+    ) = statements.get(position + 1..position + 5)
     else {
         return Err(after());
     };
     let alias = local(reborrow_slot).ok_or_else(after)?;
+    let owner = observation::base(&borrow.place).ok_or_else(after)?;
     let (result_region, element) = shared(call.dest.ty.get()).ok_or_else(after)?;
     let l::Type::Adt(record) = element else {
         return Err(after());
     };
-    // The intermediate reborrow captures the same host element identity.
     let l::PlaceKind::Projection(source, l::Projection::Deref) = &reborrow.place.kind else {
-        return Err(after());
-    };
-    let l::PlaceKind::Projection(projected, l::Projection::Field(None, _)) = &field.kind else {
-        return Err(after());
-    };
-    let l::PlaceKind::Projection(field_base, l::Projection::Deref) = &projected.kind else {
         return Err(after());
     };
     wire_views::check_borrow(reborrow)?;
     if [loan, idx, *live_word, result, alias]
         .into_iter()
         .any(|id| id <= body.locals.arg_count)
-        || BTreeSet::from([loan, idx, *live_word, result, alias]).len() != 5
+        || BTreeSet::from([owner, loan, idx, *live_word, result, alias]).len() != 6
         || *dead_index != idx
         || *dead_loan != loan
-        || *dead_result != result
-        || *dead_reborrow != alias
         || local(source) != Some(result)
         || local(inspected) != Some(alias)
-        || local(field_base) != Some(alias)
-        || local(observation).is_none()
         || !local_type(result).is_some_and(|t| same_ref(t, call.dest.ty.get()))
         || !local_type(alias).is_some_and(|t| same_ref(t, reborrow_slot.ty.get()))
         || !same_ref(source.ty.get(), call.dest.ty.get())
         || !same_ref(inspected.ty.get(), reborrow_slot.ty.get())
-        || !same_ref(field_base.ty.get(), reborrow_slot.ty.get())
         || !wire_views::body_region(result_region, count)
         || !shared(reborrow_slot.ty.get()).is_some_and(|(r, t)| {
             wire_views::body_region(r, count) && wire_views::same_record(t, element)
         })
-        || !wire_views::same_record(projected.ty.get(), element)
-        || !matches!(
-            super::super::ty(field.ty.get()),
-            Ok(c::Type::UInt(c::UInt::U32) | c::Type::Bool)
-        )
-        || [
-            (loan, 2),
-            (idx, 2),
-            (*live_word, 2),
-            (result, 2),
-            (alias, 3),
-        ]
-        .into_iter()
-        .any(|(id, expected)| local_place_occurrences(raw, id) != expected)
+        || [(loan, 2), (idx, 2), (*live_word, 2), (result, 2)]
+            .into_iter()
+            .any(|(id, expected)| local_place_occurrences(raw, id) != expected)
     {
         return Err(after());
     }
+    observation::Observation {
+        owner,
+        result,
+        reference: reborrow_slot,
+        element,
+        records,
+    }
+    .validate(&statements[position + 5..], raw)?;
     Ok((result, alias, record.id))
+}
+
+#[cfg(test)]
+pub(crate) fn check_loans_independently(
+    body: &l::StructuredBody,
+    raw: &Value,
+    records: &RecordContext<'_>,
+) -> Result<Plan> {
+    let count = raw["Structured"]["bound_body_regions"]
+        .as_u64()
+        .ok_or("missing original body regions")?;
+    let mut plan = Plan::default();
+    each_block(&body.body, |block| {
+        for (position, statement) in block.statements.iter().enumerate() {
+            if let l::StatementKind::Call(call) = &statement.kind
+                && records.vectors.validate_wire_index(call)?
+            {
+                let (result, reborrow, record) = check_element_use(
+                    body,
+                    raw,
+                    &block.statements,
+                    position,
+                    call,
+                    count,
+                    records,
+                )?;
+                plan.insert(result, reborrow, record)?;
+            }
+        }
+        Ok(())
+    })?;
+    Ok(plan)
 }

@@ -17,12 +17,17 @@ fn compile(input: &Json, root: &str) -> Result<(CompilationUnit, HostTargets), S
     let manifest = json!({"roots":[root],"exports":[{"name":root,"function":0}],
         "boundary":"checked_rust_scalars"});
     compile_hosted_llbc_wire(
-        &serde_json::to_vec(input).unwrap(), &serde_json::to_vec(&manifest).unwrap(), TABLE,
+        &serde_json::to_vec(input).unwrap(),
+        &serde_json::to_vec(&manifest).unwrap(),
+        TABLE,
     )
 }
 
 fn usize_value(value: u64) -> Value {
-    Value::UInt { ty: UInt::Usize, value }
+    Value::UInt {
+        ty: UInt::Usize,
+        value,
+    }
 }
 
 struct Oracle {
@@ -36,7 +41,10 @@ impl Host for Oracle {
             Type::OptionalWireRecord(record) => {
                 assert!(matches!(arguments, [Value::Str(key)] if key.as_ref() == "fixture-count"));
                 self.trace.push("producer");
-                Ok(Value::OptionalWireRecord { record, token: self.supplied.then_some(11) })
+                Ok(Value::OptionalWireRecord {
+                    record,
+                    token: self.supplied.then_some(11),
+                })
             }
             Type::WireVector(element) => {
                 assert!(matches!(arguments, [Value::WireRecord { token: 11, .. }]));
@@ -56,46 +64,95 @@ impl Host for Oracle {
 fn verify(input: &Json, profile: PointerWidth, stages: &Path, lengths: &[u64]) {
     let (unit, targets) = compile(input, "read_count").unwrap();
     assert_eq!(unit.profile(), profile);
-    let [_, leaf] = unit.functions() else { panic!("closed export and one source leaf") };
-    assert!(matches!(leaf.ir().parameters.as_slice(), [Type::WireRecord(_)]));
-    let ops = leaf.ir().blocks.iter().flat_map(|block| block.instructions.iter());
-    assert_eq!(ops.clone().filter(|i| matches!(i.operation, Operation::WireVectorLength(_))).count(), 1);
-    assert!(ops.clone().all(|i| !matches!(i.operation,
-        Operation::VectorLength(_) | Operation::RecordField { .. } | Operation::RecordSnapshot(_))));
-    let field = targets.wire_fields.iter().find(|target|
-        matches!(unit.host_capabilities()[target.capability.0].result, Type::WireVector(_))
-    ).unwrap();
+    let [_, leaf] = unit.functions() else {
+        panic!("closed export and one source leaf")
+    };
+    assert!(matches!(
+        leaf.ir().parameters.as_slice(),
+        [Type::WireRecord(_)]
+    ));
+    let ops = leaf
+        .ir()
+        .blocks
+        .iter()
+        .flat_map(|block| block.instructions.iter());
+    assert_eq!(
+        ops.clone()
+            .filter(|i| matches!(i.operation, Operation::WireVectorLength(_)))
+            .count(),
+        1
+    );
+    assert!(ops.clone().all(|i| !matches!(
+        i.operation,
+        Operation::VectorLength(_) | Operation::RecordField { .. } | Operation::RecordSnapshot(_)
+    )));
+    let field = targets
+        .wire_fields
+        .iter()
+        .find(|target| {
+            matches!(
+                unit.host_capabilities()[target.capability.0].result,
+                Type::WireVector(_)
+            )
+        })
+        .unwrap();
     assert_eq!(field.field, 1);
-    assert_eq!(ops.filter(|i| matches!(i.operation,
-        Operation::HostCall { capability, .. } if capability == field.capability)).count(), 1);
+    assert_eq!(
+        ops.filter(|i| matches!(i.operation,
+        Operation::HostCall { capability, .. } if capability == field.capability))
+            .count(),
+        1
+    );
 
     let mut storage = unit.record_storage();
     for (index, &length) in lengths.iter().enumerate() {
-        let mut host = Oracle { supplied: index != 0, length: Ok(length), trace: vec![] };
+        let mut host = Oracle {
+            supplied: index != 0,
+            length: Ok(length),
+            trace: vec![],
+        };
         assert_eq!(
             unit.execute_with_host(FunctionId(0), &[], 100, &mut storage, &mut host),
             Ok(usize_value(length)),
         );
-        let expected = if index == 0 { &["producer"][..] } else { &["producer","items","length"][..] };
+        let expected = if index == 0 {
+            &["producer"][..]
+        } else {
+            &["producer", "items", "length"][..]
+        };
         assert_eq!(host.trace, expected);
     }
-    let cause = HostFailure { message:"length failed".into() };
-    let mut host = Oracle { supplied: true, length: Err(cause.clone()), trace: vec![] };
+    let cause = HostFailure {
+        message: "length failed".into(),
+    };
+    let mut host = Oracle {
+        supplied: true,
+        length: Err(cause.clone()),
+        trace: vec![],
+    };
     assert_eq!(
         unit.execute_with_host(FunctionId(0), &[], 100, &mut storage, &mut host),
         Err(ExecutionError::WireObservation(cause)),
     );
     assert_eq!(host.trace, ["producer", "items", "length"]);
 
-    let imports: Vec<_> = targets.wire_imports.iter().map(|import|
-        backend_js::CheckedWireImport {
-            capability: import.capability, specifier: &import.specifier,
+    let imports: Vec<_> = targets
+        .wire_imports
+        .iter()
+        .map(|import| backend_js::CheckedWireImport {
+            capability: import.capability,
+            specifier: &import.specifier,
             exported_name: &import.exported_name,
-        }
-    ).collect();
-    let fields: Vec<_> = targets.wire_fields.iter().map(|field|
-        backend_js::WireFieldTarget { capability: field.capability, field: field.field }
-    ).collect();
+        })
+        .collect();
+    let fields: Vec<_> = targets
+        .wire_fields
+        .iter()
+        .map(|field| backend_js::WireFieldTarget {
+            capability: field.capability,
+            field: field.field,
+        })
+        .collect();
     let module = backend_js::lower_unit_with_wire_targets(&unit, &[], &imports, &fields).unwrap();
     let output = stages.join(format!("closed-{profile:?}.mjs"));
     fs::write(&output, module.source()).unwrap();
@@ -136,16 +193,34 @@ fn verify(input: &Json, profile: PointerWidth, stages: &Path, lengths: &[u64]) {
         fixture = {value:{items:new Array(0xffffffff)}};
         assert.equal(read(), 0xffffffff);
     "#;
-    let result = Command::new("node").args(["--input-type=module", "--eval", controls])
-        .arg(output).arg(serde_json::to_string(lengths).unwrap()).output().unwrap();
-    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let result = Command::new("node")
+        .args(["--input-type=module", "--eval", controls])
+        .arg(output)
+        .arg(serde_json::to_string(lengths).unwrap())
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
 }
 
 fn leaf_body(doc: &mut Json) -> &mut Vec<Json> {
-    let leaf = doc["translated"]["fun_decls"].as_array_mut().unwrap().iter_mut()
-        .find(|item| item["item_meta"]["name"].as_array().and_then(|path| path.last())
-            .is_some_and(|part| part["Ident"][0] == "count")).unwrap();
-    leaf["body"]["Structured"]["body"]["statements"].as_array_mut().unwrap()
+    let leaf = doc["translated"]["fun_decls"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|item| {
+            item["item_meta"]["name"]
+                .as_array()
+                .and_then(|path| path.last())
+                .is_some_and(|part| part["Ident"][0] == "count")
+        })
+        .unwrap();
+    leaf["body"]["Structured"]["body"]["statements"]
+        .as_array_mut()
+        .unwrap()
 }
 
 #[test]
@@ -155,36 +230,58 @@ fn wire_vector_len_uses_the_borrowed_checked_field() {
     let native = Command::new(stage.join("native")).output().unwrap();
     assert!(native.status.success());
     assert!(native.stderr.is_empty());
-    let rows: Vec<u64> = String::from_utf8(native.stdout).unwrap().lines().map(|line| line.parse().unwrap()).collect();
+    let rows: Vec<u64> = String::from_utf8(native.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| line.parse().unwrap())
+        .collect();
     assert_eq!(rows, [0, 0, 1, 2, 17, 127]);
-    for (source, profile) in [("host.llbc", PointerWidth::Bits64),("wasm32.llbc",PointerWidth::Bits32)] {
+    for (source, profile) in [
+        ("host.llbc", PointerWidth::Bits64),
+        ("wasm32.llbc", PointerWidth::Bits32),
+    ] {
         let input: Json = serde_json::from_slice(&fs::read(stage.join(source)).unwrap()).unwrap();
         verify(&input, profile, &stage, &rows);
 
-        assert_eq!(compile(&input, "count").err().as_deref(),
-            Some("record/scalar frontend refuses reference or unsupported type"));
+        assert_eq!(
+            compile(&input, "count").err().as_deref(),
+            Some("record/scalar frontend refuses reference or unsupported type")
+        );
         type Control = (&'static str, fn(&mut Vec<Json>));
         let controls: &[Control] = &[
             ("Vec::len call instantiation mismatch", |body| {
-                let types = body[3]["kind"]["Call"]["call"]["func"]["Regular"]["generics"]["types"].as_array_mut().unwrap();
+                let types = body[3]["kind"]["Call"]["call"]["func"]["Regular"]["generics"]["types"]
+                    .as_array_mut()
+                    .unwrap();
                 types[1] = types[0].clone();
             }),
-            ("wire Vec field requires one direct shared record loan", |body| {
-                body[2]["kind"]["Assign"][1]["Ref"]["place"]["kind"]["Projection"][0]["kind"]["Projection"][0]["ty"]["Untagged"]["Ref"][0]["Body"] = json!(99999);
-            }),
+            (
+                "wire Vec field requires one direct shared record loan",
+                |body| {
+                    body[2]["kind"]["Assign"][1]["Ref"]["place"]["kind"]["Projection"][0]["kind"]
+                        ["Projection"][0]["ty"]["Untagged"]["Ref"][0]["Body"] = json!(99999);
+                },
+            ),
             ("Vec loan requires unit pointer metadata", |body| {
-                body[2]["kind"]["Assign"][1]["Ref"].as_object_mut().unwrap().remove("ptr_metadata");
+                body[2]["kind"]["Assign"][1]["Ref"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("ptr_metadata");
             }),
-            ("Vec loan escapes or is not consumed exactly once", |body| { body.remove(4); }),
+            ("Vec loan escapes or is not consumed exactly once", |body| {
+                body.remove(4);
+            }),
             ("wire Vec::len requires a local result", |body| {
                 body[3]["kind"]["Call"]["dest"]["kind"] =
                     body[2]["kind"]["Assign"][1]["Ref"]["place"]["kind"].clone();
             }),
             ("wire Vec::len refuses unwind effects", |body| {
-                body[3]["kind"]["Call"]["on_unwind"]["statements"][0]["kind"] = json!("UndefinedBehavior");
+                body[3]["kind"]["Call"]["on_unwind"]["statements"][0]["kind"] =
+                    json!("UndefinedBehavior");
             }),
             ("LLBC projected field type mismatch", |body| {
-                body[2]["kind"]["Assign"][1]["Ref"]["place"]["kind"]["Projection"][1]["Field"][1] = json!(0);
+                body[2]["kind"]["Assign"][1]["Ref"]["place"]["kind"]["Projection"][1]["Field"][1] =
+                    json!(0);
             }),
             ("wire use requires a live owner or shared loan", |body| {
                 let dead = body.remove(5);
@@ -195,7 +292,10 @@ fn wire_vector_len_uses_the_borrowed_checked_field() {
             let mut changed = input.clone();
             change(leaf_body(&mut changed));
             assert_ne!(changed, input);
-            assert_eq!(compile(&changed, "read_count").err().as_deref(), Some(*expected));
+            assert_eq!(
+                compile(&changed, "read_count").err().as_deref(),
+                Some(*expected)
+            );
         }
     }
 }
@@ -210,10 +310,18 @@ fn unchanged_restore_retains_its_live_model_cleanup() {
     assert!(!source.has_errors);
     assert_eq!(source.charon_version, "0.1.336");
     assert_eq!(source.translated.preset, "Aeneas");
-    let snapshot = source.translated.type_decls.iter().flatten()
+    let snapshot = source
+        .translated
+        .type_decls
+        .iter()
+        .flatten()
         .find(|decl| decl.item_meta.name.last().and_then(l::PathPart::ident) == Some("Snapshot"))
         .expect("unchanged TodoMVC Snapshot");
-    let restore = source.translated.fun_decls.iter().flatten()
+    let restore = source
+        .translated
+        .fun_decls
+        .iter()
+        .flatten()
         .find(|decl| decl.item_meta.name.last().and_then(l::PathPart::ident) == Some("restore"))
         .expect("unchanged TodoMVC restore");
     let l::Body::Structured(body) = serde_json::from_value(restore.body.clone()).unwrap() else {
@@ -226,7 +334,9 @@ fn unchanged_restore_retains_its_live_model_cleanup() {
         ..super::RecordContext::default()
     };
     assert_eq!(
-        super::vectors::length::Plan::build(&body, &restore.body, &records).err().as_deref(),
+        super::vectors::length::Plan::build(&body, &restore.body, &records, &Default::default())
+            .err()
+            .as_deref(),
         Some("wire Vec::len refuses unwind effects"),
     );
 }

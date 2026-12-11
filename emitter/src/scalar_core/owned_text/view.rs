@@ -2,7 +2,9 @@
 pub(crate) mod method;
 mod window;
 use super::{Intrinsics, Result, adt, l, parameters, signature, tag};
-use crate::scalar_core::{RecordContext, local_place_occurrences, promoted_str, wire_views};
+use crate::scalar_core::{
+    RecordContext, local_place_occurrences, promoted_str, vectors, wire_views,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -84,7 +86,11 @@ impl Intrinsics {
     }
 }
 
-pub(super) fn owner(borrow: &l::Borrow, records: &RecordContext<'_>) -> Result<l::Id> {
+fn owner(
+    borrow: &l::Borrow,
+    records: &RecordContext<'_>,
+    indexed: &vectors::index::Plan,
+) -> Result<l::Id> {
     if !matches!(borrow.kind, l::BorrowKind::Shared)
         || !records.owned_text.is_string(borrow.place.ty.get())
     {
@@ -103,25 +109,24 @@ pub(super) fn owner(borrow: &l::Borrow, records: &RecordContext<'_>) -> Result<l
     }
     match &borrow.place.kind {
         l::PlaceKind::Local(id) => Ok(*id),
-        l::PlaceKind::Projection(base, l::Projection::Field(None, _))
-            if records.is_wire(base.ty.get()) =>
-        {
-            match &base.kind {
-                l::PlaceKind::Local(id) => Ok(*id),
-                l::PlaceKind::Projection(loan, l::Projection::Deref) => {
-                    let l::PlaceKind::Local(id) = loan.kind else {
-                        return Err("String view requires a checked wire loan".into());
-                    };
-                    if !matches!(loan.ty.get(),l::Type::Ref(_,inner,l::Mutability::Shared)
-                        if wire_views::same_record(inner.get(),base.ty.get()))
-                    {
-                        return Err("String view requires a checked wire loan".into());
-                    }
-                    Ok(id)
+        l::PlaceKind::Projection(base, l::Projection::Field(None, _)) => match &base.kind {
+            l::PlaceKind::Local(id) if records.is_wire(base.ty.get()) => Ok(*id),
+            l::PlaceKind::Projection(loan, l::Projection::Deref) => {
+                let l::PlaceKind::Local(id) = loan.kind else {
+                    return Err("String view requires a checked wire loan".into());
+                };
+                let indexed_origin = matches!(base.ty.get(), l::Type::Adt(adt)
+                        if indexed.element_type(id) == Some(adt.id));
+                if !(records.is_wire(base.ty.get()) || indexed_origin)
+                    || !matches!(loan.ty.get(),l::Type::Ref(_,inner,l::Mutability::Shared)
+                            if wire_views::same_record(inner.get(),base.ty.get()))
+                {
+                    return Err("String view requires a checked wire loan".into());
                 }
-                _ => Err("String view requires a direct checked wire field".into()),
+                Ok(id)
             }
-        }
+            _ => Err("String view requires a direct checked wire field".into()),
+        },
         _ => Err("String view requires a local String or direct checked wire field".into()),
     }
 }
@@ -147,6 +152,7 @@ impl Plan {
         body: &l::StructuredBody,
         raw: &Value,
         records: &RecordContext<'_>,
+        indexed: &vectors::index::Plan,
     ) -> Result<Self> {
         let bound = raw["Structured"]["bound_body_regions"]
             .as_u64()
@@ -155,6 +161,7 @@ impl Plan {
             body,
             raw,
             records,
+            indexed,
             bound,
             plan: Self::default(),
         };
@@ -167,6 +174,7 @@ struct Analyzer<'a, 'source> {
     body: &'a l::StructuredBody,
     raw: &'a Value,
     records: &'a RecordContext<'source>,
+    indexed: &'a vectors::index::Plan,
     bound: u64,
     plan: Plan,
 }
@@ -227,7 +235,7 @@ impl Analyzer<'_, '_> {
         dest: &l::Place,
         borrow: &l::Borrow,
     ) -> Result<()> {
-        let owner = owner(borrow, self.records)?;
+        let owner = owner(borrow, self.records, self.indexed)?;
         let receiver = self.fresh_ref(dest, &statements[..index])?;
         if owner == receiver
             || !matches!(shared_ref(dest.ty.get()), Some((_, adt)) if matches!(borrow.place.ty.get(), l::Type::Adt(source) if adt == source))
