@@ -61,6 +61,8 @@ time (
     lean -DwarningAsError=true --root=proof -o "$staged/CoreRecords.olean" proof/CoreRecords.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreRecordStorage.olean" proof/CoreRecordStorage.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
+        lean -DwarningAsError=true --root=proof proof/LlbcProjectedRecord.lean
+    LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof -o "$staged/CoreStorageEffects.olean" proof/CoreStorageEffects.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof -o "$staged/CoreRecordPaths.olean" proof/CoreRecordPaths.lean
@@ -148,6 +150,9 @@ time (
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/disjoint-loans.llbc" \
         -- --crate-name=llbc_disjoint_loans_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_disjoint_loans_fixture.rs
     rustc --edition=2024 -C overflow-checks=on tools/llbc_disjoint_loans_native.rs -o "$staged/disjoint-loans-native"
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/nested-loans.llbc" \
+        -- --crate-name=llbc_nested_loans_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_nested_loans_fixture.rs
+    rustc --edition=2024 -C overflow-checks=on tools/llbc_nested_loans_native.rs -o "$staged/nested-loans-native"
     cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter"
     node tools/verify_llbc_vector_length.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/scalar-unit-check" "$staged/vector-length-host.llbc" "$staged/vector-length-native" "$staged"
@@ -164,6 +169,10 @@ time (
     node tools/verify_llbc_disjoint_loans.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/examples/disjoint-loans-reference" "$staged/disjoint-loans.llbc" \
         "$staged/disjoint-loans-native" "$staged"
+    cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" --example nested-loans-reference
+    node tools/verify_llbc_nested_loans.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/examples/nested-loans-reference" "$staged/nested-loans.llbc" \
+        "$staged/nested-loans-native" "$staged"
     cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" --example primitive-host-reference
     cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" --example wire-view-reference
     node tools/verify_llbc_wire_views.mjs "$app/target/emitter/debug/scalar-unit-emit" \
