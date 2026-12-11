@@ -80,4 +80,39 @@ theorem decodeVector_refuses_width {α : Type} (element : VectorElement) (decode
 #print axioms decodeVector_refuses_width
 #print axioms decodeVector_roundtrip
 #print axioms decodeVector_sound
+
+private def lookupEnum {α : Type} (tag : U32) : List (U32 × α) → Option α
+  | [] => none
+  | (key, value) :: rest => if tag = key then some value else lookupEnum tag rest
+
+def decodeEnum {α : Type} (layout : Nat) (table : List (U32 × α)) : Value → Option α
+  | .enumeration actual tag => if actual = layout then lookupEnum tag table else none
+  | _ => none
+
+private theorem lookupEnum_sound {α : Type} (tag : U32) (table : List (U32 × α))
+    (item : α) (decoded : lookupEnum tag table = some item) :
+    (tag, item) ∈ table := by
+  induction table with
+  | nil => simp [lookupEnum] at decoded
+  | cons row rest ih =>
+    rcases row with ⟨key, value⟩
+    by_cases exactTag : tag = key
+    · subst key
+      simp [lookupEnum] at decoded
+      subst item
+      exact List.mem_cons_self
+    · exact List.mem_cons_of_mem _ (ih (by simpa [lookupEnum, exactTag] using decoded))
+
+theorem decodeEnum_sound {α : Type} (layout : Nat) (table : List (U32 × α)) (encode : α → Value)
+    (observations : ∀ row ∈ table, encode row.2 = .enumeration layout row.1)
+    (value : Value) (item : α) (decoded : decodeEnum layout table value = some item) :
+    encode item = value := by
+  cases value <;> try contradiction
+  case enumeration actual tag =>
+    by_cases exactLayout : actual = layout
+    · subst actual
+      exact observations (tag, item) (lookupEnum_sound tag table item (by simpa [decodeEnum] using decoded))
+    · simp [decodeEnum, exactLayout] at decoded
+
+#print axioms decodeEnum_sound
 end AeneasPrivateDecoders

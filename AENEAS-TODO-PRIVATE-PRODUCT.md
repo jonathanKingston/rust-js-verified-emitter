@@ -40,3 +40,34 @@ The tool records the fresh source and artifact hashes, Lean kernel output,
 public rejection of the private envelope, and native/Core/Oxc observations.
 A typed mutation that returns the old snapshot first passes the byte check
 alone and then fails the source proof.
+
+## Private vector and enum inputs
+
+On closed-call exports, append `--private-vector-parameters` or
+`--private-enum-parameters` after `--private-product-results`. To use
+both decoders, put the vector flag first. These switches use the same private
+envelope and keep the ordinary export signature checks in effect.
+
+The vector decoder checks the exact element layout, the shape and type of each
+element, and the decoded length against the pinned Aeneas `Usize` bound.
+The closed fieldless enum decoder checks the nominal layout and the exact `U32`
+tag observed on each source constructor. The Rust enum fixture includes tags
+above the signed 32-bit maximum. Lean checks the decoder roundtrips and
+soundness, the source and callee equations, and the exact JSON bytes.
+
+    node tools/aeneas_private_decoders.mjs STAGE BUNDLE LEAN EMITTER CHECKER
+
+The replay extracts both Rust fixtures and the unchanged TodoMVC `add`. It
+checks malformed values and mismatched decoder evidence, and checks that
+the normal emitter and checker refuse both private artifacts.
+
+With both decoders enabled, the combined TodoMVC extraction reaches the source
+equality check. The vector append in the emitted program fails at
+`U32.max`, while Aeneas `Vec.push` can succeed there when `Usize.max`
+is wider. The replay retains the failed unconditional source equation and
+separately verifies the callee and JSON equations. A separate theorem checks
+the source equality for the actual program under the explicit premise
+`model.tasks.val.length < U32.max`. The vector-limit fixture proves the
+append agreement below the cap and the disagreement possible at the cap.
+The TodoMVC proof also checks the disagreeing append branch for a full model
+when `Usize.max` is wider. Public `add` still fails product-signature admission.
