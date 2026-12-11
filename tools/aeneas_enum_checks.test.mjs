@@ -29,6 +29,8 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
  const hash=p=>createHash('sha256').update(fs.readFileSync(p)).digest('hex');
  assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),captured.loadedReplay.exporterSha256);
  assert.equal(hash(new URL('./fixtures/aeneas-enum-constructor.rs',import.meta.url)),captured.fixtureSha256);
+ const original=JSON.parse(fs.readFileSync(new URL('./fixtures/aeneas-enum-refusals.json',import.meta.url)));
+ assert.equal(captured.loadedReplay.generatedSourceSha256,original.generatedSourceSha256);
  assert.deepEqual(Object.keys(captured.loadedReplay.cases),Object.keys(captured.cases));
  for(const [label,row]of Object.entries(captured.cases)){
   requireAeneasExporterRejection(row,label,row.reason);
