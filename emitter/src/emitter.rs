@@ -5,6 +5,7 @@ use crate::option_bindings::{NONE_TAG, NONE_VALUE, PAYLOAD, SOME_PREFIX, SOME_SU
 use crate::scalar_bindings::{
     ADD_ONLY_IMPORT, CHECKED_ADD_IMPORT, CHECKED_U32_ADD, SCALAR_IMPORT, STRICT_EQ, STRICT_NE,
 };
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,6 +18,12 @@ mod numeric_enum;
 
 #[path = "owned.rs"]
 mod owned;
+
+#[path = "payload_enum.rs"]
+mod payload_enum;
+
+#[path = "result.rs"]
+mod result;
 
 #[path = "try_from.rs"]
 mod try_from;
@@ -320,6 +327,7 @@ struct Module {
     records: BTreeMap<Id, TypeDeclaration>,
     globals: BTreeMap<Id, GlobalDeclaration>,
     traits: BTreeMap<Id, TraitDeclaration>,
+    trait_impls: Vec<Value>,
     bindings: Bindings,
 }
 
@@ -359,6 +367,12 @@ pub fn emit(source: Source, bindings: Bindings) -> Result<(String, String)> {
             .into_iter()
             .flatten()
             .map(|d| (d.def_id, d))
+            .collect(),
+        trait_impls: crate_
+            .trait_impls
+            .into_iter()
+            .flatten()
+            .filter(|item| !item.is_null())
             .collect(),
         bindings,
     }
@@ -409,9 +423,10 @@ impl Module {
                     || ty.i32()
                     || ty.f64()
                     || ty.boolean()
+                    || matches!(ty, Type::Adt(adt) if self.is_payload_enum(adt))
                     || (self.bindings.owned_collections && self.owned_type(ty).is_ok()))
                 {
-                    return Err("record fields must be u32, i32, f64 or bool".into());
+                    return Err("record fields must be u32, i32, f64, bool or enums".into());
                 }
                 Ok(identifier(&field.name)?.to_owned())
             })
@@ -756,6 +771,12 @@ impl<'a> FunctionEmitter<'a> {
             }
             PlaceKind::Projection(base, Projection::Field(Some(variant), 0))
                 if !writing
+                    && matches!(base.ty.get(), Type::Adt(flow) if self.module.try_flow(flow)) =>
+            {
+                self.flow_field(base, *variant)
+            }
+            PlaceKind::Projection(base, Projection::Field(Some(variant), 0))
+                if !writing
                     && let Type::Adt(result) = base.ty.get()
                     && self.module.owned_result(result) =>
             {
@@ -765,6 +786,12 @@ impl<'a> FunctionEmitter<'a> {
                     _ => return Err("invalid Result variant projection".into()),
                 };
                 Ok(format!("{}.{key}", self.place(base, false)?))
+            }
+            PlaceKind::Projection(base, Projection::Field(Some(variant), index))
+                if !writing
+                    && matches!(base.ty.get(), Type::Adt(adt) if self.module.is_payload_enum(adt)) =>
+            {
+                self.enum_field(base, *variant, *index)
             }
             PlaceKind::Projection(base, Projection::Field(Some(try_from::OK_TAG), 0))
                 if !writing
@@ -781,6 +808,14 @@ impl<'a> FunctionEmitter<'a> {
                 let Type::Adt(adt) = base.ty.get() else {
                     return Err("fields require a named record".into());
                 };
+                if !writing
+                    && self
+                        .module
+                        .tuple_arity(adt)
+                        .is_ok_and(|arity| *index < arity)
+                {
+                    return Ok(format!("{}[{index}]", self.place(base, false)?));
+                }
                 let fields = self.module.fields(adt)?;
                 let field = fields
                     .get(*index)
@@ -806,7 +841,10 @@ impl<'a> FunctionEmitter<'a> {
                     || ty.i32()
                     || ty.f64()
                     || ty.boolean()
-                    || matches!(ty, Type::Adt(adt) if self.module.u32_variants(adt).is_ok())
+                    || matches!(ty, Type::Adt(adt) if self.module.u32_variants(adt).is_ok()
+                        || self.module.is_payload_enum(adt)
+                        || (!self.module.bindings.owned_collections && self.module.owned_result(adt)))
+                    || (!self.module.bindings.owned_collections && ty.unit())
                     || (self.module.bindings.owned_collections
                         && matches!(ty, Type::Ref(_, base, Mutability::Shared)
                             if base.get().builtin("Str") || self.module.owned_type(base.get()).is_ok())))
@@ -939,7 +977,13 @@ impl<'a> FunctionEmitter<'a> {
                     let ty = base.get();
                     if matches!(borrow.kind, BorrowKind::Shared)
                         && *mutability == Mutability::Shared
-                        && (ty.builtin("Str") || matches!(ty, Type::Array(..)))
+                        && (ty.builtin("Str")
+                            || matches!(ty, Type::Array(..))
+                            || matches!(ty, Type::Adt(adt) if module.is_payload_enum(adt))
+                            // A shared borrow freezes its place, so the value stands in for it.
+                            || ((ty.unsigned("U32") || ty.boolean())
+                                && matches!(&borrow.place.kind, PlaceKind::Projection(base, Projection::Field(Some(_), _))
+                                    if matches!(base.ty.get(), Type::Adt(adt) if module.is_payload_enum(adt)))))
                     {
                         return self.place(&borrow.place, false);
                     }
@@ -995,6 +1039,9 @@ impl<'a> FunctionEmitter<'a> {
                         };
                         Ok(format!("{{ {key}: {value} }}"))
                     }
+                    Aggregate::Adt(adt, Some(variant), None) if module.is_payload_enum(adt) => {
+                        self.enum_value(adt, *variant, target, operands, &values)
+                    }
                     Aggregate::Adt(adt, Some(variant), None) if module.is_result(adt) => {
                         self.enum_result(adt, *variant, target, operands, &values)
                     }
@@ -1028,6 +1075,12 @@ impl<'a> FunctionEmitter<'a> {
                             && target.unit()
                         {
                             return Ok("undefined".into());
+                        }
+                        if module
+                            .tuple_arity(adt)
+                            .is_ok_and(|arity| arity == values.len())
+                        {
+                            return Ok(format!("[{}]", values.join(", ")));
                         }
                         let fields = module.fields(adt)?;
                         if fields.len() != values.len() {
@@ -1198,6 +1251,9 @@ impl<'a> FunctionEmitter<'a> {
         {
             return Ok(code);
         }
+        if let Some(code) = self.try_call(meta, name, call, &args, destination)? {
+            return Ok(code);
+        }
         match (meta.name.as_slice(), name, call.args.as_slice()) {
             ([root, slice, PathPart::Other(_), _], "len", [receiver])
                 if root.ident() == Some("core")
@@ -1259,8 +1315,14 @@ impl<'a> FunctionEmitter<'a> {
                 if self.module.owned_result(adt) {
                     return self.owned_result_switch(switch, place, adt, depth, lines);
                 }
+                if self.module.try_flow(adt) {
+                    return self.flow_switch(switch, place, adt, depth, lines);
+                }
                 if self.module.is_result(adt) {
                     return self.result_switch(switch, place, adt, depth, lines);
+                }
+                if self.module.is_payload_enum(adt) {
+                    return self.payload_enum_switch(switch, place, adt, depth, lines);
                 }
                 return self.enum_switch(switch, place, adt, depth, lines);
             }
@@ -1991,6 +2053,20 @@ impl<'a> FunctionEmitter<'a> {
                     params.push(format!("{arg}: {}", ty.typescript()));
                     continue;
                 }
+                if let Type::Adt(adt) = local.ty.get()
+                    && self.module.is_payload_enum(adt)
+                {
+                    let guard = self.enum_guard(adt)?;
+                    lines.push(format!(
+                        "  if (!{guard}({arg})) throw new TypeError(\"Invalid Rust value\");"
+                    ));
+                    params.push(format!(
+                        "{}: {}",
+                        identifier(local.name.as_deref().unwrap_or(arg))?,
+                        self.module.enum_typescript(adt)?
+                    ));
+                    continue;
+                }
                 let ty = local.ty.get();
                 let (ty, validator, helper) = match (ty.public_type(), ty.scalar_guard()) {
                     (Some(public), Some((validator, helper))) => (public, validator, helper),
@@ -2010,24 +2086,13 @@ impl<'a> FunctionEmitter<'a> {
             } else if self.module.bindings.owned_collections {
                 self.module.owned_type(ret)?.typescript()
             } else if let Type::Adt(adt) = ret {
-                let fields = self.module.fields(adt)?;
-                let record = lookup(&self.module.records, adt.id, "record")?;
-                let RecordKind::Struct(shape) = decode(&record.kind)?;
-                let entries = fields
-                    .iter()
-                    .zip(&shape)
-                    .map(|(name, field)| {
-                        format!(
-                            "{name}: {}",
-                            if field.ty.get().boolean() {
-                                "boolean"
-                            } else {
-                                "number"
-                            }
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                format!("{{ {} }}", entries.join("; "))
+                if self.module.is_payload_enum(adt) {
+                    self.module.enum_typescript(adt)?
+                } else if self.module.owned_result(adt) {
+                    self.module.result_typescript(adt)?
+                } else {
+                    self.module.record_typescript(adt)?
+                }
             } else {
                 return Err("unsupported public result".into());
             };
