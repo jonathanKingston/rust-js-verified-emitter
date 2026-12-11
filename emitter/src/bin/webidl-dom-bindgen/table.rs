@@ -546,7 +546,7 @@ mod tests {
     }
 
     #[test]
-    fn only_unsigned_long_projects_to_u32() -> Result<(), String> {
+    fn only_32_bit_longs_project_to_integers() -> Result<(), String> {
         let idl = Idl::parse(&[(
             "test.idl",
             "interface Element {
@@ -557,9 +557,9 @@ mod tests {
         )])?;
         let bindings = resolve(&idl, ELEMENT, "size", Access::Read, Overrides::NONE)?;
         assert_eq!(bindings[0].result, Rust::U32);
-        for signed_or_wide in ["offset", "total"] {
-            assert!(resolve(&idl, ELEMENT, signed_or_wide, Access::Read, Overrides::NONE).is_err());
-        }
+        let offset = resolve(&idl, ELEMENT, "offset", Access::Read, Overrides::NONE)?;
+        assert_eq!(offset[0].result, Rust::I32);
+        assert!(resolve(&idl, ELEMENT, "total", Access::Read, Overrides::NONE).is_err());
         Ok(())
     }
 
@@ -626,8 +626,9 @@ mod tests {
         assert_eq!(item[0].result, Rust::MaybeElement);
         let javascript = javascript::generate(&idl, &item)?;
         assert!(javascript.contains("putElement"));
-        // Signed integers have no projection yet.
-        assert!(resolve(&idl, list, "offset", Access::Read, Overrides::NONE).is_err());
+        // Signed `long` projects to i32.
+        let offset = resolve(&idl, list, "offset", Access::Read, Overrides::NONE)?;
+        assert_eq!(offset[0].result, Rust::I32);
         Ok(())
     }
 
