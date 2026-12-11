@@ -71,3 +71,59 @@ pub fn read_editing_twice(present: bool, value: u32) -> u32 {
         None => first,
     }
 }
+
+pub fn loop_editing(mut present: bool, value: u32, mut remaining: u32) -> u32 {
+    let mut last = 5;
+    let mut next_value = value;
+    while remaining != 0 {
+        remaining -= 1;
+        let saved = load_editing(present, next_value);
+        match saved {
+            Some(payload) => {
+                last = payload;
+                present = false;
+                continue;
+            }
+            None => {
+                if remaining == 0 {
+                    break;
+                }
+                present = true;
+                next_value = 17;
+            }
+        }
+    }
+    last
+}
+
+pub fn loop_nested(present: bool, value: u32, mut outer: u32) -> u32 {
+    let saved = load_editing(present, value);
+    let mut last = 5;
+    while outer != 0 {
+        outer -= 1;
+        match saved {
+            Some(payload) => {
+                let mut inner = outer;
+                let mut visited = 0u32;
+                while inner != 0 {
+                    visited += 1;
+                    inner -= 1;
+                    if inner == 1 {
+                        break;
+                    }
+                }
+                if visited == 7 {
+                    return 9;
+                }
+                last = payload;
+            }
+            None => {
+                if outer != 0 {
+                    continue;
+                }
+                last = 23;
+            }
+        }
+    }
+    last
+}
