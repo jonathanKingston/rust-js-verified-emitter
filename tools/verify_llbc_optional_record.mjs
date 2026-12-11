@@ -251,3 +251,121 @@ for (const [label, reason, change] of loopControls) {
   assert(!existsSync(output) && !existsSync(join(directory, label + '.d.mts')));
 }
 console.log(`LLBC owned Option<Record> loops: ${rows.length * loopRoots.length} native/Core/Oxc comparisons, reordered arms, and ${loopControls.length} exact refusals`);
+
+const moveRoots = ['relay_read', 'loop_reassign', 'loop_read'];
+const moveManifest = join(directory, 'local-moves.json');
+writeFileSync(moveManifest, JSON.stringify({
+  roots: moveRoots,
+  exports: moveRoots.map((name, index) => ({name, function: index})),
+  boundary: 'checked_rust_scalars',
+}));
+const moveCalls = [
+  ...cases.map(args => ({root:'relay_read', index:0, native:'relay', args})),
+  ...rows.map(args => ({root:'loop_reassign', index:1, native:'reassign', args})),
+];
+const callLines = key => moveCalls.map(call => [call[key], ...call.args].join(' ')).join('\n') + '\n';
+const localNative = spawnSync(native, [], {encoding:'utf8', input:callLines('native')});
+requireProcessSuccess(localNative, 'native private Option moves');
+const localExpected = localNative.stdout.trim().split('\n').map(Number);
+assert.deepEqual(localExpected, [23,23,0,1,maximum,19,maximum,19,19,1,1,1,1]);
+const localCore = spawnSync(check, ['llbc', llbc, moveManifest], {encoding:'utf8', input:callLines('index')});
+requireProcessSuccess(localCore, 'Core private Option moves');
+assert.equal(localCore.stdout, localNative.stdout);
+const moveOutput = join(directory, 'local-moves.mjs');
+requireProcessSuccess(compile(llbc, moveOutput, moveManifest), 'Oxc private Option moves');
+const moveModule = await import(pathToFileURL(moveOutput));
+assert.deepEqual(moveCalls.map(({root, args}) => moveModule[root](...args)), localExpected);
+assert(Object.is(moveModule.relay_read(true, -0), -0));
+assert(Object.is(moveModule.loop_reassign(true, -0, 0), -0));
+assert.deepEqual(readFileSync(join(directory, 'local-moves.d.mts'), 'utf8').split('\n')
+  .filter(line => line.startsWith('export')), [
+  'export function relay_read(p0: boolean, p1: number): number;',
+  'export function loop_reassign(p0: boolean, p1: number, p2: number): number;',
+  'export function loop_read(p0: boolean, p1: number, p2: number): number;',
+]);
+
+function localMoveNodes(document) {
+  const named = (entry, name) => entry?.item_meta.name.at(-1)?.Ident?.[0] === name;
+  const root = document.translated.fun_decls.find(entry => named(entry, 'loop_reassign'));
+  const other = document.translated.type_decls.find(entry => named(entry, 'OtherCount'));
+  const body = root.body.Structured;
+  const loop = body.body.statements.find(statement => statement.kind.Loop).kind.Loop;
+  const match = loop.statements.find(statement => statement.kind.Switch?.data.scrutinee.Discriminant).kind.Switch;
+  const subject = match.data.scrutinee.Discriminant;
+  const some = match.branches[match.data.branches.find(([tag]) => tag.Untagged.kind.Discriminant[1] === 1)[1]].statements;
+  const index = some.findIndex(statement => {
+    const [destination, rvalue] = statement.kind.Assign ?? [];
+    return destination?.kind.Local === subject.kind.Local && rvalue.Use?.[0].Move;
+  });
+  assert(index >= 2, 'missing direct candidate rebinding after the Some move');
+  const [destination, {Use:transfer}] = some[index].kind.Assign;
+  const src = transfer[0].Move;
+  assert.deepEqual(src.ty, subject.ty);
+  const flag = body.locals.locals.find(local => local.index > 0 && local.index <= body.locals.arg_count
+    && local.ty.Untagged.Scalar === 'Bool');
+  assert(flag, 'expected a runtime Boolean in the fresh fixture');
+  return {some, index, destination, src, transfer, other, flag};
+}
+const initializedNone = ({destination}) => ({
+  id:1000001,
+  kind:{Assign:[structuredClone(destination), {Aggregate:[{Adt:[
+    structuredClone(destination.ty.Untagged.Adt), 0, null,
+  ]}, []]}]},
+});
+const liveDestination = 'private Option record move requires a definitely vacant destination';
+const localControls = [
+  ['option-move-copy', 'private Option record assignment requires a direct local Move', ({transfer,src}) => {
+    transfer[0] = {Copy:[src,null]};
+  }],
+  ['option-move-wrong-nominal-payload', 'private Option record move requires the same nominal type', ({src,other}) => {
+    src.ty.Untagged.Adt.generics.types[0].Untagged.Adt.id = other.def_id;
+  }],
+  ['option-move-raw-mode', 'private Option record move requires distinct checked locals', ({transfer}) => {
+    transfer[1] = 'No';
+  }],
+  ['option-move-self', 'private Option record move requires distinct checked locals', ({src,destination}) => {
+    src.kind.Local = destination.kind.Local;
+  }],
+  ['option-move-read-retired-source', missing, ({some,index,src}) => {
+    some.splice(index+1, 0, fakeRead(src));
+  }],
+  ['option-move-dead-source', 'private Option record move requires a live source', ({some,index,src}) => {
+    some.splice(index, 0, {id:1000002,kind:{StorageDead:src.kind.Local}});
+  }],
+  ['option-move-definitely-live-destination', liveDestination, node => {
+    node.some.splice(node.index, 0, initializedNone(node));
+  }],
+  ['option-move-maybe-live-destination', liveDestination, node => {
+    const flag = {kind:{Local:node.flag.index},ty:node.flag.ty};
+    const falseTag = {Untagged:{kind:{Bool:false},ty:node.flag.ty}};
+    node.some.splice(node.index, 0, {id:1000002, kind:{Switch:{
+      data:{scrutinee:{Value:{Copy:[flag,null]}},branches:[[falseTag,0]],fallback:1},
+      branches:[{statements:[]},{statements:[initializedNone(node)]}],
+    }}});
+  }],
+];
+for (const [label, reason, change] of localControls) {
+  const document = structuredClone(source);
+  change(localMoveNodes(document));
+  const input = join(directory, label + '.llbc');
+  const output = join(directory, label + '.mjs');
+  writeFileSync(input, JSON.stringify(document));
+  const result = compile(input, output, moveManifest);
+  const expectedError = 'scalar unit refused: ' + reason + '\n';
+  requireLeanRejection(result, label, expectedError);
+  assert.equal(result.stderr, expectedError);
+  assert.equal(result.stdout, '');
+  assert(!existsSync(output) && !existsSync(join(directory, label + '.d.mts')));
+}
+console.log(`LLBC private Option moves: ${moveCalls.length} native/Core/Oxc comparisons and ${localControls.length} exact refusals`);
+
+const publicOption = join(directory, 'public-option.json');
+writeFileSync(publicOption, JSON.stringify({
+  roots: ['load'], exports: [{ name: 'load', function: 0 }], boundary: 'checked_rust_scalars',
+}));
+const publicOutput = join(directory, 'public-option.mjs');
+const publicResult = compile(llbc, publicOutput, publicOption);
+requireLeanRejection(publicResult, 'private Option cannot escape the public ABI', 'scalar unit refused: UnsupportedSignature\n');
+assert.equal(publicResult.stderr, 'scalar unit refused: UnsupportedSignature\n');
+assert.equal(publicResult.stdout, '');
+assert(!existsSync(publicOutput) && !existsSync(join(directory, 'public-option.d.mts')));

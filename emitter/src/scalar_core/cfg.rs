@@ -2,7 +2,10 @@
 //! Source locals remain names until a definite-initialization fixed point has
 //! selected each block's parameters. No uninitialized Core value is invented.
 use super::*;
-use std::collections::{BTreeSet, VecDeque};
+use std::{
+    collections::{BTreeSet, VecDeque},
+    ptr,
+};
 
 enum End<'a> {
     Missing,
@@ -158,50 +161,72 @@ pub(super) fn contains_loop(block: &l::Block) -> bool {
         _ => false,
     })
 }
-fn initialized_after(node: &Node<'_>, input: &BTreeSet<l::Id>) -> BTreeSet<l::Id> {
+type LocalMoves = BTreeMap<*const l::Statement, optional_records::LocalMove>;
+
+fn initialized_effect(
+    statement: &l::Statement,
+    moves: &LocalMoves,
+    initialized: &mut BTreeSet<l::Id>,
+) {
+    if let Some(transfer) = moves.get(&ptr::from_ref(statement)) {
+        initialized.remove(&transfer.source);
+        initialized.insert(transfer.destination);
+        return;
+    }
+    match &statement.kind {
+        l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id) => {
+            initialized.remove(id);
+        }
+        l::StatementKind::Assign(place, _) => {
+            if let l::PlaceKind::Local(id) = place.kind {
+                initialized.insert(id);
+            }
+        }
+        l::StatementKind::Call(call) => {
+            if let l::PlaceKind::Local(id) = call.dest.kind {
+                initialized.insert(id);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn initialized_after(
+    node: &Node<'_>,
+    input: &BTreeSet<l::Id>,
+    moves: &LocalMoves,
+) -> BTreeSet<l::Id> {
     let mut output = input.clone();
     for statement in &node.actions {
-        match &statement.kind {
-            l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id) => {
-                output.remove(id);
-            }
-            l::StatementKind::Assign(place, _) => {
-                if let l::PlaceKind::Local(id) = place.kind {
-                    output.insert(id);
-                }
-            }
-            l::StatementKind::Call(call) => {
-                if let l::PlaceKind::Local(id) = call.dest.kind {
-                    output.insert(id);
-                }
-            }
-            _ => {}
-        }
+        initialized_effect(statement, moves, &mut output);
     }
     output
 }
 
-// Definite initialization is sufficient for reads. A new owned payload also
-// needs a vacant destination on every path, including an earlier iteration.
-fn possibly_initialized_payloads(
+// Reads require definite initialization, whereas introduction of an owned
+// value requires vacancy on every incoming path. Both analyses use the same
+// transfer; vacancy joins possible initialized states by union.
+fn possibly_initialized(
     graph: &Graph<'_>,
     order: &[usize],
     predecessors: &[Vec<(usize, EdgeTransfer)>],
     entry: &Env,
+    moves: &LocalMoves,
 ) -> Option<Vec<BTreeSet<l::Id>>> {
-    let payloads: BTreeSet<_> = order
+    let tracked: BTreeSet<_> = order
         .iter()
         .filter_map(|&node| match &graph.nodes[node].end {
             End::MatchOptional { transfer, .. } if transfer.retired.is_some() => transfer.payload,
             _ => None,
         })
+        .chain(moves.values().map(|transfer| transfer.destination))
         .collect();
-    if payloads.is_empty() {
+    if tracked.is_empty() {
         return None;
     }
     let mut incoming = vec![BTreeSet::new(); order.len()];
     incoming[0].extend(
-        payloads
+        tracked
             .iter()
             .copied()
             .filter(|local| entry.contains_key(local)),
@@ -210,11 +235,11 @@ fn possibly_initialized_payloads(
         let outgoing: Vec<_> = order
             .iter()
             .zip(&incoming)
-            .map(|(&node, locals)| initialized_after(&graph.nodes[node], locals))
+            .map(|(&node, locals)| initialized_after(&graph.nodes[node], locals, moves))
             .collect();
         let mut changed = false;
         for (index, candidates) in incoming.iter_mut().enumerate().skip(1) {
-            for &local in &payloads {
+            for &local in &tracked {
                 if predecessors[index]
                     .iter()
                     .any(|(pred, transfer)| transfer.carries(local, &outgoing[*pred]))
@@ -262,6 +287,16 @@ pub(super) fn lower(
             predecessors[ids[&target]].push((id, transfer));
         }
     }
+    let mut moves = LocalMoves::new();
+    for &id in &order {
+        for &statement in &graph.nodes[id].actions {
+            if let l::StatementKind::Assign(destination, value) = &statement.kind
+                && let Some(transfer) = lower.optional_local_move(destination, value)?
+            {
+                moves.insert(ptr::from_ref(statement), transfer);
+            }
+        }
+    }
     let top: BTreeSet<_> = lower.locals.keys().copied().collect();
     let mut incoming = vec![top; order.len()];
     incoming[0] = entry_env.keys().copied().collect();
@@ -271,7 +306,7 @@ pub(super) fn lower(
         let outgoing: Vec<_> = order
             .iter()
             .enumerate()
-            .map(|(i, &id)| initialized_after(&graph.nodes[id], &incoming[i]))
+            .map(|(i, &id)| initialized_after(&graph.nodes[id], &incoming[i], &moves))
             .collect();
         let mut changed = false;
         for i in 1..order.len() {
@@ -288,8 +323,7 @@ pub(super) fn lower(
             break;
         }
     }
-    let possible_payloads =
-        possibly_initialized_payloads(&graph, &order, &predecessors, &entry_env);
+    let possibly_live = possibly_initialized(&graph, &order, &predecessors, &entry_env, &moves);
     lower.blocks = (0..order.len()).map(|_| None).collect();
     let mut environments = vec![entry_env];
     let mut parameters = vec![entry_parameters];
@@ -318,7 +352,19 @@ pub(super) fn lower(
         let node = &graph.nodes[id];
         let mut env = environments[index].clone();
         let mut instructions = vec![];
-        for statement in &node.actions {
+        let mut possible = possibly_live
+            .as_ref()
+            .map(|incoming| incoming[index].clone());
+        for &statement in &node.actions {
+            if let Some(possible) = &mut possible {
+                if moves
+                    .get(&ptr::from_ref(statement))
+                    .is_some_and(|transfer| possible.contains(&transfer.destination))
+                {
+                    return Err(optional_records::LIVE_DESTINATION.into());
+                }
+                initialized_effect(statement, &moves, possible);
+            }
             lower.effect(statement, &mut env, &mut instructions)?;
         }
         let edge = |target: usize, transfer: EdgeTransfer| -> Result<c::Edge> {
@@ -361,9 +407,9 @@ pub(super) fn lower(
                 let payload = transfer.payload.expect("typed Some edge has a payload");
                 if env.contains_key(&payload)
                     || (transfer.retired.is_some()
-                        && possible_payloads
+                        && possible
                             .as_ref()
-                            .is_some_and(|seen| seen[index].contains(&payload)))
+                            .is_some_and(|seen| seen.contains(&payload)))
                 {
                     return Err("optional record payload requires a fresh destination".into());
                 }

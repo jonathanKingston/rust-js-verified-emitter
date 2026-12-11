@@ -1087,6 +1087,22 @@ impl Lower<'_> {
         env: &mut Env,
         out: &mut Vec<c::Instruction>,
     ) -> Result<()> {
+        if let Some(transfer) = self.optional_local_move(destination, rvalue)? {
+            let &(value, ty) = env
+                .get(&transfer.source)
+                .ok_or("private Option record move requires a live source")?;
+            if ty != transfer.ty {
+                return Err("private Option record move has an inconsistent source value".into());
+            }
+            if !self.type_only {
+                if env.contains_key(&transfer.destination) {
+                    return Err(optional_records::LIVE_DESTINATION.into());
+                }
+                env.remove(&transfer.source);
+            }
+            env.insert(transfer.destination, (value, ty));
+            return Ok(());
+        }
         if self.storage_owned_return(destination, rvalue, env, out)? {
             return Ok(());
         }

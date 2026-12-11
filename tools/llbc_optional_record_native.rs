@@ -8,6 +8,14 @@ fn main() {
         let fields: Vec<_> = input.split_whitespace().collect();
         let outcome = match fields.as_slice() {
             [flag, word] => fixture::read(flag.parse().unwrap(), word.parse().unwrap()),
+            ["relay", flag, word] => {
+                fixture::relay_read(flag.parse().unwrap(), word.parse().unwrap())
+            }
+            ["reassign", flag, word, steps] => fixture::loop_reassign(
+                flag.parse().unwrap(),
+                word.parse().unwrap(),
+                steps.parse().unwrap(),
+            ),
             ["loop", flag, word, steps] => fixture::loop_read(
                 flag.parse().unwrap(),
                 word.parse().unwrap(),

@@ -34,6 +34,16 @@ impl RecordContext<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct LocalMove {
+    pub(super) source: l::Id,
+    pub(super) destination: l::Id,
+    pub(super) ty: c::Type,
+}
+
+pub(super) const LIVE_DESTINATION: &str =
+    "private Option record move requires a definitely vacant destination";
+
 pub(super) struct Match<'a> {
     pub option: &'a l::Place,
     pub option_local: l::Id,
@@ -43,6 +53,63 @@ pub(super) struct Match<'a> {
 }
 
 impl Lower<'_> {
+    pub(super) fn optional_local_move(
+        &self,
+        destination: &l::Place,
+        value: &l::Rvalue,
+    ) -> Result<Option<LocalMove>> {
+        let l::Rvalue::Use(operand, mode) = value else {
+            return Ok(None);
+        };
+        let optional_record = |ty: &l::Type| -> Result<Option<c::Type>> {
+            let l::Type::Adt(adt) = ty else {
+                return Ok(None);
+            };
+            if !self.records.is_optional(adt) {
+                return Ok(None);
+            }
+            let ty = self.records.optional_type(adt)?;
+            Ok(matches!(ty, c::Type::OptionalRecord(_)).then_some(ty))
+        };
+        let target_type = optional_record(destination.ty.get())?;
+        let source_type = match operand {
+            l::Operand::Move(place) | l::Operand::Copy(place, _) => {
+                optional_record(place.ty.get())?
+            }
+            l::Operand::Const(value) => optional_record(value.get().ty.get())?,
+        };
+        if target_type.is_none() && source_type.is_none() {
+            return Ok(None);
+        }
+        let l::Operand::Move(source) = operand else {
+            return Err("private Option record assignment requires a direct local Move".into());
+        };
+        let (l::PlaceKind::Local(src), l::PlaceKind::Local(dst)) =
+            (&source.kind, &destination.kind)
+        else {
+            return Err("private Option record assignment requires a direct local Move".into());
+        };
+        let Some(ty) = source_type else {
+            return Err("private Option record move requires the same nominal type".into());
+        };
+        if Some(ty) != target_type
+            || !matches!((source.ty.get(), destination.ty.get()),
+                (l::Type::Adt(source), l::Type::Adt(destination)) if source == destination)
+            || self.locals.get(src) != Some(&ty)
+            || self.locals.get(dst) != Some(&ty)
+        {
+            return Err("private Option record move requires the same nominal type".into());
+        }
+        if mode != "Yes" || src == dst {
+            return Err("private Option record move requires distinct checked locals".into());
+        }
+        Ok(Some(LocalMove {
+            source: *src,
+            destination: *dst,
+            ty,
+        }))
+    }
+
     pub(super) fn optional_match<'a>(&self, switch: &'a l::Switch) -> Result<Match<'a>> {
         let l::Scrutinee::Discriminant(option) = &switch.data.scrutinee else {
             return Err("optional record requires a discriminant switch".into());

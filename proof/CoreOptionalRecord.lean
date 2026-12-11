@@ -56,6 +56,25 @@ theorem some_none_join_does_not_initialize_owner_or_payload (owner payload : Nat
       (someEdge owner payload someState payload && noneState payload) = false := by
   simp [someEdge, distinct, fresh]
 
+
+/- A direct owned assignment has the same slot update as a Some edge. The
+   actual source selection, emitted environment and CFG refinement are separate. -/
+def directMove (source destination : Nat) (state : Nat → Bool) : Option (Nat → Bool) :=
+  if state source && !state destination then some (someEdge source destination state) else none
+
+theorem move_initializes_destination_and_retires_source (source destination : Nat)
+    (state : Nat → Bool) (live : state source = true) (vacant : state destination = false)
+    (distinct : source ≠ destination) :
+    directMove source destination state = some (someEdge source destination state) ∧
+    someEdge source destination state destination = true ∧
+    someEdge source destination state source = false := by
+  simp [directMove, live, vacant, someEdge, distinct]
+
+theorem live_path_refuses_move (source destination : Nat)
+    (left right : Nat → Bool) (live : left destination = true) :
+    directMove source destination (fun slot => left slot || right slot) = none := by
+  simp [directMove, live]
+
 end CoreOptionalRecord
 #print axioms CoreOptionalRecord.representations_disjoint
 #print axioms CoreOptionalRecord.dispatch_preserves_tag_and_argument_order
@@ -63,3 +82,5 @@ end CoreOptionalRecord
 #print axioms CoreOptionalRecord.some_retires_owner
 #print axioms CoreOptionalRecord.some_preserves_ordinary_slot
 #print axioms CoreOptionalRecord.some_none_join_does_not_initialize_owner_or_payload
+#print axioms CoreOptionalRecord.move_initializes_destination_and_retires_source
+#print axioms CoreOptionalRecord.live_path_refuses_move

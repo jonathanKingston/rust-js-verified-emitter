@@ -46,3 +46,31 @@ pub fn loop_none_revisits(present: bool, value: u32, mut remaining: u32) -> u32 
     }
     result
 }
+
+pub fn relay_read(present: bool, value: u32) -> u32 {
+    let original = load(present, value);
+    let moved = original;
+    match moved {
+        Some(record) => record.stored,
+        None => 23,
+    }
+}
+
+pub fn loop_reassign(present: bool, value: u32, mut remaining: u32) -> u32 {
+    let mut candidate = load(present, value);
+    let mut result = if present { 23 } else { 19 };
+    loop {
+        match candidate {
+            Some(record) => {
+                result = record.stored;
+                let next = load(remaining != 0, remaining);
+                candidate = next;
+                if remaining != 0 {
+                    remaining -= 1;
+                }
+            }
+            None => break,
+        }
+    }
+    result
+}
