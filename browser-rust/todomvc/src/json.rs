@@ -2,7 +2,9 @@
 //! `JSON.stringify` writes for the same snapshot record, and `decode` reads that
 //! form back. Anything else, including other JSON spellings, decodes as `None`.
 //! Only string operations that do not expose byte offsets are used, so the
-//! emitted JavaScript cannot split a UTF-8 character.
+//! emitted JavaScript cannot split a UTF-8 character. This lives with the
+//! controller rather than in `src/todo.rs` because Aeneas cannot translate
+//! the `str` pattern methods it uses.
 #![expect(
     clippy::question_mark,
     clippy::manual_map,
@@ -15,7 +17,7 @@
     reason = "String's AddAssign and Deref are outside the emitter subset"
 )]
 
-use super::{SavedTask, Snapshot};
+use crate::todo::{SavedTask, Snapshot};
 
 struct ParsedNumber {
     value: u32,

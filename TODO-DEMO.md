@@ -47,8 +47,10 @@ snapshot. The controller reads and writes it through js-dom's
 a `DomError` such as `QuotaExceededError`, or an unreadable snapshot leaves the
 current session usable. The TodoMVC app uses its own storage key.
 
-`src/todo_json.rs` turns the snapshot into text in Rust. `encode` writes
-exactly what `JSON.stringify` writes for the same record: keys in field order,
+The controller's `browser-rust/todomvc/src/json.rs` turns the snapshot into
+text in Rust. It sits outside `src/todo.rs` because Aeneas cannot translate
+the `str` pattern methods it uses. `encode` writes exactly what
+`JSON.stringify` writes for the same record: keys in field order,
 no whitespace, and the same string escapes (`\"`, `\\`, `\b`, `\t`, `\n`,
 `\f`, `\r` and `\u00xx` for other control characters). `decode` reads only
 that form, so other JSON spellings, leading zeros and numbers above

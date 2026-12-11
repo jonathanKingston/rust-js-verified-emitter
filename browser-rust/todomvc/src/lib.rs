@@ -1,13 +1,14 @@
 // The standalone model also exports a numeric replay API.
+mod json;
 #[allow(dead_code)]
 #[path = "../../../src/todo.rs"]
 mod todo;
 mod view;
 
 use js_dom::{self as dom, Element, Event, Listener, Storage};
+use json::{decode, encode};
 use todo::{
-    Filter, Model, clear_completed, decode, edit, encode, new_model, restore, set_all, set_filter,
-    snapshot,
+    Filter, Model, clear_completed, edit, new_model, restore, set_all, set_filter, snapshot,
 };
 
 fn storage_key() -> &'static str {
