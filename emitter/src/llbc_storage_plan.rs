@@ -1,7 +1,7 @@
 //! Structural plans and a narrower admission policy for private record loans.
 //! The public analyze API alone never authorizes executable lowering.
 //! Region identities are retained, never interpreted as a lifetime certificate.
-use crate::llbc as l;
+use crate::{llbc as l, scalar_core::vectors::projected_push};
 mod owner_liveness;
 mod reservation;
 pub(crate) mod split;
@@ -63,6 +63,23 @@ pub struct FunctionPlan {
     pub storage_locals: BTreeSet<l::Id>,
     pub borrows: Vec<BorrowSite>,
     pub callees: BTreeSet<l::Id>,
+    pub(crate) unwind_owners: BTreeMap<usize, UnwindOwner>,
+    pub(crate) drop_owners: BTreeMap<usize, UnwindOwner>,
+    pub(crate) vector_appends: Vec<VectorAppendSite>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct VectorAppendSite {
+    pub(crate) reservation: usize,
+    pub(crate) call: usize,
+    pub(crate) loan: l::Id,
+    pub(crate) owner: l::Id,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct UnwindOwner {
+    pub(crate) local: l::Id,
+    pub(crate) record: l::Id,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoragePlan {
@@ -311,6 +328,10 @@ fn operand(
     }
 }
 fn signature(d: &l::Declaration) -> Result<(Vec<Shape>, Shape)> {
+    signature_with(d, FieldTypes::default())
+}
+
+fn signature_with(d: &l::Declaration, fields: FieldTypes<'_>) -> Result<(Vec<Shape>, Shape)> {
     empty_except_regions(&d.generics)?;
     let s: l::Signature =
         serde_json::from_value(d.signature.clone()).map_err(|e| format!("signature: {e}"))?;
@@ -320,9 +341,9 @@ fn signature(d: &l::Declaration) -> Result<(Vec<Shape>, Shape)> {
     Ok((
         s.inputs
             .iter()
-            .map(|t| shape(t.get()))
+            .map(|t| shaped(t.get(), fields))
             .collect::<Result<_>>()?,
-        shape(s.output.get())?,
+        shaped(s.output.get(), fields)?,
     ))
 }
 /// Structural planning only; shared lowering additionally requires the stricter policy.
@@ -442,6 +463,9 @@ fn analyze_impl(
             storage_locals: BTreeSet::new(),
             borrows: vec![],
             callees: BTreeSet::new(),
+            unwind_owners: BTreeMap::new(),
+            drop_owners: BTreeMap::new(),
+            vector_appends: vec![],
         };
         if body
             .body
@@ -454,7 +478,12 @@ fn analyze_impl(
         {
             crate::scalar_core::lower(d).map_err(|e| format!("scalar dependency: {e}"))?;
         } else {
-            inspect(&scope, &layouts, &decls, &mut plan, disjoint)?;
+            let appends = if let Some(vectors) = scope.field_types.vectors {
+                projected_push::Catalog::build(source, d, vectors)?
+            } else {
+                projected_push::Catalog::default()
+            };
+            inspect(&scope, &layouts, &decls, &mut plan, disjoint, &appends)?;
         }
         queue.extend(plan.callees.iter().copied());
         plans.push(plan);
@@ -519,6 +548,7 @@ fn inspect(
     decls: &BTreeMap<l::Id, &l::Declaration>,
     plan: &mut FunctionPlan,
     disjoint: bool,
+    appends: &projected_push::Catalog,
 ) -> Result<()> {
     let locals = &scope.locals;
     let mut initialized = scope.inputs.clone();
@@ -528,6 +558,49 @@ fn inspect(
     for (position, s) in (scope.offset..).zip(scope.statements) {
         if returned {
             return Err("statement after return".into());
+        }
+        if let Some(site) = appends.at_reservation(position) {
+            if pending.is_some()
+                || !initialized.contains(&site.owner)
+                || initialized.contains(&site.loan)
+                || locals.get(&site.owner) != Some(&Shape::Record(site.owner_type))
+                || !matches!(locals.get(&site.loan), Some(Shape::VectorReference {
+                    access: Access::Writable, element, ..
+                }) if layouts.get(&site.owner_type).and_then(|fields| fields.get(site.field))
+                    == Some(&Shape::Vector(element.clone())))
+            {
+                return Err(
+                    "projected Vec reservation requires a live private owner and fresh loan".into(),
+                );
+            }
+            plan.storage_locals.insert(site.owner);
+            plan.vector_appends.push(VectorAppendSite {
+                reservation: position,
+                call: site.call.position,
+                loan: site.loan,
+                owner: site.owner,
+            });
+            initialized.insert(site.loan);
+            continue;
+        }
+        if let Some(site) = appends.at_call(position) {
+            let element = place(&site.element, scope, layouts)?;
+            let destination = place(&site.destination, scope, layouts)?;
+            if pending.is_some()
+                || !initialized.contains(&site.owner)
+                || !initialized.remove(&site.loan)
+                || !initialized.remove(&element.local)
+                || plan.storage_locals.contains(&element.local)
+                || !initialized.insert(destination.local)
+                || !matches!(layouts[&site.owner_type].get(site.field),
+                    Some(Shape::Vector(expected)) if **expected == element.shape)
+                || destination.shape != Shape::Unit
+            {
+                return Err(
+                    "projected Vec activation requires a live loan and fresh moved element".into(),
+                );
+            }
+            continue;
         }
         match &s.kind {
             l::StatementKind::StorageLive(id) => {
@@ -856,7 +929,15 @@ fn inspect(
                 empty_except_regions(&f.generics)?;
                 let l::FunctionKind::Fun(id) = f.kind;
                 let d = decls.get(&id).ok_or("missing private callee")?;
-                let (args, result) = signature(d)?;
+                let text_only = scope.field_types.hosted
+                    && crate::scalar_core::text_calls::describe(d)
+                        .transpose()?
+                        .is_some();
+                let (args, result) = if text_only {
+                    signature_with(d, scope.field_types)?
+                } else {
+                    signature(d)?
+                };
                 if args.len() != call.call.args.len() {
                     return Err("private call arity mismatch".into());
                 }
@@ -886,7 +967,10 @@ fn inspect(
                 let destination = place(&call.dest, scope, layouts)?;
                 if destination.dereference
                     || !destination.fields.is_empty()
-                    || !matches!(destination.shape, Shape::U32 | Shape::Bool | Shape::Unit)
+                    || !(matches!(destination.shape, Shape::U32 | Shape::Bool | Shape::Unit)
+                        || text_only
+                            && matches!(destination.shape, Shape::Record(_))
+                            && !initialized.contains(&destination.local))
                 {
                     return Err("call destination requires scalar/unit local".into());
                 }
@@ -896,14 +980,40 @@ fn inspect(
                 let Some((last, prefix)) = call.on_unwind.statements.split_last() else {
                     return Err("missing unwind resume".into());
                 };
-                if !matches!(last.kind,l::StatementKind::UnwindResume)||prefix.iter().any(|s|!matches!(s.kind,l::StatementKind::StorageDead(id) if locals.contains_key(&id))){return Err("nontrivial unwind effects".into());}
+                let checked_inventory = prefix.iter().all(|statement| match &statement.kind {
+                    l::StatementKind::StorageDead(id) => locals.contains_key(id),
+                    l::StatementKind::Drop { place, .. } if scope.field_types.hosted => {
+                        matches!(place.kind, l::PlaceKind::Local(id) if locals.contains_key(&id))
+                    }
+                    _ => false,
+                });
+                if !matches!(last.kind, l::StatementKind::UnwindResume) || !checked_inventory {
+                    return Err("nontrivial unwind effects".into());
+                }
+                // A direct generated Drop is only an inventory here. The
+                // reservation pass resolves its live owner, then scalar Core
+                // independently checks the generated drop and unwind.
                 for id in consumed {
                     references.remove(&id);
                     initialized.remove(&id);
                 }
                 initialized.insert(destination.local);
                 pending = None;
-                plan.callees.insert(id);
+                // A closed text helper takes no storage loan. The full unit
+                // still discovers it and validates all original calls and types.
+                if !text_only {
+                    plan.callees.insert(id);
+                }
+            }
+            l::StatementKind::Drop { place, .. }
+                if scope.field_types.hosted
+                    && pending.is_none()
+                    && matches!(place.kind, l::PlaceKind::Local(id)
+                        if plan.storage_locals.contains(&id) && initialized.remove(&id)
+                        && matches!(locals.get(&id), Some(Shape::Record(_)))) =>
+            {
+                // The ordered source pass checks the owner and absence of
+                // loans, and lowering must separately prove silent drop glue.
             }
             l::StatementKind::Drop { place, .. }
                 if scope.offset != 0
@@ -956,7 +1066,7 @@ pub(crate) fn analyze_for_lowering_with_suffixes(
     wire_records: &BTreeSet<l::Id>,
     field_types: FieldTypes<'_>,
 ) -> Result<StoragePlan> {
-    let plan = analyze_impl(source, roots, true, mixed, wire_records, field_types)?;
+    let mut plan = analyze_impl(source, roots, true, mixed, wire_records, field_types)?;
     let declarations: BTreeMap<_, _> = source
         .translated
         .fun_decls
@@ -971,7 +1081,7 @@ pub(crate) fn analyze_for_lowering_with_suffixes(
         .flatten()
         .map(|d| (d.def_id, d))
         .collect();
-    for function in &plan.functions {
+    for function in &mut plan.functions {
         let declaration = declarations[&function.declaration];
         let references: Vec<_> = function
             .parameters

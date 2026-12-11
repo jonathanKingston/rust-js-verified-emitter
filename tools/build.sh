@@ -57,6 +57,8 @@ time (
     lean -DwarningAsError=true --root=proof proof/CoreOwnedText.lean
     lean -DwarningAsError=true --root=proof proof/CoreVectorEmpty.lean
     lean -DwarningAsError=true --root=proof proof/CoreVectorLength.lean
+    lean -DwarningAsError=true --root=proof proof/CoreVectorAppend.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcProjectedVectorAppend.lean
     lean -DwarningAsError=true --root=proof proof/CoreFieldlessEnum.lean
     lean -DwarningAsError=true --root=proof proof/CoreMovedVector.lean
     lean -DwarningAsError=true --root=proof proof/CoreOwnedReturn.lean
@@ -71,6 +73,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/CoreWireVector.lean
     lean -DwarningAsError=true --root=proof proof/LlbcOwnerLiveness.lean
     lean -DwarningAsError=true --root=proof proof/LlbcMixedStorage.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcClosedTextCall.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreByteSlices.olean" proof/CoreByteSlices.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof -o "$staged/CoreByteBoundsReuse.olean" proof/CoreByteBoundsReuse.lean
@@ -242,6 +245,15 @@ time (
     node tools/verify_llbc_mixed_storage.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/examples/mixed-storage-reference" "$staged/mixed-storage.llbc" \
         "$staged/mixed-storage-native" "$staged" observe_owned
+    node tools/verify_llbc_mixed_storage.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/examples/mixed-storage-reference" "$staged/mixed-storage.llbc" \
+        "$staged/mixed-storage-native" "$staged" observe_release
+    node tools/verify_llbc_mixed_storage.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/examples/mixed-storage-reference" "$staged/mixed-storage.llbc" \
+        "$staged/mixed-storage-native" "$staged" observe_text_helper
+    node tools/verify_llbc_mixed_storage.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/examples/mixed-storage-reference" "$staged/mixed-storage.llbc" \
+        "$staged/mixed-storage-native" "$staged" observe_vec_append
     cp tools/wire_target_companion.mjs "$staged/wire-target-companion.mjs"
     wire_specifier=$(node -p 'require("node:url").pathToFileURL(process.argv[1]).href' "$staged/wire-target-companion.mjs")
     for route in forward dispatcher; do
@@ -303,6 +315,39 @@ time (
         "$aeneas/charon" cargo --merge-crates --merged-crate-name todomvc "${extraction[@]}" \
             --dest-file="$staged/todo-dom.llbc" -- --locked --workspace
     )
+    app_drop_fixture="$staged/app-drop-fixture"
+    mkdir "$app_drop_fixture"
+    rustc --edition=2024 --cfg native_oracle tools/llbc_app_drop_witness_fixture.rs \
+        -o "$app_drop_fixture/native"
+    for profile in host wasm32; do
+        drop_target=()
+        if [[ "$profile" == wasm32 ]]; then
+            drop_target+=(--target=wasm32-unknown-unknown)
+        fi
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$app_drop_fixture/$profile.llbc" \
+            -- --crate-name=app_drop_witness --crate-type=lib --edition=2024 "${drop_target[@]}" \
+            tools/llbc_app_drop_witness_fixture.rs
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$app_drop_fixture/$profile-custom.llbc" \
+            -- --crate-name=app_drop_witness --crate-type=lib --edition=2024 "${drop_target[@]}" \
+            --cfg user_listener_drop tools/llbc_app_drop_witness_fixture.rs
+    done
+    LLBC_APP_DROP_ACTUAL="$staged/todo-dom.llbc" LLBC_APP_DROP_FIXTURE="$app_drop_fixture" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib scalar_core::wire_drop::app_fixture:: -- --ignored
+    append_fixture="$staged/projected-append-fixture"
+    mkdir "$append_fixture"
+    for profile in host wasm32; do
+        append_target=()
+        if [[ "$profile" == wasm32 ]]; then
+            append_target+=(--target=wasm32-unknown-unknown)
+        fi
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$append_fixture/$profile.llbc" \
+            -- --crate-name=projected_vec_push_fixture --crate-type=lib --edition=2024 \
+            -C overflow-checks=on "${append_target[@]}" tools/llbc_projected_vec_push_fixture.rs
+    done
+    LLBC_PROJECTED_PUSH_FIXTURE="$append_fixture" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib scalar_core::vectors::projected_push::tests::fresh_charon_projected_push_source_guards -- --ignored
     "$emitter" "$staged/todo-dom.llbc" "$staged/todo-dom.mjs" "$staged/dom-bindings.json"
     python3 tools/test_dom_signature.py "$emitter" "$staged/todo-dom.llbc" \
         "$staged/dom-bindings.json" "$staged/dom-idl-signatures.json"

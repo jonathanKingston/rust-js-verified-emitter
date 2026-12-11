@@ -44,6 +44,10 @@ impl OwnerLiveness {
             references: BTreeMap::new(),
         }
     }
+    pub(super) fn has_live_owner(&self, local: l::Id) -> bool {
+        self.active.contains_key(&local)
+    }
+
     pub(super) fn check(&self, statement: &l::Statement) -> Result<()> {
         let places: Vec<_> = match &statement.kind {
             l::StatementKind::Assign(dest, value) => inputs(value)
@@ -108,7 +112,18 @@ impl OwnerLiveness {
                     self.references.insert(destination, owner);
                 }
             }
+            l::StatementKind::Drop { place, .. } => {
+                if let l::PlaceKind::Local(id) = place.kind {
+                    self.active.remove(&id);
+                }
+            }
             l::StatementKind::Call(call) => {
+                if matches!(call.dest.kind, l::PlaceKind::Local(id) if self.owned.contains(&id)) {
+                    let l::PlaceKind::Local(id) = call.dest.kind else {
+                        unreachable!()
+                    };
+                    self.active.insert(id, position);
+                }
                 for argument in &call.call.args {
                     if let l::Operand::Move(p) = argument
                         && matches!(p.ty.get(), l::Type::Ref(..))

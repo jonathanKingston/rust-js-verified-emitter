@@ -6,7 +6,8 @@ use crate::{
     llbc_host_capabilities::ResolvedCapability,
     scalar_core::{
         CallSignature, RecordContext, byte_slices, fieldless_enums, host_calls, lower_raw,
-        optional_drops, owned_text, scan_with, selected_call, ty, vectors, wire_views,
+        optional_drops, owned_text, scan_with_vector_appends, selected_call, ty, vector_appends,
+        vectors, wire_views,
     },
 };
 use core_ir as c;
@@ -210,6 +211,24 @@ pub(crate) fn lower_hosted(
             .into_iter()
             .map(|p| (p.declaration, p))
             .collect();
+        let unwind_records = records
+            .storage_plans
+            .values()
+            .flat_map(|plan| {
+                plan.unwind_owners
+                    .values()
+                    .chain(plan.drop_owners.values())
+                    .map(|owner| owner.record)
+            })
+            .collect();
+        records.storage_releases = crate::scalar_core::wire_drop::Releases::identify_records(
+            source,
+            &records,
+            &unwind_records,
+        );
+    }
+    if !mixed.is_empty() {
+        records.text_callees = crate::scalar_core::text_calls::identify(source);
     }
     let mut ids: BTreeMap<_, _> = order
         .iter()
@@ -242,9 +261,16 @@ pub(crate) fn lower_hosted(
             wire_users.insert(declaration.def_id);
         }
         records.wire_scope = wire_users.contains(&declaration.def_id);
-        let option_drops = optional_drops::Plan::build(&body, &declaration.body, &records)?;
-        let planned = records.storage_plans.contains_key(&declaration.def_id);
-        scan_with(&body.body, &records, &option_drops, planned)?;
+        let option_drops = optional_drops::Plan::build(
+            &body,
+            &declaration.body,
+            &records,
+            records.storage_plans.get(&declaration.def_id),
+        )?;
+        let storage = records.storage_plans.get(&declaration.def_id);
+        let appends = vector_appends::Sites::bind(&body.body, storage)?;
+        let planned = storage.is_some();
+        scan_with_vector_appends(&body.body, &records, &option_drops, planned, &appends)?;
         let mut sites = vec![];
         call_sites(&body.body, &mut sites);
         for call in sites {
@@ -252,7 +278,8 @@ pub(crate) fn lower_hosted(
                 used_hosts.insert(id);
                 continue;
             }
-            if records.vectors.validate_len_call(call)?
+            if appends.field(call).is_some()
+                || records.vectors.validate_len_call(call)?
                 || records
                     .vectors
                     .validate_new_call(call, option_drops.call_has_elidable_cleanup(call))?
@@ -347,7 +374,9 @@ pub(crate) fn lower_hosted(
             return Err("expected structured body".into());
         };
         let plan = byte_slices::Plan::build(&body, &declaration.body, &records.byte_intrinsics)?;
-        let vector_loans = vectors::length::Plan::build(&body, &declaration.body, &records)?;
+        let appends = vector_appends::Sites::bind(&body.body, records.storage_plans.get(id))?;
+        let vector_loans =
+            vectors::length::Plan::build(&body, &declaration.body, &records, &appends)?;
         for local in &body.locals.locals {
             if vector_loans.locals.contains(&local.index) {
                 let l::Type::Ref(_, inner, l::Mutability::Shared) = local.ty.get() else {

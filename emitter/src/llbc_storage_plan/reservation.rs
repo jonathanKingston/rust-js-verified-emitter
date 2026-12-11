@@ -82,8 +82,70 @@ fn read_places(value: &l::Rvalue) -> Vec<&l::Place> {
         l::Rvalue::Ref(b) => vec![&b.place],
     }
 }
-pub(super) fn check(
+fn release_candidate(
+    place: &l::Place,
     function: &FunctionPlan,
+    owners: &super::owner_liveness::OwnerLiveness,
+    scope: &split::Scope<'_>,
+) -> Option<UnwindOwner> {
+    let l::PlaceKind::Local(local) = place.kind else {
+        return None;
+    };
+    let Some(Shape::Record(record)) = scope.locals.get(&local) else {
+        return None;
+    };
+    (function.storage_locals.contains(&local) && owners.has_live_owner(local)).then_some(
+        UnwindOwner {
+            local,
+            record: *record,
+        },
+    )
+}
+
+// A call failure ends its checked exclusive reservation. An unborrowed
+// private owner can also be named by the original unwind inventory. Neither
+// case establishes that the generated drop itself is silent.
+fn exceptional_owned_origin(
+    call: &l::CallStatement,
+    writable: Option<&Loan>,
+    readonly: Option<&Loan>,
+    scope: &split::Scope<'_>,
+    function: &FunctionPlan,
+    owners: &super::owner_liveness::OwnerLiveness,
+    origins: &BTreeMap<l::Id, Origin>,
+) -> Result<Option<UnwindOwner>> {
+    if readonly.is_some() {
+        return Ok(None);
+    }
+    let mut selected = None;
+    let mut dead = BTreeSet::new();
+    for statement in &call.on_unwind.statements {
+        match &statement.kind {
+            l::StatementKind::StorageDead(local) => {
+                dead.insert(*local);
+            }
+            l::StatementKind::Drop { place, .. }
+                if let Some(owner) = release_candidate(place, function, owners, scope) =>
+            {
+                let origin = Origin::Owned(owner.local);
+                let exclusive = writable.is_some_and(|loan| loan.origin == origin);
+                let unborrowed =
+                    writable.is_none() && !origins.values().any(|value| *value == origin);
+                if !(exclusive || unborrowed) || selected.is_some() || dead.contains(&owner.local) {
+                    return Err(
+                        "storage unwind requires one live exclusive or unborrowed owner".into(),
+                    );
+                }
+                selected = Some(owner);
+            }
+            _ => {}
+        }
+    }
+    Ok(selected)
+}
+
+pub(super) fn check(
+    function: &mut FunctionPlan,
     scope: &split::Scope<'_>,
     count: u64,
     declarations: &BTreeMap<l::Id, &l::Declaration>,
@@ -102,6 +164,8 @@ pub(super) fn check(
     let mut reconstructed = BTreeSet::new();
     let mut writable: Option<Loan> = None;
     let mut readonly: Option<Loan> = None;
+    let mut next_append = function.vector_appends.iter().copied().peekable();
+    let mut active_append: Option<VectorAppendSite> = None;
     for (position, statement) in (scope.offset..).zip(scope.statements) {
         owners.check(statement)?;
         let used: Vec<_> = match &statement.kind {
@@ -117,6 +181,49 @@ pub(super) fn check(
         };
         if used.iter().any(|p| retired.contains(&root(p))) {
             return Err("readonly temporary used after its consuming call".into());
+        }
+        if let Some(site) = next_append.next_if(|site| site.reservation == position) {
+            if active_append.is_some()
+                || writable.is_some()
+                || readonly.is_some()
+                || !owners.has_live_owner(site.owner)
+                || origins
+                    .values()
+                    .any(|origin| *origin == Origin::Owned(site.owner))
+            {
+                return Err(
+                    "projected Vec reservation requires an unaliased live private owner".into(),
+                );
+            }
+            active_append = Some(site);
+            owners.observe(position, statement)?;
+            continue;
+        }
+        if let Some(site) = active_append {
+            if !owners.has_live_owner(site.owner)
+                || used.iter().any(|place| {
+                    let local = root(place);
+                    local == site.owner || origins.get(&local) == Some(&Origin::Owned(site.owner))
+                })
+            {
+                return Err("projected Vec reservation overlaps private owner access".into());
+            }
+            if position == site.call {
+                let l::StatementKind::Call(call) = &statement.kind else {
+                    return Err("projected Vec reservation has no activation call".into());
+                };
+                if writable.is_some() || readonly.is_some() {
+                    return Err("projected Vec activation overlaps another storage loan".into());
+                }
+                if let Some(owner) =
+                    exceptional_owned_origin(call, None, None, scope, function, &owners, &origins)?
+                {
+                    function.unwind_owners.insert(position, owner);
+                }
+                active_append = None;
+                owners.observe(position, statement)?;
+                continue;
+            }
         }
         match &statement.kind {
             l::StatementKind::Assign(_, l::Rvalue::Ref(borrow))
@@ -269,6 +376,19 @@ pub(super) fn check(
                 if consumed != expected {
                     return Err("storage call must consume exactly its reserved loan".into());
                 }
+                if scope.field_types.hosted
+                    && let Some(owner) = exceptional_owned_origin(
+                        call,
+                        writable.as_ref(),
+                        readonly.as_ref(),
+                        scope,
+                        function,
+                        &owners,
+                        &origins,
+                    )?
+                {
+                    function.unwind_owners.insert(position, owner);
+                }
                 if let Some(shared) = readonly.take() {
                     retired.extend(shared.chain.iter().copied());
                 }
@@ -278,6 +398,15 @@ pub(super) fn check(
                     retired.remove(&id);
                 }
                 writable = None;
+                if scope.field_types.hosted
+                    && let l::PlaceKind::Local(local) = call.dest.kind
+                    && matches!(locals.get(&local), Some(Shape::Record(_)))
+                    && local != 0
+                    && local > function.parameters.len()
+                    && owned.insert(local, position).is_some()
+                {
+                    reconstructed.insert(local);
+                }
             }
             l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id) => {
                 if writable.is_some() {
@@ -337,6 +466,20 @@ pub(super) fn check(
                     return Err("storage reservation forbids reading a borrowed base".into());
                 }
             }
+            l::StatementKind::Drop { place, .. }
+                if scope.field_types.hosted
+                    && let Some(owner) = release_candidate(place, function, &owners, scope) =>
+            {
+                if writable.is_some()
+                    || readonly.is_some()
+                    || origins
+                        .values()
+                        .any(|origin| *origin == Origin::Owned(owner.local))
+                {
+                    return Err("storage owner release requires all loans to have ended".into());
+                }
+                function.drop_owners.insert(position, owner);
+            }
             _ if writable.is_some() => {
                 return Err("storage reservation must end at its next typed call".into());
             }
@@ -360,7 +503,11 @@ pub(super) fn check(
         }
         owners.observe(position, statement)?;
     }
-    if writable.is_some() || readonly.is_some() {
+    if writable.is_some()
+        || readonly.is_some()
+        || active_append.is_some()
+        || next_append.next().is_some()
+    {
         return Err("storage loan is not consumed".into());
     }
     // Source metadata is read only. The implementation never turns region IDs
