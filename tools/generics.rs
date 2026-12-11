@@ -152,3 +152,63 @@ pub fn chosen_total(first: bool, side: u32, width: u32) -> u32 {
     pick(first, total(&Square { side }), total(&Rect { width, height: width }))
 }
 
+// Generic structs become one record shape per argument list.
+pub struct Pair<T> {
+    pub left: T,
+    pub right: T,
+}
+
+fn swap<T: Copy>(pair: &Pair<T>) -> Pair<T> {
+    Pair {
+        left: pair.right,
+        right: pair.left,
+    }
+}
+
+// A local trait implemented for primitive types.
+pub trait Size {
+    fn size(self) -> u32;
+}
+
+impl Size for u32 {
+    fn size(self) -> u32 {
+        self
+    }
+}
+
+impl Size for bool {
+    fn size(self) -> u32 {
+        if self { 1 } else { 0 }
+    }
+}
+
+pub struct Tile<T> {
+    pub value: T,
+}
+
+// A generic impl: the clause on `T` is resolved per instance.
+impl<T: Size + Copy> Shape for Tile<T> {
+    fn area(&self) -> u32 {
+        self.value.size() + 1
+    }
+
+    fn sides() -> u32 {
+        4
+    }
+}
+
+pub fn swapped_left(left: u32, right: u32) -> u32 {
+    swap(&Pair { left, right }).left
+}
+
+pub fn swapped_flag(left: bool, right: bool) -> bool {
+    swap(&Pair { left, right }).right
+}
+
+pub fn make_pair(left: i32, right: i32) -> Pair<i32> {
+    swap(&Pair { left: right, right: left })
+}
+
+pub fn tiles(value: u32, flag: bool) -> u32 {
+    total(&Tile { value }) + total(&Tile { value: flag }) + Tile::<bool>::sides()
+}

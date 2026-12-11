@@ -160,7 +160,7 @@ fn closest(event: &Event, selector: &str) -> Option<Element> {
 fn target_id(event: &Event) -> Option<u32> {
     match closest(event, "li[data-id]") {
         Some(node) => {
-            let id = node.id();
+            let id = node.data_id();
             if id == 0 { None } else { Some(id) }
         }
         None => None,
@@ -271,7 +271,10 @@ fn keyboard(app: &mut App, event: &Event) {
         None => false,
     };
     if editing && matches(event, ".edit") {
-        let key = event.key();
+        let key = match event.dyn_ref_keyboard_event() {
+            Some(keyboard) => keyboard.key(),
+            None => return,
+        };
         if dom::text_eq(key.as_str(), "Enter") {
             event.prevent_default();
             finish_edit(app, event, true);
