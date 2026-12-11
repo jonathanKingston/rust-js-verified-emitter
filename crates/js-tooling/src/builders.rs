@@ -236,6 +236,7 @@ enum StmtKind {
     Throw(Expr),
     Expression(Expr),
     RustPanic,
+    ArrayCapacityPanic,
     CheckUnsigned(Symbol, NumberAdmission),
     CheckUsizeBigInt(Symbol),
     CheckBool(Symbol),
@@ -305,6 +306,10 @@ impl Stmt {
     /// Fixed Rust panic intrinsic; no arbitrary global/constructor access.
     pub fn rust_panic() -> Self {
         Self(StmtKind::RustPanic)
+    }
+    /// Raise the engine's native RangeError for an unrepresentable array length.
+    pub fn array_capacity_panic() -> Self {
+        Self(StmtKind::ArrayCapacityPanic)
     }
     /// Evaluate source once, admit a primitive integer Number/BigInt in
     /// 0..upper_bound using full-width bounds, then normalize BigInt to Number.
@@ -975,6 +980,7 @@ impl Validator<'_> {
                     self.reference(&index.0, visible)?;
                     self.expr(value, visible)?;
                 }
+                StmtKind::ArrayCapacityPanic => {}
                 StmtKind::RustPanic => {
                     self.globals.insert("Error".into());
                 }
@@ -1279,6 +1285,23 @@ fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
         StmtKind::CheckUsizeBigInt(value) => lower_check_usize_bigint(value, ast),
         StmtKind::CheckBool(value) => lower_check_bool(value, ast),
         StmtKind::CheckByteSlice(value) => lower_check_byte_slice(value, ast),
+        StmtKind::ArrayCapacityPanic => Statement::new_expression_statement(
+            SPAN,
+            Expression::new_assignment_expression(
+                SPAN,
+                oxc::syntax::operator::AssignmentOperator::Assign,
+                AssignmentTarget::new_static_member_expression(
+                    SPAN,
+                    lower_expr(&Expr::record(vec![]), ast),
+                    IdentifierName::new(SPAN, "length", ast),
+                    false,
+                    ast,
+                ),
+                Expression::new_numeric_literal(SPAN, f64::from(u32::MAX) + 1.0, None, ast),
+                ast,
+            ),
+            ast,
+        ),
         StmtKind::RustPanic => Statement::new_throw_statement(
             SPAN,
             Expression::new_new_expression(

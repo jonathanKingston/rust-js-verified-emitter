@@ -150,35 +150,48 @@ fn add_helper(module: &mut ModuleBuilder, name: &Symbol) -> Result<Stmt, BuildEr
     ))
 }
 
-fn vector_append_helper(module: &mut ModuleBuilder, name: &Symbol) -> Result<Stmt, BuildError> {
+fn vector_append_helper(
+    module: &mut ModuleBuilder,
+    name: &Symbol,
+    distinguish_capacity: bool,
+) -> Result<Stmt, BuildError> {
     let input = module.symbol("vector")?;
     let element = module.symbol("element")?;
     let output = module.symbol("appended")?;
     let index = module.numeric_index("index")?;
     let tail = module.numeric_index("tail")?;
-    Ok(Stmt::function(
-        name,
-        vec![input.clone(), element.clone()],
-        vec![
-            Stmt::checked_index(
-                &tail,
+    let mut body = Vec::new();
+    if distinguish_capacity {
+        body.push(Stmt::if_else(
+            Expr::binary(
+                Binary::Equal,
                 Expr::byte_slice_length(&input),
-                core_ir::VECTOR_APPEND_MAX_LENGTH,
+                Expr::number(u64::from(core_ir::VECTOR_APPEND_MAX_LENGTH))?,
             ),
-            Stmt::constant(&output, Expr::record(vec![])),
-            Stmt::for_each_index(
-                &input,
+            vec![Stmt::array_capacity_panic()],
+            vec![],
+        ));
+    }
+    body.extend([
+        Stmt::checked_index(
+            &tail,
+            Expr::byte_slice_length(&input),
+            core_ir::VECTOR_APPEND_MAX_LENGTH,
+        ),
+        Stmt::constant(&output, Expr::record(vec![])),
+        Stmt::for_each_index(
+            &input,
+            &index,
+            vec![Stmt::indexed_write(
+                &output,
                 &index,
-                vec![Stmt::indexed_write(
-                    &output,
-                    &index,
-                    Expr::indexed_read(&input, &index),
-                )],
-            ),
-            Stmt::indexed_write(&output, &tail, Expr::local(&element)),
-            Stmt::return_(Expr::local(&output)),
-        ],
-    ))
+                Expr::indexed_read(&input, &index),
+            )],
+        ),
+        Stmt::indexed_write(&output, &tail, Expr::local(&element)),
+        Stmt::return_(Expr::local(&output)),
+    ]);
+    Ok(Stmt::function(name, vec![input, element], body))
 }
 
 /// Private scalar kernel for integration into a guarded LLBC module.
@@ -268,6 +281,7 @@ fn scalar_into(
     let mut add = false;
     let mut sub = false;
     let mut vector_append = false;
+    let mut vector_append_capacity = false;
 
     let mut trim = false;
     let mut casts = std::collections::BTreeSet::new();
@@ -309,6 +323,7 @@ fn scalar_into(
                 Operation::WireVectorLength(_) | Operation::WireVectorIndex { .. }
                     if host_symbols.wire => {}
                 Operation::VectorAppend { .. } => vector_append = true,
+                Operation::VectorAppendWithCapacityTrap { .. } => vector_append_capacity = true,
                 Operation::VectorLength(_)
                 | Operation::VectorIndex { .. }
                 | Operation::ByteSliceLength(_)
@@ -414,7 +429,14 @@ fn scalar_into(
     }
     let vector_append = if vector_append {
         let name = m.symbol("vectorAppend")?;
-        decls.push(vector_append_helper(m, &name)?);
+        decls.push(vector_append_helper(m, &name, false)?);
+        Some(name)
+    } else {
+        None
+    };
+    let vector_append_capacity = if vector_append_capacity {
+        let name = m.symbol("vectorAppendWithCapacityTrap")?;
+        decls.push(vector_append_helper(m, &name, true)?);
         Some(name)
     } else {
         None
@@ -594,6 +616,14 @@ fn scalar_into(
                 }
                 Operation::VectorAppend { vector, value } => Expr::call(
                     Expr::local(vector_append.as_ref().expect("admitted vector append")),
+                    vec![Expr::local(&vars[&vector]), Expr::local(&vars[&value])],
+                ),
+                Operation::VectorAppendWithCapacityTrap { vector, value } => Expr::call(
+                    Expr::local(
+                        vector_append_capacity
+                            .as_ref()
+                            .expect("admitted capacity append"),
+                    ),
                     vec![Expr::local(&vars[&vector]), Expr::local(&vars[&value])],
                 ),
                 Operation::ByteSliceLength(slice) => Expr::byte_slice_length(&vars[&slice]),

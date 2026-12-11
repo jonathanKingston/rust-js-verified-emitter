@@ -224,6 +224,7 @@ pub enum Comparison {
 pub enum Trap {
     IndexOutOfBounds,
     Overflow,
+    VectorCapacity,
     Underflow,
     DivisionByZero,
     Explicit,
@@ -255,6 +256,12 @@ pub enum Operation {
     /// vector stays unchanged. Owned append results are capped at the maximum
     /// length representable by a dense array in the shared JS backend.
     VectorAppend {
+        vector: ValueId,
+        value: ValueId,
+    },
+    /// The same value operation, with a distinct failure at the array limit.
+    /// Frontends use this when the source boundary exposes array capacity.
+    VectorAppendWithCapacityTrap {
         vector: ValueId,
         value: ValueId,
     },
@@ -732,7 +739,8 @@ fn operation_type(
             expect(local, value, Type::UInt(UInt::U32))?;
             Type::OptionalU32
         }
-        Operation::VectorAppend { vector, value } => {
+        Operation::VectorAppend { vector, value }
+        | Operation::VectorAppendWithCapacityTrap { vector, value } => {
             let Type::Vector(element) = lookup(local, vector)? else {
                 return Err(ValidationError::ExpectedVector(vector));
             };
@@ -1452,12 +1460,17 @@ fn evaluate(
         Operation::OptionalU32Some(value) => {
             Value::OptionalU32(Some(integer(&values[&value]) as u32))
         }
-        Operation::VectorAppend { vector, value } => {
+        Operation::VectorAppend { vector, value }
+        | Operation::VectorAppendWithCapacityTrap { vector, value } => {
             let Value::Vector { element, elements } = &values[&vector] else {
                 unreachable!("validated vector operand");
             };
             if elements.len() as u128 >= u128::from(VECTOR_APPEND_MAX_LENGTH) {
-                return Err(Trap::Overflow);
+                let trap = match op {
+                    Operation::VectorAppendWithCapacityTrap { .. } => Trap::VectorCapacity,
+                    _ => Trap::Overflow,
+                };
+                return Err(trap);
             }
             let mut result = elements.to_vec();
             result.push(values[&value].clone());
