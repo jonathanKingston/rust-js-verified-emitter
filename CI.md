@@ -77,6 +77,12 @@ repeatable verification recipe, not a hermetic or bit-reproducible OS image.
 - Chromium TodoMVC editing, routing, reload/persistence recovery, single and bulk
   actions (including empty filtered views), later event-loop callbacks and DOM
   listener cleanup.
+- A separate opt-in LLBC check builds the original browser TodoMVC from the
+  Git revision in `tools/fixtures/original-todo-revision`. The same archived
+  inputs feed both emitters. CI requires repeatable shared JavaScript and
+  TypeScript declarations, the original browser replay, and matching
+  observations for 13 named ABI controls. The production browser check above
+  continues to build and run the current checkout.
 - Unsupported Rust remainder rejected by the emitter.
 - A real Chromium DOM, npm formatter import, both counter bounds, explicit and
   bounds-check panic paths, and counter clicks after the next event-loop turn.
