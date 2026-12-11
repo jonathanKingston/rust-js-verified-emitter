@@ -30,7 +30,12 @@ With the option flag enabled, the three roots reach different boundaries.
   flags to produce this returned value. The unchanged `Action::try_from`
   now passes Lean source, callee and exact-byte checks for discriminants
   zero through six and the `Err(())` fallback. `on_event` reaches the
-  first `Result` match and its scalar matcher refuses the discriminant.
+  typed `Ok`/`Err` match and then refuses the nested fieldless `Action`
+  dispatch. The private matcher derives the payload binding and both
+  alternatives from the original matcher declaration. A separate Lean proof
+  checks that the retained Action observer selects the right handler for all
+  seven tags, with the handlers left as effectful parameters. The exporter
+  still refuses that nested dispatch.
 - `unmount` first reaches `Aeneas.Std.Usize`. With the existing verified
   source-target path and the retained 64-bit LLBC metadata, it reaches
   `Vec.len` on `App.listeners`. The `--private-vector-length` suffix enables
@@ -73,10 +78,13 @@ Rust's inner `Result<Enum, ()>` represents a returned value. Aeneas's outer
 effect result still carries evaluation failure separately. The fixture tests
 both Rust constructors, the enum layout and unknown tag refusals,
 and a wrong tag whose bytes agree with the altered program.
-A small source `Result` match checks both extracted branches, and the
-exporter keeps the narrower matcher refusal for that fixture. The
-`--private-enum-result` flag retains the private envelope and the refusal
-of enum-result parameters.
+The exported Rust matcher checks both extracted branches, the exact
+`Ok` payload and the early `Err` return. It preserves a checked arithmetic
+failure before the match. Malformed resolver witnesses are refused,
+including a wrong nominal layout and an unknown U32 tag. The replay also
+rejects a forged successful branch whose bytes agree with the altered
+program. The `--private-enum-result` flag retains the private envelope and
+the refusal of enum-result parameters.
 
 ## Focused replay
 

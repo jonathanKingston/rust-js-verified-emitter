@@ -91,10 +91,10 @@ exportFixture('without-private-envelope', ['convert'], [resultMode], 'private en
 exportFixture('result-parameter', ['unsupported_parameter'], privateModes, 'functional enum result parameters require a separate decoder');
 exportFixture('nonunit-error', ['unsupported_error'], privateModes, 'private enum result requires a Unit error');
 exportFixture('nonenum-success', ['unsupported_success'], privateModes, 'private enum result requires a checked fieldless enum success type');
-exportFixture('result-matcher', ['accepts'], privateModes, 'expected u8/u32 matcher');
+exportFixture('matcher-without-opt-in', ['accepts'], ['--private-product-results'], unsupported);
 
 const stem = 'ActionEvidence';
-const roots = ['convert', 'forward', 'wrap'];
+const roots = ['convert', 'forward', 'wrap', 'accepts', 'select'];
 exportFixture(stem, roots, privateModes);
 const bytes = read(stem + '.json');
 const certificate = read(stem + '.lean');
@@ -103,20 +103,32 @@ assert.deepEqual(Object.keys(parsed), ['private_aeneas_result']);
 const unit = parsed.private_aeneas_result;
 const tags = [7, 2147483649, 4294967295];
 assert.deepEqual(unit.enums, [{ name: 'ActionResultSource.Mode', discriminants: tags }]);
-assert.deepEqual(unit.functions.map(fn => fn.name), roots.map(name => 'ActionResultSource.' + name));
+assert.deepEqual(unit.functions.map(fn => fn.name), [...roots, 'checked_convert'].map(name => 'ActionResultSource.' + name));
 requireEnumResultConversion(unit.functions[0], tags);
 assert.deepEqual(unit.functions[1].body, ['call', 'ActionResultSource.convert', [['param', 0]]]);
 assert.deepEqual(unit.functions[2].body, ['ret', ['enum_result_ok', 0, ['param', 0]]]);
+assert.deepEqual(unit.functions[3].body, ['bind', { enum_result: 0 },
+  ['call', 'ActionResultSource.convert', [['param', 0]]],
+  ['match_enum_result', 0, tags, ['local', 0], ['ret', ['boolean', true]], ['ret', ['boolean', false]]]]);
+assert.deepEqual(unit.functions[4].body, ['bind', { enum_result: 0 },
+  ['call', 'ActionResultSource.checked_convert', [['param', 0], ['param', 1]]],
+  ['match_enum_result', 0, tags, ['local', 0], ['ret', ['local', 1]], ['ret', ['param', 2]]]]);
+assert.deepEqual(unit.functions[5].body, ['bind', 'u32', ['add', ['param', 0], ['param', 1]],
+  ['call', 'ActionResultSource.convert', [['local', 0]]]]);
 const proofArgs = [...kernel, join(out, stem + '.lean')];
 requireEnumCompletion(invoke('whole', lean, [...kernel, '-o', join(out, stem + '.olean'), proofArgs.at(-1)]),
   certificate, unit, stem);
 write('ActionValues.lean', readFileSync(join(root, 'tools/fixtures/AeneasPrivateActionResultValues.lean')));
 const values = invoke('values-and-malformed-witnesses', lean, [...kernel, join(out, 'ActionValues.lean')]);
-requireLeanSuccess(values, 'Action result controls', "'source_match_takes_err_branch' ");
+requireLeanSuccess(values, 'Action result controls', "'checked_overflow_skips_both_arms' ");
 for (const claim of ['seven_is_open', 'wide_tag_is_close', 'max_tag_is_reset', 'invalid_code_returns_err',
   'outer_failure_propagates', 'unknown_wrapped_tag_refused', 'wrong_wrapped_enum_refused',
-  'wrong_success_witness_refused', 'wrong_success_layout_refused', 'source_match_takes_ok_branch', 'source_match_takes_err_branch'])
-  assert.match(values.stdout, new RegExp("^'" + claim + "' ", 'm'));
+  'wrong_success_witness_refused', 'wrong_success_layout_refused', 'source_match_takes_ok_branch', 'source_match_takes_err_branch',
+  'matched_payload_keeps_wide_tag', 'matched_payload_keeps_max_tag', 'known_err_uses_fallback',
+  'matcher_unknown_tag_refused', 'matcher_wrong_nominal_refused', 'matcher_wrong_value_refused',
+  'checked_overflow_skips_both_arms'])
+  assert.match(values.stdout, new RegExp("^'" + claim +
+    "' (depends on axioms: \\[propext, Classical.choice, Quot.sound\\]|does not depend on any axioms)$", 'm'));
 
 const changed = structuredClone(unit);
 changed.functions[0].body[2][1][2][2] = 8;
@@ -132,6 +144,26 @@ try {
   write(stem + '.lean', forged);
   const wrong = requireKernelFalseClaim(invoke('wrong-tag-source', lean, proofArgs), 'wrong returned enum tag');
   assert.match(wrong, /source_eq0' depends on axioms: \[[^\]]*\bsorryAx\b/);
+  assert.match(wrong, /json_matches' depends on axioms: \[propext, Classical.choice, Quot.sound\]/);
+} finally {
+  write(stem + '.json', bytes);
+  write(stem + '.lean', certificate);
+}
+const wrongMatch = structuredClone(unit);
+wrongMatch.functions[4].body[3][4] = ['ret', ['param', 2]];
+const forgedMatch = mutateProgramCertificate(certificate, 4, '(.ret (.local 1))', '(.ret (.param 2))',
+  '["ret",["local",1]]', '["ret",["param",2]]');
+try {
+  write(stem + '.json', JSON.stringify({ private_aeneas_result: wrongMatch }));
+  const stale = requireKernelFalseClaim(invoke('stale-matcher-bytes', lean, proofArgs), 'stale Result matcher bytes');
+  assert.match(stale, /json_matches' depends on axioms: \[[^\]]*\bsorryAx\b/);
+  const calleeOnly = withoutSourceProofs(forgedMatch);
+  write(stem + '.lean', calleeOnly);
+  requireEnumCompletion(invoke('coherent-payload-bytes', lean, proofArgs), calleeOnly, wrongMatch,
+    'coherent wrong Result payload', 'callee-only');
+  write(stem + '.lean', forgedMatch);
+  const wrong = requireKernelFalseClaim(invoke('wrong-payload-source', lean, proofArgs), 'wrong matched Result payload');
+  assert.match(wrong, /source_eq4' depends on axioms: \[[^\]]*\bsorryAx\b/);
   assert.match(wrong, /json_matches' depends on axioms: \[propext, Classical.choice, Quot.sound\]/);
 } finally {
   write(stem + '.json', bytes);
@@ -155,4 +187,4 @@ for (const [input, diagnostic] of [
 report.artifacts = { document: sha(join(out, stem + '.json')), certificate: sha(join(out, stem + '.lean')) };
 report.complete = true;
 save();
-console.log('Private Rust enum result conversion, exact bytes, malformed witnesses and public refusals passed.');
+console.log('Private Rust enum result conversion and matching, exact bytes, malformed witnesses and public refusals passed.');

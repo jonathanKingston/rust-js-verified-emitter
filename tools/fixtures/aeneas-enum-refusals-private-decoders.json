@@ -24,5 +24,24 @@
         "reason": "observer"
       }
     }
+  },
+  "loadedReplay": {
+    "exporterSha256": "0a2304c0a58495367e1a820f821047c8e669d232ac017d34782d8566b62a28fa",
+    "cases": {
+      "record_parameter": {
+        "status": 1,
+        "signal": null,
+        "driver": "/private/tmp/aeneas-action-match.pd0tcz/regression/record_parameter_probe.lean",
+        "stdout": "/private/tmp/aeneas-action-match.pd0tcz/regression/record_parameter_probe.lean:4:0: error: functional enum parameters require a separate decoder\n",
+        "stderr": ""
+      },
+      "payload": {
+        "status": 1,
+        "signal": null,
+        "driver": "/private/tmp/aeneas-action-match.pd0tcz/regression/payload_probe.lean",
+        "stdout": "/private/tmp/aeneas-action-match.pd0tcz/regression/payload_probe.lean:4:0: error: functional enum requires a closed U32 discriminant observer\n",
+        "stderr": ""
+      }
+    }
   }
 }

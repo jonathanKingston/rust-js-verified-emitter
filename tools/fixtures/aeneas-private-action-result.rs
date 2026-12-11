@@ -31,6 +31,18 @@ pub fn accepts(code: u32) -> bool {
     }
 }
 
+#[inline(never)]
+pub fn checked_convert(code: u32, offset: u32) -> Result<Mode, ()> {
+    convert(code + offset)
+}
+
+pub fn select(code: u32, offset: u32, fallback: Mode) -> Mode {
+    match checked_convert(code, offset) {
+        Ok(mode) => mode,
+        Err(()) => fallback,
+    }
+}
+
 pub fn unsupported_parameter(value: Result<Mode, ()>) -> Result<Mode, ()> {
     value
 }

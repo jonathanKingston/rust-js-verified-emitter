@@ -221,6 +221,9 @@ private def matcherScalar (discrType : Expr) : ExportM Scalar := do
   let ty ← scalar discrType
   match ty with
   | .u8 | .u32 => return ty
+  | .enumeration _ =>
+    if (← read).privateEnumResult then throwError "functional fieldless enum matcher requires separate lowering"
+    else throwError "expected u8/u32 matcher"
   | _ => throwError "expected u8/u32 matcher"
 private def checkMatcherSubject (ctx : List (Option (ScalarExpr × Scalar)))
     (subject : ScalarExpr) (ty : Scalar) : ExportM Unit := do
@@ -511,6 +514,40 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     let info ← getConstInfo matcher.matcherName
     let .forallE _ _ rest _ := info.type | throwError "expected matcher motive"
     let .forallE _ discrType rest _ := rest | throwError "expected matcher discriminant"
+    if (← read).privateEnumResult && head discrType ``Aeneas.Std.core.result.Result 2 then
+      let .enumResult id ← scalar discrType | throwError "expected checked enum Result matcher"
+      let .lam _ _ target .default := matcher.motive | throwError "expected explicit enum Result motive"
+      unless !target.hasLooseBVar 0 && matcher.alts.size == 2 do
+        throwError "expected nondependent exhaustive enum Result matcher"
+      let subject ← expression ctx fuel matcher.discrs[0]! (some (.enumResult id))
+      unless (← operandType ctx subject) == .enumResult id do
+        throwError "enum Result matcher subject type mismatch"
+      let types := discrType.getAppArgs
+      let mut rest := rest
+      let mut ok : Option Tree := none
+      let mut err : Option Tree := none
+      for i in [:matcher.alts.size] do
+        let .forallE _ altType next _ := rest | throwError "missing enum Result alternative type"
+        let .forallE _ binderType patternType .default := altType
+          | throwError "expected enum Result payload binder"
+        let .lam _ actualType body .default := matcher.alts[i]!
+          | throwError "expected explicit enum Result alternative"
+        unless (← isDefEq actualType binderType) && patternType.getAppFn == .bvar (i+2) &&
+            patternType.getAppNumArgs == 1 do
+          throwError "unsupported dependent enum Result alternative"
+        let pattern := patternType.getAppArgs[0]!
+        let patternFor := fun (ctor : Name) => mkApp3 (mkConst ctor [.zero,.zero]) types[0]! types[1]! (.bvar 0)
+        if pattern == patternFor ``Aeneas.Std.core.result.Result.Ok then
+          unless ok.isNone && (← isDefEq binderType types[0]!) do throwError "invalid enum Result Ok alternative"
+          ok := some (← reify (some (.local locals, .enumeration id) :: ctx)
+            (locals+1) (fuel-1) body returning calls expected)
+        else if pattern == patternFor ``Aeneas.Std.core.result.Result.Err then
+          unless err.isNone && binderType == mkConst ``Unit do throwError "invalid enum Result Err alternative"
+          err := some (← reify (some (.unit, .unit) :: ctx) locals (fuel-1) body returning calls expected)
+        else throwError "unknown enum Result constructor pattern"
+        rest := next
+      let (some okBranch, some errBranch) := (ok, err) | throwError "expected both enum Result alternatives"
+      return .matchEnumResult id ((← getEnums)[id]!.constructors.toList.map Prod.snd) subject okBranch errBranch
     let ty ← matcherScalar discrType
     let subject ← expression ctx fuel matcher.discrs[0]! (some ty)
     checkMatcherSubject ctx subject ty
@@ -643,6 +680,8 @@ private def term : Tree → String
   | .text op operand => s!"(.text {textOpTerm op} {termExpr operand})"
   | .byteSliceGet slice index => s!"(.byteSliceGet {termExpr slice} {termExpr index})"
   | .branch c y n => s!"(.branch {termCondition c} {term y} {term n})"
+  | .matchEnumResult id tags subject ok err =>
+    s!"(.matchEnumResult {id} {repr tags} {termExpr subject} {term ok} {term err})"
   | .bind ty value body => s!"(.bind {typeTerm ty} {term value} {term body})"
   | .panic => ".panic"
   | .assertFail => ".assertFail"
@@ -696,7 +735,7 @@ private def validName (s : String) : Bool :=
 mutual
 private def callees : Tree → List String
   | .call callee _ => [callee]
-  | .branch _ yes no => callees yes ++ callees no
+  | .branch _ yes no | .matchEnumResult _ _ _ yes no => callees yes ++ callees no
   | .bind _ value body => callees value ++ callees body
   | .loop _ _ _ body => stepCallees body
   | _ => []
@@ -709,7 +748,7 @@ end
 
 private def hasLoop : Tree → Bool
   | .loop .. => true
-  | .branch _ yes no => hasLoop yes || hasLoop no
+  | .branch _ yes no | .matchEnumResult _ _ _ yes no => hasLoop yes || hasLoop no
   | .bind _ value body => hasLoop value || hasLoop body
   | _ => false
 
@@ -1026,8 +1065,18 @@ private def enumCodecDefinitions (enums : Array EnumInfo) : String := Id.run do
   return code
 private def enumResultCodecDefinitions (enums : Array EnumInfo) : String :=
   String.join (enums.toList.zipIdx.map fun (info,id) =>
+    let tags := info.constructors.toList.map Prod.snd
     s!"def encodeEnumResult{id} : Aeneas.Std.core.result.Result EnumType{id} Unit → Value := " ++
-    s!"AeneasScalar.encodeEnumResult {id} (@Aeneas.Std.Discriminant.read_discriminant _root_.{info.declName} U32 _root_.{info.observer})\n")
+    s!"AeneasScalar.encodeEnumResult {id} (@Aeneas.Std.Discriminant.read_discriminant _root_.{info.declName} U32 _root_.{info.observer})\n" ++
+    s!"theorem encodeEnumOk{id} (value : EnumType{id}) : encodeEnumResult{id} (.Ok value) = " ++
+    s!"(match encodeEnum{id} value with | .enumeration _ tag => Value.enumResult {id} (some tag) | _ => Value.enumResult {id} none) := rfl\n" ++
+    s!"theorem encodeEnumErr{id} (value : Unit) : encodeEnumResult{id} (.Err value) = Value.enumResult {id} none := rfl\n" ++
+    s!"theorem enum_result_match{id} (value : Aeneas.Std.core.result.Result EnumType{id} Unit) " ++
+    "(yes : Value → Aeneas.Std.Result Value) (no : Unit → Aeneas.Std.Result Value) :\n" ++
+    s!"  evalEnumResult {id} {repr tags} (some (encodeEnumResult{id} value)) yes no =\n" ++
+    s!"  value.casesOn (fun payload => yes (encodeEnum{id} payload)) (fun _ => no ()) := by\n" ++
+    "  cases value with\n  | Ok payload => cases payload <;> rfl\n  | Err error => cases error; rfl\n" ++
+    s!"#print axioms enum_result_match{id}\n")
 
 private def privateEnumDefinitions (enums : Array EnumInfo) (decoded : List Nat) : String := Id.run do
   let mut code := ""
@@ -1161,6 +1210,8 @@ private partial def bytesTree (tree : Tree) : StateM EncodingState String := do
     | .text _ operand => pure ("encode_text_bytes", [← bytesExpr operand])
     | .byteSliceGet slice index => pure ("encode_byteSliceGet_bytes", [← bytesExpr slice, ← bytesExpr index])
     | .branch condition yes no => pure ("encode_branch_bytes", [← bytesCondition condition, ← bytesTree yes, ← bytesTree no])
+    | .matchEnumResult _ _ subject ok err =>
+      pure ("encode_matchEnumResult_bytes", [← bytesExpr subject, ← bytesTree ok, ← bytesTree err])
     | .bind _ value body => pure ("encode_bind_bytes", [← bytesTree value, ← bytesTree body])
     | .call _ arguments => pure ("encode_call_bytes", ← arguments.mapM bytesExpr)
     | .loop _ _ initial body => pure ("encode_loop_bytes", (← initial.mapM bytesExpr) ++ [← bytesStep body])
@@ -1411,8 +1462,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       (if entry.textCalls.isEmpty then [] else "evalText" :: textAliases) ++
       privateRoundtrip ++
       (if privateEnumResult then
-        "AeneasScalar.encodeEnumResult" :: (List.range enums.size).flatMap
-          (fun id => [s!"encodeEnum{id}", s!"encodeEnumResult{id}"])
+        ["Aeneas.Std.bind_assoc", "Aeneas.Std.bind_ok", "AeneasScalar.bind_enumResult_cases"] ++
+        (List.range enums.size).flatMap (fun id =>
+          [s!"enum_result_match{id}", s!"encodeEnumOk{id}", s!"encodeEnumErr{id}"])
       else []) ++
       (if vectorAppend then ["evalVectorAppend","encodeVector","AeneasVectorAppend.push_bounded",
         "Aeneas.Std.alloc.vec.Vec.from_val","List.map_append","List.map_cons","List.map_nil",

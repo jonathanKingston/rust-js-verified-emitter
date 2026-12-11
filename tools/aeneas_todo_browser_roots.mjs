@@ -115,7 +115,7 @@ for (const name of Object.keys(nextRefusals)) {
 }
 const privateEnumResult = '--private-enum-result';
 report.roots.on_event.enumResult = exportRoot('on-event-result', 'on_event',
-  [...privateModes, privateOption, privateEnumResult], 'expected u8/u32 matcher');
+  [...privateModes, privateOption, privateEnumResult], 'functional fieldless enum matcher requires separate lowering');
 const conversion = 'Action.Insts.CoreConvertTryFromU32Tuple.try_from';
 const [actionDocument, actionCertificate] = exportRoot('action-conversion', conversion,
   ['--private-product-results', privateEnumResult]);
@@ -129,6 +129,15 @@ requireEnumResultConversion(actionUnit.functions[0], actionTags);
 requireEnumCompletion(runLean('action-conversion-proof', actionCertificate), read(actionCertificate),
   actionUnit, 'unchanged TodoMVC action conversion');
 report.actionConversion = { document: sha(actionDocument), certificate: sha(actionCertificate), tags: actionTags };
+
+const dispatchFixture = join(root, 'tools/fixtures/AeneasTodoActionDispatch.lean');
+const dispatchProof = join(out, 'ActionDispatch.lean');
+writeFileSync(dispatchProof, readFileSync(dispatchFixture));
+const dispatch = runLean('action-tag-dispatch-proof', dispatchProof);
+requireLeanSuccess(dispatch, 'unchanged TodoMVC action dispatch tags',
+  "'TodoActionDispatchEvidence.action_dispatch' depends on axioms: [propext, Classical.choice, Quot.sound]");
+assert.match(dispatch.stdout, /^'TodoActionDispatchEvidence.unobserved_tag' depends on axioms: \[propext, Quot.sound\]$/m);
+report.actionDispatchProof = sha(dispatchProof);
 
 const target = json(llbc).translated.target_information;
 assert.equal(target.length, 1);

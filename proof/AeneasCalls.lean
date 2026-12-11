@@ -18,6 +18,10 @@ noncomputable def evalCalls (calls : CallResolver) (params locals : List Value) 
   | .branch c yes no => match evalCondition params locals c with
       | some b => if b then evalCalls calls params locals yes else evalCalls calls params locals no
       | none => .fail .undef
+  | .matchEnumResult id tags subject ok err =>
+    evalEnumResult id tags (evalExpr params locals subject)
+      (fun payload => evalCalls calls params (locals ++ [payload]) ok)
+      (fun _ => evalCalls calls params locals err)
   | .bind _ value body => do
       let value ← evalCalls calls params locals value
       evalCalls calls params (locals ++ [value]) body
@@ -50,6 +54,15 @@ noncomputable def evalStepCalls (calls : CallResolver) (params locals : List Val
   | .panic => .fail .panic
   | .assertFail => .fail .assertionFailure
 end
+
+theorem bind_enumResult_cases {α β γ : Type}
+    (value : Aeneas.Std.core.result.Result α Unit)
+    (yes : α → Result β) (no : Unit → Result β) (next : β → Result γ) :
+    Aeneas.Std.bind (core.result.Result.casesOn (motive := fun _ => Result β) value yes no) next =
+      core.result.Result.casesOn (motive := fun _ => Result γ) value
+        (fun payload => Aeneas.Std.bind (yes payload) next)
+        (fun error => Aeneas.Std.bind (no error) next) := by
+  cases value <;> rfl
 
 def declarationJSON (entry : String × List Scalar × Scalar × Tree) : String :=
   let (callee, params, result, body) := entry

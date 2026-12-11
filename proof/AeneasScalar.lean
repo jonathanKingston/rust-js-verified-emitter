@@ -94,6 +94,7 @@ inductive Tree where
   | add (left right : ScalarExpr)
   | sub (left right : ScalarExpr)
   | branch (condition : Condition) (yes no : Tree)
+  | matchEnumResult (id : Nat) (tags : List Nat) (subject : ScalarExpr) (ok err : Tree)
   | bind (ty : Scalar) (value body : Tree)
   | panic
   | assertFail
@@ -228,6 +229,22 @@ def evalText : TextOp → Option Value → Result Value
   | .trim, some (.str view) => do return .str (← AeneasBorrowedText.trim view)
   | _, _ => .fail .undef
 
+-- A malformed nominal value or unobserved tag is distinct from Rust Err ().
+def decodeEnumResult (id : Nat) (tags : List Nat) : Option Value → Option (Option Value)
+  | some (.enumResult actual payload) =>
+    if actual != id then none else
+      match payload with
+      | none => some none
+      | some tag => if tags.contains tag.val then some (some (.enumeration id tag)) else none
+  | _ => none
+
+def evalEnumResult (id : Nat) (tags : List Nat) (subject : Option Value)
+    (ok : Value → Result Value) (err : Unit → Result Value) : Result Value :=
+  match decodeEnumResult id tags subject with
+  | some (some payload) => ok payload
+  | some none => err ()
+  | none => .fail .undef
+
 mutual
 noncomputable def evalWith (params locals : List Value) : Tree → Result Value
   | .ret a => match evalExpr params locals a with | some v => .ok v | none => .fail .undef
@@ -238,6 +255,10 @@ noncomputable def evalWith (params locals : List Value) : Tree → Result Value
   | .branch c yes no => match evalCondition params locals c with
       | some b => if b then evalWith params locals yes else evalWith params locals no
       | none => .fail .undef
+  | .matchEnumResult id tags subject ok err =>
+    evalEnumResult id tags (evalExpr params locals subject)
+      (fun payload => evalWith params (locals ++ [payload]) ok)
+      (fun _ => evalWith params locals err)
   | .bind _ value body => do
       let value ← evalWith params locals value
       evalWith params (locals ++ [value]) body
@@ -362,6 +383,9 @@ def encode : Tree → String
   | .add a b => "[\"add\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .sub a b => "[\"sub\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .branch c y n => "[\"branch\"," ++ encodeCondition c ++ "," ++ encode y ++ "," ++ encode n ++ "]"
+  | .matchEnumResult id tags subject ok err => "[\"match_enum_result\"," ++ toString id ++
+      ",[" ++ String.intercalate "," (tags.map toString) ++ "]," ++ encodeExpr subject ++
+      "," ++ encode ok ++ "," ++ encode err ++ "]"
   | .bind ty value body => "[\"bind\"," ++ encodeScalar ty ++ "," ++ encode value ++ "," ++ encode body ++ "]"
   | .panic => "[\"panic\"]"
   | .assertFail => "[\"assert_fail\"]"

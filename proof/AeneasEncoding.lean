@@ -61,6 +61,10 @@ theorem encodeExpr_record_bytes (id : Nat) (fields : List ScalarExpr) :
 theorem encode_ret_bytes (e : ScalarExpr) : encode (.ret e) = "[\"ret\"," ++ encodeExpr e ++ "]" := rfl
 theorem encode_add_bytes (a b : ScalarExpr) : encode (.add a b) = "[\"add\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
 theorem encode_sub_bytes (a b : ScalarExpr) : encode (.sub a b) = "[\"sub\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
+theorem encode_matchEnumResult_bytes (id : Nat) (tags : List Nat) (subject : ScalarExpr) (ok err : Tree) :
+    encode (.matchEnumResult id tags subject ok err) = "[\"match_enum_result\"," ++ toString id ++
+      ",[" ++ String.intercalate "," (tags.map toString) ++ "]," ++ encodeExpr subject ++
+      "," ++ encode ok ++ "," ++ encode err ++ "]" := rfl
 theorem encode_bind_bytes (ty : Scalar) (value body : Tree) : encode (.bind ty value body) = "[\"bind\"," ++ encodeScalar ty ++ "," ++ encode value ++ "," ++ encode body ++ "]" := rfl
 theorem encode_branch_bytes (condition : Condition) (yes no : Tree) : encode (.branch condition yes no) = "[\"branch\"," ++ encodeCondition condition ++ "," ++ encode yes ++ "," ++ encode no ++ "]" := rfl
 theorem encode_call_bytes (callee : String) (arguments : List ScalarExpr) : encode (.call callee arguments) = "[\"call\",\"" ++ callee ++ "\",[" ++ String.intercalate "," (arguments.map encodeExpr) ++ "]]" := rfl

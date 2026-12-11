@@ -59,6 +59,58 @@ theorem source_match_takes_err_branch :
     rfl
   simp only [ActionResultSource.accepts.eq_def, converted, Aeneas.Std.bind_ok]
 
+-- Each control evaluates the same exported match with an explicit returned
+-- witness. A real checked-add failure is supplied by the extracted callee.
+theorem matched_payload_keeps_wide_tag :
+    evalCalls (fun _ _ => .ok (.enumResult 0 (some 2147483649#u32)))
+      [.uint 0#u32, .uint 0#u32, .enumeration 0 7#u32] [] program4 =
+      .ok (.enumeration 0 2147483649#u32) := by
+  simp [program4, evalCalls, evalArguments, evalExpr, evalEnumResult, decodeEnumResult]
+
+theorem matched_payload_keeps_max_tag :
+    evalCalls (fun _ _ => .ok (.enumResult 0 (some 4294967295#u32)))
+      [.uint 0#u32, .uint 0#u32, .enumeration 0 7#u32] [] program4 =
+      .ok (.enumeration 0 4294967295#u32) := by
+  simp [program4, evalCalls, evalArguments, evalExpr, evalEnumResult, decodeEnumResult]
+
+theorem known_err_uses_fallback :
+    evalCalls (fun _ _ => .ok (.enumResult 0 none))
+      [.uint 0#u32, .uint 0#u32, .enumeration 0 2147483649#u32] [] program4 =
+      .ok (.enumeration 0 2147483649#u32) := by
+  simp [program4, evalCalls, evalArguments, evalExpr, evalEnumResult, decodeEnumResult]
+
+theorem matcher_unknown_tag_refused :
+    evalCalls (fun _ _ => .ok (.enumResult 0 (some 8#u32)))
+      [.uint 0#u32, .uint 0#u32, .enumeration 0 7#u32] [] program4 = .fail .undef := by
+  simp [program4, evalCalls, evalArguments, evalExpr, evalEnumResult, decodeEnumResult]
+
+theorem matcher_wrong_nominal_refused :
+    evalCalls (fun _ _ => .ok (.enumResult 1 none))
+      [.uint 0#u32, .uint 0#u32, .enumeration 0 7#u32] [] program4 = .fail .undef := by
+  simp [program4, evalCalls, evalArguments, evalExpr, evalEnumResult, decodeEnumResult]
+
+theorem matcher_wrong_value_refused :
+    evalCalls (fun _ _ => .ok (.enumeration 0 7#u32))
+      [.uint 0#u32, .uint 0#u32, .enumeration 0 7#u32] [] program4 = .fail .undef := by
+  simp [program4, evalCalls, evalArguments, evalExpr, evalEnumResult, decodeEnumResult]
+
+theorem checked_overflow_skips_both_arms :
+    evalCalls calls [.uint 4294967295#u32, .uint 1#u32, encodeEnum0 ActionResultSource.Mode.Open] [] program4 =
+      .fail .integerOverflow := by
+  rw [source_eq4]
+  have failed : ActionResultSource.checked_convert 4294967295#u32 1#u32 = .fail .integerOverflow := by
+    rw [ActionResultSource.checked_convert.eq_def]
+    change Aeneas.Std.bind (.fail .integerOverflow) _ = _
+    exact Aeneas.Std.bind_fail _ _
+  simp only [ActionResultSource.select.eq_def, failed, bind_tc_eq, bind_fail]
+
+#print axioms matched_payload_keeps_wide_tag
+#print axioms matched_payload_keeps_max_tag
+#print axioms known_err_uses_fallback
+#print axioms matcher_unknown_tag_refused
+#print axioms matcher_wrong_nominal_refused
+#print axioms matcher_wrong_value_refused
+#print axioms checked_overflow_skips_both_arms
 #print axioms seven_is_open
 #print axioms wide_tag_is_close
 #print axioms max_tag_is_reset

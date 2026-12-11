@@ -23,13 +23,20 @@ test('byte-only mode retains every constructor observation while excluding sourc
 
 import fs from 'node:fs';
 import {createHash} from 'node:crypto';
-import {requireAeneasExporterRejection} from './lean_rejection.mjs';
+import {requireAeneasExporterRejection,requireLeanRejection} from './lean_rejection.mjs';
 const captured=JSON.parse(fs.readFileSync(new URL('./fixtures/aeneas-enum-refusals-private-decoders.json',import.meta.url)));
 test('actual enum admission captures bind their exact fixture and exporter',()=>{
  const hash=p=>createHash('sha256').update(fs.readFileSync(p)).digest('hex');
- assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),captured.exporterSha256);
+ assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),captured.loadedReplay.exporterSha256);
  assert.equal(hash(new URL('./fixtures/aeneas-enum-constructor.rs',import.meta.url)),captured.fixtureSha256);
- for(const [label,row]of Object.entries(captured.cases))requireAeneasExporterRejection(row,label,row.reason);
+ assert.deepEqual(Object.keys(captured.loadedReplay.cases),Object.keys(captured.cases));
+ for(const [label,row]of Object.entries(captured.cases)){
+  requireAeneasExporterRejection(row,label,row.reason);
+  const loaded=captured.loadedReplay.cases[label];
+  const diagnostic=requireLeanRejection(loaded,label);
+  assert.equal(loaded.stderr,'');
+  assert.equal(diagnostic,loaded.driver+':4:0: error: '+row.stderr.replace(/^uncaught exception: /,''));
+ }
 });
 test('enum refusal class excludes other diagnostics, process faults and unknown policies',()=>{
  for(const [label,row]of Object.entries(captured.cases)){
