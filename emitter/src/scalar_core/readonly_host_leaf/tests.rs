@@ -2,6 +2,7 @@ use super::*;
 use llbc_emit_js::llbc_host_capabilities;
 use std::{fs, path::Path};
 
+mod handles;
 mod optional;
 
 fn read(path: impl AsRef<Path>) -> Value {
@@ -14,14 +15,20 @@ const TEST_BINDINGS: &[u8] = br#"{
         "find_topic": ["./fixture-host.mjs", "find_topic"],
         "next_topic": ["./fixture-host.mjs", "next_topic"],
         "emit_text": ["./fixture-host.mjs", "emit_text"],
-        "attach_topic": ["./fixture-host.mjs", "attach_topic"]
+        "attach_topic": ["./fixture-host.mjs", "attach_topic"],
+        "read_key": ["./fixture-host.mjs", "read_key"],
+        "host_pair": ["./fixture-host.mjs", "host_pair"],
+        "host_insert": ["./fixture-host.mjs", "host_insert"]
     },
     "host_signatures": {
         "emit_notice": [["u32"], "unit"],
         "find_topic": [["u32"], "u32"],
         "next_topic": [["u32"], "u32"],
         "emit_text": [["u32", "text"], "unit"],
-        "attach_topic": [["u32", "text", "u32"], "u32"]
+        "attach_topic": [["u32", "text", "u32"], "u32"],
+        "read_key": [["u32"], "u32"],
+        "host_pair": [["u32", "u32"], "unit"],
+        "host_insert": [["u32", "u32", "u32"], "unit"]
     }
 }"#;
 
@@ -171,6 +178,7 @@ fn fresh_readonly_leaf_identity_and_nonescape() {
     let stage = std::path::PathBuf::from(std::env::var_os("LLBC_READONLY_LEAF_FIXTURE").unwrap());
     for target in ["host", "wasm32"] {
         let input = read(stage.join(format!("{target}.llbc")));
+        handles::verify_fixture(&input, target);
         optional::verify_fixture(&input, target);
         let source: l::Source = serde_json::from_value(input.clone()).unwrap();
         let notified = witness(&input, TEST_BINDINGS, "notify").unwrap();

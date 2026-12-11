@@ -4,6 +4,9 @@ unsafe extern "Rust" {
     safe fn next_topic(raw: u32) -> u32;
     safe fn emit_text(raw: u32, text: &str);
     safe fn attach_topic(raw: u32, topic: &str, code: u32) -> u32;
+    safe fn read_key(raw: u32) -> u32;
+    safe fn host_pair(parent: u32, child: u32);
+    safe fn host_insert(parent: u32, child: u32, marker: u32);
 }
 
 pub struct Handle {
@@ -71,4 +74,35 @@ impl Handle {
     pub fn following(&self) -> Option<Subscription> {
         wrap_subscription(next_topic(self.raw))
     }
+}
+
+impl Subscription {
+    pub fn read_handle_key(&self) -> u32 {
+        read_key(self.raw)
+    }
+
+    pub fn pair_handles(&self, child: &Subscription) {
+        host_pair(self.raw, child.raw);
+    }
+
+    pub fn insert_handle_before(&self, child: &Subscription, marker: &Subscription) {
+        host_insert(self.raw, child.raw, marker.raw);
+    }
+
+    pub fn reversed_handles(&self, child: &Subscription) {
+        host_pair(child.raw, self.raw);
+    }
+
+    pub fn mixed_nominal_handles(&self, child: &Handle) {
+        host_pair(self.raw, child.raw);
+    }
+}
+
+pub fn exercise_handles(parent: u32, child: u32, marker: u32) -> u32 {
+    let parent = Subscription { raw: parent };
+    let child = Subscription { raw: child };
+    let marker = Subscription { raw: marker };
+    parent.pair_handles(&child);
+    parent.insert_handle_before(&child, &marker);
+    parent.read_handle_key()
 }

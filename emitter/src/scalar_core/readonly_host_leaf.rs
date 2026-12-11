@@ -5,7 +5,7 @@
 
 use super::{CallSignature, RecordContext, Result, c, host_calls, l, promoted_str};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 mod optional_result;
 
@@ -25,11 +25,16 @@ pub(crate) enum Input {
     ReceiverField(usize),
     /// Zero-based argument position in the method signature, including self.
     Argument(usize),
+    ArgumentField {
+        argument: usize,
+        field: usize,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Output {
     Unit,
+    ScalarU32,
     /// A closed one-field record built with the returned host u32.
     Record(l::Id),
     /// One closed nominal optional result computed by its approved local helper.
@@ -256,6 +261,9 @@ struct Locals<'a> {
     types: BTreeMap<l::Id, Type>,
     arguments: usize,
     region_count: u64,
+    receiver: l::Id,
+    receiver_fields: usize,
+    forward_handles: bool,
     optional_return: Option<OptionalOutput<'a>>,
 }
 
@@ -290,8 +298,6 @@ impl Locals<'_> {
 
 fn prepared_input(
     locals: &Locals<'_>,
-    receiver: l::Id,
-    receiver_fields: usize,
     copy: &Value,
     temporary: Type,
     value: &l::Rvalue,
@@ -319,13 +325,27 @@ fn prepared_input(
             let l::PlaceKind::Projection(root, l::Projection::Deref) = &base.kind else {
                 return Err(wrong());
             };
-            locals.check_place(root, 1)?;
-            if shape(base.ty.get())? != Type::Value(Base::Record(receiver))
-                || *field >= receiver_fields
+            let argument = if locals.forward_handles {
+                local(root).ok_or_else(wrong)?
+            } else {
+                1
+            };
+            let record = Base::Record(locals.receiver);
+            if !matches!(locals.check_place(root, argument)?, Type::Shared(base, _) if base == record)
+                || locals.type_for_argument(argument).is_none()
+                || shape(base.ty.get())? != Type::Value(record)
+                || *field >= locals.receiver_fields
             {
                 return Err("readonly leaf receiver field identity/type mismatch".into());
             }
-            Ok(Input::ReceiverField(*field))
+            Ok(if argument == 1 {
+                Input::ReceiverField(*field)
+            } else {
+                Input::ArgumentField {
+                    argument: argument - 1,
+                    field: *field,
+                }
+            })
         }
         l::Rvalue::Ref(borrow) => {
             let base = promoted_str::reborrow(borrow)?;
@@ -373,6 +393,13 @@ pub(crate) fn check(
         return Err("readonly leaf requires its shared record receiver".into());
     };
     let receiver_fields = closed_scalar_product(source, receiver)?;
+    let forward_handles = head.inputs.iter().skip(1).any(|argument| {
+        matches!(argument.get(), l::Type::Ref(_, referent, l::Mutability::Shared)
+            if matches!(referent.get(), l::Type::Adt(adt) if adt.builtin.is_none()))
+    });
+    if forward_handles && (receiver_fields != 1 || !(2..=3).contains(&head.inputs.len())) {
+        return Err("readonly leaf requires two or three one-field shared handles".into());
+    }
     let self_ty = &declaration.signature["inputs"][0]["Untagged"]["Ref"][1];
     if !declaration.item_meta.is_local
         || declaration.item_meta.is_extern
@@ -405,6 +432,9 @@ pub(crate) fn check(
         types: BTreeMap::new(),
         arguments: body.locals.arg_count,
         region_count,
+        receiver,
+        receiver_fields,
+        forward_handles,
         optional_return,
     };
     for local in &body.locals.locals {
@@ -417,6 +447,7 @@ pub(crate) fn check(
     }
     let mut next_region = 0;
     let mut has_text = false;
+    let mut handle_regions = BTreeSet::new();
     let mut static_text_argument = None;
     if head.inputs.len() != locals.arguments {
         return Err("readonly leaf argument inventory mismatch".into());
@@ -425,6 +456,18 @@ pub(crate) fn check(
         let declared = shape(argument.get())?;
         let body_arg = locals.type_for_argument(index + 1);
         let matches = match (declared, body_arg) {
+            (
+                Type::Shared(Base::Record(record), Region::Free(region)),
+                Some(Type::Shared(Base::Record(actual), Region::Body(body_region))),
+            ) if forward_handles => {
+                let ordered = region == next_region;
+                next_region += 1;
+                ordered
+                    && record == receiver
+                    && actual == receiver
+                    && handle_regions.insert(body_region)
+            }
+            _ if forward_handles => false,
             (U32, Some(U32)) => true,
             (
                 Type::Shared(base, Region::Free(region)),
@@ -457,8 +500,11 @@ pub(crate) fn check(
     if locals.types.get(&0) != Some(&result) {
         return Err("readonly leaf return place type mismatch".into());
     }
+    if forward_handles && !matches!(result, Type::Value(Base::Unit(_))) {
+        return Err("readonly leaf forwarding shared handles requires a unit result".into());
+    }
     match result {
-        Type::Value(Base::Unit(_) | Base::OptionalRecord(_)) => {}
+        Type::Value(Base::Unit(_) | Base::U32 | Base::OptionalRecord(_)) => {}
         Type::Value(Base::Record(id)) if closed_scalar_product(source, id)? == 1 => {}
         _ => return Err("readonly leaf requires unit or an owned one-field u32 result".into()),
     }
@@ -471,14 +517,31 @@ pub(crate) fn check(
         l::Statement {
             kind: l::StatementKind::StorageLive(0),
         },
-        l::Statement {
-            kind: l::StatementKind::StorageLive(host_out),
-        },
-        body_tail @ ..,
+        remaining @ ..,
     ] = statements.as_slice()
     else {
         return Err(wrong_body());
     };
+    let (host_out, body_tail) = if result == U32 {
+        if locals.arguments != 1 {
+            return Err("readonly leaf direct u32 result requires only its receiver".into());
+        }
+        (&0, remaining)
+    } else if let [
+        l::Statement {
+            kind: l::StatementKind::StorageLive(host_out),
+        },
+        tail @ ..,
+    ] = remaining
+    {
+        if *host_out <= locals.arguments {
+            return Err("readonly leaf host argument or result inventory mismatch".into());
+        }
+        (host_out, tail)
+    } else {
+        return Err(wrong_body());
+    };
+    let prep_start = statements.len() - body_tail.len();
     let call_offset = body_tail
         .iter()
         .position(|statement| matches!(statement.kind, l::StatementKind::Call(_)))
@@ -523,9 +586,10 @@ pub(crate) fn check(
     check_binders(foreign, records.host_regions[&host])?;
     let host_result = shape(host_signature.output.get())?;
     if locals.check_place(&call.dest, *host_out)? != host_result
-        || *host_out <= locals.arguments
         || preparation.len() != call.call.args.len() * 2
         || host_signature.inputs.len() != call.call.args.len()
+        || (forward_handles && call.call.args.len() != locals.arguments)
+        || (*host_out == 0 && call.call.args.len() != 1)
     {
         return Err("readonly leaf host argument or result inventory mismatch".into());
     }
@@ -573,16 +637,22 @@ pub(crate) fn check(
                 );
             }
         }
-        let raw_value = &raw_statements[3 + index * 2]["kind"]["Assign"][1];
-        arguments.push(prepared_input(
-            &locals,
-            receiver,
-            receiver_fields,
-            &copy,
-            prepared,
-            value,
-            raw_value,
-        )?);
+        let raw_value = &raw_statements[prep_start + 1 + index * 2]["kind"]["Assign"][1];
+        let input = prepared_input(&locals, &copy, prepared, value, raw_value)?;
+        if forward_handles {
+            let expected = if index == 0 {
+                Input::ReceiverField(0)
+            } else {
+                Input::ArgumentField {
+                    argument: index,
+                    field: 0,
+                }
+            };
+            if input != expected {
+                return Err("readonly leaf must forward one handle per formal in order".into());
+            }
+        }
+        arguments.push(input);
         temporaries.push(*id);
     }
     if host_region as usize != records.host_regions[&host]
@@ -602,6 +672,7 @@ pub(crate) fn check(
         return Err("readonly leaf host argument scope escapes its call".into());
     }
     let (tail, result_witness) = match (result, host_result, result_tail) {
+        (U32, U32, tail) if *host_out == 0 => (tail, Output::ScalarU32),
         (
             Type::Value(Base::Unit(_)),
             host_unit,
@@ -749,6 +820,26 @@ pub(crate) fn lower(
                 .get(position)
                 .map(|&(value, _)| value)
                 .ok_or_else(|| "readonly leaf argument is not in the signature".into()),
+            Input::ArgumentField { argument, field } => {
+                let Some(&(
+                    record,
+                    c::Type::RecordRef {
+                        record: layout,
+                        access: c::RecordAccess::ReadOnly,
+                    },
+                )) = parameters.get(argument)
+                else {
+                    return Err(
+                        "readonly leaf argument requires a readonly Core storage handle".into(),
+                    );
+                };
+                if layout != receiver {
+                    return Err(
+                        "readonly leaf argument requires the declared receiver layout".into(),
+                    );
+                }
+                Ok(emit(c::Operation::RecordRead { record, field }))
+            }
         })
         .collect::<Result<Vec<_>>>()?;
     let value = emit(c::Operation::HostCall {
@@ -757,6 +848,11 @@ pub(crate) fn lower(
     });
     let result = match leaf.result {
         Output::Unit if signature.result == c::Type::Unit => value,
+        Output::ScalarU32
+            if host.result == c::Type::UInt(c::UInt::U32) && signature.result == host.result =>
+        {
+            value
+        }
         Output::Record(id)
             if records.ids.get(&id).copied().map(c::Type::Record) == Some(signature.result) =>
         {
