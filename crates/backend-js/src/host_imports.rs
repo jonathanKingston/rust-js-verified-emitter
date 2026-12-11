@@ -1,8 +1,8 @@
 //! Target mapping for Core calls to already checked ESM exports.
 use crate::LoweringError;
 use core_ir::{
-    CompilationUnit, ExternalAbi, ExternalEffect, HostCapability, HostCapabilityId, Operation,
-    Type, UInt, VectorElement,
+    Comparison, CompilationUnit, ExternalAbi, ExternalEffect, HostCapability, HostCapabilityId,
+    Operation, Type, UInt, VectorElement,
 };
 use js_tooling::{ModuleBuilder, SchemaField, Symbol};
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,8 +55,9 @@ pub(crate) enum Target {
     ExternalLengthPositive(SchemaField),
     ExternalIndexBelowLength(SchemaField),
     ExternalIndexRecord,
-    ExternalRemoveFirst,
+    ExternalRemove { first: bool },
     ExternalStrictEqual,
+    ExternalCompareObserved(Comparison),
     ExternalTruthy,
     ExternalOptionalIsNull,
     ExternalU32CheckedAdd,
@@ -259,6 +260,7 @@ pub(crate) fn bind(
                 ExternalEffect::EqualsU32 { .. }
                 | ExternalEffect::EqualsBool { .. }
                 | ExternalEffect::MatchesEnum { .. } => Target::ExternalStrictEqual,
+                ExternalEffect::CompareObservedU32 { op } => Target::ExternalCompareObserved(op),
                 ExternalEffect::TruthyBool { .. } => Target::ExternalTruthy,
                 ExternalEffect::CheckedAddU32 { .. } => Target::ExternalU32CheckedAdd,
                 ExternalEffect::WriteU32Field { record, field } => Target::ExternalU32Write(
@@ -306,7 +308,8 @@ pub(crate) fn bind(
                 ExternalEffect::IndexRecord { .. }
                 | ExternalEffect::IndexU32Record { .. }
                 | ExternalEffect::DetachedU32Record { .. } => Target::ExternalIndexRecord,
-                ExternalEffect::RemoveFirst { .. } => Target::ExternalRemoveFirst,
+                ExternalEffect::RemoveFirst { .. } => Target::ExternalRemove { first: true },
+                ExternalEffect::RemoveU32At { .. } => Target::ExternalRemove { first: false },
                 ExternalEffect::CallObservedPrimitive { checked_host } => {
                     let Some(Target::Import(host)) = symbols.get(&checked_host.0) else {
                         return Err(LoweringError::InvalidHostImport(checked_host));

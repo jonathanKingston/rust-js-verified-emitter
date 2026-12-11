@@ -46,7 +46,7 @@ fn edge(target: usize, arguments: &[usize]) -> Edge {
     }
 }
 
-fn storage() -> CompilationUnit {
+fn storage(compare: ExternalEffect) -> CompilationUnit {
     let root = Function {
         parameters: vec![RECORD, WORD],
         result: Type::Unit,
@@ -117,15 +117,7 @@ fn storage() -> CompilationUnit {
                 field: 0,
             },
         ),
-        (
-            "compare",
-            vec![PAYLOAD, WORD],
-            Type::Bool,
-            ExternalEffect::EqualsU32 {
-                record: ID,
-                field: 0,
-            },
-        ),
+        ("compare", vec![PAYLOAD, WORD], Type::Bool, compare),
         (
             "set_mark",
             vec![RECORD, WORD],
@@ -179,17 +171,6 @@ fn storage() -> CompilationUnit {
 
 #[test]
 fn late_optional_values_and_payloads_retain_native_shape_and_order() {
-    let generated = lower_unit_with_external_targets(
-        &storage(),
-        &[],
-        &[],
-        None,
-        CheckedExternalTargets {
-            roots: &[ROOT],
-            effects: &EFFECTS,
-        },
-    )
-    .unwrap();
     let node = r#"
         import assert from 'node:assert/strict';
         let source = '';
@@ -229,16 +210,37 @@ fn late_optional_values_and_payloads_retain_native_shape_and_order() {
         assert.throws(() => match_editing(error, 7), caught => caught === sentinel);
         assert.equal(error.mark, 0);
     "#;
-    let mut child = Command::new("node")
-        .args(["--input-type=module", "--eval", node])
-        .stdin(Stdio::piped())
-        .spawn()
+    for compare in [
+        ExternalEffect::EqualsU32 {
+            record: ID,
+            field: 0,
+        },
+        ExternalEffect::CompareObservedU32 {
+            op: Comparison::Equal,
+        },
+    ] {
+        let generated = lower_unit_with_external_targets(
+            &storage(compare),
+            &[],
+            &[],
+            None,
+            CheckedExternalTargets {
+                roots: &[ROOT],
+                effects: &EFFECTS,
+            },
+        )
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(generated.source().as_bytes())
-        .unwrap();
-    assert!(child.wait().unwrap().success());
+        let mut child = Command::new("node")
+            .args(["--input-type=module", "--eval", node])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(generated.source().as_bytes())
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+    }
 }

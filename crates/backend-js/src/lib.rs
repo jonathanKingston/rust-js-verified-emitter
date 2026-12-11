@@ -13,8 +13,9 @@ mod text;
 mod unsigned;
 
 use core_ir::{
-    Arithmetic, BlockId, EnumLayout, ExternalType, HostCapabilityId, Operation, Overflow,
-    RecordLayout, Terminator, Type, UInt, ValidatedFunction, Value, ValueId, VectorElement,
+    Arithmetic, BlockId, Comparison, EnumLayout, ExternalType, HostCapabilityId, Operation,
+    Overflow, RecordLayout, Terminator, Type, UInt, ValidatedFunction, Value, ValueId,
+    VectorElement,
 };
 use js_tooling::{Binary, BuildError, Expr, GeneratedModule, ModuleBuilder, Stmt, Symbol};
 use std::{collections::BTreeMap, fmt};
@@ -244,6 +245,17 @@ struct ScalarTables<'a> {
     copies: Option<&'a [Symbol]>,
 }
 
+fn comparison(op: Comparison) -> Binary {
+    match op {
+        Comparison::Equal => Binary::Equal,
+        Comparison::NotEqual => Binary::NotEqual,
+        Comparison::Less => Binary::Less,
+        Comparison::LessEqual => Binary::LessEqual,
+        Comparison::Greater => Binary::Greater,
+        Comparison::GreaterEqual => Binary::GreaterEqual,
+    }
+}
+
 fn scalar_into(
     m: &mut ModuleBuilder,
     function: &ValidatedFunction,
@@ -251,7 +263,6 @@ fn scalar_into(
     links: Option<FunctionLinks<'_>>,
     tables: ScalarTables<'_>,
 ) -> Result<js_tooling::Symbol, LoweringError> {
-    use core_ir::{Comparison, Type};
     let ScalarTables {
         records,
         enums,
@@ -528,18 +539,21 @@ fn scalar_into(
                 capability,
                 ref arguments,
             } = i.operation
-                && matches!(
-                    host_symbols.entries.get(&capability.0),
-                    Some(host_imports::Target::ExternalRemoveFirst)
-                )
+                && let Some(host_imports::Target::ExternalRemove { first }) =
+                    host_symbols.entries.get(&capability.0)
             {
-                let zero = m.symbol("firstIndex")?;
+                let index = if *first {
+                    let zero = m.symbol("firstIndex")?;
+                    body.push(Stmt::constant(&zero, Expr::number(0)?));
+                    zero
+                } else {
+                    vars[&arguments[1]].clone()
+                };
                 let result = m.symbol("value")?;
-                body.push(Stmt::constant(&zero, Expr::number(0)?));
                 body.push(Stmt::checked_wire_array_remove(
                     &result,
                     &vars[&arguments[0]],
-                    &zero,
+                    &index,
                 ));
                 vars.insert(i.result, result);
                 continue;
@@ -649,6 +663,11 @@ fn scalar_into(
                         Expr::local(&vars[&arguments[0]]),
                         Expr::local(&vars[&arguments[1]]),
                     ),
+                    host_imports::Target::ExternalCompareObserved(op) => Expr::binary(
+                        comparison(*op),
+                        Expr::local(&vars[&arguments[0]]),
+                        Expr::local(&vars[&arguments[1]]),
+                    ),
                     host_imports::Target::ExternalTruthy => {
                         Expr::logical_not(Expr::logical_not(Expr::local(&vars[&arguments[0]])))
                     }
@@ -729,7 +748,7 @@ fn scalar_into(
                             vec![Expr::local(&vars[&arguments[0]]), Expr::object(properties)?],
                         )
                     }
-                    host_imports::Target::ExternalRemoveFirst
+                    host_imports::Target::ExternalRemove { .. }
                     | host_imports::Target::ExternalIndexRecord => {
                         unreachable!(
                             "checked external indexing emits an ordered statement sequence"
@@ -822,14 +841,7 @@ fn scalar_into(
                 Operation::Compare {
                     op, left, right, ..
                 } => Expr::binary(
-                    match op {
-                        Comparison::Equal => Binary::Equal,
-                        Comparison::NotEqual => Binary::NotEqual,
-                        Comparison::Less => Binary::Less,
-                        Comparison::LessEqual => Binary::LessEqual,
-                        Comparison::Greater => Binary::Greater,
-                        Comparison::GreaterEqual => Binary::GreaterEqual,
-                    },
+                    comparison(op),
                     Expr::local(&vars[&left]),
                     Expr::local(&vars[&right]),
                 ),

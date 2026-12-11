@@ -480,3 +480,147 @@ fn checked_objects_and_scalar_arguments_are_validated_before_private_calls() {
         .unwrap();
     assert!(node.wait().unwrap().success());
 }
+
+#[test]
+fn checked_nonzero_removal_observes_original_splice_result_and_errors() {
+    const CAPTURE: HostCapabilityId = HostCapabilityId(0);
+    const REMOVE: HostCapabilityId = HostCapabilityId(1);
+    const FORWARD: HostCapabilityId = HostCapabilityId(2);
+    const CONSUMER: HostCapabilityId = HostCapabilityId(3);
+    let root = Type::External(ExternalType::Record {
+        record: APP,
+        access: RW,
+    });
+    let vector = Type::External(ExternalType::Vector {
+        element: LISTENER,
+        access: RW,
+    });
+    let element = Type::External(ExternalType::Record {
+        record: LISTENER,
+        access: RO,
+    });
+    let effect = |result, capability, arguments: &[usize]| Instruction {
+        result: ValueId(result),
+        operation: Operation::HostCall {
+            capability,
+            arguments: arguments.iter().copied().map(ValueId).collect(),
+        },
+    };
+    let body = Function {
+        parameters: vec![root, U32],
+        result: Type::Unit,
+        blocks: vec![Block {
+            parameters: vec![(ValueId(0), root), (ValueId(1), U32)],
+            instructions: vec![
+                effect(2, CAPTURE, &[0]),
+                effect(3, REMOVE, &[2, 1]),
+                effect(4, FORWARD, &[3]),
+            ],
+            terminator: Terminator::Return(ValueId(4)),
+        }],
+    };
+    let hosts = [
+        ("capture", vec![root], vector),
+        ("remove_at", vec![vector, U32], element),
+        ("forward", vec![element], Type::Unit),
+        ("consumer", vec![U32], Type::Unit),
+    ]
+    .map(|(name, parameters, result)| HostCapability {
+        name: name.into(),
+        parameters,
+        result,
+    });
+    let effects = [CAPTURE, REMOVE, FORWARD];
+    let abi = ExternalAbi {
+        roots: vec![ROOT],
+        capabilities: effects
+            .into_iter()
+            .zip([
+                ExternalEffect::CaptureVector {
+                    record: APP,
+                    field: 0,
+                    access: RW,
+                },
+                ExternalEffect::RemoveU32At { element: LISTENER },
+                ExternalEffect::CallU32Field {
+                    record: LISTENER,
+                    field: 0,
+                    checked_host: CONSUMER,
+                },
+            ])
+            .map(|(id, effect)| ExternalCapability { id, effect })
+            .collect(),
+    };
+    let unit = CompilationUnit::validate_with_external_hosts(
+        vec![body],
+        vec![Export {
+            name: "remove_at".into(),
+            function: ROOT,
+        }],
+        PointerWidth::Bits64,
+        vec![
+            layout(&[("items", Type::Vector(VectorElement::Record(LISTENER)))]),
+            layout(&[("raw", U32)]),
+        ],
+        vec![],
+        hosts.into(),
+        abi,
+    )
+    .unwrap();
+    let module = lower_unit_with_external_targets(
+        &unit,
+        &[HostImport {
+            capability: CONSUMER,
+            specifier: "data:text/javascript,export function sink(value){globalThis.sink(value)}",
+            exported_name: "sink",
+        }],
+        &[],
+        None,
+        CheckedExternalTargets {
+            roots: &[ROOT],
+            effects: &effects,
+        },
+    )
+    .unwrap();
+    let script = r#"
+        import assert from 'node:assert/strict';
+        let source = '';
+        for await (const chunk of process.stdin) source += chunk;
+        const {remove_at: remove} = await import('data:text/javascript,' + encodeURIComponent(source));
+        const items = [{raw:1},{raw:2},{raw:3}];
+        let seen;
+        globalThis.sink = value => {seen = value;};
+        remove({items}, 1);
+        assert.deepEqual(items, [{raw:1},{raw:3}]);
+        assert.equal(seen, 2);
+        const sentinel = new Error('splice result failure');
+        const trace = [];
+        const app = { get items() {
+            if (trace.length === 0) {trace.push('guard'); return [];}
+            trace.push('capture');
+            return {
+                get length() {trace.push('length'); return 2;},
+                get splice() {trace.push('method'); return function(index, count) {
+                    trace.push([index, count]);
+                    return {get 0() {trace.push('result'); throw sentinel;}};
+                };},
+            };
+        }};
+        assert.throws(() => remove(app, 1), error => error === sentinel);
+        assert.deepEqual(trace.splice(0), ['guard','capture','length','method',[1,1],'result']);
+        assert.throws(() => remove(app, 2), {message:'Rust panic'});
+        assert.deepEqual(trace, ['guard','capture','length']);
+    "#;
+    let mut child = Command::new("node")
+        .args(["--input-type=module", "--eval", script])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(module.source().as_bytes())
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+}

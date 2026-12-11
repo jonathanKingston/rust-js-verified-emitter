@@ -1,8 +1,8 @@
 //! Opt-in external identities and the closed host effects which can observe them.
 //! Values carry host tokens. They do not grant access to the private Core heap.
 use crate::{
-    Export, Function, FunctionId, HostCapability, HostCapabilityId, Operation, RecordAccess,
-    RecordId, RecordLayout, Type, UInt, VectorElement,
+    Comparison, Export, Function, FunctionId, HostCapability, HostCapabilityId, Operation,
+    RecordAccess, RecordId, RecordLayout, Type, UInt, VectorElement,
 };
 use std::{collections::BTreeSet, fmt};
 
@@ -124,6 +124,11 @@ pub enum ExternalEffect {
         record: RecordId,
         field: usize,
     },
+    /// Compare scalars at their original representation. At least one
+    /// operand is a captured U32 observation, including optional payloads.
+    CompareObservedU32 {
+        op: Comparison,
+    },
     CheckedAddU32 {
         record: RecordId,
         field: usize,
@@ -186,6 +191,11 @@ pub enum ExternalEffect {
     },
     /// Check zero against a writable capture's fresh length, then remove in place.
     RemoveFirst {
+        element: RecordId,
+    },
+    /// Check a u32 cursor against a writable capture's fresh length before
+    /// removing exactly that index. Observe the removed row from the result.
+    RemoveU32At {
         element: RecordId,
     },
     /// Forward captured data to an authorized scalar host. Its original
@@ -479,6 +489,24 @@ impl ExternalAbi {
                     vec![observed_u32(parent, field)?, Type::UInt(UInt::U32)],
                     Type::Bool,
                 ),
+                ExternalEffect::CompareObservedU32 { .. } => {
+                    let raw_word = |ty| match ty {
+                        Type::External(ExternalType::U32Observation { record, field }) => {
+                            observed_u32(record, field).is_ok()
+                        }
+                        _ => false,
+                    };
+                    let [left, right] = host.parameters.as_slice() else {
+                        return Err(wrong);
+                    };
+                    let word = Type::UInt(UInt::U32);
+                    if !(raw_word(*left) && (raw_word(*right) || *right == word)
+                        || *left == word && raw_word(*right))
+                    {
+                        return Err(wrong);
+                    }
+                    (host.parameters.clone(), Type::Bool)
+                }
                 ExternalEffect::CheckedAddU32 {
                     record: parent,
                     field,
@@ -592,6 +620,10 @@ impl ExternalAbi {
                 ExternalEffect::RemoveFirst { element } => {
                     (vec![vector(element, writable)], record(element, readonly))
                 }
+                ExternalEffect::RemoveU32At { element } => (
+                    vec![vector(element, writable), Type::UInt(UInt::U32)],
+                    record(element, readonly),
+                ),
                 ExternalEffect::CallObservedPrimitive { checked_host } => {
                     let checked = hosts.get(checked_host.0).ok_or_else(|| wrong.clone())?;
                     let primitive = |ty| {
