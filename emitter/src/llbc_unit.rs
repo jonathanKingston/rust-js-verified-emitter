@@ -341,6 +341,12 @@ pub(crate) fn lower_hosted(
             .ok_or("unknown LLBC callee")?;
         if let Some(leaf) = records.readonly_host_leaves.get(&declaration.def_id) {
             used_hosts.insert(leaf.host);
+            if let Some(helper) = leaf.helper()
+                && let std::collections::btree_map::Entry::Vacant(entry) = ids.entry(helper)
+            {
+                entry.insert(c::FunctionId(order.len()));
+                order.push(helper);
+            }
             index += 1;
             continue;
         }
@@ -803,7 +809,9 @@ pub(crate) fn lower_hosted(
         .map(|id| {
             records.wire_scope = wire_users.contains(id);
             if let Some(leaf) = records.readonly_host_leaves.get(id) {
-                return crate::scalar_core::readonly_host_leaf::lower(leaf, &calls[id], &records);
+                return crate::scalar_core::readonly_host_leaf::lower(
+                    leaf, &calls[id], &records, &calls,
+                );
             }
             records.literal_panic = literal_panic_plans
                 .remove(id)

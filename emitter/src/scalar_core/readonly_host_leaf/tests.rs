@@ -2,6 +2,8 @@ use super::*;
 use llbc_emit_js::llbc_host_capabilities;
 use std::{fs, path::Path};
 
+mod optional;
+
 fn read(path: impl AsRef<Path>) -> Value {
     serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
 }
@@ -9,11 +11,15 @@ fn read(path: impl AsRef<Path>) -> Value {
 const TEST_BINDINGS: &[u8] = br#"{
     "imports": {
         "emit_notice": ["./fixture-host.mjs", "emit_notice"],
+        "find_topic": ["./fixture-host.mjs", "find_topic"],
+        "next_topic": ["./fixture-host.mjs", "next_topic"],
         "emit_text": ["./fixture-host.mjs", "emit_text"],
         "attach_topic": ["./fixture-host.mjs", "attach_topic"]
     },
     "host_signatures": {
         "emit_notice": [["u32"], "unit"],
+        "find_topic": [["u32"], "u32"],
+        "next_topic": [["u32"], "u32"],
         "emit_text": [["u32", "text"], "unit"],
         "attach_topic": [["u32", "text", "u32"], "u32"]
     }
@@ -35,7 +41,14 @@ fn witness(input: &Value, bindings: &[u8], name: &str) -> Result<Leaf> {
     // The legacy binary compiles its own decoder. Resolve the very same
     // input through the library's authorized-capability resolver in both.
     let host_source = serde_json::from_value(input.clone()).map_err(|error| error.to_string())?;
+    let option = l::option_schema::identify(&source)?;
     let records = RecordContext {
+        option_declaration: source
+            .translated
+            .type_decls
+            .iter()
+            .flatten()
+            .find(|declaration| Some(declaration.def_id) == option),
         host_regions: llbc_host_capabilities::resolve(&host_source, bindings)?
             .iter()
             .map(|capability| (capability.declaration, capability.readonly_regions))
@@ -158,6 +171,7 @@ fn fresh_readonly_leaf_identity_and_nonescape() {
     let stage = std::path::PathBuf::from(std::env::var_os("LLBC_READONLY_LEAF_FIXTURE").unwrap());
     for target in ["host", "wasm32"] {
         let input = read(stage.join(format!("{target}.llbc")));
+        optional::verify_fixture(&input, target);
         let source: l::Source = serde_json::from_value(input.clone()).unwrap();
         let notified = witness(&input, TEST_BINDINGS, "notify").unwrap();
         let subscribed = witness(&input, TEST_BINDINGS, "subscribe").unwrap();

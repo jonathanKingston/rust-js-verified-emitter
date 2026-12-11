@@ -1,5 +1,7 @@
 unsafe extern "Rust" {
     safe fn emit_notice(raw: u32);
+    safe fn find_topic(raw: u32) -> u32;
+    safe fn next_topic(raw: u32) -> u32;
     safe fn emit_text(raw: u32, text: &str);
     safe fn attach_topic(raw: u32, topic: &str, code: u32) -> u32;
 }
@@ -50,5 +52,23 @@ impl Handle {
 
     pub fn writable(&mut self) {
         emit_notice(self.raw);
+    }
+}
+
+fn wrap_subscription(raw: u32) -> Option<Subscription> {
+    if raw == 0 {
+        None
+    } else {
+        Some(Subscription { raw })
+    }
+}
+
+impl Handle {
+    pub fn lookup(&self) -> Option<Subscription> {
+        wrap_subscription(find_topic(self.raw))
+    }
+
+    pub fn following(&self) -> Option<Subscription> {
+        wrap_subscription(next_topic(self.raw))
     }
 }

@@ -7,6 +7,8 @@ use super::{CallSignature, RecordContext, Result, c, host_calls, l, promoted_str
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+mod optional_result;
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Leaf {
     pub(crate) receiver: l::Id,
@@ -30,6 +32,20 @@ pub(crate) enum Output {
     Unit,
     /// A closed one-field record built with the returned host u32.
     Record(l::Id),
+    /// One closed nominal optional result computed by its approved local helper.
+    OptionalRecord {
+        record: l::Id,
+        helper: l::Id,
+    },
+}
+
+impl Leaf {
+    pub(crate) fn helper(&self) -> Option<l::Id> {
+        match self.result {
+            Output::OptionalRecord { helper, .. } => Some(helper),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -38,6 +54,7 @@ enum Base {
     Unit(l::Id),
     Str(l::Id),
     Record(l::Id),
+    OptionalRecord(l::Id),
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -229,15 +246,34 @@ fn local(place: &l::Place) -> Option<l::Id> {
     }
 }
 
-struct Locals {
+#[derive(Clone, Copy)]
+struct OptionalOutput<'a> {
+    ty: &'a l::Adt,
+    record: l::Id,
+}
+
+struct Locals<'a> {
     types: BTreeMap<l::Id, Type>,
     arguments: usize,
     region_count: u64,
+    optional_return: Option<OptionalOutput<'a>>,
 }
 
-impl Locals {
+impl Locals<'_> {
+    fn type_of(&self, ty: &l::Type, id: l::Id) -> Result<Type> {
+        if id == 0
+            && let Some(out) = self.optional_return
+        {
+            if matches!(ty, l::Type::Adt(adt) if adt == out.ty) {
+                return Ok(Type::Value(Base::OptionalRecord(out.record)));
+            }
+            return Err("readonly leaf optional return place type mismatch".into());
+        }
+        shape(ty)
+    }
+
     fn check_place(&self, place: &l::Place, id: l::Id) -> Result<Type> {
-        let ty = shape(place.ty.get())?;
+        let ty = self.type_of(place.ty.get(), id)?;
         if local(place) != Some(id) || self.types.get(&id) != Some(&ty) {
             return Err("readonly leaf place identity/type mismatch".into());
         }
@@ -253,7 +289,7 @@ impl Locals {
 }
 
 fn prepared_input(
-    locals: &Locals,
+    locals: &Locals<'_>,
     receiver: l::Id,
     receiver_fields: usize,
     copy: &Value,
@@ -350,13 +386,29 @@ pub(crate) fn check(
         return Err("readonly leaf requires the original inherent receiver declaration".into());
     }
     let region_count = raw["bound_body_regions"].as_u64().ok_or_else(wrong_body)?;
+    let optional_return = match head.output.get() {
+        l::Type::Adt(ty) if records.is_optional(ty) => {
+            let payload = records
+                .optional_payload(ty)?
+                .ok_or("missing standard Option payload")?;
+            let Type::Value(Base::Record(record)) = shape(payload.get())? else {
+                return Err("readonly leaf requires an optional owned one-field u32 record".into());
+            };
+            if closed_scalar_product(source, record)? != 1 {
+                return Err("readonly leaf requires an optional owned one-field u32 record".into());
+            }
+            Some(OptionalOutput { ty, record })
+        }
+        _ => None,
+    };
     let mut locals = Locals {
         types: BTreeMap::new(),
         arguments: body.locals.arg_count,
         region_count,
+        optional_return,
     };
     for local in &body.locals.locals {
-        let ty = shape(local.ty.get())?;
+        let ty = locals.type_of(local.ty.get(), local.index)?;
         if matches!(ty, Type::Shared(_, region) if !matches!(region, Region::Body(id) if id < locals.region_count))
             || locals.types.insert(local.index, ty).is_some()
         {
@@ -401,17 +453,15 @@ pub(crate) fn check(
         }
     }
     check_binders(declaration, next_region as usize)?;
-    let result = shape(head.output.get())?;
+    let result = locals.type_of(head.output.get(), 0)?;
     if locals.types.get(&0) != Some(&result) {
         return Err("readonly leaf return place type mismatch".into());
     }
-    let result_witness = match result {
-        Type::Value(Base::Unit(_)) => Output::Unit,
-        Type::Value(Base::Record(id)) if closed_scalar_product(source, id)? == 1 => {
-            Output::Record(id)
-        }
+    match result {
+        Type::Value(Base::Unit(_) | Base::OptionalRecord(_)) => {}
+        Type::Value(Base::Record(id)) if closed_scalar_product(source, id)? == 1 => {}
         _ => return Err("readonly leaf requires unit or an owned one-field u32 result".into()),
-    };
+    }
 
     let raw_statements = raw["body"]["statements"]
         .as_array()
@@ -551,9 +601,9 @@ pub(crate) fn check(
         matches!(statement.kind, l::StatementKind::StorageDead(found) if found == *id)) {
         return Err("readonly leaf host argument scope escapes its call".into());
     }
-    let tail = match (&result_witness, host_result, result_tail) {
+    let (tail, result_witness) = match (result, host_result, result_tail) {
         (
-            Output::Unit,
+            Type::Value(Base::Unit(_)),
             host_unit,
             [
                 l::Statement {
@@ -566,10 +616,10 @@ pub(crate) fn check(
             ],
         ) if *id == *host_out && host_unit == result => {
             check_result(&locals, dest, value, result, None)?;
-            tail
+            (tail, Output::Unit)
         }
         (
-            Output::Record(_),
+            Type::Value(Base::Record(record)),
             U32,
             [
                 l::Statement {
@@ -582,7 +632,24 @@ pub(crate) fn check(
             ],
         ) if *id == *host_out => {
             check_result(&locals, dest, value, result, Some(*host_out))?;
-            tail
+            (tail, Output::Record(record))
+        }
+        (
+            Type::Value(Base::OptionalRecord(record)),
+            U32,
+            [
+                l::Statement {
+                    kind: l::StatementKind::Call(helper_call),
+                },
+                l::Statement {
+                    kind: l::StatementKind::StorageDead(id),
+                },
+                tail @ ..,
+            ],
+        ) if *id == *host_out => {
+            let helper =
+                optional_result::check_call(source, &locals, helper_call, *host_out, &copy)?;
+            (tail, Output::OptionalRecord { record, helper })
         }
         _ => return Err("readonly leaf result does not follow its host call".into()),
     };
@@ -599,7 +666,7 @@ pub(crate) fn check(
 }
 
 fn check_result(
-    locals: &Locals,
+    locals: &Locals<'_>,
     dest: &l::Place,
     value: &l::Rvalue,
     result: Type,
@@ -635,6 +702,7 @@ pub(crate) fn lower(
     leaf: &Leaf,
     signature: &CallSignature,
     records: &RecordContext<'_>,
+    calls: &BTreeMap<l::Id, CallSignature>,
 ) -> Result<c::Function> {
     let receiver = *records
         .ids
@@ -698,6 +766,28 @@ pub(crate) fn lower(
             emit(c::Operation::Record {
                 record,
                 fields: vec![value],
+            })
+        }
+        Output::OptionalRecord { record, helper }
+            if records
+                .ids
+                .get(&record)
+                .copied()
+                .map(c::Type::OptionalRecord)
+                == Some(signature.result) =>
+        {
+            let constructor = calls
+                .get(&helper)
+                .ok_or("missing readonly leaf Option constructor")?;
+            if host.result != c::Type::UInt(c::UInt::U32)
+                || constructor.parameters != [host.result]
+                || constructor.result != signature.result
+            {
+                return Err("readonly leaf Option constructor signature mismatch".into());
+            }
+            emit(c::Operation::Call {
+                function: constructor.function,
+                arguments: vec![value],
             })
         }
         _ => return Err("readonly leaf result does not match its signature".into()),
