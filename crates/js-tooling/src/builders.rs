@@ -80,6 +80,7 @@ enum ExprKind {
     IndexedRead(Symbol, NumericIndex),
     IndexValue(NumericIndex),
     ByteSliceLength(Symbol),
+    TrimBorrowedText(Symbol),
     IsInteger(Symbol),
     Object(Vec<(String, Expr)>),
     Unit,
@@ -120,6 +121,10 @@ impl Expr {
     /// View shape, ordinary-property semantics and stability remain caller facts.
     pub fn byte_slice_length(slice: &Symbol) -> Self {
         Self(ExprKind::ByteSliceLength(slice.clone()))
+    }
+    /// Trim a caller-admitted string using Rust's Unicode White_Space set.
+    pub fn trim_borrowed_text(value: &Symbol) -> Self {
+        Self(ExprKind::TrimBorrowedText(value.clone()))
     }
     /// The checked or controlled-loop Number value, without exposing its binding.
     pub fn index_value(index: &NumericIndex) -> Self {
@@ -724,6 +729,10 @@ impl Validator<'_> {
                 self.reference(&index.0, visible)
             }
             ExprKind::IndexValue(index) => self.reference(&index.0, visible),
+            ExprKind::TrimBorrowedText(value) => {
+                self.globals.insert("RegExp".into());
+                self.reference(value, visible)
+            }
             ExprKind::ByteSliceLength(slice) => self.reference(slice, visible),
             ExprKind::IsInteger(value) => {
                 self.globals.insert("Number".into());
@@ -936,6 +945,7 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
             ast,
         ),
         ExprKind::IndexValue(index) => lower_expr(&Expr::local(&index.0), ast),
+        ExprKind::TrimBorrowedText(value) => lower_trim_borrowed_text(value, ast),
         ExprKind::ByteSliceLength(slice) => Expression::new_static_member_expression(
             SPAN,
             lower_expr(&Expr::local(slice), ast),
@@ -1368,6 +1378,42 @@ fn lower_check_byte_slice<'a>(value: &Symbol, ast: &AstBuilder<'a>) -> Statement
             ast,
         ),
         None,
+        ast,
+    )
+}
+fn lower_trim_borrowed_text<'a>(value: &Symbol, ast: &AstBuilder<'a>) -> Expression<'a> {
+    // Rust's Unicode White_Space set. Start the trailing match at the
+    // beginning of a whitespace run to avoid retrying every interior suffix.
+    const WHITE_SPACE: &str =
+        r"[\u0009-\u000D\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]";
+    let source = format!("^{WHITE_SPACE}+|(?<!{WHITE_SPACE}){WHITE_SPACE}+$");
+    let string = |text| Expression::new_string_literal(SPAN, text, None, ast);
+    let pattern = Expression::new_new_expression(
+        SPAN,
+        Expression::new_identifier(SPAN, "RegExp", ast),
+        None,
+        ArenaVec::from_array_in(
+            [
+                Argument::from(lower_expr(&Expr::string(source), ast)),
+                Argument::from(string("gu")),
+            ],
+            ast,
+        ),
+        ast,
+    );
+    let replace = Expression::new_static_member_expression(
+        SPAN,
+        lower_expr(&Expr::local(value), ast),
+        IdentifierName::new(SPAN, "replace", ast),
+        false,
+        ast,
+    );
+    Expression::new_call_expression(
+        SPAN,
+        replace,
+        None,
+        ArenaVec::from_array_in([Argument::from(pattern), Argument::from(string(""))], ast),
+        false,
         ast,
     )
 }

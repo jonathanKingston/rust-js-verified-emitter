@@ -181,6 +181,8 @@ pub enum Operation {
     },
     EnumDiscriminant(ValueId),
     VectorEmpty(VectorElement),
+    StrIsEmpty(ValueId),
+    StrTrim(ValueId),
     StringFromStr(ValueId),
     StringAsStr(ValueId),
     ByteSliceLength(ValueId),
@@ -542,6 +544,14 @@ fn operation_type(
                     .ok_or(ValidationError::UnknownRecord(id))?;
             }
             Type::Vector(element)
+        }
+        Operation::StrIsEmpty(view) => {
+            expect(local, view, Type::Str)?;
+            Type::Bool
+        }
+        Operation::StrTrim(view) => {
+            expect(local, view, Type::Str)?;
+            Type::Str
         }
         Operation::StringFromStr(view) => {
             expect(local, view, Type::Str)?;
@@ -1127,6 +1137,18 @@ fn evaluate(
                 ty: UInt::U32,
                 value: discriminant.into(),
             }
+        }
+        Operation::StrIsEmpty(view) => {
+            let Value::Str(contents) = &values[&view] else {
+                unreachable!("validated borrowed string")
+            };
+            Value::Bool(contents.is_empty())
+        }
+        Operation::StrTrim(view) => {
+            let Value::Str(contents) = &values[&view] else {
+                unreachable!("validated borrowed string")
+            };
+            Value::Str(contents.trim().into())
         }
         Operation::StringFromStr(view) => {
             let Value::Str(contents) = &values[&view] else {

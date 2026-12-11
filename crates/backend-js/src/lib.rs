@@ -223,6 +223,8 @@ fn scalar_into(
                 Operation::VectorEmpty(element) if accepted(Type::Vector(element)) => {}
                 Operation::ByteSliceLength(_)
                 | Operation::ByteSliceGet { .. }
+                | Operation::StrIsEmpty(_)
+                | Operation::StrTrim(_)
                 | Operation::StringFromStr(_)
                 | Operation::StringAsStr(_) => {}
                 Operation::Compare { ty, .. }
@@ -412,6 +414,10 @@ fn scalar_into(
                 Operation::Literal(Value::UInt { value, .. }) => unsigned::literal(value)?,
                 Operation::Literal(Value::Bool(b)) => Expr::boolean(b),
                 Operation::Literal(Value::Str(ref value)) => Expr::string(value.as_ref()),
+                Operation::StrIsEmpty(value) => {
+                    Expr::binary(Binary::Equal, Expr::local(&vars[&value]), Expr::string(""))
+                }
+                Operation::StrTrim(value) => Expr::trim_borrowed_text(&vars[&value]),
                 Operation::Copy(v) | Operation::StringFromStr(v) | Operation::StringAsStr(v) => {
                     Expr::local(&vars[&v])
                 }
