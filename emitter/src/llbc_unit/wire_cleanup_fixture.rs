@@ -399,9 +399,6 @@ fn retained_restore_retires_its_live_private_accumulator_on_wire_exceptions() {
         &restore.body["Structured"]["body"],
         &mut authenticated,
     );
-    for id in [3284, 3433, 3494] {
-        assert!(wire.drops(authenticated[&id]), "drop s{id}");
-    }
     assert_eq!(wire.owned_member_move(authenticated[&3418]), Some(37));
     let cleanup = super::optional_drops::Plan::build(&body, &restore.body, &records, None).unwrap();
     fn collect<'a>(
@@ -450,6 +447,13 @@ fn retained_restore_retires_its_live_private_accumulator_on_wire_exceptions() {
     }
     assert_eq!(observations, [159, 170]);
     assert_eq!(checked, [143, 166, 167, 165, 156, 113]);
+    let (_, quiet_drops) = wire.into_quiet_sites();
+    for id in [3284, 3433, 3494] {
+        assert!(
+            quiet_drops.contains(&std::ptr::from_ref(authenticated[&id])),
+            "drop s{id}"
+        );
+    }
 
     const LOOP: &str = concat!(
         "/Structured/body/statements/8/kind/Switch/branches/1/statements/6",
@@ -594,7 +598,8 @@ fn retained_restore_retires_its_live_private_accumulator_on_wire_exceptions() {
             &original["Structured"]["body"],
             &mut authenticated,
         );
-        assert!(!wire.drops(authenticated[&lost]));
-        assert!(wire.drops(authenticated[&3433]));
+        let (_, quiet_drops) = wire.into_quiet_sites();
+        assert!(!quiet_drops.contains(&std::ptr::from_ref(authenticated[&lost])));
+        assert!(quiet_drops.contains(&std::ptr::from_ref(authenticated[&3433])));
     }
 }

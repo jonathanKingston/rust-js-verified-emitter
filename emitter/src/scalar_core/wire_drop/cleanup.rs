@@ -102,11 +102,6 @@ impl Cleanup {
         self.loop_pushes.get(&ptr::from_ref(reservation)).copied()
     }
 
-    #[cfg(test)]
-    pub(crate) fn drops(&self, statement: &l::Statement) -> bool {
-        self.quiet_drops.contains(&ptr::from_ref(statement))
-    }
-
     #[allow(dead_code)] // Bound by owned aggregate lowering.
     pub(crate) fn owned_member_move(&self, statement: &l::Statement) -> Option<l::Id> {
         self.owned_member_moves
