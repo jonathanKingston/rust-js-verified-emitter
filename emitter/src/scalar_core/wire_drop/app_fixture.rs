@@ -10,6 +10,35 @@ fn name(meta: &l::ItemMeta) -> Option<&str> {
     meta.name.last().and_then(l::PathPart::ident)
 }
 
+fn retained_mount_drops(body: &Value, app: l::Id) -> Vec<&Value> {
+    let mut pending = vec![body];
+    let mut drops = Vec::new();
+    while let Some(node) = pending.pop() {
+        if let Some(cleanup) = node
+            .pointer("/Call/on_unwind/statements")
+            .and_then(Value::as_array)
+        {
+            drops.extend(cleanup.iter().filter_map(|statement| {
+                let drop = statement.pointer("/kind/Drop")?;
+                let place = drop.get("place")?;
+                (place.pointer("/ty/Untagged/Adt/id")?.as_u64()? == app as u64
+                    && place.pointer("/kind/Local")?.is_u64())
+                .then_some(drop)
+            }));
+        }
+        match node {
+            Value::Array(nodes) => pending.extend(nodes),
+            Value::Object(fields) => pending.extend(fields.values()),
+            _ => {}
+        }
+    }
+    assert!(
+        !drops.is_empty(),
+        "original mount has no local App unwind cleanup"
+    );
+    drops
+}
+
 fn verify(input: &Value, retained: bool) -> Result<bool, String> {
     let source: l::Source = serde_json::from_value(input.clone()).map_err(|e| e.to_string())?;
     assert!(!source.has_errors);
@@ -48,28 +77,31 @@ fn verify(input: &Value, retained: bool) -> Result<bool, String> {
     let statements = scope.body["Structured"]["body"]["statements"]
         .as_array()
         .unwrap();
-    let drop = if retained {
-        &statements[33]["kind"]["Call"]["on_unwind"]["statements"][0]["kind"]["Drop"]
+    let drops = if retained {
+        retained_mount_drops(&scope.body, app.def_id)
     } else {
-        statements
-            .iter()
-            .find_map(|s| s["kind"].get("Drop"))
-            .expect("scope's generated cleanup")
+        vec![
+            statements
+                .iter()
+                .find_map(|s| s["kind"].get("Drop"))
+                .expect("scope's generated cleanup"),
+        ]
     };
     let region_count = scope.body["Structured"]["bound_body_regions"]
         .as_u64()
         .unwrap();
-    if retained {
-        assert_eq!(drop["place"]["kind"]["Local"], 8);
-        assert!(drop["fn_ptr"]["kind"]["Fun"].is_u64());
-    }
-    let place: l::Place = serde_json::from_value(drop["place"].clone()).unwrap();
-    let l::Type::Adt(adt) = place.ty.get() else {
-        panic!("nominal owner");
-    };
-    assert_eq!(adt.id, app.def_id);
     let proved = Releases::identify_records(&source, &records, &BTreeSet::from([app.def_id]));
-    proved.accepts(adt, &drop["fn_ptr"], &drop["kind"], region_count)
+    for drop in drops {
+        let place: l::Place = serde_json::from_value(drop["place"].clone()).unwrap();
+        let l::Type::Adt(adt) = place.ty.get() else {
+            panic!("nominal owner");
+        };
+        assert_eq!(adt.id, app.def_id);
+        if !proved.accepts(adt, &drop["fn_ptr"], &drop["kind"], region_count)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn named_local<'a>(input: &'a Value, table: &str, name: &str) -> &'a Value {
@@ -92,9 +124,16 @@ fn named_local<'a>(input: &'a Value, table: &str, name: &str) -> &'a Value {
 
 fn actual_app_destructor(input: &mut Value) -> &mut Vec<Value> {
     let mount = named_local(input, "fun_decls", "mount");
-    let cleanup = &mount["body"]["Structured"]["body"]["statements"][33]["kind"]["Call"]["on_unwind"]
-        ["statements"][0]["kind"]["Drop"];
-    let destructor = cleanup["fn_ptr"]["kind"]["Fun"].as_u64().unwrap();
+    let app = named_local(input, "type_decls", "App")["def_id"]
+        .as_u64()
+        .unwrap() as l::Id;
+    let cleanups = retained_mount_drops(&mount["body"], app);
+    let destructor = cleanups[0]["fn_ptr"]["kind"]["Fun"].as_u64().unwrap();
+    assert!(
+        cleanups
+            .iter()
+            .all(|drop| drop["fn_ptr"]["kind"]["Fun"] == destructor)
+    );
     let declaration = input["translated"]["fun_decls"]
         .as_array_mut()
         .unwrap()
