@@ -461,8 +461,7 @@ pub(crate) fn lower_hosted(
             )?
             .index
         } else {
-            vectors::index::Plan::build(&body, &declaration.body, &records)
-                .map_err(|reason| format!("{reason} in declaration {}", declaration.def_id))?
+            vectors::index::Plan::build(&body, &declaration.body, &records)?
         };
         if wire
             && let Some(contract) =

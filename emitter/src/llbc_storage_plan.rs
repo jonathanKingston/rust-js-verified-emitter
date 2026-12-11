@@ -1614,14 +1614,7 @@ fn inspect(
                     plan.readonly_loops.insert(position);
                     continue;
                 }
-                readonly_flow::local_loop(body, scope, &initialized, effects.as_ref()).map_err(
-                    |error| {
-                        format!(
-                            "{error} in declaration {} at loop {position}",
-                            plan.declaration
-                        )
-                    },
-                )?;
+                readonly_flow::local_loop(body, scope, &initialized, effects.as_ref())?;
                 if let Some(effects) = effects {
                     plan.callees.insert(effects.callee);
                     plan.storage_locals.extend(effects.storage);

@@ -313,12 +313,7 @@ pub(super) fn check(
                         && matches!(scope.shape(destination.ty.get()), Ok(Shape::Enum(_))) => {}
                 l::StatementKind::Call(_) => {}
                 l::StatementKind::Switch(switch) if conditional::value_only(scope, switch) => {}
-                _ => {
-                    return Err(format!(
-                        "standalone readonly loan must end at its checked call in declaration {} at statement {position}",
-                        function.declaration
-                    ));
-                }
+                _ => return Err("standalone readonly loan must end at its checked call".into()),
             }
         }
         if let Some(site) = function.readonly_options.iter().find(|site| {
