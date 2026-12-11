@@ -359,6 +359,191 @@ for (const [label, reason, change] of localControls) {
 }
 console.log(`LLBC private Option moves: ${moveCalls.length} native/Core/Oxc comparisons and ${localControls.length} exact refusals`);
 
+
+const callRoots = ['call_consume', 'loop_call_consume'];
+const callManifest = join(directory, 'call-moves.json');
+writeFileSync(callManifest, JSON.stringify({
+  roots: callRoots,
+  exports: callRoots.map((name, index) => ({name, function: index})),
+  boundary: 'checked_rust_scalars',
+}));
+const transferCases = [
+  ...cases.map(args => ({root: callRoots[0], index: 0, native: 'consume', args})),
+  ...[...rows, [true, 0, 4]].map(args => ({root: callRoots[1], index: 1, native: 'consume-loop', args})),
+];
+const transferInputs = key =>
+  transferCases.map(test => [test[key], ...test.args].join(' ')).join('\n') + '\n';
+const transferNative = spawnSync(native, [], {encoding: 'utf8', input: transferInputs('native')});
+requireProcessSuccess(transferNative, 'native private Option call moves');
+const transferExpected = transferNative.stdout.trim().split('\n').map(Number);
+assert.deepEqual(transferExpected, [17, 17, 0, 1, maximum, 23, maximum, 23, 3, 23, 1, maximum, 17, 2]);
+const transferCore = spawnSync(check, ['llbc', llbc, callManifest], {
+  encoding: 'utf8', input: transferInputs('index'),
+});
+requireProcessSuccess(transferCore, 'Core private Option call moves');
+assert.equal(transferCore.stdout, transferNative.stdout);
+
+async function verifyCallOutput(input, label) {
+  if (input !== llbc) {
+    const reference = spawnSync(check, ['llbc', input, callManifest], {
+      encoding: 'utf8', input: transferInputs('index'),
+    });
+    requireProcessSuccess(reference, label + ' Core');
+    assert.equal(reference.stdout, transferNative.stdout);
+  }
+  const output = join(directory, label + '.mjs');
+  requireProcessSuccess(compile(input, output, callManifest), label);
+  const module = await import(pathToFileURL(output));
+  assert.deepEqual(transferCases.map(({root, args}) => module[root](...args)), transferExpected);
+  assert(Object.is(module.call_consume(true, -0), -0));
+  assert(Object.is(module.loop_call_consume(true, -0, 0), -0));
+  assert.deepEqual(readFileSync(join(directory, label + '.d.mts'), 'utf8').split('\n')
+    .filter(line => line.startsWith('export')), [
+    'export function call_consume(p0: boolean, p1: number): number;',
+    'export function loop_call_consume(p0: boolean, p1: number, p2: number): number;',
+  ]);
+}
+await verifyCallOutput(llbc, 'call-moves');
+
+function findPrivateCall(statements, target) {
+  for (const [index, statement] of statements.entries()) {
+    const kind = statement.kind;
+    const call = kind.Call;
+    if (call?.call.func.Regular.kind.Fun === target)
+      return {call, statements, index};
+    for (const block of kind.Switch?.branches ?? (kind.Loop ? [kind.Loop] : [])) {
+      const found = findPrivateCall(block.statements, target);
+      if (found) return found;
+    }
+  }
+}
+
+function callMoveNodes(document, caller, target) {
+  const named = (entry, name) => entry?.item_meta.name.at(-1)?.Ident?.[0] === name;
+  const root = document.translated.fun_decls.find(entry => named(entry, caller));
+  const functionId = document.translated.fun_decls.find(entry => named(entry, target)).def_id;
+  const {call, statements, index} = findPrivateCall(root.body.Structured.body.statements, functionId);
+  const flag = root.signature.inputs[0];
+  const other = document.translated.type_decls.find(entry => named(entry, 'OtherCount')).def_id;
+  assert.equal(flag.Untagged.Scalar, 'Bool');
+  const sources = call.call.args;
+  assert(Number.isInteger(sources[0].Move.kind.Local));
+  return {call, statements, index, sources, flag, other, destination: call.dest};
+}
+
+const emptyDestination = ({destination}) => ({
+  id: 1000001,
+  kind: {Assign: [structuredClone(destination), {Aggregate: [{Adt: [
+    structuredClone(destination.ty.Untagged.Adt), 0, null,
+  ]}, []]}]},
+});
+const conditional = (flag, whenTrue) => ({
+  id: 1000002,
+  kind: {Switch: {
+    data: {
+      scrutinee: {Value: {Copy: [{kind: {Local: 1}, ty: flag}, null]}},
+      branches: [[{Untagged: {kind: {Bool: false}, ty: flag}}, 0]], fallback: 1,
+    },
+    branches: [{statements: []}, {statements: whenTrue}],
+  }},
+});
+const callModes = ['call_consume', 'consume'];
+const advanceModes = ['loop_call_consume', 'advance'];
+
+// A normal return can reinitialize the very slot consumed by the call.
+const sameSlot = structuredClone(source);
+const moved = callMoveNodes(sameSlot, ...advanceModes);
+const oldSource = moved.sources[0].Move;
+const oldResult = moved.destination.kind.Local;
+let foundRelay = false;
+for (const statement of moved.statements.slice(moved.index + 1)) {
+  const source = statement.kind.Assign?.[1].Use?.[0].Move;
+  if (source?.kind.Local === oldResult) {
+    source.kind.Local = oldSource.kind.Local;
+    foundRelay = true;
+  } else if (statement.kind.StorageDead === oldResult) {
+    statement.kind.StorageDead = oldSource.kind.Local;
+  } else if (statement.kind.StorageDead === oldSource.kind.Local) {
+    statement.kind.StorageDead = oldResult;
+  }
+}
+assert(foundRelay);
+moved.call.dest = structuredClone(oldSource);
+const sameSlotInput = join(directory, 'call-move-same-slot.llbc');
+writeFileSync(sameSlotInput, JSON.stringify(sameSlot));
+await verifyCallOutput(sameSlotInput, 'call-move-same-slot');
+
+const transferControls = [
+  ['call-move-copy', callModes, 'private Option record call requires a direct local Move', ({sources}) => {
+    sources[0] = {Copy: [sources[0].Move, null]};
+  }],
+  ['call-move-wrong-nominal', callModes, 'private Option record call requires the same nominal type', ({sources, other}) => {
+    sources[0].Move.ty.Untagged.Adt.generics.types[0].Untagged.Adt.id = other;
+  }],
+  ['call-move-argument-twice', callModes, 'private Option record call moves the same source twice', ({sources}) => {
+    sources[1] = structuredClone(sources[0]);
+  }],
+  ['call-move-projects-storage', callModes, 'private Option record call requires a direct owned local', ({sources}) => {
+    const place = sources[0].Move;
+    place.kind = {Projection: [structuredClone(place), 'Deref']};
+  }],
+  ['call-move-read-in-same-block', callModes, missing, ({statements, index, sources}) => {
+    statements.splice(index + 1, 0, fakeRead(sources[0].Move));
+  }],
+  ['call-move-read-after-cfg-join', advanceModes, missing, ({statements, index, sources, flag}) => {
+    statements.splice(index + 1, 0, conditional(flag, []), fakeRead(sources[0].Move));
+  }],
+  ['call-move-live-result', advanceModes, liveDestination, nodes => {
+    nodes.statements.splice(nodes.index, 0, emptyDestination(nodes));
+  }],
+  ['call-move-maybe-live-result', advanceModes, liveDestination, nodes => {
+    nodes.statements.splice(nodes.index, 0, conditional(nodes.flag, [emptyDestination(nodes)]));
+  }],
+  ['call-move-unsafe-override', callModes, 'private Option record call requires inherited Rust safety', ({call}) => {
+    call.call.safety = 'Unsafe';
+  }],
+  ['call-move-effectful-unwind', callModes, 'scalar Core refuses call unwind effects', ({call}) => {
+    call.on_unwind.statements.unshift(fakeRead(call.call.args[0].Move));
+  }],
+];
+
+function assertPrivateCallRefusal(input, label, reason, manifest = callManifest) {
+  const output = join(directory, label + '.mjs');
+  const result = compile(input, output, manifest);
+  const expectedError = 'scalar unit refused: ' + reason + '\n';
+  requireLeanRejection(result, label, expectedError);
+  assert.equal(result.stderr, expectedError);
+  assert.equal(result.stdout, '');
+  assert(!existsSync(output) && !existsSync(join(directory, label + '.d.mts')));
+}
+
+for (const [label, [caller, target], reason, change] of transferControls) {
+  const document = structuredClone(source);
+  change(callMoveNodes(document, caller, target));
+  const input = join(directory, label + '.llbc');
+  writeFileSync(input, JSON.stringify(document));
+  assertPrivateCallRefusal(input, label, reason);
+}
+
+const dropManifest = join(directory, 'observed-drop.json');
+writeFileSync(dropManifest, JSON.stringify({
+  roots: ['consume_drop'],
+  exports: [{name: 'consume_drop', function: 0}],
+  boundary: 'checked_rust_scalars',
+}));
+const nonzeroDrop = spawnSync(native, [], {encoding: 'utf8', input: 'consume-drop 7\n'});
+requireProcessSuccess(nonzeroDrop, 'native private Option with destructor');
+assert.equal(nonzeroDrop.stdout, '7\n');
+const zeroDrop = spawnSync(native, [], {encoding: 'utf8', input: 'consume-drop 0\n'});
+assert.equal(zeroDrop.error, undefined);
+assert.equal(zeroDrop.signal, null);
+assert.equal(zeroDrop.status, 101);
+assert.match(zeroDrop.stderr, /fixture destructor reached/);
+assertPrivateCallRefusal(llbc, 'observed-drop', 'scalar Core refuses call unwind effects', dropManifest);
+
+console.log(`LLBC private Option call moves: ${transferCases.length} native/Core/Oxc comparisons and ${transferControls.length + 1} exact refusals`);
+
+
 const publicOption = join(directory, 'public-option.json');
 writeFileSync(publicOption, JSON.stringify({
   roots: ['load'], exports: [{ name: 'load', function: 0 }], boundary: 'checked_rust_scalars',

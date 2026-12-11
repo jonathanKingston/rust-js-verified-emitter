@@ -490,6 +490,18 @@ pub(crate) fn lower_raw(
         vector_loans,
         vector_appends,
         option_captures,
+        option_call_moves: BTreeMap::new(),
+        option_source_locals: body
+            .locals
+            .locals
+            .iter()
+            .filter_map(|local| match local.ty.get() {
+                l::Type::Adt(adt) if matches!(locals[&local.index], c::Type::OptionalRecord(_)) => {
+                    Some((local.index, adt))
+                }
+                _ => None,
+            })
+            .collect(),
         fresh_records,
         optional_parameters,
         text_views,
@@ -552,6 +564,8 @@ struct Lower<'a> {
     vector_loans: vectors::length::Plan<'a>,
     vector_appends: vector_appends::Sites<'a>,
     option_captures: readonly_option::Captures<'a>,
+    option_call_moves: BTreeMap<*const l::CallStatement, optional_records::OwnershipMove>,
+    option_source_locals: BTreeMap<l::Id, &'a l::Adt>,
     fresh_records: fresh_host_records::Bound<'a>,
     optional_parameters: BTreeSet<l::Id>,
     text_views: owned_text::view::Plan,
@@ -862,6 +876,15 @@ impl Lower<'_> {
         if call.call.args.len() != signature.parameters.len() {
             return Err("LLBC call argument arity mismatch".into());
         }
+        if self.type_only
+            && let Some(transfer) = self.optional_call_move(call, signature)?
+        {
+            self.option_call_moves
+                .insert(std::ptr::from_ref(call), transfer);
+        }
+        let transfers_option = self
+            .option_call_moves
+            .contains_key(&std::ptr::from_ref(call));
         let arguments = call
             .call
             .args
@@ -872,6 +895,11 @@ impl Lower<'_> {
                 let (value, actual) = if let Some(field) = self.option_captures.field(call, slot) {
                     self.storage_read(field, env, out)?
                         .ok_or("readonly Option requires checked private capture storage")?
+                } else if transfers_option
+                    && matches!(expected, c::Type::OptionalRecord(_))
+                    && let l::Operand::Move(place) = argument
+                {
+                    self.read_place(place, env, out)?
                 } else {
                     self.operand(argument, env, out)?
                 };
@@ -1893,6 +1921,17 @@ impl Lower<'_> {
                 }
                 let (value, result) = self.call(call, env, out)?;
                 self.consume_enum_moves(&call.call.args, env)?;
+                if let Some(transfer) = self.option_call_moves.get(&std::ptr::from_ref(call)) {
+                    for source in &transfer.sources {
+                        env.remove(source);
+                    }
+                    if transfer
+                        .destination
+                        .is_some_and(|destination| env.contains_key(&destination))
+                    {
+                        return Err(optional_records::LIVE_DESTINATION.into());
+                    }
+                }
                 self.write_place(&call.dest, value, result, env, out)?;
                 if self.storage_plan.is_some() {
                     for (slot, argument) in call.call.args.iter().enumerate() {
@@ -2318,6 +2357,8 @@ mod dispatch_tests {
             vector_loans: Default::default(),
             vector_appends: Default::default(),
             option_captures: Default::default(),
+            option_call_moves: Default::default(),
+            option_source_locals: Default::default(),
             fresh_records: Default::default(),
             optional_parameters: Default::default(),
             text_views: Default::default(),

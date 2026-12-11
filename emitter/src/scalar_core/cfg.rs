@@ -161,7 +161,7 @@ pub(super) fn contains_loop(block: &l::Block) -> bool {
         _ => false,
     })
 }
-type LocalMoves = BTreeMap<*const l::Statement, optional_records::LocalMove>;
+type LocalMoves = BTreeMap<*const l::Statement, optional_records::OwnershipMove>;
 
 fn initialized_effect(
     statement: &l::Statement,
@@ -169,9 +169,9 @@ fn initialized_effect(
     initialized: &mut BTreeSet<l::Id>,
 ) {
     if let Some(transfer) = moves.get(&ptr::from_ref(statement)) {
-        initialized.remove(&transfer.source);
-        initialized.insert(transfer.destination);
-        return;
+        for source in &transfer.sources {
+            initialized.remove(source);
+        }
     }
     match &statement.kind {
         l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id) => {
@@ -219,7 +219,7 @@ fn possibly_initialized(
             End::MatchOptional { transfer, .. } if transfer.retired.is_some() => transfer.payload,
             _ => None,
         })
-        .chain(moves.values().map(|transfer| transfer.destination))
+        .chain(moves.values().filter_map(|transfer| transfer.destination))
         .collect();
     if tracked.is_empty() {
         return None;
@@ -293,7 +293,17 @@ pub(super) fn lower(
             if let l::StatementKind::Assign(destination, value) = &statement.kind
                 && let Some(transfer) = lower.optional_local_move(destination, value)?
             {
-                moves.insert(ptr::from_ref(statement), transfer);
+                moves.insert(
+                    ptr::from_ref(statement),
+                    optional_records::OwnershipMove {
+                        sources: BTreeSet::from([transfer.source]),
+                        destination: Some(transfer.destination),
+                    },
+                );
+            } else if let l::StatementKind::Call(call) = &statement.kind
+                && let Some(transfer) = lower.option_call_moves.get(&ptr::from_ref(call))
+            {
+                moves.insert(ptr::from_ref(statement), transfer.clone());
             }
         }
     }
@@ -359,7 +369,12 @@ pub(super) fn lower(
             if let Some(possible) = &mut possible {
                 if moves
                     .get(&ptr::from_ref(statement))
-                    .is_some_and(|transfer| possible.contains(&transfer.destination))
+                    .is_some_and(|transfer| {
+                        transfer.destination.is_some_and(|destination| {
+                            possible.contains(&destination)
+                                && !transfer.sources.contains(&destination)
+                        })
+                    })
                 {
                     return Err(optional_records::LIVE_DESTINATION.into());
                 }
@@ -621,6 +636,8 @@ mod tests {
             vector_loans: Default::default(),
             vector_appends: Default::default(),
             option_captures: Default::default(),
+            option_call_moves: Default::default(),
+            option_source_locals: Default::default(),
             fresh_records: Default::default(),
             optional_parameters: Default::default(),
             text_views: Default::default(),

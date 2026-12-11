@@ -180,6 +180,8 @@ fn fragment(source: &l::Source, decl: &l::Declaration, records: &RecordContext<'
         vector_loans: plan,
         vector_appends: appends,
         option_captures: Default::default(),
+        option_call_moves: Default::default(),
+        option_source_locals: Default::default(),
         fresh_records: Default::default(),
         optional_parameters: Default::default(),
         text_views: Default::default(),

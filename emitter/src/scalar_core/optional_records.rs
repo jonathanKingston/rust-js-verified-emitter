@@ -1,6 +1,7 @@
 //! Checked LLBC Option typing and immediate record payload binding.
-use super::{Lower, RecordContext, Result, c, l};
+use super::{CallSignature, Lower, RecordContext, Result, c, l};
 use crate::option_bindings::{NONE_TAG, SOME_TAG};
+use std::collections::BTreeSet;
 
 impl RecordContext<'_> {
     pub(crate) fn is_optional(&self, adt: &l::Adt) -> bool {
@@ -44,6 +45,12 @@ pub(super) struct LocalMove {
 pub(super) const LIVE_DESTINATION: &str =
     "private Option record move requires a definitely vacant destination";
 
+#[derive(Clone)]
+pub(super) struct OwnershipMove {
+    pub(super) sources: BTreeSet<l::Id>,
+    pub(super) destination: Option<l::Id>,
+}
+
 pub(super) struct Match<'a> {
     pub option: &'a l::Place,
     pub option_local: l::Id,
@@ -53,6 +60,57 @@ pub(super) struct Match<'a> {
 }
 
 impl Lower<'_> {
+    pub(super) fn optional_call_move(
+        &self,
+        call: &l::CallStatement,
+        signature: &CallSignature,
+    ) -> Result<Option<OwnershipMove>> {
+        let mut sources = BTreeSet::new();
+        for (argument, &expected) in call.call.args.iter().zip(&signature.parameters) {
+            if !matches!(expected, c::Type::OptionalRecord(_)) {
+                continue;
+            }
+            let l::Operand::Move(place) = argument else {
+                return Err("private Option record call requires a direct local Move".into());
+            };
+            if call.call.safety != "Inherit" {
+                return Err("private Option record call requires inherited Rust safety".into());
+            }
+            if !sources.insert(self.optional_call_place(place, expected)?) {
+                return Err("private Option record call moves the same source twice".into());
+            }
+        }
+        if sources.is_empty() {
+            return Ok(None);
+        }
+        let destination = if matches!(signature.result, c::Type::OptionalRecord(_)) {
+            Some(self.optional_call_place(&call.dest, signature.result)?)
+        } else {
+            None
+        };
+        Ok(Some(OwnershipMove {
+            sources,
+            destination,
+        }))
+    }
+
+    fn optional_call_place(&self, place: &l::Place, expected: c::Type) -> Result<l::Id> {
+        let (l::PlaceKind::Local(id), l::Type::Adt(adt)) = (&place.kind, place.ty.get()) else {
+            return Err("private Option record call requires a direct owned local".into());
+        };
+        let payload = self.records.optional_payload(adt)?;
+        if self.option_source_locals.get(id) != Some(&adt)
+            || self.locals.get(id) != Some(&expected)
+            || !matches!(payload.as_ref().map(l::Untagged::get),
+                Some(l::Type::Adt(record)) if record.generics.len() == 4
+                    && ["regions", "types", "const_generics", "trait_refs"].iter()
+                        .all(|key| record.generics.get(*key).is_some_and(Vec::is_empty)))
+        {
+            return Err("private Option record call requires the same nominal type".into());
+        }
+        Ok(*id)
+    }
+
     pub(super) fn optional_local_move(
         &self,
         destination: &l::Place,
