@@ -19,6 +19,7 @@ fi
 mkdir "$out"
 mkdir "$out/source" "$out/dist"
 git -C "$source_repo" archive "$revision" -- \
+    lean-toolchain rust-toolchain.toml \
     browser-rust src/todo.rs proof/BrowserPlatform.lean proof/BrowserBoundary.lean \
     browser/todo tools/dom_listener_lifetime_checks.mjs |
     tar -xf - -C "$out/source"
