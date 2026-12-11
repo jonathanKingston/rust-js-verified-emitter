@@ -155,23 +155,25 @@ impl Plan {
         records: &RecordContext<'_>,
         indexed: &vectors::index::Plan,
     ) -> Result<Self> {
-        Self::build_with_comparison(body, raw, records, None)
+        Self::build_with_comparison(body, raw, records, indexed, None)
     }
 
     pub(super) fn build_for_host_text(
         body: &l::StructuredBody,
         raw: &Value,
         records: &RecordContext<'_>,
+        indexed: &vectors::index::Plan,
         owner: l::Id,
         comparison: l::Id,
     ) -> Result<Self> {
-        Self::build_with_comparison(body, raw, records, Some((owner, comparison)))
+        Self::build_with_comparison(body, raw, records, indexed, Some((owner, comparison)))
     }
 
     fn build_with_comparison(
         body: &l::StructuredBody,
         raw: &Value,
         records: &RecordContext<'_>,
+        indexed: &vectors::index::Plan,
         comparison: Option<(l::Id, l::Id)>,
     ) -> Result<Self> {
         let bound = raw["Structured"]["bound_body_regions"]

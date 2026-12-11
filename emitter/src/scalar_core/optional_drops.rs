@@ -177,6 +177,7 @@ pub(super) fn check_cleanup_termination(
 pub(crate) struct Plan {
     calls: BTreeSet<*const l::CallStatement>,
     drops: BTreeSet<*const l::Statement>,
+    host_text_targets: BTreeMap<*const l::CallStatement, l::Id>,
 }
 
 type Empty<'a> = BTreeMap<l::Id, &'a l::Adt>;
@@ -221,6 +222,20 @@ impl Plan {
             )?;
         }
         Ok(plan)
+    }
+
+    pub(crate) fn bind_host_text(
+        &mut self,
+        mut proof: super::owned_text::host_window::Plan,
+    ) -> super::owned_text::view::Plan {
+        self.drops.insert(proof.normal_drop);
+        self.calls.append(&mut proof.call_unwinds);
+        self.host_text_targets.append(&mut proof.host_targets);
+        proof.into_text_views()
+    }
+
+    pub(crate) fn host_text_target(&self, call: &l::CallStatement) -> Option<l::Id> {
+        self.host_text_targets.get(&ptr::from_ref(call)).copied()
     }
 
     pub(crate) fn call_has_elidable_cleanup(&self, call: &l::CallStatement) -> bool {
