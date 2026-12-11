@@ -1,0 +1,47 @@
+{
+  "scope": "Actual pinned Rust fixture extraction exporter refusals; not kernel negative proofs",
+  "fixtureSha256": "31c31c192c90a0cdea214a05b39b90657ad676b539f273689d7bb29eb24084ac",
+  "exporterSha256": "2ca9f22df6021ecd322abac7fcff65fcf1476674692e721475eec9dd9deedb4d",
+  "generatedSourceSha256": "aecf0d6b98be82485280822475d2115a60864aa70c87c2b8820cf5dd6802dca9",
+  "cases": {
+    "record_parameter": {
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "uncaught exception: functional enum parameters require a separate decoder\n",
+      "reason": {
+        "kind": "functional-enum",
+        "reason": "parameters"
+      }
+    },
+    "payload": {
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "uncaught exception: functional enum requires a closed U32 discriminant observer\n",
+      "reason": {
+        "kind": "functional-enum",
+        "reason": "observer"
+      }
+    }
+  },
+  "loadedReplay": {
+    "exporterSha256": "5411b6d9b99134ef41e71944c0ae620e731c808a4c73e5a2f3dc56570d274000",
+    "cases": {
+      "record_parameter": {
+        "status": 1,
+        "signal": null,
+        "driver": "/private/tmp/aeneas-vector-index.9WDKAX/regression/record_parameter_probe.lean",
+        "stdout": "/private/tmp/aeneas-vector-index.9WDKAX/regression/record_parameter_probe.lean:4:0: error: functional enum parameters require a separate decoder\n",
+        "stderr": ""
+      },
+      "payload": {
+        "status": 1,
+        "signal": null,
+        "driver": "/private/tmp/aeneas-vector-index.9WDKAX/regression/payload_probe.lean",
+        "stdout": "/private/tmp/aeneas-vector-index.9WDKAX/regression/payload_probe.lean:4:0: error: functional enum requires a closed U32 discriminant observer\n",
+        "stderr": ""
+      }
+    }
+  }
+}

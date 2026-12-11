@@ -1066,7 +1066,7 @@ fn lower_unit_with_targets(
     external: Option<CheckedExternalTargets<'_>>,
 ) -> Result<GeneratedModule, LoweringError> {
     let external = external::authorize(unit, external)?;
-    let core_ir::Boundary::CheckedRustScalars = unit.boundary();
+    let accepts_text = unit.boundary() == core_ir::Boundary::CheckedRustText;
     if unit.exports().iter().any(|export| {
         let ir = unit.functions()[export.function.0].ir();
         record_storage::is_reference(ir.result)
@@ -1313,6 +1313,12 @@ fn lower_unit_with_targets(
                 core_ir::Type::Bool => &check_bool,
                 core_ir::Type::Vector(_) | core_ir::Type::Enum(_) => {
                     return Err(LoweringError::UnsupportedSignature);
+                }
+                Type::Str if accepts_text => {
+                    body.push(Stmt::check_borrowed_text(&p));
+                    arguments.push(Expr::local(&p));
+                    params.push(p);
+                    continue;
                 }
                 Type::External(ExternalType::Record { .. }) => {
                     let schema = external_schemas

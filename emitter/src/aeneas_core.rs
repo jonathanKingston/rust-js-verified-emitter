@@ -4,7 +4,7 @@ use core_ir as c;
 use serde::Deserialize;
 use serde_json::Value;
 mod source_provenance;
-pub(crate) use source_provenance::{SourceArtifacts, source_profile};
+pub(crate) use source_provenance::{source_profile, SourceArtifacts};
 use std::collections::BTreeMap;
 type Result<T> = std::result::Result<T, String>;
 #[derive(Deserialize, Clone, Copy)]
@@ -17,6 +17,8 @@ enum Primitive {
     #[serde(rename = "byte_slice")]
     ByteSlice,
     Bool,
+    Str,
+    String,
 }
 impl Primitive {
     fn core(self) -> c::Type {
@@ -27,6 +29,33 @@ impl Primitive {
             Self::Usize => c::Type::UInt(c::UInt::Usize),
             Self::ByteSlice => c::Type::ByteSlice,
             Self::Bool => c::Type::Bool,
+            Self::Str => c::Type::Str,
+            Self::String => c::Type::String,
+        }
+    }
+}
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum ElementPrimitive {
+    U32,
+    U8,
+    Bool,
+    String,
+}
+#[derive(Deserialize, Clone, Copy)]
+#[serde(untagged, deny_unknown_fields)]
+enum Element {
+    Named(ElementPrimitive),
+    Record { record: usize },
+}
+impl Element {
+    fn core(self) -> c::VectorElement {
+        match self {
+            Self::Named(ElementPrimitive::U32) => c::VectorElement::UInt(c::UInt::U32),
+            Self::Named(ElementPrimitive::U8) => c::VectorElement::UInt(c::UInt::U8),
+            Self::Named(ElementPrimitive::Bool) => c::VectorElement::Bool,
+            Self::Named(ElementPrimitive::String) => c::VectorElement::String,
+            Self::Record { record } => c::VectorElement::Record(c::RecordId(record)),
         }
     }
 }
@@ -35,12 +64,16 @@ impl Primitive {
 enum Scalar {
     Named(Primitive),
     Record { record: usize },
+    Vector { vector: Element },
+    Enumeration { r#enum: usize },
 }
 impl Scalar {
     fn core(self) -> c::Type {
         match self {
             Self::Named(ty) => ty.core(),
             Self::Record { record } => c::Type::Record(c::RecordId(record)),
+            Self::Vector { vector } => c::Type::Vector(vector.core()),
+            Self::Enumeration { r#enum } => c::Type::Enum(c::EnumId(r#enum)),
         }
     }
 }
@@ -58,6 +91,12 @@ struct Record {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Enumeration {
+    name: String,
+    discriminants: Vec<u32>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Declaration {
     name: String,
     parameters: Vec<Scalar>,
@@ -71,6 +110,8 @@ struct Document {
     functions: Vec<Declaration>,
     #[serde(default)]
     records: Vec<Record>,
+    #[serde(default)]
+    enums: Vec<Enumeration>,
     #[serde(default)]
     source_target: Option<source_provenance::SourceTarget>,
 }
@@ -137,6 +178,31 @@ impl Lower<'_> {
             .checked_sub(1)
             .ok_or("scalar expression budget exceeded")?;
         match parts(v)? {
+            ("enum_literal", [id, tag]) => {
+                let id = usize::try_from(id.as_u64().ok_or("expected enum identity")?)
+                    .map_err(|_| "enum identity overflow")?;
+                let tag = u32::try_from(tag.as_u64().ok_or("expected enum tag")?)
+                    .map_err(|_| "enum tag out of range")?;
+                Ok((
+                    self.push(
+                        out,
+                        c::Operation::EnumConstruct {
+                            layout: c::EnumId(id),
+                            discriminant: tag,
+                        },
+                    ),
+                    c::Type::Enum(c::EnumId(id)),
+                ))
+            }
+            ("vector_empty", [element]) => {
+                let element: Element = serde_json::from_value(element.clone())
+                    .map_err(|_| "unsupported vector element type")?;
+                let element = element.core();
+                Ok((
+                    self.push(out, c::Operation::VectorEmpty(element)),
+                    c::Type::Vector(element),
+                ))
+            }
             ("unit", []) => Ok((
                 self.push(out, c::Operation::Literal(c::Value::Unit)),
                 c::Type::Unit,
@@ -418,6 +484,20 @@ impl Lower<'_> {
                 );
                 self.finish_value(index, result, &frame, exit)
             }
+            (tag @ ("str_is_empty" | "string_from_str" | "str_trim"), [operand]) => {
+                let exit = mode.value()?;
+                let (value, ty) = self.expression(operand, &frame, &mut out)?;
+                if ty != c::Type::Str {
+                    return Err("functional borrowed text operation requires Str".into());
+                }
+                let operation = match tag {
+                    "str_is_empty" => c::Operation::StrIsEmpty(value),
+                    "string_from_str" => c::Operation::StringFromStr(value),
+                    _ => c::Operation::StrTrim(value),
+                };
+                let result = self.push(&mut out, operation);
+                self.finish_value(index, result, &frame, exit)
+            }
             ("call", [name, arguments]) => {
                 let exit = mode.value()?;
                 let name = name.as_str().ok_or("expected functional callee name")?;
@@ -568,6 +648,9 @@ pub fn lower_unit(bytes: &[u8], roots: &[String]) -> Result<Vec<c::Function>> {
     }) {
         return Err("pointer-aware Aeneas requires validated whole-unit source artifacts".into());
     }
+    if !program.enums.is_empty() {
+        return Err("functional enum functions require whole-unit layout validation".into());
+    }
     if !program.records.is_empty() {
         return Err("functional record functions require whole-unit layout validation".into());
     }
@@ -579,6 +662,9 @@ pub(crate) fn lower_program(bytes: &[u8], roots: &[String]) -> Result<crate::com
         serde_json::from_slice(bytes).map_err(|e| format!("Aeneas scalar JSON: {e}"))?;
     if doc.version != 1 {
         return Err("unsupported Aeneas scalar version".into());
+    }
+    if doc.enums.len() > 256 {
+        return Err("functional enum budget exceeded".into());
     }
     if doc.records.len() > 256 {
         return Err("functional record budget exceeded".into());
@@ -612,6 +698,18 @@ pub(crate) fn lower_program(bytes: &[u8], roots: &[String]) -> Result<crate::com
                 })
                 .collect::<Result<Vec<_>>>()?;
             Ok(c::RecordLayout { fields })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let enums = doc
+        .enums
+        .iter()
+        .map(|layout| {
+            if layout.name.is_empty() || !names.insert(&layout.name) {
+                return Err("duplicate/empty functional enum name".to_owned());
+            }
+            Ok(c::EnumLayout {
+                discriminants: layout.discriminants.clone(),
+            })
         })
         .collect::<Result<Vec<_>>>()?;
     let mut declarations = BTreeMap::new();
@@ -652,7 +750,7 @@ pub(crate) fn lower_program(bytes: &[u8], roots: &[String]) -> Result<crate::com
                 dependencies(body, remaining - 1, found)?;
             }
             ("loop", [_, _, _, body]) => dependencies(body, remaining - 1, found)?,
-            ("ret" | "done", [_])
+            ("ret" | "done" | "str_is_empty" | "string_from_str" | "str_trim", [_])
             | ("continue", [_])
             | ("add" | "sub" | "byte_slice_get", [_, _])
             | ("panic" | "assert_fail", []) => {}
@@ -739,6 +837,6 @@ pub(crate) fn lower_program(bytes: &[u8], roots: &[String]) -> Result<crate::com
     Ok(crate::compilation::Program {
         functions,
         records,
-        enums: vec![],
+        enums,
     })
 }

@@ -15,6 +15,7 @@ struct ExportSpec {
 #[serde(rename_all = "snake_case")]
 enum BoundarySpec {
     CheckedRustScalars,
+    CheckedRustText,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -162,6 +163,9 @@ fn checked_llbc(
     input: &[u8],
     manifest: &Manifest,
 ) -> Result<(llbc::Source, core_ir::PointerWidth), String> {
+    if matches!(manifest.boundary, BoundarySpec::CheckedRustText) {
+        return Err("borrowed text boundary requires Aeneas".into());
+    }
     if manifest.source_artifacts.is_some() {
         return Err("LLBC does not accept Aeneas source_artifacts".into());
     }
@@ -186,6 +190,7 @@ fn close_program(
 ) -> Result<CompilationUnit, String> {
     let boundary = match manifest.boundary {
         BoundarySpec::CheckedRustScalars => Boundary::CheckedRustScalars,
+        BoundarySpec::CheckedRustText => Boundary::CheckedRustText,
     };
     if manifest
         .exports

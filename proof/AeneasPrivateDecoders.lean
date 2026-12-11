@@ -1,0 +1,118 @@
+import AeneasScalar
+
+namespace AeneasPrivateDecoders
+open Aeneas.Std AeneasScalar
+
+def decodeVector {α : Type} (element : VectorElement) (decode : Value → Option α) :
+    Value → Option (alloc.vec.Vec α)
+  | .vector actual values =>
+    if actual = element then do
+      let decoded ← values.mapM decode
+      if fits : decoded.length ≤ Usize.max then
+        some (alloc.vec.Vec.from decoded fits)
+      else none
+    else none
+  | _ => none
+
+private theorem decodeItems_roundtrip {α : Type} (encode : α → Value) (decode : Value → Option α)
+    (roundtrip : ∀ item, decode (encode item) = some item) (items : List α) :
+    (items.map encode).mapM decode = some items := by
+  induction items with
+  | nil => rfl
+  | cons item tail ih =>
+    simp [List.mapM_cons, roundtrip, ih]
+
+private theorem decodeItems_sound {α : Type} (encode : α → Value) (decode : Value → Option α)
+    (sound : ∀ value item, decode value = some item → encode item = value)
+    (values : List Value) (items : List α) (decoded : values.mapM decode = some items) :
+    items.map encode = values := by
+  induction values generalizing items with
+  | nil =>
+    simp at decoded
+    subst items
+    rfl
+  | cons value tail ih =>
+    rw [List.mapM_cons] at decoded
+    cases current : decode value with
+    | none => simp [current] at decoded
+    | some item =>
+      cases rest : tail.mapM decode with
+      | none => simp [current, rest] at decoded
+      | some items' =>
+        simp [current, rest] at decoded
+        subst items
+        simp [sound value item current, ih items' rest]
+
+theorem decodeVector_roundtrip {α : Type} (element : VectorElement)
+    (encode : α → Value) (decode : Value → Option α)
+    (roundtrip : ∀ item, decode (encode item) = some item) (vec : alloc.vec.Vec α) :
+    decodeVector element decode (encodeVector element encode vec) = some vec := by
+  simp only [encodeVector, decodeVector, ↓reduceIte, decodeItems_roundtrip encode decode roundtrip]
+  have fits := vec.slice.property
+  obtain ⟨slice⟩ := vec
+  simp [alloc.vec.Vec.val, alloc.vec.Vec.from, fits, Slice.val_from]
+
+theorem decodeVector_sound {α : Type} (element : VectorElement)
+    (encode : α → Value) (decode : Value → Option α)
+    (sound : ∀ value item, decode value = some item → encode item = value)
+    (value : Value) (vec : alloc.vec.Vec α) (decoded : decodeVector element decode value = some vec) :
+    encodeVector element encode vec = value := by
+  cases value <;> try contradiction
+  case vector actual values =>
+    by_cases tag : actual = element
+    · subst actual
+      cases items : values.mapM decode with
+      | none => simp [decodeVector, items] at decoded
+      | some items' =>
+        by_cases fits : items'.length ≤ Usize.max
+        · simp [decodeVector, items, fits] at decoded
+          subst vec
+          simp [encodeVector, alloc.vec.Vec.from_val, decodeItems_sound encode decode sound values items' items]
+        · simp [decodeVector, items, fits] at decoded
+    · simp [decodeVector, tag] at decoded
+
+theorem decodeVector_refuses_width {α : Type} (element : VectorElement) (decode : Value → Option α)
+    (values : List Value) (items : List α) (decoded : values.mapM decode = some items)
+    (overwide : Usize.max < items.length) :
+    decodeVector element decode (.vector element values) = none := by
+  simp [decodeVector, decoded, Nat.not_le_of_gt overwide]
+
+#print axioms decodeVector_refuses_width
+#print axioms decodeVector_roundtrip
+#print axioms decodeVector_sound
+
+private def lookupEnum {α : Type} (tag : U32) : List (U32 × α) → Option α
+  | [] => none
+  | (key, value) :: rest => if tag = key then some value else lookupEnum tag rest
+
+def decodeEnum {α : Type} (layout : Nat) (table : List (U32 × α)) : Value → Option α
+  | .enumeration actual tag => if actual = layout then lookupEnum tag table else none
+  | _ => none
+
+private theorem lookupEnum_sound {α : Type} (tag : U32) (table : List (U32 × α))
+    (item : α) (decoded : lookupEnum tag table = some item) :
+    (tag, item) ∈ table := by
+  induction table with
+  | nil => simp [lookupEnum] at decoded
+  | cons row rest ih =>
+    rcases row with ⟨key, value⟩
+    by_cases exactTag : tag = key
+    · subst key
+      simp [lookupEnum] at decoded
+      subst item
+      exact List.mem_cons_self
+    · exact List.mem_cons_of_mem _ (ih (by simpa [lookupEnum, exactTag] using decoded))
+
+theorem decodeEnum_sound {α : Type} (layout : Nat) (table : List (U32 × α)) (encode : α → Value)
+    (observations : ∀ row ∈ table, encode row.2 = .enumeration layout row.1)
+    (value : Value) (item : α) (decoded : decodeEnum layout table value = some item) :
+    encode item = value := by
+  cases value <;> try contradiction
+  case enumeration actual tag =>
+    by_cases exactLayout : actual = layout
+    · subst actual
+      exact observations (tag, item) (lookupEnum_sound tag table item (by simpa [decodeEnum] using decoded))
+    · simp [decodeEnum, exactLayout] at decoded
+
+#print axioms decodeEnum_sound
+end AeneasPrivateDecoders
