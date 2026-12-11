@@ -183,6 +183,16 @@ def emit_fixture(name, bundle, rust_env, temp):
     return output
 
 
+@timed("payload enums")
+def verify_payload_enum(bundle, rust_env, temp):
+    output = emit_fixture("payload_enum", bundle, rust_env, temp)
+    native = temp / "payload-enum-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/payload_enum_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/payload_enum.mjs", native, output])
+
+
 @timed("branching")
 def verify_branching(bundle, rust_env, temp):
     output = emit_fixture("branching", bundle, rust_env, temp)
@@ -576,6 +586,7 @@ def verify_all(args):
         with TIMINGS.stage("call integration"):
             verify_calls(ROOT, bundle, native_env, temp)
         verify_branching(bundle, native_env, temp)
+        verify_payload_enum(bundle, native_env, temp)
         verify_scanner(bundle, native_env, temp)
         typed_host = extract_fixture("typed_host", bundle, native_env, temp)
         with TIMINGS.stage("typed host integration"):

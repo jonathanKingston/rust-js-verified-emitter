@@ -85,6 +85,12 @@ time (
         exit 1
     fi
     python3 tools/test_option_mapping.py proof/LlbcOption.lean
+    lean -DwarningAsError=true --run proof/LlbcEnum.lean > "$staged/enum_bindings.rs"
+    if ! diff -u emitter/src/enum_bindings.rs "$staged/enum_bindings.rs"; then
+        echo "Emitter enum bindings differ from the Lean-checked mapping." >&2
+        exit 1
+    fi
+    python3 tools/test_enum_mapping.py proof/LlbcEnum.lean
     lean -DwarningAsError=true --root=proof -o "$staged/BrowserPlatform.olean" proof/BrowserPlatform.lean
     lean -DwarningAsError=true --root=proof -o "$staged/BrowserWire.olean" proof/BrowserWire.lean
     lean -DwarningAsError=true --root=proof -o "$staged/TodoSnapshot.olean" proof/TodoSnapshot.lean

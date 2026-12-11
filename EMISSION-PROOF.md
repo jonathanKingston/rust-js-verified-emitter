@@ -162,6 +162,25 @@ and JavaScript's null comparison, property read and record semantics. Node
 checks the emitted nested Option representation. Chromium exercises the
 nullable DOM lookup path in the real app.
 
+## Enums with payloads
+
+`proof/LlbcEnum.lean` checks the layout of local enums outside the fieldless
+`#[repr(u32)]` subset. A variant lowers to `{ $tag: "Name", field: value }`,
+with positional fields under Charon's `_0`, `_1`, … names. For well-formed
+declarations (distinct variant names, distinct field keys), the proof shows that
+the emitted `switch (x.$tag)` picks the arm, or the fallback, that Rust's
+`match` picks, that each field read returns the constructor's payload, and that
+distinct values lower to distinct objects. The tag key cannot be a field name
+because it is not a Rust identifier, which a `decide` check states. The proof
+writes the emitter's tag key, the build rejects stale bindings, and a mutation
+to the field-like key `_tag` is rejected.
+
+The emitter checks variant names and field keys are identifiers, refuses
+`__proto__`, generic and foreign enums, and resolves every label and projection
+against the declaration. Public enum inputs pass a generated guard that accepts
+only own `$tag` and field properties of the lowered shape. Node compares
+native Rust with the emitted module (`tools/payload_enum.mjs`).
+
 ## Readable TodoMVC bundle
 
 The compact profile forwards literals and local references within a block. It
