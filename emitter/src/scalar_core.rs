@@ -60,6 +60,7 @@ pub(crate) struct RecordContext<'source> {
     pub wire_scope: bool,
     pub wire_records: BTreeSet<l::Id>,
     pub wire_releases: wire_drop::Releases,
+    pub storage_releases: wire_drop::Releases,
     pub wire_callees: BTreeMap<l::Id, Result<wire_views::Callee>>,
     pub wire_fields: BTreeMap<(c::RecordId, usize), c::HostCapabilityId>,
     pub host_regions: BTreeMap<l::Id, usize>,
@@ -302,7 +303,7 @@ pub(crate) fn lower_raw(
     if body.locals.arg_count != inputs.len() || locals.get(&0) != Some(&output) {
         return Err("LLBC scalar signature/locals mismatch".into());
     }
-    let option_drops = optional_drops::Plan::build(&body, &decl.body, records)?;
+    let option_drops = optional_drops::Plan::build(&body, &decl.body, records, storage_plan)?;
     if storage_plan.is_none()
         && locals
             .values()

@@ -1,0 +1,198 @@
+//! Source-only witnesses for the generated App destructor. No App ABI,
+//! storage conversion, listener removal or caller-loan admission is tested.
+use super::Releases;
+use crate::llbc as l;
+use crate::scalar_core::{RecordContext, fieldless_enums, optional_drops, owned_text, vectors};
+use serde_json::{Value, json};
+use std::{collections::BTreeSet, fs, path::Path, process::Command};
+
+fn name(meta: &l::ItemMeta) -> Option<&str> {
+    meta.name.last().and_then(l::PathPart::ident)
+}
+
+fn verify(input: &Value, retained: bool) -> Result<bool, String> {
+    let source: l::Source = serde_json::from_value(input.clone()).map_err(|e| e.to_string())?;
+    assert!(!source.has_errors);
+    assert_eq!(source.charon_version, "0.1.336");
+    assert_eq!(source.translated.preset, "Aeneas");
+    let option = l::option_schema::identify(&source)?;
+    let app = source
+        .translated
+        .type_decls
+        .iter()
+        .flatten()
+        .find(|decl| name(&decl.item_meta) == Some("App"))
+        .expect("App source declaration");
+    let records = RecordContext {
+        option_declaration: source
+            .translated
+            .type_decls
+            .iter()
+            .flatten()
+            .find(|decl| Some(decl.def_id) == option),
+        option_drops: optional_drops::Intrinsics::identify(&source, option)?,
+        vectors: vectors::Intrinsics::identify(&source)?,
+        enums: fieldless_enums::Enums::identify(&source),
+        owned_text: owned_text::Intrinsics::identify(&source)?,
+        ..RecordContext::default()
+    };
+    assert!(!records.wire_scope);
+    assert!(records.wire_records.is_empty());
+    let scope = source
+        .translated
+        .fun_decls
+        .iter()
+        .flatten()
+        .find(|d| name(&d.item_meta) == Some(if retained { "mount" } else { "consume" }))
+        .expect("App-owning native scope");
+    let statements = scope.body["Structured"]["body"]["statements"]
+        .as_array()
+        .unwrap();
+    let drop = if retained {
+        &statements[33]["kind"]["Call"]["on_unwind"]["statements"][0]["kind"]["Drop"]
+    } else {
+        statements
+            .iter()
+            .find_map(|s| s["kind"].get("Drop"))
+            .expect("scope's generated cleanup")
+    };
+    let region_count = scope.body["Structured"]["bound_body_regions"]
+        .as_u64()
+        .unwrap();
+    if retained {
+        assert_eq!(drop["place"]["kind"]["Local"], 8);
+        assert_eq!(drop["fn_ptr"]["kind"]["Fun"], 201);
+    }
+    let place: l::Place = serde_json::from_value(drop["place"].clone()).unwrap();
+    let l::Type::Adt(adt) = place.ty.get() else {
+        panic!("nominal owner");
+    };
+    assert_eq!(adt.id, app.def_id);
+    let proved = Releases::identify_records(&source, &records, &BTreeSet::from([app.def_id]));
+    proved.accepts(adt, &drop["fn_ptr"], &drop["kind"], region_count)
+}
+
+fn actual_app_destructor(input: &mut Value) -> &mut Vec<Value> {
+    let declaration = input["translated"]["fun_decls"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|decl| decl["def_id"] == 201)
+        .unwrap();
+    declaration["body"]["Structured"]["body"]["statements"]
+        .as_array_mut()
+        .unwrap()
+}
+
+fn read(path: &Path) -> Value {
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+#[test]
+#[ignore = "requires the exact retained full TodoMVC LLBC"]
+fn retained_app_drops_model_then_listener_storage_and_preserves_unwind_order() {
+    let path = std::env::var_os("LLBC_APP_DROP_ACTUAL").unwrap();
+    let input = read(Path::new(&path));
+    assert_eq!(verify(&input, true), Ok(true));
+    type Control = (&'static str, fn(&mut Value));
+    let controls: &[Control] = &[
+        ("unexpected generated wire drop body", |d| {
+            actual_app_destructor(d).swap(1, 2);
+        }),
+        (
+            "wire release requires exact remaining-field cleanup order",
+            |d| {
+                actual_app_destructor(d)[1]["kind"]["Drop"]["on_unwind"]["statements"]
+                    .as_array_mut()
+                    .unwrap()
+                    .remove(0);
+            },
+        ),
+        ("unexpected generated wire drop body", |d| {
+            actual_app_destructor(d)[1]["kind"]["Drop"]["on_unwind"]["statements"][0]["kind"]["Drop"]
+                ["place"]["kind"]["Projection"][1]["Field"][1] = json!(0);
+        }),
+        (
+            "wire release requires exact remaining-field cleanup termination",
+            |d| {
+                actual_app_destructor(d)[1]["kind"]["Drop"]["on_unwind"]["statements"][0]["kind"]
+                    ["Drop"]["on_unwind"]["statements"][1]["kind"] = json!("UnwindResume");
+            },
+        ),
+        (
+            "wire release requires exact remaining-field cleanup termination",
+            |d| {
+                actual_app_destructor(d)[1]["kind"]["Drop"]["on_unwind"]["statements"][0]["kind"]
+                    ["Drop"]["on_unwind"]["statements"][1]["kind"]["UnwindTerminate"][1]["id"] =
+                    json!(99999);
+            },
+        ),
+        ("conditional Vec drop instantiation mismatch", |d| {
+            let types =
+                &mut actual_app_destructor(d)[2]["kind"]["Drop"]["fn_ptr"]["generics"]["types"];
+            types[1] = types[0].clone();
+        }),
+        (
+            "wire release lacks a closed scalar element and no-custom-drop witness",
+            |d| {
+                let listener = d["translated"]["type_decls"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|t| t["def_id"] == 8)
+                    .unwrap();
+                listener["kind"]["Struct"][0]["ty"]["Untagged"]["Scalar"] = json!({
+                    "Integer":{"Signed":"I32"}
+                });
+            },
+        ),
+        (
+            "wire release lacks a closed scalar element and no-custom-drop witness",
+            |d| {
+                let table = d["translated"]["trait_impls"].as_array_mut().unwrap();
+                let mut impl_ = table
+                    .iter()
+                    .find(|entry| entry["def_id"] == 19)
+                    .unwrap()
+                    .clone();
+                impl_["def_id"] = json!(99999);
+                impl_["impl_trait"]["generics"]["types"][0]["Untagged"]["Adt"]["id"] = json!(8);
+                table.push(impl_);
+            },
+        ),
+        ("unexpected generated wire drop body", |d| {
+            let app = d["translated"]["type_decls"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|t| t["def_id"] == 17)
+                .unwrap();
+            app["kind"]["Struct"][1]["ty"]["Untagged"]["Adt"]["generics"]["types"][0]["Untagged"]
+                ["Scalar"] = json!("Bool");
+        }),
+    ];
+    for (reason, change) in controls {
+        let mut altered = input.clone();
+        change(&mut altered);
+        assert_ne!(altered, input);
+        assert_eq!(verify(&altered, true).err().as_deref(), Some(*reason));
+    }
+}
+
+#[test]
+#[ignore = "requires fresh pinned source extracts and native app-drop fixture"]
+fn ordered_closed_source_app_witness_refuses_real_custom_listener_drop() {
+    let stage = std::path::PathBuf::from(std::env::var_os("LLBC_APP_DROP_FIXTURE").unwrap());
+    let result = Command::new(stage.join("native")).output().unwrap();
+    assert!(result.status.success() && result.stderr.is_empty());
+    assert_eq!(
+        result.stdout,
+        b"native ordered product retirement has no listener operation\n"
+    );
+    for profile in ["host", "wasm32"] {
+        let source = read(&stage.join(format!("{profile}.llbc")));
+        assert_eq!(verify(&source, false), Ok(true));
+        let custom = read(&stage.join(format!("{profile}-custom.llbc")));
+        assert!(verify(&custom, false).is_err());
+    }
+}

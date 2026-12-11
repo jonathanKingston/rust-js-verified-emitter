@@ -82,8 +82,70 @@ fn read_places(value: &l::Rvalue) -> Vec<&l::Place> {
         l::Rvalue::Ref(b) => vec![&b.place],
     }
 }
-pub(super) fn check(
+fn release_candidate(
+    place: &l::Place,
     function: &FunctionPlan,
+    owners: &super::owner_liveness::OwnerLiveness,
+    scope: &split::Scope<'_>,
+) -> Option<UnwindOwner> {
+    let l::PlaceKind::Local(local) = place.kind else {
+        return None;
+    };
+    let Some(Shape::Record(record)) = scope.locals.get(&local) else {
+        return None;
+    };
+    (function.storage_locals.contains(&local) && owners.has_live_owner(local)).then_some(
+        UnwindOwner {
+            local,
+            record: *record,
+        },
+    )
+}
+
+// A call failure ends its checked exclusive reservation. An unborrowed
+// private owner can also be named by the original unwind inventory. Neither
+// case establishes that the generated drop itself is silent.
+fn exceptional_owned_origin(
+    call: &l::CallStatement,
+    writable: Option<&Loan>,
+    readonly: Option<&Loan>,
+    scope: &split::Scope<'_>,
+    function: &FunctionPlan,
+    owners: &super::owner_liveness::OwnerLiveness,
+    origins: &BTreeMap<l::Id, Origin>,
+) -> Result<Option<UnwindOwner>> {
+    if readonly.is_some() {
+        return Ok(None);
+    }
+    let mut selected = None;
+    let mut dead = BTreeSet::new();
+    for statement in &call.on_unwind.statements {
+        match &statement.kind {
+            l::StatementKind::StorageDead(local) => {
+                dead.insert(*local);
+            }
+            l::StatementKind::Drop { place, .. }
+                if let Some(owner) = release_candidate(place, function, owners, scope) =>
+            {
+                let origin = Origin::Owned(owner.local);
+                let exclusive = writable.is_some_and(|loan| loan.origin == origin);
+                let unborrowed =
+                    writable.is_none() && !origins.values().any(|value| *value == origin);
+                if !(exclusive || unborrowed) || selected.is_some() || dead.contains(&owner.local) {
+                    return Err(
+                        "storage unwind requires one live exclusive or unborrowed owner".into(),
+                    );
+                }
+                selected = Some(owner);
+            }
+            _ => {}
+        }
+    }
+    Ok(selected)
+}
+
+pub(super) fn check(
+    function: &mut FunctionPlan,
     scope: &split::Scope<'_>,
     count: u64,
     declarations: &BTreeMap<l::Id, &l::Declaration>,
@@ -269,6 +331,19 @@ pub(super) fn check(
                 if consumed != expected {
                     return Err("storage call must consume exactly its reserved loan".into());
                 }
+                if scope.field_types.hosted
+                    && let Some(owner) = exceptional_owned_origin(
+                        call,
+                        writable.as_ref(),
+                        readonly.as_ref(),
+                        scope,
+                        function,
+                        &owners,
+                        &origins,
+                    )?
+                {
+                    function.unwind_owners.insert(position, owner);
+                }
                 if let Some(shared) = readonly.take() {
                     retired.extend(shared.chain.iter().copied());
                 }
@@ -336,6 +411,20 @@ pub(super) fn check(
                 {
                     return Err("storage reservation forbids reading a borrowed base".into());
                 }
+            }
+            l::StatementKind::Drop { place, .. }
+                if scope.field_types.hosted
+                    && let Some(owner) = release_candidate(place, function, &owners, scope) =>
+            {
+                if writable.is_some()
+                    || readonly.is_some()
+                    || origins
+                        .values()
+                        .any(|origin| *origin == Origin::Owned(owner.local))
+                {
+                    return Err("storage owner release requires all loans to have ended".into());
+                }
+                function.drop_owners.insert(position, owner);
             }
             _ if writable.is_some() => {
                 return Err("storage reservation must end at its next typed call".into());

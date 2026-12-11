@@ -1,7 +1,10 @@
-//! Admit only allocation-only drops of checked host wire record owners.
+//! Source witnesses for allocation-only generated product drops.
 use super::{RecordContext, Result, l, wire_views};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+
+#[cfg(test)]
+mod app_fixture;
 
 #[derive(Default)]
 pub(crate) struct Releases(BTreeMap<l::Id, Result<l::Id>>);
@@ -9,10 +12,20 @@ pub(crate) struct Releases(BTreeMap<l::Id, Result<l::Id>>);
 impl Releases {
     #[allow(dead_code)] // Only shared-unit discovery supplies host wire identities.
     pub(crate) fn identify(source: &l::Source, records: &RecordContext<'_>) -> Self {
+        Self::identify_records(source, records, &records.wire_records)
+    }
+
+    /// Check only the requested nominal source products. This witnesses the
+    /// drop body independently of anyone's ownership, loans or wire scope.
+    #[allow(dead_code)] // Shared-unit discovery supplies selected source nominals.
+    pub(crate) fn identify_records(
+        source: &l::Source,
+        records: &RecordContext<'_>,
+        candidates: &BTreeSet<l::Id>,
+    ) -> Self {
         let check = Shapes { source, records };
         Self(
-            records
-                .wire_records
+            candidates
                 .iter()
                 .map(|&id| {
                     let ty = json!({"Untagged":{"Adt":{"id":id,"builtin":null,
@@ -26,7 +39,7 @@ impl Releases {
         )
     }
 
-    pub(super) fn accepts(
+    pub(crate) fn accepts(
         &self,
         adt: &l::Adt,
         pointer: &Value,
@@ -36,6 +49,11 @@ impl Releases {
         let Some(glue) = self.0.get(&adt.id) else {
             return Ok(false);
         };
+        if adt.builtin.is_some()
+            || serde_json::to_value(&adt.generics).ok() != Some(arguments(json!([]), json!([])))
+        {
+            return Err("wire release requires the exact nominal product type".into());
+        }
         let glue = *glue.as_ref().map_err(String::clone)?;
         check_pointer(pointer, kind, "Conditional", glue, json!([]), bound)?;
         Ok(true)
@@ -65,6 +83,21 @@ fn check_pointer(
     Ok(())
 }
 
+const SHAPE: &str = "unexpected generated wire drop body";
+
+struct DropField<'a> {
+    index: usize,
+    raw: &'a Value,
+    ty: l::Untagged<l::Type>,
+}
+
+struct ProductBody<'a> {
+    owner_type: &'a Value,
+    receiver: &'a Value,
+    unit: &'a Value,
+    bound: u64,
+}
+
 struct Shapes<'a, 'source> {
     source: &'source l::Source,
     records: &'a RecordContext<'source>,
@@ -91,24 +124,9 @@ impl<'source> Shapes<'_, 'source> {
         ty: &Value,
         visiting: &mut BTreeSet<l::Id>,
     ) -> Result<&'source l::Declaration> {
-        let fields = self
-            .source
-            .translated
-            .type_decls
-            .iter()
-            .flatten()
-            .find(|decl| {
-                decl.def_id == id
-                    && decl.item_meta.is_local
-                    && !decl.item_meta.is_extern
-                    && decl.src == "Normal"
-                    && decl.generics.values().all(Vec::is_empty)
-            })
-            .and_then(|decl| decl.kind["Struct"].as_array())
-            .ok_or("wire release requires a closed local product")?;
+        let fields = self.product_fields(id)?;
         let glue_id = self.records.option_drops.product(id)?;
         let glue = self.function(glue_id)?;
-        const SHAPE: &str = "unexpected generated wire drop body";
         let body = glue
             .body
             .as_object()
@@ -119,16 +137,13 @@ impl<'source> Shapes<'_, 'source> {
             .as_u64()
             .ok_or("missing wire drop body regions")?;
         let unit = &glue.signature["output"];
-        let mut owned = None;
+        let mut owned = Vec::new();
         for (index, field) in fields.iter().enumerate() {
             let raw = &field["ty"];
-            let field_ty: l::Untagged<l::Type> = serde_json::from_value(raw.clone())
+            let ty: l::Untagged<l::Type> = serde_json::from_value(raw.clone())
                 .map_err(|_| "invalid wire release field type")?;
-            if !is_trivial(field_ty.get(), raw, unit) {
-                if owned.is_some() {
-                    return Err(SHAPE.into());
-                }
-                owned = Some((index, raw, field_ty));
+            if !self.is_trivial(ty.get(), raw, unit)? {
+                owned.push(DropField { index, raw, ty });
             }
         }
         let locals = &body["locals"];
@@ -156,38 +171,118 @@ impl<'source> Shapes<'_, 'source> {
         {
             return Err(SHAPE.into());
         }
-        let field_drop = match (field_drops, owned) {
-            ([], None) => None,
-            ([drop], Some((index, raw, field_ty))) => Some((drop, index, raw, field_ty)),
-            _ => return Err(SHAPE.into()),
-        };
+        if field_drops.len() != owned.len() || owned.len() > 2 {
+            return Err(SHAPE.into());
+        }
         if **assign
             != json!({"Assign":[{"kind":{"Local":0},"ty":unit},
             {"Aggregate":[{"Adt":[unit["Untagged"]["Adt"],null,null]},[]]}]})
         {
             return Err(SHAPE.into());
         }
-        if let Some((statement, index, raw, field_ty)) = field_drop {
-            let Some(drop) = statement
-                .as_object()
-                .filter(|obj| obj.len() == 1)
-                .and_then(|obj| obj.get("Drop"))
-                .filter(|drop| drop.as_object().is_some_and(|fields| fields.len() == 4))
-            else {
-                return Err(SHAPE.into());
-            };
-            let root = json!({"kind":{"Local":1},"ty":receiver});
-            let base = json!({"kind":{"Projection":[root,"Deref"]},"ty":ty});
-            if drop["place"]
-                != json!({"kind":{"Projection":[base,{"Field":[null,index]}]},"ty":raw})
-                || statement_kinds(&drop["on_unwind"])?
-                    != [&json!({"StorageDead":1}), &json!("UnwindResume")]
-            {
-                return Err(SHAPE.into());
-            }
-            self.field_drop(field_ty.get(), raw, drop, (unit, bound), visiting)?;
+        let product = ProductBody {
+            owner_type: ty,
+            receiver,
+            unit,
+            bound,
+        };
+        for (position, statement) in field_drops.iter().enumerate() {
+            let cleanup = self.checked_field(statement, &owned[position], &product, visiting)?;
+            self.remaining_fields(cleanup, &owned[position + 1..], &product, visiting)?;
         }
         Ok(glue)
+    }
+
+    fn product_fields(&self, id: l::Id) -> Result<&'source [Value]> {
+        let mut declarations = self
+            .source
+            .translated
+            .type_decls
+            .iter()
+            .flatten()
+            .filter(|decl| decl.def_id == id);
+        let decl = declarations
+            .next()
+            .ok_or("wire release requires a closed local product")?;
+        if declarations.next().is_some()
+            || !decl.item_meta.is_local
+            || decl.item_meta.is_extern
+            || decl.src != "Normal"
+            || decl.ptr_metadata != "None"
+            || !decl.generics.values().all(Vec::is_empty)
+            || !decl.kind.as_object().is_some_and(|kind| kind.len() == 1)
+        {
+            return Err("wire release requires a closed local product".into());
+        }
+        decl.kind["Struct"]
+            .as_array()
+            .map(Vec::as_slice)
+            .ok_or_else(|| "wire release requires a closed local product".into())
+    }
+
+    fn checked_field<'a>(
+        &self,
+        statement: &'a Value,
+        field: &DropField<'_>,
+        body: &ProductBody<'_>,
+        visiting: &mut BTreeSet<l::Id>,
+    ) -> Result<&'a Value> {
+        let drop = statement
+            .as_object()
+            .filter(|object| object.len() == 1)
+            .and_then(|object| object.get("Drop"))
+            .filter(|drop| drop.as_object().is_some_and(|fields| fields.len() == 4))
+            .ok_or(SHAPE)?;
+        let root = json!({"kind":{"Local":1},"ty":body.receiver});
+        let base = json!({"kind":{"Projection":[root,"Deref"]},"ty":body.owner_type});
+        if drop["place"]
+            != json!({"kind":{"Projection":[base,{"Field":[null,field.index]}]},"ty":field.raw})
+        {
+            return Err(SHAPE.into());
+        }
+        self.field_drop(
+            field.ty.get(),
+            field.raw,
+            drop,
+            (body.unit, body.bound),
+            visiting,
+        )?;
+        Ok(&drop["on_unwind"])
+    }
+
+    fn remaining_fields(
+        &self,
+        cleanup: &Value,
+        remaining: &[DropField<'_>],
+        body: &ProductBody<'_>,
+        visiting: &mut BTreeSet<l::Id>,
+    ) -> Result<()> {
+        let statements = statement_kinds(cleanup)?;
+        let [pending @ .., dead, resume] = statements.as_slice() else {
+            return Err(SHAPE.into());
+        };
+        if **dead != json!({"StorageDead":1}) || **resume != "UnwindResume" {
+            return Err(SHAPE.into());
+        }
+        match (pending, remaining) {
+            ([], []) => Ok(()),
+            ([statement], [field]) => {
+                // One remaining field must be dropped in original order. Its
+                // separate region is validated; a second failure terminates.
+                let second = self.checked_field(statement, field, body, visiting)?;
+                let panic = l::generated_destruct::panic_in_cleanup(self.source)?
+                    .ok_or("missing wire release panic-in-cleanup provenance")?;
+                let terminal = json!({"UnwindTerminate":["InCleanup",{"id":panic,
+                    "generics":arguments(json!([]),json!([]))}]});
+                if statement_kinds(second)? != [&json!({"StorageDead":1}), &terminal] {
+                    return Err(
+                        "wire release requires exact remaining-field cleanup termination".into(),
+                    );
+                }
+                Ok(())
+            }
+            _ => Err("wire release requires exact remaining-field cleanup order".into()),
+        }
     }
 
     fn field_drop(
@@ -202,11 +297,15 @@ impl<'source> Shapes<'_, 'source> {
         let kind = &drop["kind"];
         if let Some(element) = self.records.vectors.element(ty)? {
             let raw_element = &raw["Untagged"]["Adt"]["generics"]["types"][0];
-            if !is_trivial(element.get(), raw_element, unit) {
+            if !self.is_trivial(element.get(), raw_element, unit)? {
                 let l::Type::Adt(adt) = element.get() else {
                     return Err("wire release refuses the Vec element drop shape".into());
                 };
-                self.product(adt.id, raw_element, visiting)?;
+                if self.records.option_drops.has_product_metadata(adt.id) {
+                    self.product(adt.id, raw_element, visiting)?;
+                } else {
+                    self.trivial_element_without_glue(adt)?;
+                }
             }
             let place = serde_json::from_value(drop["place"].clone())
                 .map_err(|_| "invalid wire Vec drop place")?;
@@ -257,6 +356,98 @@ impl<'source> Shapes<'_, 'source> {
         check_pointer(pointer, kind, "Precise", glue, json!([]), bound)
     }
 
+    fn is_trivial(&self, ty: &l::Type, raw: &Value, unit: &Value) -> Result<bool> {
+        if let l::Type::Adt(adt) = ty
+            && self.records.enums.is_candidate(adt)
+        {
+            return self.records.enums.checked_copy_layout(adt);
+        }
+        if let l::Type::Adt(adt) = ty
+            && self.records.is_optional(adt)
+        {
+            return Ok(self.records.optional_payload(adt)?.is_some_and(|payload| {
+                matches!(
+                    super::ty(payload.get()),
+                    Ok(core_ir::Type::UInt(core_ir::UInt::U32))
+                )
+            }));
+        }
+        Ok(raw == unit
+            || matches!(
+                super::ty(ty),
+                Ok(core_ir::Type::Bool | core_ir::Type::UInt(_))
+            ))
+    }
+
+    fn trivial_element_without_glue(&self, adt: &l::Adt) -> Result<()> {
+        let refuse =
+            || "wire release lacks a closed scalar element and no-custom-drop witness".to_owned();
+        if adt.builtin.is_some()
+            || serde_json::to_value(&adt.generics).ok() != Some(arguments(json!([]), json!([])))
+        {
+            return Err(refuse());
+        }
+        for field in self.product_fields(adt.id)? {
+            let ty: l::Untagged<l::Type> =
+                serde_json::from_value(field["ty"].clone()).map_err(|_| refuse())?;
+            if !matches!(
+                super::ty(ty.get()),
+                Ok(core_ir::Type::UInt(core_ir::UInt::U32) | core_ir::Type::Bool)
+            ) {
+                return Err(refuse());
+            }
+        }
+        // Pinned Charon records all retained trait implementations and the
+        // standard Drop declaration whenever a custom destructor is reachable.
+        // This intentionally narrow no-glue case requires that declaration to
+        // be absent and no implementation to name this exact nominal Self.
+        if self.source.translated.trait_decls.iter().flatten().any(|decl|
+            decl.item_meta.lang_item.as_deref()==Some("Drop")
+                || matches!(decl.item_meta.name.as_slice(),[a,b,c,d]
+                    if a.ident()==Some("core") && b.ident()==Some("ops") && c.ident()==Some("drop") && d.ident()==Some("Drop")))
+        {
+            return Err(refuse());
+        }
+        let entries = self
+            .source
+            .translated
+            .trait_impls
+            .as_ref()
+            .ok_or_else(refuse)?;
+        let trait_ids: BTreeSet<_> = self
+            .source
+            .translated
+            .trait_decls
+            .iter()
+            .flatten()
+            .map(|decl| decl.def_id as u64)
+            .collect();
+        let mut implementations = BTreeSet::new();
+        for entry in entries.iter().filter(|entry| !entry.is_null()) {
+            if !matches!(entry["src"].as_str(), Some("Normal" | "Builtin"))
+                || !entry["def_id"]
+                    .as_u64()
+                    .is_some_and(|id| implementations.insert(id))
+                || !entry["impl_trait"]["id"]
+                    .as_u64()
+                    .is_some_and(|id| trait_ids.contains(&id))
+            {
+                return Err(refuse());
+            }
+            let source_self = entry
+                .pointer("/impl_trait/generics/types/0")
+                .ok_or_else(refuse)?;
+            let source_self: l::Untagged<l::Type> =
+                serde_json::from_value(source_self.clone()).map_err(|_| refuse())?;
+            if matches!(source_self.get(), l::Type::Unsupported)
+                || matches!(source_self.get(),l::Type::Adt(owned) if owned.id==adt.id)
+            {
+                return Err(refuse());
+            }
+        }
+        Ok(())
+    }
+
     fn function(&self, id: l::Id) -> Result<&'source l::Declaration> {
         self.source
             .translated
@@ -279,12 +470,4 @@ fn statement_kinds(block: &Value) -> Result<Vec<&Value>> {
                 .ok_or_else(|| "missing wire drop statement kind".into())
         })
         .collect()
-}
-
-fn is_trivial(ty: &l::Type, raw: &Value, unit: &Value) -> bool {
-    raw == unit
-        || matches!(
-            super::ty(ty),
-            Ok(core_ir::Type::Bool | core_ir::Type::UInt(_))
-        )
 }
