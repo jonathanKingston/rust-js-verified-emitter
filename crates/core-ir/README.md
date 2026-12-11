@@ -160,6 +160,25 @@ step simulation, recursive termination, source resolution or any native JS/Oxc
 bridge. Tests include independent native Rust controls and invalid contexts.
 
 
+## Typed host capabilities
+
+`HostCapability { name, parameters, result }` declares a host operation, and
+`Operation::HostCall { capability, arguments }` calls it.
+`CompilationUnit::validate_with_hosts` validates the capability table with the
+functions: names are non-empty and unique, borrowed storage (`ByteSlice`,
+`RecordRef`) cannot cross the host boundary, and every argument must match the
+declared arity and types. Standalone validation has no capability table and
+refuses host calls; host-calling handles cannot be repackaged through
+`CompilationUnit::new`. The backend lowers a capability only when the caller
+authorizes a named export of an already checked module (`backend_js::HostImport`).
+
+`unit.execute_with_host(function, arguments, fuel, storage, host)` runs against
+a reference `Host`. Host calls happen in program order, a host failure stops
+execution, and every returned value is checked against the declared result type
+before the program observes it. Without a host, the first host call returns
+`ExecutionError::HostContextRequired`. `tests/hosts.rs` runs a DOM-shaped
+fixture through these checks.
+
 ## Immutable nominal records and validation facts
 
 `CompilationUnit::validate_with_records` consumes raw functions and an ordered
