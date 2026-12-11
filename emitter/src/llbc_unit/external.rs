@@ -22,6 +22,8 @@ mod set_all;
 #[cfg(test)]
 mod snapshot;
 #[cfg(test)]
+mod submit;
+#[cfg(test)]
 mod view;
 
 const RW: c::RecordAccess = c::RecordAccess::ReadWrite;
