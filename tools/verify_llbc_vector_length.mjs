@@ -49,7 +49,7 @@ const controls=[
  ['unwind-region','Vec::len cleanup region out of scope',c=>{c.call.on_unwind.statements[0].kind.Drop.fn_ptr.generics.regions[0].Body=999;}],
  ['transfer-mode','owned Vec transfer requires an exact move',c=>{c.transfer.kind.Assign[1].Use[1]='No';}],
  ['duplicate-transfer','owned Vec requires exactly one fresh transfer',c=>{c.statements.splice(c.statements.indexOf(c.transfer)+1,0,structuredClone(c.transfer));}],
- ['copied-transfer','conditional Vec drop requires an exact unwind resume',c=>{const use=c.transfer.kind.Assign[1].Use;use[0]={Copy:[use[0].Move,null]};}],
+ ['copied-transfer','conditional Vec drop is not proved vacuous after one record move',c=>{const use=c.transfer.kind.Assign[1].Use;use[0]={Copy:[use[0].Move,null]};}],
  ['transfer-extra-read','owned Vec reads moved source',c=>{c.statements.splice(c.statements.indexOf(c.transfer)+1,0,{kind:{Borrowck:{FakeRead:structuredClone(c.transfer.kind.Assign[1].Use[0].Move)}}});}],
  ['transfer-not-fresh','owned Vec transfer has an extra use or alias',c=>{c.statements.splice(c.statements.indexOf(c.transfer),0,{kind:{Borrowck:{FakeRead:structuredClone(c.transfer.kind.Assign[0])}}});}],
  ['live-drop','owned Vec transfer drops live ownership or has invalid order',c=>{const drop=c.drops.find(s=>s.kind.Drop.place.kind.Local===c.transfer.kind.Assign[1].Use[0].Move.kind.Local);c.statements.splice(c.statements.indexOf(drop),1);c.statements.splice(c.statements.indexOf(c.transfer),0,drop);}],
