@@ -3,7 +3,7 @@
 unsafe extern "Rust" {
     safe fn dom_query(root: u32, selector: &str) -> u32;
     safe fn dom_create(tag: &str) -> u32;
-    safe fn dom_closest(event: u32, selector: &str) -> u32;
+    safe fn dom_closest(event: u32, selector: &str) -> Result<u32, DomError>;
     safe fn dom_html(node: u32, html: &str);
     safe fn dom_text(node: u32, text: &str);
     safe fn dom_number_text(node: u32, number: u32);
@@ -14,7 +14,7 @@ unsafe extern "Rust" {
     safe fn dom_last_child(node: u32) -> u32;
     safe fn dom_previous_sibling(node: u32) -> u32;
     safe fn dom_parent(node: u32) -> u32;
-    safe fn dom_remove_child(parent: u32, child: u32);
+    safe fn dom_remove_child(parent: u32, child: u32) -> Result<(), DomError>;
     safe fn dom_replace_children(parent: u32, child: u32);
     safe fn dom_clear_children(parent: u32);
     safe fn dom_remove(node: u32);
@@ -23,19 +23,19 @@ unsafe extern "Rust" {
     safe fn dom_get_id(node: u32) -> u32;
     safe fn dom_get_attribute(node: u32, name: &str) -> Option<String>;
     safe fn dom_has_attribute(node: u32, name: &str) -> bool;
-    safe fn dom_remove_attribute(node: u32, name: &str);
-    safe fn dom_toggle_attribute(node: u32, name: &str) -> bool;
-    safe fn dom_toggle_attribute_with_force(node: u32, name: &str, force: bool) -> bool;
+    safe fn dom_remove_attribute(node: u32, name: &str) -> Result<(), DomError>;
+    safe fn dom_toggle_attribute(node: u32, name: &str) -> Result<bool, DomError>;
+    safe fn dom_toggle_attribute_with_force(node: u32, name: &str, force: bool) -> Result<bool, DomError>;
     safe fn dom_tag_name(node: u32) -> String;
     safe fn dom_class_name(node: u32) -> String;
     safe fn dom_set_class_name(node: u32, value: &str);
-    safe fn dom_matches(node: u32, selector: &str) -> bool;
+    safe fn dom_matches(node: u32, selector: &str) -> Result<bool, DomError>;
     safe fn dom_contains(node: u32, other: u32) -> bool;
     safe fn dom_class_list(node: u32) -> u32;
-    safe fn dom_token_list_add(list: u32, token: &str);
-    safe fn dom_token_list_remove(list: u32, token: &str);
-    safe fn dom_token_list_toggle(list: u32, token: &str) -> bool;
-    safe fn dom_token_list_toggle_with_force(list: u32, token: &str, force: bool) -> bool;
+    safe fn dom_token_list_add(list: u32, token: &str) -> Result<(), DomError>;
+    safe fn dom_token_list_remove(list: u32, token: &str) -> Result<(), DomError>;
+    safe fn dom_token_list_toggle(list: u32, token: &str) -> Result<bool, DomError>;
+    safe fn dom_token_list_toggle_with_force(list: u32, token: &str, force: bool) -> Result<bool, DomError>;
     safe fn dom_token_list_contains(list: u32, token: &str) -> bool;
     safe fn dom_hidden(node: u32, value: bool);
     safe fn dom_checked(node: u32) -> bool;
@@ -120,8 +120,8 @@ impl Element {
         optional_element(dom_parent(self.raw))
     }
 
-    pub fn remove_child(&self, child: &Element) {
-        dom_remove_child(self.raw, child.raw);
+    pub fn remove_child(&self, child: &Element) -> Result<(), DomError> {
+        dom_remove_child(self.raw, child.raw)
     }
 
     pub fn replace_children_with_node_1(&self, child: &Element) {
@@ -156,15 +156,15 @@ impl Element {
         dom_has_attribute(self.raw, name)
     }
 
-    pub fn remove_attribute(&self, name: &str) {
-        dom_remove_attribute(self.raw, name);
+    pub fn remove_attribute(&self, name: &str) -> Result<(), DomError> {
+        dom_remove_attribute(self.raw, name)
     }
 
-    pub fn toggle_attribute(&self, name: &str) -> bool {
+    pub fn toggle_attribute(&self, name: &str) -> Result<bool, DomError> {
         dom_toggle_attribute(self.raw, name)
     }
 
-    pub fn toggle_attribute_with_force(&self, name: &str, force: bool) -> bool {
+    pub fn toggle_attribute_with_force(&self, name: &str, force: bool) -> Result<bool, DomError> {
         dom_toggle_attribute_with_force(self.raw, name, force)
     }
 
@@ -180,7 +180,7 @@ impl Element {
         dom_set_class_name(self.raw, value);
     }
 
-    pub fn matches(&self, selector: &str) -> bool {
+    pub fn matches(&self, selector: &str) -> Result<bool, DomError> {
         dom_matches(self.raw, selector)
     }
 
@@ -222,8 +222,11 @@ impl Element {
 }
 
 impl Event {
-    pub fn closest(&self, selector: &str) -> Option<Element> {
-        optional_element(dom_closest(self.raw, selector))
+    pub fn closest(&self, selector: &str) -> Result<Option<Element>, DomError> {
+        match dom_closest(self.raw, selector) {
+            Ok(raw) => Ok(optional_element(raw)),
+            Err(error) => Err(error),
+        }
     }
 
     pub fn key(&self) -> String {
@@ -258,19 +261,19 @@ impl Listener {
 }
 
 impl DomTokenList {
-    pub fn add_1(&self, token: &str) {
-        dom_token_list_add(self.raw, token);
+    pub fn add_1(&self, token: &str) -> Result<(), DomError> {
+        dom_token_list_add(self.raw, token)
     }
 
-    pub fn remove_1(&self, token: &str) {
-        dom_token_list_remove(self.raw, token);
+    pub fn remove_1(&self, token: &str) -> Result<(), DomError> {
+        dom_token_list_remove(self.raw, token)
     }
 
-    pub fn toggle(&self, token: &str) -> bool {
+    pub fn toggle(&self, token: &str) -> Result<bool, DomError> {
         dom_token_list_toggle(self.raw, token)
     }
 
-    pub fn toggle_with_force(&self, token: &str, force: bool) -> bool {
+    pub fn toggle_with_force(&self, token: &str, force: bool) -> Result<bool, DomError> {
         dom_token_list_toggle_with_force(self.raw, token, force)
     }
 

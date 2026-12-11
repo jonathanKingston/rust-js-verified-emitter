@@ -6,6 +6,16 @@ namespace BrowserBoundary
 
 inductive Shape where
   | unit | u32 | bool | text | optionalText | snapshot | optionalSnapshot
+  /-- A member that reports a DOMException as `Err(DomError)`. -/
+  | result (ok : Shape)
+
+/-- The DOMException name a throwing member reports to Rust. -/
+structure DomError where
+  name : String
+
+def decodeDomError : Wire → Option DomError
+  | .object [(key, .text name)] => if key = "name" then some ⟨name⟩ else none
+  | _ => none
 
 def Shape.RustValue : Shape → Type
   | .unit => Unit
@@ -15,8 +25,10 @@ def Shape.RustValue : Shape → Type
   | .optionalText => Option String
   | .snapshot => Snapshot
   | .optionalSnapshot => Option Snapshot
+  | .result ok => Except DomError ok.RustValue
 
-def decode : (shape : Shape) → Wire → Option shape.RustValue
+/-- Decode a value that is not itself a `result`. -/
+def decodeBase : (shape : Shape) → Wire → Option shape.RustValue
   | .unit, .unit => some ()
   | .unit, _ => none
   | .u32, value => decodeU32 value
@@ -29,6 +41,16 @@ def decode : (shape : Shape) → Wire → Option shape.RustValue
   | .snapshot, value => decodeSnapshot value
   | .optionalSnapshot, .object fields => some (fields.lookup "value" >>= decodeSnapshot)
   | .optionalSnapshot, _ => some none
+  | .result _, _ => none
+
+/-- A result is exactly one `ok` or `err` field. Results do not nest. -/
+def decode : (shape : Shape) → Wire → Option shape.RustValue
+  | .result ok, .object [(key, value)] =>
+    if key = "ok" then (decodeBase ok value).map Except.ok
+    else if key = "err" then (decodeDomError value).map Except.error
+    else none
+  | .result _, _ => none
+  | shape, value => decodeBase shape value
 
 def validArgs : List Shape → List Wire → Bool
   | [], [] => true
@@ -80,7 +102,7 @@ theorem admitted_call (call : Call) (args : List Wire) (value : Wire)
 def calls : List Call := [
   ⟨"dom_query", [.u32, .text], .u32, .generated⟩,
   ⟨"dom_create", [.text], .u32, .generated⟩,
-  ⟨"dom_closest", [.u32, .text], .u32, .generated⟩,
+  ⟨"dom_closest", [.u32, .text], .result .u32, .generated⟩,
   ⟨"dom_html", [.u32, .text], .unit, .generated⟩,
   ⟨"dom_text", [.u32, .text], .unit, .generated⟩,
   ⟨"dom_number_text", [.u32, .u32], .unit, .generated⟩,
@@ -91,7 +113,7 @@ def calls : List Call := [
   ⟨"dom_last_child", [.u32], .u32, .generated⟩,
   ⟨"dom_previous_sibling", [.u32], .u32, .generated⟩,
   ⟨"dom_parent", [.u32], .u32, .generated⟩,
-  ⟨"dom_remove_child", [.u32, .u32], .unit, .generated⟩,
+  ⟨"dom_remove_child", [.u32, .u32], .result .unit, .generated⟩,
   ⟨"dom_replace_children", [.u32, .u32], .unit, .generated⟩,
   ⟨"dom_clear_children", [.u32], .unit, .generated⟩,
   ⟨"dom_remove", [.u32], .unit, .generated⟩,
@@ -100,19 +122,19 @@ def calls : List Call := [
   ⟨"dom_get_id", [.u32], .u32, .generated⟩,
   ⟨"dom_get_attribute", [.u32, .text], .optionalText, .generated⟩,
   ⟨"dom_has_attribute", [.u32, .text], .bool, .generated⟩,
-  ⟨"dom_remove_attribute", [.u32, .text], .unit, .generated⟩,
-  ⟨"dom_toggle_attribute", [.u32, .text], .bool, .generated⟩,
-  ⟨"dom_toggle_attribute_with_force", [.u32, .text, .bool], .bool, .generated⟩,
+  ⟨"dom_remove_attribute", [.u32, .text], .result .unit, .generated⟩,
+  ⟨"dom_toggle_attribute", [.u32, .text], .result .bool, .generated⟩,
+  ⟨"dom_toggle_attribute_with_force", [.u32, .text, .bool], .result .bool, .generated⟩,
   ⟨"dom_class_list", [.u32], .u32, .generated⟩,
-  ⟨"dom_token_list_add", [.u32, .text], .unit, .generated⟩,
-  ⟨"dom_token_list_remove", [.u32, .text], .unit, .generated⟩,
-  ⟨"dom_token_list_toggle", [.u32, .text], .bool, .generated⟩,
-  ⟨"dom_token_list_toggle_with_force", [.u32, .text, .bool], .bool, .generated⟩,
+  ⟨"dom_token_list_add", [.u32, .text], .result .unit, .generated⟩,
+  ⟨"dom_token_list_remove", [.u32, .text], .result .unit, .generated⟩,
+  ⟨"dom_token_list_toggle", [.u32, .text], .result .bool, .generated⟩,
+  ⟨"dom_token_list_toggle_with_force", [.u32, .text, .bool], .result .bool, .generated⟩,
   ⟨"dom_token_list_contains", [.u32, .text], .bool, .generated⟩,
   ⟨"dom_tag_name", [.u32], .text, .generated⟩,
   ⟨"dom_class_name", [.u32], .text, .generated⟩,
   ⟨"dom_set_class_name", [.u32, .text], .unit, .generated⟩,
-  ⟨"dom_matches", [.u32, .text], .bool, .generated⟩,
+  ⟨"dom_matches", [.u32, .text], .result .bool, .generated⟩,
   ⟨"dom_contains", [.u32, .u32], .bool, .generated⟩,
   ⟨"dom_hidden", [.u32, .bool], .unit, .generated⟩,
   ⟨"dom_checked", [.u32], .bool, .generated⟩,
@@ -153,6 +175,7 @@ def Shape.contract : Shape → String
   | .optionalText => "?text"
   | .snapshot => snapshotContract
   | .optionalSnapshot => "?" ++ snapshotContract
+  | .result ok => "result(" ++ ok.contract ++ ",{name:text})"
 
 def Shape.guardName : Shape → String
   | .unit => "unit"
@@ -162,6 +185,7 @@ def Shape.guardName : Shape → String
   | .optionalText => "optionalText"
   | .snapshot => "snapshot"
   | .optionalSnapshot => "optionalSnapshot"
+  | .result ok => "result(" ++ ok.guardName ++ ")"
 
 def Call.wrapper (call : Call) : String :=
   let guards := String.intercalate ", " (call.args.map Shape.guardName)
@@ -195,6 +219,21 @@ function optionalText(value) {
   checked(value, Object.keys(value).length === 1, "optional text");
   text(value.value);
   return value;
+}
+function result(ok) {
+  return value => {
+    record(value, []);
+    const [key, ...rest] = Object.keys(value);
+    checked(value, rest.length === 0 && (key === "ok" || key === "err"), "result");
+    if (key === "ok") {
+      ok(value.ok);
+    } else {
+      const error = record(value.err, ["name"]);
+      checked(error, Object.keys(error).length === 1, "DOM error");
+      text(error.name);
+    }
+    return value;
+  };
 }
 function unit(value) {
   return checked(value, value === undefined, "unit");

@@ -89,6 +89,8 @@ pub struct Overrides {
     pub arity: Option<usize>,
     pub adapter: Option<ArgumentAdapter>,
     pub result: ResultPolicy,
+    /// Report DOMExceptions to Rust as `Err(DomError)`.
+    pub throws: bool,
 }
 
 impl Overrides {
@@ -102,6 +104,7 @@ impl Overrides {
         arity: None,
         adapter: None,
         result: ResultPolicy::Native,
+        throws: false,
     };
 
     fn call_arguments(&self) -> Arguments {
@@ -246,6 +249,7 @@ fn resolve_member(
         if policy.adapter.is_none() {
             binding.idl = Some((target.interface(), member));
         }
+        binding.throws = policy.throws;
         if let Some((alias, scope)) = policy.extra_wrapper {
             binding.add_wrapper(alias, scope);
         }

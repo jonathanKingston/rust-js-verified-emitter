@@ -71,6 +71,16 @@ returns `Option` exactly when web-sys does. Known differences are listed in
 `tools/websys_parity_gaps.json`; a new difference or a gap that has been fixed
 both fail the build, so the list only shrinks.
 
+Members that web-sys binds with `catch` return `Result<T, DomError>`, where
+`DomError { name }` carries the DOMException name (for example `SyntaxError`
+for a bad selector). The host runs the native call through `attempt`, which
+returns `{ ok }` on success and `{ err: { name } }` for a DOMException. Any
+other error, such as a stale or wrong-kind handle, still propagates. The Lean
+contract checks this as `Shape.result`, with exactly one `ok` or `err` field,
+and the emitter lowers owned `Result<T, E>` values (construction, `match` and
+payload projection) to the same objects, with the host contract
+`result(T,{name:text})`.
+
 Weedle2 5.0.0 needs two compatibility edits to the parser input. Standalone
 `[Exposed=*]` lines are skipped, and the unrelated floating-point
 `ReflectDefault=1.0` metadata on `HTMLProgressElement.max` is omitted.

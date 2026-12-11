@@ -21,6 +21,9 @@ const CAPABILITIES: &[&str] = &[
     "stringify",
     "number",
     "optional",
+    "same",
+    "ignore",
+    "attempt",
     "eventClosest",
     "keyboardKey",
     "eventRead",
@@ -54,7 +57,7 @@ pub fn generate(idl: &Idl<'_>, bindings: &[Binding]) -> Result<String, Box<dyn E
             .collect::<Result<Vec<_>, _>>()?;
         let operation = lower(idl, binding, &params, &caps)
             .map_err(|error| format!("{}: {error}", binding.symbol))?;
-        let statement = if binding.result == Rust::Unit {
+        let statement = if binding.result == Rust::Unit && !binding.throws {
             Stmt::expression(operation)
         } else {
             Stmt::return_(operation)
@@ -139,25 +142,22 @@ fn lower(
             }
             let mut arguments = vec![receiver(kind, params, caps), Expr::string(member)];
             arguments.extend(args.iter().map(|&arg| argument(arg, binding, params, caps)));
-            let invocation = call(caps, "invoke", arguments);
-            match policy {
-                ResultPolicy::Native | ResultPolicy::ElementTarget => {
-                    lift(caps, binding.result, invocation)
-                }
-                ResultPolicy::IgnoreNode => invocation,
-                ResultPolicy::NumericId => call(caps, "number", vec![invocation]),
-            }
+            let lifted = match policy {
+                ResultPolicy::Native | ResultPolicy::ElementTarget => lifter(binding.result),
+                // A throwing call still returns `{ ok }`, so drop the node there.
+                ResultPolicy::IgnoreNode => binding.throws.then_some("ignore"),
+                ResultPolicy::NumericId => Some("number"),
+            };
+            emit(caps, binding, "invoke", arguments, lifted)
         }
         Plan::Read(kind, name) => {
             let member = read(idl, kind.interface(), name, &result_type(binding.result)?)?;
-            lift(
+            emit(
                 caps,
-                binding.result,
-                call(
-                    caps,
-                    "read",
-                    vec![receiver(kind, params, caps), Expr::string(member)],
-                ),
+                binding,
+                "read",
+                vec![receiver(kind, params, caps), Expr::string(member)],
+                lifter(binding.result),
             )
         }
         Plan::Write(kind, name, arguments) => {
@@ -172,14 +172,16 @@ fn lower(
                 &argument_type(*source, binding)?,
                 true,
             )?;
-            call(
+            emit(
                 caps,
+                binding,
                 "write",
                 vec![
                     receiver(kind, params, caps),
                     Expr::string(member),
                     argument(*source, binding, params, caps),
                 ],
+                None,
             )
         }
         Plan::Closest(name) => {
@@ -194,45 +196,63 @@ fn lower(
             };
             let args = [argument_type(Arg::Forward(1), binding)?];
             let closest = method(idl, "Element", name, &args, &result_type(binding.result)?)?;
-            lift(
+            emit(
                 caps,
-                binding.result,
-                call(
-                    caps,
-                    "eventClosest",
-                    vec![
-                        local(0),
-                        local(1),
-                        Expr::string(target),
-                        Expr::string(closest),
-                    ],
-                ),
+                binding,
+                "eventClosest",
+                vec![
+                    local(0),
+                    local(1),
+                    Expr::string(target),
+                    Expr::string(closest),
+                ],
+                lifter(binding.result),
             )
         }
         Plan::Key(name) => {
             let member = read(idl, "KeyboardEvent", name, &result_type(binding.result)?)?;
-            call(caps, "keyboardKey", vec![local(0), Expr::string(member)])
+            emit(
+                caps,
+                binding,
+                "keyboardKey",
+                vec![local(0), Expr::string(member)],
+                None,
+            )
         }
         Plan::EventMethod(name) => {
             let [_] = params else {
                 return Err("event methods take no arguments".into());
             };
             let member = method(idl, "Event", name, &[], &result_type(binding.result)?)?;
-            call(caps, "eventMethod", vec![local(0), Expr::string(member)])
+            emit(
+                caps,
+                binding,
+                "eventMethod",
+                vec![local(0), Expr::string(member)],
+                None,
+            )
         }
         Plan::EventRead(name) => {
             let member = read(idl, "Event", name, &result_type(binding.result)?)?;
-            call(caps, "eventRead", vec![local(0), Expr::string(member)])
+            emit(
+                caps,
+                binding,
+                "eventRead",
+                vec![local(0), Expr::string(member)],
+                None,
+            )
         }
         Plan::EventElement(name) => {
             if binding.result != Rust::MaybeElement {
                 return Err("event targets project only to Option<Element>".into());
             }
             let member = read(idl, "Event", name, &optional(Value::Object("EventTarget")))?;
-            lift(
+            emit(
                 caps,
-                binding.result,
-                call(caps, "eventElement", vec![local(0), Expr::string(member)]),
+                binding,
+                "eventElement",
+                vec![local(0), Expr::string(member)],
+                lifter(binding.result),
             )
         }
         Plan::Hash(name) => {
@@ -240,7 +260,16 @@ fn lower(
             let hash = read(idl, "Location", name, &result_type(binding.result)?)?;
             let window = call(caps, "windowRoot", vec![]);
             let location = call(caps, "read", vec![window, Expr::string(location)]);
-            call(caps, "read", vec![location, Expr::string(hash)])
+            emit(
+                caps,
+                binding,
+                "read",
+                vec![location, Expr::string(hash)],
+                None,
+            )
+        }
+        Plan::Listen { .. } | Plan::Unlisten | Plan::TextEq if binding.throws => {
+            return Err("this js-dom helper cannot report DOM exceptions".into());
         }
         Plan::Listen { add, remove } => call(
             caps,
@@ -276,12 +305,38 @@ fn result_type(ty: Rust) -> Result<Value<'static>, String> {
     }
 }
 
-fn lift(caps: &Capabilities, result: Rust, value: Expr) -> Expr {
+/// Name the capability that turns a native result into its Rust wire form.
+fn lifter(result: Rust) -> Option<&'static str> {
     match result {
-        Rust::Element | Rust::MaybeElement | Rust::TokenList => call(caps, "put", vec![value]),
+        Rust::Element | Rust::MaybeElement | Rust::TokenList => Some("put"),
         // Rust receives `Option<String>` as the emitter's `null` or `{ value }` form.
-        Rust::MaybeString => call(caps, "optional", vec![value]),
-        _ => value,
+        Rust::MaybeString => Some("optional"),
+        _ => None,
+    }
+}
+
+/// Call a platform capability and lift its result. A throwing member runs the
+/// capability through `attempt`, which reports a DOMException as `{ err }` and
+/// a lifted success as `{ ok }`.
+fn emit(
+    caps: &Capabilities,
+    binding: &Binding,
+    capability: &str,
+    args: Vec<Expr>,
+    lift: Option<&str>,
+) -> Expr {
+    if binding.throws {
+        let mut arguments = vec![
+            Expr::local(&caps[lift.unwrap_or("same")]),
+            Expr::local(&caps[capability]),
+        ];
+        arguments.extend(args);
+        return call(caps, "attempt", arguments);
+    }
+    let value = call(caps, capability, args);
+    match lift {
+        Some(lift) => call(caps, lift, vec![value]),
+        None => value,
     }
 }
 

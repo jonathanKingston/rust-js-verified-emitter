@@ -43,6 +43,7 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         Method,
         Overrides {
             argument_names: &["selector"],
+            throws: true,
             ..DEFAULT
         },
     )?;
@@ -164,6 +165,7 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
             argument_names: &["child"],
             argument_types: &[(0, Rust::ElementRef)],
             result: ResultPolicy::IgnoreNode,
+            throws: true,
             ..DEFAULT
         },
     )?;
@@ -254,10 +256,10 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
             ..DEFAULT
         },
     )?;
-    for (member, abi_name) in [
-        ("hasAttribute", "dom_has_attribute"),
-        ("removeAttribute", "dom_remove_attribute"),
-        ("toggleAttribute", "dom_toggle_attribute"),
+    for (member, abi_name, throws) in [
+        ("hasAttribute", "dom_has_attribute", false),
+        ("removeAttribute", "dom_remove_attribute", true),
+        ("toggleAttribute", "dom_toggle_attribute", true),
     ] {
         select(
             Direct(Element),
@@ -267,6 +269,7 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
                 abi_name: Some(abi_name),
                 argument_names: &["name"],
                 arity: Some(1),
+                throws,
                 ..DEFAULT
             },
         )?;
@@ -280,6 +283,7 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
             abi_name: Some("dom_toggle_attribute_with_force"),
             argument_names: &["name", "force"],
             arity: Some(2),
+            throws: true,
             ..DEFAULT
         },
     )?;
@@ -292,6 +296,7 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         Method,
         Overrides {
             argument_names: &["selector"],
+            throws: true,
             ..DEFAULT
         },
     )?;
@@ -318,17 +323,24 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
     )?;
     const TOKEN: &[&str] = &["token"];
     const TOKEN_FORCE: &[&str] = &["token", "force"];
-    for (member, rust_name, abi_name, argument_names) in [
-        ("add", "add_1", "dom_token_list_add", TOKEN),
-        ("remove", "remove_1", "dom_token_list_remove", TOKEN),
-        ("toggle", "toggle", "dom_token_list_toggle", TOKEN),
+    for (member, rust_name, abi_name, argument_names, throws) in [
+        ("add", "add_1", "dom_token_list_add", TOKEN, true),
+        ("remove", "remove_1", "dom_token_list_remove", TOKEN, true),
+        ("toggle", "toggle", "dom_token_list_toggle", TOKEN, true),
         (
             "toggle",
             "toggle_with_force",
             "dom_token_list_toggle_with_force",
             TOKEN_FORCE,
+            true,
         ),
-        ("contains", "contains", "dom_token_list_contains", TOKEN),
+        (
+            "contains",
+            "contains",
+            "dom_token_list_contains",
+            TOKEN,
+            false,
+        ),
     ] {
         select(
             Direct(TokenList),
@@ -339,6 +351,7 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
                 abi_name: Some(abi_name),
                 argument_names,
                 arity: Some(argument_names.len()),
+                throws,
                 ..DEFAULT
             },
         )?;
