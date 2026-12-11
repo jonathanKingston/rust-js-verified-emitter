@@ -96,6 +96,20 @@ theorem consumer_receives_exact_observations
     stageRow (fun _ => (.ok id, indexed)) (fun _ => (.ok completed, observed))
       (fun _ => (.ok title, staged)) publish before = publish id completed title staged := rfl
 
+/- A nonmatching discriminant keeps the previous selection. Match outcomes
+   and truthiness are supplied by the target, including late external data. -/
+def latestSelection (previous : Bool) : Option Bool → Bool
+  | none => previous
+  | some current => current
+
+theorem unknown_selector_keeps_previous (previous : Bool) :
+    latestSelection previous none = previous := rfl
+
+theorem matching_selector_replaces_previous (previous current : Bool) :
+    latestSelection previous (some current) = current := rfl
+
+#print axioms unknown_selector_keeps_previous
+#print axioms matching_selector_replaces_previous
 #print axioms failed_title_never_reaches_consumer
 #print axioms consumer_receives_exact_observations
 #print axioms observed_null_skips_payload

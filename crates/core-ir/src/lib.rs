@@ -645,7 +645,7 @@ fn check_type(
     if let Type::External(ExternalType::DataObservation { record, field }) = ty
         && !matches!(
             records[record.0].fields.get(field).map(|field| field.ty),
-            Some(Type::Bool | Type::String)
+            Some(Type::Bool | Type::String | Type::Enum(_))
         )
     {
         return Err(ValidationError::UnknownField { record, field });

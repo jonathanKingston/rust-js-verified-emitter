@@ -23,9 +23,9 @@ pub enum ExternalType {
     U32Observation { record: RecordId, field: usize },
     /// The original null or wrapper observation, with no new guard.
     OptionalU32Observation { record: RecordId, field: usize },
-    /// An unconverted late observation of a declared Bool or String field.
+    /// An unconverted late observation of declared Bool, String or enum data.
     DataObservation { record: RecordId, field: usize },
-    /// A fresh array of detached, ordered data rows for a checked consumer.
+    /// A fresh array containing detached, ordered data rows.
     DetachedVector { element: RecordId },
 }
 
@@ -91,6 +91,21 @@ pub enum ExternalEffect {
         record: RecordId,
         field: usize,
         access: RecordAccess,
+    },
+    /// Test a late Bool field with ordinary JavaScript truthiness.
+    TruthyBool {
+        record: RecordId,
+        field: usize,
+    },
+    /// Compare a late Bool field with an independently checked Bool.
+    EqualsBool {
+        record: RecordId,
+        field: usize,
+    },
+    /// Match a late enum field against a declared discriminant.
+    MatchesEnum {
+        record: RecordId,
+        field: usize,
     },
     ReadOptionalU32Field {
         record: RecordId,
@@ -161,9 +176,22 @@ pub enum ExternalEffect {
         element: RecordId,
         access: RecordAccess,
     },
+    /// Check a u32 cursor against a detached array's observed length.
+    DetachedU32BelowLength {
+        element: RecordId,
+    },
+    /// Check a u32 cursor before reading a detached row identity.
+    DetachedU32Record {
+        element: RecordId,
+    },
     /// Check zero against a writable capture's fresh length, then remove in place.
     RemoveFirst {
         element: RecordId,
+    },
+    /// Forward captured data to an authorized scalar host. Its original
+    /// checked boundary validates any late value.
+    CallObservedPrimitive {
+        checked_host: HostCapabilityId,
     },
     /// Observe the removed record's field inside an approved checked host call.
     /// The observed value never becomes a typed Core scalar on its own.
@@ -318,6 +346,8 @@ impl ExternalAbi {
                     field,
                 }))
             };
+            let data_observation =
+                |record, field| Type::External(ExternalType::DataObservation { record, field });
             let detached_vector =
                 |element| Type::External(ExternalType::DetachedVector { element });
             let data_matches = |actual, expected, detached| match (actual, expected) {
@@ -391,16 +421,37 @@ impl ExternalAbi {
                     field,
                     access,
                 } => {
-                    if !matches!(field_type(parent, field), Some(Type::Bool | Type::String)) {
+                    if !matches!(
+                        field_type(parent, field),
+                        Some(Type::Bool | Type::String | Type::Enum(_))
+                    ) {
                         return Err(wrong);
                     }
                     (
                         vec![record(parent, access)],
-                        Type::External(ExternalType::DataObservation {
-                            record: parent,
-                            field,
-                        }),
+                        data_observation(parent, field),
                     )
+                }
+                ExternalEffect::TruthyBool { record, field } => {
+                    if field_type(record, field) != Some(Type::Bool) {
+                        return Err(wrong);
+                    }
+                    (vec![data_observation(record, field)], Type::Bool)
+                }
+                ExternalEffect::EqualsBool { record, field } => {
+                    if field_type(record, field) != Some(Type::Bool) {
+                        return Err(wrong);
+                    }
+                    (
+                        vec![data_observation(record, field), Type::Bool],
+                        Type::Bool,
+                    )
+                }
+                ExternalEffect::MatchesEnum { record, field } => {
+                    let Some(ty @ Type::Enum(_)) = field_type(record, field) else {
+                        return Err(wrong);
+                    };
+                    (vec![data_observation(record, field), ty], Type::Bool)
                 }
                 ExternalEffect::ReadOptionalU32Field {
                     record: parent,
@@ -530,8 +581,58 @@ impl ExternalAbi {
                     vec![vector(element, access), Type::UInt(UInt::U32)],
                     record(element, access),
                 ),
+                ExternalEffect::DetachedU32BelowLength { element } => (
+                    vec![detached_vector(element), Type::UInt(UInt::U32)],
+                    Type::Bool,
+                ),
+                ExternalEffect::DetachedU32Record { element } => (
+                    vec![detached_vector(element), Type::UInt(UInt::U32)],
+                    record(element, readonly),
+                ),
                 ExternalEffect::RemoveFirst { element } => {
                     (vec![vector(element, writable)], record(element, readonly))
+                }
+                ExternalEffect::CallObservedPrimitive { checked_host } => {
+                    let checked = hosts.get(checked_host.0).ok_or_else(|| wrong.clone())?;
+                    let primitive = |ty| {
+                        matches!(
+                            ty,
+                            Type::Unit
+                                | Type::Bool
+                                | Type::UInt(UInt::U32)
+                                | Type::Str
+                                | Type::String
+                        )
+                    };
+                    if !primitive(checked.result)
+                        || checked.parameters.len() != host.parameters.len()
+                        || !host
+                            .parameters
+                            .iter()
+                            .any(|ty| matches!(ty, Type::External(_)))
+                        || !host.parameters.iter().zip(&checked.parameters).all(
+                            |(&actual, &expected)| {
+                                if !primitive(expected) {
+                                    return false;
+                                }
+                                match (actual, expected) {
+                                    (
+                                        Type::External(ExternalType::DataObservation {
+                                            record,
+                                            field,
+                                        }),
+                                        Type::Str | Type::String,
+                                    ) => field_type(record, field) == Some(Type::String),
+                                    (actual, expected) => {
+                                        actual == expected || data_matches(actual, expected, true)
+                                    }
+                                }
+                            },
+                        )
+                    {
+                        return Err(wrong);
+                    }
+                    (host.parameters.clone(), checked.result)
                 }
                 ExternalEffect::CallU32Field {
                     record: row,

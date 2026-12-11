@@ -56,7 +56,8 @@ pub(crate) enum Target {
     ExternalIndexBelowLength(SchemaField),
     ExternalIndexRecord,
     ExternalRemoveFirst,
-    ExternalU32Equal,
+    ExternalStrictEqual,
+    ExternalTruthy,
     ExternalOptionalIsNull,
     ExternalU32CheckedAdd,
     ExternalU32Write(SchemaField),
@@ -141,7 +142,8 @@ pub(crate) fn bind(
         for entry in &external.capabilities {
             if used.contains(&entry.id.0)
                 && let ExternalEffect::CallU32Field { checked_host, .. }
-                | ExternalEffect::CallDetachedRecord { checked_host, .. } = entry.effect
+                | ExternalEffect::CallDetachedRecord { checked_host, .. }
+                | ExternalEffect::CallObservedPrimitive { checked_host } = entry.effect
             {
                 used.insert(checked_host.0);
             }
@@ -254,7 +256,10 @@ pub(crate) fn bind(
                 ExternalEffect::ReadOptionalU32Payload { .. } => {
                     Target::Field(module.admit_schema_field("value"))
                 }
-                ExternalEffect::EqualsU32 { .. } => Target::ExternalU32Equal,
+                ExternalEffect::EqualsU32 { .. }
+                | ExternalEffect::EqualsBool { .. }
+                | ExternalEffect::MatchesEnum { .. } => Target::ExternalStrictEqual,
+                ExternalEffect::TruthyBool { .. } => Target::ExternalTruthy,
                 ExternalEffect::CheckedAddU32 { .. } => Target::ExternalU32CheckedAdd,
                 ExternalEffect::WriteU32Field { record, field } => Target::ExternalU32Write(
                     module.admit_schema_field(&unit.records()[record.0].fields[field].name),
@@ -294,13 +299,20 @@ pub(crate) fn bind(
                     Target::ExternalLengthPositive(module.admit_schema_field("length"))
                 }
                 ExternalEffect::IndexBelowLength { .. }
-                | ExternalEffect::IndexU32BelowLength { .. } => {
+                | ExternalEffect::IndexU32BelowLength { .. }
+                | ExternalEffect::DetachedU32BelowLength { .. } => {
                     Target::ExternalIndexBelowLength(module.admit_schema_field("length"))
                 }
-                ExternalEffect::IndexRecord { .. } | ExternalEffect::IndexU32Record { .. } => {
-                    Target::ExternalIndexRecord
-                }
+                ExternalEffect::IndexRecord { .. }
+                | ExternalEffect::IndexU32Record { .. }
+                | ExternalEffect::DetachedU32Record { .. } => Target::ExternalIndexRecord,
                 ExternalEffect::RemoveFirst { .. } => Target::ExternalRemoveFirst,
+                ExternalEffect::CallObservedPrimitive { checked_host } => {
+                    let Some(Target::Import(host)) = symbols.get(&checked_host.0) else {
+                        return Err(LoweringError::InvalidHostImport(checked_host));
+                    };
+                    Target::Import(host.clone())
+                }
                 ExternalEffect::CallU32Field {
                     record,
                     field,

@@ -644,11 +644,14 @@ fn scalar_into(
                         Expr::local(&vars[&arguments[0]]),
                         Expr::null(),
                     ),
-                    host_imports::Target::ExternalU32Equal => Expr::binary(
+                    host_imports::Target::ExternalStrictEqual => Expr::binary(
                         Binary::Equal,
                         Expr::local(&vars[&arguments[0]]),
                         Expr::local(&vars[&arguments[1]]),
                     ),
+                    host_imports::Target::ExternalTruthy => {
+                        Expr::logical_not(Expr::logical_not(Expr::local(&vars[&arguments[0]])))
+                    }
                     host_imports::Target::ExternalU32CheckedAdd => {
                         // This reproduces the existing JavaScript scalar
                         // helper on a late external value. It cannot grant a
