@@ -242,6 +242,10 @@ fn resolve_member(
         let name = policy.rust_name.unwrap_or(&name);
         let plan = target.plan(member, access, policy)?;
         let mut binding = Binding::new(name, policy.abi_name, scope, params, result, plan);
+        // Adapter helpers reshape the native call, so they have no IDL twin.
+        if policy.adapter.is_none() {
+            binding.idl = Some((target.interface(), member));
+        }
         if let Some((alias, scope)) = policy.extra_wrapper {
             binding.add_wrapper(alias, scope);
         }
@@ -304,6 +308,7 @@ fn output_type(value: &Value<'_>) -> Result<Rust, String> {
     match value {
         Value::Unit => Ok(Rust::Unit),
         Value::Text => Ok(Rust::String),
+        Value::Optional(inner) if **inner == Value::Text => Ok(Rust::MaybeString),
         Value::Bool => Ok(Rust::Bool),
         Value::Object("Element") => Ok(Rust::Element),
         Value::Object("DOMTokenList") => Ok(Rust::TokenList),
@@ -417,6 +422,11 @@ mod tests {
                 "Element findEntry(boolean includeHidden);",
                 ("include_hidden", Rust::Bool),
                 Rust::Element,
+            ),
+            (
+                "DOMString? findEntry(DOMString entryName);",
+                ("entry_name", Rust::Str),
+                Rust::MaybeString,
             ),
         ] {
             let source = format!("interface Element {{ {declaration} }};");

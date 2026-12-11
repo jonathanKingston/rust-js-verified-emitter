@@ -11,7 +11,9 @@ and rejected cases; `.github/PULL_REQUEST_TEMPLATE.md` supplies those fields.
 The current baseline includes verified scalar expression emission, Aeneas counter
 bounds proofs, and JavaScript translation validation of the shipped counter and
 scanner modules. Each checks one complete AST under an abstract target semantics;
-neither proves the generic LLBC operation-to-JavaScript mapping.
+neither proves the generic LLBC operation-to-JavaScript mapping. Lean also proves
+TodoMVC model invariants (unique, never-reused task IDs) over the Aeneas
+translation of `src/todo.rs`.
 
 | Milestone | Status and scope | Acceptance check |
 | --- | --- | --- |

@@ -20,6 +20,7 @@ const CAPABILITIES: &[&str] = &[
     "put",
     "stringify",
     "number",
+    "optional",
     "eventClosest",
     "keyboardKey",
     "eventRead",
@@ -267,6 +268,7 @@ fn result_type(ty: Rust) -> Result<Value<'static>, String> {
         Rust::Unit => Ok(Value::Unit),
         Rust::Bool => Ok(Value::Bool),
         Rust::String => Ok(Value::Text),
+        Rust::MaybeString => Ok(optional(Value::Text)),
         Rust::Element => Ok(Value::Object("Element")),
         Rust::TokenList => Ok(Value::Object("DOMTokenList")),
         Rust::MaybeElement => Ok(optional(Value::Object("Element"))),
@@ -275,10 +277,11 @@ fn result_type(ty: Rust) -> Result<Value<'static>, String> {
 }
 
 fn lift(caps: &Capabilities, result: Rust, value: Expr) -> Expr {
-    if matches!(result, Rust::Element | Rust::MaybeElement | Rust::TokenList) {
-        call(caps, "put", vec![value])
-    } else {
-        value
+    match result {
+        Rust::Element | Rust::MaybeElement | Rust::TokenList => call(caps, "put", vec![value]),
+        // Rust receives `Option<String>` as the emitter's `null` or `{ value }` form.
+        Rust::MaybeString => call(caps, "optional", vec![value]),
+        _ => value,
     }
 }
 

@@ -21,10 +21,16 @@ unsafe extern "Rust" {
     safe fn dom_attribute(node: u32, name: &str, value: &str);
     safe fn dom_id(node: u32, id: u32);
     safe fn dom_get_id(node: u32) -> u32;
+    safe fn dom_get_attribute(node: u32, name: &str) -> Option<String>;
     safe fn dom_has_attribute(node: u32, name: &str) -> bool;
     safe fn dom_remove_attribute(node: u32, name: &str);
     safe fn dom_toggle_attribute(node: u32, name: &str) -> bool;
     safe fn dom_toggle_attribute_with_force(node: u32, name: &str, force: bool) -> bool;
+    safe fn dom_tag_name(node: u32) -> String;
+    safe fn dom_class_name(node: u32) -> String;
+    safe fn dom_set_class_name(node: u32, value: &str);
+    safe fn dom_matches(node: u32, selector: &str) -> bool;
+    safe fn dom_contains(node: u32, other: u32) -> bool;
     safe fn dom_class_list(node: u32) -> u32;
     safe fn dom_token_list_add(list: u32, token: &str);
     safe fn dom_token_list_remove(list: u32, token: &str);
@@ -142,6 +148,10 @@ impl Element {
         dom_get_id(self.raw)
     }
 
+    pub fn get_attribute(&self, name: &str) -> Option<String> {
+        dom_get_attribute(self.raw, name)
+    }
+
     pub fn has_attribute(&self, name: &str) -> bool {
         dom_has_attribute(self.raw, name)
     }
@@ -156,6 +166,26 @@ impl Element {
 
     pub fn toggle_attribute_with_force(&self, name: &str, force: bool) -> bool {
         dom_toggle_attribute_with_force(self.raw, name, force)
+    }
+
+    pub fn tag_name(&self) -> String {
+        dom_tag_name(self.raw)
+    }
+
+    pub fn class_name(&self) -> String {
+        dom_class_name(self.raw)
+    }
+
+    pub fn set_class_name(&self, value: &str) {
+        dom_set_class_name(self.raw, value);
+    }
+
+    pub fn matches(&self, selector: &str) -> bool {
+        dom_matches(self.raw, selector)
+    }
+
+    pub fn contains(&self, other: &Element) -> bool {
+        dom_contains(self.raw, other.raw)
     }
 
     pub fn class_list(&self) -> DomTokenList {

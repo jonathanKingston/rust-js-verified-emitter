@@ -12,6 +12,7 @@ pub enum Rust {
     Str,
     StaticStr,
     String,
+    MaybeString,
     Element,
     MaybeElement,
     ElementRef,
@@ -28,6 +29,7 @@ impl Rust {
             Self::Str => "&str",
             Self::StaticStr => "&'static str",
             Self::String => "String",
+            Self::MaybeString => "Option<String>",
             Self::Element => "Element",
             Self::MaybeElement => "Option<Element>",
             Self::ElementRef => "&Element",
@@ -54,6 +56,7 @@ impl Rust {
             Self::Bool => "bool",
             Self::Str | Self::StaticStr | Self::String => "text",
             Self::Unit => "unit",
+            Self::MaybeString => "?text",
             _ => unreachable!("handle projections have scalar wire types"),
         }
     }
@@ -168,6 +171,8 @@ pub struct Binding {
     pub result: Rust,
     wrappers: Vec<Wrapper>,
     pub plan: Plan,
+    /// The Web IDL interface and member this binding projects, if any.
+    pub idl: Option<(&'static str, &'static str)>,
 }
 
 impl Binding {
@@ -188,6 +193,7 @@ impl Binding {
                 scope,
             }],
             plan,
+            idl: None,
         }
     }
 
@@ -294,6 +300,36 @@ pub fn rust(bindings: &[Binding]) -> String {
     .map(|(name, scope)| format!("impl {name} {{\n{}\n}}", wrappers(scope)))
     .join("\n\n");
     format!("{HEADER}\nunsafe extern \"Rust\" {{\n{declarations}\n}}\n\n{functions}\n\n{methods}\n")
+}
+
+/// List each public wrapper with the Web IDL member it projects, for the
+/// web-sys parity check.
+pub fn members(bindings: &[Binding]) -> String {
+    let entries = bindings
+        .iter()
+        .flat_map(|binding| {
+            binding.wrappers.iter().map(move |wrapper| {
+                let owner = match wrapper.scope {
+                    Scope::Free | Scope::DefaultRoot => Value::Null,
+                    Scope::Element => json!("Element"),
+                    Scope::Event => json!("Event"),
+                    Scope::Listener => json!("Listener"),
+                    Scope::TokenList => json!("DomTokenList"),
+                };
+                let (interface, member) = binding
+                    .idl
+                    .map_or((Value::Null, Value::Null), |(i, m)| (json!(i), json!(m)));
+                json!({
+                    "rust": wrapper.name,
+                    "owner": owner,
+                    "interface": interface,
+                    "member": member,
+                    "returns": binding.result.source(),
+                })
+            })
+        })
+        .collect::<Vec<_>>();
+    format!("{}\n", Value::Array(entries))
 }
 
 pub fn contracts(bindings: &[Binding]) -> String {
