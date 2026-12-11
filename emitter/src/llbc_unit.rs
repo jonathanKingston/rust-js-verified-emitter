@@ -237,6 +237,7 @@ pub(crate) fn lower_hosted(
         .collect();
     let mut used_hosts = BTreeSet::new();
     let mut wire_users = BTreeSet::new();
+    let mut literal_panic_plans = BTreeMap::new();
     let mut index = 0;
     while index < order.len() {
         if order.len() > 256 {
@@ -267,6 +268,14 @@ pub(crate) fn lower_hosted(
             &records,
             records.storage_plans.get(&declaration.def_id),
         )?;
+        records.literal_panic = crate::scalar_core::literal_panic::Plan::build(
+            &body,
+            source,
+            &declaration.body,
+            &declarations,
+            &records,
+        )?;
+        literal_panic_plans.insert(declaration.def_id, records.literal_panic.clone());
         let storage = records.storage_plans.get(&declaration.def_id);
         let appends = vector_appends::Sites::bind(&body.body, storage)?;
         let planned = storage.is_some();
@@ -274,6 +283,9 @@ pub(crate) fn lower_hosted(
         let mut sites = vec![];
         call_sites(&body.body, &mut sites);
         for call in sites {
+            if records.literal_panic.constructor(call) {
+                continue;
+            }
             if let Some(id) = host_calls::target(call, &records)? {
                 used_hosts.insert(id);
                 continue;
@@ -385,7 +397,9 @@ pub(crate) fn lower_hosted(
                 collect_type(inner.get(), &types, &mut records, &mut pending)?;
                 continue;
             }
-            if plan.locals.contains(&local.index) {
+            if plan.locals.contains(&local.index)
+                || literal_panic_plans[id].erased_local(local.index)
+            {
                 continue;
             }
             collect_type(local.ty.get(), &types, &mut records, &mut pending)?;
@@ -585,6 +599,9 @@ pub(crate) fn lower_hosted(
         .iter()
         .map(|id| {
             records.wire_scope = wire_users.contains(id);
+            records.literal_panic = literal_panic_plans
+                .remove(id)
+                .expect("planned discovered function");
             lower_raw(declarations[id], &calls, &records)
         })
         .collect::<Result<Vec<_>>>()?;

@@ -62,6 +62,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/LlbcOwnerLiveness.lean
     lean -DwarningAsError=true --root=proof proof/LlbcMixedStorage.lean
     lean -DwarningAsError=true --root=proof proof/LlbcClosedTextCall.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcLiteralPanic.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreByteSlices.olean" proof/CoreByteSlices.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof -o "$staged/CoreByteBoundsReuse.olean" proof/CoreByteBoundsReuse.lean

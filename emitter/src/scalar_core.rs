@@ -3,6 +3,7 @@ pub(crate) mod byte_slices;
 mod cfg;
 pub(crate) mod fieldless_enums;
 pub(crate) mod host_calls;
+pub(crate) mod literal_panic;
 mod moved_vectors;
 pub(crate) mod optional_drops;
 mod optional_records;
@@ -55,6 +56,7 @@ pub(crate) struct RecordContext<'source> {
     pub layouts: Vec<c::RecordLayout>,
     pub byte_intrinsics: byte_slices::Intrinsics,
     pub owned_text: owned_text::Intrinsics,
+    pub literal_panic: literal_panic::Plan,
     pub vectors: vectors::Intrinsics,
     pub enums: fieldless_enums::Enums,
     pub option_declaration: Option<&'source l::TypeDeclaration>,
@@ -289,6 +291,10 @@ pub(crate) fn lower_raw(
                 local.index,
                 if vector_appends.is_loan_local(local.index) {
                     c::Type::Unit // Source-only marker, never emitted as a value.
+                } else if records.literal_panic.erased_local(local.index) {
+                    // Only the witnessed constructor and terminal panic use it.
+                    // Preserve local lifetime markers without admitting fmt values.
+                    c::Type::Unit
                 } else if slice_plan.locals.contains(&local.index) {
                     c::Type::UInt(c::UInt::U8)
                 } else if vector_loans.locals.contains(&local.index) {
@@ -443,6 +449,7 @@ impl Lower<'_> {
                         return Err("unknown storage local".into());
                     }
                 }
+                l::StatementKind::Call(call) if self.records.literal_panic.constructor(call) => {}
                 l::StatementKind::Call(call) => {
                     let mut out = vec![];
                     if !self.vector_append_effect(call, &mut environment, &mut out)? {
@@ -1316,6 +1323,7 @@ impl Lower<'_> {
                 let (v, t) = self.rvalue(value, env, out)?;
                 self.write_place(place, v, t, env, out)?;
             }
+            l::StatementKind::Call(call) if self.records.literal_panic.constructor(call) => {}
             l::StatementKind::Call(call) => {
                 if self.vector_append_effect(call, env, out)? {
                     return Ok(());
@@ -1414,6 +1422,14 @@ impl Lower<'_> {
                         parameters,
                         instructions: out,
                         terminator: c::Terminator::Branch { condition, yes, no },
+                    });
+                    return Ok(());
+                }
+                l::StatementKind::Panic(panic) if self.records.literal_panic.panic(panic) => {
+                    self.blocks[index] = Some(c::Block {
+                        parameters,
+                        instructions: out,
+                        terminator: c::Terminator::Trap(c::Trap::Explicit),
                     });
                     return Ok(());
                 }
@@ -1566,6 +1582,7 @@ fn scan_at(
                     .vectors
                     .validate_drop_metadata(place, fn_ptr, kind)? => {}
             l::StatementKind::Call(call) if appends.field(call).is_some() => {}
+            l::StatementKind::Call(call) if records.literal_panic.constructor(call) => {}
             l::StatementKind::Call(call) => {
                 if !records.vectors.validate_len_call(call)?
                     && !records
@@ -1593,6 +1610,7 @@ fn scan_at(
                 }
                 returned = true;
             }
+            l::StatementKind::Panic(panic) if records.literal_panic.panic(panic) => returned = true,
             l::StatementKind::Return => returned = true,
             _ => return Err("scalar Core refuses statement/effect".into()),
         }

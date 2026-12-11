@@ -207,10 +207,10 @@ with tempfile.TemporaryDirectory() as folder:
     combined = sequence / "unit.json"
     combined.write_text(json.dumps({"version":1,"functions":declarations}))
     outputs = []
-    for frontend, selected in [("llbc", [n for n in names if n not in {"explicit_trap", "assert_unit"}]), ("aeneas", names)]:
-        roots = selected if frontend == "llbc" else [f"ScalarConformance.{n}" for n in selected]
+    for frontend in ("llbc", "aeneas"):
+        roots = names if frontend == "llbc" else [f"ScalarConformance.{n}" for n in names]
         config = sequence / f"{frontend}.json"
-        config.write_text(json.dumps(manifest(roots, selected)))
+        config.write_text(json.dumps(manifest(roots, names)))
         out = sequence / f"{frontend}.mjs"
         run([emitter, frontend, llbc if frontend == "llbc" else combined, config, out])
         outputs.append(out)
@@ -221,11 +221,17 @@ with tempfile.TemporaryDirectory() as folder:
     run([root / "target/emitter/debug/llbc-emit-js", llbc, legacy, legacy_config])
     shutil.copyfile(stage / "dist/scalar.mjs", sequence / "scalar.mjs")
     outputs.append(legacy)
-    # The promoted message is admitted. The subsequent generic fmt::Arguments
-    # constructor still refuses before publishing either artifact.
+    # Dynamic formatting remains refused. The literal panic roots above now
+    # run in the same native comparison as the rest of the scalar matrix.
+    literal = sequence / "literal-panic.llbc"
+    run([bundle / "charon", "rustc", "--preset=aeneas", "--sysroot=default", "--no-dedup-serialized-ast", f"--dest-file={literal}", "--", "--crate-name=literal_panic_fixture", "--crate-type=lib", "--edition=2024", "-C", "overflow-checks=on", root / "tools/llbc_literal_panic_fixture.rs"])
     config = sequence / "panic.json"
-    config.write_text(json.dumps(manifest(["explicit_trap"], ["explicit_trap"])))
-    compiler_refuses([emitter, "llbc", llbc, config, sequence / "refused.mjs"], sequence / "refused.mjs", "panic formatting call", diagnostic="scalar unit refused: scalar Core refuses generic calls")
+    config.write_text(json.dumps(manifest(["dyn_format"], ["dyn_format"])))
+    compiler_refuses([emitter, "llbc", literal, config, sequence / "refused.mjs"], sequence / "refused.mjs", "panic formatting call", diagnostic="scalar unit refused: scalar Core refuses statement/effect")
+    panic_native = sequence / "literal-panic-native"
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on", root / "tools/llbc_literal_panic_native.rs", "-o", panic_native])
+    run(["node", root / "tools/verify_llbc_literal_panic.mjs", emitter, emitter.with_name("scalar-unit-check"), literal,
+         panic_native, sequence, root / "node_modules/typescript/bin/tsc"])
     driver = sequence / "native.rs"
     signatures = [["x","y"],["x","y","b"],["x"],["b","x"],["b","x"],["x","y"],["x","y"],["b","c"],["b","c"],["b"],["x","b"],["x","b"],["x"],["x"],["x","y"],["x"],["x","y"],["x"],["x","y","b"],[],["x"],["x","y","b"],["x"],[],["x","b"],["x"]]
     assert len(names) == len(signatures)
