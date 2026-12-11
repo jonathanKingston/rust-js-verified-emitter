@@ -2,5 +2,5 @@
 mod dom;
 
 pub fn use_event_as_element(event: &dom::Event) {
-    event.set_text("wrong handle");
+    event.set_text_content("wrong handle");
 }

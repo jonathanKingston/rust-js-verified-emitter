@@ -22,6 +22,19 @@ pub fn owned_some(value: u32) -> Owned {
     }
 }
 
+pub struct Pair {
+    pub first: Option<u32>,
+    pub second: Option<u32>,
+}
+
+pub fn copied(value: u32) -> Pair {
+    let selected = Some(value);
+    Pair {
+        first: selected,
+        second: selected,
+    }
+}
+
 pub fn bare_output() -> Option<u32> {
     None
 }
@@ -30,11 +43,11 @@ pub fn bare_input(_value: Option<u32>) -> bool {
     true
 }
 
-pub fn unsupported_bool() -> Option<bool> {
+pub fn bare_bool() -> Option<bool> {
     None
 }
 
-pub fn unsupported_usize() -> Option<usize> {
+pub fn bare_usize() -> Option<usize> {
     None
 }
 

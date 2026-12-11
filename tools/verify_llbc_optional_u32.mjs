@@ -100,24 +100,47 @@ function refuse(label, diagnostic, input = llbc, root = 'owned_zero') {
   assert(!existsSync(path));
   assert(!existsSync(join(directory, label + '.d.mts')));
 }
+// Main's generic Option output admits these scalar payloads.
+const bare = ['bare_output', 'bare_bool', 'bare_usize'];
+const bareOutput = join(directory, 'bare.mjs');
+requireProcessSuccess(compile(llbc, manifest('bare', bare), bareOutput), 'bare scalar Option outputs');
+const bareModule = await import(pathToFileURL(bareOutput));
+assert.deepEqual(bare.map(name => bareModule[name]()), [null, null, null]);
+assert.equal(readFileSync(join(directory, 'bare.d.mts'), 'utf8'), [
+  'export function bare_output(): null | { value: number };',
+  'export function bare_bool(): null | { value: boolean };',
+  'export function bare_usize(): null | { value: number | bigint };',
+  '',
+].join('\n'));
+
+// A copied scalar Option should materialize independent public wrappers.
+const copyOutput = join(directory, 'copy.mjs');
+requireProcessSuccess(compile(llbc, manifest('copy', ['copied']), copyOutput), 'copied scalar Option');
+const copyModule = await import(pathToFileURL(copyOutput));
+const pair = copyModule.copied(maximum);
+assert.deepEqual(pair, { first: { value: maximum }, second: { value: maximum } });
+assert.notEqual(pair.first, pair.second);
+assert.equal(readFileSync(join(directory, 'copy.d.mts'), 'utf8'), [
+  'type $Record0 = { "first": null | { value: number }; "second": null | { value: number } };',
+  'export function copied(p0: number): $Record0;',
+  '',
+].join('\n'));
+
 const boundary = [
-  ['bare_output', 'UnsupportedSignature'],
   ['bare_input', 'UnsupportedSignature'],
-  ['unsupported_bool', 'optional payload must be a nominal record'],
-  ['unsupported_usize', 'optional payload must be a nominal record'],
   ['unsupported_ref', 'record/scalar frontend refuses reference or unsupported type'],
 ];
 for (const [root, diagnostic] of boundary) {
   refuse(root, diagnostic, llbc, root);
 }
 const mutations = [
-  ['some-no-payload', 'optional record constructor variant or arity mismatch', ({aggregate}) => {
+  ['some-no-payload', 'Option constructor variant or arity mismatch', ({aggregate}) => {
     aggregate[1].length = 0;
   }],
-  ['none-with-payload', 'optional record constructor variant or arity mismatch', ({aggregate}) => {
+  ['none-with-payload', 'Option constructor variant or arity mismatch', ({aggregate}) => {
     aggregate[0].Adt[1] = 0;
   }],
-  ['invalid-tag', 'optional record constructor variant or arity mismatch', ({aggregate}) => {
+  ['invalid-tag', 'Option constructor variant or arity mismatch', ({aggregate}) => {
     aggregate[0].Adt[1] = 19;
   }],
   ['invalid-option-identity', 'invalid standard Option declaration', ({option}) => {
@@ -126,17 +149,13 @@ const mutations = [
   ['unexpected-generic', 'invalid standard Option arguments', ({aggregate}) => {
     aggregate[0].Adt[0].generics.const_generics.push({});
   }],
-  ['wrong-payload-type', 'optional record constructor payload type mismatch', ({aggregate}) => {
+  ['wrong-payload-type', 'Option constructor payload type mismatch', ({aggregate}) => {
     const constant = aggregate[1][0].Const.Untagged;
     assert.deepEqual(constant.ty.Untagged.Scalar.Integer, { Unsigned: 'U32' });
     constant.ty.Untagged.Scalar.Integer.Unsigned = 'U8';
     constant.kind.Integer.Unsigned[0] = 'U8';
   }],
-  ['unsupported-option-copy', 'optional record operands require an admitted match or move', ({owner}) => {
-    const operand = owner[1][0];
-    assert(operand.Move);
-    owner[1][0] = { Copy: [operand.Move, null] };
-  }],
+
 ];
 for (const [label, reason, mutate] of mutations) {
   const document = structuredClone(source);

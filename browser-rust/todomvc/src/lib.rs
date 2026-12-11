@@ -1,93 +1,125 @@
 // The standalone model also exports a numeric replay API.
+mod json;
 #[allow(dead_code)]
 #[path = "../../../src/todo.rs"]
 mod todo;
 mod view;
 
-use js_dom::{self as dom, Event, Listener};
+use js_dom::{self as dom, Element, Event, Function, Storage};
+use json::{decode, encode};
 use todo::{
-    Filter, Model, Snapshot, clear_completed, edit, new_model, restore, set_all, set_filter,
-    snapshot,
+    Filter, Model, clear_completed, edit, new_model, restore, set_all, set_filter, snapshot,
 };
 
-unsafe extern "Rust" {
-    safe fn dom_read_json(key: &str) -> Option<Snapshot>;
-    safe fn dom_write_json(key: &str, value: &Snapshot);
+fn storage_key() -> &'static str {
+    "todos-rust-llbc"
 }
 
 pub struct App {
     model: Model,
     editing: Option<u32>,
-    listeners: Vec<Listener>,
+    listeners: Vec<Function>,
 }
 
-/// Stable numeric codes shared with browser listener registration.
-#[repr(u32)]
-enum Action {
-    Submit = 0,
-    Change = 1,
-    Click = 2,
-    DoubleClick = 3,
-    FocusOut = 4,
-    KeyDown = 5,
-    HashChange = 6,
-}
-
-impl Action {
-    const SUBMIT: u32 = Self::Submit as u32;
-    const CHANGE: u32 = Self::Change as u32;
-    const CLICK: u32 = Self::Click as u32;
-    const DOUBLE_CLICK: u32 = Self::DoubleClick as u32;
-    const FOCUS_OUT: u32 = Self::FocusOut as u32;
-    const KEY_DOWN: u32 = Self::KeyDown as u32;
-    const HASH_CHANGE: u32 = Self::HashChange as u32;
-
-    fn code(self) -> u32 {
-        self as u32
-    }
-}
-
-impl TryFrom<u32> for Action {
-    type Error = ();
-
-    fn try_from(code: u32) -> Result<Self, Self::Error> {
-        match code {
-            Self::SUBMIT => Ok(Self::Submit),
-            Self::CHANGE => Ok(Self::Change),
-            Self::CLICK => Ok(Self::Click),
-            Self::DOUBLE_CLICK => Ok(Self::DoubleClick),
-            Self::FOCUS_OUT => Ok(Self::FocusOut),
-            Self::KEY_DOWN => Ok(Self::KeyDown),
-            Self::HASH_CHANGE => Ok(Self::HashChange),
-            _ => Err(()),
-        }
-    }
-}
+js_dom::callbacks!(App);
 
 fn route(model: &mut Model) {
-    let hash = dom::hash();
-    let value = hash.as_str();
-    let filter = if dom::text_eq(value, "#/active") {
-        Filter::Active
-    } else if dom::text_eq(value, "#/completed") {
-        Filter::Completed
-    } else {
-        Filter::All
+    // An unreadable location shows every task.
+    let filter = match dom::hash() {
+        Ok(hash) => {
+            let value = hash.as_str();
+            if dom::text_eq(value, "#/active") {
+                Filter::Active
+            } else if dom::text_eq(value, "#/completed") {
+                Filter::Completed
+            } else {
+                Filter::All
+            }
+        }
+        Err(_) => Filter::All,
     };
     set_filter(model, filter);
 }
 
-fn apply(app: &App, save: bool) {
-    if save {
-        dom_write_json("todos-rust-llbc", &snapshot(&app.model));
+/// `localStorage`, or `None` where the browser withholds it.
+#[expect(
+    clippy::manual_unwrap_or_default,
+    reason = "Result::unwrap_or_default is outside the emitter subset"
+)]
+fn storage() -> Option<Storage> {
+    match dom::local_storage() {
+        Ok(storage) => storage,
+        Err(_) => None,
+    }
+}
+
+/// Read the saved tasks. Unavailable storage or an unreadable snapshot starts
+/// an empty list.
+#[expect(
+    clippy::manual_unwrap_or_default,
+    reason = "Result::unwrap_or_default is outside the emitter subset"
+)]
+fn load() -> Model {
+    let text = match storage() {
+        Some(storage) => match storage.get_item(storage_key()) {
+            Ok(text) => text,
+            Err(_) => None,
+        },
+        None => None,
+    };
+    let saved = match text {
+        Some(text) => decode(text.as_str()),
+        None => None,
+    };
+    match saved {
+        Some(saved) => restore(&saved),
+        None => new_model(),
+    }
+}
+
+/// Save the tasks. A storage error, such as a full quota, leaves the current
+/// session usable.
+#[expect(
+    clippy::single_match,
+    reason = "Charon lowers if let to an Option switch with a fallback, outside the emitter subset"
+)]
+fn save(model: &Model) {
+    match storage() {
+        Some(storage) => {
+            let text = encode(&snapshot(model));
+            match storage.set_item(storage_key(), text.as_str()) {
+                Ok(()) => {}
+                Err(_) => {}
+            }
+        }
+        None => {}
+    }
+}
+
+fn apply(app: &App, save_tasks: bool) {
+    if save_tasks {
+        save(&app.model);
     }
     view::render(&app.model, &app.editing);
 }
 
+/// Every selector here is a literal, so a selector error would be a bug in
+/// this file. Treat it as no match rather than stopping the event.
+#[expect(
+    clippy::manual_unwrap_or_default,
+    reason = "Result::unwrap_or_default is outside the emitter subset"
+)]
+fn closest(event: &Event, selector: &str) -> Option<Element> {
+    match event.closest(selector) {
+        Ok(found) => found,
+        Err(_) => None,
+    }
+}
+
 fn target_id(event: &Event) -> Option<u32> {
-    match event.closest("li[data-id]") {
+    match closest(event, "li[data-id]") {
         Some(node) => {
-            let id = node.id();
+            let id = node.data_id();
             if id == 0 { None } else { Some(id) }
         }
         None => None,
@@ -99,7 +131,7 @@ fn target_id(event: &Event) -> Option<u32> {
     reason = "Option::is_some is outside the emitter subset"
 )]
 fn matches(event: &Event, selector: &str) -> bool {
-    match event.closest(selector) {
+    match closest(event, selector) {
         Some(_) => true,
         None => false,
     }
@@ -121,7 +153,7 @@ fn add(app: &mut App, event: &Event) {
     reason = "Charon lowers if let to an Option switch with a fallback, outside the emitter subset"
 )]
 fn change(app: &mut App, event: &Event) {
-    match event.closest(".toggle-all") {
+    match closest(event, ".toggle-all") {
         Some(toggle) => {
             let changed = set_all(&mut app.model, toggle.checked());
             apply(app, changed);
@@ -174,7 +206,7 @@ fn finish_edit(app: &mut App, event: &Event, save: bool) {
     if !same_row {
         return;
     }
-    match event.closest(".edit") {
+    match closest(event, ".edit") {
         Some(field) => {
             app.editing = None;
             let mut changed = false;
@@ -198,7 +230,10 @@ fn keyboard(app: &mut App, event: &Event) {
         None => false,
     };
     if editing && matches(event, ".edit") {
-        let key = event.key();
+        let key = match event.dyn_ref_keyboard_event() {
+            Some(keyboard) => keyboard.key(),
+            None => return,
+        };
         if dom::text_eq(key.as_str(), "Enter") {
             event.prevent_default();
             finish_edit(app, event, true);
@@ -209,65 +244,87 @@ fn keyboard(app: &mut App, event: &Event) {
     }
 }
 
+fn on_submit(app: &mut App, event: Event) {
+    add(app, &event);
+}
+
+fn on_change(app: &mut App, event: Event) {
+    change(app, &event);
+}
+
+fn on_click(app: &mut App, event: Event) {
+    click(app, &event);
+}
+
+fn on_double_click(app: &mut App, event: Event) {
+    begin_edit(app, &event);
+}
+
+fn on_focus_out(app: &mut App, event: Event) {
+    finish_edit(app, &event, true);
+}
+
+fn on_key_down(app: &mut App, event: Event) {
+    keyboard(app, &event);
+}
+
+fn on_hash_change(app: &mut App, _event: Event) {
+    app.editing = None;
+    route(&mut app.model);
+    apply(app, false);
+}
+
+fn window() -> dom::Window {
+    match dom::window() {
+        Some(window) => window,
+        None => panic!("Missing browser window"),
+    }
+}
+
+/// Listen on `.todoapp`, keeping the function so `unmount` can remove it.
+fn listen(app: &mut App, root: &Element, kind: &str, handler: fn(&mut App, Event)) {
+    let listener = event_function(handler);
+    view::done(root.add_event_listener_with_callback(kind, &listener));
+    app.listeners.push(listener);
+}
+
 pub fn mount() -> App {
-    let model = match dom_read_json("todos-rust-llbc") {
-        Some(saved) => restore(&saved),
-        None => new_model(),
-    };
     let mut app = App {
-        model,
+        model: load(),
         editing: None,
         listeners: Vec::new(),
     };
     route(&mut app.model);
     view::install();
     apply(&app, false);
-    view::required(".new-todo").focus();
+    view::done(view::required(".new-todo").focus());
     let root = view::required(".todoapp");
-    app.listeners
-        .push(root.listen("submit", Action::Submit.code()));
-    app.listeners
-        .push(root.listen("change", Action::Change.code()));
-    app.listeners
-        .push(root.listen("click", Action::Click.code()));
-    app.listeners
-        .push(root.listen("dblclick", Action::DoubleClick.code()));
-    app.listeners
-        .push(root.listen("focusout", Action::FocusOut.code()));
-    app.listeners
-        .push(root.listen("keydown", Action::KeyDown.code()));
-    app.listeners
-        .push(dom::listen_window("hashchange", Action::HashChange.code()));
+    listen(&mut app, &root, "submit", on_submit);
+    listen(&mut app, &root, "change", on_change);
+    listen(&mut app, &root, "click", on_click);
+    listen(&mut app, &root, "dblclick", on_double_click);
+    listen(&mut app, &root, "focusout", on_focus_out);
+    listen(&mut app, &root, "keydown", on_key_down);
+    let hash_change = event_function(on_hash_change);
+    view::done(window().add_event_listener_with_callback("hashchange", &hash_change));
+    app.listeners.push(hash_change);
     app
 }
 
-pub fn on_event(app: &mut App, code: u32, handle: u32) {
-    let event = Event::from_host(handle);
-    let Ok(action) = Action::try_from(code) else {
-        return;
-    };
-
-    match action {
-        Action::Submit => add(app, &event),
-        Action::Change => change(app, &event),
-        Action::Click => click(app, &event),
-        Action::DoubleClick => begin_edit(app, &event),
-        Action::FocusOut => finish_edit(app, &event, true),
-        Action::KeyDown => keyboard(app, &event),
-        Action::HashChange => {
-            app.editing = None;
-            route(&mut app.model);
-            apply(app, false);
-        }
-    }
+fn unlisten(app: &mut App, root: &Element, kind: &str) {
+    let listener = app.listeners.remove(0);
+    view::done(root.remove_event_listener_with_callback(kind, &listener));
 }
 
-#[expect(
-    clippy::len_zero,
-    reason = "Vec::is_empty is outside the emitter subset"
-)]
+/// Remove the listeners in the order `mount` added them.
 pub fn unmount(app: &mut App) {
-    while 0 < app.listeners.len() {
-        app.listeners.remove(0).remove();
-    }
+    let root = view::required(".todoapp");
+    unlisten(app, &root, "submit");
+    unlisten(app, &root, "change");
+    unlisten(app, &root, "click");
+    unlisten(app, &root, "dblclick");
+    unlisten(app, &root, "focusout");
+    unlisten(app, &root, "keydown");
+    let hash_change = app.listeners.remove(0);
+    view::done(window().remove_event_listener_with_callback("hashchange", &hash_change));
 }

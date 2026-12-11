@@ -408,6 +408,8 @@ pub enum BuildError {
     ContinueOutsideLoop,
     ImmutableAssignment(String),
     DuplicateExport(String),
+    DuplicateImport(String),
+    InvalidSpecifier(String),
     Tooling(String),
     BindingMismatch,
 }
@@ -515,6 +517,49 @@ impl ModuleBuilder {
             local: local.clone(),
         });
         Ok(local)
+    }
+    /// Import one named binding from a relative ES module, as a fresh local
+    /// symbol bound for the whole module. The specifier must be a relative
+    /// `./` or `../` path to a `.mjs`/`.js` file using only ASCII letters,
+    /// digits, `_`, `-`, `.` and `/` segments. Each (specifier, name) pair is
+    /// imported at most once.
+    ///
+    /// ```
+    /// use js_tooling::{Expr, ModuleBuilder, Stmt};
+    /// let mut module = ModuleBuilder::new();
+    /// let tick = module.import("./host.mjs", "tick", "host")?;
+    /// let run = module.symbol("run")?;
+    /// let output = module.finish(
+    ///     vec![Stmt::function(&run, vec![], vec![Stmt::return_(Expr::call(Expr::local(&tick), vec![]))])],
+    ///     vec![("run".into(), run)],
+    /// )?;
+    /// assert!(output.source().starts_with("import { tick as $s0_host } from \"./host.mjs\";"));
+    /// # Ok::<(), js_tooling::BuildError>(())
+    /// ```
+    pub fn import(
+        &mut self,
+        specifier: &str,
+        imported: &str,
+        hint: &str,
+    ) -> Result<Symbol, BuildError> {
+        validate_specifier(specifier)?;
+        validate_export_name(imported)?;
+        if self
+            .imports
+            .iter()
+            .any(|import| import.specifier == specifier && import.exported == imported)
+        {
+            return Err(BuildError::DuplicateImport(format!(
+                "{specifier}#{imported}"
+            )));
+        }
+        let symbol = self.symbol(hint)?;
+        self.imports.push(NamedImport {
+            specifier: specifier.into(),
+            exported: imported.into(),
+            local: symbol.clone(),
+        });
+        Ok(symbol)
     }
     /// Mint an opaque unbound index token; only checked_index may bind it.
     pub fn numeric_index(&mut self, hint: &str) -> Result<NumericIndex, BuildError> {
@@ -648,6 +693,37 @@ pub fn validate_export_name(name: &str) -> Result<(), BuildError> {
     } else {
         Err(BuildError::InvalidName(name.into()))
     }
+}
+
+/// Relative `.mjs`/`.js` module paths only: no bare packages, URLs, queries,
+/// escapes, quotes, empty or `.`-only file names, or backslashes.
+fn validate_specifier(specifier: &str) -> Result<(), BuildError> {
+    let invalid = || BuildError::InvalidSpecifier(specifier.into());
+    let rest = specifier
+        .strip_prefix("./")
+        .or_else(|| specifier.strip_prefix("../"))
+        .ok_or_else(invalid)?;
+    let mut segments: Vec<&str> = rest.split('/').collect();
+    let file = segments.pop().ok_or_else(invalid)?;
+    let stem = file
+        .strip_suffix(".mjs")
+        .or_else(|| file.strip_suffix(".js"))
+        .ok_or_else(invalid)?;
+    let plain = |segment: &str| {
+        !segment.is_empty()
+            && segment
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    };
+    if !plain(stem) || stem.chars().all(|c| c == '.') {
+        return Err(invalid());
+    }
+    for segment in segments {
+        if segment != ".." && (!plain(segment) || segment.chars().all(|c| c == '.')) {
+            return Err(invalid());
+        }
+    }
+    Ok(())
 }
 
 fn valid_name(name: &str) -> Result<(), BuildError> {

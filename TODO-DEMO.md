@@ -17,12 +17,12 @@ extracted with Charon and emitted to one JavaScript ES module. The HTML document
 loads the module and stylesheets. Rust supplies the app markup at mount and
 writes untrusted task titles through `textContent`.
 
-The controller uses a fieldless Rust `#[repr(u32)]` action enum. Listener
-registration sends its numeric tags, and the callback recognises those same
-tags before dispatching on named variants. Unknown `u32` codes are ignored.
-The Rust callback validates codes with `Action::try_from(code)`. The compact
-emitter combines that validation and the dispatch into one JavaScript switch
-with numeric cases and an explicit default.
+The controller registers one named handler per event, such as
+`fn on_click(app: &mut App, event: Event)`. `js_dom::callbacks!(App)` turns a
+handler into a `Function` that `add_event_listener_with_callback` accepts, as
+web-sys takes `&js_sys::Function`. The host calls the handler with the `App`
+that `mount` returned, so handlers capture nothing. Each emitted handler
+checks its state and event arguments on entry, as an export does.
 The controller, model and view use a fieldless `Filter` enum with `All`,
 `Active`, and `Completed` variants. JavaScript carries the existing numeric
 tags, and generated guards accept only those three values. An unknown hash
@@ -42,24 +42,130 @@ removes the task. The selected route comes from the current URL on reload.
 The version-1 `todos-rust-llbc` snapshot stores each `id`, `title` and
 `completed` flag and the next ID. Rust rejects unsupported versions, blank
 titles and invalid or non-increasing IDs. It discards the whole invalid
-snapshot. The generic host reads and writes JSON through localStorage, and
-a storage error leaves the current session usable. The TodoMVC app uses its
-own storage key.
+snapshot. The controller reads and writes it through js-dom's
+`local_storage()` and `Storage::get_item`/`set_item`. A missing storage area,
+a `DomError` such as `QuotaExceededError`, or an unreadable snapshot leaves the
+current session usable. The TodoMVC app uses its own storage key.
+
+The controller's `browser-rust/todomvc/src/json.rs` turns the snapshot into
+text in Rust. It sits outside `src/todo.rs` because Aeneas cannot translate
+the `str` pattern methods it uses. `encode` writes exactly what
+`JSON.stringify` writes for the same record: keys in field order,
+no whitespace, and the same string escapes (`\"`, `\\`, `\b`, `\t`, `\n`,
+`\f`, `\r` and `\u00xx` for other control characters). `decode` reads only
+that form, so other JSON spellings, leading zeros and numbers above
+`u32::MAX` decode as `None`. It uses `strip_prefix`, `strip_suffix` and
+`split_once` rather than byte offsets, so the emitted JavaScript cannot split
+a UTF-8 character. The host's `dom_read_json`/`dom_write_json` and the
+snapshot boundary shape are no longer used by the app.
 
 ## DOM crate
 
 `browser-rust/js-dom` exposes a small subset of the DOM with distinct Rust
-`Element`, `Event` and `Listener` types. Query and closest use
+`Element`, `Event`, `Window` and `Function` types. Query and closest use
 `Option<Element>` for missing nodes. The app uses delegated listeners and
 detaches them on unmount. The host discards event and node handles when their
 current Rust callback returns. Handles are never reused and each use checks
 the browser class, including the input-element requirement for value and
 checked operations. Native event accessors check events across browser windows. The host also detaches listeners if mount fails.
 
-The build generates the DOM host, typed wrappers and launcher. The entries in
-`proof/BrowserBoundary.lean` select native DOM operations and supply their
-checked foreign signatures. `proof/BrowserPlatform.lean` supplies the
-JavaScript templates for Web IDL access, scoped handles and listener dispatch.
+The build derives 25 entries in the `js-dom` binding table from selected Web IDL
+members and adds a Rust text equality helper. The resolver reads
+`dom.idl`, `html.idl` and `uievents.idl` from `@webref/idl@3.86.0` and finds
+members on base interfaces, partial declarations and included mixins. The
+same table drives all 52 foreign declarations, the public Rust wrappers and Oxc
+dispatch. The build compares the generated ABI with the Lean host contract.
+
+The build also compares each generated wrapper with web-sys 0.3.107 (pinned in
+`tools/websys-parity`, read but never built). For the same Web IDL member,
+the Rust name must exist on the receiver's web-sys interface chain, the
+wrapper returns `Result` exactly when web-sys catches exceptions, and it
+returns `Option` exactly when web-sys does. Known differences are listed in
+`tools/websys_parity_gaps.json`; a new difference or a gap that has been fixed
+both fail the build, so the list only shrinks.
+
+Members that web-sys binds with `catch` return `Result<T, DomError>`, where
+`DomError { name }` carries the DOMException name (for example `SyntaxError`
+for a bad selector). The host runs the native call through `attempt`, which
+returns `{ ok }` on success and `{ err: { name } }` for a DOMException. Any
+other error, such as a stale or wrong-kind handle, still propagates. The Lean
+contract checks this as `Shape.result`, with exactly one `ok` or `err` field,
+and the emitter lowers owned `Result<T, E>` values (construction, `match` and
+payload projection) to the same objects, with the host contract
+`result(T,{name:text})`.
+
+`local_storage()` returns `Result<Option<Storage>, DomError>` as in web-sys,
+which follows Gecko's nullable declaration. The standard attribute is non-null
+and throws `SecurityError` for opaque origins. `Storage::get_item`, `set_item`
+and `remove_item` also return `Result`, so a full quota reaches Rust as
+`QuotaExceededError`. Named getters, setters and deleters such as `getItem`
+resolve as ordinary operations.
+
+Weedle2 5.0.0 needs two compatibility edits to the parser input. Standalone
+`[Exposed=*]` lines are skipped, and the unrelated floating-point
+`ReflectDefault=1.0` metadata on `HTMLProgressElement.max` is omitted.
+Selected member names, types and annotations come from the pinned declarations.
+
+The generator derives ordinary Rust names, argument names, parameter and result
+types, and accessors from the resolved member. For example, `Element?` gives
+`Option<Element>`, and each writable input property (`checked`, `value`,
+`disabled` or `placeholder`) generates a getter and a setter. HTML types
+`hidden` as `(boolean or unrestricted double or DOMString)?`; web-sys reads
+and writes it as `bool`, so the `BoolUnion` result policy accepts a union with
+a `boolean` branch and converts the native value with Web IDL's boolean
+conversion (ECMAScript ToBoolean), so `"until-found"` reads as `true`. js-dom has one
+`Element` handle, so `HTMLInputElement` members such as `select` sit on it
+without the `dyn_into` cast web-sys needs. Compatibility overrides in
+[`policy.rs`](emitter/src/bin/webidl-dom-bindgen/policy.rs) preserve existing Rust
+and ABI names, use web-sys names where the default differs, and narrow the
+native signatures. For example, `set_text_content(&str)` accepts a string for
+nullable `textContent`, variadic `append` becomes `append_with_node_1(&Element)`,
+and `insert_before` requires a reference element and discards the returned
+node. The policy also defines numeric `data-id` conversion (`data_id` and
+`set_data_id`, since `id` is the string `Element.id` as in web-sys) and the
+cross-realm event adapters.
+
+Listener generation resolves the `EventTarget.addEventListener` and
+`EventTarget.removeEventListener` pair, including inheritance on `Element` and
+`Window`, as web-sys's `add_event_listener_with_callback` and
+`remove_event_listener_with_callback`. Timer generation resolves
+`setTimeout`/`clearTimeout` and `requestAnimationFrame`/`cancelAnimationFrame`
+on `Window`. Timer handles are `u32` until js-dom has signed integers, where
+web-sys uses `i32`.
+
+A `Function` names one Rust handler for the life of the application, so
+asking twice for the same handler gives the same function and removal finds
+the listener. Calling it queues the handler, which runs after the current
+callback with the application state. The host records the listeners, timers
+and frames that are still registered, and stopping the application removes or
+cancels them. Rust callbacks are named functions. Closure literals are refused
+by the emitter, even when they capture nothing.
+
+The generator also writes `core-dom-hosts.json`, which lists every policy
+member's host contract as the shared Core/Oxc backend sees it, and the build
+diffs it against [`emitter/CORE-DOM-HOSTS.json`](emitter/CORE-DOM-HOSTS.json).
+Members whose wire contract is only `u32`, `bool` and `unit` (handles, flags and
+tree edits) are admitted as typed Core host imports from `./dom-checked.mjs`.
+The others name what Core still needs: `strings` for text, `numbers` for
+`i32`/`f64`, `option` for `?text` and `result` for `Result<T, DomError>`.
+
+TodoMVC's typed storage adapter uses [the snapshot schema](schemas/todo_snapshot.json).
+The schema generates the Rust records, Lean decoder and ABI shape, and
+JavaScript structural guard. Rust's restore logic handles version checks, task
+ID ordering, and title normalization.
+
+After editing the schema, regenerate its two checked-in outputs.
+
+```sh
+out=$(mktemp -d)
+python3 tools/gen_todo_snapshot.py schemas/todo_snapshot.json "$out"
+cp "$out/todo_snapshot.rs" src/todo_snapshot.rs
+cp "$out/TodoSnapshot.lean" proof/TodoSnapshot.lean
+```
+
+Restricted Oxc builders generate the dispatch in `dist/dom-idl.mjs`. The
+Lean-generated host supplies the browser capabilities, validates arguments
+and results, and owns the scoped handle table and listener lifecycle.
 Native DOM and storage behavior remains part of the trusted browser platform.
 
 ## Supported Rust and verification
@@ -69,6 +175,12 @@ mutable borrows, unsigned integers, Boolean and integer branches, loops and
 concrete `Option` construction, matching, and field projection. JavaScript
 represents `None` as `null` and `Some(v)` as `{ value: v }`. Rust string
 inputs use well-formed Unicode and `str::trim` uses Unicode White_Space.
+Strings also support `String::new`, `String + &str`, `str::replace` with a
+`&str` pattern, `strip_prefix`/`strip_suffix` (to `Option<&str>`) and
+`split_once` (to `Option<(&str, &str)>`, a two-element array whose fields
+read as `[0]` and `[1]`). Matching a well-formed pattern in a well-formed
+string finds the same text in UTF-16 as in UTF-8, and an empty `replace`
+pattern inserts between code points, as in Rust.
 Native fixtures compare edits, bulk actions, snapshots, filtering, Unicode,
 stable task IDs and detached copies against the emitted model.
 
@@ -80,6 +192,17 @@ recovers missing state for a malformed snapshot. See
 The suite rejects altered host signatures, invalid JS argument and result types,
 stale or wrong-kind DOM handles, and using an event as an element in Rust.
 Chromium exercises the app's behavior, persistence failures and listener removal.
+
+Lean also proves model invariants over the Aeneas translation of
+`src/todo.rs` in `proof/TodoInvariants.lean`. A model is valid when its task
+IDs are positive, strictly increasing and below `next_id`. A new model is
+valid, `dispatch` (add, toggle, remove, set filter), `edit`, `set_all` and
+`clear_completed` preserve validity, and `restore` returns a valid model for
+any snapshot. So task IDs stay unique and are never reused. The string
+functions stay opaque in `proof/TodoFunsExternal.lean`, so the results hold
+for any `trim` or `is_empty`; the build checks that file declares exactly the
+externals Aeneas leaves open. These are partial-correctness results about the
+Rust model; they do not cover the emitted JavaScript or the DOM layer.
 
 These checks are checked in as `tools/todo.mjs`, `tools/todo_sequences.mjs` and
 `browser/todo/test.html`, and run through `tools/verify.py` in the main CI gate.
@@ -105,7 +228,9 @@ emitted modules remain available for inspection and diagnostics.
 | Startup JavaScript | Raw | Gzip |
 | --- | ---: | ---: |
 | Previous five-file Rust build | 41.5 KB | 10.3 KB |
-| Readable Rust bundle | 31.4 KB | 7.4 KB |
+| Readable Rust bundle before Web IDL dispatch | 31.4 KB | 7.4 KB |
+| Rust bundle with Web IDL dispatch for query and text | 32.2 KB | 7.7 KB |
+| Rust bundle with the full generated `js-dom` surface | 37.2 KB | 8.7 KB |
 | [Published vanilla TodoMVC](https://todomvc.com/examples/javascript-es6/dist/) | 12.1 KB | 4.5 KB |
 
 Run `python3 tools/todo_size.py` after the build to measure the bundled and

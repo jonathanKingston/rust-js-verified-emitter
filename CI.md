@@ -20,6 +20,7 @@ through validated Core IR and restricted Oxc builders; default output is unchang
 | Lean dependencies | The release bundle's `lake-manifest.json` revisions and matching Mathlib cache |
 | Elan installer | `v4.5.0` |
 | Oxc wrapper | `=0.162.0`; separate `crates/js-tooling/Cargo.lock` |
+| Web IDL | DOM, HTML and UI Events from curated `@webref/idl@3.86.0`, parsed by `weedle2=5.0.0` |
 | Node / Python | `24.22.1` / `3.12.12` |
 | TypeScript and npm formatter | `package-lock.json`, installed with `npm ci --include=dev` |
 | Chromium | Chrome for Testing headless shell `131.0.6778.85`, Linux x86-64 |
@@ -63,6 +64,10 @@ repeatable verification recipe, not a hermetic or bit-reproducible OS image.
 - Native Rust versus emitted JavaScript over 30 transitions per entry point and
   JavaScript scalar-input rejection.
 - TypeScript checking of generated declarations.
+- Regenerating all 52 `js-dom` bindings and comparing their signatures with
+  the independently checked Lean contract. The browser fixtures cover every
+  generated call, including element and window listener teardown, wrong-kind
+  and stale handles, attributes and input state, focus, and composed adapters.
 - Todo model regressions against native Rust for the shipped module and all four
   combinations of readable and compact locals (with owned collections enabled).
   All four add-only runtime combinations must explicitly refuse Todo's non-add
@@ -132,7 +137,7 @@ python3 tools/validate.py rust --crate ast     # restricted builders / Oxc
 python3 tools/validate.py rust --crate core    # validator / interpreter
 python3 tools/validate.py rust --crate js      # Core-to-Oxc lowering
 python3 tools/validate.py rust --crate emitter
-python3 tools/validate.py lean-models          # thirteen fresh Core/model checks
+python3 tools/validate.py lean-models          # seventeen fresh Core/model checks
 
 # Each integration command first runs the existing full build, including proofs.
 # This is deliberately slower than unit checks: there is no stale-build bypass.
@@ -140,6 +145,11 @@ python3 tools/validate.py build --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py records --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py calls --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py branching --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py signed_float --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py payload_enum --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py result_try --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py bit_ops --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py generics --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py scanner --aeneas-dir "$AENEAS_DIR"
 
 # Unchanged full gate, with optional machine-readable diagnostic timings:
@@ -149,7 +159,7 @@ python3 -m unittest discover -s tools -p test_validation_tooling.py -v
 ```
 
 `lean-models` compiles CoreScalar, CoreUnsignedValues, LlbcUnsigned, CoreInitialization, CoreRecords,
-CoreRecordStorage, CoreStorageEffects, CoreRecordPaths, CoreCalls, CoreControl, ScalarCallLinking, CoreAddJs and CoreScalarJs in
+CoreRecordStorage, CoreStorageEffects, CoreArrays, CoreRecordPaths, CoreCalls, CoreControl, ScalarCallLinking, CoreAddJs, CoreScalarJs and ScalarBitOps in
 order into a fresh temporary directory. It does not check Aeneas source/byte
 certificates, extraction or browsers. Each focused success explicitly identifies
 itself as not the full merge gate. Focused checks write only in their own checkout

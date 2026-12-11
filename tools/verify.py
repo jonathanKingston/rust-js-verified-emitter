@@ -16,6 +16,7 @@ import uuid
 from test_validation import require_rejection
 from validation_timing import TIMINGS, timed
 from test_typed_host import verify_typed_host
+from test_host_callbacks import verify_host_callbacks
 from verify_generated_scalars import verify as verify_generated_scalars
 from verify_scalar_core import verify as verify_scalar_core, verify_calls
 
@@ -37,6 +38,8 @@ def verify_browser(chrome, no_sandbox, profile):
             flags = ["--no-sandbox"] if no_sandbox else []
             root = f"http://127.0.0.1:{server.server_port}"
             checks = [
+                ("browser/core-storage-test.html", "CORE STORAGE PASS", "Chromium passed handbuilt Core private storage, snapshots, read-only aliases and unsigned representation lanes."),
+                ("browser/core-arrays-test.html", "CORE ARRAYS PASS", "Chromium passed handbuilt Core private immutable arrays across four scalar lanes, full-width bounds and snapshot isolation."),
                 ("browser/scanner-unit-llbc-test.html", "SCANNER UNIT LLBC PASS", "Chromium passed the unchanged scanner through LLBC/Core/Oxc against native Rust history results and public boundary controls."),
                 ("browser/scanner-unit-llbc-test.html?frontend=aeneas", "SCANNER UNIT AENEAS PASS", "Chromium passed the unchanged scanner through Aeneas/Core/Oxc against native Rust history results and public boundary controls."),
                 ("browser/llbc-u8-switch-test.html", "LLBC U8 SWITCH PASS", "Chromium passed fresh LLBC typed byte matches, bounded loops and guarded boundaries for genuine host64/Wasm32 source profiles."),
@@ -181,6 +184,62 @@ def emit_fixture(name, bundle, rust_env, temp):
     run = partial(subprocess.run, cwd=ROOT, check=True)
     run([ROOT / "target/emitter/debug/llbc-emit-js", llbc, output, ROOT / "bindings.json"])
     return output
+
+
+@timed("signed and float scalars")
+def verify_signed_float(bundle, rust_env, temp):
+    output = emit_fixture("signed_float", bundle, rust_env, temp)
+    native = temp / "signed-float-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/signed_float_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/signed_float.mjs", native, output])
+
+
+@timed("remainder, bitwise and shift scalars")
+def verify_bit_ops(bundle, rust_env, temp):
+    output = emit_fixture("bit_ops", bundle, rust_env, temp)
+    native = temp / "bit-ops-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/bit_ops_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/bit_ops.mjs", native, output])
+
+
+@timed("payload enums")
+def verify_payload_enum(bundle, rust_env, temp):
+    output = emit_fixture("payload_enum", bundle, rust_env, temp)
+    native = temp / "payload-enum-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/payload_enum_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/payload_enum.mjs", native, output])
+
+
+@timed("Result and ?")
+def verify_result_try(bundle, rust_env, temp):
+    output = emit_fixture("result_try", bundle, rust_env, temp)
+    native = temp / "result-try-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/result_try_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/result_try.mjs", native, output])
+
+
+@timed("generics")
+def verify_generics(bundle, rust_env, temp):
+    output = emit_fixture("generics", bundle, rust_env, temp)
+    native = temp / "generics-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/generics_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/generics.mjs", native, output])
+    for name, diagnostic in [
+        ("generic_export", "generic_export::identity: public generic functions cannot be exported"),
+        ("const_generic", "const_generic::head: const generics are outside the subset"),
+        ("dyn_trait", "dyn_trait::measure: dyn Trait is outside the subset"),
+    ]:
+        verify_rejection(name, diagnostic, bundle, rust_env, temp)
 
 
 @timed("branching")
@@ -330,7 +389,7 @@ def verify_numeric_enum(bundle, rust_env, temp):
         (compact, "respond", 1),
         (compact, "respond_remapped", 2),
         (compact, "respond_checked", 2),
-        (ROOT / "dist/todo-app.mjs", "on_event", 1),
+        (ROOT / "dist/todo-app.mjs", "select_filters", 1),
     ]:
         body = re.search(rf"^function \$rust_{name}\([^\n]*\) \{{\n(.*?)^\}}",
                          module.read_text(), re.M | re.S)
@@ -400,7 +459,7 @@ def verify_dom_rust_types(rust_env, temp):
         cwd=ROOT, text=True, capture_output=True, env=rust_env,
     )
     require_rejection(result, "Rust wrong-DOM-type control",
-                      diagnostic="no method named `set_text`")
+                      diagnostic="no method named `set_text_content`")
     if output.exists():
         raise SystemExit("Rust wrong-DOM-type control unexpectedly produced metadata")
     print("Rust rejected using an Event where an Element operation is required.")
@@ -415,6 +474,7 @@ def verify_todo(bundle, rust_env, temp):
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
          "tools/todo_native.rs", "-o", native], env=rust_env)
     llbc = extract_fixture("todo", bundle, rust_env, temp, ROOT / "src/todo.rs")
+    json_llbc = extract_fixture("todo_json_fixture", bundle, rust_env, temp)
     # All currently supported local-output modes, plus the actual shipped module.
     # New output modes should extend this matrix when they land.
     modules = [("shipped", ROOT / "dist/todo.mjs")]
@@ -438,6 +498,10 @@ def verify_todo(bundle, rust_env, temp):
             continue
         run(command)
         modules.append((name, module))
+        json_module = temp / f"todo-json-{name}.mjs"
+        run([ROOT / "target/emitter/debug/llbc-emit-js", json_llbc, json_module, bindings])
+        print(f"Checking todo snapshot JSON profile: {name}", flush=True)
+        run(["node", "tools/todo_json.mjs", json_module])
     for name, module in modules:
         print(f"Checking todo output profile: {name}", flush=True)
         run(["node", "tools/todo.mjs", native, module])
@@ -551,7 +615,9 @@ def verify_all(args):
     run(["bash", "tools/build.sh", args.aeneas_dir.resolve()])
     print("Lean checked scalar emission, LLBC checked addition, scalar branching, Rust model proofs, "
           "the counter JavaScript translation certificate, and the DOM boundary model.", flush=True)
+    run(["node", "tools/verify_core_arrays.mjs"])
     run(["node", "tools/scalars.mjs"])
+    run(["node", "tools/verify_core_storage.mjs"])
     run(["node", "tools/dom_boundary.mjs"])
     run(["python3", "tools/todo_size.py"])
     toolchain = re.search(r'^channel = "([^"]+)"$', (ROOT / "rust-toolchain.toml").read_text(), re.M)[1]
@@ -576,20 +642,33 @@ def verify_all(args):
         with TIMINGS.stage("call integration"):
             verify_calls(ROOT, bundle, native_env, temp)
         verify_branching(bundle, native_env, temp)
+        verify_signed_float(bundle, native_env, temp)
+        verify_bit_ops(bundle, native_env, temp)
+        verify_payload_enum(bundle, native_env, temp)
+        verify_result_try(bundle, native_env, temp)
+        verify_generics(bundle, native_env, temp)
         verify_scanner(bundle, native_env, temp)
         typed_host = extract_fixture("typed_host", bundle, native_env, temp)
         with TIMINGS.stage("typed host integration"):
             verify_typed_host(ROOT / "target/emitter/debug/llbc-emit-js", typed_host, temp)
+        host_callbacks = extract_fixture("host_callbacks", bundle, native_env, temp)
+        with TIMINGS.stage("host callback integration"):
+            verify_host_callbacks(ROOT / "target/emitter/debug/llbc-emit-js", host_callbacks, temp)
         verify_numeric_enum(bundle, native_env, temp)
         verify_try_from_enum(bundle, native_env, temp)
         verify_dom_rust_types(native_env, temp)
         verify_todo(bundle, native_env, temp)
-        verify_rejection("unsupported", "remainder: unsupported rvalue: BinaryOp",
+        verify_rejection("unsupported", 'rotate: foreign Rust call "rotate_left"',
                          bundle, native_env, temp)
-        verify_rejection("unsupported_match", "signed_match: unsupported LLBC shape: unknown variant `Signed`",
+        verify_rejection("closure_callback",
+                         "mount: closures are outside the subset; pass a named fn as a host callback",
+                         bundle, native_env, temp)
+        verify_rejection("unsupported_match", "signed_match: public inputs must be u32, i32, f64 or bool",
                          bundle, native_env, temp)
         verify_rejection("owned_drop", "trait implementations are outside the owned collection subset",
                          bundle, native_env, temp, "todo-bindings.json")
+        verify_rejection("result_unwrap", 'force: foreign Rust call "unwrap"',
+                         bundle, native_env, temp)
         # Generate diagnostic call modules outside dist and production packaging.
         call_fixtures = ROOT / "target/browser-fixtures"
         call_fixtures.mkdir(parents=True, exist_ok=True)

@@ -43,6 +43,9 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
             .iter()
             .enumerate()
             .map(|(index, t)| {
+                if matches!(t, Type::Array { .. }) {
+                    return Err("array declarations require separate backend admission".into());
+                }
                 if !matches!(t, Type::UInt(_) | Type::Bool | Type::ByteSlice) {
                     return Err("public declaration requires admitted scalar parameters".into());
                 }
@@ -59,9 +62,6 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
             .join(", ");
         if function.result == Type::ByteSlice {
             return Err("public byte slice results are refused".into());
-        }
-        if function.result == Type::OptionalU32 {
-            return Err("direct public optional u32 results are refused".into());
         }
         // ModuleExportName allows keywords; BindingIdentifier does not. Keep
         // existing declaration bytes for binding-safe names. Other exports use
@@ -114,11 +114,21 @@ fn type_text(ty: Type, aliases: &[String], unit: &CompilationUnit) -> Result<Str
             .map(u32::to_string)
             .collect::<Vec<_>>()
             .join(" | "),
-        Type::OptionalU32 => "null | { value: number }".into(),
         Type::OptionalRecord(_) => {
             return Err("public optional record declarations are refused".into());
         }
+        // The default emitter's Option declaration and layout.
+        Type::Option(payload) => format!(
+            "null | {{ value: {} }}",
+            match payload.ty() {
+                Type::Unit => "undefined".into(),
+                inner => type_text(inner, aliases, unit)?,
+            }
+        ),
         Type::Unit => "void".into(),
+        Type::Array { .. } => {
+            return Err("array declarations require separate backend admission".into());
+        }
         Type::WireRecord(_) | Type::OptionalWireRecord(_) | Type::WireVector(_) => {
             return Err("public declaration does not support host wire records".into());
         }

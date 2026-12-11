@@ -5,6 +5,7 @@ use crate::option_bindings::{NONE_TAG, NONE_VALUE, PAYLOAD, SOME_PREFIX, SOME_SU
 use crate::scalar_bindings::{
     ADD_ONLY_IMPORT, CHECKED_ADD_IMPORT, CHECKED_U32_ADD, SCALAR_IMPORT, STRICT_EQ, STRICT_NE,
 };
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,11 +13,20 @@ use std::collections::{BTreeMap, BTreeSet};
 #[path = "byte_loop.rs"]
 mod byte_loop;
 
+#[path = "callbacks.rs"]
+mod callbacks;
+
 #[path = "numeric_enum.rs"]
 mod numeric_enum;
 
 #[path = "owned.rs"]
 mod owned;
+
+#[path = "payload_enum.rs"]
+mod payload_enum;
+
+#[path = "result.rs"]
+mod result;
 
 #[path = "try_from.rs"]
 mod try_from;
@@ -70,8 +80,37 @@ impl Type {
         matches!(self, Self::Scalar(Scalar::Bool))
     }
 
+    /// `i32`, a two's-complement integer held as a JavaScript number.
+    fn i32(&self) -> bool {
+        matches!(self, Self::Scalar(Scalar::Integer(IntegerType::Signed(name))) if name == "I32")
+    }
+
+    /// `f64`, which is exactly a JavaScript number.
+    fn f64(&self) -> bool {
+        matches!(self, Self::Scalar(Scalar::Float(name)) if name == "F64")
+    }
+
+    /// The JavaScript guard for a scalar that crosses the public boundary.
+    fn scalar_guard(&self) -> Option<(&'static str, Helper)> {
+        if self.unsigned("U32") {
+            Some(("$u32", Helper::U32))
+        } else if self.i32() {
+            Some(("$i32", Helper::I32))
+        } else if self.f64() {
+            Some(("$f64", Helper::F64))
+        } else if self.boolean() {
+            Some(("$bool", Helper::Bool))
+        } else {
+            None
+        }
+    }
+
     fn byte_slice(&self) -> bool {
         matches!(self, Self::Slice(element, None) if element.get().unsigned("U8"))
+    }
+
+    fn borrowed_str(&self) -> bool {
+        matches!(self, Self::Ref(_, target, Mutability::Shared) if target.get().builtin("Str"))
     }
 
     fn borrowed_bytes(&self) -> bool {
@@ -89,13 +128,15 @@ impl Type {
 
     fn host_type(&self) -> bool {
         self.unsigned("U32")
+            || self.i32()
+            || self.f64()
             || self.boolean()
             || self.unit()
             || matches!(self, Self::Ref(_, target, Mutability::Shared) if target.get().builtin("Str"))
     }
 
     fn public_type(&self) -> Option<&'static str> {
-        if self.unsigned("U32") {
+        if self.unsigned("U32") || self.i32() || self.f64() {
             Some("number")
         } else if self.boolean() {
             Some("boolean")
@@ -120,9 +161,67 @@ fn constant(value: &Constant) -> Result<String> {
             }
             Ok(number.to_string())
         }
+        ConstantKind::Integer(IntegerConstant::Signed(width, value)) if width == "I32" => {
+            let number = value
+                .parse::<i32>()
+                .map_err(|_| format!("integer outside i32 range: {value}"))?;
+            Ok(if number < 0 {
+                format!("({number})")
+            } else {
+                number.to_string()
+            })
+        }
+        ConstantKind::Float(float) if float.ty == "F64" => {
+            let bits = float
+                .bits
+                .parse::<u64>()
+                .map_err(|_| format!("invalid f64 bits: {}", float.bits))?;
+            Ok(f64_literal(f64::from_bits(bits)))
+        }
         ConstantKind::Bool(value) => Ok(value.to_string()),
         ConstantKind::Str(value) => Ok(js_string(value)),
         _ => Err("unsupported constant".into()),
+    }
+}
+
+/// An exact JavaScript expression for an `f64`. Rust's `Debug` output is the
+/// shortest decimal that round-trips, which JavaScript parses to the same
+/// double. `NaN` and `Infinity` are globals a module could shadow, so they
+/// are spelled as arithmetic.
+fn f64_literal(value: f64) -> String {
+    if value.is_nan() {
+        "(0 / 0)".into()
+    } else if value.is_infinite() {
+        if value > 0.0 { "(1 / 0)" } else { "(-1 / 0)" }.into()
+    } else if value.is_sign_negative() {
+        format!("({value:?})")
+    } else {
+        format!("{value:?}")
+    }
+}
+
+/// A numeric `as` cast that leaves the JavaScript value unchanged.
+fn identity_cast(target: &Type, source: &Type) -> bool {
+    (target.unsigned("Usize") && source.unsigned("U32"))
+        || (target.unsigned("U32") && (source.unsigned("U8") || source.unsigned("U32")))
+        || (target.i32() && (source.unsigned("U8") || source.i32()))
+        || (target.f64()
+            && (source.unsigned("U8") || source.unsigned("U32") || source.i32() || source.f64()))
+}
+
+/// A numeric `as` cast that needs code: wrapping between `u32` and `i32`, and
+/// Rust's saturating float-to-integer conversion (`NaN` becomes 0).
+fn converting_cast(target: &Type, source: &Type, value: &str) -> Option<(String, Option<Helper>)> {
+    if target.unsigned("U32") && source.i32() {
+        Some((format!("({value} >>> 0)"), None))
+    } else if target.i32() && source.unsigned("U32") {
+        Some((format!("({value} | 0)"), None))
+    } else if target.i32() && source.f64() {
+        Some((format!("$f64_to_i32({value})"), Some(Helper::FloatCast)))
+    } else if target.unsigned("U32") && source.f64() {
+        Some((format!("$f64_to_u32({value})"), Some(Helper::FloatCast)))
+    } else {
+        None
     }
 }
 
@@ -135,8 +234,15 @@ enum Helper {
     Bytes,
     Index,
     U32,
+    I32,
+    F64,
+    I32Ops,
+    U32Ops,
+    Shift,
+    FloatCast,
     Text,
     Push,
+    Patterns,
 }
 
 impl Helper {
@@ -170,7 +276,75 @@ impl Helper {
   }
 }"#
             }
+            Self::I32 => {
+                r#"function $i32(value) {
+  if (!Number.isInteger(value) || value < -0x80000000 || value > 0x7fffffff || Object.is(value, -0)) {
+    throw new RangeError("Expected a Rust i32");
+  }
+}"#
+            }
+            Self::F64 => {
+                r#"function $f64(value) {
+  if (typeof value !== "number") throw new TypeError("Expected a Rust f64");
+}"#
+            }
+            Self::I32Ops => {
+                r#"function $i32_checked(value) {
+  if (value < -0x80000000 || value > 0x7fffffff) throw new Error("Rust panic");
+  return value | 0;
+}
+function $i32_div(left, right) {
+  if (right === 0 || (left === -0x80000000 && right === -1)) throw new Error("Rust panic");
+  return (left / right) | 0;
+}
+function $i32_rem(left, right) {
+  if (right === 0 || (left === -0x80000000 && right === -1)) throw new Error("Rust panic");
+  return (left % right) | 0;
+}"#
+            }
+            Self::U32Ops => {
+                r#"function $u32_mul(left, right) {
+  const product = left * right;
+  if (product > 0xffffffff) throw new Error("Rust panic");
+  return product;
+}
+function $u32_div(left, right) {
+  if (right === 0) throw new Error("Rust panic");
+  return Math.floor(left / right);
+}
+function $u32_rem(left, right) {
+  if (right === 0) throw new Error("Rust panic");
+  return left % right;
+}"#
+            }
+            Self::Shift => {
+                r#"function $shift(amount) {
+  if (amount < 0 || amount > 31) throw new Error("Rust panic");
+  return amount;
+}"#
+            }
+            Self::FloatCast => {
+                r#"function $f64_to_i32(value) {
+  if (value !== value) return 0;
+  return Math.trunc(Math.min(Math.max(value, -0x80000000), 0x7fffffff)) | 0;
+}
+function $f64_to_u32(value) {
+  if (value !== value) return 0;
+  return Math.trunc(Math.min(Math.max(value, 0), 0xffffffff)) >>> 0;
+}"#
+            }
             Self::Push => "function $push(array, item) {\n  array.push(item);\n}",
+            // Rust inserts an empty pattern's replacement between characters,
+            // not between UTF-16 code units.
+            Self::Patterns => {
+                r#"function $replace(text, from, to) {
+  return from === "" ? to + Array.from(text, char => char + to).join("") : text.split(from).join(to);
+}
+function $splitOnce(text, pattern) {
+  const at = text.indexOf(pattern);
+  return at < 0 ? null : { value: [text.slice(0, at), text.slice(at + pattern.length)] };
+}"#
+            }
             Self::Text => {
                 r#"const $utf8 = new TextEncoder();
 function $text(value) {
@@ -195,7 +369,10 @@ struct Module {
     records: BTreeMap<Id, TypeDeclaration>,
     globals: BTreeMap<Id, GlobalDeclaration>,
     traits: BTreeMap<Id, TraitDeclaration>,
+    trait_impls: Vec<Value>,
     bindings: Bindings,
+    /// Functions reified to function pointers, which the host may call back.
+    callbacks: BTreeSet<Id>,
 }
 
 #[derive(Default)]
@@ -210,7 +387,7 @@ pub fn emit(source: Source, bindings: Bindings) -> Result<(String, String)> {
         return Err("expected Charon 0.1.336 with the Aeneas LLBC preset".into());
     }
     let crate_ = source.translated;
-    Module {
+    let mut module = Module {
         functions: crate_
             .fun_decls
             .into_iter()
@@ -235,9 +412,17 @@ pub fn emit(source: Source, bindings: Bindings) -> Result<(String, String)> {
             .flatten()
             .map(|d| (d.def_id, d))
             .collect(),
+        trait_impls: crate_
+            .trait_impls
+            .into_iter()
+            .flatten()
+            .filter(|item| !item.is_null())
+            .collect(),
         bindings,
-    }
-    .emit()
+        callbacks: BTreeSet::new(),
+    };
+    module.callbacks = callbacks::targets(&module.functions);
+    module.emit()
 }
 
 impl Module {
@@ -281,10 +466,13 @@ impl Module {
                     return Err("unsupported record field __proto__".into());
                 }
                 if !(ty.unsigned("U32")
+                    || ty.i32()
+                    || ty.f64()
                     || ty.boolean()
+                    || matches!(ty, Type::Adt(adt) if self.is_payload_enum(adt))
                     || (self.bindings.owned_collections && self.owned_type(ty).is_ok()))
                 {
-                    return Err("record fields must be u32 or bool".into());
+                    return Err("record fields must be u32, i32, f64, bool or enums".into());
                 }
                 Ok(identifier(&field.name)?.to_owned())
             })
@@ -346,8 +534,13 @@ impl Module {
             } else {
                 None
             };
+            let callback = self.callbacks.contains(&decl.def_id);
+            if callback {
+                self.check_callback_target(decl)
+                    .map_err(|err| format!("{name}: {err}"))?;
+            }
             let (code, typing) = FunctionEmitter::new(self, &mut emission, decl)
-                .and_then(|mut emitter| emitter.emit(export))
+                .and_then(|mut emitter| emitter.emit(export, callback))
                 .map_err(|err| format!("{name}: {err}"))?;
             outputs.push(code);
             if let Some(typing) = typing {
@@ -517,6 +710,11 @@ impl<'a> FunctionEmitter<'a> {
         let compact = self.module.bindings.compact_locals;
         let source = match value {
             Rvalue::Use(Operand::Const(_), _) if compact => None,
+            Rvalue::UnaryOp(UnaryOp::Cast(target), operand)
+                if !identity_cast(target, operand.ty()) =>
+            {
+                return false;
+            }
             Rvalue::Use(Operand::Copy(place, _) | Operand::Move(place), _)
             | Rvalue::UnaryOp(UnaryOp::Cast(_), Operand::Copy(place, _) | Operand::Move(place)) => {
                 let PlaceKind::Local(source) = place.kind else {
@@ -622,6 +820,30 @@ impl<'a> FunctionEmitter<'a> {
             {
                 Ok(format!("{}.{PAYLOAD}", self.place(base, false)?))
             }
+            PlaceKind::Projection(base, Projection::Field(Some(variant), 0))
+                if !writing
+                    && matches!(base.ty.get(), Type::Adt(flow) if self.module.try_flow(flow)) =>
+            {
+                self.flow_field(base, *variant)
+            }
+            PlaceKind::Projection(base, Projection::Field(Some(variant), 0))
+                if !writing
+                    && let Type::Adt(result) = base.ty.get()
+                    && self.module.owned_result(result) =>
+            {
+                let key = match *variant {
+                    try_from::OK_TAG => owned::OK_KEY,
+                    try_from::ERR_TAG => owned::ERR_KEY,
+                    _ => return Err("invalid Result variant projection".into()),
+                };
+                Ok(format!("{}.{key}", self.place(base, false)?))
+            }
+            PlaceKind::Projection(base, Projection::Field(Some(variant), index))
+                if !writing
+                    && matches!(base.ty.get(), Type::Adt(adt) if self.module.is_payload_enum(adt)) =>
+            {
+                self.enum_field(base, *variant, *index)
+            }
             PlaceKind::Projection(base, Projection::Field(Some(try_from::OK_TAG), 0))
                 if !writing
                     && let Type::Adt(result) = base.ty.get()
@@ -633,10 +855,26 @@ impl<'a> FunctionEmitter<'a> {
                 }
                 self.place(base, false)
             }
+            // The `(&str, &str)` pair from `str::split_once` is a JS array.
+            PlaceKind::Projection(base, Projection::Field(None, index @ (0 | 1)))
+                if !writing
+                    && matches!(base.ty.get(), Type::Adt(pair) if pair.builtin.as_deref() == Some("Tuple"))
+                    && place.ty.get().borrowed_str() =>
+            {
+                Ok(format!("{}[{index}]", self.place(base, false)?))
+            }
             PlaceKind::Projection(base, Projection::Field(None, index)) => {
                 let Type::Adt(adt) = base.ty.get() else {
                     return Err("fields require a named record".into());
                 };
+                if !writing
+                    && self
+                        .module
+                        .tuple_arity(adt)
+                        .is_ok_and(|arity| *index < arity)
+                {
+                    return Ok(format!("{}[{index}]", self.place(base, false)?));
+                }
                 let fields = self.module.fields(adt)?;
                 let field = fields
                     .get(*index)
@@ -659,8 +897,15 @@ impl<'a> FunctionEmitter<'a> {
                 if !(ty.unsigned("U32")
                     || ty.unsigned("Usize")
                     || ty.unsigned("U8")
+                    || ty.i32()
+                    || ty.f64()
                     || ty.boolean()
-                    || matches!(ty, Type::Adt(adt) if self.module.u32_variants(adt).is_ok())
+                    // A JS function reference is immutable, like the fn pointer it lowers.
+                    || matches!(ty, Type::FnPtr(_))
+                    || matches!(ty, Type::Adt(adt) if self.module.u32_variants(adt).is_ok()
+                        || self.module.is_payload_enum(adt)
+                        || (!self.module.bindings.owned_collections && self.module.owned_result(adt)))
+                    || (!self.module.bindings.owned_collections && ty.unit())
                     || (self.module.bindings.owned_collections
                         && matches!(ty, Type::Ref(_, base, Mutability::Shared)
                             if base.get().builtin("Str") || self.module.owned_type(base.get()).is_ok())))
@@ -687,9 +932,12 @@ impl<'a> FunctionEmitter<'a> {
                 let both_u32 = left.ty().unsigned("U32") && right.ty().unsigned("U32");
                 let both_u8 = left.ty().unsigned("U8") && right.ty().unsigned("U8");
                 let both_bool = left.ty().boolean() && right.ty().boolean();
-                if !target.boolean() || !(both_u32 || both_u8 || both_bool) {
+                let both_i32 = left.ty().i32() && right.ty().i32();
+                let both_f64 = left.ty().f64() && right.ty().f64();
+                if !target.boolean() || !(both_u32 || both_u8 || both_bool || both_i32 || both_f64)
+                {
                     return Err(
-                        "equality requires matching u8, u32, or bool operands and a bool result"
+                        "equality requires matching u8, u32, i32, f64 or bool operands and a bool result"
                             .into(),
                     );
                 }
@@ -712,6 +960,44 @@ impl<'a> FunctionEmitter<'a> {
                     self.operand(left)?,
                     self.operand(right)?
                 ))
+            }
+            Rvalue::BinaryOp(
+                op @ (BinaryOp::BitAnd
+                | BinaryOp::BitOr
+                | BinaryOp::BitXor
+                | BinaryOp::Shl(_)
+                | BinaryOp::Shr(_)),
+                left,
+                right,
+            ) => self.bitwise(op, left, right, target),
+            Rvalue::BinaryOp(
+                op @ (BinaryOp::Mul(Overflow::Panic)
+                | BinaryOp::Div(Overflow::Panic)
+                | BinaryOp::Rem(Overflow::Panic)),
+                left,
+                right,
+            ) if target.unsigned("U32")
+                && left.ty().unsigned("U32")
+                && right.ty().unsigned("U32") =>
+            {
+                if self.module.bindings.checked_add_only {
+                    return Err("add-only runtime requested for a non-add scalar operation".into());
+                }
+                let helper = match op {
+                    BinaryOp::Mul(_) => "$u32_mul",
+                    BinaryOp::Div(_) => "$u32_div",
+                    _ => "$u32_rem",
+                };
+                let left = self.operand(left)?;
+                let right = self.operand(right)?;
+                self.emission.helpers.insert(Helper::U32Ops);
+                Ok(format!("{helper}({left}, {right})"))
+            }
+            Rvalue::BinaryOp(op, left, right)
+                if (left.ty().i32() && right.ty().i32())
+                    || (left.ty().f64() && right.ty().f64()) =>
+            {
+                self.signed_or_float(op, left, right, target)
             }
             Rvalue::BinaryOp(op, left, right) => {
                 if !left.ty().unsigned("U32") || !right.ty().unsigned("U32") {
@@ -740,12 +1026,41 @@ impl<'a> FunctionEmitter<'a> {
                 }
                 Ok(format!("{lowered}({left}, {right})"))
             }
-            Rvalue::UnaryOp(UnaryOp::Cast(ty), operand)
-                if (ty.unsigned("Usize") && operand.ty().unsigned("U32"))
-                    || (ty.unsigned("U32")
-                        && (operand.ty().unsigned("U8") || operand.ty().unsigned("U32"))) =>
-            {
+            Rvalue::UnaryOp(UnaryOp::Cast(ty), operand) if identity_cast(ty, operand.ty()) => {
                 self.operand(operand)
+            }
+            Rvalue::UnaryOp(UnaryOp::Cast(Type::FnDefToFnPtr), Operand::Const(constant)) => {
+                self.function_pointer(constant.get())
+            }
+            Rvalue::UnaryOp(UnaryOp::Cast(ty), operand)
+                if converting_cast(ty, operand.ty(), "").is_some() =>
+            {
+                let value = self.operand(operand)?;
+                let (code, helper) =
+                    converting_cast(ty, operand.ty(), &value).ok_or("unsupported cast")?;
+                if let Some(helper) = helper {
+                    self.emission.helpers.insert(helper);
+                }
+                Ok(code)
+            }
+            Rvalue::UnaryOp(UnaryOp::Neg(Overflow::Panic), operand)
+                if target.i32() && operand.ty().i32() =>
+            {
+                self.emission.helpers.insert(Helper::I32Ops);
+                Ok(format!("$i32_checked(0 - {})", self.operand(operand)?))
+            }
+            Rvalue::UnaryOp(UnaryOp::Neg(Overflow::Wrap), operand)
+                if target.f64() && operand.ty().f64() =>
+            {
+                Ok(format!("(-{})", self.operand(operand)?))
+            }
+            Rvalue::UnaryOp(UnaryOp::Not, operand)
+                if target.unsigned("U32") && operand.ty().unsigned("U32") =>
+            {
+                Ok(format!("(~{} >>> 0)", self.operand(operand)?))
+            }
+            Rvalue::UnaryOp(UnaryOp::Not, operand) if target.i32() && operand.ty().i32() => {
+                Ok(format!("(~{})", self.operand(operand)?))
             }
             Rvalue::UnaryOp(UnaryOp::Not, operand)
                 if self.module.bindings.owned_collections
@@ -766,7 +1081,13 @@ impl<'a> FunctionEmitter<'a> {
                     let ty = base.get();
                     if matches!(borrow.kind, BorrowKind::Shared)
                         && *mutability == Mutability::Shared
-                        && (ty.builtin("Str") || matches!(ty, Type::Array(..)))
+                        && (ty.builtin("Str")
+                            || matches!(ty, Type::Array(..))
+                            || matches!(ty, Type::Adt(adt) if module.is_payload_enum(adt))
+                            // A shared borrow freezes its place, so the value stands in for it.
+                            || ((ty.unsigned("U32") || ty.boolean())
+                                && matches!(&borrow.place.kind, PlaceKind::Projection(base, Projection::Field(Some(_), _))
+                                    if matches!(base.ty.get(), Type::Adt(adt) if module.is_payload_enum(adt)))))
                     {
                         return self.place(&borrow.place, false);
                     }
@@ -789,10 +1110,17 @@ impl<'a> FunctionEmitter<'a> {
                     {
                         return self.place(&borrow.place, false);
                     }
-                    if matches!(borrow.kind, BorrowKind::Mut | BorrowKind::TwoPhaseMut)
+                    // A shared borrow of a local record passes the JS object: the
+                    // accepted record fields have no interior mutability, so the
+                    // callee cannot observe or cause a write through it.
+                    let shared = matches!(borrow.kind, BorrowKind::Shared)
+                        && *mutability == Mutability::Shared;
+                    if (matches!(borrow.kind, BorrowKind::Mut | BorrowKind::TwoPhaseMut)
                         && *mutability == Mutability::Mut
+                        || shared)
                         && let Type::Adt(adt) = ty
-                        && matches!(borrow.place.kind, PlaceKind::Local(_))
+                        && (matches!(borrow.place.kind, PlaceKind::Local(_))
+                            || shared && borrowed_local(&borrow.place).is_some())
                     {
                         module.fields(adt)?;
                         return self.place(&borrow.place, false);
@@ -803,6 +1131,28 @@ impl<'a> FunctionEmitter<'a> {
             Rvalue::Aggregate(shape, operands) => {
                 let values = self.operands(operands)?;
                 match shape {
+                    Aggregate::Adt(adt, Some(variant), None) if module.owned_result(adt) => {
+                        if !matches!(target, Type::Adt(target) if target == adt) {
+                            return Err("invalid Result constructor".into());
+                        }
+                        let key = match *variant {
+                            try_from::OK_TAG => owned::OK_KEY,
+                            try_from::ERR_TAG => owned::ERR_KEY,
+                            _ => return Err("invalid Result variant".into()),
+                        };
+                        let ([operand], [value]) = (operands.as_slice(), values.as_slice()) else {
+                            return Err("a Result variant has one payload".into());
+                        };
+                        let value = if operand.ty().unit() {
+                            "undefined"
+                        } else {
+                            value
+                        };
+                        Ok(format!("{{ {key}: {value} }}"))
+                    }
+                    Aggregate::Adt(adt, Some(variant), None) if module.is_payload_enum(adt) => {
+                        self.enum_value(adt, *variant, target, operands, &values)
+                    }
                     Aggregate::Adt(adt, Some(variant), None) if module.is_result(adt) => {
                         self.enum_result(adt, *variant, target, operands, &values)
                     }
@@ -837,6 +1187,12 @@ impl<'a> FunctionEmitter<'a> {
                         {
                             return Ok("undefined".into());
                         }
+                        if module
+                            .tuple_arity(adt)
+                            .is_ok_and(|arity| arity == values.len())
+                        {
+                            return Ok(format!("[{}]", values.join(", ")));
+                        }
                         let fields = module.fields(adt)?;
                         if fields.len() != values.len() {
                             return Err("record field count mismatch".into());
@@ -855,9 +1211,126 @@ impl<'a> FunctionEmitter<'a> {
         }
     }
 
+    /// `i32` arithmetic panics on overflow, division by zero and `MIN / -1`,
+    /// as Rust does with overflow checks on. `f64` arithmetic and comparison
+    /// are IEEE 754 in both languages, so they lower to the operators.
+    fn signed_or_float(
+        &mut self,
+        op: &BinaryOp,
+        left: &Operand,
+        right: &Operand,
+        target: &Type,
+    ) -> Result<String> {
+        let float = left.ty().f64();
+        let a = self.operand(left)?;
+        let b = self.operand(right)?;
+        let compare = |operator: &str| Ok(format!("({a} {operator} {b})"));
+        if matches!(
+            op,
+            BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Le | BinaryOp::Ge
+        ) {
+            if !target.boolean() {
+                return Err("comparisons must produce bool".into());
+            }
+            return match op {
+                BinaryOp::Lt => compare("<"),
+                BinaryOp::Gt => compare(">"),
+                BinaryOp::Le => compare("<="),
+                _ => compare(">="),
+            };
+        }
+        if float {
+            if !target.f64() {
+                return Err("f64 arithmetic must produce f64".into());
+            }
+            let operator = match op {
+                BinaryOp::Add(Overflow::Wrap) => "+",
+                BinaryOp::Sub(Overflow::Wrap) => "-",
+                BinaryOp::Mul(Overflow::Wrap) => "*",
+                BinaryOp::Div(Overflow::Ub) => "/",
+                BinaryOp::Rem(Overflow::Ub) => "%",
+                _ => return Err("unsupported f64 operation".into()),
+            };
+            return compare(operator);
+        }
+        if !target.i32() {
+            return Err("i32 arithmetic must produce i32".into());
+        }
+        self.emission.helpers.insert(Helper::I32Ops);
+        Ok(match op {
+            BinaryOp::Add(Overflow::Panic) => format!("$i32_checked({a} + {b})"),
+            BinaryOp::Sub(Overflow::Panic) => format!("$i32_checked({a} - {b})"),
+            BinaryOp::Mul(Overflow::Panic) => format!("$i32_checked({a} * {b})"),
+            BinaryOp::Div(Overflow::Panic) => format!("$i32_div({a}, {b})"),
+            BinaryOp::Rem(Overflow::Panic) => format!("$i32_rem({a}, {b})"),
+            _ => return Err("unsupported i32 operation".into()),
+        })
+    }
+
+    /// Bitwise operators and shifts on `u32` and `i32`. JavaScript's bitwise
+    /// operators work on 32-bit two's complement, so `u32` results are
+    /// reinterpreted with `>>> 0` and `i32` results are already exact (they
+    /// are never `-0`). A shift amount must be below the bit width, or Rust
+    /// panics with overflow checks on; `$shift` checks it before JavaScript
+    /// would mask it to its low five bits.
+    fn bitwise(
+        &mut self,
+        op: &BinaryOp,
+        left: &Operand,
+        right: &Operand,
+        target: &Type,
+    ) -> Result<String> {
+        if self.module.bindings.checked_add_only {
+            return Err("add-only runtime requested for a non-add scalar operation".into());
+        }
+        let unsigned = left.ty().unsigned("U32");
+        if !(unsigned && target.unsigned("U32") || left.ty().i32() && target.i32()) {
+            return Err("bitwise operations require u32 or i32 operands".into());
+        }
+        let a = self.operand(left)?;
+        let b = self.operand(right)?;
+        let shift = |helpers: &mut BTreeSet<Helper>, operator: &str| {
+            helpers.insert(Helper::Shift);
+            format!("({a} {operator} $shift({b}))")
+        };
+        let code = match op {
+            BinaryOp::Shl(Overflow::Panic) | BinaryOp::Shr(Overflow::Panic) => {
+                if !right.ty().unsigned("U32") && !right.ty().i32() {
+                    return Err("shift amounts must be u32 or i32".into());
+                }
+                let operator = match (op, unsigned) {
+                    (BinaryOp::Shl(_), _) => "<<",
+                    (_, true) => ">>>",
+                    (_, false) => ">>",
+                };
+                shift(&mut self.emission.helpers, operator)
+            }
+            BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => {
+                if unsigned != right.ty().unsigned("U32") || !unsigned && !right.ty().i32() {
+                    return Err("bitwise operands must have the same type".into());
+                }
+                let operator = match op {
+                    BinaryOp::BitAnd => "&",
+                    BinaryOp::BitOr => "|",
+                    _ => "^",
+                };
+                format!("({a} {operator} {b})")
+            }
+            _ => return Err("unsupported shift".into()),
+        };
+        Ok(if unsigned && !matches!(op, BinaryOp::Shr(_)) {
+            format!("({code} >>> 0)")
+        } else {
+            code
+        })
+    }
+
     fn host_contract(&self, ty: &Type) -> Result<String> {
         if ty.unit() {
             return Ok("unit".into());
+        }
+        if let Type::FnPtr(binder) = ty {
+            return self.module.callback_contract(&binder.skip_binder);
         }
         if matches!(ty, Type::Ref(_, _, Mutability::Mut)) {
             return Err("mutable references cannot cross the checked host boundary".into());
@@ -950,6 +1423,9 @@ impl<'a> FunctionEmitter<'a> {
         {
             return Ok(code);
         }
+        if let Some(code) = self.try_call(meta, name, call, &args, destination)? {
+            return Ok(code);
+        }
         match (meta.name.as_slice(), name, call.args.as_slice()) {
             ([root, slice, PathPart::Other(_), _], "len", [receiver])
                 if root.ident() == Some("core")
@@ -1008,8 +1484,17 @@ impl<'a> FunctionEmitter<'a> {
                 if self.module.is_option(adt) {
                     return self.option_switch(switch, depth, lines);
                 }
+                if self.module.owned_result(adt) {
+                    return self.owned_result_switch(switch, place, adt, depth, lines);
+                }
+                if self.module.try_flow(adt) {
+                    return self.flow_switch(switch, place, adt, depth, lines);
+                }
                 if self.module.is_result(adt) {
                     return self.result_switch(switch, place, adt, depth, lines);
+                }
+                if self.module.is_payload_enum(adt) {
+                    return self.payload_enum_switch(switch, place, adt, depth, lines);
                 }
                 return self.enum_switch(switch, place, adt, depth, lines);
             }
@@ -1062,17 +1547,24 @@ impl<'a> FunctionEmitter<'a> {
             "U32"
         } else if condition.ty().unsigned("U8") {
             "U8"
+        } else if condition.ty().i32() {
+            "I32"
         } else {
-            return Err("only bool, u8 and u32 switches are supported".into());
+            return Err("only bool, u8, u32 and i32 switches are supported".into());
         };
 
         let mut labels = vec![Vec::new(); switch.branches.len()];
         let mut seen = BTreeSet::new();
         for (label, branch) in &switch.data.branches {
             let label = label.get();
-            if !label.ty.get().unsigned(width)
-                || !matches!(&label.kind, ConstantKind::Integer(IntegerConstant::Unsigned(kind, _)) if kind == width)
-            {
+            let matches_width = if width == "I32" {
+                label.ty.get().i32()
+                    && matches!(&label.kind, ConstantKind::Integer(IntegerConstant::Signed(kind, _)) if kind == width)
+            } else {
+                label.ty.get().unsigned(width)
+                    && matches!(&label.kind, ConstantKind::Integer(IntegerConstant::Unsigned(kind, _)) if kind == width)
+            };
+            if !matches_width {
                 return Err("integer switch labels must match the scrutinee width".into());
             }
             let label = constant(label)?;
@@ -1665,7 +2157,9 @@ impl<'a> FunctionEmitter<'a> {
         Ok(())
     }
 
-    fn emit(&mut self, export: Option<&str>) -> Result<(String, Option<String>)> {
+    /// Emit the function. An export, or a callback the host can call,
+    /// checks its arguments on entry.
+    fn emit(&mut self, export: Option<&str>, callback: bool) -> Result<(String, Option<String>)> {
         let Body::Structured(body) = decode(&self.decl.body)? else {
             return Err("only functions with structured LLBC bodies are supported".into());
         };
@@ -1701,7 +2195,7 @@ impl<'a> FunctionEmitter<'a> {
             self.module.function_name(self.decl)?,
             args.join(", ")
         )];
-        let typing = if let Some(export) = export {
+        let typing = if export.is_some() || callback {
             let mut params = Vec::new();
             for (index, arg) in args.iter().enumerate() {
                 let local = lookup(&by_index, index + 1, "parameter")?;
@@ -1733,11 +2227,25 @@ impl<'a> FunctionEmitter<'a> {
                     params.push(format!("{arg}: {}", ty.typescript()));
                     continue;
                 }
-                let (ty, validator, helper) = match local.ty.get().public_type() {
-                    Some("number") => ("number", "$u32", Helper::U32),
-                    Some("boolean") => ("boolean", "$bool", Helper::Bool),
-                    _ if local.ty.get().borrowed_bytes() => ("Uint8Array", "$bytes", Helper::Bytes),
-                    _ => return Err("public inputs must be u32 or bool".into()),
+                if let Type::Adt(adt) = local.ty.get()
+                    && self.module.is_payload_enum(adt)
+                {
+                    let guard = self.enum_guard(adt)?;
+                    lines.push(format!(
+                        "  if (!{guard}({arg})) throw new TypeError(\"Invalid Rust value\");"
+                    ));
+                    params.push(format!(
+                        "{}: {}",
+                        identifier(local.name.as_deref().unwrap_or(arg))?,
+                        self.module.enum_typescript(adt)?
+                    ));
+                    continue;
+                }
+                let ty = local.ty.get();
+                let (ty, validator, helper) = match (ty.public_type(), ty.scalar_guard()) {
+                    (Some(public), Some((validator, helper))) => (public, validator, helper),
+                    _ if ty.borrowed_bytes() => ("Uint8Array", "$bytes", Helper::Bytes),
+                    _ => return Err("public inputs must be u32, i32, f64 or bool".into()),
                 };
                 self.emission.helpers.insert(helper);
                 lines.push(format!("  {validator}({arg});"));
@@ -1752,31 +2260,17 @@ impl<'a> FunctionEmitter<'a> {
             } else if self.module.bindings.owned_collections {
                 self.module.owned_type(ret)?.typescript()
             } else if let Type::Adt(adt) = ret {
-                let fields = self.module.fields(adt)?;
-                let record = lookup(&self.module.records, adt.id, "record")?;
-                let RecordKind::Struct(shape) = decode(&record.kind)?;
-                let entries = fields
-                    .iter()
-                    .zip(&shape)
-                    .map(|(name, field)| {
-                        format!(
-                            "{name}: {}",
-                            if field.ty.get().boolean() {
-                                "boolean"
-                            } else {
-                                "number"
-                            }
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                format!("{{ {} }}", entries.join("; "))
+                if self.module.is_payload_enum(adt) {
+                    self.module.enum_typescript(adt)?
+                } else if self.module.owned_result(adt) {
+                    self.module.result_typescript(adt)?
+                } else {
+                    self.module.record_typescript(adt)?
+                }
             } else {
                 return Err("unsupported public result".into());
             };
-            Some(format!(
-                "export function {export}({}): {ret};",
-                params.join(", ")
-            ))
+            export.map(|export| format!("export function {export}({}): {ret};", params.join(", ")))
         } else {
             None
         };

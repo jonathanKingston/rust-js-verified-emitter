@@ -1,6 +1,7 @@
 //! Typed Core → restricted builders → Oxc backend, still opt-in.
 //! Complete units include checked primitive public boundaries; standalone
 //! private kernels require their caller to supply admission.
+mod arrays;
 mod byte_bounds;
 mod host_imports;
 pub use host_imports::{CheckedWireImport, HostImport, WireFieldTarget};
@@ -8,8 +9,8 @@ mod record_storage;
 mod unsigned;
 
 use core_ir::{
-    Arithmetic, BlockId, EnumLayout, HostCapabilityId, Operation, Overflow, RecordLayout,
-    Terminator, Type, UInt, ValidatedFunction, Value, ValueId, VectorElement,
+    Arithmetic, BlockId, EnumLayout, HostCapabilityId, Operation, OptionPayload, Overflow,
+    RecordLayout, Terminator, Type, UInt, ValidatedFunction, Value, ValueId, VectorElement,
 };
 use js_tooling::{Binary, BuildError, Expr, GeneratedModule, ModuleBuilder, Stmt, Symbol};
 use std::{collections::BTreeMap, fmt};
@@ -153,7 +154,8 @@ pub struct PrivateScalarModule {
     pub module: GeneratedModule,
     pub entry_name: String,
 }
-/// Unsigned/Boolean/Unit control; callers supply the canonical private boundary.
+/// Unsigned/Boolean/Unit and flat immutable-array control; callers supply the
+/// canonical private boundary, including exact dense private array shapes.
 pub fn lower_scalar_private(
     function: &ValidatedFunction,
 ) -> Result<PrivateScalarModule, LoweringError> {
@@ -215,15 +217,16 @@ fn scalar_into(
                 | Type::ByteSlice
                 | Type::Str
                 | Type::String
-                | Type::OptionalU32
                 | Type::Vector(
                     VectorElement::Bool | VectorElement::UInt(_) | VectorElement::String
                 )
         ) || matches!(t, Type::Record(id) | Type::OptionalRecord(id) | Type::Vector(VectorElement::Record(id)) if id.0 < records.len())
             || matches!(t, Type::RecordRef {record,..} if copies.is_some() && record.0 < records.len())
             || matches!(t, Type::Enum(id) if id.0 < enums.len())
+            || matches!(t, Type::Option(payload) if option_payload(payload, records.len(), enums.len()))
             || (host_symbols.wire
                 && matches!(t, Type::WireRecord(id) | Type::OptionalWireRecord(id) | Type::WireVector(id) if id.0 < records.len()))
+            || arrays::accepted(t)
     };
     if !accepted(ir.result) || ir.parameters.iter().any(|t| !accepted(*t)) {
         return Err(LoweringError::UnsupportedSignature);
@@ -231,12 +234,35 @@ fn scalar_into(
     let mut add = false;
     let mut sub = false;
     let mut casts = std::collections::BTreeSet::new();
+    let mut array_copies = std::collections::BTreeSet::new();
     for (index, b) in ir.blocks.iter().enumerate() {
         if b.parameters.iter().any(|(_, ty)| !accepted(*ty)) {
             return Err(LoweringError::UnsupportedSignature);
         }
         for i in &b.instructions {
+            // Inspect every result, including unused instructions and dead blocks.
+            if !accepted(
+                function
+                    .value_type(BlockId(index), i.result)
+                    .expect("validated result fact"),
+            ) {
+                return Err(LoweringError::UnsupportedOperation(i.result));
+            }
             match i.operation {
+                Operation::Array { .. } => {}
+                Operation::ArrayLength(array)
+                | Operation::ArrayGet { array, .. }
+                | Operation::ArraySetCopy { array, .. } => {
+                    let ty = function
+                        .value_type(BlockId(index), array)
+                        .expect("validated array fact");
+                    if !arrays::accepted(ty) {
+                        return Err(LoweringError::UnsupportedOperation(i.result));
+                    }
+                    if matches!(i.operation, Operation::ArraySetCopy { .. }) {
+                        array_copies.insert(arrays::length(ty));
+                    }
+                }
                 Operation::Record { record, .. } if record.0 < records.len() => {}
                 Operation::RecordField { .. } | Operation::RecordUpdate { .. }
                     if !records.is_empty() => {}
@@ -263,9 +289,9 @@ fn scalar_into(
                 Operation::VectorEmpty(element) if accepted(Type::Vector(element)) => {}
                 Operation::OptionalRecordNone(record) if accepted(Type::OptionalRecord(record)) => {
                 }
-                Operation::OptionalRecordSome(_)
-                | Operation::OptionalU32None
-                | Operation::OptionalU32Some(_) => {}
+                Operation::OptionalRecordSome(_) => {}
+                Operation::OptionNone(payload) if accepted(Type::Option(payload)) => {}
+                Operation::OptionSome(_) => {}
                 Operation::WireVectorLength(_) | Operation::WireVectorIndex { .. }
                     if host_symbols.wire => {}
                 Operation::VectorLength(_)
@@ -273,16 +299,16 @@ fn scalar_into(
                 | Operation::ByteSliceGet { .. }
                 | Operation::StringFromStr(_)
                 | Operation::StringAsStr(_) => {}
+                // Validated text equality is content equality; JS `===` on
+                // well-formed strings agrees with Rust's UTF-8 `==`.
                 Operation::Compare { ty, .. }
                     if accepted(ty)
                         && !matches!(
                             ty,
                             Type::ByteSlice
-                                | Type::Str
-                                | Type::String
                                 | Type::Vector(_)
                                 | Type::OptionalRecord(_)
-                                | Type::OptionalU32
+                                | Type::Option(_)
                                 | Type::Enum(_)
                                 | Type::RecordRef { .. }
                         ) => {}
@@ -363,6 +389,12 @@ fn scalar_into(
         decls.push(unsigned::cast_helper(m, &symbol, kind)?);
         cast_helpers.insert(kind, symbol);
     }
+    let mut array_helpers = BTreeMap::new();
+    for length in array_copies {
+        let symbol = m.symbol("copyArray")?;
+        decls.push(arrays::copy_helper(m, &symbol, length)?);
+        array_helpers.insert(length, symbol);
+    }
     // Keep the established forward-only output byte stable. Functions with a
     // backward edge use a local dispatch loop, never recursive block calls.
     let cyclic = ir.blocks.iter().enumerate().any(|(index, block)| {
@@ -430,6 +462,13 @@ fn scalar_into(
                 };
                 &records[id.0]
             };
+            let array_length = |value| {
+                arrays::length(
+                    function
+                        .value_type(BlockId(index), value)
+                        .expect("validated array fact"),
+                )
+            };
             let expr = match i.operation {
                 ref op if record_storage::is_operation(op) => record_storage::lower(
                     op,
@@ -440,6 +479,47 @@ fn scalar_into(
                     copies.expect("storage admitted only in closed units"),
                     &mut body,
                 )?,
+                Operation::Array { ref values, .. } => {
+                    Expr::record(values.iter().map(|v| Expr::local(&vars[v])).collect())
+                }
+                Operation::ArrayLength(array) => Expr::number(u64::from(array_length(array)))?,
+                Operation::ArrayGet { array, index } => {
+                    let token = m.numeric_index("index")?;
+                    body.push(Stmt::checked_index(
+                        &token,
+                        Expr::local(&vars[&index]),
+                        array_length(array),
+                    ));
+                    Expr::indexed_read(&vars[&array], &token)
+                }
+                Operation::ArraySetCopy {
+                    array,
+                    index,
+                    value,
+                } => {
+                    let length = array_length(array);
+                    let token = m.numeric_index("index")?;
+                    // The bounds trap must precede copying/allocation, even for an unused result.
+                    body.push(Stmt::checked_index(
+                        &token,
+                        Expr::local(&vars[&index]),
+                        length,
+                    ));
+                    let fresh = m.symbol("arrayCopy")?;
+                    body.push(Stmt::constant(
+                        &fresh,
+                        Expr::call(
+                            Expr::local(&array_helpers[&length]),
+                            vec![Expr::local(&vars[&array])],
+                        ),
+                    ));
+                    body.push(Stmt::indexed_write(
+                        &fresh,
+                        &token,
+                        Expr::local(&vars[&value]),
+                    ));
+                    Expr::local(&fresh)
+                }
                 Operation::Record { ref fields, .. } => {
                     Expr::record(fields.iter().map(|v| Expr::local(&vars[v])).collect())
                 }
@@ -494,11 +574,15 @@ fn scalar_into(
                 }
                 Operation::EnumDiscriminant(value) => Expr::local(&vars[&value]),
                 Operation::VectorEmpty(_) => Expr::record(vec![]),
-                // The private absence sentinel is disjoint from dense
-                // records and u32 Numbers, with no global lookup.
-                Operation::OptionalRecordNone(_) | Operation::OptionalU32None => Expr::unit(),
-                Operation::OptionalRecordSome(value) | Operation::OptionalU32Some(value) => {
-                    Expr::local(&vars[&value])
+                // A private record is always a dense array. `void 0` is
+                // disjoint from that representation and requires no global.
+                Operation::OptionalRecordNone(_) => Expr::unit(),
+                Operation::OptionalRecordSome(value) => Expr::local(&vars[&value]),
+                // The default emitter's Option layout: exact null, or a fresh
+                // wrapper whose own `value` is the payload.
+                Operation::OptionNone(_) => Expr::null(),
+                Operation::OptionSome(value) => {
+                    Expr::object(vec![("value".into(), Expr::local(&vars[&value]))])?
                 }
                 Operation::Literal(Value::Unit) => Expr::unit(),
                 Operation::Literal(Value::UInt { value, .. }) => unsigned::literal(value)?,
@@ -585,7 +669,7 @@ fn scalar_into(
                 .map(|value| {
                     if matches!(
                         function.value_type(BlockId(index), value),
-                        Some(Type::OptionalWireRecord(_))
+                        Some(Type::OptionalWireRecord(_) | Type::Option(_))
                     ) {
                         // Only the selected Some edge projects the checked wrapper.
                         let field = m.admit_schema_field("value");
@@ -609,7 +693,7 @@ fn scalar_into(
                 Expr::local(&vars[&option]),
                 if matches!(
                     function.value_type(BlockId(index), option),
-                    Some(Type::OptionalWireRecord(_))
+                    Some(Type::OptionalWireRecord(_) | Type::Option(_))
                 ) {
                     Expr::null()
                 } else {
@@ -691,6 +775,19 @@ fn scalar_into(
     }
 }
 
+/// Option payloads with a JS representation here. Nominal IDs must exist.
+fn option_payload(payload: OptionPayload, records: usize, enums: usize) -> bool {
+    match payload {
+        OptionPayload::Record(id) => id.0 < records,
+        OptionPayload::Enum(id) => id.0 < enums,
+        OptionPayload::Unit
+        | OptionPayload::Bool
+        | OptionPayload::UInt(_)
+        | OptionPayload::Str
+        | OptionPayload::String => true,
+    }
+}
+
 // Validated private values only: primitive/enum representations are already
 // canonical. This is output conversion, never public-input admission.
 fn return_expression(
@@ -698,9 +795,17 @@ fn return_expression(
     value: Expr,
     records: &[Symbol],
     vectors: &[(VectorElement, Symbol)],
+    options: &[(OptionPayload, Symbol)],
 ) -> Expr {
     let converter = match ty {
         Type::Record(id) => Some(&records[id.0]),
+        Type::Option(payload) => Some(
+            &options
+                .iter()
+                .find(|(kind, _)| *kind == payload)
+                .expect("collected option return codec")
+                .1,
+        ),
         Type::Vector(element) => Some(
             &vectors
                 .iter()
@@ -779,6 +884,18 @@ fn lower_with_targets(
                         .any(|i| record_storage::is_operation(&i.operation))
             })
     });
+    // Private arrays have no public boundary or declaration policy in this stage.
+    for export in unit.exports() {
+        let ir = unit.functions()[export.function.0].ir();
+        if matches!(ir.result, Type::Array { .. })
+            || ir
+                .parameters
+                .iter()
+                .any(|ty| matches!(ty, Type::Array { .. }))
+        {
+            return Err(LoweringError::UnsupportedSignature);
+        }
+    }
     let mut m = ModuleBuilder::new();
     let host_symbols = host_imports::bind(&mut m, unit, imports, wire_imports, fields, wire)?;
     let mut decls = vec![];
@@ -821,14 +938,11 @@ fn lower_with_targets(
     let accepted = |ty: Type| {
         matches!(
             ty,
-            Type::Unit
-                | Type::Bool
-                | Type::UInt(_)
-                | Type::String
-                | Type::Vector(_)
-                | Type::OptionalU32
+            Type::Unit | Type::Bool | Type::UInt(_) | Type::String | Type::Vector(_)
         ) || matches!(ty,Type::Record(id) if id.0<unit.records().len())
             || matches!(ty,Type::Enum(id) if id.0<unit.enums().len())
+            || matches!(ty, Type::Option(payload) if payload != OptionPayload::Str
+                && option_payload(payload, unit.records().len(), unit.enums().len()))
     };
     if unit
         .records()
@@ -863,32 +977,27 @@ fn lower_with_targets(
         .into_iter()
         .map(|element| Ok((element, m.symbol("vectorArray")?)))
         .collect::<Result<Vec<_>, BuildError>>()?;
-    // The private carrier is undefined or a u32 Number. Emit a fresh object
-    // for each present field, keeping zero distinct from undefined.
-    let optional_u32 = if unit.records().iter().any(|record| {
-        record
-            .fields
-            .iter()
-            .any(|field| field.ty == Type::OptionalU32)
-    }) {
-        let converter = m.symbol("optionalU32Object")?;
-        let argument = m.symbol("value")?;
-        let absent = Expr::binary(Binary::Equal, Expr::local(&argument), Expr::unit());
-        decls.push(Stmt::function(
-            &converter,
-            vec![argument.clone()],
-            vec![
-                Stmt::if_else(absent, vec![Stmt::return_(Expr::null())], vec![]),
-                Stmt::return_(Expr::object(vec![(
-                    "value".into(),
-                    Expr::local(&argument),
-                )])?),
-            ],
-        ));
-        Some(converter)
-    } else {
-        None
-    };
+    let mut option_types = vec![];
+    for ty in unit
+        .records()
+        .iter()
+        .flat_map(|record| record.fields.iter().map(|field| field.ty))
+        .chain(
+            unit.exports()
+                .iter()
+                .map(|export| unit.functions()[export.function.0].ir().result),
+        )
+    {
+        if let Type::Option(payload) = ty
+            && !option_types.contains(&payload)
+        {
+            option_types.push(payload);
+        }
+    }
+    let option_codecs = option_types
+        .into_iter()
+        .map(|payload| Ok((payload, m.symbol("optionObject")?)))
+        .collect::<Result<Vec<_>, BuildError>>()?;
     for (index, layout) in unit.records().iter().enumerate() {
         let argument = m.symbol("record")?;
         let fields = layout
@@ -897,12 +1006,8 @@ fn lower_with_targets(
             .enumerate()
             .map(|(field, shape)| {
                 let read = Expr::record_field(Expr::local(&argument), field)?;
-                let value = if shape.ty == Type::OptionalU32 {
-                    let converter = optional_u32.as_ref().expect("collected optional u32 codec");
-                    Expr::call(Expr::local(converter), vec![read])
-                } else {
-                    return_expression(shape.ty, read, &conversions, &vector_codecs)
-                };
+                let value =
+                    return_expression(shape.ty, read, &conversions, &vector_codecs, &option_codecs);
                 Ok((shape.name.clone(), value))
             })
             .collect::<Result<Vec<_>, BuildError>>()?;
@@ -921,6 +1026,7 @@ fn lower_with_targets(
             Expr::indexed_read(&input, &index),
             &conversions,
             &vector_codecs,
+            &option_codecs,
         );
         decls.push(Stmt::function(
             converter,
@@ -933,6 +1039,31 @@ fn lower_with_targets(
                     vec![Stmt::indexed_write(&output, &index, value)],
                 ),
                 Stmt::return_(Expr::local(&output)),
+            ],
+        ));
+    }
+    // Every public Option is a fresh `null | { value }`, never a private
+    // wrapper that Core or record storage may still hold.
+    for (payload, converter) in &option_codecs {
+        let input = m.symbol("option")?;
+        let field = m.admit_schema_field("value");
+        let value = return_expression(
+            payload.ty(),
+            Expr::schema_field_read(&input, &field),
+            &conversions,
+            &vector_codecs,
+            &option_codecs,
+        );
+        decls.push(Stmt::function(
+            converter,
+            vec![input.clone()],
+            vec![
+                Stmt::if_else(
+                    Expr::is_null(&input),
+                    vec![Stmt::return_(Expr::null())],
+                    vec![],
+                ),
+                Stmt::return_(Expr::object(vec![("value".into(), value)])?),
             ],
         ));
     }
@@ -982,7 +1113,10 @@ fn lower_with_targets(
         let ir = unit.functions()[export.function.0].ir();
         if matches!(
             ir.result,
-            Type::ByteSlice | Type::Str | Type::OptionalRecord(_) | Type::OptionalU32
+            Type::ByteSlice
+                | Type::Str
+                | Type::OptionalRecord(_)
+                | Type::Option(OptionPayload::Str)
         ) {
             return Err(LoweringError::UnsupportedSignature);
         }
@@ -1025,7 +1159,13 @@ fn lower_with_targets(
             params.push(p);
         }
         let result = Expr::call(Expr::local(&entries[export.function.0]), arguments);
-        let result = return_expression(ir.result, result, &conversions, &vector_codecs);
+        let result = return_expression(
+            ir.result,
+            result,
+            &conversions,
+            &vector_codecs,
+            &option_codecs,
+        );
         body.push(Stmt::return_(result));
         decls.push(Stmt::function(&entry, params, body));
         exports.push((export.name.clone(), entry));

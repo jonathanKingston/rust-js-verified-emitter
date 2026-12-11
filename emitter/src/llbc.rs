@@ -136,6 +136,11 @@ impl PathPart {
         }
     }
 
+    /// A closure, or the function Charon derives from one.
+    pub fn closure(&self) -> bool {
+        matches!(self, Self::Builtin { builtin: (name, _) } if name == "Closure")
+    }
+
     pub fn drop_glue(&self) -> bool {
         matches!(self, Self::Builtin { builtin: (name, _) } if name == "DropGlue")
     }
@@ -204,7 +209,9 @@ pub(crate) fn u32_enum_variants(
     let mut tags = BTreeSet::new();
     let mut result = BTreeMap::new();
     for variant in variants {
-        let IntegerConstant::Unsigned(width, value) = &variant.discriminant;
+        let IntegerConstant::Unsigned(width, value) = &variant.discriminant else {
+            return Err(unsupported.into());
+        };
         if !variant.fields.is_empty() || width != "U32" {
             return Err(unsupported.into());
         }
@@ -293,13 +300,35 @@ pub enum Type {
     Ref(Value, Box<Untagged<Type>>, Mutability),
     Array(Box<Untagged<Type>>, IgnoredAny, IgnoredAny),
     Slice(Box<Untagged<Type>>, Option<IgnoredAny>),
+    /// A function pointer such as `fn(&mut App, Event)`.
+    FnPtr(Box<FnPtrBinder>),
+    /// The zero-sized type of a named function, before it is reified.
+    FnDef(IgnoredAny),
+    /// Not a type: Charon's `Cast` payload for reifying a named function to a
+    /// function pointer. It shares this enum with the scalar cast targets.
+    FnDefToFnPtr,
     #[serde(other)]
     Unsupported,
 }
 
 #[derive(Deserialize)]
+pub struct FnPtrBinder {
+    pub skip_binder: FnPtrSignature,
+}
+
+#[derive(Deserialize)]
+pub struct FnPtrSignature {
+    pub is_unsafe: bool,
+    pub is_variadic: bool,
+    pub abi: String,
+    pub inputs: Vec<Untagged<Type>>,
+    pub output: Untagged<Type>,
+}
+
+#[derive(Deserialize)]
 pub enum Scalar {
     Integer(IntegerType),
+    Float(String),
     Bool,
     #[serde(other)]
     Unsupported,
@@ -308,7 +337,7 @@ pub enum Scalar {
 #[derive(Deserialize)]
 pub enum IntegerType {
     Unsigned(String),
-    Signed(Value),
+    Signed(String),
     #[serde(other)]
     Unsupported,
 }
@@ -443,14 +472,25 @@ pub struct Constant {
 #[derive(Deserialize)]
 pub enum ConstantKind {
     Integer(IntegerConstant),
+    Float(FloatConstant),
     Bool(bool),
     Str(String),
     Discriminant(Adt, Id),
+    /// A named function, reified by a following `FnDefToFnPtr` cast.
+    FnDef(FunctionRef),
+}
+
+/// A float literal. `bits` is the exact IEEE 754 encoding.
+#[derive(Deserialize)]
+pub struct FloatConstant {
+    pub bits: String,
+    pub ty: String,
 }
 
 #[derive(Deserialize)]
 pub enum IntegerConstant {
     Unsigned(String, String),
+    Signed(String, String),
 }
 
 #[derive(Deserialize)]
@@ -473,12 +513,24 @@ pub enum BinaryOp {
     Ge,
     Add(Overflow),
     Sub(Overflow),
-    Rem(IgnoredAny),
+    Mul(Overflow),
+    Div(Overflow),
+    Rem(Overflow),
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl(Overflow),
+    Shr(Overflow),
 }
 
 #[derive(Deserialize)]
 pub enum Overflow {
     Panic,
+    /// Float arithmetic, which never panics.
+    Wrap,
+    /// Float division and remainder.
+    #[serde(rename = "UB")]
+    Ub,
     #[serde(other)]
     Unsupported,
 }
@@ -487,6 +539,7 @@ pub enum Overflow {
 pub enum UnaryOp {
     Cast(Type),
     Not,
+    Neg(Overflow),
 }
 
 #[derive(Deserialize)]
@@ -587,4 +640,9 @@ pub struct Bindings {
     pub host_signatures: BTreeMap<String, (Vec<String>, String)>,
     #[serde(default)]
     pub export_only: Option<Vec<String>>,
+    /// The export whose result is the state every host callback receives as
+    /// its `&mut` first argument. Function pointers cross the checked host
+    /// boundary only when this is set.
+    #[serde(default)]
+    pub callback_state: Option<String>,
 }

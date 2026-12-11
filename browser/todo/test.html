@@ -3,9 +3,10 @@
 <title>TodoMVC browser verification</title>
 <p id="result">WAITING</p>
 <script type="module">
-import { mount, on_event, unmount } from "../../dist/todo-dom.mjs";
-import { dom_listen, dom_query, dom_value, start } from "../../dist/dom-checked.mjs";
+import { mount, unmount } from "../../dist/todo-dom.mjs";
+import * as dom from "../../dist/dom-checked.mjs";
 import { checkDomListenerLifetime } from "../../tools/dom_listener_lifetime_checks.mjs";
+const { dom_query, dom_text, dom_value, start } = dom;
 
 const result = document.querySelector("#result");
 const storageKey = "todos-rust-llbc";
@@ -13,6 +14,16 @@ const previous = localStorage.getItem(storageKey);
 
 function equal(actual, expected) {
   if (actual !== expected) throw new Error(`Expected ${expected}, got ${actual}`);
+}
+// Throwing js-dom calls return `{ ok }` or `{ err: { name } }`, as Rust's
+// `Result<T, DomError>`.
+function ok(result) {
+  equal(JSON.stringify(Object.keys(result)), '["ok"]');
+  return result.ok;
+}
+function err(result) {
+  equal(JSON.stringify(Object.keys(result)), '["err"]');
+  return result.err.name;
 }
 
 async function loadApp(route = "#/") {
@@ -115,6 +126,19 @@ try {
   equal(saved.next_id, 3);
   equal(saved.tasks[0].completed, true);
   equal(saved.tasks[1].title, "Saved on blur");
+  // Rust writes the same text as JSON.stringify.
+  equal(localStorage.getItem(storageKey), JSON.stringify(saved));
+
+  // Rust reads back escaped titles that JSON.stringify writes.
+  const escaped = { ...saved, tasks: [{ ...saved.tasks[0], title: 'q"\\ \u0001\t🦀' }, saved.tasks[1]] };
+  localStorage.setItem(storageKey, JSON.stringify(escaped));
+  frame.remove();
+  frame = await loadApp("#/completed");
+  equal($(".todo-list label").textContent, escaped.tasks[0].title);
+  equal(localStorage.getItem(storageKey), JSON.stringify(escaped));
+  localStorage.setItem(storageKey, JSON.stringify(saved));
+  frame.remove();
+  frame = await loadApp("#/completed");
 
   $(".toggle-all").click();
   equal(rows(), "Edited 🦀|Saved on blur");
@@ -151,14 +175,17 @@ try {
     JSON.stringify({ ...saved, tasks: null }),
     JSON.stringify({ ...saved, version: 2 }),
     JSON.stringify({ ...saved, tasks: [saved.tasks[0], saved.tasks[0]] }),
+    // Valid JSON in another spelling than JSON.stringify's.
+    JSON.stringify(saved, null, 1),
   ]) {
     localStorage.setItem(storageKey, invalid);
     frame.remove();
     frame = await loadApp();
     equal($("#main").hidden, true);
   }
+  // A full quota reaches Rust as Err(DomError) and the session keeps working.
   frame.contentWindow.Storage.prototype.setItem = () => {
-    throw new Error("Storage unavailable");
+    throw new frame.contentWindow.DOMException("Storage full", "QuotaExceededError");
   };
   add("Still works");
   equal(rows(), "Still works");
@@ -179,7 +206,7 @@ try {
   const app = document.createElement("div");
   app.id = "app";
   document.body.append(app);
-  const stop = start(mount, on_event, unmount);
+  const stop = start(mount, unmount);
   const title = app.querySelector(".new-todo");
   const form = app.querySelector("form");
   title.value = "Remove listeners";
@@ -190,41 +217,576 @@ try {
   equal(form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })), true);
   equal(app.querySelectorAll(".todo-list li").length, 1);
 
+  const fixture = document.createElement("div");
+  fixture.id = "idl-fixture";
+  const target = document.createElement("span");
+  target.id = "résumé-🦀";
+  fixture.append(target);
+  document.body.append(fixture);
+
+  start(() => {
+    const root = ok(dom_query(0, "#idl-fixture"));
+    const handle = ok(dom_query(root, "#résumé-🦀"));
+    equal(handle !== 0, true);
+    equal(ok(dom_query(root, ".new-todo")), 0);
+
+    dom_text(handle, "Updated");
+    equal(target.textContent, "Updated");
+    const text = "<b>雪 & 🦀</b>";
+    dom_text(handle, text);
+    equal(target.textContent, text);
+    equal(target.childElementCount, 0);
+
+    equal(err(dom_query(root, "[")), "SyntaxError");
+    equal(err(dom.dom_create("not a tag")), "InvalidCharacterError");
+    equal(err(dom.dom_attribute(root, "bad name", "x")), "InvalidCharacterError");
+    equal(err(dom.dom_append(root, root)), "HierarchyRequestError");
+
+    dom.dom_id(root, 42);
+    dom.dom_id(handle, 7);
+    equal(fixture.getAttribute("data-id"), "42");
+    equal(dom.dom_get_id(handle), 7);
+    dom.dom_html(handle, "<b>Markup</b>");
+    equal(target.firstElementChild.tagName, "B");
+    equal(dom.dom_text_content(handle).value, "Markup");
+
+    const marker = ok(dom.dom_create("p"));
+    equal(dom.dom_get_id(marker), 0);
+    ok(dom.dom_append(root, marker));
+    dom.dom_number_text(marker, 4294967295);
+    equal(fixture.lastElementChild.textContent, "4294967295");
+    dom.dom_remove(marker);
+    equal(fixture.children.length, 1);
+
+    const input = ok(dom.dom_create("input"));
+    ok(dom.dom_attribute(input, "id", "idl-input"));
+    ok(dom.dom_attribute(input, "type", "checkbox"));
+    ok(dom.dom_insert_before(root, input, handle));
+    dom.dom_set_value(input, "form 🦀");
+    equal(dom_value(dom.dom_first_child(root)), "form 🦀");
+    equal(dom.dom_get_id(dom.dom_next_sibling(input)), 7);
+    equal(dom.dom_next_sibling(handle), 0);
+    equal(dom.dom_get_id(dom.dom_last_child(root)), 7);
+    equal(dom_value(dom.dom_previous_sibling(handle)), "form 🦀");
+    equal(dom.dom_previous_sibling(input), 0);
+    equal(dom.dom_get_id(dom.dom_parent(handle)), 42);
+    equal(dom.dom_parent(root) !== 0, true);
+    equal(dom.dom_parent(ok(dom.dom_create("p"))), 0);
+
+    const box = ok(dom.dom_create("div"));
+    dom.dom_id(box, 9);
+    ok(dom.dom_append(root, box));
+    const nativeBox = fixture.lastElementChild;
+    const first = ok(dom.dom_create("span"));
+    const second = ok(dom.dom_create("em"));
+    ok(dom.dom_append(box, first));
+    ok(dom.dom_append(box, second));
+    const matches = ok(dom.dom_query_all(box, "span, em"));
+    equal(dom.dom_node_list_length(matches), 2);
+    equal(dom.dom_tag_name(dom.dom_node_list_item(matches, 0)), "SPAN");
+    equal(dom.dom_tag_name(dom.dom_node_list_item(matches, 1)), "EM");
+    equal(dom.dom_node_list_item(matches, 2), 0);
+    equal(dom.dom_node_list_item(matches, 4294967295), 0);
+    equal(dom.dom_node_list_length(ok(dom.dom_query_all(0, "#idl-fixture em"))), 1);
+    equal(dom.dom_node_list_length(ok(dom.dom_query_all(box, ".absent"))), 0);
+    equal(err(dom.dom_query_all(box, "[")), "SyntaxError");
+    let wrongList = false;
+    try {
+      dom.dom_node_list_length(box);
+    } catch (error) {
+      wrongList = error instanceof TypeError;
+    }
+    equal(wrongList, true);
+    equal(dom.dom_get_id(dom.dom_parent(first)), 9);
+    ok(dom.dom_remove_child(box, first));
+    equal(nativeBox.firstElementChild.tagName, "EM");
+    // querySelectorAll returns a static list.
+    equal(dom.dom_node_list_length(matches), 2);
+    // children is live.
+    const kids = dom.dom_children(box);
+    equal(dom.dom_collection_length(kids), 1);
+    equal(dom.dom_tag_name(dom.dom_collection_item(kids, 0)), "EM");
+    equal(dom.dom_collection_item(kids, 1), 0);
+    equal(dom.dom_collection_item(kids, 4294967295), 0);
+    ok(dom.dom_append(box, first));
+    equal(dom.dom_collection_length(kids), 2);
+    equal(dom.dom_tag_name(dom.dom_collection_item(kids, 1)), "SPAN");
+    let wrongCollection = false;
+    try {
+      dom.dom_collection_length(matches);
+    } catch (error) {
+      wrongCollection = error instanceof TypeError;
+    }
+    equal(wrongCollection, true);
+    ok(dom.dom_remove_child(box, first));
+    equal(dom.dom_parent(first), 0);
+    equal(err(dom.dom_remove_child(box, first)), "NotFoundError");
+    dom.dom_replace_children(box, first);
+    equal(nativeBox.children.length, 1);
+    equal(nativeBox.firstElementChild.tagName, "SPAN");
+    equal(dom.dom_parent(second), 0);
+    dom.dom_clear_children(box);
+    equal(nativeBox.childNodes.length, 0);
+    ok(dom.dom_remove_child(root, box));
+    equal(fixture.children.length, 2);
+
+    const tree = ok(dom.dom_create("ul"));
+    dom.dom_id(tree, 11);
+    ok(dom.dom_attribute(tree, "id", "idl-tree"));
+    equal(dom.dom_is_connected(tree), false);
+    equal(dom.dom_has_child_nodes(tree), false);
+    equal(dom.dom_child_element_count(tree), 0);
+    equal(dom.dom_get_element_by_id("idl-tree"), 0);
+    ok(dom.dom_append(root, tree));
+    equal(dom.dom_is_connected(tree), true);
+    equal(dom.dom_get_id(dom.dom_get_element_by_id("idl-tree")), 11);
+    const item = (label) => {
+      const li = ok(dom.dom_create("li"));
+      dom.dom_number_text(li, label);
+      return li;
+    };
+    const head = item(1);
+    const middle = item(2);
+    const tail = item(3);
+    ok(dom.dom_append(tree, middle));
+    ok(dom.dom_prepend(tree, head));
+    ok(dom.dom_after(middle, tail));
+    ok(dom.dom_before(head, item(0)));
+    const nativeTree = fixture.lastElementChild;
+    equal(nativeTree.textContent, "0123");
+    equal(dom.dom_child_element_count(tree), 4);
+    equal(dom.dom_has_child_nodes(tree), true);
+    ok(dom.dom_replace_with(middle, item(9)));
+    equal(nativeTree.textContent, "0193");
+    equal(dom.dom_parent(middle), 0);
+    equal(err(dom.dom_prepend(head, tree)), "HierarchyRequestError");
+    equal(err(dom.dom_before(head, tree)), "HierarchyRequestError");
+    equal(err(dom.dom_after(head, tree)), "HierarchyRequestError");
+    equal(err(dom.dom_replace_with(head, tree)), "HierarchyRequestError");
+    equal(nativeTree.textContent, "0193");
+    dom.dom_remove(tree);
+    equal(dom.dom_is_connected(tree), false);
+    equal(dom.dom_get_element_by_id("idl-tree"), 0);
+    equal(fixture.children.length, 2);
+
+    const flag = ok(dom.dom_create("div"));
+    ok(dom.dom_append(root, flag));
+    const nativeFlag = fixture.lastElementChild;
+    equal(dom.dom_has_attribute(flag, "data-雪"), false);
+    equal(dom.dom_get_attribute(flag, "data-雪"), null);
+    ok(dom.dom_attribute(flag, "data-雪", "雪"));
+    equal(dom.dom_has_attribute(flag, "data-雪"), true);
+    equal(dom.dom_get_attribute(flag, "data-雪").value, "雪");
+    ok(dom.dom_attribute(flag, "data-empty", ""));
+    equal(dom.dom_get_attribute(flag, "data-empty").value, "");
+    equal(dom.dom_tag_name(flag), "DIV");
+    equal(ok(dom.dom_matches(flag, "div[data-empty]")), true);
+    equal(ok(dom.dom_matches(flag, "span")), false);
+    equal(dom.dom_contains(root, flag), true);
+    equal(dom.dom_contains(flag, flag), true);
+    equal(dom.dom_contains(flag, root), false);
+    ok(dom.dom_remove_attribute(flag, "data-雪"));
+    equal(nativeFlag.hasAttribute("data-雪"), false);
+    ok(dom.dom_remove_attribute(flag, "absent"));
+    equal(ok(dom.dom_toggle_attribute(flag, "open")), true);
+    equal(nativeFlag.getAttribute("open"), "");
+    equal(ok(dom.dom_toggle_attribute(flag, "open")), false);
+    equal(ok(dom.dom_toggle_attribute_with_force(flag, "open", true)), true);
+    equal(ok(dom.dom_toggle_attribute_with_force(flag, "open", true)), true);
+    equal(ok(dom.dom_toggle_attribute_with_force(flag, "open", false)), false);
+    equal(nativeFlag.hasAttribute("open"), false);
+
+    const classes = dom.dom_class_list(flag);
+    equal(classes !== 0, true);
+    let wrongHandle = false;
+    try {
+      ok(dom.dom_token_list_add(flag, "done"));
+    } catch (error) {
+      wrongHandle = error instanceof TypeError;
+    }
+    equal(wrongHandle, true);
+    ok(dom.dom_token_list_add(classes, "done"));
+    ok(dom.dom_token_list_add(classes, "done"));
+    ok(dom.dom_token_list_add(classes, "雪"));
+    equal(nativeFlag.className, "done 雪");
+    equal(dom.dom_token_list_contains(classes, "done"), true);
+    equal(dom.dom_token_list_contains(classes, "Done"), false);
+    ok(dom.dom_token_list_remove(classes, "done"));
+    equal(nativeFlag.className, "雪");
+    equal(ok(dom.dom_token_list_toggle(classes, "editing")), true);
+    equal(ok(dom.dom_token_list_toggle(classes, "editing")), false);
+    equal(ok(dom.dom_token_list_toggle_with_force(classes, "hidden", false)), false);
+    equal(ok(dom.dom_token_list_toggle_with_force(classes, "hidden", true)), true);
+    equal(ok(dom.dom_token_list_toggle_with_force(classes, "hidden", true)), true);
+    equal(nativeFlag.className, "雪 hidden");
+    equal(dom.dom_class_name(flag), "雪 hidden");
+    dom.dom_set_class_name(flag, "a b");
+    equal(dom.dom_token_list_contains(classes, "b"), true);
+    dom.dom_set_class_name(flag, "雪 hidden");
+    equal(dom.dom_token_list_length(classes), 2);
+    equal(dom.dom_token_list_item(classes, 0).value, "雪");
+    equal(dom.dom_token_list_item(classes, 1).value, "hidden");
+    equal(dom.dom_token_list_item(classes, 2), null);
+    const marked = dom.dom_elements_by_class_name(root, "hidden 雪");
+    equal(dom.dom_collection_length(marked), 1);
+    equal(dom.dom_contains(flag, dom.dom_collection_item(marked, 0)), true);
+    equal(dom.dom_collection_length(dom.dom_elements_by_class_name(0, "雪")), 1);
+    ok(dom.dom_token_list_remove(classes, "雪"));
+    equal(dom.dom_collection_length(marked), 0);
+    ok(dom.dom_token_list_add(classes, "雪"));
+    equal(err(dom.dom_token_list_add(classes, "two words")), "InvalidCharacterError");
+    equal(err(dom.dom_toggle_attribute(flag, "")), "InvalidCharacterError");
+    equal(err(dom.dom_matches(flag, "[")), "SyntaxError");
+    dom.dom_remove(flag);
+    dom.dom_set_checked(input, true);
+    equal(dom.dom_checked(input), true);
+    dom.dom_hidden(input, true);
+    const nativeInput = fixture.firstElementChild;
+    equal(nativeInput.hidden, true);
+    equal(dom.dom_get_hidden(input), true);
+    dom.dom_hidden(input, false);
+    equal(nativeInput.hidden, false);
+    equal(dom.dom_get_hidden(input), false);
+    // The IDL union's "until-found" string branch reads as hidden.
+    nativeInput.setAttribute("hidden", "until-found");
+    equal(dom.dom_get_hidden(input), true);
+    nativeInput.hidden = false;
+    ok(dom.dom_focus(input));
+    equal(document.activeElement, nativeInput);
+    ok(dom.dom_blur(input));
+    equal(document.activeElement === nativeInput, false);
+    equal(dom.dom_element_id(input), "idl-input");
+    dom.dom_set_element_id(input, "id 🦀");
+    equal(nativeInput.id, "id 🦀");
+    dom.dom_set_element_id(input, "idl-input");
+    equal(dom.dom_disabled(input), false);
+    dom.dom_set_disabled(input, true);
+    equal(nativeInput.disabled, true);
+    equal(dom.dom_disabled(input), true);
+    dom.dom_set_disabled(input, false);
+    const field = ok(dom.dom_create("input"));
+    ok(dom.dom_append(root, field));
+    const nativeField = fixture.lastElementChild;
+    dom.dom_set_placeholder(field, "What needs 🦀?");
+    equal(nativeField.placeholder, "What needs 🦀?");
+    equal(dom.dom_placeholder(field), "What needs 🦀?");
+    dom.dom_set_value(field, "abc");
+    dom.dom_select(field);
+    equal(nativeField.selectionStart, 0);
+    equal(nativeField.selectionEnd, 3);
+    equal(dom.dom_text_content(field).value, "");
+    dom.dom_remove(field);
+    equal(ok(dom.dom_hash()), window.location.hash);
+    const storage = ok(dom.dom_local_storage());
+    equal(storage !== 0, true);
+    let wrongStorage = false;
+    try {
+      dom.dom_storage_get_item(flag, "js-dom-test");
+    } catch (error) {
+      wrongStorage = error instanceof TypeError;
+    }
+    equal(wrongStorage, true);
+    const storageTestKey = "js-dom-test 🦀";
+    localStorage.removeItem(storageTestKey);
+    equal(ok(dom.dom_storage_get_item(storage, storageTestKey)), null);
+    ok(dom.dom_storage_set_item(storage, storageTestKey, "雪"));
+    equal(localStorage.getItem(storageTestKey), "雪");
+    equal(JSON.stringify(ok(dom.dom_storage_get_item(storage, storageTestKey))), '{"value":"雪"}');
+    equal(err(dom.dom_storage_set_item(storage, storageTestKey, "x".repeat(6 * 1024 * 1024))),
+      "QuotaExceededError");
+    equal(localStorage.getItem(storageTestKey), "雪");
+    ok(dom.dom_storage_remove_item(storage, storageTestKey));
+    equal(localStorage.getItem(storageTestKey), null);
+    const scroller = ok(dom.dom_create("div"));
+    ok(dom.dom_attribute(scroller, "style",
+      "position: relative; overflow: scroll; width: 50px; height: 40px; border: 3px solid; padding: 0"));
+    const tall = ok(dom.dom_create("div"));
+    ok(dom.dom_attribute(tall, "style", "width: 300px; height: 500px"));
+    ok(dom.dom_append(scroller, tall));
+    ok(dom.dom_append(root, scroller));
+    dom.dom_id(scroller, 5);
+    const nativeScroller = fixture.lastElementChild;
+    equal(dom.dom_scroll_top(scroller), 0);
+    dom.dom_set_scroll_top(scroller, 120);
+    equal(nativeScroller.scrollTop, 120);
+    equal(dom.dom_scroll_top(scroller), 120);
+    dom.dom_set_scroll_left(scroller, 30);
+    equal(dom.dom_scroll_left(scroller), Math.trunc(nativeScroller.scrollLeft));
+    dom.dom_set_scroll_top(scroller, -5);
+    equal(dom.dom_scroll_top(scroller), 0);
+    nativeScroller.scrollTop = 10.75;
+    equal(dom.dom_scroll_top(scroller), Math.trunc(nativeScroller.scrollTop));
+    equal(dom.dom_scroll_width(scroller), nativeScroller.scrollWidth);
+    equal(dom.dom_scroll_height(scroller), 500);
+    equal(dom.dom_client_top(scroller), 3);
+    equal(dom.dom_client_left(scroller), 3);
+    equal(dom.dom_client_width(scroller), nativeScroller.clientWidth);
+    equal(dom.dom_client_height(scroller), nativeScroller.clientHeight);
+    equal(dom.dom_offset_width(scroller), 56);
+    equal(dom.dom_offset_height(scroller), 46);
+    equal(dom.dom_offset_top(tall), 0);
+    equal(dom.dom_offset_left(tall), 0);
+    equal(dom.dom_get_id(dom.dom_offset_parent(tall)), 5);
+    const rect = dom.dom_get_bounding_client_rect(scroller);
+    const nativeRect = nativeScroller.getBoundingClientRect();
+    equal(dom.dom_rect_width(rect), 56);
+    equal(dom.dom_rect_height(rect), 46);
+    for (const side of ["x", "y", "top", "right", "bottom", "left"]) {
+      equal(dom[`dom_rect_${side}`](rect), nativeRect[side]);
+    }
+    equal(dom.dom_rect_right(rect), dom.dom_rect_left(rect) + 56);
+    dom.dom_rect_set_x(rect, -0.5);
+    equal(Object.is(dom.dom_rect_x(rect), -0.5), true);
+    equal(dom.dom_rect_left(rect), -0.5);
+    dom.dom_rect_set_width(rect, NaN);
+    equal(Number.isNaN(dom.dom_rect_width(rect)), true);
+    dom.dom_rect_set_y(rect, -Infinity);
+    equal(dom.dom_rect_top(rect), -Infinity);
+    dom.dom_rect_set_height(rect, 1.25);
+    equal(dom.dom_rect_height(rect), 1.25);
+    equal(nativeScroller.getBoundingClientRect().width, 56);
+    try {
+      dom.dom_rect_x(scroller);
+      throw new Error("Expected a DOMRect handle rejection");
+    } catch (error) {
+      equal(error instanceof TypeError, true);
+    }
+    try {
+      dom.dom_rect_set_x(rect, "1");
+      throw new Error("Expected an f64 rejection");
+    } catch (error) {
+      equal(error instanceof TypeError, true);
+    }
+    dom.dom_remove(scroller);
+    equal(dom.dom_offset_parent(tall), 0);
+    equal(dom.dom_offset_top(tall), 0);
+    for (const bad of [0.5, -0, 2 ** 31, "1"]) {
+      try {
+        dom.dom_set_scroll_top(handle, bad);
+        throw new Error("Expected an i32 rejection");
+      } catch (error) {
+        equal(error instanceof TypeError, true);
+      }
+    }
+    equal(dom.dom_text_eq("🦀", "🦀"), true);
+    equal(dom.dom_text_eq("🦀", "x"), false);
+  }, () => {})();
+
+  // A Rust callback receives the application state and, for an event, a
+  // handle valid during the call: `fn(&mut State, Event)` as `(state, { raw })`.
+  const delivered = [];
+  const onKey = (state, { raw: event }) => {
+    delivered.push(`key:${state.name}`);
+    equal(dom.dom_keyboard_event(event), event);
+    equal(dom.dom_mouse_event(event), 0);
+    equal(dom.dom_key(event), "Ω");
+    equal(dom.dom_code(event), "KeyW");
+    equal(dom.dom_repeat(event), true);
+    equal(dom.dom_is_composing(event), false);
+    equal(dom.dom_ctrl_key(event), false);
+    equal(dom.dom_shift_key(event), true);
+    equal(dom.dom_alt_key(event), true);
+    equal(dom.dom_meta_key(event), false);
+    equal(dom.dom_bubbles(event), true);
+    equal(dom.dom_cancelable(event), true);
+    equal(dom.dom_default_prevented(event), false);
+    equal(dom.dom_event_type(event), "keydown");
+    equal(dom_value(dom.dom_target(event)), "form 🦀");
+    equal(dom_value(dom.dom_current_target(event)), "form 🦀");
+    dom.dom_stop_propagation(event);
+    dom.dom_stop_immediate_propagation(event);
+    equal(dom.dom_get_id(ok(dom.dom_closest(event, "#idl-fixture"))), 42);
+    equal(ok(dom.dom_closest(event, "#missing")), 0);
+    equal(err(dom.dom_closest(event, "[")), "SyntaxError");
+    dom.dom_prevent_default(event);
+    equal(dom.dom_default_prevented(event), true);
+    ok(dom.dom_remove_event_listener(ok(dom_query(0, "#idl-input")), "keydown", state.key.raw));
+  };
+  const onWindow = (state, { raw: event }) => {
+    delivered.push(`window:${state.name}`);
+    equal(ok(dom.dom_closest(event, "#idl-fixture")), 0);
+    equal(dom.dom_keyboard_event(event), 0);
+    equal(dom.dom_mouse_event(event), 0);
+    equal(dom.dom_bubbles(event), false);
+    equal(dom.dom_cancelable(event), false);
+    equal(dom.dom_event_type(event), "js-dom-test");
+    equal(dom.dom_target(event), 0);
+    equal(dom.dom_current_target(event), 0);
+    ok(dom.dom_remove_event_listener(0, "js-dom-test", state.window.raw));
+  };
+  const stopFixture = start(() => {
+    const key = dom.dom_event_function(onKey);
+    // A handler keeps one function, so removal finds the listener it added.
+    equal(dom.dom_event_function(onKey).raw, key.raw);
+    const window = dom.dom_event_function(onWindow);
+    equal(window.raw !== key.raw, true);
+    ok(dom.dom_add_event_listener(ok(dom_query(0, "#idl-input")), "keydown", key.raw));
+    ok(dom.dom_add_event_listener(0, "js-dom-test", window.raw));
+    for (const bad of [() => dom.dom_add_event_listener(0, "js-dom-test", 999),
+                       () => dom.dom_event_function(42),
+                       () => dom.dom_timer_function("handler")]) {
+      try {
+        bad();
+        throw new Error("Expected a callback rejection");
+      } catch (error) {
+        equal(error instanceof TypeError, true);
+      }
+    }
+    return { name: "fixture", key, window };
+  }, () => {});
+  let bubbled = 0;
+  let sameTarget = 0;
+  fixture.addEventListener("keydown", () => { bubbled += 1; });
+  fixture.firstElementChild.addEventListener("keydown", () => { sameTarget += 1; });
+  const keyboard = new KeyboardEvent("keydown", {
+    key: "Ω", code: "KeyW", repeat: true, shiftKey: true, altKey: true,
+    bubbles: true, cancelable: true,
+  });
+  equal(fixture.firstElementChild.dispatchEvent(keyboard), false);
+  equal(keyboard.defaultPrevented, true);
+  equal(bubbled, 0);
+  equal(sameTarget, 0);
+  fixture.firstElementChild.dispatchEvent(new KeyboardEvent("keydown", { key: "x", bubbles: true }));
+  equal(bubbled, 1);
+  equal(sameTarget, 1);
+  window.dispatchEvent(new Event("js-dom-test"));
+  window.dispatchEvent(new Event("js-dom-test"));
+  equal(delivered.join(","), "key:fixture,window:fixture");
+  stopFixture();
+
+  // A MouseEvent cast and its coordinates: web-sys keeps `long` coordinates,
+  // so every one reads as the event's value truncated to i32.
+  const mice = [];
+  let clicks = 0;
+  const onClick = (state, { raw: event }) => {
+    clicks += 1;
+    const native = mice[mice.length - 1];
+    equal(dom.dom_mouse_event(event), event);
+    equal(dom.dom_keyboard_event(event), 0);
+    for (const [name, member] of [["screen_x", "screenX"], ["screen_y", "screenY"],
+      ["client_x", "clientX"], ["client_y", "clientY"], ["x", "x"], ["y", "y"],
+      ["page_x", "pageX"], ["page_y", "pageY"], ["offset_x", "offsetX"], ["offset_y", "offsetY"]]) {
+      equal(dom[`dom_mouse_${name}`](event), native[member] | 0);
+    }
+    for (const name of ["ctrl", "shift", "alt", "meta"]) {
+      equal(dom[`dom_mouse_${name}_key`](event), native[`${name}Key`]);
+    }
+  };
+  const stopMouse = start(() => {
+    const click = dom.dom_event_function(onClick);
+    ok(dom.dom_add_event_listener(ok(dom_query(0, "#idl-fixture")), "click", click.raw));
+    return {};
+  }, () => {});
+  const click = init => {
+    const event = new (init.pointer ? PointerEvent : MouseEvent)("click", { bubbles: true, ...init });
+    mice.push(event);
+    fixture.firstElementChild.dispatchEvent(event);
+  };
+  click({ clientX: 12, clientY: -4, screenX: 300, screenY: 7, ctrlKey: true, metaKey: true });
+  equal(mice[0].clientY, -4);
+  click({ pointer: true, clientX: 12.75, clientY: -3.5, shiftKey: true, altKey: true });
+  equal(clicks, 2);
+  stopMouse();
+  click({ clientX: 1 });
+  equal(clicks, 2);
+
+  // Timers and animation frames run timer callbacks with the state, and
+  // cleared handles never run. Headless virtual time does not reliably
+  // render frames, so a fake frame clock stands in for the window's.
+  const nativeFrames = [window.requestAnimationFrame, window.cancelAnimationFrame];
+  const frames = new Map();
+  let nextFrame = 1;
+  window.requestAnimationFrame = callback => {
+    frames.set(nextFrame, callback);
+    return nextFrame++;
+  };
+  window.cancelAnimationFrame = handle => { frames.delete(handle); };
+  const renderFrame = () => {
+    const due = [...frames.values()];
+    frames.clear();
+    for (const callback of due) callback(performance.now());
+  };
+  const nextTask = () => new Promise(resolve => setTimeout(resolve, 0));
+  try {
+    const ran = [];
+    let timerState;
+    const stopTimers = start(() => {
+      const state = { frames: 0, timeouts: 0 };
+      const timeout = dom.dom_timer_function(app => { app.timeouts += 1; ran.push("timeout"); });
+      // A frame callback can ask for the next frame.
+      state.frame = dom.dom_timer_function(app => {
+        app.frames += 1;
+        ran.push(`frame${app.frames}`);
+        if (app.frames < 3) equal(ok(dom.dom_request_animation_frame(app.frame.raw)) > 0, true);
+      });
+      const never = dom.dom_timer_function(() => ran.push("never"));
+      equal(ok(dom.dom_set_timeout(timeout.raw, 0)) > 0, true);
+      ok(dom.dom_request_animation_frame(state.frame.raw));
+      dom.dom_clear_timeout(ok(dom.dom_set_timeout(never.raw, 0)));
+      ok(dom.dom_cancel_animation_frame(ok(dom.dom_request_animation_frame(never.raw))));
+      timerState = state;
+      return state;
+    }, () => {});
+    await nextTask();
+    equal(timerState.timeouts, 1);
+    for (let i = 0; i < 4; i++) renderFrame();
+    equal(timerState.frames, 3);
+    equal(ran.join(","), "timeout,frame1,frame2,frame3");
+    stopTimers();
+
+    // Stopping the application cancels its pending timers and frames.
+    const late = [];
+    const stopLate = start(() => {
+      ok(dom.dom_set_timeout(dom.dom_timer_function(() => late.push("timeout")).raw, 0));
+      ok(dom.dom_request_animation_frame(dom.dom_timer_function(() => late.push("frame")).raw));
+      return {};
+    }, () => {});
+    equal(frames.size, 1);
+    stopLate();
+    equal(frames.size, 0);
+    await nextTask();
+    equal(late.length, 0);
+  } finally {
+    [window.requestAnimationFrame, window.cancelAnimationFrame] = nativeFrames;
+  }
+  fixture.remove();
+
   let oldInput;
   start(() => {
-    oldInput = dom_query(0, ".new-todo");
-    equal(dom_query(0, ".absent"), 0);
+    oldInput = ok(dom_query(0, ".new-todo"));
+    equal(ok(dom_query(0, ".absent")), 0);
     try {
-      dom_value(dom_query(0, "#app"));
+      dom_value(ok(dom_query(0, "#app")));
       throw new Error("Expected an input handle rejection");
     } catch (error) {
       equal(error instanceof TypeError, true);
     }
-  }, () => {}, () => {})();
+  }, () => {})();
 
   let staleRejected = false;
   start(() => {
-    dom_query(0, ".new-todo");
+    ok(dom_query(0, ".new-todo"));
     try {
       dom_value(oldInput);
     } catch (error) {
       staleRejected = error instanceof TypeError;
     }
-  }, () => {}, () => {})();
+  }, () => {})();
   equal(staleRejected, true);
 
-  let delivered = false;
+  let mountDelivered = false;
   try {
     start(() => {
-      dom_listen(dom_query(0, "#app"), "test-mount", 0);
+      const listener = dom.dom_event_function(() => { mountDelivered = true; });
+      ok(dom.dom_add_event_listener(ok(dom_query(0, "#app")), "test-mount", listener.raw));
       throw new Error("mount failed");
-    }, () => { delivered = true; }, () => {});
+    }, () => {});
   } catch (error) {
     equal(error.message, "mount failed");
   }
   app.dispatchEvent(new Event("test-mount"));
-  equal(delivered, false);
-  checkDomListenerLifetime({ start, dom_query, dom_listen }, app);
+  equal(mountDelivered, false);
+  checkDomListenerLifetime({ start, dom_query, dom_event_function: dom.dom_event_function, dom_add_event_listener: dom.dom_add_event_listener }, app);
   result.textContent = "TODO BROWSER PASS";
 } catch (error) {
   result.textContent = error.stack;

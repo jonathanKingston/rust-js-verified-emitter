@@ -6,11 +6,12 @@ import {readFileSync} from 'node:fs';
 import {requireLeanRejection} from './lean_rejection.mjs';
 const receipt=JSON.parse(readFileSync(new URL('./fixtures/pr46-47-loop-adapter-refusals.json',import.meta.url)));
 const byteVariant=JSON.parse(readFileSync(new URL('./fixtures/pr64-loop-result-adapter-refusals.json',import.meta.url)));
-const current=JSON.parse(readFileSync(new URL('./fixtures/scanner-loop-result-adapter-refusals.json',import.meta.url)));
+const sliceAware=JSON.parse(readFileSync(new URL('./fixtures/scanner-loop-result-adapter-refusals.json',import.meta.url)));
+const current=JSON.parse(readFileSync(new URL('./fixtures/option-loop-result-adapter-refusals.json',import.meta.url)));
 const hash=text=>createHash('sha256').update(text).digest('hex');
 export function requireLoopAdapterRejection(result,kind,file,mutatedSource) {
  assert(Object.hasOwn(receipt.cases,kind),'unknown loop adapter mutation');
- const candidates=[receipt,byteVariant,current].flatMap(capture=>Object.hasOwn(capture.cases,kind)?[capture.cases[kind]]:[]);
+ const candidates=[receipt,byteVariant,sliceAware,current].flatMap(capture=>Object.hasOwn(capture.cases,kind)?[capture.cases[kind]]:[]);
  const captured=candidates.find(row=>row.mutatedSource===mutatedSource);
  assert(captured,'loop adapter source differs from every exact captured case');
  const input=captured.inputHashes.find(input=>input.path===captured.argv.at(-1));

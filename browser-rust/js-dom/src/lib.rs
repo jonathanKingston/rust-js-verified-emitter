@@ -10,38 +10,112 @@ pub struct Event {
     raw: u32,
 }
 
-/// A registered listener. Call `remove` to detach it.
-pub struct Listener {
+/// A mouse event, from `Event::dyn_ref_mouse_event`. It shares the event's
+/// handle, so it is scoped to the same listener callback.
+pub struct MouseEvent {
     raw: u32,
 }
 
-unsafe extern "Rust" {
-    safe fn dom_query(root: u32, selector: &str) -> u32;
-    safe fn dom_create(tag: &str) -> u32;
-    safe fn dom_closest(event: u32, selector: &str) -> u32;
-    safe fn dom_html(node: u32, html: &str);
-    safe fn dom_text(node: u32, text: &str);
-    safe fn dom_number_text(node: u32, number: u32);
-    safe fn dom_append(parent: u32, child: u32);
-    safe fn dom_insert_before(parent: u32, child: u32, next: u32);
-    safe fn dom_first_child(node: u32) -> u32;
-    safe fn dom_next_sibling(node: u32) -> u32;
-    safe fn dom_remove(node: u32);
-    safe fn dom_attribute(node: u32, name: &str, value: &str);
-    safe fn dom_id(node: u32, id: u32);
-    safe fn dom_get_id(node: u32) -> u32;
-    safe fn dom_hidden(node: u32, value: bool);
-    safe fn dom_checked(node: u32) -> bool;
-    safe fn dom_set_checked(node: u32, value: bool);
-    safe fn dom_value(node: u32) -> String;
-    safe fn dom_set_value(node: u32, value: &str);
-    safe fn dom_focus(node: u32);
-    safe fn dom_key(event: u32) -> String;
-    safe fn dom_prevent_default(event: u32);
-    safe fn dom_hash() -> String;
-    safe fn dom_text_eq(left: &str, right: &str) -> bool;
-    safe fn dom_listen(node: u32, kind: &str, action: u32) -> u32;
-    safe fn dom_unlisten(listener: u32);
+/// A keyboard event, from `Event::dyn_ref_keyboard_event`. It shares the
+/// event's handle, so it is scoped to the same listener callback.
+pub struct KeyboardEvent {
+    raw: u32,
+}
+
+/// The DOMException a throwing member reported, such as `SyntaxError` for an
+/// invalid selector. Other JavaScript errors are not caught.
+pub struct DomError {
+    pub name: String,
+}
+
+/// A live `DOMTokenList`, such as an element's `class_list()`, valid within the
+/// current browser callback.
+pub struct DomTokenList {
+    raw: u32,
+}
+
+/// A `Storage` area such as `local_storage()`, valid within the current browser
+/// callback.
+pub struct Storage {
+    raw: u32,
+}
+
+/// A static `NodeList`, such as the one `query_selector_all` returns, valid
+/// within the current browser callback. Read it by index with `item` or `get`.
+pub struct NodeList {
+    raw: u32,
+}
+
+/// A live `HTMLCollection`, such as an element's `children()`, valid within
+/// the current browser callback. Read it by index with `item` or
+/// `get_with_index`.
+pub struct HtmlCollection {
+    raw: u32,
+}
+
+/// A `DOMRect`, such as an element's `get_bounding_client_rect()`, valid
+/// within the current browser callback.
+pub struct DomRect {
+    raw: u32,
+}
+
+/// A JavaScript function that calls a Rust handler, as web-sys passes
+/// `&js_sys::Function`. Make one with the functions that [`callbacks!`]
+/// defines. It stays valid until the application stops.
+pub struct Function {
+    raw: u32,
+}
+
+/// The browser window, as web-sys's `Window`.
+pub struct Window {
+    raw: u32,
+}
+
+/// The window. Like web-sys, it is optional, but a page always has one.
+pub fn window() -> Option<Window> {
+    Some(Window { raw: 0 })
+}
+
+/// Define the callback constructors for an application whose state is
+/// `$state`, the type its `mount` export returns.
+///
+/// A handler is a named `fn`, not a capturing closure. The host calls it with
+/// the application state, so it can change that state as a closure over
+/// `Rc<RefCell<State>>` would under web-sys:
+///
+/// ```ignore
+/// js_dom::callbacks!(App);
+///
+/// fn on_click(app: &mut App, event: Event) { /* ... */ }
+///
+/// let listener = event_function(on_click);
+/// root.add_event_listener_with_callback("click", &listener)?;
+/// ```
+///
+/// Each handler has one `Function` for the life of the application, so
+/// asking again for the same handler returns the same function.
+#[macro_export]
+macro_rules! callbacks {
+    ($state:ty) => {
+        unsafe extern "Rust" {
+            safe fn dom_event_function(handler: fn(&mut $state, $crate::Event))
+            -> $crate::Function;
+            safe fn dom_timer_function(handler: fn(&mut $state)) -> $crate::Function;
+        }
+
+        /// A function for event listeners that calls `handler` with the event.
+        #[allow(dead_code)]
+        fn event_function(handler: fn(&mut $state, $crate::Event)) -> $crate::Function {
+            dom_event_function(handler)
+        }
+
+        /// A function for `set_timeout` and `request_animation_frame` that
+        /// calls `handler`.
+        #[allow(dead_code)]
+        fn timer_function(handler: fn(&mut $state)) -> $crate::Function {
+            dom_timer_function(handler)
+        }
+    };
 }
 
 fn optional_element(raw: u32) -> Option<Element> {
@@ -52,130 +126,28 @@ fn optional_element(raw: u32) -> Option<Element> {
     }
 }
 
-pub fn query(selector: &str) -> Option<Element> {
-    optional_element(dom_query(0, selector))
-}
-
-pub fn create(tag: &str) -> Element {
-    Element {
-        raw: dom_create(tag),
+fn optional_mouse_event(raw: u32) -> Option<MouseEvent> {
+    if raw == 0 {
+        None
+    } else {
+        Some(MouseEvent { raw })
     }
 }
 
-pub fn hash() -> String {
-    dom_hash()
-}
-
-pub fn text_eq(left: &str, right: &str) -> bool {
-    dom_text_eq(left, right)
-}
-
-pub fn listen_window(kind: &str, action: u32) -> Listener {
-    Listener {
-        raw: dom_listen(0, kind, action),
+fn optional_storage(raw: u32) -> Option<Storage> {
+    if raw == 0 {
+        None
+    } else {
+        Some(Storage { raw })
     }
 }
 
-impl Element {
-    pub fn query_in(&self, selector: &str) -> Option<Element> {
-        optional_element(dom_query(self.raw, selector))
-    }
-
-    pub fn set_markup(&self, html: &'static str) {
-        dom_html(self.raw, html);
-    }
-
-    pub fn set_text(&self, text: &str) {
-        dom_text(self.raw, text);
-    }
-
-    pub fn set_number_text(&self, number: u32) {
-        dom_number_text(self.raw, number);
-    }
-
-    pub fn append(&self, child: &Element) {
-        dom_append(self.raw, child.raw);
-    }
-
-    pub fn insert_before(&self, child: &Element, next: &Element) {
-        dom_insert_before(self.raw, child.raw, next.raw);
-    }
-
-    pub fn first_element_child(&self) -> Option<Element> {
-        optional_element(dom_first_child(self.raw))
-    }
-
-    pub fn next_element_sibling(&self) -> Option<Element> {
-        optional_element(dom_next_sibling(self.raw))
-    }
-
-    pub fn remove_node(&self) {
-        dom_remove(self.raw);
-    }
-
-    pub fn set_attribute(&self, name: &str, value: &str) {
-        dom_attribute(self.raw, name, value);
-    }
-
-    pub fn set_id(&self, id: u32) {
-        dom_id(self.raw, id);
-    }
-
-    pub fn id(&self) -> u32 {
-        dom_get_id(self.raw)
-    }
-
-    pub fn set_hidden(&self, value: bool) {
-        dom_hidden(self.raw, value);
-    }
-
-    pub fn checked(&self) -> bool {
-        dom_checked(self.raw)
-    }
-
-    pub fn set_checked(&self, value: bool) {
-        dom_set_checked(self.raw, value);
-    }
-
-    pub fn value(&self) -> String {
-        dom_value(self.raw)
-    }
-
-    pub fn set_value(&self, value: &str) {
-        dom_set_value(self.raw, value);
-    }
-
-    pub fn focus(&self) {
-        dom_focus(self.raw);
-    }
-
-    pub fn listen(&self, kind: &str, action: u32) -> Listener {
-        Listener {
-            raw: dom_listen(self.raw, kind, action),
-        }
+fn optional_keyboard_event(raw: u32) -> Option<KeyboardEvent> {
+    if raw == 0 {
+        None
+    } else {
+        Some(KeyboardEvent { raw })
     }
 }
 
-impl Event {
-    pub fn from_host(raw: u32) -> Event {
-        Event { raw }
-    }
-
-    pub fn closest(&self, selector: &str) -> Option<Element> {
-        optional_element(dom_closest(self.raw, selector))
-    }
-
-    pub fn key(&self) -> String {
-        dom_key(self.raw)
-    }
-
-    pub fn prevent_default(&self) {
-        dom_prevent_default(self.raw);
-    }
-}
-
-impl Listener {
-    pub fn remove(self) {
-        dom_unlisten(self.raw);
-    }
-}
+include!("webidl.rs");

@@ -1,79 +1,76 @@
 import Lean
 import BrowserPlatform
+import TodoSnapshot
 
 namespace BrowserBoundary
 
-inductive Wire where
-  | unit
-  | nat (value : Nat)
-  | bool (value : Bool)
-  | text (value : String)
-  | null
-  | array (items : List Wire)
-  | object (fields : List (String × Wire))
-  | other
-
-abbrev U32 := Fin (2 ^ 32)
-
-structure SavedTask where
-  id : U32
-  completed : Bool
-  title : String
-
-structure Snapshot where
-  version : U32
-  nextId : U32
-  tasks : List SavedTask
-
 inductive Shape where
-  | unit | u32 | bool | text | snapshot | optionalSnapshot
+  | unit | u32 | i32 | f64 | bool | text | optionalText | snapshot | optionalSnapshot
+  /-- A member that reports a DOMException as `Err(DomError)`. -/
+  | result (ok : Shape)
+  /-- A Rust `fn(&mut State, Event)` that the host calls for each event. The
+      model treats the function as opaque. -/
+  | eventCallback
+  /-- A Rust `fn(&mut State)` that the host calls when a timer fires. -/
+  | timerCallback
+  /-- A `Function` handle `{ raw }` naming a registered callback. -/
+  | functionHandle
+
+/-- The DOMException name a throwing member reports to Rust. -/
+structure DomError where
+  name : String
+
+def decodeDomError : Wire → Option DomError
+  | .object [(key, .text name)] => if key = "name" then some ⟨name⟩ else none
+  | _ => none
 
 def Shape.RustValue : Shape → Type
   | .unit => Unit
   | .u32 => U32
+  | .i32 => I32
+  | .f64 => Float
   | .bool => Bool
   | .text => String
+  | .optionalText => Option String
   | .snapshot => Snapshot
   | .optionalSnapshot => Option Snapshot
+  | .result ok => Except DomError ok.RustValue
+  | .eventCallback => Unit
+  | .timerCallback => Unit
+  | .functionHandle => U32
 
-def decodeU32 : Wire → Option U32
-  | .nat value => if h : value < 2 ^ 32 then some ⟨value, h⟩ else none
-  | _ => none
-
-def decodeBool : Wire → Option Bool
-  | .bool value => some value
-  | _ => none
-
-def decodeText : Wire → Option String
-  | .text value => some value
-  | _ => none
-
-def decodeTask : Wire → Option SavedTask
-  | .object fields => do
-      let id ← fields.lookup "id" >>= decodeU32
-      let completed ← fields.lookup "completed" >>= decodeBool
-      let title ← fields.lookup "title" >>= decodeText
-      return { id, completed, title }
-  | _ => none
-
-def decodeSnapshot : Wire → Option Snapshot
-  | .object fields => do
-      let version ← fields.lookup "version" >>= decodeU32
-      let nextId ← fields.lookup "next_id" >>= decodeU32
-      let .array items ← fields.lookup "tasks" | none
-      let tasks ← items.mapM decodeTask
-      return { version, nextId, tasks }
-  | _ => none
-
-def decode : (shape : Shape) → Wire → Option shape.RustValue
+/-- Decode a value that is not itself a `result`. -/
+def decodeBase : (shape : Shape) → Wire → Option shape.RustValue
   | .unit, .unit => some ()
   | .unit, _ => none
   | .u32, value => decodeU32 value
+  | .i32, value => decodeI32 value
+  | .f64, value => decodeF64 value
   | .bool, value => decodeBool value
   | .text, value => decodeText value
+  | .optionalText, .null => some none
+  | .optionalText, .object [(key, value)] =>
+    if key = "value" then (decodeText value).map some else none
+  | .optionalText, _ => none
   | .snapshot, value => decodeSnapshot value
   | .optionalSnapshot, .object fields => some (fields.lookup "value" >>= decodeSnapshot)
   | .optionalSnapshot, _ => some none
+  | .eventCallback, .callable => some ()
+  | .eventCallback, _ => none
+  | .timerCallback, .callable => some ()
+  | .timerCallback, _ => none
+  | .functionHandle, .object [(key, value)] => if key = "raw" then decodeU32 value else none
+  | .functionHandle, _ => none
+  | .result _, _ => none
+
+/-- A result is exactly one `ok` or `err` field. Results do not nest. -/
+def decode : (shape : Shape) → Wire → Option shape.RustValue
+  | .result ok, .object [(key, value)] =>
+    if key = "ok" then (decodeBase ok value).map Except.ok
+    else if key = "err" then (decodeDomError value).map Except.error
+    else none
+  | .result _, _ => none
+  | shape, value => decodeBase shape value
 
 def validArgs : List Shape → List Wire → Bool
   | [], [] => true
@@ -82,16 +79,12 @@ def validArgs : List Shape → List Wire → Bool
 
 structure Call where
   name : String
-  params : List (String × Shape)
+  args : List Shape
   result : Shape
   operation : BrowserPlatform.Operation
 
-def Call.args (call : Call) : List Shape :=
-  call.params.map Prod.snd
-
 def Call.native (call : Call) : String :=
-  let returnsValue := match call.result with | .unit => false | _ => true
-  BrowserPlatform.render (call.params.map Prod.fst) returnsValue call.operation
+  BrowserPlatform.render call.name call.operation
 
 def checkResult (call : Call) (args : List Wire) (value : Wire) :
     Option call.result.RustValue :=
@@ -112,6 +105,27 @@ theorem checked_u32_preserves_exact_value (raw : Wire) (n : U32)
     exact congrArg Wire.nat (congrArg Fin.val eq)
   · contradiction
 
+/-- An admitted `i32` is the exact integer the host sent, never a rounded or
+    wrapped one. -/
+theorem checked_i32_preserves_exact_value (raw : Wire) (n : I32)
+    (h : decodeI32 raw = some n) :
+    (∃ value, raw = .nat value ∧ n.val = value) ∨
+      (∃ value, raw = .negative value ∧ n.val = -(value : Int)) := by
+  cases raw with
+  | nat value =>
+    dsimp only [decodeI32] at h
+    split at h
+    · cases h
+      exact .inl ⟨value, rfl, rfl⟩
+    · contradiction
+  | negative value =>
+    dsimp only [decodeI32] at h
+    split at h
+    · cases h
+      exact .inr ⟨value, rfl, rfl⟩
+    · contradiction
+  | _ => cases h
+
 theorem malformed_snapshot_recovers (fields : List (String × Wire))
     (h : (fields.lookup "value" >>= decodeSnapshot) = none) :
     decode .optionalSnapshot (.object fields) = some none := by
@@ -127,106 +141,203 @@ theorem admitted_call (call : Call) (args : List Wire) (value : Wire)
   · contradiction
 
 def calls : List Call := [
-  ⟨"dom_query", [("root", .u32), ("selector", .text)], .u32,
-    .expression "put((root === 0 ? document : element(root)).querySelector(selector))"⟩,
-  ⟨"dom_create", [("tag", .text)], .u32,
-    .expression "put(document.createElement(tag))"⟩,
-  ⟨"dom_closest", [("id", .u32), ("selector", .text)], .u32,
-    .statements r#"  const target = eventProperty(id, Event.prototype, "target");
-  return put(target instanceof Element ? target.closest(selector) : null);"#⟩,
-  ⟨"dom_html", [("id", .u32), ("html", .text)], .unit,
-    .write .element "innerHTML" "html"⟩,
-  ⟨"dom_text", [("id", .u32), ("text", .text)], .unit,
-    .write .element "textContent" "text"⟩,
-  ⟨"dom_number_text", [("id", .u32), ("number", .u32)], .unit,
-    .write .element "textContent" "String(number)"⟩,
-  ⟨"dom_append", [("id", .u32), ("child", .u32)], .unit,
-    .method .element "append" ["element(child)"]⟩,
-  ⟨"dom_insert_before", [("id", .u32), ("child", .u32), ("next", .u32)], .unit,
-    .method .element "insertBefore" ["element(child)", "element(next)"]⟩,
-  ⟨"dom_first_child", [("id", .u32)], .u32,
-    .expression "put(element(id).firstElementChild)"⟩,
-  ⟨"dom_next_sibling", [("id", .u32)], .u32,
-    .expression "put(element(id).nextElementSibling)"⟩,
-  ⟨"dom_remove", [("id", .u32)], .unit,
-    .method .element "remove" []⟩,
-  ⟨"dom_attribute", [("id", .u32), ("name", .text), ("value", .text)], .unit,
-    .method .element "setAttribute" ["name", "value"]⟩,
-  ⟨"dom_id", [("id", .u32), ("value", .u32)], .unit,
-    .method .element "setAttribute" [r#""data-id""#, "String(value)"]⟩,
-  ⟨"dom_get_id", [("id", .u32)], .u32,
-    .expression r#"Number(element(id).getAttribute("data-id"))"#⟩,
-  ⟨"dom_hidden", [("id", .u32), ("value", .bool)], .unit,
-    .write .htmlElement "hidden" "value"⟩,
-  ⟨"dom_checked", [("id", .u32)], .bool,
-    .read .input "checked"⟩,
-  ⟨"dom_set_checked", [("id", .u32), ("value", .bool)], .unit,
-    .write .input "checked" "value"⟩,
-  ⟨"dom_value", [("id", .u32)], .text,
-    .read .input "value"⟩,
-  ⟨"dom_set_value", [("id", .u32), ("value", .text)], .unit,
-    .write .input "value" "value"⟩,
-  ⟨"dom_focus", [("id", .u32)], .unit,
-    .method .htmlElement "focus" []⟩,
-  ⟨"dom_key", [("id", .u32)], .text,
-    .expression r#"eventProperty(id, KeyboardEvent.prototype, "key")"#⟩,
-  ⟨"dom_prevent_default", [("id", .u32)], .unit,
-    .expression "Event.prototype.preventDefault.call(frame?.values.get(id))"⟩,
-  ⟨"dom_hash", [], .text,
-    .expression "window.location.hash"⟩,
-  ⟨"dom_text_eq", [("left", .text), ("right", .text)], .bool,
-    .expression "left === right"⟩,
-  ⟨"dom_listen", [("id", .u32), ("kind", .text), ("action", .u32)], .u32,
-    .statements r#"  const { scope } = frame;
-  const target = id === 0 ? window : element(id);
-  const listener = scope.nextListener++;
-  if (listener > 0xffffffff) throw new RangeError("DOM listener handle exhausted");
-  const dispatch = event => scope.dispatch(action, event);
-  target.addEventListener(kind, dispatch);
-  scope.listeners.set(listener, () => target.removeEventListener(kind, dispatch));
-  return listener;"#⟩,
-  ⟨"dom_unlisten", [("id", .u32)], .unit,
-    .statements r#"  const { listeners } = frame.scope;
-  listeners.get(id)?.();
-  listeners.delete(id);"#⟩,
-  ⟨"dom_read_json", [("key", .text)], .optionalSnapshot,
-    .statements r#"  try {
+  ⟨"dom_query", [.u32, .text], .result .u32, .generated⟩,
+  ⟨"dom_query_all", [.u32, .text], .result .u32, .generated⟩,
+  ⟨"dom_node_list_length", [.u32], .u32, .generated⟩,
+  ⟨"dom_node_list_item", [.u32, .u32], .u32, .generated⟩,
+  ⟨"dom_elements_by_class_name", [.u32, .text], .u32, .generated⟩,
+  ⟨"dom_children", [.u32], .u32, .generated⟩,
+  ⟨"dom_collection_length", [.u32], .u32, .generated⟩,
+  ⟨"dom_collection_item", [.u32, .u32], .u32, .generated⟩,
+  ⟨"dom_create", [.text], .result .u32, .generated⟩,
+  ⟨"dom_get_element_by_id", [.text], .u32, .generated⟩,
+  ⟨"dom_closest", [.u32, .text], .result .u32, .generated⟩,
+  ⟨"dom_html", [.u32, .text], .unit, .generated⟩,
+  ⟨"dom_text", [.u32, .text], .unit, .generated⟩,
+  ⟨"dom_text_content", [.u32], .optionalText, .generated⟩,
+  ⟨"dom_number_text", [.u32, .u32], .unit, .generated⟩,
+  ⟨"dom_append", [.u32, .u32], .result .unit, .generated⟩,
+  ⟨"dom_prepend", [.u32, .u32], .result .unit, .generated⟩,
+  ⟨"dom_before", [.u32, .u32], .result .unit, .generated⟩,
+  ⟨"dom_after", [.u32, .u32], .result .unit, .generated⟩,
+  ⟨"dom_replace_with", [.u32, .u32], .result .unit, .generated⟩,
+  ⟨"dom_insert_before", [.u32, .u32, .u32], .result .unit, .generated⟩,
+  ⟨"dom_first_child", [.u32], .u32, .generated⟩,
+  ⟨"dom_next_sibling", [.u32], .u32, .generated⟩,
+  ⟨"dom_last_child", [.u32], .u32, .generated⟩,
+  ⟨"dom_previous_sibling", [.u32], .u32, .generated⟩,
+  ⟨"dom_parent", [.u32], .u32, .generated⟩,
+  ⟨"dom_child_element_count", [.u32], .u32, .generated⟩,
+  ⟨"dom_has_child_nodes", [.u32], .bool, .generated⟩,
+  ⟨"dom_is_connected", [.u32], .bool, .generated⟩,
+  ⟨"dom_remove_child", [.u32, .u32], .result .unit, .generated⟩,
+  ⟨"dom_replace_children", [.u32, .u32], .unit, .generated⟩,
+  ⟨"dom_clear_children", [.u32], .unit, .generated⟩,
+  ⟨"dom_remove", [.u32], .unit, .generated⟩,
+  ⟨"dom_attribute", [.u32, .text, .text], .result .unit, .generated⟩,
+  ⟨"dom_id", [.u32, .u32], .unit, .generated⟩,
+  ⟨"dom_get_id", [.u32], .u32, .generated⟩,
+  ⟨"dom_get_attribute", [.u32, .text], .optionalText, .generated⟩,
+  ⟨"dom_has_attribute", [.u32, .text], .bool, .generated⟩,
+  ⟨"dom_remove_attribute", [.u32, .text], .result .unit, .generated⟩,
+  ⟨"dom_toggle_attribute", [.u32, .text], .result .bool, .generated⟩,
+  ⟨"dom_toggle_attribute_with_force", [.u32, .text, .bool], .result .bool, .generated⟩,
+  ⟨"dom_class_list", [.u32], .u32, .generated⟩,
+  ⟨"dom_token_list_add", [.u32, .text], .result .unit, .generated⟩,
+  ⟨"dom_token_list_remove", [.u32, .text], .result .unit, .generated⟩,
+  ⟨"dom_token_list_toggle", [.u32, .text], .result .bool, .generated⟩,
+  ⟨"dom_token_list_toggle_with_force", [.u32, .text, .bool], .result .bool, .generated⟩,
+  ⟨"dom_token_list_contains", [.u32, .text], .bool, .generated⟩,
+  ⟨"dom_token_list_length", [.u32], .u32, .generated⟩,
+  ⟨"dom_token_list_item", [.u32, .u32], .optionalText, .generated⟩,
+  ⟨"dom_tag_name", [.u32], .text, .generated⟩,
+  ⟨"dom_element_id", [.u32], .text, .generated⟩,
+  ⟨"dom_set_element_id", [.u32, .text], .unit, .generated⟩,
+  ⟨"dom_class_name", [.u32], .text, .generated⟩,
+  ⟨"dom_set_class_name", [.u32, .text], .unit, .generated⟩,
+  ⟨"dom_scroll_top", [.u32], .i32, .generated⟩,
+  ⟨"dom_set_scroll_top", [.u32, .i32], .unit, .generated⟩,
+  ⟨"dom_scroll_left", [.u32], .i32, .generated⟩,
+  ⟨"dom_set_scroll_left", [.u32, .i32], .unit, .generated⟩,
+  ⟨"dom_scroll_width", [.u32], .i32, .generated⟩,
+  ⟨"dom_scroll_height", [.u32], .i32, .generated⟩,
+  ⟨"dom_client_top", [.u32], .i32, .generated⟩,
+  ⟨"dom_client_left", [.u32], .i32, .generated⟩,
+  ⟨"dom_client_width", [.u32], .i32, .generated⟩,
+  ⟨"dom_client_height", [.u32], .i32, .generated⟩,
+  ⟨"dom_offset_parent", [.u32], .u32, .generated⟩,
+  ⟨"dom_offset_top", [.u32], .i32, .generated⟩,
+  ⟨"dom_offset_left", [.u32], .i32, .generated⟩,
+  ⟨"dom_offset_width", [.u32], .i32, .generated⟩,
+  ⟨"dom_offset_height", [.u32], .i32, .generated⟩,
+  ⟨"dom_get_bounding_client_rect", [.u32], .u32, .generated⟩,
+  ⟨"dom_rect_x", [.u32], .f64, .generated⟩,
+  ⟨"dom_rect_set_x", [.u32, .f64], .unit, .generated⟩,
+  ⟨"dom_rect_y", [.u32], .f64, .generated⟩,
+  ⟨"dom_rect_set_y", [.u32, .f64], .unit, .generated⟩,
+  ⟨"dom_rect_width", [.u32], .f64, .generated⟩,
+  ⟨"dom_rect_set_width", [.u32, .f64], .unit, .generated⟩,
+  ⟨"dom_rect_height", [.u32], .f64, .generated⟩,
+  ⟨"dom_rect_set_height", [.u32, .f64], .unit, .generated⟩,
+  ⟨"dom_rect_top", [.u32], .f64, .generated⟩,
+  ⟨"dom_rect_right", [.u32], .f64, .generated⟩,
+  ⟨"dom_rect_bottom", [.u32], .f64, .generated⟩,
+  ⟨"dom_rect_left", [.u32], .f64, .generated⟩,
+  ⟨"dom_matches", [.u32, .text], .result .bool, .generated⟩,
+  ⟨"dom_contains", [.u32, .u32], .bool, .generated⟩,
+  ⟨"dom_get_hidden", [.u32], .bool, .generated⟩,
+  ⟨"dom_hidden", [.u32, .bool], .unit, .generated⟩,
+  ⟨"dom_checked", [.u32], .bool, .generated⟩,
+  ⟨"dom_set_checked", [.u32, .bool], .unit, .generated⟩,
+  ⟨"dom_value", [.u32], .text, .generated⟩,
+  ⟨"dom_set_value", [.u32, .text], .unit, .generated⟩,
+  ⟨"dom_disabled", [.u32], .bool, .generated⟩,
+  ⟨"dom_set_disabled", [.u32, .bool], .unit, .generated⟩,
+  ⟨"dom_placeholder", [.u32], .text, .generated⟩,
+  ⟨"dom_set_placeholder", [.u32, .text], .unit, .generated⟩,
+  ⟨"dom_select", [.u32], .unit, .generated⟩,
+  ⟨"dom_focus", [.u32], .result .unit, .generated⟩,
+  ⟨"dom_blur", [.u32], .result .unit, .generated⟩,
+  ⟨"dom_key", [.u32], .text, .generated⟩,
+  ⟨"dom_code", [.u32], .text, .generated⟩,
+  ⟨"dom_repeat", [.u32], .bool, .generated⟩,
+  ⟨"dom_is_composing", [.u32], .bool, .generated⟩,
+  ⟨"dom_ctrl_key", [.u32], .bool, .generated⟩,
+  ⟨"dom_shift_key", [.u32], .bool, .generated⟩,
+  ⟨"dom_alt_key", [.u32], .bool, .generated⟩,
+  ⟨"dom_meta_key", [.u32], .bool, .generated⟩,
+  ⟨"dom_prevent_default", [.u32], .unit, .generated⟩,
+  ⟨"dom_stop_propagation", [.u32], .unit, .generated⟩,
+  ⟨"dom_stop_immediate_propagation", [.u32], .unit, .generated⟩,
+  ⟨"dom_bubbles", [.u32], .bool, .generated⟩,
+  ⟨"dom_cancelable", [.u32], .bool, .generated⟩,
+  ⟨"dom_default_prevented", [.u32], .bool, .generated⟩,
+  ⟨"dom_event_type", [.u32], .text, .generated⟩,
+  ⟨"dom_target", [.u32], .u32, .generated⟩,
+  ⟨"dom_current_target", [.u32], .u32, .generated⟩,
+  ⟨"dom_hash", [], .result .text, .generated⟩,
+  ⟨"dom_local_storage", [], .result .u32, .generated⟩,
+  ⟨"dom_storage_get_item", [.u32, .text], .result .optionalText, .generated⟩,
+  ⟨"dom_storage_set_item", [.u32, .text, .text], .result .unit, .generated⟩,
+  ⟨"dom_storage_remove_item", [.u32, .text], .result .unit, .generated⟩,
+  ⟨"dom_keyboard_event", [.u32], .u32, .generated⟩,
+  ⟨"dom_mouse_event", [.u32], .u32, .generated⟩,
+  ⟨"dom_mouse_screen_x", [.u32], .i32, .generated⟩,
+  ⟨"dom_mouse_screen_y", [.u32], .i32, .generated⟩,
+  ⟨"dom_mouse_client_x", [.u32], .i32, .generated⟩,
+  ⟨"dom_mouse_client_y", [.u32], .i32, .generated⟩,
+  ⟨"dom_mouse_x", [.u32], .i32, .generated⟩,
+  ⟨"dom_mouse_y", [.u32], .i32, .generated⟩,
+  ⟨"dom_mouse_page_x", [.u32], .i32, .generated⟩,
+  ⟨"dom_mouse_page_y", [.u32], .i32, .generated⟩,
+  ⟨"dom_mouse_offset_x", [.u32], .i32, .generated⟩,
+  ⟨"dom_mouse_offset_y", [.u32], .i32, .generated⟩,
+  ⟨"dom_mouse_ctrl_key", [.u32], .bool, .generated⟩,
+  ⟨"dom_mouse_shift_key", [.u32], .bool, .generated⟩,
+  ⟨"dom_mouse_alt_key", [.u32], .bool, .generated⟩,
+  ⟨"dom_mouse_meta_key", [.u32], .bool, .generated⟩,
+  ⟨"dom_text_eq", [.text, .text], .bool, .generated⟩,
+  ⟨"dom_add_event_listener", [.u32, .text, .u32], .result .unit, .generated⟩,
+  ⟨"dom_remove_event_listener", [.u32, .text, .u32], .result .unit, .generated⟩,
+  ⟨"dom_set_timeout", [.u32, .u32], .result .u32, .generated⟩,
+  ⟨"dom_clear_timeout", [.u32], .unit, .generated⟩,
+  ⟨"dom_request_animation_frame", [.u32], .result .u32, .generated⟩,
+  ⟨"dom_cancel_animation_frame", [.u32], .result .unit, .generated⟩,
+  ⟨"dom_event_function", [.eventCallback], .functionHandle,
+    .statements ["handler"] "  return eventFunction(handler);"⟩,
+  ⟨"dom_timer_function", [.timerCallback], .functionHandle,
+    .statements ["handler"] "  return timerFunction(handler);"⟩,
+  ⟨"dom_read_json", [.text], .optionalSnapshot,
+    .statements ["key"] r#"  try {
     const json = localStorage.getItem(key);
     return json === null ? null : { value: JSON.parse(json) };
   } catch {
     return null;
   }"#⟩,
-  ⟨"dom_write_json", [("key", .text), ("value", .snapshot)], .unit,
-    .statements r#"  try {
+  ⟨"dom_write_json", [.text, .snapshot], .unit,
+    .statements ["key", "value"] r#"  try {
     localStorage.setItem(key, JSON.stringify(value));
   } catch {
     // Unavailable browser storage does not stop the application.
   }"#⟩
 ]
 
-def snapshotContract := "{version:u32,next_id:u32,tasks:[{id:u32,completed:bool,title:text}]}"
-
 def Shape.contract : Shape → String
   | .unit => "unit"
   | .u32 => "u32"
+  | .i32 => "i32"
+  | .f64 => "f64"
   | .bool => "bool"
   | .text => "text"
+  | .optionalText => "?text"
   | .snapshot => snapshotContract
   | .optionalSnapshot => "?" ++ snapshotContract
+  | .result ok => "result(" ++ ok.contract ++ ",{name:text})"
+  | .eventCallback => "fn(&mut state,{raw:u32})"
+  | .timerCallback => "fn(&mut state)"
+  | .functionHandle => "{raw:u32}"
 
 def Shape.guardName : Shape → String
   | .unit => "unit"
   | .u32 => "u32"
+  | .i32 => "i32"
+  | .f64 => "f64"
   | .bool => "bool"
   | .text => "text"
+  | .optionalText => "optionalText"
   | .snapshot => "snapshot"
   | .optionalSnapshot => "optionalSnapshot"
+  | .result ok => "result(" ++ ok.guardName ++ ")"
+  | .eventCallback => "eventCallback"
+  | .timerCallback => "timerCallback"
+  | .functionHandle => "functionHandle"
 
 def Call.wrapper (call : Call) : String :=
   let guards := String.intercalate ", " (call.args.map Shape.guardName)
   s!"export const {call.name} = boundary({call.native}, [{guards}], {call.result.guardName});\n"
 
 def js := "// Generated from BrowserBoundary.lean and BrowserPlatform.lean.\n" ++
+  "import { bindDom } from './dom-idl.mjs';\n\n" ++
   BrowserPlatform.runtime ++
 r#"function checked(value, valid, type) {
   if (!valid) throw new TypeError(`Invalid DOM boundary value: expected ${type}`);
@@ -241,34 +352,59 @@ function boundary(call, params, result) {
 function u32(value) {
   return checked(value, Number.isInteger(value) && value >= 0 && value <= 0xffffffff, "u32");
 }
+function i32(value) {
+  return checked(value, Number.isInteger(value) && value >= -0x80000000 && value <= 0x7fffffff
+    && !Object.is(value, -0), "i32");
+}
+function f64(value) {
+  return checked(value, typeof value === "number", "f64");
+}
 function bool(value) {
   return checked(value, typeof value === "boolean", "bool");
 }
 function text(value) {
   return checked(value, typeof value === "string" && value.isWellFormed(), "text");
 }
+function optionalText(value) {
+  if (value === null) return null;
+  record(value, ["value"]);
+  checked(value, Object.keys(value).length === 1, "optional text");
+  text(value.value);
+  return value;
+}
+function result(ok) {
+  return value => {
+    record(value, []);
+    const [key, ...rest] = Object.keys(value);
+    checked(value, rest.length === 0 && (key === "ok" || key === "err"), "result");
+    if (key === "ok") {
+      ok(value.ok);
+    } else {
+      const error = record(value.err, ["name"]);
+      checked(error, Object.keys(error).length === 1, "DOM error");
+      text(error.name);
+    }
+    return value;
+  };
+}
 function unit(value) {
   return checked(value, value === undefined, "unit");
+}
+function eventCallback(value) {
+  return checked(value, typeof value === "function", "callback");
+}
+const timerCallback = eventCallback;
+function functionHandle(value) {
+  record(value, ["raw"]);
+  checked(value, Object.keys(value).length === 1, "function handle");
+  u32(value.raw);
+  return value;
 }
 function record(value, keys) {
   return checked(value, value !== null && typeof value === "object" && !Array.isArray(value)
     && keys.every(key => Object.hasOwn(value, key)), "record");
 }
-function snapshot(value) {
-  record(value, ["version", "next_id", "tasks"]);
-  u32(value.version);
-  u32(value.next_id);
-  checked(value.tasks, Array.isArray(value.tasks), "array");
-  for (let i = 0; i < value.tasks.length; i++) {
-    const task = value.tasks[i];
-    record(task, ["id", "completed", "title"]);
-    u32(task.id);
-    bool(task.completed);
-    text(task.title);
-  }
-  return value;
-}
-function optionalSnapshot(value) {
+"# ++ snapshotGuard ++ r#"function optionalSnapshot(value) {
   if (value === null) return null;
   try {
     return { value: snapshot(record(value, ["value"]).value) };
@@ -284,7 +420,8 @@ def bindings : Lean.Json := Lean.Json.mkObj [
   ("owned_collections", Lean.toJson true),
   ("readable_locals", Lean.toJson true),
   ("compact_locals", Lean.toJson true),
-  ("export_only", Lean.toJson (["mount", "on_event", "unmount"] : List String)),
+  ("export_only", Lean.toJson (["mount", "unmount"] : List String)),
+  ("callback_state", Lean.toJson "mount"),
   ("imports", Lean.Json.mkObj (calls.map fun call =>
     (call.name, Lean.toJson (["./dom-checked.mjs", call.name] : List String)))),
   ("host_signatures", Lean.Json.mkObj (calls.map fun call =>
@@ -293,9 +430,9 @@ def bindings : Lean.Json := Lean.Json.mkObj [
 
 def entry :=
   "// Generated launcher for the browser Rust workspace.\n" ++
-  "import { mount, on_event, unmount } from './todo-dom.mjs';\n" ++
+  "import { mount, unmount } from './todo-dom.mjs';\n" ++
   "import { start } from './dom-checked.mjs';\n" ++
-  "export const stop = start(mount, on_event, unmount);\n"
+  "export const stop = start(mount, unmount);\n"
 
 end BrowserBoundary
 

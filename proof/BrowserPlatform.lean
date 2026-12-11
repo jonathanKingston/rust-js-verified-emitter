@@ -1,40 +1,15 @@
 namespace BrowserPlatform
 
-inductive Receiver where
-  | element
-  | input
-  | htmlElement
-
-def Receiver.source : Receiver → String
-  | .element => "element(id)"
-  | .input => "input(id)"
-  | .htmlElement => "get(id, HTMLElement)"
-
-/-- Native operations are selected by the same entries that declare the foreign
-    signatures. The escape hatch covers storage, listener and cross-realm
-    behavior that needs more than a Web IDL member access. -/
+/-- The generated host supplies js-dom operations. Storage callbacks have a
+    separate application-specific ABI. -/
 inductive Operation where
-  | read (receiver : Receiver) (member : String)
-  | write (receiver : Receiver) (member value : String)
-  | method (receiver : Receiver) (member : String) (args : List String)
-  | expression (source : String)
-  | statements (source : String)
+  | generated
+  | statements (params : List String) (source : String)
 
-def Operation.source (operation : Operation) (returnsValue : Bool) : String :=
-  let expression := match operation with
-    | .read receiver member => s!"{receiver.source}.{member}"
-    | .write receiver member value => s!"{receiver.source}.{member} = {value}"
-    | .method receiver member args =>
-        s!"{receiver.source}.{member}({String.intercalate ", " args})"
-    | .expression source => source
-    | .statements _ => ""
+def render (name : String) (operation : Operation) : String :=
   match operation with
-  | .statements source => source
-  | _ => (if returnsValue then "  return " else "  ") ++ expression ++ ";"
-
-def render (params : List String) (returnsValue : Bool) (operation : Operation) : String :=
-  let args := String.intercalate ", " params
-  s!"({args}) => " ++ "{\n" ++ operation.source returnsValue ++ "\n}"
+  | .generated => s!"generatedDom.{name}"
+  | .statements params body => s!"({String.intercalate ", " params}) => " ++ "{\n" ++ body ++ "\n}"
 
 -- Shared machinery for scoped handles and listener dispatch. Browser behavior
 -- and the underlying JS implementation of this runtime are trusted by Lean.
@@ -67,23 +42,179 @@ function get(id, kind) {
 
 const element = id => get(id, Element);
 const input = id => get(id, HTMLInputElement);
+
+// A throwing member reports a DOMException to Rust as `{ err: { name } }`.
+// Other errors, such as a stale or wrong-kind handle, still propagate.
+function attemptDom(lift, operation, ...args) {
+  try {
+    return { ok: lift(operation(...args)) };
+  } catch (error) {
+    if (error instanceof DOMException) return { err: { name: error.name } };
+    throw error;
+  }
+}
+
+function invokeDomMethod(receiver, member, ...args) {
+  return receiver[member](...args);
+}
+
+function writeDomProperty(receiver, member, value) {
+  receiver[member] = value;
+}
+
 // Web IDL accessors perform native brand checks across browser realms.
 function eventProperty(id, prototype, property) {
   const { get } = Object.getOwnPropertyDescriptor(prototype, property);
   return get.call(frame?.values.get(id));
 }
 
-export function start(mount, onEvent, unmount) {
+// A Function handle names one Rust callback for the life of the application.
+// Calling the native function queues the callback, which then runs with the
+// application state and, for an event, a handle valid during that call.
+function hostFunction(handler, native) {
+  const { scope } = frame;
+  let id = scope.functionIds.get(handler);
+  if (id === undefined) {
+    id = scope.nextFunction++;
+    if (id > 0xffffffff) throw new RangeError("DOM function handle exhausted");
+    scope.functionIds.set(handler, id);
+    scope.functions.set(id, native(scope));
+  }
+  return { raw: id };
+}
+
+const eventFunction = handler => hostFunction(handler, scope =>
+  event => scope.dispatch((app, id) => handler(app, { raw: id }), event));
+const timerFunction = handler => hostFunction(handler, scope =>
+  () => scope.dispatch(app => handler(app)));
+
+function callback(id) {
+  const native = frame?.scope.functions.get(id);
+  if (native === undefined) throw new TypeError("Invalid DOM function handle");
+  return native;
+}
+
+const eventTarget = id => id === 0 ? window : element(id);
+
+// Stopping the application removes the listeners it still has.
+function registerListener(id, type, listener, add, remove) {
+  const target = eventTarget(id);
+  const native = callback(listener);
+  target[add](type, native);
+  frame.scope.listeners.push({ target, type, native, remove });
+}
+
+function removeListener(id, type, listener, remove) {
+  const target = eventTarget(id);
+  const native = callback(listener);
+  target[remove](type, native);
+  const { scope } = frame;
+  scope.listeners = scope.listeners.filter(entry =>
+    entry.target !== target || entry.type !== type || entry.native !== native);
+}
+
+// Stopping the application also cancels its pending timers and frames.
+function schedule(id, set, clear, ...delay) {
+  const native = callback(id);
+  const { timers } = frame.scope;
+  const handle = window[set](() => {
+    timers.delete(`${set}:${handle}`);
+    native();
+  }, ...delay);
+  timers.set(`${set}:${handle}`, () => window[clear](handle));
+  return handle;
+}
+
+function cancel(handle, set, clear) {
+  window[clear](handle);
+  frame.scope.timers.delete(`${set}:${handle}`);
+}
+
+// Event subinterfaces Rust may narrow an event handle to, each with an
+// attribute whose native getter brand-checks the event. Unlike `instanceof`,
+// the brand check also accepts events made in another browser realm.
+// The interfaces are looked up on use, so this module still loads outside a browser.
+const eventBrands = { KeyboardEvent: "key", MouseEvent: "button" };
+
+function eventCast(id, name) {
+  if (!Object.hasOwn(eventBrands, name)) throw new TypeError(`Unknown event interface ${name}`);
+  const { prototype } = globalThis[name];
+  const property = eventBrands[name];
+  // A stale or non-event handle is a caller bug, not a failed narrowing.
+  eventProperty(id, Event.prototype, "type");
+  try {
+    eventProperty(id, prototype, property);
+    return id;
+  } catch (error) {
+    if (error instanceof TypeError) return 0;
+    throw error;
+  }
+}
+
+const capabilities = {
+  documentRoot: () => document,
+  windowRoot: () => window,
+  queryRoot: id => id === 0 ? document : element(id),
+  element,
+  htmlElement: id => get(id, HTMLElement),
+  input,
+  tokenList: id => get(id, DOMTokenList),
+  storage: id => get(id, Storage),
+  nodeList: id => get(id, NodeList),
+  htmlCollection: id => get(id, HTMLCollection),
+  domRect: id => get(id, DOMRect),
+  invoke: invokeDomMethod,
+  read: (receiver, member) => receiver[member],
+  write: writeDomProperty,
+  put,
+  // js-dom has no Node handle, so a collection item reaches Rust only as an Element.
+  putElement: value => put(value instanceof Element ? value : null),
+  stringify: value => String(value),
+  number: value => Number(value),
+  // ECMAScript ToInt32, as when a JavaScript number becomes a Wasm i32.
+  int32: value => value | 0,
+  optional: value => value === null ? null : { value },
+  // Web IDL converts a value to boolean with ECMAScript ToBoolean.
+  truthy: value => Boolean(value),
+  same: value => value,
+  ignore: () => undefined,
+  attempt: attemptDom,
+  eventClosest: (id, selector, targetMember, closestMember) => {
+    const target = eventProperty(id, Event.prototype, targetMember);
+    return target instanceof Element ? target[closestMember](selector) : null;
+  },
+  keyboardRead: (id, member) => eventProperty(id, KeyboardEvent.prototype, member),
+  mouseRead: (id, member) => eventProperty(id, MouseEvent.prototype, member),
+  // Narrowing keeps the event's handle, so the narrowed view shares its scope.
+  eventCast,
+  eventRead: (id, member) => eventProperty(id, Event.prototype, member),
+  eventElement: (id, member) => {
+    const target = eventProperty(id, Event.prototype, member);
+    return target instanceof Element ? target : null;
+  },
+  eventMethod: (id, member) => Event.prototype[member].call(frame?.values.get(id)),
+  listen: registerListener,
+  unlisten: removeListener,
+  schedule,
+  cancel,
+};
+const generatedDom = Object.create(null);
+bindDom(name => capabilities[name], (name, operation) => { generatedDom[name] = operation; });
+
+export function start(mount, unmount) {
   const pending = [];
   let busy = true;
   let stopped = false;
   let app;
   const scope = {
-    listeners: new Map(),
-    nextListener: 1,
-    dispatch(action, event) {
+    listeners: [],
+    timers: new Map(),
+    functions: new Map(),
+    functionIds: new Map(),
+    nextFunction: 1,
+    dispatch(run, event) {
       if (stopped) return;
-      pending.push([action, event]);
+      pending.push([run, event]);
       drain();
     },
   };
@@ -93,8 +224,8 @@ export function start(mount, onEvent, unmount) {
     busy = true;
     try {
       while (pending.length) {
-        const [action, event] = pending.shift();
-        scopeCall(scope, id => onEvent(app, action, id), event);
+        const [run, event] = pending.shift();
+        scopeCall(scope, id => run(app, id), event);
       }
     } finally {
       pending.length = 0;
@@ -103,8 +234,10 @@ export function start(mount, onEvent, unmount) {
   }
 
   function dispose() {
-    for (const detach of scope.listeners.values()) detach();
-    scope.listeners.clear();
+    for (const { target, type, native, remove } of scope.listeners) target[remove](type, native);
+    scope.listeners = [];
+    for (const clear of scope.timers.values()) clear();
+    scope.timers.clear();
   }
 
   try {

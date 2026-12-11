@@ -794,3 +794,208 @@ fn boolean_unit_fields_and_public_object_keys_keep_their_contract() {
         "false true true true true\n0\n"
     );
 }
+
+/// Handwritten test adapter only. Parse/scope-check compiler output, select the
+/// uniquely allocated closed-unit entry bindings in declaration order, and add
+/// exports in this test's copy. No compiler API or public reference ABI changes.
+fn internal_storage_adapter(generated: &js_tooling::GeneratedModule, count: usize) -> String {
+    let parsed = js_tooling::analyse_module(generated.source()).unwrap();
+    assert_eq!(&parsed, generated.scopes());
+    let mut entries = parsed
+        .bindings
+        .iter()
+        .filter(|binding| binding.name.ends_with("_kernel"))
+        .collect::<Vec<_>>();
+    entries.sort_by_key(|binding| binding.declaration.start);
+    assert_eq!(entries.len(), count, "private entry convention changed");
+    let aliases = [
+        "publicEntry",
+        "allocate",
+        "caller",
+        "callee",
+        "observe",
+        "share",
+    ];
+    assert_eq!(count, aliases.len());
+    let mut adapted = generated.source().to_owned();
+    adapted.push_str(
+        "\n// Handwritten internal storage test adapter; not compiler output.\nexport {\n",
+    );
+    for (entry, alias) in entries.iter().zip(aliases) {
+        assert_eq!(
+            &generated.source()[entry.declaration.start as usize..entry.declaration.end as usize],
+            entry.name
+        );
+        adapted.push_str(&format!("{} as {alias},\n", entry.name));
+    }
+    adapted.push_str("};\n");
+    let adapted_scopes = js_tooling::analyse_module(&adapted).unwrap();
+    assert_eq!(adapted_scopes.unresolved, parsed.unresolved);
+    adapted
+}
+
+#[test]
+fn private_failed_call_keeps_prior_writes_and_live_readonly_alias() {
+    for profile in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        for kind in [UInt::U8, UInt::U32, UInt::Usize] {
+            let max = match (kind, profile) {
+                (UInt::U8, _) => u8::MAX.into(),
+                (UInt::U32, _) | (UInt::Usize, PointerWidth::Bits32) => u32::MAX.into(),
+                (UInt::Usize, PointerWidth::Bits64) => u64::MAX,
+            };
+            let [initial, caller_write, callee_write, skipped] =
+                [max - 4, max - 3, max - 2, max - 1];
+            let rw = reference(0, RecordAccess::ReadWrite);
+            let ro = reference(0, RecordAccess::ReadOnly);
+            let callee = Function {
+                parameters: vec![rw],
+                result: Type::Unit,
+                blocks: vec![Block {
+                    parameters: vec![(v(0), rw)],
+                    instructions: vec![
+                        op(1, Operation::Literal(value(kind, callee_write))),
+                        op(
+                            2,
+                            Operation::RecordWrite {
+                                record: v(0),
+                                field: 1,
+                                value: v(1),
+                            },
+                        ),
+                    ],
+                    terminator: Terminator::Trap(Trap::Explicit),
+                }],
+            };
+            let unit = unit(
+                vec![
+                    function(
+                        vec![],
+                        Type::Unit,
+                        vec![op(0, Operation::Literal(Value::Unit))],
+                        0,
+                    ),
+                    function(
+                        vec![],
+                        rw,
+                        vec![
+                            op(0, Operation::Literal(value(kind, initial))),
+                            op(
+                                1,
+                                Operation::Record {
+                                    record: RecordId(0),
+                                    fields: vec![v(0); 3],
+                                },
+                            ),
+                            op(
+                                2,
+                                Operation::RecordAllocate {
+                                    value: v(1),
+                                    access: RecordAccess::ReadWrite,
+                                },
+                            ),
+                        ],
+                        2,
+                    ),
+                    function(
+                        vec![rw],
+                        Type::Unit,
+                        vec![
+                            op(1, Operation::Literal(value(kind, caller_write))),
+                            op(
+                                2,
+                                Operation::RecordWrite {
+                                    record: v(0),
+                                    field: 0,
+                                    value: v(1),
+                                },
+                            ),
+                            op(
+                                3,
+                                Operation::Call {
+                                    function: FunctionId(3),
+                                    arguments: vec![v(0)],
+                                },
+                            ),
+                            op(4, Operation::Literal(value(kind, skipped))),
+                            op(
+                                5,
+                                Operation::RecordWrite {
+                                    record: v(0),
+                                    field: 2,
+                                    value: v(4),
+                                },
+                            ),
+                        ],
+                        5,
+                    ),
+                    callee,
+                    function(
+                        vec![ro],
+                        Type::Record(RecordId(0)),
+                        vec![op(1, Operation::RecordSnapshot(v(0)))],
+                        1,
+                    ),
+                    function(vec![rw], ro, vec![op(1, Operation::RecordShare(v(0)))], 1),
+                ],
+                vec![RecordLayout {
+                    fields: (0..3).map(|n| field(&format!("f{n}"), t(kind))).collect(),
+                }],
+                profile,
+            );
+            let mut storage = unit.record_storage();
+            let allocated = unit
+                .execute_in_storage(FunctionId(1), &[], 100, &mut storage)
+                .unwrap();
+            let alias = unit
+                .execute_in_storage(
+                    FunctionId(5),
+                    std::slice::from_ref(&allocated),
+                    100,
+                    &mut storage,
+                )
+                .unwrap();
+            let before = unit
+                .execute_in_storage(
+                    FunctionId(4),
+                    std::slice::from_ref(&alias),
+                    100,
+                    &mut storage,
+                )
+                .unwrap();
+            assert_eq!(flatten(&before), vec![initial; 3]);
+            assert_eq!(
+                unit.execute_in_storage(FunctionId(2), &[allocated], 100, &mut storage),
+                Err(ExecutionError::Trap(Trap::Explicit))
+            );
+            let after = unit
+                .execute_in_storage(FunctionId(4), &[alias], 100, &mut storage)
+                .unwrap();
+            let expected = vec![caller_write, callee_write, initial];
+            assert_eq!(flatten(&after), expected);
+            assert_eq!(flatten(&before), vec![initial; 3]);
+            let generated = module(&unit);
+            let adapter = internal_storage_adapter(&generated, 6);
+            let actual = run(
+                &adapter,
+                r#"
+                const h=m.allocate(), ro=m.share(h), before=m.observe(ro);
+                let failed=false;try{m.caller(h)}catch(e){failed=e.constructor===Error&&e.message==='Rust panic'}
+                if(!failed)throw Error('expected private callee trap');
+                console.log(m.observe(ro).map(String).join(' '));
+                console.log(before.map(String).join(' '));
+            "#,
+            );
+            let row = |values: &[u64]| {
+                values
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            assert_eq!(
+                actual,
+                format!("{}\n{}\n", row(&expected), row(&[initial; 3]))
+            );
+        }
+    }
+}
