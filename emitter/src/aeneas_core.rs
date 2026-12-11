@@ -207,6 +207,34 @@ impl Lower<'_> {
                     c::Type::Enum(c::EnumId(id)),
                 ))
             }
+            ("optional_record_none", [id]) => {
+                let id = usize::try_from(id.as_u64().ok_or("expected optional record ID")?)
+                    .map_err(|_| "optional record ID overflow")?;
+                if id >= self.records.len() {
+                    return Err("unknown optional record layout".into());
+                }
+                let id = c::RecordId(id);
+                Ok((
+                    self.push(out, c::Operation::OptionalRecordNone(id)),
+                    c::Type::OptionalRecord(id),
+                ))
+            }
+            ("optional_record_some", [id, field_types, payload]) => {
+                let id = usize::try_from(id.as_u64().ok_or("expected optional record ID")?)
+                    .map_err(|_| "optional record ID overflow")?;
+                let id = c::RecordId(id);
+                if !wire_shapes::optional_fields(field_types, id, self.records, 8) {
+                    return Err("functional optional record layout mismatch".into());
+                }
+                let (value, payload_type) = self.expression(payload, frame, out)?;
+                if payload_type != c::Type::Record(id) {
+                    return Err("functional optional record nominal type mismatch".into());
+                }
+                Ok((
+                    self.push(out, c::Operation::OptionalRecordSome(value)),
+                    c::Type::OptionalRecord(id),
+                ))
+            }
             ("enum_tag", [id, operand]) => {
                 let id = usize::try_from(id.as_u64().ok_or("expected enum identity")?)
                     .map_err(|_| "enum identity overflow")?;
@@ -1037,6 +1065,14 @@ fn lower_document(
     // are checked by the shared Core/backend boundary.
     for root in roots {
         let declaration = declarations.get(root).ok_or("missing functional root")?;
+        if declaration
+            .parameters
+            .iter()
+            .chain(std::iter::once(&declaration.result))
+            .any(|ty| matches!(ty, Scalar::OptionalRecord { .. }))
+        {
+            return Err("public Aeneas optional records are outside current admission".into());
+        }
         if declaration
             .parameters
             .iter()

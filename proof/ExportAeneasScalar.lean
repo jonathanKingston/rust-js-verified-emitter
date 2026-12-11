@@ -308,6 +308,43 @@ private def borrowedTextCall (callee : Name) : MetaM (Option TextOp) := do
   if pointsTo ``AeneasBorrowedText.borrowOwned then return some .asStr
   return none
 
+private def reifyOptionalBranches {α : Type} (label : String) (discrType motive : Expr)
+    (alternatives : Array Expr) (rest : Expr) (onPresent onAbsent : Expr → ExportM α) :
+    ExportM (α × α) := do
+  let .lam _ _ target .default := motive
+    | throwError "expected explicit {label} motive"
+  unless !target.hasLooseBVar 0 && alternatives.size == 2 do
+    throwError "expected nondependent exhaustive {label} matcher"
+  let payloadType := discrType.getAppArgs[0]!
+  let nonePattern := mkApp (mkConst ``Option.none [.zero]) payloadType
+  let somePattern := mkApp2 (mkConst ``Option.some [.zero]) payloadType (.bvar 0)
+  let mut rest := rest
+  let mut present : Option α := none
+  let mut absent : Option α := none
+  for i in [:alternatives.size] do
+    let .forallE _ altType next _ := rest | throwError "missing {label} alternative type"
+    let .forallE _ binderType patternType .default := altType
+      | throwError "expected {label} alternative binder"
+    let .lam _ actualType body .default := alternatives[i]!
+      | throwError "expected explicit {label} alternative"
+    unless (← isDefEq actualType binderType) && patternType.getAppFn == .bvar (i+2) &&
+        patternType.getAppNumArgs == 1 do
+      throwError "unsupported dependent {label} alternative"
+    let pattern := patternType.getAppArgs[0]!
+    if pattern == somePattern then
+      unless present.isNone && (← isDefEq binderType payloadType) do
+        throwError "invalid {label} Some alternative"
+      present := some (← onPresent body)
+    else if pattern == nonePattern then
+      unless absent.isNone && binderType == mkConst ``Unit do
+        throwError "invalid {label} None alternative"
+      absent := some (← onAbsent body)
+    else throwError "unknown {label} constructor pattern"
+    rest := next
+  let (some someBranch, some noneBranch) := (present, absent)
+    | throwError "expected both {label} alternatives"
+  return (someBranch, noneBranch)
+
 mutual
 private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fuel : Nat) (e : Expr) (expected : Option Scalar := none) : ExportM ScalarExpr := do
   if fuel == 0 then throwError "scalar expression depth exceeded"
@@ -659,42 +696,13 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
         | _ => pure none
       if let some (payload, dispatch) := armPlan then
         let label := if optionType == .optionalU32 then "optional u32" else "optional record"
-        let .lam _ _ target .default := matcher.motive
-          | throwError "expected explicit {label} motive"
-        unless !target.hasLooseBVar 0 && matcher.alts.size == 2 do
-          throwError "expected nondependent exhaustive {label} matcher"
         let subject ← expression ctx fuel matcher.discrs[0]! (some optionType)
         unless (← operandType ctx subject) == optionType do
           throwError "{label} matcher subject type mismatch"
-        let payloadType := discrType.getAppArgs[0]!
-        let nonePattern := mkApp (mkConst ``Option.none [.zero]) payloadType
-        let somePattern := mkApp2 (mkConst ``Option.some [.zero]) payloadType (.bvar 0)
-        let mut rest := rest
-        let mut present : Option Tree := none
-        let mut absent : Option Tree := none
-        for i in [:matcher.alts.size] do
-          let .forallE _ altType next _ := rest | throwError "missing {label} alternative type"
-          let .forallE _ binderType patternType .default := altType
-            | throwError "expected {label} alternative binder"
-          let .lam _ actualType body .default := matcher.alts[i]!
-            | throwError "expected explicit {label} alternative"
-          unless (← isDefEq actualType binderType) && patternType.getAppFn == .bvar (i+2) &&
-              patternType.getAppNumArgs == 1 do
-            throwError "unsupported dependent {label} alternative"
-          let pattern := patternType.getAppArgs[0]!
-          if pattern == somePattern then
-            unless present.isNone && (← isDefEq binderType payloadType) do
-              throwError "invalid {label} Some alternative"
-            present := some (← reify (some (.local locals, payload) :: ctx)
-              (locals+1) (fuel-1) body returning calls expected)
-          else if pattern == nonePattern then
-            unless absent.isNone && binderType == mkConst ``Unit do
-              throwError "invalid {label} None alternative"
-            absent := some (← reify (none :: ctx) locals (fuel-1) body returning calls expected)
-          else throwError "unknown {label} constructor pattern"
-          rest := next
-        let (some someBranch, some noneBranch) := (present, absent)
-          | throwError "expected both {label} alternatives"
+        let (someBranch, noneBranch) ← reifyOptionalBranches label discrType matcher.motive matcher.alts rest
+          (fun body => reify (some (.local locals, payload) :: ctx) (locals+1) (fuel-1)
+            body returning calls expected)
+          (fun body => reify (none :: ctx) locals (fuel-1) body returning calls expected)
         return dispatch subject someBranch noneBranch
     if (← read).privateEnumMatch then
       if let .enumeration id ← scalar discrType then
@@ -917,6 +925,8 @@ private def termStep : LoopStep → String
   | .cont values => "(.cont [" ++ String.intercalate "," (values.map termExpr) ++ "])"
   | .done value => "(.done " ++ termExpr value ++ ")"
   | .branch c yes no => s!"(.branch {termCondition c} {termStep yes} {termStep no})"
+  | .matchOptionalRecord id fields subject present absent =>
+    s!"(.matchOptionalRecord {id} {optionalFieldsTerm fields} {termExpr subject} {termStep present} {termStep absent})"
   | .bind ty value body => s!"(.bind {typeTerm ty} {term value} {termStep body})"
   | .panic => ".panic"
   | .assertFail => ".assertFail"
@@ -973,7 +983,7 @@ private def callees : Tree → List String
   | _ => []
 
 private def stepCallees : LoopStep → List String
-  | .branch _ yes no => stepCallees yes ++ stepCallees no
+  | .branch _ yes no | .matchOptionalRecord _ _ _ yes no => stepCallees yes ++ stepCallees no
   | .bind _ value body => callees value ++ stepCallees body
   | _ => []
 private def enumArmCallees : List (Nat × Tree) → List String
@@ -1074,6 +1084,17 @@ private partial def reifyLoopStep (shape : SourceLoopShape) (result : Scalar)
     let info ← getConstInfo matcher.matcherName
     let .forallE _ _ rest _ := info.type | throwError "expected loop matcher motive"
     let .forallE _ discrType rest _ := rest | throwError "expected loop matcher discriminant"
+    if (← read).privateOptionalRecord && head discrType ``Option 1 then
+      if let .optionalRecord id ← scalar discrType then
+        let fields ← checkedOptionalShapes id
+        let optionType := Scalar.optionalRecord id
+        let subject ← expression ctx fuel matcher.discrs[0]! (some optionType)
+        unless (← operandType ctx subject) == optionType do
+          throwError "optional record loop matcher subject type mismatch"
+        let (present, absent) ← reifyOptionalBranches "optional record" discrType matcher.motive matcher.alts rest
+          (fun body => reifyLoopStep shape result (some (.local locals, .record id) :: ctx) (locals+1) (fuel-1) body)
+          (fun body => reifyLoopStep shape result (none :: ctx) locals (fuel-1) body)
+        return .matchOptionalRecord id fields subject present absent
     let ty ← matcherScalar discrType
     let subject ← expression ctx fuel matcher.discrs[0]! (some ty)
     checkMatcherSubject ctx subject ty
@@ -1266,6 +1287,7 @@ private structure ParameterPlan where
   recordCodecs : List Nat := []
   vectorCodecs : List VectorElement := []
   enumCodecs : List Nat := []
+  optionalRecordCodecs : List Nat := []
 
 private def vectorDecoderName : VectorElement → String
   | .u32 => "decodePrivateVectorU32"
@@ -1276,12 +1298,23 @@ private def vectorDecoderName : VectorElement → String
 
 private def enumDecoderName (id : Nat) : String := s!"decodePrivateEnum{id}"
 
+private def optionalRecordDecoderName (id : Nat) : String := s!"decodePrivateOptionalRecord{id}"
+
 private partial def parameterPlan (records : Array RecordInfo) (ty : Scalar) (stem : String)
-    (privateVectors privateEnums : Bool) (fuel := 256) : IO ParameterPlan := do
+    (privateVectors privateEnums : Bool) (fuel := 256) (optionalRecords := false) : IO ParameterPlan := do
   if fuel == 0 then throw (IO.userError "record codec depth exceeded")
   match ty with
   | .enumResult _ => throw (IO.userError "functional enum result parameters require a separate decoder")
-  | .optionalRecord _ => throw (IO.userError "functional optional record parameters require a separate decoder")
+  | .optionalRecord id =>
+    unless optionalRecords && records[id]!.fields.all (fun field =>
+      [.u32, .u8, .bool, .string].contains field.ty) do
+      throw (IO.userError "functional optional record parameters require a separate decoder")
+    let raw := stem ++ "raw"
+    return {
+      pattern := raw
+      source := stem
+      optionalRecordCodecs := [id]
+      checks := [s!"let some {stem} := {optionalRecordDecoderName id} {raw} | .fail .undef"] }
   | .vector element =>
       unless privateVectors do
         throw (IO.userError "functional vector parameters require a separate decoder")
@@ -1303,14 +1336,15 @@ private partial def parameterPlan (records : Array RecordInfo) (ty : Scalar) (st
   | .record id =>
       let record := records[id]!
       let fields ← record.fields.toList.zipIdx |>.mapM (fun (field,index) =>
-        parameterPlan records field.ty s!"{stem}f{index}" privateVectors privateEnums (fuel-1))
+        parameterPlan records field.ty s!"{stem}f{index}" privateVectors privateEnums (fuel-1) optionalRecords)
       return {
         pattern := s!"(Value.record {id} [" ++ String.intercalate "," (fields.map (·.pattern)) ++ "])"
         source := "(_root_." ++ record.ctor.toString ++ " " ++ String.intercalate " " (fields.map (·.source)) ++ ")"
         checks := fields.flatMap (·.checks)
         recordCodecs := id :: fields.flatMap (·.recordCodecs)
         vectorCodecs := fields.flatMap (·.vectorCodecs)
-        enumCodecs := fields.flatMap (·.enumCodecs) }
+        enumCodecs := fields.flatMap (·.enumCodecs)
+        optionalRecordCodecs := fields.flatMap (·.optionalRecordCodecs) }
   | _ => return {pattern := s!"({valueCtor ty} {stem})", source := stem}
 
 private def decodePattern (records : Array RecordInfo) (ty : Scalar) (stem : String) :
@@ -1361,11 +1395,31 @@ private def optionalRecordCodecDefinitions (records : Array RecordInfo) (ids : L
       s!"theorem optional_record_none{id} : encodeOptionRecord{id} none = Value.optionalRecord {id} none := rfl\n" ++
       s!"theorem optional_record_some{id} (payload : {payloadType}) :\n" ++
       s!"  encodeOptionRecord{id} (some payload) = Value.optionalRecord {id} (some (encodeRecord{id} payload)) := rfl\n" ++
-      simpScope ++ s!"theorem optional_record_match{id} (value : Option {payloadType})\n" ++
-      "    (present : Value → Aeneas.Std.Result Value) (absent : Unit → Aeneas.Std.Result Value) :\n" ++
+      simpScope ++ s!"theorem optional_record_match{id} " ++ "{α : Type} " ++
+      s!"(value : Option {payloadType})\n" ++
+      "    (present : Value → Aeneas.Std.Result α) (absent : Unit → Aeneas.Std.Result α) :\n" ++
       s!"  evalOptionalRecord {id} {fields} (some (encodeOptionRecord{id} value)) present absent =\n" ++
-      s!"  Option.rec (motive := fun _ => Aeneas.Std.Result Value) (absent ()) (fun payload => present (encodeRecord{id} payload)) value := by\n" ++
+      s!"  Option.rec (motive := fun _ => Aeneas.Std.Result α) (absent ()) (fun payload => present (encodeRecord{id} payload)) value := by\n" ++
       finish ++ s!"#print axioms optional_record_match{id}\n" ++ (if nested then "end\n" else "")
+  return code
+
+private def optionalRecordDecoderDefinitions (records : Array RecordInfo) (ids : List Nat) : IO String := do
+  let mut code := ""
+  for id in ids do
+    let (pattern,value) ← decodePattern records (.record id) "p"
+    let payload := s!"decodeOptionalPayload{id}"
+    let optional := optionalRecordDecoderName id
+    let ty := typeName records (.record id)
+    code := code ++ s!"def {payload} : Value → Option {ty}\n  | {pattern} => some {value}\n  | _ => none\n" ++
+      s!"theorem {payload}_roundtrip (value : {ty}) : {payload} (encodeRecord{id} value) = some value := by cases value; rfl\n" ++
+      s!"theorem {payload}_sound (value : Value) (row : {ty}) (decoded : {payload} value = some row) : encodeRecord{id} row = value := by\n" ++
+      s!"  scalar_decoder_sound value decoded {payload}\n" ++
+      s!"def {optional} : Value → Option (Option {ty}) := AeneasPrivateDecoders.decodeOptionalRecord {id} {payload}\n" ++
+      s!"theorem {optional}_roundtrip (value : Option {ty}) : {optional} (encodeOptionRecord{id} value) = some value :=\n" ++
+      s!"  AeneasPrivateDecoders.decodeOptionalRecord_roundtrip {id} encodeRecord{id} {payload} {payload}_roundtrip value\n" ++
+      s!"theorem {optional}_sound (value : Value) (item : Option {ty}) (decoded : {optional} value = some item) : encodeOptionRecord{id} item = value :=\n" ++
+      s!"  AeneasPrivateDecoders.decodeOptionalRecord_sound {id} encodeRecord{id} {payload} {payload}_sound value item decoded\n" ++
+      s!"#print axioms {optional}_roundtrip\n#print axioms {optional}_sound\n"
   return code
 
 private def enumCodecDefinitions (enums : Array EnumInfo) : String := Id.run do
@@ -1580,6 +1634,8 @@ private partial def bytesStep (step : LoopStep) : StateM EncodingState String :=
     | .cont values => pure ("encodeStep_cont_bytes", ← values.mapM bytesExpr)
     | .done value => pure ("encodeStep_done_bytes", [← bytesExpr value])
     | .branch condition yes no => pure ("encodeStep_branch_bytes", [← bytesCondition condition, ← bytesStep yes, ← bytesStep no])
+    | .matchOptionalRecord _ _ subject present absent =>
+      pure ("encodeStep_matchOptionalRecord_bytes", [← bytesExpr subject, ← bytesStep present, ← bytesStep absent])
     | .bind _ value body => pure ("encodeStep_bind_bytes", [← bytesTree value, ← bytesStep body])
     | _ => pure ("", [])
   byteWitness ("encodeStep " ++ termStep step) (encodeStep step) rule children
@@ -1790,7 +1846,12 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
+  let isOptionalRecord : Scalar → Bool
+    | .optionalRecord _ => true
+    | _ => false
   for entry in entries.take roots.length do
+    if !privateProductResults && (isOptionalRecord entry.result || entry.parameters.any isOptionalRecord) then
+      throw (IO.userError "public Aeneas optional records are outside current admission")
     if (!privateProductResults && hasProduct records entry.result) ||
         entry.parameters.any (hasProduct records) then
       throw (IO.userError "public product signatures are outside current admission")
@@ -1823,19 +1884,22 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       unless env.header.moduleNames[owner.toNat]? == some moduleText.toName do
         throw (IO.userError "enum observation is outside selected source module")
   let plans ← entries.mapM fun entry => entry.parameters.zipIdx |>.mapM fun (ty,index) =>
-    parameterPlan records ty s!"p{index}" privateVectors privateEnums
+    parameterPlan records ty s!"p{index}" privateVectors privateEnums (optionalRecords := hostWireRecords)
   let hostPlans ← hosted.mapM fun (_, _, parameters, _) =>
     parameters.zipIdx |>.mapM fun (ty, index) => parameterPlan records ty s!"h{index}" true false
   let decodedVectors := ((plans ++ hostPlans).flatten.flatMap (·.vectorCodecs)).eraseDups
   let decodedEnums := (plans.flatten.flatMap (·.enumCodecs)).eraseDups
+  let decodedOptions := (plans.flatten.flatMap (·.optionalRecordCodecs)).eraseDups
   let expandedVectorProofs := privateNestedOptionalRecord || (vectorAppend && (privateVectorLength || privateVectorIndex))
   let privateRoundtrip :=
     decodedVectors.map (fun element => vectorDecoderName element ++ "_roundtrip") ++
-    decodedEnums.map (fun id => enumDecoderName id ++ "_roundtrip")
+    decodedEnums.map (fun id => enumDecoderName id ++ "_roundtrip") ++
+    decodedOptions.map (fun id => optionalRecordDecoderName id ++ "_roundtrip")
   let codecs := enumCodecDefinitions enums ++
     (if privateEnumResult then enumResultCodecDefinitions enums else "") ++
     (if privateEnumMatch then enumMatchDefinitions enums else "") ++ (← codecDefinitions records) ++
     (← optionalRecordCodecDefinitions records state.optionalRecords privateNestedOptionalRecord) ++
+    (← optionalRecordDecoderDefinitions records decodedOptions) ++
     (← privateVectorDefinitions records decodedVectors expandedVectorProofs (!hosted.isEmpty)) ++ privateEnumDefinitions enums decodedEnums
   let mappedVectorRules := if expandedVectorProofs then
       "AeneasScalar.evalVectorLength_mapped" ::
@@ -1872,7 +1936,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       "] => do" ++ (if checks.isEmpty then " " else "\n    " ++ String.intercalate "\n    " checks ++ "\n    ") ++ checkedReturn
     let roundtripRules := (parameters.flatMap (·.vectorCodecs)).eraseDups.map
       (fun element => vectorDecoderName element ++ "_roundtrip") ++
-      (parameters.flatMap (·.enumCodecs)).eraseDups.map (fun id => enumDecoderName id ++ "_roundtrip")
+      (parameters.flatMap (·.enumCodecs)).eraseDups.map (fun id => enumDecoderName id ++ "_roundtrip") ++
+      (parameters.flatMap (·.optionalRecordCodecs)).eraseDups.map (fun id => optionalRecordDecoderName id ++ "_roundtrip")
     let calleeFinish := if checks.isEmpty then "rfl\n" else
       "simp only [" ++ String.intercalate "," (["calls"] ++
         (parameters.flatMap (·.recordCodecs)).eraseDups.map (fun id => s!"encodeRecord{id}") ++ roundtripRules) ++ "]\n"

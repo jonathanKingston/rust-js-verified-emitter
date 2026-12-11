@@ -60,6 +60,10 @@ noncomputable def evalStepCalls (calls : CallResolver) (params locals : List Val
   | .branch c yes no => match evalCondition params locals c with
       | some b => if b then evalStepCalls calls params locals yes else evalStepCalls calls params locals no
       | none => .fail .undef
+  | .matchOptionalRecord id fields subject present absent =>
+    evalOptionalRecord id fields (evalExpr params locals subject)
+      (fun value => evalStepCalls calls params (locals ++ [value]) present)
+      (fun _ => evalStepCalls calls params locals absent)
   | .bind _ value body => do
       let value ← evalCalls calls params locals value
       evalStepCalls calls params (locals ++ [value]) body

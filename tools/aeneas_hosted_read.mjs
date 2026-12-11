@@ -7,7 +7,7 @@ import {copyFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync} from
 import {tmpdir} from 'node:os';
 import {delimiter, join, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {requireLeanRejection, requireLeanSuccess, requireProcessSuccess} from './lean_rejection.mjs';
+import {requireKernelFalseClaim, requireLeanRejection, requireLeanSuccess, requireProcessSuccess} from './lean_rejection.mjs';
 
 const args = process.argv.slice(2);
 assert.equal(args.length, 6, 'expected LEAN EMITTER LLBC LINKED_LEAN APPROVED_BINDINGS CHECKED_DOM');
@@ -55,8 +55,8 @@ function kernel(label, flags, memory = 4096) {
   return invoke(label, lean, ['-j1', '-M' + memory, '-DElab.async=false', '-DwarningAsError=true',
     '--root=' + out, ...flags]);
 }
-function driver(label, extra, reference) {
-  const options = [moduleName, root, label + '.json', label + '-proof.lean', reference,
+function driver(label, extra, reference, sourceRoot = root) {
+  const options = [moduleName, sourceRoot, label + '.json', label + '-proof.lean', reference,
     '--closed-calls', '--source-target64', 'source-target.json', llbc, sourceFile, '--borrowed-text', ...extra];
   const name = label + '-driver.lean';
   write(name, [
@@ -86,7 +86,26 @@ assert(!existsSync(path('no-authority.json')));
 assert.match(read('read.json'), /\["ret",\["literal",0\]\]/);
 write('forged.json', read('read.json').replace('["ret",["literal",0]]', '["ret",["literal",1]]'));
 requireLeanSuccess(driver('forgery', hosted, 'forged.json'), 'byte forgery certificate export', 'Hosted read export complete');
-assert.match(requireLeanRejection(kernel('forgery-proof', [path('forgery-proof.lean')]), 'forged exact bytes'), /error:/);
+requireKernelFalseClaim(kernel('forgery-proof', [path('forgery-proof.lean')]), 'forged exact bytes');
+
+// Prove the unchanged cleanup loop and its closed callees against the same
+// source. Its private interface never escapes as a JavaScript export.
+const cleanup = 'TodoMvcModel.view.remove_remaining_loop';
+json('cleanup-hosts.json', ['dom_next_sibling', 'dom_remove'].map(symbol =>
+  ({name: 'TodoMvcModel.js_dom.' + symbol, symbol})));
+requireLeanSuccess(driver('cleanup', [
+  '--private-product-results', '--host-wire-records', '--host-declarations', 'cleanup-hosts.json',
+], 'cleanup.json', cleanup), 'cleanup export', 'Hosted read export complete');
+const cleanupDoc = JSON.parse(read('cleanup.json')).private_aeneas_result;
+assert.equal(cleanupDoc.functions[0].name, cleanup);
+assert.equal(cleanupDoc.functions[0].body[0], 'loop');
+assert.equal(cleanupDoc.functions[0].body[4][0], 'match_optional_record');
+const cleanupLog = requireLeanSuccess(kernel('cleanup-proof', [path('cleanup-proof.lean')], 8192),
+  'unchanged cleanup certificate', 'AeneasCallsArtifact.json_matches');
+for (let index = 0; index < cleanupDoc.functions.length; index++) {
+  assert(cleanupLog.includes('AeneasCallsArtifact.callee_eq' + index + "'"));
+  assert(cleanupLog.includes('AeneasCallsArtifact.source_eq' + index + "'"));
+}
 
 copyFileSync(host, path('dom-checked.mjs'));
 const {read: readSnapshot} = await import(pathToFileURL(path('read.mjs')));
@@ -96,7 +115,7 @@ const values = ['present', 'absent', 'bad'].map(request => readSnapshot(request)
 assert.deepEqual(values, [4294967295, 0, 0]);
 json('report.json', {
   complete: true, source: hash(leanSource), originalLlbc: hash(llbcSource), values,
-  artifacts: Object.fromEntries(['read.json', 'read.mjs', 'read.d.mts'].map(name => [name, hash(read(name))])),
-  positiveCertificates: 2, refusals: 2,
+  artifacts: Object.fromEntries(['read.json', 'read.mjs', 'read.d.mts', 'cleanup.json'].map(name => [name, hash(read(name))])),
+  positiveCertificates: 3, cleanupSourceClaims: cleanupDoc.functions.length, refusals: 2,
 });
 console.log(out);

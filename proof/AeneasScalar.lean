@@ -134,6 +134,7 @@ inductive LoopStep where
   | cont (values : List ScalarExpr)
   | done (value : ScalarExpr)
   | branch (condition : Condition) (yes no : LoopStep)
+  | matchOptionalRecord (id : Nat) (fields : List OptionalField) (subject : ScalarExpr) (present absent : LoopStep)
   | bind (ty : Scalar) (value : Tree) (body : LoopStep)
   | panic
   | assertFail
@@ -358,8 +359,8 @@ theorem evalOptionalU32_encoded (value : Option U32)
 
 -- Only Some transfers a nominal record to its successor. None and malformed
 -- witnesses have distinct outcomes, regardless of any numeric field values.
-def evalOptionalRecord (id : Nat) (fields : List OptionalField) (subject : Option Value)
-    (present : Value → Result Value) (absent : Unit → Result Value) : Result Value :=
+def evalOptionalRecord {α : Type} (id : Nat) (fields : List OptionalField) (subject : Option Value)
+    (present : Value → Result α) (absent : Unit → Result α) : Result α :=
   match subject with
   | some (.optionalRecord actual payload) =>
     if actual != id then .fail .undef
@@ -418,6 +419,10 @@ noncomputable def evalStepWith (params locals : List Value) : LoopStep → Resul
   | .branch c yes no => match evalCondition params locals c with
       | some b => if b then evalStepWith params locals yes else evalStepWith params locals no
       | none => .fail .undef
+  | .matchOptionalRecord id fields subject present absent =>
+    evalOptionalRecord id fields (evalExpr params locals subject)
+      (fun value => evalStepWith params (locals ++ [value]) present)
+      (fun _ => evalStepWith params locals absent)
   | .bind _ value body => do
       let value ← evalWith params locals value
       evalStepWith params (locals ++ [value]) body
@@ -588,6 +593,9 @@ def encodeStep : LoopStep → String
   | .cont values => "[\"continue\",[" ++ String.intercalate "," (values.map encodeExpr) ++ "]]"
   | .done value => "[\"done\"," ++ encodeExpr value ++ "]"
   | .branch c yes no => "[\"branch\"," ++ encodeCondition c ++ "," ++ encodeStep yes ++ "," ++ encodeStep no ++ "]"
+  | .matchOptionalRecord id fields subject present absent => "[\"match_optional_record\"," ++
+    toString id ++ "," ++ encodeOptionalRecordFields fields ++ "," ++ encodeExpr subject ++
+      "," ++ encodeStep present ++ "," ++ encodeStep absent ++ "]"
   | .bind ty value body => "[\"bind\"," ++ encodeScalar ty ++ "," ++ encode value ++ "," ++ encodeStep body ++ "]"
   | .panic => "[\"panic\"]"
   | .assertFail => "[\"assert_fail\"]"

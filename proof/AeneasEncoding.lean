@@ -105,6 +105,11 @@ theorem encodeStep_done_bytes (value : ScalarExpr) :
     encodeStep (.done value) = "[\"done\"," ++ encodeExpr value ++ "]" := rfl
 theorem encodeStep_branch_bytes (condition : Condition) (yes no : LoopStep) :
     encodeStep (.branch condition yes no) = "[\"branch\"," ++ encodeCondition condition ++ "," ++ encodeStep yes ++ "," ++ encodeStep no ++ "]" := rfl
+theorem encodeStep_matchOptionalRecord_bytes (id : Nat) (fields : List OptionalField)
+    (subject : ScalarExpr) (present absent : LoopStep) :
+    encodeStep (.matchOptionalRecord id fields subject present absent) =
+      "[\"match_optional_record\"," ++ toString id ++ "," ++ encodeOptionalRecordFields fields ++ "," ++
+      encodeExpr subject ++ "," ++ encodeStep present ++ "," ++ encodeStep absent ++ "]" := rfl
 theorem encodeStep_bind_bytes (ty : Scalar) (value : Tree) (body : LoopStep) :
     encodeStep (.bind ty value body) = "[\"bind\"," ++ encodeScalar ty ++ "," ++ encode value ++ "," ++ encodeStep body ++ "]" := rfl
 

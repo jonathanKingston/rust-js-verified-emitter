@@ -388,3 +388,43 @@ fn boolean_unit_and_record_loop_values_keep_their_types_and_snapshots() {
         "assert.deepEqual(m.run(2,7),{value:9,enabled:false});const a=m.run(1,7),b=m.run(1,7);a.value=99;assert.deepEqual(b,{value:8,enabled:true});assert.throws(()=>m.run(1,4294967295),{name:'Error',message:'Rust panic'});",
     );
 }
+
+#[test]
+fn optional_record_loop_dispatch_preserves_nominal_payload_and_state_slots() {
+    let mut doc = json!({
+        "version": 1,
+        "records": [{"name": "Source.Handle", "fields": [{"name": "raw", "ty": "u32"}]}],
+        "functions": [{
+            "name": "fixture", "parameters": ["bool", "u32"], "result": "u32",
+            "body": ["bind", {"optional_record": 0},
+                ["branch", ["param", 0],
+                    ["ret", ["optional_record_some", 0, ["u32"], ["record", 0, [["param", 1]]]]],
+                    ["ret", ["optional_record_none", 0]]],
+                ["loop", "u32", [{"optional_record": 0}, "u32"], [["local", 0], ["literal", 17]],
+                    ["match_optional_record", 0, ["u32"], ["local", 1],
+                        ["continue", [["optional_record_none", 0], ["field", 0, 0, ["local", 3]]]],
+                        ["done", ["local", 2]]]]
+            ]
+        }]
+    });
+    let unit = compile_document(doc.clone()).unwrap();
+    for (present, raw, value) in [
+        (false, u32::MAX, 17),
+        (true, u32::MAX, u32::MAX),
+        (true, 0, 0),
+    ] {
+        assert_eq!(
+            unit.execute(FunctionId(0), &[Value::Bool(present), num(raw)], 500),
+            Ok(num(value))
+        );
+    }
+    node(
+        &unit,
+        "assert.equal(m.run(false,4294967295),17);assert.equal(m.run(true,4294967295),4294967295);assert.equal(m.run(true,0),0);",
+    );
+    doc["functions"][0]["body"][3][4][2] = json!(["bool"]);
+    assert_eq!(
+        compile_document(doc).unwrap_err(),
+        "functional optional record layout mismatch"
+    );
+}

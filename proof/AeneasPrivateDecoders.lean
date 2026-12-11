@@ -81,6 +81,47 @@ theorem decodeVector_refuses_width {α : Type} (element : VectorElement) (decode
 #print axioms decodeVector_roundtrip
 #print axioms decodeVector_sound
 
+def decodeOptionalRecord {α : Type} (id : Nat) (decode : Value → Option α) :
+    Value → Option (Option α)
+  | .optionalRecord actual payload =>
+    if actual = id then
+      match payload with
+      | none => some none
+      | some value => (decode value).map some
+    else none
+  | _ => none
+
+theorem decodeOptionalRecord_roundtrip {α : Type} (id : Nat) (encode : α → Value)
+    (decode : Value → Option α) (roundtrip : ∀ item, decode (encode item) = some item)
+    (value : Option α) :
+    decodeOptionalRecord id decode (encodeOptionalRecord id encode value) = some value := by
+  cases value <;> simp [decodeOptionalRecord, encodeOptionalRecord, roundtrip]
+
+theorem decodeOptionalRecord_sound {α : Type} (id : Nat) (encode : α → Value)
+    (decode : Value → Option α) (sound : ∀ value item, decode value = some item → encode item = value)
+    (value : Value) (item : Option α) (checked : decodeOptionalRecord id decode value = some item) :
+    encodeOptionalRecord id encode item = value := by
+  cases value <;> try contradiction
+  case optionalRecord actual payload =>
+    by_cases exactId : actual = id
+    · subst actual
+      cases payload with
+      | none =>
+        simp [decodeOptionalRecord] at checked
+        subst item
+        rfl
+      | some payload =>
+        cases itemValue : decode payload with
+        | none => simp [decodeOptionalRecord, itemValue] at checked
+        | some row =>
+          simp [decodeOptionalRecord, itemValue] at checked
+          subst item
+          simp [encodeOptionalRecord, sound payload row itemValue]
+    · simp [decodeOptionalRecord, exactId] at checked
+
+#print axioms decodeOptionalRecord_roundtrip
+#print axioms decodeOptionalRecord_sound
+
 private def lookupEnum {α : Type} (tag : U32) : List (U32 × α) → Option α
   | [] => none
   | (key, value) :: rest => if tag = key then some value else lookupEnum tag rest

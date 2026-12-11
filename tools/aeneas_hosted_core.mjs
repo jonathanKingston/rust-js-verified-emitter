@@ -145,7 +145,7 @@ refuseWire('wrong-wire-item-shape', candidate => {
 refuseWire('escaping-wire-result', candidate => {
   candidate.functions[1].result = {optional_record: 0};
   candidate.functions[1].body = ['call', reader, [['param', 0]]];
-}, 'scalar unit refused: functional wire values cannot leave their producing function');
+}, 'scalar unit refused: public Aeneas optional records are outside current admission');
 
 const wire = await import(pathToFileURL(path('wire.mjs')));
 const originalParse = JSON.parse;
