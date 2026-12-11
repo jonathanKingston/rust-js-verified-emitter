@@ -22,6 +22,7 @@ fn record_json(
         | Value::OptionalWireRecord { .. } => {
             return Err("optional record results require a separate diagnostic ABI".into());
         }
+        Value::Array(_) => return Err("arrays require a separate diagnostic ABI".into()),
         Value::ByteSlice(_) => {
             return Err("byte slice results require a separate diagnostic ABI".into());
         }
@@ -58,6 +59,7 @@ fn record_json(
 // unsigned value for Core range checks under the explicit pointer profile.
 fn parse_argument(ty: &Type, text: &str) -> Result<Value, Box<dyn std::error::Error>> {
     Ok(match ty {
+        Type::Array { .. } => return Err("arrays require a separate diagnostic ABI".into()),
         Type::UInt(UInt::U32) => Value::UInt {
             ty: UInt::U32,
             value: text.parse::<u32>()?.into(),
@@ -112,6 +114,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .map(|(ty, text)| parse_argument(ty, text))
             .collect::<Result<Vec<_>, _>>()?;
         match unit.execute(FunctionId(id), &arguments, 100_000) {
+            Ok(Value::Array(_)) => return Err("arrays require a separate diagnostic ABI".into()),
             Ok(Value::UInt { value, .. }) => println!("{value}"),
             Ok(Value::Bool(value)) => println!("{value}"),
             Ok(Value::Unit) => println!("unit"),

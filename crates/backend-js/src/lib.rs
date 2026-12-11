@@ -236,6 +236,12 @@ fn scalar_into(
         }
         for i in &b.instructions {
             match i.operation {
+                Operation::Array { .. }
+                | Operation::ArrayLength(_)
+                | Operation::ArrayGet { .. }
+                | Operation::ArraySetCopy { .. } => {
+                    return Err(LoweringError::UnsupportedOperation(i.result));
+                }
                 Operation::Record { record, .. } if record.0 < records.len() => {}
                 Operation::RecordField { .. } | Operation::RecordUpdate { .. }
                     if !records.is_empty() => {}

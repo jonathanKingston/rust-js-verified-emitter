@@ -43,6 +43,9 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
             .iter()
             .enumerate()
             .map(|(index, t)| {
+                if matches!(t, Type::Array { .. }) {
+                    return Err("array declarations require separate backend admission".into());
+                }
                 if !matches!(t, Type::UInt(_) | Type::Bool | Type::ByteSlice) {
                     return Err("public declaration requires admitted scalar parameters".into());
                 }
@@ -115,6 +118,9 @@ fn type_text(ty: Type, aliases: &[String], unit: &CompilationUnit) -> Result<Str
             return Err("public optional record declarations are refused".into());
         }
         Type::Unit => "void".into(),
+        Type::Array { .. } => {
+            return Err("array declarations require separate backend admission".into());
+        }
         Type::WireRecord(_) | Type::OptionalWireRecord(_) | Type::WireVector(_) => {
             return Err("public declaration does not support host wire records".into());
         }

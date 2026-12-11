@@ -269,7 +269,8 @@ fn booleans_comparisons_copy_and_not_preserve_types() {
             .validate(PointerWidth::Bits64)
             .unwrap();
             let (a, b) = match ty {
-                Type::ByteSlice
+                Type::Array { .. }
+                | Type::ByteSlice
                 | Type::Str
                 | Type::String
                 | Type::Vector(_)

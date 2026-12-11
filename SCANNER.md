@@ -98,6 +98,13 @@ negation (24 native cases). A synthetic LLBC mutation inserts a source write
 between an unnamed comparison and its switch and checks that readable emission
 retains the saved condition. A second mutation checks that guard recovery
 leaves a temporary in place when the loop body reads it. TypeScript checks the
-slice input and scalar-record result declarations. The proof above applies to
-the Aeneas model. The emitted loop and the readability pass are covered by the
-differential tests.
+slice input and scalar-record result declarations. The bounds proof above
+applies to the Aeneas model. The shipped `dist/scanner.mjs` is also translation
+validated: Lean parses its exact text and proves that its `scan` export
+implements the Aeneas model `MarkdownModel.scan` for every chunk and valid state,
+and so keeps the phase bound above. Driven chunk by chunk from the initial state,
+it returns exactly the number of line-start `# ` markers in the whole stream, for
+any chunking (see
+[TRANSLATION-VALIDATION.md](TRANSLATION-VALIDATION.md#scanner-javascript-translation-validation)).
+The emitter's general loop lowering and readability pass are still covered only
+by the differential tests.

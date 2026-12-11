@@ -43,6 +43,17 @@ function get(id, kind) {
 const element = id => get(id, Element);
 const input = id => get(id, HTMLInputElement);
 
+// A throwing member reports a DOMException to Rust as `{ err: { name } }`.
+// Other errors, such as a stale or wrong-kind handle, still propagate.
+function attemptDom(lift, operation, ...args) {
+  try {
+    return { ok: lift(operation(...args)) };
+  } catch (error) {
+    if (error instanceof DOMException) return { err: { name: error.name } };
+    throw error;
+  }
+}
+
 function invokeDomMethod(receiver, member, ...args) {
   return receiver[member](...args);
 }
@@ -81,18 +92,28 @@ const capabilities = {
   element,
   htmlElement: id => get(id, HTMLElement),
   input,
+  tokenList: id => get(id, DOMTokenList),
   invoke: invokeDomMethod,
   read: (receiver, member) => receiver[member],
   write: writeDomProperty,
   put,
   stringify: value => String(value),
   number: value => Number(value),
+  optional: value => value === null ? null : { value },
+  same: value => value,
+  ignore: () => undefined,
+  attempt: attemptDom,
   eventClosest: (id, selector, targetMember, closestMember) => {
     const target = eventProperty(id, Event.prototype, targetMember);
     return target instanceof Element ? target[closestMember](selector) : null;
   },
   keyboardKey: (id, member) => eventProperty(id, KeyboardEvent.prototype, member),
-  preventDefault: (id, member) => Event.prototype[member].call(frame?.values.get(id)),
+  eventRead: (id, member) => eventProperty(id, Event.prototype, member),
+  eventElement: (id, member) => {
+    const target = eventProperty(id, Event.prototype, member);
+    return target instanceof Element ? target : null;
+  },
+  eventMethod: (id, member) => Event.prototype[member].call(frame?.values.get(id)),
   listen: registerListener,
   unlisten: removeListener,
 };
