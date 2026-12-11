@@ -12,11 +12,15 @@ mod indexed_removal;
 #[cfg(test)]
 mod model_append;
 #[cfg(test)]
+mod owned_args;
+#[cfg(test)]
 mod reconcile;
 #[cfg(test)]
 mod render_rows;
 #[cfg(test)]
 mod route;
+#[cfg(test)]
+mod row_update;
 #[cfg(test)]
 mod set_all;
 #[cfg(test)]

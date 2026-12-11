@@ -22,6 +22,22 @@ fn load() -> (Value, Vec<u8>) {
 }
 
 fn check_input(data: &Value, bindings: &[u8], inspect: impl FnOnce(Header<'_>)) -> Result<()> {
+    with_header(data, bindings, |_, _, _, header, _| {
+        inspect(header);
+        Ok(())
+    })
+}
+
+fn with_header<F>(data: &Value, bindings: &[u8], inspect: F) -> Result<()>
+where
+    F: for<'s> FnOnce(
+        &'s l::Source,
+        &'s l::Declaration,
+        &LiveView<'s>,
+        Header<'s>,
+        &RecordContext<'s>,
+    ) -> Result<()>,
+{
     let source: l::Source =
         serde_json::from_value(data.clone()).map_err(|error| error.to_string())?;
     let host_source = serde_json::from_value(data.clone()).map_err(|error| error.to_string())?;
@@ -70,14 +86,9 @@ fn check_input(data: &Value, bindings: &[u8], inspect: impl FnOnce(Header<'_>)) 
     };
     let view =
         super::super::vectors::bounded_map::live_view::certify(&source, named(&source, "view"))?;
-    inspect(check(
-        &source,
-        named(&source, "render"),
-        &view,
-        &records,
-        &hosts,
-    )?);
-    Ok(())
+    let render = named(&source, "render");
+    let header = check(&source, render, &view, &records, &hosts)?;
+    inspect(&source, render, &view, header, &records)
 }
 
 #[test]
@@ -258,4 +269,64 @@ fn render_header_refuses_reordered_or_forged_observations() {
         .unwrap();
     calls.swap(21, 39);
     assert!(check_input(&forged, &bindings, |_| {}).is_err());
+}
+
+#[test]
+#[ignore = "requires the retained unchanged TodoMVC source and authorized bindings"]
+fn unchanged_render_tail_preserves_editing_and_cursor_sites() {
+    let (input, bindings) = load();
+    let run = |data: &Value| {
+        with_header(data, &bindings, |source, render, view, header, records| {
+            let observed = tail::check(source, render, view, &header, records)?;
+            assert_eq!((observed.row, observed.id_field), (19, 0));
+            assert_eq!(
+                (
+                    observed.editing_match,
+                    observed.editing_payload,
+                    observed.advance
+                ),
+                (4833, 4823, 4867)
+            );
+            assert_eq!(
+                observed.reconcile,
+                Site {
+                    statement: 4859,
+                    declaration: 133
+                }
+            );
+            assert_eq!(
+                observed.finish,
+                Site {
+                    statement: 4900,
+                    declaration: 134
+                }
+            );
+            Ok(())
+        })
+    };
+    run(&input).unwrap();
+    let tail = "/translated/fun_decls/137/body/Structured/body/statements";
+    let traversal = format!("{tail}/163/kind/Loop/statements");
+    for (path, replacement) in [
+        (
+            format!("{traversal}/31/kind/Switch/data/fallback"),
+            json!(0),
+        ),
+        (
+            format!("{traversal}/52/kind/Assign/1/BinaryOp/0/Add"),
+            json!("Wrap"),
+        ),
+        (
+            format!("{traversal}/44/kind/Call/call/func/Regular/kind/Fun"),
+            json!(134),
+        ),
+        (
+            format!("{tail}/170/kind/Call/call/func/Regular/kind/Fun"),
+            json!(133),
+        ),
+    ] {
+        let mut changed = input.clone();
+        *changed.pointer_mut(&path).unwrap() = replacement;
+        assert!(run(&changed).is_err(), "{path}");
+    }
 }

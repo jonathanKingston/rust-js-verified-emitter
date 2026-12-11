@@ -1,9 +1,13 @@
 //! Render an isolated list, threading the original optional DOM cursor.
 //! The detached rows are private to the page; their raw values remain late.
 use super::{Effects, RO, U32, edge, host, instruction, word};
+use crate::scalar_core::{
+    RecordContext,
+    render_header::{Header, tail::Tail},
+};
 use core_ir as c;
 
-struct Layout {
+pub(super) struct Layout {
     element: c::RecordId,
     row: c::RecordId,
     row_id: usize,
@@ -11,7 +15,35 @@ struct Layout {
     editing: usize,
 }
 
-fn lower(
+impl Layout {
+    #[allow(dead_code)]
+    pub(super) fn from_source(
+        header: &Header<'_>,
+        tail: &Tail,
+        editing: c::Type,
+        records: &RecordContext<'_>,
+    ) -> super::Result<Self> {
+        let c::Type::External(c::ExternalType::OptionalU32Observation { record, field }) = editing
+        else {
+            return Err("render rows requires the checked editing field observation".into());
+        };
+        Ok(Self {
+            element: *records
+                .ids
+                .get(&header.element)
+                .ok_or("render rows missing Element")?,
+            row: *records
+                .ids
+                .get(&tail.row)
+                .ok_or("render rows missing Task")?,
+            row_id: tail.id_field,
+            parent: record,
+            editing: field,
+        })
+    }
+}
+
+pub(super) fn lower(
     layout: Layout,
     reconcile: c::FunctionId,
     finish: c::FunctionId,

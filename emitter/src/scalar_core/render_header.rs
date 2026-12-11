@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod filter;
 mod frame;
 mod lookup;
+pub(crate) mod tail;
 
 const SHAPE: &str = "render header source shape or data flow mismatch";
 
