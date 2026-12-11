@@ -85,9 +85,26 @@ function removeListener(id) {
   listeners.delete(id);
 }
 
-// Event subinterfaces Rust may narrow an event handle to. A name missing here
-// makes `instanceof` throw rather than report a mismatch.
-const eventInterfaces = { KeyboardEvent };
+// Event subinterfaces Rust may narrow an event handle to, each with an
+// attribute whose native getter brand-checks the event. Unlike `instanceof`,
+// the brand check also accepts events made in another browser realm.
+// The interfaces are looked up on use, so this module still loads outside a browser.
+const eventBrands = { KeyboardEvent: "key" };
+
+function eventCast(id, name) {
+  if (!Object.hasOwn(eventBrands, name)) throw new TypeError(`Unknown event interface ${name}`);
+  const { prototype } = globalThis[name];
+  const property = eventBrands[name];
+  // A stale or non-event handle is a caller bug, not a failed narrowing.
+  eventProperty(id, Event.prototype, "type");
+  try {
+    eventProperty(id, prototype, property);
+    return id;
+  } catch (error) {
+    if (error instanceof TypeError) return 0;
+    throw error;
+  }
+}
 
 const capabilities = {
   documentRoot: () => document,
@@ -113,7 +130,7 @@ const capabilities = {
   },
   keyboardRead: (id, member) => eventProperty(id, KeyboardEvent.prototype, member),
   // Narrowing keeps the event's handle, so the narrowed view shares its scope.
-  eventCast: (id, name) => frame?.values.get(id) instanceof eventInterfaces[name] ? id : 0,
+  eventCast,
   eventRead: (id, member) => eventProperty(id, Event.prototype, member),
   eventElement: (id, member) => {
     const target = eventProperty(id, Event.prototype, member);
