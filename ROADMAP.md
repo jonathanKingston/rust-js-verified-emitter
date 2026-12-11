@@ -9,9 +9,9 @@ and rejected cases; `.github/PULL_REQUEST_TEMPLATE.md` supplies those fields.
 ## Delivery order and landed baseline
 
 The current baseline includes verified scalar expression emission, Aeneas counter
-bounds proofs, and counter-specific JavaScript translation validation. The latter
-checks one complete counter AST under an abstract target semantics; it does not
-prove the generic LLBC operation-to-JavaScript mapping.
+bounds proofs, and JavaScript translation validation of the shipped counter and
+scanner modules. Each checks one complete AST under an abstract target semantics;
+neither proves the generic LLBC operation-to-JavaScript mapping.
 
 | Milestone | Status and scope | Acceptance check |
 | --- | --- | --- |
@@ -28,7 +28,7 @@ current subset and the planned constructs and tests.
 
 | Milestone | Rust examples | Behaviour to implement | Acceptance check |
 | --- | --- | --- | --- |
-| **Current subset** | `if n < 10 { n + 1 } else { n }`, `Counter { count }`, `counter.update(true)`, `x == y`, `a && b`, `match mode { 0 => 1, _ => 2 }` | Boolean branches and short-circuiting, `bool`/`u32` equality, `u32` matches, checked `u32` addition and subtraction, scalar fields, direct calls, a local mutable record borrow, fixed `u32` array indexing, literal panics and mapped host calls. | Counter proof, native/JS counter and branching comparisons, browser DOM and npm test, panic recovery, unsupported remainder and signed match rejection. |
+| **Current subset** | `if n < 10 { n + 1 } else { n }`, `Counter { count }`, `counter.update(true)`, `x == y`, `a && b`, `match mode { 0 => 1, _ => 2 }` | Boolean branches and short-circuiting, `bool`/`u32` equality, `u32` matches, checked `u32` addition and subtraction, `i32` arithmetic that panics like Rust with overflow checks, IEEE `f64` arithmetic, `i32`/`f64` comparisons, matches and casts (saturating float-to-int), scalar fields, direct calls, a local mutable record borrow, fixed `u32` array indexing, literal panics and mapped host calls. | Counter proof, native/JS counter and branching comparisons, browser DOM and npm test, panic recovery, native/JS `i32` and `f64` comparison (`tools/signed_float.mjs`), unsupported `u32` remainder and `i64` match rejection. |
 | **1. Further scalar operations** | `x % 3`, `x.wrapping_add(y)` | Bit operations and arithmetic with explicit width and overflow mode. Preserve evaluation order. | Table-driven native/JS comparisons for divide by zero, signed limits, shifts, and overflow. |
 | **2. Loops and borrowed input** | `while i < bytes.len()`, `break`, `continue`, `bytes[i]`, `&bytes[start..end]` | Emit structured LLBC loops, labelled jumps, lengths, checked indexing and borrowed byte slices. Preserve aliasing for every accepted operation. | Port a streaming Markdown scanner that walks byte chunks. Replay whole inputs and varied chunk boundaries against native Rust. |
 | **3. Domain state and error handling** | `enum Phase { Text, Fence(u32) }`, `if let Some(x) = token`, `input.parse_result()?` | Concrete `Option` uses a Lean-checked mapping for nullable DOM lookups. Fieldless `#[repr(u32)]` enums support typed action codes, including local `TryFrom<u32>` implementations with `Error = ()`. The default emitter lowers local non-generic enums with `u32`, `bool`, record or enum payloads to `{ $tag, ...fields }` objects with a Lean-checked layout, including nested and tuple patterns, fallback arms and guarded public inputs. General `Result<T, E>` lowers to `{ ok } | { err }` and `?` to a property test with no allocation, converting errors through the reflexive or a local `From`, with Lean-checked semantics. Other `Result` methods (`unwrap`, `map`, …) remain. | Compile a parser state transition with several variants, compare native and browser output, and prove a real invariant on the extracted state. |

@@ -21,6 +21,16 @@ unsafe extern "Rust" {
     safe fn dom_attribute(node: u32, name: &str, value: &str);
     safe fn dom_id(node: u32, id: u32);
     safe fn dom_get_id(node: u32) -> u32;
+    safe fn dom_has_attribute(node: u32, name: &str) -> bool;
+    safe fn dom_remove_attribute(node: u32, name: &str);
+    safe fn dom_toggle_attribute(node: u32, name: &str) -> bool;
+    safe fn dom_toggle_attribute_with_force(node: u32, name: &str, force: bool) -> bool;
+    safe fn dom_class_list(node: u32) -> u32;
+    safe fn dom_token_list_add(list: u32, token: &str);
+    safe fn dom_token_list_remove(list: u32, token: &str);
+    safe fn dom_token_list_toggle(list: u32, token: &str) -> bool;
+    safe fn dom_token_list_toggle_with_force(list: u32, token: &str, force: bool) -> bool;
+    safe fn dom_token_list_contains(list: u32, token: &str) -> bool;
     safe fn dom_hidden(node: u32, value: bool);
     safe fn dom_checked(node: u32) -> bool;
     safe fn dom_set_checked(node: u32, value: bool);
@@ -128,6 +138,26 @@ impl Element {
         dom_get_id(self.raw)
     }
 
+    pub fn has_attribute(&self, name: &str) -> bool {
+        dom_has_attribute(self.raw, name)
+    }
+
+    pub fn remove_attribute(&self, name: &str) {
+        dom_remove_attribute(self.raw, name);
+    }
+
+    pub fn toggle_attribute(&self, name: &str) -> bool {
+        dom_toggle_attribute(self.raw, name)
+    }
+
+    pub fn toggle_attribute_with_force(&self, name: &str, force: bool) -> bool {
+        dom_toggle_attribute_with_force(self.raw, name, force)
+    }
+
+    pub fn class_list(&self) -> DomTokenList {
+        DomTokenList { raw: dom_class_list(self.raw) }
+    }
+
     pub fn set_hidden(&self, value: bool) {
         dom_hidden(self.raw, value);
     }
@@ -174,5 +204,27 @@ impl Event {
 impl Listener {
     pub fn remove(self) {
         dom_unlisten(self.raw);
+    }
+}
+
+impl DomTokenList {
+    pub fn add_1(&self, token: &str) {
+        dom_token_list_add(self.raw, token);
+    }
+
+    pub fn remove_1(&self, token: &str) {
+        dom_token_list_remove(self.raw, token);
+    }
+
+    pub fn toggle(&self, token: &str) -> bool {
+        dom_token_list_toggle(self.raw, token)
+    }
+
+    pub fn toggle_with_force(&self, token: &str, force: bool) -> bool {
+        dom_token_list_toggle_with_force(self.raw, token, force)
+    }
+
+    pub fn contains(&self, token: &str) -> bool {
+        dom_token_list_contains(self.raw, token)
     }
 }

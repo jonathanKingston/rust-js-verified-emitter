@@ -13,6 +13,7 @@ const CAPABILITIES: &[&str] = &[
     "element",
     "htmlElement",
     "input",
+    "tokenList",
     "invoke",
     "read",
     "write",
@@ -77,6 +78,7 @@ fn receiver(kind: Receiver, params: &[Symbol], caps: &Capabilities) -> Expr {
         Receiver::Element => "element",
         Receiver::Html => "htmlElement",
         Receiver::Input => "input",
+        Receiver::TokenList => "tokenList",
     };
     call(caps, name, vec![Expr::local(&params[0])])
 }
@@ -244,13 +246,14 @@ fn result_type(ty: Rust) -> Result<Value<'static>, String> {
         Rust::Bool => Ok(Value::Bool),
         Rust::String => Ok(Value::Text),
         Rust::Element => Ok(Value::Object("Element")),
+        Rust::TokenList => Ok(Value::Object("DOMTokenList")),
         Rust::MaybeElement => Ok(optional(Value::Object("Element"))),
         _ => Err("result needs an explicit native projection".into()),
     }
 }
 
 fn lift(caps: &Capabilities, result: Rust, value: Expr) -> Expr {
-    if matches!(result, Rust::Element | Rust::MaybeElement) {
+    if matches!(result, Rust::Element | Rust::MaybeElement | Rust::TokenList) {
         call(caps, "put", vec![value])
     } else {
         value

@@ -37,6 +37,7 @@ def verify_browser(chrome, no_sandbox, profile):
             flags = ["--no-sandbox"] if no_sandbox else []
             root = f"http://127.0.0.1:{server.server_port}"
             checks = [
+                ("browser/core-storage-test.html", "CORE STORAGE PASS", "Chromium passed handbuilt Core private storage, snapshots, read-only aliases and unsigned representation lanes."),
                 ("browser/scanner-unit-llbc-test.html", "SCANNER UNIT LLBC PASS", "Chromium passed the unchanged scanner through LLBC/Core/Oxc against native Rust history results and public boundary controls."),
                 ("browser/scanner-unit-llbc-test.html?frontend=aeneas", "SCANNER UNIT AENEAS PASS", "Chromium passed the unchanged scanner through Aeneas/Core/Oxc against native Rust history results and public boundary controls."),
                 ("browser/llbc-u8-switch-test.html", "LLBC U8 SWITCH PASS", "Chromium passed fresh LLBC typed byte matches, bounded loops and guarded boundaries for genuine host64/Wasm32 source profiles."),
@@ -181,6 +182,16 @@ def emit_fixture(name, bundle, rust_env, temp):
     run = partial(subprocess.run, cwd=ROOT, check=True)
     run([ROOT / "target/emitter/debug/llbc-emit-js", llbc, output, ROOT / "bindings.json"])
     return output
+
+
+@timed("signed and float scalars")
+def verify_signed_float(bundle, rust_env, temp):
+    output = emit_fixture("signed_float", bundle, rust_env, temp)
+    native = temp / "signed-float-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/signed_float_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/signed_float.mjs", native, output])
 
 
 @timed("payload enums")
@@ -572,6 +583,7 @@ def verify_all(args):
     print("Lean checked scalar emission, LLBC checked addition, scalar branching, Rust model proofs, "
           "the counter JavaScript translation certificate, and the DOM boundary model.", flush=True)
     run(["node", "tools/scalars.mjs"])
+    run(["node", "tools/verify_core_storage.mjs"])
     run(["node", "tools/dom_boundary.mjs"])
     run(["python3", "tools/todo_size.py"])
     toolchain = re.search(r'^channel = "([^"]+)"$', (ROOT / "rust-toolchain.toml").read_text(), re.M)[1]
@@ -596,6 +608,7 @@ def verify_all(args):
         with TIMINGS.stage("call integration"):
             verify_calls(ROOT, bundle, native_env, temp)
         verify_branching(bundle, native_env, temp)
+        verify_signed_float(bundle, native_env, temp)
         verify_payload_enum(bundle, native_env, temp)
         verify_result_try(bundle, native_env, temp)
         verify_scanner(bundle, native_env, temp)
@@ -608,7 +621,7 @@ def verify_all(args):
         verify_todo(bundle, native_env, temp)
         verify_rejection("unsupported", "remainder: unsupported rvalue: BinaryOp",
                          bundle, native_env, temp)
-        verify_rejection("unsupported_match", "signed_match: unsupported LLBC shape: unknown variant `Signed`",
+        verify_rejection("unsupported_match", "signed_match: public inputs must be u32, i32, f64 or bool",
                          bundle, native_env, temp)
         verify_rejection("owned_drop", "trait implementations are outside the owned collection subset",
                          bundle, native_env, temp, "todo-bindings.json")
