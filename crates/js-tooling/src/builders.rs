@@ -90,7 +90,7 @@ enum ExprKind {
     Record(Vec<Expr>),
     RecordField(Box<Expr>, u64),
     SchemaFieldRead(Symbol, SchemaField),
-    IndexedRead(Symbol, NumericIndex),
+    IndexedRead(Symbol, Symbol),
     IndexValue(NumericIndex),
     ByteSliceLength(Symbol),
     IsInteger(Symbol),
@@ -128,7 +128,7 @@ impl Expr {
     /// let read = Expr::indexed_read(&array, &unchecked);
     /// ```
     pub fn indexed_read(array: &Symbol, index: &NumericIndex) -> Self {
-        Self(ExprKind::IndexedRead(array.clone(), index.clone()))
+        Self(ExprKind::IndexedRead(array.clone(), index.0.clone()))
     }
     /// Read only the fixed `length` property of a caller-admitted byte view.
     /// View shape, ordinary-property semantics and stability remain caller facts.
@@ -224,6 +224,7 @@ enum StmtKind {
     RecordWrite(Symbol, u64, Expr),
     CheckedIndex(NumericIndex, Expr, u32),
     CheckedByteIndex(NumericIndex, Symbol, Expr),
+    CheckedWireArrayRead(Symbol, Symbol, Symbol),
     IndexedWrite(Symbol, NumericIndex, Expr),
     While(Expr, Vec<Stmt>),
     ForEachIndex(Symbol, NumericIndex, Vec<Stmt>),
@@ -323,6 +324,18 @@ impl Stmt {
             source,
         ))
     }
+    /// Bind one element of a captured wire array after its ordinary length check.
+    /// Use captured immutable bindings for the array and a nonnegative integer
+    /// Number or BigInt index. The caller supplies the index representation fact.
+    /// The comparison observes `length` once and the lookup uses the original
+    /// index. Property observations can throw and retain their original effects.
+    pub fn checked_wire_array_read(destination: &Symbol, array: &Symbol, index: &Symbol) -> Self {
+        Self(StmtKind::CheckedWireArrayRead(
+            destination.clone(),
+            array.clone(),
+            index.clone(),
+        ))
+    }
     /// Write through a checked numeric token. The array binding need not be
     /// mutable: this changes a property, not the binding or token value.
     pub fn indexed_write(array: &Symbol, index: &NumericIndex, value: Expr) -> Self {
@@ -388,6 +401,7 @@ pub enum BuildError {
     InexactNumber,
     ForeignSymbol,
     ForeignSchemaField,
+    UncapturedWireOperand(String),
     DuplicateBinding(String),
     OutOfScope(String),
     ReturnOutsideFunction,
@@ -777,6 +791,28 @@ fn checked_byte_index_statements(index: &NumericIndex, slice: &Symbol, source: E
     ]
 }
 
+fn checked_wire_array_read_statements(
+    destination: &Symbol,
+    array: &Symbol,
+    index: &Symbol,
+) -> [Stmt; 2] {
+    [
+        Stmt::if_else(
+            Expr::binary(
+                Binary::GreaterEqual,
+                Expr::local(index),
+                Expr::byte_slice_length(array),
+            ),
+            vec![Stmt::rust_panic()],
+            vec![],
+        ),
+        Stmt::constant(
+            destination,
+            Expr(ExprKind::IndexedRead(array.clone(), index.clone())),
+        ),
+    ]
+}
+
 struct Validator<'a> {
     owner: &'a Arc<()>,
     bound: BTreeSet<usize>,
@@ -837,7 +873,7 @@ impl Validator<'_> {
             }
             ExprKind::IndexedRead(array, index) => {
                 self.reference(array, visible)?;
-                self.reference(&index.0, visible)
+                self.reference(index, visible)
             }
             ExprKind::IndexValue(index) => self.reference(&index.0, visible),
             ExprKind::ByteSliceLength(slice) => self.reference(slice, visible),
@@ -908,6 +944,20 @@ impl Validator<'_> {
                 StmtKind::CheckedByteIndex(index, slice, source) => {
                     self.statements(
                         &checked_byte_index_statements(index, slice, source.clone()),
+                        visible,
+                        in_function,
+                    )?;
+                }
+                StmtKind::CheckedWireArrayRead(destination, array, index) => {
+                    for operand in [array, index] {
+                        self.owned(operand)?;
+                        if self.mutable.contains(&operand.id) || self.imported.contains(&operand.id)
+                        {
+                            return Err(BuildError::UncapturedWireOperand(operand.name.clone()));
+                        }
+                    }
+                    self.statements(
+                        &checked_wire_array_read_statements(destination, array, index),
                         visible,
                         in_function,
                     )?;
@@ -1059,7 +1109,7 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
         ExprKind::IndexedRead(array, index) => Expression::new_computed_member_expression(
             SPAN,
             lower_expr(&Expr::local(array), ast),
-            lower_expr(&Expr::local(&index.0), ast),
+            lower_expr(&Expr::local(index), ast),
             false,
             ast,
         ),
@@ -1201,6 +1251,12 @@ fn lower_statements<'a>(body: &[Stmt], ast: &AstBuilder<'a>) -> ArenaVec<'a, Sta
                     ast,
                 ));
             }
+            StmtKind::CheckedWireArrayRead(destination, array, index) => {
+                statements.extend(lower_statements(
+                    &checked_wire_array_read_statements(destination, array, index),
+                    ast,
+                ));
+            }
             _ => statements.push(lower_statement(stmt, ast)),
         }
     }
@@ -1210,7 +1266,8 @@ fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
     match &stmt.0 {
         StmtKind::FunctionGroup(_)
         | StmtKind::CheckedIndex(..)
-        | StmtKind::CheckedByteIndex(..) => {
+        | StmtKind::CheckedByteIndex(..)
+        | StmtKind::CheckedWireArrayRead(..) => {
             unreachable!("statement expansions are flattened before lowering")
         }
         StmtKind::CheckUnsigned(value, admission) => lower_check_unsigned(value, *admission, ast),
