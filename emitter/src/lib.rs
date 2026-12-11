@@ -10,6 +10,7 @@ pub mod aeneas_mount_caller;
 pub mod aeneas_mount_listeners;
 pub mod aeneas_restore_prefix;
 pub mod aeneas_set_all;
+pub mod aeneas_title_edit;
 pub mod compilation;
 pub mod llbc;
 pub mod llbc_host_capabilities;

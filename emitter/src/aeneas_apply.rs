@@ -213,6 +213,31 @@ pub fn prepare(
 }
 
 impl CheckedApply {
+    pub(crate) fn live_layout(&self, registry: &Registry<'_>) -> Result<ApplyLayout, String> {
+        if registry.profile != c::PointerWidth::Bits64 {
+            return Err(SOURCE.into());
+        }
+        let layout = ApplyLayout {
+            app: nominal_record(registry, &self.app)?,
+            model: nominal_record(registry, &self.model)?,
+            model_field: self.model_field,
+            editing_field: self.editing_field,
+        };
+        let app = registry.program.records.get(layout.app.0).ok_or(SOURCE)?;
+        if app.fields.get(layout.model_field).map(|field| field.ty)
+            != Some(c::Type::Record(layout.model))
+            || app.fields.get(layout.editing_field).map(|field| field.ty)
+                != Some(c::Type::OptionalU32)
+        {
+            return Err(SOURCE.into());
+        }
+        Ok(layout)
+    }
+
+    pub(crate) fn matches_source(&self, files: SourceFiles<'_>) -> bool {
+        self.artifacts.matches(files)
+    }
+
     /// Lower the independently checked live snapshot against its authorized
     /// structural write import. The pure snapshot remains available separately.
     pub fn append_save_to(&self, registry: &mut Registry<'_>) -> Result<c::FunctionId, String> {
@@ -331,20 +356,7 @@ impl CheckedApply {
         if registry.profile != c::PointerWidth::Bits64 || save == render {
             return Err(SOURCE.into());
         }
-        let layout = ApplyLayout {
-            app: nominal_record(registry, &self.app)?,
-            model: nominal_record(registry, &self.model)?,
-            model_field: self.model_field,
-            editing_field: self.editing_field,
-        };
-        let app = registry.program.records.get(layout.app.0).ok_or(SOURCE)?;
-        if app.fields.get(layout.model_field).map(|field| field.ty)
-            != Some(c::Type::Record(layout.model))
-            || app.fields.get(layout.editing_field).map(|field| field.ty)
-                != Some(c::Type::OptionalU32)
-        {
-            return Err(SOURCE.into());
-        }
+        let layout = self.live_layout(registry)?;
         let has_signature = |id: c::FunctionId, inputs: &[c::Type]| {
             registry
                 .program
