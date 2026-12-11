@@ -1,4 +1,5 @@
 //! Closed LLBC dependency discovery; the legacy single-function CLI stays separate.
+pub(crate) mod aeneas_restore;
 mod external;
 mod private_vector_domain;
 mod record_traits;

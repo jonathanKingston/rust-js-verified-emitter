@@ -1,0 +1,134 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { mount_restore_prefix as restore } from './restore-prefix.mjs';
+
+function read(value, raw = 'fixture') {
+  const parse = JSON.parse;
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  let reads = 0;
+  try {
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+      getItem(key) {
+        assert.equal(key, 'todos-rust-llbc');
+        reads++;
+        return raw;
+      },
+    } });
+    JSON.parse = () => value;
+    return restore();
+  } finally {
+    JSON.parse = parse;
+    if (original) Object.defineProperty(globalThis, 'localStorage', original);
+    else delete globalThis.localStorage;
+    assert.equal(reads, 1);
+  }
+}
+
+const task = (id, completed, title) => ({id, completed, title});
+const snapshot = (version, next_id, tasks) => ({version, next_id, tasks});
+const stable = [
+  null, snapshot(1, 7, []),
+  snapshot(1, 9, [task(1, true, ' \u0085λ\0🚀\u3000 '), task(6, false, 'task')]),
+  snapshot(2, 9, [task(1, false, 'unused')]),
+  snapshot(1, 0, [task(1, false, 'unused')]),
+  snapshot(1, 9, [task(1, false, 'first'), task(1, true, 'duplicate')]),
+  snapshot(1, 9, [task(9, false, 'too far')]),
+  snapshot(1, 9, [task(1, false, '\u00a0\t\n')]),
+  snapshot(1, 0xffffffff, [task(0xfffffffe, true, 'last')]),
+];
+const rows = stable.map((saved, i) => {
+  const model = read(saved, i === 0 ? null : 'fixture');
+  return [`${model.next_id},${model.filter}`, ...model.tasks.map(row =>
+    [row.id, Number(row.done), Buffer.from(row.title).toString('hex')].join(','))].join(';');
+});
+assert.deepEqual(rows, readFileSync(new URL('./native-results.txt', import.meta.url), 'utf8').trimEnd().split('\n'));
+
+function live(initial, during) {
+  let observed = 0;
+  return {
+    get version() { observed++; return 1; },
+    get next_id() { return 9; },
+    get tasks() { return observed === 1 ? initial : during(); },
+  };
+}
+
+const replacementTrace = [];
+const initialTask = task(1, false, 'ignored');
+const originalArray = [initialTask];
+let arrays = 0;
+const replacement = [task(2, true, ' replacement ')];
+const fresh = live(originalArray, () => {
+  replacementTrace.push(++arrays);
+  return arrays === 2 ? replacement : originalArray;
+});
+assert.deepEqual(read(fresh), {tasks:[{id:2, done:true, title:'replacement'}], next_id:9, filter:0});
+assert.deepEqual(replacementTrace, [1,2,3]);
+
+const idReads = [];
+const nextReads = [];
+let versions = 0;
+const fieldTrace = [];
+const row = {
+  get id() {
+    if (versions === 1) return 1;
+    const id = [1,2,4,9][idReads.length];
+    idReads.push(id);
+    fieldTrace.push('id');
+    return id;
+  },
+  get completed() { if (versions > 1) fieldTrace.push('completed'); return true; },
+  get title() { if (versions > 1) fieldTrace.push('title'); return 'row'; },
+};
+assert.deepEqual(read({
+  get version() { versions++; return 1; },
+  get next_id() {
+    if (versions === 1) return 3;
+    const id = [3,12,15][nextReads.length];
+    nextReads.push(id);
+    return id;
+  },
+  tasks:[row],
+}), {tasks:[{id:4, done:true, title:'row'}], next_id:15, filter:0});
+assert.deepEqual(idReads, [1,2,4,9]);
+assert.deepEqual(nextReads, [3,12,15]);
+assert.deepEqual(fieldTrace, ['title','id','id','id','completed','id']);
+
+const boundTrace = [];
+const changingLength = new Proxy(originalArray, { get(array, key, receiver) {
+  boundTrace.push(key);
+  if (key === 'length') return boundTrace.length === 1 ? 1 : 0;
+  return Reflect.get(array, key, receiver);
+} });
+assert.throws(() => read(live(originalArray, () => changingLength)), {name:'Error', message:'Rust panic'});
+assert.deepEqual(boundTrace, ['length','length']);
+
+const tooWide = [];
+const firstIndex = new RangeError('live proxy index');
+const oversized = new Proxy([], { get(_array, key) {
+  tooWide.push(key);
+  if (key === 'length') return 2 ** 32;
+  if (key === '0') throw firstIndex;
+  assert.fail(`unexpected read: ${String(key)}`);
+} });
+assert(Array.isArray(oversized));
+assert.throws(() => read(live([], () => oversized)), error => error === firstIndex);
+assert.deepEqual(tooWide, ['length','length','0']);
+
+const late = new TypeError('fourth task ID');
+const interrupted = [];
+let observations = 0;
+const throwing = [{
+  get title() { interrupted.push('title'); return 'late'; },
+  get completed() { interrupted.push('completed'); return true; },
+  get id() {
+    interrupted.push('id');
+    if (++observations === 4) throw late;
+    return 1;
+  },
+}];
+assert.throws(() => read(live(originalArray, () => {
+  interrupted.push('tasks');
+  return throwing;
+})), error => error === late);
+assert.deepEqual(interrupted, ['tasks','tasks','title','id','id','id','completed','id']);
+console.log('Nine native/Oxc stable cases and five live restore controls passed.');
