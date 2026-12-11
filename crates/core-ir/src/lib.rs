@@ -626,10 +626,21 @@ fn check_type(
     {
         return Err(ValidationError::UnknownRecord(kind.layout()));
     }
-    if let Type::External(ExternalType::U32Observation { record, field }) = ty
-        && records[record.0].fields.get(field).map(|field| field.ty) != Some(Type::UInt(UInt::U32))
-    {
-        return Err(ValidationError::UnknownField { record, field });
+    let observation = match ty {
+        Type::External(ExternalType::U32Observation { record, field }) => {
+            Some((record, field, true))
+        }
+        Type::External(ExternalType::OptionalU32Observation { record, field }) => {
+            Some((record, field, false))
+        }
+        _ => None,
+    };
+    if let Some((record, field, word)) = observation {
+        match records[record.0].fields.get(field).map(|field| field.ty) {
+            Some(Type::OptionalU32) => {}
+            Some(Type::UInt(UInt::U32)) if word => {}
+            _ => return Err(ValidationError::UnknownField { record, field }),
+        }
     }
     if let Type::Enum(layout) = ty
         && layout.0 >= enums.len()

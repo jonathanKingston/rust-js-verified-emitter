@@ -32,6 +32,44 @@ theorem setter_receives_exact_arithmetic_result
     appendAndAdvance (fun _ => (.ok (), committed)) (fun s => (.ok observed, s))
       (fun _ s => (.ok result, s)) write before = write result committed := rfl
 
+/- The captured optional wrapper is observed once. JS's strict null
+   comparison and the subsequent plain field access are modeled by supplied
+   operations, including whatever failure or mutation the access observes. -/
+def observeOptional (capture : Effect σ ε α) (isNull : α → Bool)
+    (readPayload : α → Effect σ ε β) : Effect σ ε (Option β) :=
+  bind capture fun observed =>
+    if isNull observed then fun state => (.ok none, state)
+    else bind (readPayload observed) fun value state => (.ok (some value), state)
+
+theorem observed_null_skips_payload (capture : Effect σ ε α) (isNull : α → Bool)
+    (readPayload : α → Effect σ ε β) (before captured : σ) (observed : α)
+    (capturedOnce : capture before = (.ok observed, captured))
+    (isNullValue : isNull observed = true) :
+    observeOptional capture isNull readPayload before = (.ok none, captured) := by
+  unfold observeOptional bind
+  rw [capturedOnce]
+  dsimp only
+  rw [isNullValue]
+  rfl
+
+theorem payload_failure_keeps_selected_identity (capture : Effect σ ε α)
+    (isNull : α → Bool) (readPayload : α → Effect σ ε β) (before captured failed : σ)
+    (observed : α) (error : ε)
+    (capturedOnce : capture before = (.ok observed, captured))
+    (isObjectPath : isNull observed = false)
+    (payloadFailed : readPayload observed captured = (.error error, failed)) :
+    observeOptional capture isNull readPayload before = (.error error, failed) := by
+  unfold observeOptional bind
+  rw [capturedOnce]
+  dsimp only
+  rw [isObjectPath]
+  change (match readPayload observed captured with
+    | (.error failure, next) => (Except.error failure, next)
+    | (.ok value, next) => (Except.ok (some value), next)) = (Except.error error, failed)
+  rw [payloadFailed]
+
+#print axioms observed_null_skips_payload
+#print axioms payload_failure_keeps_selected_identity
 #print axioms append_error_skips_next_read
 #print axioms add_error_keeps_committed_append
 #print axioms setter_receives_exact_arithmetic_result

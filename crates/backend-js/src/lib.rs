@@ -620,6 +620,11 @@ fn scalar_into(
                         Expr::local(host),
                         vec![Expr::schema_field_read(&vars[&arguments[0]], field)],
                     ),
+                    host_imports::Target::ExternalOptionalIsNull => Expr::binary(
+                        Binary::Equal,
+                        Expr::local(&vars[&arguments[0]]),
+                        Expr::null(),
+                    ),
                     host_imports::Target::ExternalU32Equal => Expr::binary(
                         Binary::Equal,
                         Expr::local(&vars[&arguments[0]]),
@@ -655,6 +660,25 @@ fn scalar_into(
                             field,
                             Expr::local(&vars[&arguments[1]]),
                         ));
+                        Expr::unit()
+                    }
+                    host_imports::Target::ExternalDataWrite { field, optional } => {
+                        let record = &vars[&arguments[0]];
+                        let value = Expr::local(&vars[&arguments[1]]);
+                        if *optional {
+                            let absent = Expr::binary(Binary::Equal, value.clone(), Expr::unit());
+                            body.push(Stmt::if_else(
+                                absent,
+                                vec![Stmt::schema_field_write(record, field, Expr::null())],
+                                vec![Stmt::schema_field_write(
+                                    record,
+                                    field,
+                                    Expr::object(vec![("value".into(), value)])?,
+                                )],
+                            ));
+                        } else {
+                            body.push(Stmt::schema_field_write(record, field, value));
+                        }
                         Expr::unit()
                     }
                     host_imports::Target::ExternalAppendRecord(fields) => {

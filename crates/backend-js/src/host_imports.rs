@@ -54,8 +54,10 @@ pub(crate) enum Target {
     ExternalLengthPositive(SchemaField),
     ExternalRemoveFirst,
     ExternalU32Equal,
+    ExternalOptionalIsNull,
     ExternalU32CheckedAdd,
     ExternalU32Write(SchemaField),
+    ExternalDataWrite { field: SchemaField, optional: bool },
     ExternalAppendRecord(Vec<String>),
     ExternalCheckedField { field: SchemaField, host: Symbol },
 }
@@ -236,14 +238,26 @@ pub(crate) fn bind(
             let target = match entry.effect {
                 ExternalEffect::CaptureVector { record, field, .. }
                 | ExternalEffect::CaptureRecord { record, field, .. }
-                | ExternalEffect::ReadU32Field { record, field, .. } => Target::Field(
+                | ExternalEffect::ReadU32Field { record, field, .. }
+                | ExternalEffect::ReadOptionalU32Field { record, field, .. } => Target::Field(
                     module.admit_schema_field(&unit.records()[record.0].fields[field].name),
                 ),
+                ExternalEffect::IsNullOptionalU32 { .. } => Target::ExternalOptionalIsNull,
+                ExternalEffect::ReadOptionalU32Payload { .. } => {
+                    Target::Field(module.admit_schema_field("value"))
+                }
                 ExternalEffect::EqualsU32 { .. } => Target::ExternalU32Equal,
                 ExternalEffect::CheckedAddU32 { .. } => Target::ExternalU32CheckedAdd,
                 ExternalEffect::WriteU32Field { record, field } => Target::ExternalU32Write(
                     module.admit_schema_field(&unit.records()[record.0].fields[field].name),
                 ),
+                ExternalEffect::WriteDataField { record, field } => {
+                    let field = &unit.records()[record.0].fields[field];
+                    Target::ExternalDataWrite {
+                        field: module.admit_schema_field(&field.name),
+                        optional: field.ty == Type::OptionalU32,
+                    }
+                }
                 ExternalEffect::AppendRecord { element } => Target::ExternalAppendRecord(
                     unit.records()[element.0]
                         .fields

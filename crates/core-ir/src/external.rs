@@ -21,12 +21,16 @@ pub enum ExternalType {
     /// An ordinary late property value. The layout identifies a declared
     /// u32 field, while the host owns the unconverted observed value.
     U32Observation { record: RecordId, field: usize },
+    /// The original null or wrapper observation, with no new guard.
+    OptionalU32Observation { record: RecordId, field: usize },
 }
 
 impl ExternalType {
     pub(crate) fn layout(self) -> RecordId {
         match self {
-            Self::Record { record, .. } | Self::U32Observation { record, .. } => record,
+            Self::Record { record, .. }
+            | Self::U32Observation { record, .. }
+            | Self::OptionalU32Observation { record, .. } => record,
             Self::Vector { element, .. } => element,
         }
     }
@@ -74,6 +78,19 @@ pub enum ExternalEffect {
         field: usize,
         access: RecordAccess,
     },
+    ReadOptionalU32Field {
+        record: RecordId,
+        field: usize,
+        access: RecordAccess,
+    },
+    IsNullOptionalU32 {
+        record: RecordId,
+        field: usize,
+    },
+    ReadOptionalU32Payload {
+        record: RecordId,
+        field: usize,
+    },
     EqualsU32 {
         record: RecordId,
         field: usize,
@@ -83,6 +100,11 @@ pub enum ExternalEffect {
         field: usize,
     },
     WriteU32Field {
+        record: RecordId,
+        field: usize,
+    },
+    /// Write an independently typed value to the declared external field.
+    WriteDataField {
         record: RecordId,
         field: usize,
     },
@@ -233,10 +255,22 @@ impl ExternalAbi {
             let readonly = RecordAccess::ReadOnly;
             let writable = RecordAccess::ReadWrite;
             let observed_u32 = |record, field| {
-                if field_type(record, field) != Some(Type::UInt(UInt::U32)) {
+                if !matches!(
+                    field_type(record, field),
+                    Some(Type::UInt(UInt::U32) | Type::OptionalU32)
+                ) {
                     return Err(wrong.clone());
                 }
                 Ok(Type::External(ExternalType::U32Observation {
+                    record,
+                    field,
+                }))
+            };
+            let observed_optional = |record, field| {
+                if field_type(record, field) != Some(Type::OptionalU32) {
+                    return Err(wrong.clone());
+                }
+                Ok(Type::External(ExternalType::OptionalU32Observation {
                     record,
                     field,
                 }))
@@ -281,7 +315,31 @@ impl ExternalAbi {
                     record: parent,
                     field,
                     access,
-                } => (vec![record(parent, access)], observed_u32(parent, field)?),
+                } => {
+                    if field_type(parent, field) != Some(Type::UInt(UInt::U32)) {
+                        return Err(wrong);
+                    }
+                    (vec![record(parent, access)], observed_u32(parent, field)?)
+                }
+                ExternalEffect::ReadOptionalU32Field {
+                    record: parent,
+                    field,
+                    access,
+                } => (
+                    vec![record(parent, access)],
+                    observed_optional(parent, field)?,
+                ),
+                ExternalEffect::IsNullOptionalU32 {
+                    record: parent,
+                    field,
+                } => (vec![observed_optional(parent, field)?], Type::Bool),
+                ExternalEffect::ReadOptionalU32Payload {
+                    record: parent,
+                    field,
+                } => (
+                    vec![observed_optional(parent, field)?],
+                    observed_u32(parent, field)?,
+                ),
                 ExternalEffect::EqualsU32 {
                     record: parent,
                     field,
@@ -299,10 +357,31 @@ impl ExternalAbi {
                 ExternalEffect::WriteU32Field {
                     record: parent,
                     field,
-                } => (
-                    vec![record(parent, writable), observed_u32(parent, field)?],
-                    Type::Unit,
-                ),
+                } => {
+                    if field_type(parent, field) != Some(Type::UInt(UInt::U32)) {
+                        return Err(wrong);
+                    }
+                    (
+                        vec![record(parent, writable), observed_u32(parent, field)?],
+                        Type::Unit,
+                    )
+                }
+                ExternalEffect::WriteDataField {
+                    record: parent,
+                    field,
+                } => {
+                    let Some(
+                        value @ (Type::UInt(UInt::U32)
+                        | Type::Bool
+                        | Type::String
+                        | Type::Enum(_)
+                        | Type::OptionalU32),
+                    ) = field_type(parent, field)
+                    else {
+                        return Err(wrong);
+                    };
+                    (vec![record(parent, writable), value], Type::Unit)
+                }
                 ExternalEffect::AppendRecord { element } => {
                     let layout = records.get(element.0).ok_or_else(|| wrong.clone())?;
                     let Some((receiver, fields)) = host.parameters.split_first() else {
