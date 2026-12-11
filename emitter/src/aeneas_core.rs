@@ -174,6 +174,20 @@ impl Mode {
 }
 type WireFields = BTreeMap<(c::RecordId, usize), c::HostCapabilityId>;
 
+#[derive(Clone, Copy)]
+enum Features {
+    Scalar,
+    Hosted,
+    #[cfg(test)]
+    RenderReplay,
+}
+
+impl Features {
+    fn hosted(self) -> bool {
+        !matches!(self, Self::Scalar)
+    }
+}
+
 struct Lower<'a> {
     calls: &'a BTreeMap<String, (c::FunctionId, c::Type)>,
     hosts: &'a BTreeMap<String, host_calls::Binding>,
@@ -188,7 +202,7 @@ struct Lower<'a> {
     signature: Vec<c::Type>,
     budget: usize,
     expression_budget: usize,
-    private_scalars: bool,
+    features: Features,
 }
 impl Lower<'_> {
     fn fresh(&mut self) -> c::ValueId {
@@ -328,7 +342,7 @@ impl Lower<'_> {
                     c::Type::UInt(c::UInt::U8),
                 ))
             }
-            ("str_literal", [bytes]) if self.private_scalars => {
+            ("str_literal", [bytes]) if self.features.hosted() => {
                 let bytes = bytes
                     .as_array()
                     .ok_or("expected UTF-8 byte array for Str literal")?;
@@ -348,11 +362,11 @@ impl Lower<'_> {
                     c::Type::Str,
                 ))
             }
-            ("optional_u32_none", []) if self.private_scalars => Ok((
+            ("optional_u32_none", []) if self.features.hosted() => Ok((
                 self.push(out, c::Operation::OptionalU32None),
                 c::Type::OptionalU32,
             )),
-            ("optional_u32_some", [payload]) if self.private_scalars => {
+            ("optional_u32_some", [payload]) if self.features.hosted() => {
                 let (value, ty) = self.expression(payload, frame, out)?;
                 if ty != c::Type::UInt(c::UInt::U32) {
                     return Err("functional optional u32 payload requires u32".into());
@@ -678,6 +692,22 @@ impl Lower<'_> {
                 );
                 self.finish_value(index, value, &frame, exit)
             }
+            #[cfg(test)]
+            ("vector_append", [element, vector, item])
+                if matches!(self.features, Features::RenderReplay) =>
+            {
+                let exit = mode.value()?;
+                let element: Element = serde_json::from_value(element.clone())
+                    .map_err(|_| "unsupported vector append element type")?;
+                let element = element.core();
+                let (vector, vector_type) = self.expression(vector, &frame, &mut out)?;
+                let (value, value_type) = self.expression(item, &frame, &mut out)?;
+                if vector_type != c::Type::Vector(element) || value_type != element.ty() {
+                    return Err("functional vector append element type mismatch".into());
+                }
+                let result = self.push(&mut out, c::Operation::VectorAppend { vector, value });
+                self.finish_value(index, result, &frame, exit)
+            }
             ("vector_index", [element, vector, subscript]) => {
                 let exit = mode.value()?;
                 let element: Element = serde_json::from_value(element.clone())
@@ -868,7 +898,7 @@ impl Lower<'_> {
                 };
                 c::Terminator::Branch { condition, yes, no }
             }
-            ("match_enum", [layout, subject, arms]) if self.private_scalars => {
+            ("match_enum", [layout, subject, arms]) if self.features.hosted() => {
                 let id = usize::try_from(layout.as_u64().ok_or("expected enum identity")?)
                     .map_err(|_| "enum identity overflow")?;
                 let layout = self
@@ -915,7 +945,7 @@ impl Lower<'_> {
                 let (some, none) = self.optional_edges(&frame, payload, present, absent, mode)?;
                 c::Terminator::MatchOptionalRecord { option, some, none }
             }
-            ("match_optional_u32", [subject, present, absent]) if self.private_scalars => {
+            ("match_optional_u32", [subject, present, absent]) if self.features.hosted() => {
                 let (option, ty) = self.expression(subject, &frame, &mut out)?;
                 if ty != c::Type::OptionalU32 {
                     return Err("functional optional u32 match requires Option<u32>".into());
@@ -932,7 +962,7 @@ impl Lower<'_> {
             ("bind", [ty, value, body]) => {
                 let ty: Scalar =
                     serde_json::from_value(ty.clone()).map_err(|_| "unsupported bind type")?;
-                if !self.private_scalars && ty.core() == c::Type::OptionalU32 {
+                if !self.features.hosted() && ty.core() == c::Type::OptionalU32 {
                     return Err("unsupported bind type".into());
                 }
                 let slot = self.joins.len();
@@ -985,7 +1015,7 @@ impl Lower<'_> {
                 let result: Scalar = serde_json::from_value(result.clone())
                     .map_err(|_| "unsupported functional loop result type")?;
                 let result = result.core();
-                if !self.private_scalars && result == c::Type::OptionalU32 {
+                if !self.features.hosted() && result == c::Type::OptionalU32 {
                     return Err("unsupported functional loop result type".into());
                 }
                 if matches!(result, c::Type::Record(id) if id.0 >= self.records.len()) {
@@ -994,7 +1024,7 @@ impl Lower<'_> {
                 let state_types: Vec<Scalar> = serde_json::from_value(state_types.clone())
                     .map_err(|_| "unsupported functional loop state types")?;
                 let state_types: Vec<_> = state_types.into_iter().map(Scalar::core).collect();
-                if !self.private_scalars && state_types.contains(&c::Type::OptionalU32) {
+                if !self.features.hosted() && state_types.contains(&c::Type::OptionalU32) {
                     return Err("unsupported functional loop state types".into());
                 }
                 let initial = initial
@@ -1102,7 +1132,12 @@ pub(crate) fn lower_program(bytes: &[u8], roots: &[String]) -> Result<crate::com
             "Aeneas scalar JSON: data did not match any variant of untagged enum Scalar".into(),
         );
     }
-    lower_document(&doc, roots, &mut host_calls::Linked::default(), false)
+    lower_document(
+        &doc,
+        roots,
+        &mut host_calls::Linked::default(),
+        Features::Scalar,
+    )
 }
 
 pub(crate) fn lower_hosted_program(
@@ -1115,9 +1150,38 @@ pub(crate) fn lower_hosted_program(
     Vec<c::HostCapability>,
     crate::compilation::HostTargets,
 )> {
+    lower_linked_program(bytes, roots, source, authorized, Features::Hosted)
+}
+
+// The scoped mount replay uses the private renderer's typed append candidate.
+#[cfg(test)]
+pub(crate) fn lower_private_render_program(
+    bytes: &[u8],
+    roots: &[String],
+    source: &crate::llbc::Source,
+    authorized: &[u8],
+) -> Result<(
+    crate::compilation::Program,
+    Vec<c::HostCapability>,
+    crate::compilation::HostTargets,
+)> {
+    lower_linked_program(bytes, roots, source, authorized, Features::RenderReplay)
+}
+
+fn lower_linked_program(
+    bytes: &[u8],
+    roots: &[String],
+    source: &crate::llbc::Source,
+    authorized: &[u8],
+    features: Features,
+) -> Result<(
+    crate::compilation::Program,
+    Vec<c::HostCapability>,
+    crate::compilation::HostTargets,
+)> {
     let doc = document(bytes)?;
     let mut linked = host_calls::link(&doc, source, authorized, roots)?;
-    let program = lower_document(&doc, roots, &mut linked, true)?;
+    let program = lower_document(&doc, roots, &mut linked, features)?;
     Ok((program, linked.capabilities, linked.targets))
 }
 
@@ -1134,7 +1198,7 @@ fn lower_document(
     doc: &Document,
     roots: &[String],
     linked: &mut host_calls::Linked,
-    private_scalars: bool,
+    features: Features,
 ) -> Result<crate::compilation::Program> {
     if doc.enums.len() > 256 {
         return Err("functional enum budget exceeded".into());
@@ -1215,7 +1279,7 @@ fn lower_document(
         tree: &Value,
         remaining: usize,
         found: &mut Vec<String>,
-        private_scalars: bool,
+        features: Features,
     ) -> Result<()> {
         if remaining == 0 {
             return Err("functional call discovery depth exceeded".into());
@@ -1227,23 +1291,25 @@ fn lower_document(
                     .into(),
             ),
             ("branch", [_, yes, no]) | ("match_optional_record", [_, _, _, yes, no]) => {
-                dependencies(yes, remaining - 1, found, private_scalars)?;
-                dependencies(no, remaining - 1, found, private_scalars)?;
+                dependencies(yes, remaining - 1, found, features)?;
+                dependencies(no, remaining - 1, found, features)?;
             }
-            ("match_enum", [_, _, arms]) if private_scalars => {
+            ("match_enum", [_, _, arms]) if features.hosted() => {
                 for (_, arm) in enum_match_arms(arms)? {
-                    dependencies(arm, remaining - 1, found, private_scalars)?;
+                    dependencies(arm, remaining - 1, found, features)?;
                 }
             }
-            ("match_optional_u32", [_, yes, no]) if private_scalars => {
-                dependencies(yes, remaining - 1, found, private_scalars)?;
-                dependencies(no, remaining - 1, found, private_scalars)?;
+            ("match_optional_u32", [_, yes, no]) if features.hosted() => {
+                dependencies(yes, remaining - 1, found, features)?;
+                dependencies(no, remaining - 1, found, features)?;
             }
             ("bind", [_, value, body]) => {
-                dependencies(value, remaining - 1, found, private_scalars)?;
-                dependencies(body, remaining - 1, found, private_scalars)?;
+                dependencies(value, remaining - 1, found, features)?;
+                dependencies(body, remaining - 1, found, features)?;
             }
-            ("loop", [_, _, _, body]) => dependencies(body, remaining - 1, found, private_scalars)?,
+            #[cfg(test)]
+            ("vector_append", [_, _, _]) if matches!(features, Features::RenderReplay) => {}
+            ("loop", [_, _, _, body]) => dependencies(body, remaining - 1, found, features)?,
             (
                 "ret" | "done" | "str_is_empty" | "string_from_str" | "str_trim" | "string_as_str",
                 [_],
@@ -1265,7 +1331,7 @@ fn lower_document(
             .get(&order[index])
             .ok_or("missing functional root/callee")?;
         let mut found = vec![];
-        dependencies(&declaration.body, 128, &mut found, private_scalars)?;
+        dependencies(&declaration.body, 128, &mut found, features)?;
         for name in found {
             if hosts.contains_key(&name) {
                 continue;
@@ -1343,7 +1409,7 @@ fn lower_document(
                 signature,
                 budget: 127,
                 expression_budget: 4096,
-                private_scalars,
+                features,
                 joins: vec![],
                 wire_results: BTreeMap::new(),
                 loops: vec![],

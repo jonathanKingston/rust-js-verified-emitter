@@ -211,3 +211,6 @@ impl MountRoles {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
