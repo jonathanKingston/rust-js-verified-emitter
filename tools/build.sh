@@ -638,6 +638,9 @@ TS
         LLBC_DISPATCH_PREFIX_BINDINGS="$staged/dom-bindings.json" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
             --lib scalar_core::dispatch_prefix::tests -- --ignored
+    LLBC_DISPATCH_PREFIX_ACTUAL="$staged/todo-dom.llbc" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib llbc_unit::external:: -- --ignored
     cat > "$staged/todo-shared-lifecycle.json" <<'JSON'
 {"roots":["mount","unmount"],"exports":[{"name":"mount","function":0},{"name":"unmount","function":1}],"boundary":"checked_rust_scalars"}
 JSON

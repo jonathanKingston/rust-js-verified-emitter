@@ -3,8 +3,40 @@ use super::Result;
 use crate::scalar_core::{RecordContext, vectors::external_remove::Witness};
 use core_ir as c;
 
+#[cfg(test)]
+mod dispatch;
+#[cfg(test)]
+mod model_append;
+
 const RW: c::RecordAccess = c::RecordAccess::ReadWrite;
 const RO: c::RecordAccess = c::RecordAccess::ReadOnly;
+
+struct Effects<'a> {
+    function: c::FunctionId,
+    capabilities: &'a mut Vec<c::HostCapability>,
+    abi: &'a mut c::ExternalAbi,
+}
+
+impl Effects<'_> {
+    fn add(
+        &mut self,
+        name: &str,
+        effect: c::ExternalEffect,
+        parameters: &[c::Type],
+        result: c::Type,
+    ) -> c::HostCapabilityId {
+        let id = c::HostCapabilityId(self.capabilities.len());
+        self.capabilities.push(c::HostCapability {
+            name: format!("@external/{}/{name}", self.function.0),
+            parameters: parameters.to_vec(),
+            result,
+        });
+        self.abi
+            .capabilities
+            .push(c::ExternalCapability { id, effect });
+        id
+    }
+}
 
 pub(super) fn root_type(witness: &Witness, records: &RecordContext<'_>) -> Result<c::Type> {
     let &record = records
@@ -47,41 +79,33 @@ pub(super) fn lower(
         access,
     };
     abi.roots.push(id);
-    let mut effect = |name, effect, parameter, result| {
-        let capability = c::HostCapabilityId(caps.len());
-        caps.push(c::HostCapability {
-            name: format!("@external/{}/{name}", id.0),
-            parameters: vec![parameter],
-            result,
-        });
-        abi.capabilities.push(c::ExternalCapability {
-            id: capability,
-            effect,
-        });
-        capability
+    let mut effects = Effects {
+        function: id,
+        capabilities: caps,
+        abi,
     };
-    let capture_read = effect("read", capture(RO), input, vector(RO));
-    let positive = effect(
+    let capture_read = effects.add("read", capture(RO), &[input], vector(RO));
+    let positive = effects.add(
         "nonempty",
         c::ExternalEffect::LengthPositive { element },
-        vector(RO),
+        &[vector(RO)],
         c::Type::Bool,
     );
-    let capture_write = effect("write", capture(RW), input, vector(RW));
-    let remove = effect(
+    let capture_write = effects.add("write", capture(RW), &[input], vector(RW));
+    let remove = effects.add(
         "remove_first",
         c::ExternalEffect::RemoveFirst { element },
-        vector(RW),
+        &[vector(RW)],
         row,
     );
-    let invoke = effect(
+    let invoke = effects.add(
         "invoke",
         c::ExternalEffect::CallU32Field {
             record: element,
             field: witness.scalar_field,
             checked_host: host.capability,
         },
-        row,
+        &[row],
         c::Type::Unit,
     );
     let observe = |result, capability, argument| c::Instruction {
