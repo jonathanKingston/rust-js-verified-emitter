@@ -41,14 +41,7 @@ pub(super) fn arms<'a>(
         .iter()
         .map(|branch| {
             validate_temporaries(scope, function, branch, outer)?;
-            Ok(split::Scope {
-                statements: &branch.statements,
-                offset: 0,
-                fallthrough: true,
-                locals: scope.locals.clone(),
-                inputs: scope.inputs.clone(),
-                field_types: scope.field_types,
-            })
+            Ok(scoped(scope, branch, scope.inputs.clone()))
         })
         .collect()
 }
@@ -107,4 +100,72 @@ fn validate_temporaries(
         return Err("readonly conditional arm temporaries must retire before the join".into());
     }
     Ok(())
+}
+
+pub(super) fn value_only(scope: &split::Scope<'_>, switch: &l::Switch) -> bool {
+    scope.field_types.hosted
+        && matches!(switch.data.scrutinee, l::Scrutinee::Value(_))
+        && switch.branches.iter().all(|arm| {
+            arm.statements
+                .iter()
+                .all(|statement| match &statement.kind {
+                    l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id) => {
+                        matches!(
+                            scope.locals.get(id),
+                            Some(Shape::Bool | Shape::U32 | Shape::Str)
+                        )
+                    }
+                    l::StatementKind::Assign(dest, value) => {
+                        let l::PlaceKind::Local(id) = dest.kind else {
+                            return false;
+                        };
+                        match (scope.locals.get(&id), value) {
+                            (
+                                Some(Shape::Bool | Shape::U32),
+                                l::Rvalue::Use(..) | l::Rvalue::BinaryOp(..),
+                            ) => true,
+                            (Some(Shape::Str), l::Rvalue::Ref(borrow)) => {
+                                matches!(borrow.kind, l::BorrowKind::Shared)
+                                    && crate::scalar_core::promoted_str::is_str(
+                                        borrow.place.ty.get(),
+                                    )
+                            }
+                            _ => false,
+                        }
+                    }
+                    _ => false,
+                })
+        })
+}
+
+pub(super) fn retires_promotion(switch: &l::Switch, local: l::Id) -> bool {
+    switch.branches.iter().any(|branch| {
+        branch
+            .statements
+            .iter()
+            .any(|statement| match &statement.kind {
+                l::StatementKind::Assign(dest, _) => {
+                    matches!(dest.kind, l::PlaceKind::Local(id) if id == local)
+                }
+                l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id) => {
+                    *id == local
+                }
+                _ => false,
+            })
+    })
+}
+
+pub(super) fn scoped<'a>(
+    outer: &split::Scope<'a>,
+    branch: &'a l::Block,
+    inputs: BTreeSet<l::Id>,
+) -> split::Scope<'a> {
+    split::Scope {
+        statements: &branch.statements,
+        offset: 0,
+        fallthrough: true,
+        locals: outer.locals.clone(),
+        inputs,
+        field_types: outer.field_types,
+    }
 }

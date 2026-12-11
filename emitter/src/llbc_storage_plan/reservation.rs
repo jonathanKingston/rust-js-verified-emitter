@@ -33,7 +33,7 @@ pub(super) fn check_parameters(function: &FunctionPlan, hosted: bool) -> Result<
         || matches!(function.result, Shape::Reference { .. })
         || (matches!(function.result, Shape::Record(_))
             && function.owned_return.is_none()
-            && !function.fresh_host_producer)
+            && !function.record_value_result)
     {
         return Err("storage admission requires ordered private writable/readonly references and scalar values".into());
     }
@@ -277,6 +277,7 @@ pub(super) fn check(
                         && matches!(destination.kind, l::PlaceKind::Local(_))
                         && matches!(scope.shape(destination.ty.get()), Ok(Shape::Enum(_))) => {}
                 l::StatementKind::Call(_) => {}
+                l::StatementKind::Switch(switch) if conditional::value_only(scope, switch) => {}
                 _ => return Err("standalone readonly loan must end at its checked call".into()),
             }
         }
@@ -339,6 +340,10 @@ pub(super) fn check(
             }
         }
         match &statement.kind {
+            l::StatementKind::Switch(switch)
+                if writable.is_none()
+                    && active_append.is_none()
+                    && conditional::value_only(scope, switch) => {}
             l::StatementKind::Switch(switch)
                 if conditional::candidate(scope, function)
                     && writable.is_none()
@@ -697,7 +702,7 @@ pub(super) fn check(
                 let l::PlaceKind::Local(id) = dest.kind else {
                     return Err("fresh disjoint record requires a local constructor".into());
                 };
-                if id == 0 && function.fresh_host_producer {
+                if id == 0 && function.record_value_result {
                     // The exact producer constructs its ordinary by-value
                     // return; it never introduces a private storage loan here.
                     owners.observe(position, statement)?;

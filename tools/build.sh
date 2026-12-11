@@ -452,6 +452,23 @@ time (
     LLBC_FRESH_RECORD_FIXTURE="$fresh_record" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
             --lib compiled_owned_snapshot_call -- --ignored
+    value_branch="$staged/readonly-value-branch"
+    mkdir "$value_branch"
+    rustc --edition=2024 -C overflow-checks=on tools/llbc_readonly_value_branch_native.rs \
+        -o "$value_branch/native"
+    for profile in host wasm32; do
+        value_target=()
+        if [[ "$profile" == wasm32 ]]; then value_target+=(--target=wasm32-unknown-unknown); fi
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$value_branch/$profile.llbc" \
+            -- --crate-name=readonly_value_branch --crate-type=lib --edition=2024 \
+            -C overflow-checks=on "${value_target[@]}" tools/llbc_readonly_value_branch_fixture.rs
+        node tools/verify_llbc_readonly_value_branch.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+            "$value_branch/$profile.llbc" "$value_branch/native" "$value_branch" \
+            "$app/node_modules/typescript/bin/tsc"
+    done
+    LLBC_READONLY_VALUE_BRANCH_FIXTURE="$value_branch" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --test llbc_readonly_value_branch -- --ignored
     "$emitter" "$staged/todo-dom.llbc" "$staged/todo-dom.mjs" "$staged/dom-bindings.json"
     python3 tools/test_dom_signature.py "$emitter" "$staged/todo-dom.llbc" "$staged/dom-bindings.json"
     (
