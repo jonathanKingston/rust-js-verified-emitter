@@ -47,5 +47,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         output.join("dom-idl-members.json"),
         bindings::members(&bindings),
     )?;
+    fs::write(
+        output.join("core-dom-hosts.json"),
+        bindings::core_hosts(&bindings, "./dom-checked.mjs"),
+    )?;
     Ok(())
 }
