@@ -10,6 +10,8 @@ mod change_click;
 #[cfg(test)]
 mod dispatch;
 #[cfg(test)]
+mod edits;
+#[cfg(test)]
 mod event_source;
 #[cfg(test)]
 mod indexed_removal;
