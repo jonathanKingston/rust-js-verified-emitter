@@ -7,6 +7,7 @@ use core_ir::{
     Terminator, Type, UInt, Value, ValueId,
 };
 use std::{
+    fs,
     io::Write,
     path::Path,
     process::{Command, Stdio},
@@ -120,8 +121,8 @@ impl Host for Oracle<'_> {
         arguments: &[Value],
     ) -> Result<Value, HostFailure> {
         let (event, result) = match (capability.name.as_str(), arguments) {
-            ("read", []) => ("read", Value::String(self.text.into())),
-            ("compare", [Value::Str(left), Value::Str(right)]) => {
+            ("read" | "get_owned_text", []) => ("read", Value::String(self.text.into())),
+            ("compare" | "equal_text", [Value::Str(left), Value::Str(right)]) => {
                 assert_eq!(left.as_ref(), self.text);
                 (right.as_ref(), Value::Bool(left == right))
             }
@@ -134,6 +135,51 @@ impl Host for Oracle<'_> {
             })
         } else {
             Ok(result)
+        }
+    }
+}
+
+fn verify_core(unit: &CompilationUnit) {
+    let host_capability = |fail_at| {
+        let index = unit
+            .host_capabilities()
+            .iter()
+            .position(|capability| {
+                if fail_at == "read" {
+                    matches!(capability.name.as_str(), "read" | "get_owned_text")
+                } else {
+                    matches!(capability.name.as_str(), "compare" | "equal_text")
+                }
+            })
+            .expect("selected text host capability");
+        HostCapabilityId(index)
+    };
+    for (text, fail_at, expected, calls) in CASES {
+        let mut oracle = Oracle {
+            text,
+            fail_at,
+            calls: vec![],
+        };
+        let outcome = unit.execute_with_host(
+            FunctionId(0),
+            &[],
+            200,
+            &mut unit.record_storage(),
+            &mut oracle,
+        );
+        assert_eq!(oracle.calls.join(","), calls);
+        if expected == "failure" {
+            assert_eq!(
+                outcome,
+                Err(ExecutionError::HostFailure {
+                    capability: host_capability(fail_at),
+                    error: HostFailure {
+                        message: "original failure".into()
+                    }
+                })
+            );
+        } else {
+            assert_eq!(outcome, Ok(number(expected.parse().unwrap())));
         }
     }
 }
@@ -157,34 +203,7 @@ fn ordered_owned_host_text_core_and_oxc() {
     let cases = serde_json::to_string(&CASES).unwrap();
     for profile in [PointerWidth::Bits32, PointerWidth::Bits64] {
         let unit = graph(profile);
-        for (text, fail_at, expected, calls) in CASES {
-            let mut oracle = Oracle {
-                text,
-                fail_at,
-                calls: vec![],
-            };
-            let outcome = unit.execute_with_host(
-                FunctionId(0),
-                &[],
-                20,
-                &mut unit.record_storage(),
-                &mut oracle,
-            );
-            assert_eq!(oracle.calls.join(","), calls);
-            if expected == "failure" {
-                assert_eq!(
-                    outcome,
-                    Err(ExecutionError::HostFailure {
-                        capability: HostCapabilityId(usize::from(fail_at != "read")),
-                        error: HostFailure {
-                            message: "original failure".into()
-                        }
-                    })
-                );
-            } else {
-                assert_eq!(outcome, Ok(number(expected.parse().unwrap())));
-            }
-        }
+        verify_core(&unit);
         let js=lower_unit_with_host_imports(&unit,&[
             HostImport{
                 capability:HostCapabilityId(0),
@@ -236,5 +255,70 @@ fn ordered_owned_host_text_core_and_oxc() {
         );
         assert!(outcome.stderr.is_empty());
         assert_eq!(outcome.stdout, b"checked route effects\n");
+    }
+}
+
+#[test]
+#[ignore = "requires pinned Charon source for the hosted route fixture"]
+fn extracted_route_emits_a_validated_host_graph() {
+    use llbc_emit_js::compilation::{compile_hosted_llbc, compile_hosted_llbc_wire};
+
+    let manifest = br#"{
+        "roots":["select_route"],
+        "exports":[{"name":"select_route","function":0}],
+        "boundary":"checked_rust_scalars"
+    }"#;
+    let stage = std::path::PathBuf::from(std::env::var_os("LLBC_ROUTE_TEXT_FIXTURES").unwrap());
+    for (name, profile) in [
+        ("host", PointerWidth::Bits64),
+        ("wasm32", PointerWidth::Bits32),
+    ] {
+        let input = fs::read(stage.join(format!("{name}.llbc"))).unwrap();
+        let (unit, targets) =
+            compile_hosted_llbc_wire(&input, manifest, super::FIXTURE_BINDINGS).unwrap();
+        assert_eq!(unit.profile(), profile);
+        assert!(targets.wire_imports.is_empty());
+        assert!(targets.wire_fields.is_empty());
+        let mut imports = targets
+            .imports
+            .iter()
+            .map(|target| (target.specifier.as_str(), target.exported_name.as_str()))
+            .collect::<Vec<_>>();
+        imports.sort_unstable();
+        assert_eq!(
+            imports,
+            [
+                ("./fixture-host.mjs", "equal_text"),
+                ("./fixture-host.mjs", "get_owned_text"),
+            ]
+        );
+        let [body] = unit.functions() else {
+            panic!("only certified host leaves were inlined")
+        };
+        let instructions = body
+            .ir()
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions);
+        assert_eq!(
+            instructions
+                .clone()
+                .filter(|row| matches!(row.operation, Operation::StringAsStr(_)))
+                .count(),
+            1
+        );
+        assert_eq!(
+            instructions
+                .filter(|row| matches!(row.operation, Operation::HostCall { .. }))
+                .count(),
+            3
+        );
+        verify_core(&unit);
+        assert_eq!(
+            compile_hosted_llbc(&input, manifest, super::FIXTURE_BINDINGS)
+                .err()
+                .as_deref(),
+            Some("scalar Core refuses call unwind effects")
+        );
     }
 }

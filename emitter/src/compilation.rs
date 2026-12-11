@@ -83,6 +83,8 @@ pub fn compile_hosted_llbc(
 }
 
 /// The caller authorizes the checked wire ABI for structural Option results.
+/// This opt-in lane also accepts a checked owned-text scope whose selected
+/// readonly calls resolve through the same authorized host table.
 pub fn compile_hosted_llbc_wire(
     input: &[u8],
     manifest: &[u8],

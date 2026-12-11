@@ -64,6 +64,7 @@ pub(crate) struct RecordContext<'source> {
     pub layouts: Vec<c::RecordLayout>,
     pub byte_intrinsics: byte_slices::Intrinsics,
     pub owned_text: owned_text::Intrinsics,
+    pub hosted_text: BTreeMap<l::Id, owned_text::host_window::Contract>,
     pub literal_panic: literal_panic::Plan,
     pub vectors: vectors::Intrinsics,
     pub enums: fieldless_enums::Enums,
@@ -341,8 +342,18 @@ pub(crate) fn lower_raw(
         })
         .collect();
     let vector_loans = vectors::length::Plan::build(&body, &decl.body, records, &vector_appends)?;
-    let text_views =
-        owned_text::view::Plan::build(&body, &decl.body, records, &vector_loans.index)?;
+    let mut option_drops = optional_drops::Plan::build(&body, &decl.body, records, storage_plan)?;
+    option_drops.bind_fresh_record(&fresh_records);
+    let text_views = if let Some(contract) = records.hosted_text.get(&decl.def_id) {
+        option_drops.bind_host_text(contract.verify_body(
+            &body,
+            &decl.body,
+            records,
+            &vector_loans.index,
+        )?)
+    } else {
+        owned_text::view::Plan::build(&body, &decl.body, records, &vector_loans.index)?
+    };
     let mut locals = BTreeMap::new();
     for local in &body.locals.locals {
         if locals
@@ -388,8 +399,6 @@ pub(crate) fn lower_raw(
     if body.locals.arg_count != inputs.len() || locals.get(&0) != Some(&output) {
         return Err("LLBC scalar signature/locals mismatch".into());
     }
-    let mut option_drops = optional_drops::Plan::build(&body, &decl.body, records, storage_plan)?;
-    option_drops.bind_fresh_record(&fresh_records);
     if storage_plan.is_none()
         && locals
             .values()
@@ -593,6 +602,9 @@ impl Lower<'_> {
         env: &Env,
         out: &mut Vec<c::Instruction>,
     ) -> Result<(c::ValueId, c::Type)> {
+        if let Some(target) = self.option_drops.host_text_target(call) {
+            return self.host_call(call, target, env, out);
+        }
         if let Some(target) = host_calls::target_with_cleanup(
             call,
             self.records,
@@ -1987,6 +1999,7 @@ fn scan_at(
                     .validate_drop_metadata(place, fn_ptr, kind)? => {}
             l::StatementKind::Call(call) if sites.appends.field(call).is_some() => {}
             l::StatementKind::Call(call) if records.literal_panic.constructor(call) => {}
+            l::StatementKind::Call(call) if option_drops.host_text_target(call).is_some() => {}
             l::StatementKind::Call(call) => {
                 if !records.vectors.validate_len_call(call)?
                     && !records.vectors.validate_wire_index(call)?

@@ -91,13 +91,32 @@ fn verify(input: &Value, bindings: &[u8], actual: bool) -> Result<(usize, usize,
     let source: l::Source = serde_json::from_value(input.clone()).unwrap();
     let records = records(&source, input, bindings);
     let (producer, comparison) = roles(actual, &source);
-    let contract = Contract::verify_roles(&source, &records, producer, comparison)?;
     let declaration = named(&source, if actual { "route" } else { "select_route" });
     let l::Body::Structured(body) = serde_json::from_value(declaration.body.clone()).unwrap()
     else {
         panic!("expected original structured source");
     };
-    let witnessed = contract.verify_body(&body, &declaration.body, &records)?;
+    let contract = if actual {
+        let discovered = Contract::discover(&source, &body, &records)?
+            .ok_or("missing owned text scope in original route")?;
+        assert_eq!(
+            (discovered.producer.source, discovered.producer.host),
+            (producer.source, producer.host)
+        );
+        assert_eq!(
+            (discovered.comparison.source, discovered.comparison.host),
+            (comparison.source, comparison.host)
+        );
+        discovered
+    } else {
+        Contract::verify_roles(&source, &records, producer, comparison)?
+    };
+    let witnessed = contract.verify_body(
+        &body,
+        &declaration.body,
+        &records,
+        &vectors::index::Plan::default(),
+    )?;
     let mut drops = 0;
     let mut cleanup = 0;
     let mut comparisons = 0;

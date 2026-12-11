@@ -3,8 +3,8 @@
 //! ownership and unwind inventory even though the backend stores text by value.
 use super::{Intrinsics, Result, arguments, l, parameters, view};
 use crate::scalar_core::{
-    RecordContext, host_calls, local_place_occurrences, optional_drops, promoted_str, wire_drop,
-    wire_views,
+    RecordContext, host_calls, local_place_occurrences, optional_drops, promoted_str, vectors,
+    wire_drop, wire_views,
 };
 use serde_json::{Value, json};
 use std::{
@@ -12,6 +12,7 @@ use std::{
     ptr,
 };
 
+#[derive(Clone, Copy)]
 pub(crate) struct Role {
     /// The source call in the checked body. It may be the approved declaration.
     pub(crate) source: l::Id,
@@ -20,19 +21,23 @@ pub(crate) struct Role {
 }
 
 pub(crate) struct Contract {
-    producer: l::Id,
-    comparison: l::Id,
+    producer: Role,
+    comparison: Role,
     glue: l::Id,
     panic: l::Id,
 }
 
 pub(crate) struct Plan {
     views: view::Plan,
-    normal_drop: *const l::Statement,
-    call_unwinds: BTreeSet<*const l::CallStatement>,
+    pub(crate) normal_drop: *const l::Statement,
+    pub(crate) call_unwinds: BTreeSet<*const l::CallStatement>,
+    pub(crate) host_targets: BTreeMap<*const l::CallStatement, l::Id>,
 }
 
 impl Plan {
+    pub(crate) fn into_text_views(self) -> view::Plan {
+        self.views
+    }
     pub(crate) fn text_views(&self) -> &view::Plan {
         &self.views
     }
@@ -48,6 +53,50 @@ impl Plan {
 }
 
 impl Contract {
+    /// Discover the roles only inside this original source scope. A pair of
+    /// signatures alone grants no right to use a borrowed view: the subsequent
+    /// body proof checks origins, declaration identity, effects and cleanup.
+    pub(crate) fn discover(
+        source: &l::Source,
+        body: &l::StructuredBody,
+        records: &RecordContext<'_>,
+    ) -> Result<Option<Self>> {
+        if records.host_regions.is_empty() {
+            return Ok(None);
+        }
+        let mut sites = Vec::new();
+        call_sites(&body.body, &mut sites);
+        let string = &records.owned_text;
+        let mut produces = sites.iter().filter(|call| {
+            call.call.args.is_empty()
+                && string.is_string(call.dest.ty.get())
+                && local(&call.dest).is_some_and(|owner| starts_view(&body.body, owner, string))
+        });
+        let Some(producer) = produces.next() else {
+            return Ok(None);
+        };
+        let mut compares = sites.iter().filter(|call| {
+            matches!(call.dest.ty.get(), l::Type::Scalar(l::Scalar::Bool))
+                && matches!(call.call.args.as_slice(), [l::Operand::Move(left), l::Operand::Move(right)]
+                    if shared_string(string,left.ty.get()) && shared_string(string,right.ty.get()))
+        });
+        let Some(compare) = compares.next() else {
+            return Ok(None);
+        };
+        let comparison = target(compare);
+        if produces.next().is_some() || compares.any(|call| target(call) != comparison) {
+            return Err(
+                "owned host text requires one original producer and one comparison identity".into(),
+            );
+        }
+        Ok(Some(Self::verify_roles(
+            source,
+            records,
+            authorized_role(source, records, target(producer))?,
+            authorized_role(source, records, comparison)?,
+        )?))
+    }
+
     pub(crate) fn verify_roles(
         source: &l::Source,
         records: &RecordContext<'_>,
@@ -63,8 +112,8 @@ impl Contract {
         verify_role(source, records, &produce, Mode::Produce)?;
         verify_role(source, records, &compare, Mode::Compare)?;
         Ok(Self {
-            producer: produce.source,
-            comparison: compare.source,
+            producer: produce,
+            comparison: compare,
             glue: records.owned_text.standard_destructor(source)?,
             panic: l::generated_destruct::panic_in_cleanup(source)?
                 .ok_or("missing panic-in-cleanup provenance")?,
@@ -76,6 +125,7 @@ impl Contract {
         body: &l::StructuredBody,
         raw: &Value,
         records: &RecordContext<'_>,
+        indexed: &vectors::index::Plan,
     ) -> Result<Plan> {
         let statements = &body.body.statements;
         let mut producers = statements
@@ -85,7 +135,7 @@ impl Contract {
                 let l::StatementKind::Call(call) = &statement.kind else {
                     return None;
                 };
-                (target(call) == self.producer).then_some((position, call))
+                (target(call) == self.producer.source).then_some((position, call))
             });
         let (position, producer) = producers
             .next()
@@ -149,7 +199,14 @@ impl Contract {
         if !access.borrowed || local_place_occurrences(raw, owner) != access.appearances {
             return Err("owned host String escapes its source lifetime".into());
         }
-        let views = view::Plan::build_for_host_text(body, raw, records, owner, self.comparison)?;
+        let views = view::Plan::build_for_host_text(
+            body,
+            raw,
+            records,
+            indexed,
+            owner,
+            self.comparison.source,
+        )?;
         if views.host_comparisons.is_empty()
             || views
                 .host_comparisons
@@ -158,12 +215,85 @@ impl Contract {
         {
             return Err("readonly host text comparison lacks its owned String cleanup".into());
         }
+        let host_targets = std::iter::once((ptr::from_ref(producer), self.producer.host))
+            .chain(
+                views
+                    .host_comparisons
+                    .iter()
+                    .map(|&call| (call, self.comparison.host)),
+            )
+            .collect();
         Ok(Plan {
             views,
             normal_drop: ptr::from_ref(normal_drop),
             call_unwinds: access.calls,
+            host_targets,
         })
     }
+}
+
+fn shared_string(string: &Intrinsics, ty: &l::Type) -> bool {
+    matches!(ty,l::Type::Ref(_,inner,l::Mutability::Shared) if string.canonical_str(inner.get()))
+}
+
+fn starts_view(block: &l::Block, owner: l::Id, string: &Intrinsics) -> bool {
+    block
+        .statements
+        .iter()
+        .any(|statement| match &statement.kind {
+            l::StatementKind::Assign(_, l::Rvalue::Ref(borrow)) => {
+                local(&borrow.place) == Some(owner) && string.is_string(borrow.place.ty.get())
+            }
+            l::StatementKind::Switch(choice) => choice
+                .branches
+                .iter()
+                .any(|branch| starts_view(branch, owner, string)),
+            _ => false,
+        })
+}
+
+fn call_sites<'a>(block: &'a l::Block, sites: &mut Vec<&'a l::CallStatement>) {
+    for statement in &block.statements {
+        match &statement.kind {
+            l::StatementKind::Call(call) => sites.push(call),
+            l::StatementKind::Switch(choice) => {
+                for branch in &choice.branches {
+                    call_sites(branch, sites);
+                }
+            }
+            // The checked owner plan does not extend across a nested loop.
+            _ => {}
+        }
+    }
+}
+
+fn authorized_role(source: &l::Source, records: &RecordContext<'_>, id: l::Id) -> Result<Role> {
+    let host = if records.host_regions.contains_key(&id) {
+        id
+    } else {
+        let d = declaration(source, id)?;
+        let l::Body::Structured(body) = serde_json::from_value(d.body.clone())
+            .map_err(|_| "text role requires an original approved forwarding call")?
+        else {
+            return Err("text role requires an original approved forwarding call".into());
+        };
+        let mut calls = body
+            .body
+            .statements
+            .iter()
+            .filter_map(|row| match &row.kind {
+                l::StatementKind::Call(call) => Some(target(call)),
+                _ => None,
+            });
+        let host = calls
+            .next()
+            .ok_or("text role requires an original approved forwarding call")?;
+        if calls.next().is_some() || !records.host_regions.contains_key(&host) {
+            return Err("text role requires an original approved forwarding call".into());
+        }
+        host
+    };
+    Ok(Role { source: id, host })
 }
 
 #[derive(Clone, Copy)]

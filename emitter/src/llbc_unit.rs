@@ -362,6 +362,18 @@ pub(crate) fn lower_hosted(
             readonly_option::Captures::bind(&body.body, &declaration.body, storage)?;
         let planned = storage.is_some();
         let wire_index = vectors::index::Plan::build(&body, &declaration.body, &records)?;
+        if wire
+            && let Some(contract) =
+                owned_text::host_window::Contract::discover(source, &body, &records)?
+        {
+            option_drops.bind_host_text(contract.verify_body(
+                &body,
+                &declaration.body,
+                &records,
+                &wire_index,
+            )?);
+            records.hosted_text.insert(declaration.def_id, contract);
+        }
         scan_with_sites(
             &body.body,
             &records,
@@ -378,6 +390,10 @@ pub(crate) fn lower_hosted(
         call_sites(&body.body, &mut sites);
         for call in sites {
             if records.literal_panic.constructor(call) {
+                continue;
+            }
+            if let Some(id) = option_drops.host_text_target(call) {
+                used_hosts.insert(id);
                 continue;
             }
             let host = if fresh_records.owner(call).is_some() {
@@ -507,12 +523,13 @@ pub(crate) fn lower_hosted(
         let appends = vector_appends::Sites::bind(&body.body, records.storage_plans.get(id))?;
         let vector_loans =
             vectors::length::Plan::build(&body, &declaration.body, &records, &appends)?;
-        let text_views = crate::scalar_core::owned_text::view::Plan::build(
-            &body,
-            &declaration.body,
-            &records,
-            &vector_loans.index,
-        )?;
+        let text_views = if let Some(contract) = records.hosted_text.get(id) {
+            contract
+                .verify_body(&body, &declaration.body, &records, &vector_loans.index)?
+                .into_text_views()
+        } else {
+            owned_text::view::Plan::build(&body, &declaration.body, &records, &vector_loans.index)?
+        };
         for local in &body.locals.locals {
             if text_views.loans.contains(&local.index) {
                 // The view plan checks this ephemeral reference against its

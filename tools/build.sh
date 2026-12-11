@@ -142,6 +142,12 @@ time (
         -- --crate-name=indexed_wire_text --crate-type=lib --edition=2024 --target wasm32-unknown-unknown \
         -C overflow-checks=on tools/llbc_wire_indexed_text_fixture.rs
     rustc --edition=2024 --cfg native_oracle tools/llbc_wire_indexed_text_fixture.rs -o "$staged/indexed-text-native"
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/route-text-host.llbc" \
+        -- --crate-name=llbc_route_owned_text --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_route_owned_text_fixture.rs
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/route-text-wasm.llbc" \
+        -- --crate-name=llbc_route_owned_text --crate-type=lib --edition=2024 --target wasm32-unknown-unknown \
+        -C overflow-checks=on tools/llbc_route_owned_text_fixture.rs
+    rustc --edition=2024 --cfg native_oracle tools/llbc_route_owned_text_fixture.rs -o "$staged/route-text-native"
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/vector-new.llbc" \
         -- --crate-name=vector_new_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_vector_new_fixture.rs
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/vec-ctor-owned.llbc" \
@@ -296,6 +302,8 @@ time (
             "$staged/string-view-native" "$staged"
         node tools/verify_llbc_indexed_text.mjs "$app/target/emitter/debug/scalar-unit-emit" \
             "$staged/indexed-text-$profile.llbc" "$staged/indexed-text-native" "$staged"
+        node tools/verify_llbc_route_owned_text.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+            "$staged/route-text-$profile.llbc" "$staged/route-text-native" "$staged"
     done
     node tools/verify_llbc_vector_new.mjs "$app/target/emitter/debug/scalar-unit-emit" "$staged/vector-new.llbc" "$staged"
     node tools/verify_llbc_vec_ctor_owned.mjs "$app/target/emitter/debug/scalar-unit-emit" \
