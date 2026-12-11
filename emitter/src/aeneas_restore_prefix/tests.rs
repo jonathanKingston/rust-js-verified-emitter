@@ -227,7 +227,7 @@ fn unchanged_mount_wire_restore_prefix_uses_shared_targets() {
     assert!(declarations.contains("export function mount_restore_prefix(): $Record1;"));
 
     let storage = || unit.record_storage();
-    let mut host = Host::new(false);
+    let mut host = Host::default();
     let model = unit
         .execute_with_host(first, &[], 2500, &mut storage(), &mut host)
         .unwrap();
@@ -283,24 +283,34 @@ fn unchanged_mount_wire_restore_prefix_uses_shared_targets() {
             "next_id"
         ]
     );
-    let mut late = Host::new(true);
-    let failure = unit
-        .execute_with_host(first, &[], 2500, &mut storage(), &mut late)
-        .unwrap_err();
-    assert!(format!("{failure:?}").contains("fourth ID observation"));
-    assert_eq!(late.trace, &host.trace[..15]);
-    let mut failed_read = Host {
-        failed_read: true,
-        ..Host::new(false)
+    for (index, &site) in host.trace.iter().enumerate() {
+        let mut failed = Host {
+            fail_at: Some(index + 1),
+            ..Host::default()
+        };
+        let failure = unit
+            .execute_with_host(first, &[], 2500, &mut storage(), &mut failed)
+            .unwrap_err();
+        let (c::ExecutionError::HostFailure { error, .. }
+        | c::ExecutionError::WireObservation(error)) = failure
+        else {
+            panic!("expected the original observation failure at {site}: {failure:?}")
+        };
+        assert_eq!(error.message, site);
+        assert_eq!(failed.trace, host.trace[..=index]);
+    }
+    let mut stale_bound = Host {
+        close_lookup: true,
+        ..Host::default()
     };
-    let failure = unit
-        .execute_with_host(first, &[], 2500, &mut storage(), &mut failed_read)
-        .unwrap_err();
-    assert!(format!("{failure:?}").contains("storage reader failure"));
-    assert_eq!(failed_read.trace, ["read"]);
+    assert!(matches!(
+        unit.execute_with_host(first, &[], 2500, &mut storage(), &mut stale_bound),
+        Err(c::ExecutionError::Trap(c::Trap::IndexOutOfBounds))
+    ));
+    assert_eq!(stale_bound.trace, host.trace[..7]);
     let mut forged = Host {
         wrong_schema: true,
-        ..Host::new(false)
+        ..Host::default()
     };
     assert!(matches!(
         unit.execute_with_host(first, &[], 2500, &mut storage(), &mut forged),
@@ -313,27 +323,26 @@ fn unchanged_mount_wire_restore_prefix_uses_shared_targets() {
     fs::write(output.join("restore-prefix.d.mts"), declarations).unwrap();
 }
 
+#[derive(Default)]
 struct Host {
     trace: Vec<&'static str>,
     ids: usize,
     next: usize,
     lengths: usize,
-    late: bool,
-    failed_read: bool,
+    fail_at: Option<usize>,
+    close_lookup: bool,
     wrong_schema: bool,
 }
 
 impl Host {
-    fn new(late: bool) -> Self {
-        Self {
-            trace: vec![],
-            ids: 0,
-            next: 0,
-            lengths: 0,
-            late,
-            failed_read: false,
-            wrong_schema: false,
+    fn observe(&mut self, site: &'static str) -> Result<(), c::HostFailure> {
+        self.trace.push(site);
+        if self.fail_at == Some(self.trace.len()) {
+            return Err(c::HostFailure {
+                message: site.into(),
+            });
         }
+        Ok(())
     }
 }
 
@@ -350,12 +359,7 @@ impl c::Host for Host {
         match (capability.result, args) {
             (c::Type::OptionalWireRecord(record), [c::Value::Str(key)]) => {
                 assert_eq!(key.as_ref(), "todos-rust-llbc");
-                self.trace.push("read");
-                if self.failed_read {
-                    return Err(c::HostFailure {
-                        message: "storage reader failure".into(),
-                    });
-                }
+                self.observe("read")?;
                 Ok(c::Value::OptionalWireRecord {
                     record: if self.wrong_schema {
                         c::RecordId(record.0 + 1)
@@ -366,7 +370,7 @@ impl c::Host for Host {
                 })
             }
             (c::Type::WireVector(element), [c::Value::WireRecord { token: 1, .. }]) => {
-                self.trace.push("tasks");
+                self.observe("tasks")?;
                 Ok(c::Value::WireVector {
                     element,
                     token: if self.lengths == 1 { 4 } else { 2 },
@@ -375,33 +379,28 @@ impl c::Host for Host {
             (c::Type::UInt(_), [c::Value::WireRecord { token: 1, .. }])
                 if capability.name.ends_with("/0") =>
             {
-                self.trace.push("version");
+                self.observe("version")?;
                 Ok(word(1))
             }
             (c::Type::UInt(_), [c::Value::WireRecord { token: 1, .. }])
                 if capability.name.ends_with("/1") =>
             {
-                self.trace.push("next_id");
+                self.observe("next_id")?;
                 let value = [3, 12, 15][self.next];
                 self.next += 1;
                 Ok(word(value))
             }
             (c::Type::UInt(_), [c::Value::WireRecord { token: 3, .. }]) => {
-                self.trace.push("id");
+                self.observe("id")?;
                 self.ids += 1;
-                if self.late && self.ids == 4 {
-                    return Err(c::HostFailure {
-                        message: "fourth ID observation".into(),
-                    });
-                }
                 Ok(word([1, 2, 4, 9][self.ids - 1]))
             }
             (c::Type::String, [c::Value::WireRecord { token: 3, .. }]) => {
-                self.trace.push("title");
+                self.observe("title")?;
                 Ok(c::Value::String(" \u{85}λ\0🚀\u{3000} ".into()))
             }
             (c::Type::Bool, [c::Value::WireRecord { token: 3, .. }]) => {
-                self.trace.push("completed");
+                self.observe("completed")?;
                 Ok(c::Value::Bool(true))
             }
             unexpected => panic!("{unexpected:?}"),
@@ -410,9 +409,15 @@ impl c::Host for Host {
 
     fn wire_vector_length(&mut self, _: c::RecordId, token: u64) -> Result<u64, c::HostFailure> {
         assert_eq!(token, if self.lengths == 1 { 4 } else { 2 });
-        self.trace.push("length");
+        self.observe("length")?;
         self.lengths += 1;
-        Ok(if self.lengths <= 2 { 1u64 << 32 } else { 0 })
+        Ok(
+            if self.lengths == 1 || (self.lengths == 2 && !self.close_lookup) {
+                1u64 << 32
+            } else {
+                0
+            },
+        )
     }
 
     fn wire_vector_element(
@@ -422,7 +427,7 @@ impl c::Host for Host {
         index: u64,
     ) -> Result<u64, c::HostFailure> {
         assert_eq!((token, index), (4, 0));
-        self.trace.push("index");
+        self.observe("index")?;
         Ok(3)
     }
 }

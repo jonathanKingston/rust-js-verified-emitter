@@ -170,4 +170,58 @@ assert.throws(() => read(live(originalArray, () => {
   return throwing;
 })), error => error === late);
 assert.deepEqual(interrupted, ['tasks','tasks','title','id','id','id','completed','id']);
+
+// These are body observations after the one authorized schema check. Distinguish
+// both array identities, and replace the row in its parent after it is captured.
+const schedule = [
+  'version', 'next_id', 'tasks:guard', 'guard:length', 'tasks:lookup', 'lookup:length',
+  'lookup:0', 'title', 'id', 'id', 'next_id', 'id', 'completed', 'id',
+  'tasks:exit', 'exit:length', 'next_id',
+];
+function scheduledRead(record, failureAt, cause) {
+  const observe = (site, value) => {
+    record.push(site);
+    if (record.length === failureAt) throw cause;
+    return value;
+  };
+  let versions = 0;
+  let projection = 0;
+  const item = {
+    get title() {
+      const title = observe('title', ' kept ');
+      backing[0] = task(6, false, 'replaced');
+      return title;
+    },
+    get id() { return observe('id', 2); },
+    get completed() { return observe('completed', true); },
+  };
+  const backing = [item];
+  const arrays = ['guard', 'lookup', 'exit'].map((name, i) => [name, new Proxy(i === 1 ? backing : [], {
+    get(target, key, receiver) {
+      const value = key === 'length' ? (name === 'exit' ? 0 : 2 ** 32) : Reflect.get(target, key, receiver);
+      return observe(name + ':' + key, value);
+    },
+  })]);
+  return read({
+    get version() { return ++versions === 1 ? 1 : observe('version', 1); },
+    get next_id() { return versions === 1 ? 9 : observe('next_id', 9); },
+    get tasks() {
+      if (versions === 1) return [];
+      const [name, array] = arrays[projection++];
+      return observe('tasks:' + name, array);
+    },
+  });
+}
+const complete = [];
+assert.deepEqual(scheduledRead(complete, 0), {tasks:[{id:2, done:true, title:'kept'}], next_id:9, filter:0});
+assert.deepEqual(complete, schedule);
+for (const Cause of [TypeError, RangeError]) {
+  for (const [index, site] of schedule.entries()) {
+    const prefix = [];
+    const cause = new Cause(site);
+    assert.throws(() => scheduledRead(prefix, index + 1, cause), error => error === cause);
+    assert.deepEqual(prefix, schedule.slice(0, index + 1));
+  }
+}
 console.log('Nine native/Oxc stable cases and ten live storage controls passed.');
+console.log('The full 17-observation trace and 34 ordered getter exception controls passed.');
