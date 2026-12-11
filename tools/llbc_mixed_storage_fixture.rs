@@ -58,3 +58,28 @@ pub fn observe_owned(delta: u32) -> u32 {
     let _label = &*"mixed-slot";
     state.cell.value + state.stable
 }
+
+pub struct OwnedBuffer {
+    pub value: u32,
+    #[allow(dead_code)] // Keep a real standard Vec live on the exceptional edge.
+    pub bytes: Vec<u32>,
+}
+
+impl OwnedBuffer {
+    fn change(&mut self, delta: u32) {
+        self.value += delta;
+    }
+}
+
+pub fn observe_release(delta: u32) -> u32 {
+    let observed = match open_saved("wire-and-storage") {
+        Some(saved) => saved.value,
+        None => 23,
+    };
+    let mut state = OwnedBuffer {
+        value: observed,
+        bytes: Vec::new(),
+    };
+    state.change(delta);
+    state.value
+}

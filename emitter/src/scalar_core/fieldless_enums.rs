@@ -63,6 +63,10 @@ impl Enums {
         }
     }
 
+    pub(crate) fn checked_copy_layout(&self, adt: &l::Adt) -> Result<bool> {
+        self.tags(adt).map(|tags| tags.is_some())
+    }
+
     pub(crate) fn select(&mut self, adt: &l::Adt) -> Result<bool> {
         let Some(tags) = self.tags(adt)? else {
             return Ok(false);

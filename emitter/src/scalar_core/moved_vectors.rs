@@ -73,14 +73,6 @@ impl Plan {
             {
                 return Err("conditional Vec drop has an inconsistent local type".into());
             }
-            if statements.iter().any(|s| {
-                matches!(
-                    s.kind,
-                    l::StatementKind::Switch(_) | l::StatementKind::Loop(_)
-                )
-            }) {
-                return Err("conditional Vec drop requires straight-line initialization".into());
-            }
             let mut events = Vec::new();
             for (index, statement) in statements.iter().enumerate() {
                 if let Some(event) = event(statement, id, records, cleanups)? {
@@ -88,17 +80,25 @@ impl Plan {
                 }
             }
             let [
-                (_, Event::Live),
+                (live, Event::Live),
                 (_, Event::Construct),
                 (transfer, Event::MoveToRecord(destination)),
                 (_, Event::ConditionalDrop),
-                (_, Event::Dead),
+                (dead, Event::Dead),
             ] = events.as_slice()
             else {
                 return Err(
                     "conditional Vec drop is not proved vacuous after one record move".into(),
                 );
             };
+            if statements[*live..=*dead].iter().any(|statement| {
+                matches!(
+                    statement.kind,
+                    l::StatementKind::Switch(_) | l::StatementKind::Loop(_)
+                )
+            }) {
+                return Err("conditional Vec drop requires straight-line initialization".into());
+            }
             let elided_cleanups = statements
                 .iter()
                 .zip(

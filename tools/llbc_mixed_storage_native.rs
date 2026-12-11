@@ -17,6 +17,7 @@ fn main() {
     std::panic::set_hook(Box::new(|_| {}));
     let run = match std::env::args().nth(3).as_deref() {
         Some("observe_owned") => fixture::observe_owned,
+        Some("observe_release") => fixture::observe_release,
         _ => fixture::observe_and_update,
     };
     match std::panic::catch_unwind(|| run(delta)) {

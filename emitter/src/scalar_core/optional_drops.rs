@@ -1,6 +1,9 @@
 //! Witness conditional cleanup of vacated slots and exact checked wire owners.
 use super::{RecordContext, Result, l, local_place_occurrences, optional_records};
-use crate::option_bindings::{NONE_TAG, SOME_TAG};
+use crate::{
+    llbc_storage_plan::{FunctionPlan, UnwindOwner},
+    option_bindings::{NONE_TAG, SOME_TAG},
+};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -86,6 +89,11 @@ impl Intrinsics {
         })
     }
 
+    #[allow(dead_code)] // Used by shared-unit drop discovery.
+    pub(super) fn has_product_metadata(&self, id: l::Id) -> bool {
+        self.products.contains_key(&id)
+    }
+
     #[allow(dead_code)] // Used by shared-unit wire drop discovery.
     pub(super) fn product(&self, id: l::Id) -> Result<l::Id> {
         self.products
@@ -167,7 +175,7 @@ type Empty<'a> = BTreeMap<l::Id, &'a l::Adt>;
 
 #[derive(Clone, Copy)]
 enum Cleanup {
-    Reachable,
+    Reachable(Option<UnwindOwner>),
     AfterElidedDrop(l::Id),
     AfterVecNew,
 }
@@ -177,6 +185,7 @@ impl Plan {
         body: &l::StructuredBody,
         raw: &Value,
         records: &RecordContext<'_>,
+        storage: Option<&FunctionPlan>,
     ) -> Result<Self> {
         let mut plan = Self::default();
         if records.option_declaration.is_some() || !records.option_drops.products.is_empty() {
@@ -194,7 +203,14 @@ impl Plan {
                 locals,
                 borrowed: borrowed_locals(&body.body),
             };
-            plan.walk(&body.body, &body_json["body"], &witness, BTreeMap::new(), 0)?;
+            plan.walk(
+                &body.body,
+                &body_json["body"],
+                &witness,
+                BTreeMap::new(),
+                0,
+                storage,
+            )?;
         }
         Ok(plan)
     }
@@ -214,6 +230,7 @@ impl Plan {
         witness: &Witness<'_, '_>,
         mut empty: Empty<'a>,
         skip: usize,
+        storage: Option<&FunctionPlan>,
     ) -> Result<Empty<'a>> {
         let originals = raw["statements"]
             .as_array()
@@ -221,7 +238,13 @@ impl Plan {
         if originals.len() != block.statements.len() {
             return Err("original Option statement inventory mismatch".into());
         }
-        for (statement, original) in block.statements.iter().zip(originals).skip(skip) {
+        for (position, (statement, original)) in block
+            .statements
+            .iter()
+            .zip(originals)
+            .enumerate()
+            .skip(skip)
+        {
             match &statement.kind {
                 l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id) => {
                     empty.remove(id);
@@ -254,8 +277,14 @@ impl Plan {
                                 skip = 2;
                             }
                         }
-                        let after =
-                            self.walk(branch, &raw_switch["branches"][arm], witness, input, skip)?;
+                        let after = self.walk(
+                            branch,
+                            &raw_switch["branches"][arm],
+                            witness,
+                            input,
+                            skip,
+                            None,
+                        )?;
                         if let Some((_, _, local, adt)) = matched {
                             join &= after.get(&local).is_some_and(|value| *value == adt);
                         }
@@ -273,7 +302,10 @@ impl Plan {
                 l::StatementKind::Call(call) => {
                     let call_json = &original["kind"]["Call"]["call"];
                     empty.retain(|&id, _| local_place_occurrences(call_json, id) == 0);
-                    if witness.check_call_cleanup(call, &empty)? {
+                    let owner = storage
+                        .and_then(|plan| plan.unwind_owners.get(&position))
+                        .copied();
+                    if witness.check_call_cleanup(call, &empty, owner)? {
                         self.calls.insert(ptr::from_ref(call));
                     }
                     empty.retain(|&id, _| {
@@ -287,7 +319,14 @@ impl Plan {
                     kind,
                     on_unwind,
                 } => {
-                    if let Some(id) = witness.check_local_drop(place, fn_ptr, kind, &empty)? {
+                    let mut local = witness.check_local_drop(place, fn_ptr, kind, &empty)?;
+                    if local.is_none() {
+                        let owner = storage
+                            .and_then(|plan| plan.drop_owners.get(&position))
+                            .copied();
+                        local = witness.check_owner_release(place, fn_ptr, kind, owner)?;
+                    }
+                    if let Some(id) = local {
                         let cleanup: l::Block = serde_json::from_value(on_unwind.clone())
                             .map_err(|_| "invalid elided drop unwind")?;
                         empty.remove(&id);
@@ -533,6 +572,29 @@ impl Witness<'_, '_> {
         Ok(None)
     }
 
+    fn check_owner_release(
+        &self,
+        place: &l::Place,
+        glue: &Value,
+        kind: &Value,
+        owner: Option<UnwindOwner>,
+    ) -> Result<Option<l::Id>> {
+        if let Some(owner) = owner
+            && matches!(place.kind, l::PlaceKind::Local(id) if id == owner.local)
+            && let l::Type::Adt(adt) = place.ty.get()
+            && adt.id == owner.record
+            && self.local_type(owner.local, adt)
+            && self
+                .records
+                .storage_releases
+                .accepts(adt, glue, kind, self.bound)?
+        {
+            Ok(Some(owner.local))
+        } else {
+            Ok(None)
+        }
+    }
+
     fn storage_and_resume(&self, block: &l::Block) -> bool {
         block.statements.split_last().is_some_and(|(last, prefix)| {
             matches!(last.kind, l::StatementKind::UnwindResume) && prefix.iter().all(|s| {
@@ -541,7 +603,12 @@ impl Witness<'_, '_> {
         })
     }
 
-    fn check_call_cleanup(&self, call: &l::CallStatement, empty: &Empty<'_>) -> Result<bool> {
+    fn check_call_cleanup(
+        &self,
+        call: &l::CallStatement,
+        empty: &Empty<'_>,
+        owner: Option<UnwindOwner>,
+    ) -> Result<bool> {
         let l::Function::Regular(reference) = &call.call.func;
         let l::FunctionKind::Fun(id) = reference.kind;
         if self.records.host_regions.contains_key(&id) {
@@ -552,7 +619,7 @@ impl Witness<'_, '_> {
         let edge = if self.records.vectors.matches_new_call(call)? {
             Cleanup::AfterVecNew
         } else {
-            Cleanup::Reachable
+            Cleanup::Reachable(owner)
         };
         self.check_cleanup(&call.on_unwind, empty, edge)
     }
@@ -566,12 +633,12 @@ impl Witness<'_, '_> {
         }
         let retired = match edge {
             Cleanup::AfterElidedDrop(id) => Some(id),
-            Cleanup::AfterVecNew | Cleanup::Reachable => None,
+            Cleanup::AfterVecNew | Cleanup::Reachable(_) => None,
         };
         let unreachable_inventory = match edge {
             Cleanup::AfterElidedDrop(_) => true,
             Cleanup::AfterVecNew => true,
-            Cleanup::Reachable => false,
+            Cleanup::Reachable(_) => false,
         };
         let mut dropped = BTreeSet::new();
         let mut dead = BTreeSet::new();
@@ -588,7 +655,12 @@ impl Witness<'_, '_> {
                     // On a proved nonthrowing edge, validate generated cleanup
                     // metadata independently of the outer path's move facts. A
                     // reachable call unwind still needs its own vacancy or wire facts.
-                    let local = self.check_local_drop(place, fn_ptr, kind, empty)?;
+                    let mut local = self.check_local_drop(place, fn_ptr, kind, empty)?;
+                    if local.is_none()
+                        && let Cleanup::Reachable(owner) = edge
+                    {
+                        local = self.check_owner_release(place, fn_ptr, kind, owner)?;
+                    }
                     let inventory_only = if local.is_none()
                         && unreachable_inventory
                         && let (l::PlaceKind::Local(id), l::Type::Adt(adt)) =
