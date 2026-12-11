@@ -772,7 +772,7 @@ fn inspect(
                             && matches!(source.kind, l::PlaceKind::Local(id)
                                 if plan.storage_locals.contains(&id)) =>
                     {
-                        let value = place(source, locals, layouts)?;
+                        let value = place(source, scope, layouts)?;
                         let (earlier, terminal) =
                             scope.statements.split_at(position - scope.offset);
                         // A forged lifetime reset cannot make a previously
