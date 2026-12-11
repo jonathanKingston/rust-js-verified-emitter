@@ -1458,6 +1458,15 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
   IO.FS.writeFile certificate cert
   return 0
 
+namespace AeneasExport
+
+/-- Export one request using the enclosing Lean command's loaded environment.
+The generated certificate still imports and proves against its named source module. -/
+def fromEnvironment (env : Environment) (args : List String) : IO UInt32 :=
+  exportOne args (some env)
+
+end AeneasExport
+
 /- Batching reuses only the imported immutable source environment. It produces the
 same individual certificates; no source theorem or byte check is cached here. -/
 def main (args : List String) : IO UInt32 := do

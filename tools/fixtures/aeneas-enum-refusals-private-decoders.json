@@ -1,7 +1,7 @@
 {
   "scope": "Actual pinned Rust fixture extraction exporter refusals; not kernel negative proofs",
   "fixtureSha256": "31c31c192c90a0cdea214a05b39b90657ad676b539f273689d7bb29eb24084ac",
-  "exporterSha256": "802ea71b9e11763007378a0fafd444eed7655fe1a28adde6a60bd7eb57c97e05",
+  "exporterSha256": "8c04f326601b64b9968c7e4e0c20b3db336eb204008ff44af34dcb0828abf22e",
   "generatedSourceSha256": "aecf0d6b98be82485280822475d2115a60864aa70c87c2b8820cf5dd6802dca9",
   "cases": {
     "record_parameter": {

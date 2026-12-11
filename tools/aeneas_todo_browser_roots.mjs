@@ -1,0 +1,154 @@
+// Focused browser-root probes against the retained, checked Aeneas extraction.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { requireEnumCompletion } from './aeneas_enum_checks.mjs';
+import { requireKernelFalseClaim, requireLeanRejection, requireLeanSuccess, requireProcessSuccess } from './lean_rejection.mjs';
+
+const args = process.argv.slice(2);
+assert.equal(args.length, 6, 'usage: aeneas_todo_browser_roots.mjs STAGE BUNDLE LEAN CHECKED_BROWSER LLBC CORE_OPTION_LEAN');
+const [stage, bundle, lean, checked, llbc, coreOption] = args.map(path => resolve(path));
+const root = fileURLToPath(new URL('..', import.meta.url));
+const out = mkdtempSync(join(tmpdir(), 'aeneas-todo-browser-roots-'));
+console.log(out);
+
+const lake = join(bundle, 'backends/lean/.lake');
+const base = join(lake, 'build/lib/lean');
+const packages = readdirSync(join(lake, 'packages')).sort()
+  .map(name => join(lake, 'packages', name, '.lake/build/lib/lean')).filter(existsSync);
+const env = {
+  ...process.env,
+  LEAN_PATH: [out, checked, stage, base, ...packages, process.env.LEAN_PATH].filter(Boolean).join(':'),
+};
+const kernel = ['-j1', '-M4096', '-DElab.async=false', '-DwarningAsError=true', '--root=' + out];
+const read = file => readFileSync(file, 'utf8');
+const json = file => JSON.parse(read(file));
+const sha = file => createHash('sha256').update(readFileSync(file)).digest('hex');
+const accepted = json(join(checked, 'accepted.json'));
+const manifestFile = join(checked, 'input-manifest.json');
+const manifest = json(manifestFile);
+assert(accepted.complete && accepted.checks.every(entry => entry.status === 0 && entry.fresh_object));
+assert.equal(accepted.decl_count, manifest.decl_count);
+assert.equal(accepted.external_axioms, manifest.external_axioms);
+assert.equal(sha(manifestFile), accepted.manifest);
+assert.equal(sha(llbc), manifest.input);
+assert.equal(sha(join(checked, 'TodoDom.lean')), manifest.generated);
+assert.equal(manifest.generated, accepted.generated);
+assert.equal(sha(join(checked, 'Completion.lean')), manifest.completion);
+for (const module of ['TodoDom', 'Completion']) {
+  assert.equal(sha(join(checked, module + '.olean')), accepted.objects[module]);
+}
+const sidecars = [];
+for (const [name, digest] of Object.entries(manifest.aeneas_import_companions)) {
+  // Release bundles may omit Lake's cache metadata. Match the imported object bytes.
+  if (name.endsWith('.hash') && !existsSync(join(base, name))) sidecars.push(name);
+  else assert.equal(sha(join(base, name)), digest);
+}
+
+const report = {
+  complete: false, commands: [], roots: {}, browser: checked,
+  inputs: { manifest: sha(manifestFile), llbc: sha(llbc), source: accepted.generated, objects: accepted.objects,
+    translator: manifest.binary, externalAxioms: manifest.external_axioms, missingLakeSidecars: sidecars,
+    lean: sha(lean), exporter: sha(join(stage, 'ExportAeneasScalar.olean')), optionProof: sha(coreOption) },
+};
+const save = () => writeFileSync(join(out, 'report.json'), JSON.stringify(report, null, 2) + '\n');
+function invoke(label, program, argv) {
+  const result = spawnSync(program, argv, { cwd: out, env, encoding: 'utf8', timeout: 120_000, maxBuffer: 16 * 1024 * 1024 });
+  for (const stream of ['stdout', 'stderr'])
+    writeFileSync(join(out, label + '.' + stream), result[stream] ?? '');
+  report.commands.push({ label, program, argv, status: result.status, signal: result.signal, error: result.error?.message });
+  save();
+  return result;
+}
+const runLean = (label, file, flags = []) => invoke(label, lean, [...kernel, ...flags, file]);
+report.revision = invoke('revision', 'git', ['-C', root, 'rev-parse', 'HEAD']).stdout.trim();
+assert.match(report.revision, /^[a-f0-9]{40}$/);
+
+function exportRoot(label, name, flags, refusal, module = 'TodoDom') {
+  const driver = join(out, label + '-driver.lean');
+  const document = label + '.json';
+  const certificate = label + '-proof.lean';
+  const options = [module, 'TodoMvcModel.' + name, document, certificate, document, '--closed-calls', ...flags];
+  writeFileSync(driver, [
+    'import TodoDom',
+    'import ExportAeneasScalar',
+    'open Lean Elab Command',
+    'run_cmd do',
+    '  let env ← getEnv',
+    '  let code ← liftIO (AeneasExport.fromEnvironment env [' + options.map(s => JSON.stringify(s)).join(', ') + '])',
+    '  unless code == 0 do throwError "unexpected exporter code {code}"',
+    '  logInfo "Aeneas export completed"',
+    '',
+  ].join('\n'));
+  const result = runLean(label + '-export', driver);
+  if (refusal) {
+    const diagnostic = requireLeanRejection(result, label);
+    assert.equal(result.stderr, '');
+    assert.equal(diagnostic.trimEnd(), driver + ':4:0: error: ' + refusal);
+    assert(!existsSync(join(out, document)) && !existsSync(join(out, certificate)));
+    return refusal;
+  }
+  requireLeanSuccess(result, label, 'Aeneas export completed');
+  return [join(out, document), join(out, certificate)];
+}
+
+const privateModes = ['--borrowed-text', '--vector-append', '--private-product-results',
+  '--private-vector-parameters', '--private-enum-parameters'];
+const optionRefusal = 'unsupported functional type: Option Aeneas.Std.U32';
+for (const name of ['mount', 'on_event', 'unmount']) {
+  report.roots[name] = {
+    ordinary: exportRoot(name, name, [], optionRefusal),
+    private: exportRoot(name + '-private', name, privateModes, optionRefusal),
+  };
+}
+const opaque = 'source has no unfolding theorem';
+report.hostControls = {
+  read: exportRoot('storage-read', 'dom_read_json', ['--borrowed-text'], opaque),
+  remove: exportRoot('listener-remove', 'js_dom.Listener.remove', [], opaque),
+};
+report.foreignSource = exportRoot('wrong-module', 'todo.new_model', [],
+  'callee is outside selected source module: TodoMvcModel.todo.new_model', 'AeneasScalar');
+
+const [document, certificate] = exportRoot('model', 'todo.new_model', []);
+const bytes = read(document);
+const proof = read(certificate);
+const parsed = JSON.parse(bytes);
+assert.deepEqual(parsed.functions.map(fn => fn.name), ['TodoMvcModel.todo.new_model']);
+requireEnumCompletion(runLean('model-proof', certificate), proof, parsed, 'full-module constructor');
+const literal = parsed.functions[0].body[1][2][1];
+assert.deepEqual(literal, ['literal', 1]);
+literal[1] = 2;
+try {
+  writeFileSync(document, JSON.stringify(parsed));
+  const rejection = requireKernelFalseClaim(runLean('stale-bytes', certificate), 'stale constructor bytes');
+  assert.match(rejection, /json_matches' depends on axioms: \[[^\]]*\bsorryAx\b/);
+  assert.match(rejection, /source_eq0' depends on axioms: \[propext, Classical.choice, Quot.sound\]/);
+} finally {
+  writeFileSync(document, bytes);
+}
+report.constructor = { document: sha(document), certificate: sha(certificate) };
+
+const coreProof = join(out, 'CoreOptionalU32.lean');
+writeFileSync(coreProof, read(coreOption));
+requireProcessSuccess(runLean('checked-core-option', coreProof, ['-o', join(out, 'CoreOptionalU32.olean')]), 'existing Core option proof');
+const editing = join(out, 'AeneasTodoEditingOption.lean');
+writeFileSync(editing, read(join(root, 'tools/fixtures/AeneasTodoEditingOption.lean')));
+const editingResult = runLean('editing-option', editing);
+const ledger = "'AeneasTodoEditingOption.";
+const claims = ['fromCore_toCore', 'toCore_fromCore', 'decode_editing',
+  'none_is_null', 'zero_is_present', 'maximum_is_exact', 'wrong_field_refused', 'extra_field_refused'];
+requireLeanSuccess(editingResult, 'actual App.editing codec', ledger + claims.at(-1) + "' ");
+const printed = editingResult.stdout.split('\n').filter(line => line.startsWith(ledger));
+assert.deepEqual(printed.map(line => line.slice(ledger.length).split("' ")[0]), claims);
+for (const line of printed) {
+  const axioms = /depends on axioms: \[([^\]]*)\]$/.exec(line);
+  if (axioms) assert(axioms[1].split(',').every(name => ['propext', 'Classical.choice', 'Quot.sound'].includes(name.trim())));
+}
+report.editingProof = sha(editing);
+report.complete = true;
+save();
+console.log('Checked browser-root refusals, unchanged new_model, and the Core option codec for App.editing.');
