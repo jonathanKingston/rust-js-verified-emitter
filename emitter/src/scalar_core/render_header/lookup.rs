@@ -17,6 +17,66 @@ pub(super) fn check<'s>(
     require(&query.out["ty"] == option)?;
     query_wrapper(cx, query.target, optional_helper, option)?;
 
+    let missing_message = finish(cx, required, &frame, &mut steps, &query, 1)?;
+    Ok(Required {
+        declaration,
+        query_wrapper: query.target,
+        query_host: cx.hosts.query,
+        optional_helper,
+        missing_message,
+    })
+}
+
+pub(super) fn child<'s>(
+    cx: &Context<'_, 's>,
+    declaration: l::Id,
+    element: &Value,
+    option: &Value,
+    optional_helper: l::Id,
+) -> Result<Required<'s>> {
+    let child = cx.decl(declaration)?;
+    let frame = Frame::new(child, 2, 2)?;
+    require(frame.ty(0)? == element)?;
+    frame.ref_type(frame.ty(1)?, element)?;
+    let mut steps = Steps::new(frame.root);
+    let handle = frame.unit_loan(
+        steps.next()?,
+        &project(&frame.place(1)?, json!("Deref"), element),
+    )?;
+    let selector = frame.text_loan(steps.next()?, &frame.place(2)?)?;
+    let query = frame.call(steps.next()?, &[move_(handle), move_(selector)], 2)?;
+    require(&query.out["ty"] == option)?;
+    let record = nominal(element)?;
+    cx.leaf(
+        &query,
+        cx.hosts.query,
+        2,
+        &Output::OptionalRecord {
+            record,
+            helper: optional_helper,
+        },
+        record,
+    )?;
+    let missing_message = finish(cx, child, &frame, &mut steps, &query, 2)?;
+    Ok(Required {
+        declaration,
+        query_wrapper: query.target,
+        query_host: cx.hosts.query,
+        optional_helper,
+        missing_message,
+    })
+}
+
+fn finish<'s>(
+    cx: &Context<'_, 's>,
+    declaration: &'s l::Declaration,
+    frame: &Frame<'s>,
+    steps: &mut Steps<'s>,
+    query: &Call<'s>,
+    arguments: usize,
+) -> Result<&'s str> {
+    let element = frame.ty(0)?;
+    let option = &query.out["ty"];
     let switch = &steps.next()?["kind"]["Switch"];
     let criteria = [0, 1].map(|variant| {
         json!([{"Untagged":{
@@ -52,7 +112,7 @@ pub(super) fn check<'s>(
     let plan = literal_panic::Plan::build(
         &typed,
         cx.source,
-        &required.body,
+        &declaration.body,
         &cx.declarations,
         cx.records,
     )?;
@@ -75,31 +135,14 @@ pub(super) fn check<'s>(
     unwrap_panic(&typed.body.statements)?;
     let panic = &panic["kind"]["Panic"];
     require(panic["call"]["args"] == json!([move_(constructor.out)]))?;
-    let cleanup = rows(query.unwind)?;
-    let [args, arg, text, _] = cleanup else {
-        return Err(SHAPE.into());
-    };
-    let slots = [
-        id(&args["kind"]["StorageDead"])?,
-        1,
-        id(&text["kind"]["StorageDead"])?,
-    ];
-    require(
-        arg["kind"] == json!({"StorageDead":1})
-            && slots[0] == local(constructor.out)?
-            && slots[2] == local(message)?,
-    )?;
+    let mut slots = vec![local(constructor.out)?];
+    slots.extend((1..=arguments).rev());
+    slots.push(local(message)?);
     for edge in [query.unwind, constructor.unwind, &panic["on_unwind"]] {
         frame.end_storage(edge, &slots, &json!("UnwindResume"))?;
     }
-    frame.check_scope(frame.root, 1, &[])?;
-    Ok(Required {
-        declaration,
-        query_wrapper: query.target,
-        query_host: cx.hosts.query,
-        optional_helper,
-        missing_message,
-    })
+    frame.check_scope(frame.root, arguments, &[])?;
+    Ok(missing_message)
 }
 
 fn query_wrapper(
