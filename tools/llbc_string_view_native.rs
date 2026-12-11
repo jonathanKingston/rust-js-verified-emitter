@@ -18,5 +18,10 @@ pub fn open_saved(key: &str) -> Option<fixture::Saved> {
 }
 
 fn main() {
-    print!("{}", fixture::restore_title());
+    match std::env::args().nth(2).as_deref().unwrap_or("restore_title") {
+        "restore_title" => print!("{}", fixture::restore_title()),
+        "trim_saved_title" => print!("{}", fixture::trim_saved_title()),
+        "saved_title_is_blank" => print!("{}", fixture::saved_title_is_blank()),
+        _ => panic!("unknown text fixture"),
+    }
 }

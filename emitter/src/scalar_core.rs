@@ -560,6 +560,29 @@ impl Lower<'_> {
                 c::Type::Str,
             ));
         }
+        if let Some(method) = self
+            .records
+            .owned_text
+            .validate_str_method(call, checked_cleanup)?
+        {
+            use owned_text::view::method::Method;
+            self.check_unwind_storage(call)?;
+            let [l::Operand::Move(input)] = call.call.args.as_slice() else {
+                unreachable!("checked scoped str method")
+            };
+            if !self.text_views.includes_method(input, &call.dest) {
+                return Err("str method requires a planned shared String view".into());
+            }
+            let (value, ty) = self.read_place(input, env, out)?;
+            let (operation, result) = match method {
+                Method::Trim => (c::Operation::StrTrim(value), c::Type::Str),
+                Method::IsEmpty => (c::Operation::StrIsEmpty(value), c::Type::Bool),
+            };
+            if ty != c::Type::Str || self.locate(&call.dest)?.2 != result {
+                return Err("str method source or destination type mismatch".into());
+            }
+            return Ok((self.push(operation, out), result));
+        }
         if self
             .records
             .owned_text
@@ -1708,6 +1731,10 @@ fn scan_at(
                     && !records
                         .owned_text
                         .validate_as_str_call(call, option_drops.call_has_elidable_cleanup(call))?
+                    && records
+                        .owned_text
+                        .validate_str_method(call, option_drops.call_has_elidable_cleanup(call))?
+                        .is_none()
                     && byte_slices::intrinsic(call, intrinsics)?.is_none()
                     && host_calls::target(call, records)?.is_none()
                 {

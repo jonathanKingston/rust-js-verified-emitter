@@ -1,6 +1,8 @@
 //! A short-lived shared String view with no escaping source loan.
-use super::{Intrinsics, Result, adt, arguments, l, parameters, signature, tag};
+pub(crate) mod method;
+use super::{Intrinsics, Result, adt, l, parameters, signature, tag};
 use crate::scalar_core::{RecordContext, local_place_occurrences, promoted_str, wire_views};
+use method::Method;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -64,11 +66,7 @@ impl Intrinsics {
         let [l::Operand::Move(receiver)] = call.call.args.as_slice() else {
             return Err("String::as_str requires one moved shared loan".into());
         };
-        let regions = target.generics.get("regions").map(Vec::as_slice);
-        if !matches!(regions, Some([r]) if r["Body"].as_u64().is_some()
-                && r.as_object().is_some_and(|o|o.len()==1))
-            || serde_json::to_value(&target.generics).ok()
-                != Some(arguments(json!(regions), json!([])))
+        if !method::exact_body_arguments(target)
             || !matches!(&receiver.kind, l::PlaceKind::Local(_))
             || !matches!(receiver.ty.get(), l::Type::Ref(_, inner, l::Mutability::Shared)
                 if self.is_string(inner.get()))
@@ -131,6 +129,17 @@ pub(super) fn owner(borrow: &l::Borrow, records: &RecordContext<'_>) -> Result<l
 #[derive(Default)]
 pub(crate) struct Plan {
     pub(crate) loans: BTreeSet<l::Id>,
+    methods: BTreeSet<(l::Id, l::Id)>,
+}
+
+impl Plan {
+    pub(crate) fn includes_method(&self, argument: &l::Place, result: &l::Place) -> bool {
+        matches!(
+            (&argument.kind, &result.kind),
+            (l::PlaceKind::Local(input), l::PlaceKind::Local(output))
+                if self.methods.contains(&(*input, *output))
+        )
+    }
 }
 
 impl Plan {
@@ -254,7 +263,7 @@ impl Analyzer<'_, '_> {
     }
 
     fn check_window(
-        &self,
+        &mut self,
         statements: &[l::Statement],
         start: usize,
         owner: l::Id,
@@ -262,7 +271,7 @@ impl Analyzer<'_, '_> {
         view: l::Id,
         place: &l::Place,
     ) -> Result<()> {
-        let mut views = vec![(view, place, 1, true)];
+        let mut views = vec![View::new(view, place)];
         let mut receiver_dead = false;
         let mut observed = false;
         for (offset, statement) in statements[start..].iter().enumerate() {
@@ -281,36 +290,33 @@ impl Analyzer<'_, '_> {
                     return Err("String receiver storage was reused".into());
                 }
                 l::StatementKind::StorageLive(id) => {
-                    if views.iter().any(|(local, ..)| local == id) {
+                    if views.iter().any(|view| view.id == *id) {
                         return Err("String view storage was reused".into());
                     }
                 }
                 l::StatementKind::StorageDead(id) => {
-                    if let Some((_, _, _, live)) = views.iter_mut().find(|(local, ..)| local == id)
-                    {
-                        if !*live {
+                    if let Some(view) = views.iter_mut().find(|view| view.id == *id) {
+                        if view.state == ViewState::Retired {
                             return Err("String view storage ended twice".into());
                         }
-                        *live = false;
+                        view.state = ViewState::Retired;
                     }
                 }
                 l::StatementKind::Borrowck(l::Borrowck::FakeRead(place)) if !observed => {
                     live_use(&mut views, place, 1)?;
                 }
-                l::StatementKind::Assign(dest, l::Rvalue::Ref(reborrow))
-                    if views.len() == 1 && !observed =>
-                {
+                l::StatementKind::Assign(dest, l::Rvalue::Ref(reborrow)) if !observed => {
                     let base = promoted_str::reborrow(reborrow)?;
                     live_use(&mut views, base, 2)?;
                     let alias = self.fresh_ref(dest, &statements[..start + offset])?;
-                    if alias == view
+                    if views.iter().any(|view| view.id == alias)
                         || alias == receiver
                         || alias == owner
                         || !matches!((shared_ref(dest.ty.get()),shared_ref(base.ty.get())),(Some((_,a)),Some((_,b))) if a == b)
                     {
                         return Err("String view reborrow does not preserve its source".into());
                     }
-                    views.push((alias, dest, 1, true));
+                    views.push(View::new(alias, dest));
                 }
                 l::StatementKind::Call(call)
                     if !observed
@@ -328,15 +334,50 @@ impl Analyzer<'_, '_> {
                             "String view consumer cannot replace its owner or escape".into()
                         );
                     }
-                    live_use(&mut views, input, 1)?;
+                    live_use(&mut views, input, 1)?.state = ViewState::Moved;
                     observed = true;
+                }
+                l::StatementKind::Call(call) if !observed => {
+                    let Some(method) = self.records.owned_text.validate_str_method(call, true)?
+                    else {
+                        return Err(
+                            "String view must be consumed in its local readonly scope".into()
+                        );
+                    };
+                    let l::Function::Regular(target) = &call.call.func;
+                    let [l::Operand::Move(input)] = call.call.args.as_slice() else {
+                        unreachable!("checked readonly String method")
+                    };
+                    let l::PlaceKind::Local(output) = call.dest.kind else {
+                        unreachable!("checked local String method destination")
+                    };
+                    if output == owner
+                        || output == receiver
+                        || views.iter().any(|view| view.id == output)
+                        || !wire_views::body_region(&target.generics["regions"][0], self.bound)
+                    {
+                        return Err(
+                            "str method destination or region escapes its readonly scope".into(),
+                        );
+                    }
+                    let argument = live_use(&mut views, input, 1)?;
+                    argument.state = ViewState::Moved;
+                    if !self.plan.methods.insert((argument.id, output)) {
+                        return Err("duplicate scoped str method".into());
+                    }
+                    if method == Method::Trim {
+                        let alias = self.fresh_ref(&call.dest, &statements[..start + offset])?;
+                        views.push(View::new(alias, &call.dest));
+                    } else {
+                        observed = true;
+                    }
                 }
                 _ => return Err("String view must be consumed in its local readonly scope".into()),
             }
-            if receiver_dead && views.iter().all(|(_, _, _, live)| !live) {
+            if receiver_dead && views.iter().all(|view| view.state == ViewState::Retired) {
                 if views
                     .iter()
-                    .any(|(id, _, expected, _)| local_place_occurrences(self.raw, *id) != *expected)
+                    .any(|view| local_place_occurrences(self.raw, view.id) != view.occurrences)
                 {
                     return Err("String view escapes its local scope".into());
                 }
@@ -347,18 +388,43 @@ impl Analyzer<'_, '_> {
     }
 }
 
-fn live_use(
-    views: &mut [(l::Id, &l::Place, usize, bool)],
+#[derive(PartialEq, Eq)]
+enum ViewState {
+    Available,
+    Moved,
+    Retired,
+}
+
+struct View<'a> {
+    id: l::Id,
+    place: &'a l::Place,
+    occurrences: usize,
+    state: ViewState,
+}
+
+impl<'a> View<'a> {
+    fn new(id: l::Id, place: &'a l::Place) -> Self {
+        Self {
+            id,
+            place,
+            occurrences: 1,
+            state: ViewState::Available,
+        }
+    }
+}
+
+fn live_use<'a, 'src>(
+    views: &'a mut [View<'src>],
     place: &l::Place,
     occurrences: usize,
-) -> Result<()> {
-    let Some((_, _, count, _)) = views.iter_mut().find(|(id, source, _, live)| {
-        *live
-            && matches!(place.kind,l::PlaceKind::Local(local) if local == *id)
-            && same_ref(source.ty.get(), place.ty.get())
+) -> Result<&'a mut View<'src>> {
+    let Some(view) = views.iter_mut().find(|view| {
+        view.state == ViewState::Available
+            && matches!(place.kind,l::PlaceKind::Local(local) if local == view.id)
+            && same_ref(view.place.ty.get(), place.ty.get())
     }) else {
         return Err("String view use requires its matching live local".into());
     };
-    *count += occurrences;
-    Ok(())
+    view.occurrences += occurrences;
+    Ok(view)
 }

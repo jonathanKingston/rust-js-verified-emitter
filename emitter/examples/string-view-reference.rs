@@ -36,14 +36,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &fs::read(manifest)?,
         &fs::read(bindings)?,
     )?;
-    let views = unit.functions()[0]
+    let exports = unit.exports();
+    let [export] = exports else {
+        return Err("expected one text fixture export".into());
+    };
+    let expected = match export.name.as_str() {
+        "restore_title" => (1, 0, 0),
+        "trim_saved_title" => (1, 1, 0),
+        "saved_title_is_blank" => (1, 1, 1),
+        _ => return Err("unknown text fixture".into()),
+    };
+    let methods = unit.functions()[0]
         .ir()
         .blocks
         .iter()
         .flat_map(|block| &block.instructions)
-        .filter(|instruction| matches!(instruction.operation, Operation::StringAsStr(_)))
-        .count();
-    assert_eq!(views, 1);
+        .fold(
+            (0, 0, 0),
+            |(views, trims, empty), instruction| match instruction.operation {
+                Operation::StringAsStr(_) => (views + 1, trims, empty),
+                Operation::StrTrim(_) => (views, trims + 1, empty),
+                Operation::StrIsEmpty(_) => (views, trims, empty + 1),
+                _ => (views, trims, empty),
+            },
+        );
+    assert_eq!(methods, expected);
     let source = match mode.as_str() {
         "absent" => None,
         "present" => {
@@ -64,10 +81,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &mut unit.record_storage(),
         &mut fixture,
     );
-    let Ok(Value::String(value)) = outcome else {
-        panic!("unexpected String view result");
-    };
-    print!("{value}");
+    match outcome {
+        Ok(Value::String(value)) => print!("{value}"),
+        Ok(Value::Bool(value)) => print!("{value}"),
+        _ => panic!("unexpected String view result"),
+    }
     assert_eq!(
         fixture.trace,
         if fixture.source.is_some() {

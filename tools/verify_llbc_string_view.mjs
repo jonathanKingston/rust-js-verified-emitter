@@ -29,8 +29,8 @@ export function open_saved(key) {
 const run = (command, args, input = '') => spawnSync(command, args, {
     encoding: 'utf8', input, timeout: 30000,
 });
-const emit = (input, output) => run(emitter, [
-    'llbc', input, manifest, output, '--host-bindings', bindings, '--wire-views',
+const emit = (input, output, unit = manifest) => run(emitter, [
+    'llbc', input, unit, output, '--host-bindings', bindings, '--wire-views',
 ]);
 const output = join(out, 'unit.mjs');
 requireProcessSuccess(emit(source, output), 'hosted String view emission');
@@ -153,3 +153,116 @@ for (const [label, diagnostic, mutate] of controls) {
     assert(!existsSync(absent) && !existsSync(absent.replace(/\.mjs$/, '.d.mts')));
 }
 console.log(`LLBC String view: ${cases.length} native/Core/Oxc cases and ${controls.length} exact source refusals`);
+
+// The second pair of roots exercises the pinned readonly methods through the
+// same owned wire String borrow. Expected trim values are Rust values.
+const trimCases = [
+    [null, 'fallback', false],
+    ['', '', true],
+    ['\u0085\u2003 \u0009', '', true],
+    ['\u0085\uFEFF\u0085', '\uFEFF', false],
+    [' \u180e\u0085😀\0é\u200B\u2003', '\u180e\u0085😀\0é\u200B', false],
+    [' plain\u0085middle \t', 'plain\u0085middle', false],
+];
+const methodModes = [
+    ['trim_saved_title', 'string', 1],
+    ['saved_title_is_blank', 'boolean', 2],
+];
+const manifests = new Map();
+for (const [name, type, column] of methodModes) {
+    const rootManifest = join(out, name + '.json');
+    manifests.set(name, rootManifest);
+    writeFileSync(rootManifest, JSON.stringify({
+        roots: [name],
+        exports: [{name, function: 0}],
+        boundary: 'checked_rust_scalars',
+    }));
+    const target = join(out, name + '.mjs');
+    requireProcessSuccess(emit(source, target, rootManifest), name + ' emission');
+    assert.equal(readFileSync(join(out, name + '.d.mts'), 'utf8'),
+        'type $Record0 = { "title": string };\nexport function ' + name + '(): ' + type + ';\n');
+    const emitted = await import(pathToFileURL(target));
+    assert.deepEqual(Object.keys(emitted), [name]);
+    for (const row of trimCases) {
+        const input = row[0];
+        const expected = row[column];
+        let titles = 0;
+        setFixture(() => input === null ? null : {value: {get title() { titles++; return input; }}});
+        assert.equal(emitted[name](), expected);
+        assert.equal(titles, input === null ? 0 : 1);
+        const mode = input === null ? 'absent' : 'present';
+        for (const [runner, result] of [
+            ['native', run(native, [mode, name], input ?? '')],
+            ['Core', run(reference, [source, rootManifest, bindings, mode], input ?? '')],
+        ]) {
+            requireProcessSuccess(result, runner + ' ' + name);
+            assert.equal(result.stderr, '');
+            assert.equal(result.stdout, String(expected));
+        }
+    }
+    setFixture(() => ({value: {get title() { throw failure; }}}));
+    assert.throws(emitted[name], error => error === failure);
+    const repeat = join(out, name + '-repeat.mjs');
+    requireProcessSuccess(emit(source, repeat, rootManifest), 'repeat ' + name);
+    for (const ext of ['mjs', 'd.mts']) {
+        assert.deepEqual(
+            readFileSync(join(out, name + '.' + ext)),
+            readFileSync(join(out, name + '-repeat.' + ext)),
+        );
+    }
+}
+
+function methodParts(document, rootName, method) {
+    const functions = document.translated.fun_decls;
+    const declaration = functions.find(fun => fun?.item_meta.name.at(-1)?.Ident?.[0] === method &&
+        fun.item_meta.name[1]?.Ident?.[0] === 'str');
+    const root = functions.find(fun => fun?.item_meta.name.at(-1)?.Ident?.[0] === rootName);
+    const body = root.body.Structured.body.statements;
+    const branches = body.find(row => row.kind.Switch).kind.Switch.branches;
+    const matches = row => row.kind.Call?.call.func.Regular.kind.Fun === declaration.def_id;
+    const statements = branches.find(arm => arm.statements.some(matches)).statements;
+    const index = statements.findIndex(matches);
+    return {declaration, statements, index, call: statements[index].kind.Call};
+}
+
+const trim = 'trim_saved_title';
+const blank = 'saved_title_is_blank';
+const methodControls = [
+    [trim, 'trim', 'fake-trim-intrinsic', 'str::trim declaration identity or signature mismatch',
+        ({declaration}) => { declaration.item_meta.diagnostic_item = 'wrong_trim'; }],
+    [trim, 'trim', 'wrong-trim-self', 'str::trim declaration identity or signature mismatch',
+        ({declaration}) => { declaration.src.InherentImpl.self_ty.Untagged.Adt.id = 1000000; }],
+    [trim, 'trim', 'wrong-trim-region', 'str method destination or region escapes its readonly scope',
+        ({call}) => { call.call.func.Regular.generics.regions[0].Body = 1000000; }],
+    [trim, 'trim', 'trim-copies-receiver', 'str::trim requires one moved shared loan',
+        ({call}) => { call.call.args[0] = {Copy: [call.call.args[0].Move, 'Yes']}; }],
+    [trim, 'trim', 'trim-unproved-unwind', 'scalar Core refuses call unwind effects',
+        ({call}) => { call.on_unwind.statements.at(-1).kind = 'UndefinedBehavior'; }],
+    [blank, 'is_empty', 'wrong-empty-variance', 'str::is_empty declaration identity or signature mismatch',
+        ({declaration}) => { declaration.generics.regions[0].variance = 'Invariant'; }],
+    [blank, 'is_empty', 'nonboolean-empty', 'str::is_empty call instantiation or place mismatch',
+        ({call}) => { call.dest.ty = call.call.args[0].Move.ty; }],
+    [blank, 'is_empty', 'trim-result-escapes', 'String view escapes its local scope',
+        ({statements, index, call}) => {
+            const priorTrim = statements.slice(0, index)
+                .filter(row => row.kind.Call).at(-1).kind.Call;
+            assert.notEqual(priorTrim.call.func.Regular.kind.Fun, call.call.func.Regular.kind.Fun);
+            statements.splice(statements.length - 1, 0, {kind: {Borrowck: {FakeRead: priorTrim.dest}}});
+        }],
+];
+for (const [route, method, label, diagnostic, mutate] of methodControls) {
+    const document = structuredClone(original);
+    mutate(methodParts(document, route, method));
+    assert.notDeepEqual(document, original);
+    const input = join(out, label + '.llbc');
+    const absent = join(out, label + '.mjs');
+    writeFileSync(input, JSON.stringify(document));
+    const result = emit(input, absent, manifests.get(route));
+    const expected = 'scalar unit refused: ' + diagnostic;
+    requireLeanRejection(result, label, expected);
+    assert.equal(result.stdout, '');
+    assert.equal(result.stderr.trimEnd(), expected);
+    assert(!existsSync(absent) && !existsSync(absent.replace(/\.mjs$/, '.d.mts')));
+}
+console.log('LLBC trim and is_empty: ' + trimCases.length + ' native/Core/Oxc cases per method and ' +
+    methodControls.length + ' exact source refusals');

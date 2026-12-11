@@ -10,6 +10,7 @@ pub(crate) struct Intrinsics {
     string: Option<l::Id>,
     from_str: BTreeMap<l::Id, Result<()>>,
     as_str: BTreeMap<l::Id, Result<()>>,
+    str_methods: BTreeMap<l::Id, (view::method::Method, Result<()>)>,
     str_view: Option<l::Id>,
     view_unit: Option<l::Id>,
 }
@@ -81,6 +82,12 @@ impl Intrinsics {
         let result = adt(string, None);
         let string_view = adt(view.def_id, Some("Str"));
         for decl in source.translated.fun_decls.iter().flatten() {
+            if let Some(method) = view::method::Method::classify(decl) {
+                owned.str_methods.insert(
+                    decl.def_id,
+                    (method, method.check_declaration(decl, &string_view)),
+                );
+            }
             if decl.item_meta.diagnostic_item == "string_as_str"
                 || matches!(decl.item_meta.name.as_slice(), [package, module, _, method]
                     if package.ident()==Some("alloc") && module.ident()==Some("string")
@@ -103,7 +110,7 @@ impl Intrinsics {
                 owned.from_str.insert(decl.def_id, checked);
             }
         }
-        if !owned.as_str.is_empty() {
+        if !owned.as_str.is_empty() || !owned.str_methods.is_empty() {
             let unit = json!({"Builtin":[{"Tuple":0},0]});
             for declaration in declarations.iter().flatten() {
                 if !declaration.item_meta.is_local

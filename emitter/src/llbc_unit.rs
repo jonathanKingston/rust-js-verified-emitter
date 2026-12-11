@@ -321,6 +321,10 @@ pub(crate) fn lower_hosted(
                 || records
                     .owned_text
                     .validate_as_str_call(call, option_drops.call_has_elidable_cleanup(call))?
+                || records
+                    .owned_text
+                    .validate_str_method(call, option_drops.call_has_elidable_cleanup(call))?
+                    .is_some()
                 || byte_slices::intrinsic(call, &records.byte_intrinsics)?.is_some()
             {
                 continue;
