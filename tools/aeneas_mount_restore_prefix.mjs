@@ -9,9 +9,9 @@ import { fileURLToPath } from 'node:url';
 import { requireLeanRejection, requireLeanSuccess, requireProcessSuccess } from './lean_rejection.mjs';
 import { checkMountLiveObservationJoin } from './aeneas_mount_restore_certificate.mjs';
 
-assert([10, 11].includes(process.argv.length),
-  'usage: aeneas_mount_restore_prefix.mjs LEAN LEAN_PATH_FILE LINKED_TODODOM LLBC WIRE_HANDOFF PRIVATE_MOUNT_JSON LINKAGE_RECEIPT CARGO_TARGET [FRESH_SOURCE_PROVENANCE]');
-const [lean, imports, linked, llbc, handoffFile, document, linkage, cargo, provenance] =
+assert([10, 11, 12].includes(process.argv.length),
+  'usage: aeneas_mount_restore_prefix.mjs LEAN LEAN_PATH_FILE LINKED_TODODOM LLBC WIRE_HANDOFF PRIVATE_MOUNT_JSON LINKAGE_RECEIPT CARGO_TARGET [FRESH_SOURCE_PROVENANCE [EXACT_RUST_SOURCE]]');
+const [lean, imports, linked, llbc, handoffFile, document, linkage, cargo, provenance, rustSource] =
   process.argv.slice(2).map(arg => resolve(arg));
 const root = fileURLToPath(new URL('..', import.meta.url));
 const out = mkdtempSync(join(tmpdir(), 'aeneas-mount-restore-prefix-'));
@@ -95,7 +95,7 @@ report.javascript = stamp(file('restore-prefix.mjs'));
 report.declarations = stamp(file('restore-prefix.d.mts'));
 if (provenance) {
   const source = json(provenance);
-  const rust = stamp(join(root, 'src/todo.rs'));
+  const rust = stamp(rustSource ?? join(root, 'src/todo.rs'));
   assert.equal(source.sourceRust, rust.sha256);
   assert.equal(source.linkedObject, artifacts.leanObject.sha256);
   const joined = invoke('source-effect-locations', process.execPath, [
