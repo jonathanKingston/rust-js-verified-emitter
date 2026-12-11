@@ -13,6 +13,7 @@ pub(crate) mod owned_text;
 pub(crate) mod promoted_str;
 pub(crate) mod readonly_host_leaf;
 pub(crate) mod readonly_option;
+pub(crate) mod render_header;
 pub(crate) mod storage;
 mod switch_plan;
 pub(crate) mod text_calls;
