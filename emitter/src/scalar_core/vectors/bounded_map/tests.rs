@@ -200,6 +200,36 @@ fn common(input: &Value) -> Witness {
         },
         FLOW,
     );
+
+    change(
+        input,
+        proof.drop_title.statement_id,
+        |kind| {
+            kind["Drop"]["kind"] = json!("Precise");
+        },
+        CLEANUP,
+    );
+    change(
+        input,
+        proof.drop_moved.statement_id,
+        |kind| {
+            kind["Drop"]["on_unwind"]["statements"]
+                .as_array_mut()
+                .unwrap()
+                .swap(1, 2);
+        },
+        CLEANUP,
+    );
+    change(
+        input,
+        proof.row.statement_id,
+        |kind| {
+            let title = &mut kind["Assign"][1]["Aggregate"][1][2];
+            let source = title["Move"].clone();
+            *title = json!({"Copy":[source,null]});
+        },
+        FLOW,
+    );
     let mut narrow = input.clone();
     narrow["translated"]["target_information"][0]["value"]["target_pointer_size"] = json!(2);
     assert_eq!(

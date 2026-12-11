@@ -8,6 +8,7 @@ pub(crate) struct Sites<'body> {
     reservations: BTreeSet<*const l::Statement>,
     calls: BTreeMap<*const l::CallStatement, &'body l::Place>,
     locals: BTreeSet<l::Id>,
+    direct: Option<*const l::CallStatement>,
 }
 
 impl<'body> Sites<'body> {
@@ -50,6 +51,26 @@ impl<'body> Sites<'body> {
         Ok(sites)
     }
 
+    pub(crate) fn bind_direct(
+        &mut self,
+        site: &vectors::bounded_map::observations::Append<'body>,
+    ) -> Result<()> {
+        if !matches!(site.receiver.place.kind, l::PlaceKind::Local(owner) if owner != site.loan)
+            || !matches!(site.receiver.kind, l::BorrowKind::TwoPhaseMut)
+            || self.direct.is_some()
+            || !self.reservations.insert(ptr::from_ref(site.reservation))
+            || !self.locals.insert(site.loan)
+            || self
+                .calls
+                .insert(ptr::from_ref(site.call), &site.receiver.place)
+                .is_some()
+        {
+            return Err("direct traversal Vec activation inventory mismatch".into());
+        }
+        self.direct = Some(ptr::from_ref(site.call));
+        Ok(())
+    }
+
     pub(crate) fn is_reservation(&self, statement: &l::Statement) -> bool {
         self.reservations.contains(&ptr::from_ref(statement))
     }
@@ -82,13 +103,20 @@ impl Lower<'_> {
         if !self.option_drops.call_has_elidable_cleanup(call) {
             cleanup_free_call(call)?;
         }
+        let direct = self.vector_appends.direct == Some(ptr::from_ref(call));
+        if direct && !self.records.vectors.validate_push_call(call)? {
+            return Err("direct traversal Vec call lost its checked source operation".into());
+        }
         self.check_unwind_storage(call)?;
         // The source plan protects the owner. The field is read at activation,
         // once the instructions that produced the element have run.
         let (item, item_type) = self.operand(argument, env, out)?;
-        let (vector, vector_type) = self
-            .storage_read(place, env, out)?
-            .ok_or("planned Vec activation lacks private storage")?;
+        let (vector, vector_type) = if direct {
+            self.read_place(place, env, out)?
+        } else {
+            self.storage_read(place, env, out)?
+                .ok_or("planned Vec activation lacks private storage")?
+        };
         let c::Type::Vector(element_type) = vector_type else {
             return Err("planned Vec activation field is not a vector".into());
         };
@@ -102,7 +130,9 @@ impl Lower<'_> {
             },
             out,
         );
-        if !self.storage_write(place, appended, vector_type, env, out)? {
+        if direct {
+            self.write_place(place, appended, vector_type, env, out)?;
+        } else if !self.storage_write(place, appended, vector_type, env, out)? {
             return Err("planned Vec activation lacks writable storage".into());
         }
         if !self.type_only {

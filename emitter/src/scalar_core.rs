@@ -330,7 +330,7 @@ pub(crate) fn lower_raw(
         return Err("scalar Core requires structured body".into());
     };
     let slice_plan = byte_slices::Plan::build(&body, &decl.body, &records.byte_intrinsics)?;
-    let vector_appends = vector_appends::Sites::bind(&body.body, storage_plan)?;
+    let mut vector_appends = vector_appends::Sites::bind(&body.body, storage_plan)?;
     let option_captures = readonly_option::Captures::bind(&body.body, &decl.body, storage_plan)?;
     let fresh_sites = records
         .fresh_host_records
@@ -357,6 +357,9 @@ pub(crate) fn lower_raw(
     } else {
         Default::default()
     };
+    if let Some(site) = &private_vectors.append {
+        vector_appends.bind_direct(site)?;
+    }
     let vector_loans = vectors::length::Plan::build_with_private(
         &body,
         &decl.body,
@@ -364,9 +367,15 @@ pub(crate) fn lower_raw(
         &vector_appends,
         private_vectors,
     )?;
-    let mut option_drops = optional_drops::Plan::build(&body, &decl.body, records, storage_plan)?;
+    let mut option_drops = if vector_loans.private.append.is_some() {
+        optional_drops::Plan::bounded_traversal(&vector_loans.private)
+    } else {
+        optional_drops::Plan::build(&body, &decl.body, records, storage_plan)?
+    };
     option_drops.bind_fresh_record(&fresh_records);
-    let text_views = if let Some(contract) = records.hosted_text.get(&decl.def_id) {
+    let text_views = if let Some(loan) = vector_loans.private.text_loan {
+        owned_text::view::Plan::bounded_traversal(loan)
+    } else if let Some(contract) = records.hosted_text.get(&decl.def_id) {
         option_drops.bind_host_text(contract.verify_body(
             &body,
             &decl.body,
@@ -466,7 +475,13 @@ pub(crate) fn lower_raw(
         )?;
     }
     wire_lifetime::validate(&body, &decl.body, records)?;
-    let moved_vectors = moved_vectors::Plan::build(&body, &decl.body, records, &option_drops)?;
+    let moved_vectors = if vector_loans.private.append.is_some() {
+        // The closed traversal checks its terminal and row moves by operand
+        // identity. The straight-line fallback must not rediscover them.
+        Default::default()
+    } else {
+        moved_vectors::Plan::build(&body, &decl.body, records, &option_drops)?
+    };
     let mut lower = Lower {
         storage_plan,
         type_only: true,
@@ -1080,8 +1095,12 @@ impl Lower<'_> {
             match rvalue {
                 l::Rvalue::Use(operand, _) | l::Rvalue::UnaryOp(_, operand) => {
                     self.consume_enum_moves(std::slice::from_ref(operand), env)?;
+                    self.consume_traversal_moves(std::slice::from_ref(operand), env)?;
                 }
-                l::Rvalue::Aggregate(_, operands) => self.consume_enum_moves(operands, env)?,
+                l::Rvalue::Aggregate(_, operands) => {
+                    self.consume_enum_moves(operands, env)?;
+                    self.consume_traversal_moves(operands, env)?;
+                }
                 _ => {}
             }
         }
@@ -1342,12 +1361,15 @@ impl Lower<'_> {
                 {
                     return Err("copies of records are outside the admitted source subset".into());
                 }
-                if self.records.owned_text.is_string(p.ty.get()) {
+                if self.records.owned_text.is_string(p.ty.get())
+                    && !self.vector_loans.private.transfers(o)
+                {
                     // The constructor can produce a return value. Source moves
                     // still require validation against initialization and drops.
                     return Err("owned String operands require source move analysis".into());
                 }
                 if self.records.vectors.element(p.ty.get())?.is_some()
+                    && !self.vector_loans.private.transfers(o)
                     && !matches!((o,&p.kind),(l::Operand::Move(_),l::PlaceKind::Local(id)) if self.moved_vectors.contains(*id))
                 {
                     return Err("owned Vec operands require source move analysis".into());
@@ -1772,9 +1794,34 @@ impl Lower<'_> {
         if !self.moved_vectors.contains(id) && !self.option_drops.is_elidable_drop(statement) {
             return Err("conditional Vec drop is not proved vacuous after one record move".into());
         }
+        if !self.type_only
+            && self.vector_loans.private.vacated_drop(statement)
+            && env.contains_key(&id)
+        {
+            return Err("bounded traversal drop still owns its source value".into());
+        }
         env.remove(&id);
         Ok(())
     }
+
+    fn consume_traversal_moves(&self, operands: &[l::Operand], env: &mut Env) -> Result<()> {
+        for operand in operands {
+            if self.vector_loans.private.transfers(operand) {
+                let l::Operand::Move(l::Place {
+                    kind: l::PlaceKind::Local(id),
+                    ..
+                }) = operand
+                else {
+                    return Err("bounded traversal requires a direct local move".into());
+                };
+                if env.remove(id).is_none() {
+                    return Err("bounded traversal move requires initialized ownership".into());
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn consume_enum_moves(&self, operands: &[l::Operand], env: &mut Env) -> Result<()> {
         for operand in operands {
             if let l::Operand::Move(place) = operand
@@ -1838,7 +1885,9 @@ impl Lower<'_> {
                         }
                         if let l::Operand::Move(place) = argument
                             && !matches!(place.kind, l::PlaceKind::Local(id)
-                                if self.text_views.loans.contains(&id) || self.fresh_records.marker(id))
+                                if self.text_views.loans.contains(&id)
+                                    || self.fresh_records.marker(id)
+                                    || self.vector_loans.private.vector_loans.contains(&id))
                             && matches!(self.records.ty(place.ty.get())?, c::Type::RecordRef { .. })
                         {
                             let l::PlaceKind::Local(id) = place.kind else {

@@ -139,6 +139,13 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
+    pub(crate) fn bounded_traversal(loan: l::Id) -> Self {
+        Self {
+            loans: BTreeSet::from([loan]),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn includes_method(&self, argument: &l::Place, result: &l::Place) -> bool {
         matches!(
             (&argument.kind, &result.kind),

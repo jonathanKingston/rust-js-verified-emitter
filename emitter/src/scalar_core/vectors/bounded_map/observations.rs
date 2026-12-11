@@ -1,4 +1,4 @@
-//! Per-body authority for private vector observations in a proven traversal.
+//! Bound private vector observations, direct append, and moves to one proven traversal.
 //! Dense input provenance and the traversal bound still belong to the caller.
 use super::*;
 use crate::scalar_core::{RecordContext, wire_drop::Releases};
@@ -17,8 +17,19 @@ pub(crate) struct Bound<'body> {
     index: Option<&'body l::CallStatement>,
     captures: Option<[&'body l::Borrow; 2]>,
     reborrow: Option<&'body l::Borrow>,
-    reservation: Option<&'body l::Borrow>,
+    pub(crate) append: Option<Append<'body>>,
+    pub(crate) text_loan: Option<l::Id>,
+    moves: Vec<&'body l::Operand>,
+    pub(crate) quiet_calls: Vec<&'body l::CallStatement>,
+    pub(crate) vacated_drops: Vec<&'body l::Statement>,
     pub(crate) input: Option<(l::Id, usize)>,
+}
+
+pub(crate) struct Append<'body> {
+    pub(crate) reservation: &'body l::Statement,
+    pub(crate) receiver: &'body l::Borrow,
+    pub(crate) call: &'body l::CallStatement,
+    pub(crate) loan: l::Id,
 }
 
 impl<'source> Observations<'source> {
@@ -128,6 +139,53 @@ impl<'source> Observations<'source> {
         if local(len_dest)? != len_loan || local(index_dest)? != index_loan {
             return Err(FLOW.into());
         }
+        let root = &body.body.statements;
+        let steps = &block.statements;
+        let statement = |rows: &'body [l::Statement], site: Site| {
+            rows.get(site.position).ok_or_else(|| SHAPE.to_owned())
+        };
+        let (reservation_dest, reservation_borrow) = borrow(self.roles.reservation.position)?;
+        let append = call(self.roles.append)?;
+        let reservation_local = local(reservation_dest)?;
+        if loan(append)? != reservation_local
+            || local(&reservation_borrow.place)? != self.roles.output
+        {
+            return Err(FLOW.into());
+        }
+        let version = match &statement(root, self.roles.snapshot_version)?.kind {
+            l::StatementKind::Call(call) => call,
+            _ => return Err(SHAPE.into()),
+        };
+        let source_move = |statement: &'body l::Statement| -> Result<&'body l::Operand> {
+            match &statement.kind {
+                l::StatementKind::Assign(_, l::Rvalue::Use(output @ l::Operand::Move(_), _)) => {
+                    Ok(output)
+                }
+                _ => Err(FLOW.into()),
+            }
+        };
+        let moved_field = |statement: &'body l::Statement| -> Result<&'body l::Operand> {
+            match &statement.kind {
+                l::StatementKind::Assign(_, l::Rvalue::Aggregate(_, fields)) => {
+                    match fields.last() {
+                        Some(operand @ l::Operand::Move(_)) => Ok(operand),
+                        _ => Err(FLOW.into()),
+                    }
+                }
+                _ => Err(FLOW.into()),
+            }
+        };
+        let vacated_drops = vec![
+            statement(steps, self.roles.drop_title)?,
+            statement(root, self.roles.drop_moved)?,
+            statement(root, self.roles.drop_output)?,
+        ];
+        if !vacated_drops
+            .iter()
+            .all(|site| matches!(site.kind, l::StatementKind::Drop { .. }))
+        {
+            return Err(SHAPE.into());
+        }
         Ok(Bound {
             vector_loans: BTreeSet::from([len_loan, index_loan]),
             element_locals: BTreeSet::from([local(&index.dest)?, local(alias)?]),
@@ -135,7 +193,27 @@ impl<'source> Observations<'source> {
             index: Some(index),
             captures: Some([len_borrow, index_borrow]),
             reborrow: Some(reborrow),
-            reservation: Some(borrow(self.roles.reservation.position)?.1),
+            append: Some(Append {
+                reservation: statement(steps, self.roles.reservation)?,
+                receiver: reservation_borrow,
+                call: append,
+                loan: reservation_local,
+            }),
+            text_loan: Some(local(borrow(self.roles.title_loan.position)?.0)?),
+            moves: vec![
+                moved_field(statement(steps, self.roles.row)?)?,
+                source_move(statement(root, self.roles.terminal_move)?)?,
+                moved_field(statement(root, self.roles.result)?)?,
+            ],
+            quiet_calls: vec![
+                length,
+                index,
+                call(self.roles.title_view)?,
+                call(self.roles.title_copy)?,
+                append,
+                version,
+            ],
+            vacated_drops,
             input: Some((self.premise().input_parameter, self.premise().input_field)),
         })
     }
@@ -163,8 +241,21 @@ impl Bound<'_> {
     /// An independently checked direct output append is outside this read plan.
     /// The reservation remains subject to ordinary append admission and lowering.
     pub(crate) fn output_reservation(&self, borrow: &l::Borrow) -> bool {
-        self.reservation
-            .is_some_and(|original| ptr::eq(original, borrow))
+        self.append
+            .as_ref()
+            .is_some_and(|site| ptr::eq(site.receiver, borrow))
+    }
+
+    pub(crate) fn transfers(&self, operand: &l::Operand) -> bool {
+        self.moves
+            .iter()
+            .any(|&original| ptr::eq(original, operand))
+    }
+
+    pub(crate) fn vacated_drop(&self, statement: &l::Statement) -> bool {
+        self.vacated_drops
+            .iter()
+            .any(|&original| ptr::eq(original, statement))
     }
 
     pub(crate) fn element(&self, id: l::Id) -> bool {

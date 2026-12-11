@@ -180,6 +180,7 @@ fn fragment(source: &l::Source, decl: &l::Declaration, records: &RecordContext<'
         vector_loans: plan,
         vector_appends: appends,
         option_captures: Default::default(),
+        fresh_records: Default::default(),
         optional_parameters: Default::default(),
         text_views: Default::default(),
         option_drops: Default::default(),
@@ -382,5 +383,257 @@ fn original_private_vector_observations_lower_and_preserve_failure() {
     run(Path::new(&actual));
     for profile in ["host", "wasm32"] {
         run(&Path::new(&fresh).join(format!("{profile}.llbc")));
+    }
+}
+const SNAPSHOT: c::RecordId = c::RecordId(2);
+const SAVED: c::RecordId = c::RecordId(3);
+const ENTRIES: [(u32, bool, &str); 3] = [(7, true, ""), (2, false, "a\0b"), (4, true, " 🚀\n🦀 ")];
+
+fn whole_layouts<'a>(source: &'a l::Source, decl: &l::Declaration) -> RecordContext<'a> {
+    let mut context = records(source, decl);
+    let definition = |id| {
+        source
+            .translated
+            .type_decls
+            .iter()
+            .flatten()
+            .find(|d| d.def_id == id)
+            .unwrap()
+    };
+    let snapshot = id(&decl.signature["output"]["Untagged"]["Adt"]["id"]).unwrap();
+    let saved =
+        id(
+            &definition(snapshot).kind["Struct"][2]["ty"]["Untagged"]["Adt"]["generics"]["types"]
+                [0]["Untagged"]["Adt"]["id"],
+        )
+        .unwrap();
+    context.ids.insert(snapshot, SNAPSHOT);
+    context.ids.insert(saved, SAVED);
+    context.enums = crate::scalar_core::fieldless_enums::Enums::identify(source);
+    let ids = context.ids.clone();
+    for nominal in ids.keys() {
+        for field in definition(*nominal).kind["Struct"].as_array().unwrap() {
+            let ty = parsed_type(&field["ty"]).unwrap();
+            if let l::Type::Adt(adt) = ty.get() {
+                context.enums.select(adt).unwrap();
+            }
+        }
+    }
+    context
+        .layouts
+        .resize_with(ids.len(), || c::RecordLayout { fields: vec![] });
+    for (nominal, layout) in &ids {
+        let fields = definition(*nominal).kind["Struct"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|field| {
+                let ty = parsed_type(&field["ty"]).unwrap();
+                c::RecordField {
+                    name: field["name"].as_str().unwrap().into(),
+                    ty: context.ty(ty.get()).unwrap(),
+                }
+            })
+            .collect();
+        context.layouts[layout.0] = c::RecordLayout { fields };
+    }
+    context
+}
+
+fn whole_harness(layout: &c::RecordLayout, rows: &[(u32, bool, &str)]) -> c::Function {
+    use c::Operation::*;
+    let mut instructions = Vec::new();
+    let mut emit = |operation| {
+        let result = v(instructions.len());
+        instructions.push(c::Instruction { result, operation });
+        result
+    };
+    let mut vector = emit(VectorEmpty(ROWS));
+    for &(id, done, title) in rows {
+        let id = emit(Literal(word(u64::from(id))));
+        let done = emit(Literal(c::Value::Bool(done)));
+        let title = emit(Literal(c::Value::Str(title.into())));
+        let title = emit(StringFromStr(title));
+        let row = emit(Record {
+            record: TASK,
+            fields: vec![id, done, title],
+        });
+        vector = emit(VectorAppend { vector, value: row });
+    }
+    let next = emit(Literal(word(77)));
+    let mut model = vec![vector, next];
+    for field in &layout.fields[2..] {
+        let c::Type::Enum(layout) = field.ty else {
+            panic!("unexpected model fixture field")
+        };
+        model.push(emit(EnumConstruct {
+            layout,
+            discriminant: 0,
+        }));
+    }
+    let model = emit(Record {
+        record: MODEL,
+        fields: model,
+    });
+    let model = emit(RecordAllocate {
+        value: model,
+        access: c::RecordAccess::ReadOnly,
+    });
+    let result = emit(Call {
+        function: c::FunctionId(0),
+        arguments: vec![model],
+    });
+    c::Function {
+        parameters: vec![],
+        result: c::Type::Record(SNAPSHOT),
+        blocks: vec![c::Block {
+            parameters: vec![],
+            instructions,
+            terminator: c::Terminator::Return(result),
+        }],
+    }
+}
+
+fn whole(path: &Path) {
+    let source: l::Source = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let decl = find(&source);
+    let mut records = whole_layouts(&source, decl);
+    let proof = Observations::certify(&source, decl, &records).unwrap();
+    let version = &decl.body["Structured"]["body"]["statements"]
+        [proof.roles.snapshot_version.position]["kind"]["Call"]["call"]["func"]["Regular"]["kind"]
+        ["Fun"];
+    let version = id(version).unwrap();
+    let version_def = source
+        .translated
+        .fun_decls
+        .iter()
+        .flatten()
+        .find(|d| d.def_id == version)
+        .unwrap();
+    let model = records.ids.iter().find(|(_, id)| **id == MODEL).unwrap().0;
+    let returned = records
+        .ids
+        .iter()
+        .find(|(_, id)| **id == SNAPSHOT)
+        .unwrap()
+        .0;
+    records.storage_plans.insert(
+        decl.def_id,
+        crate::llbc_storage_plan::FunctionPlan::traversal_test(decl.def_id, *model, *returned),
+    );
+    // The harness constructs dense private arrays of at most three rows and
+    // gives the extracted function the corresponding readonly capability.
+    records.private_vec_observations.insert(decl.def_id, proof);
+    let calls = BTreeMap::from([(
+        version,
+        crate::scalar_core::CallSignature {
+            function: c::FunctionId(1),
+            parameters: vec![],
+            result: U32,
+        },
+    )]);
+    let snapshot = crate::scalar_core::lower_raw(decl, &calls, &records).unwrap();
+    let operations = snapshot.blocks.iter().flat_map(|block| {
+        block
+            .instructions
+            .iter()
+            .map(|instruction| &instruction.operation)
+    });
+    let ordered = ["view", "clone", "push", "increment"];
+    let observed: Vec<_> = operations
+        .filter_map(|op| match op {
+            c::Operation::StringAsStr(_) => Some("view"),
+            c::Operation::StringFromStr(_) => Some("clone"),
+            c::Operation::VectorAppend { .. } => Some("push"),
+            c::Operation::Binary {
+                ty: c::UInt::U32,
+                op: c::Arithmetic::Add,
+                overflow: c::Overflow::Checked,
+                ..
+            } => Some("increment"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(observed, ordered);
+    let version = crate::scalar_core::lower_raw(version_def, &BTreeMap::new(), &records).unwrap();
+    let cases = [
+        ("empty", &ENTRIES[..0]),
+        ("single", &ENTRIES[..1]),
+        ("many", &ENTRIES[..]),
+    ];
+    let mut functions = vec![snapshot, version];
+    let mut exports = vec![];
+    for (name, rows) in cases {
+        exports.push(c::Export {
+            name: name.into(),
+            function: c::FunctionId(functions.len()),
+        });
+        functions.push(whole_harness(&records.layouts[MODEL.0], rows));
+    }
+    let unit = c::CompilationUnit::validate_with_layouts(
+        functions,
+        exports,
+        c::Boundary::CheckedRustScalars,
+        source.translated.pointer_width().unwrap(),
+        records.layouts,
+        records.enums.layouts,
+    )
+    .unwrap();
+    for (n, (_, rows)) in cases.iter().enumerate() {
+        let elements = rows
+            .iter()
+            .map(|&(id, done, title)| {
+                c::Value::record(
+                    SAVED,
+                    vec![
+                        word(u64::from(id)),
+                        c::Value::Bool(done),
+                        c::Value::String(title.into()),
+                    ],
+                )
+            })
+            .collect();
+        let result = c::Value::record(
+            SNAPSHOT,
+            vec![
+                word(1),
+                word(77),
+                c::Value::vector(c::VectorElement::Record(SAVED), elements),
+            ],
+        );
+        assert_eq!(unit.execute(c::FunctionId(n + 2), &[], 2000), Ok(result));
+    }
+    let js = backend_js::lower_unit(&unit).unwrap();
+    let checks = r#"
+import assert from 'node:assert/strict';
+const m = await import('data:text/javascript,' + encodeURIComponent(process.argv[1]));
+const rows = [{id:7,completed:true,title:''}, {id:2,completed:false,title:'a\0b'}, {id:4,completed:true,title:' 🚀\n🦀 '}];
+for (const [method, length] of [['empty',0], ['single',1], ['many',3]]) {
+  assert.deepEqual(m[method](), {version:1,next_id:77,tasks:rows.slice(0,length)});
+}
+const first = m.many();
+first.tasks[0].title = 'changed';
+first.tasks.pop();
+assert.deepEqual(m.many().tasks, rows);
+"#;
+    let run = Command::new("node")
+        .args(["--input-type=module", "-e", checks, js.source()])
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
+#[ignore = "requires retained TodoMVC and fresh pinned bounded traversals"]
+fn checked_direct_append_builds_ordered_rows_through_core_and_oxc() {
+    let actual = std::env::var_os("LLBC_BOUNDED_VEC_ACTUAL").unwrap();
+    let fresh = std::env::var_os("LLBC_BOUNDED_VEC_FIXTURE").unwrap();
+    whole(Path::new(&actual));
+    for profile in ["host", "wasm32"] {
+        whole(&Path::new(&fresh).join(format!("{profile}.llbc")));
     }
 }

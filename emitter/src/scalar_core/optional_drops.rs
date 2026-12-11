@@ -230,6 +230,24 @@ impl Plan {
         self.drops.extend(drops);
     }
 
+    pub(crate) fn bounded_traversal(
+        bound: &super::vectors::bounded_map::observations::Bound<'_>,
+    ) -> Self {
+        Self {
+            calls: bound
+                .quiet_calls
+                .iter()
+                .map(|&call| ptr::from_ref(call))
+                .collect(),
+            drops: bound
+                .vacated_drops
+                .iter()
+                .map(|&statement| ptr::from_ref(statement))
+                .collect(),
+            host_text_targets: BTreeMap::new(),
+        }
+    }
+
     pub(crate) fn bind_host_text(
         &mut self,
         mut proof: super::owned_text::host_window::Plan,

@@ -94,6 +94,19 @@ pub struct FunctionPlan {
 }
 
 impl FunctionPlan {
+    #[cfg(test)]
+    pub(crate) fn traversal_test(declaration: l::Id, model: l::Id, output: l::Id) -> Self {
+        Self::empty(
+            declaration,
+            vec![Shape::Reference {
+                region: RegionIdentity::Free(0),
+                record: model,
+                access: Access::Shared,
+            }],
+            Shape::Record(output),
+        )
+    }
+
     fn empty(declaration: l::Id, parameters: Vec<Shape>, result: Shape) -> Self {
         Self {
             declaration,
