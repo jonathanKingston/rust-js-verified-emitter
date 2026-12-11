@@ -151,6 +151,7 @@ fn compose_actual_mount_caller() {
         original: &document,
         roots: &roots,
         roles: &roles,
+        declarations: None,
     };
     let lower = |candidate: &[u8], roots: &[String], replay: &RenderReplay<'_>| {
         aeneas_core::lower_private_render_program(candidate, roots, &source, &bindings, replay)

@@ -2,7 +2,7 @@
 use super::{Document, Element, Result, parts};
 use core_ir as c;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::{cell::RefCell, collections::BTreeMap};
 
 /// Each enrolled loop is reached only through its original empty, zero-cursor
 /// initializer. The caller supplies these roles from the retained source.
@@ -17,6 +17,7 @@ pub(crate) struct RenderReplay<'a> {
     pub(crate) original: &'a [u8],
     pub(crate) roots: &'a [String],
     pub(crate) roles: &'a [AppendRole<'a>],
+    pub(crate) declarations: Option<&'a RefCell<BTreeMap<String, c::FunctionId>>>,
 }
 
 impl RenderReplay<'_> {

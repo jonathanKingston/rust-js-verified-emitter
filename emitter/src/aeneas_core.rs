@@ -1496,6 +1496,10 @@ fn lower_document(
             })
         })
         .collect::<Result<Vec<_>>>()?;
+    #[cfg(test)]
+    if let Some(declarations) = replay.and_then(|replay| replay.declarations) {
+        declarations.replace(ids);
+    }
     Ok(crate::compilation::Program {
         functions,
         records,

@@ -18,11 +18,11 @@ const RO: c::RecordAccess = c::RecordAccess::ReadOnly;
 const RW: c::RecordAccess = c::RecordAccess::ReadWrite;
 
 #[derive(Clone, Copy)]
-struct ApplyLayout {
-    app: c::RecordId,
-    model: c::RecordId,
-    model_field: usize,
-    editing_field: usize,
+pub(crate) struct ApplyLayout {
+    pub(crate) app: c::RecordId,
+    pub(crate) model: c::RecordId,
+    pub(crate) model_field: usize,
+    pub(crate) editing_field: usize,
 }
 
 fn record(record: c::RecordId, access: c::RecordAccess) -> c::Type {
@@ -108,7 +108,7 @@ fn edge(edge: &c::Edge, to: usize, app: c::ValueId) -> bool {
     edge.target == c::BlockId(to) && edge.arguments == [app]
 }
 
-fn check_apply(
+pub(crate) fn check_apply(
     layout: ApplyLayout,
     functions: &[c::Function],
     id: c::FunctionId,

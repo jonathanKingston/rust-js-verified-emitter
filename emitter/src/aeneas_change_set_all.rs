@@ -42,6 +42,7 @@ struct Plan {
     apply: String,
 }
 
+#[derive(Clone, Copy)]
 pub struct Replay<'a> {
     pub witness: &'a [u8],
     /// Independently regenerated from the original Lean source and host table.
@@ -93,6 +94,7 @@ impl CheckedHost {
             &self.signature,
         )
         .map(|_| ())
+        .map_err(|error| format!("{}: {error}", self.signature.name))
     }
 }
 
@@ -215,6 +217,10 @@ impl CheckedChangeSetAll<'_> {
         Ok((self.dispatch.declaration(), &self.apply, &self.site))
     }
 
+    pub(crate) fn source_artifacts(&self) -> &Artifacts {
+        &self.artifacts
+    }
+
     pub fn arm(&self) -> &Arm {
         self.arm
     }
@@ -234,6 +240,32 @@ impl CheckedChangeSetAll<'_> {
     /// Check the existing registry obligations before a Change adapter can
     /// be enrolled. This makes no new App, renderer, or host registration.
     pub fn check_registry(&self, registry: &Registry<'_>) -> Result<(), String> {
+        let apply = registry
+            .declarations
+            .get(&self.apply)
+            .copied()
+            .ok_or(LIVE_APPLY)?;
+        self.check_registry_at(registry, apply)
+    }
+
+    /// Use the private borrowed Apply enrolled for this arm, while leaving
+    /// the ordinary mount declaration available to the owned prefix.
+    pub(crate) fn check_registry_with_apply(
+        &self,
+        registry: &Registry<'_>,
+        apply: c::FunctionId,
+    ) -> Result<(), String> {
+        if registry.declarations.values().any(|id| *id == apply) {
+            return Err(LIVE_APPLY.into());
+        }
+        self.check_registry_at(registry, apply)
+    }
+
+    fn check_registry_at(
+        &self,
+        registry: &Registry<'_>,
+        apply: c::FunctionId,
+    ) -> Result<(), String> {
         if registry.profile != c::PointerWidth::Bits64 {
             return Err("Aeneas Change requires its checked 64-bit registry".into());
         }
@@ -253,11 +285,6 @@ impl CheckedChangeSetAll<'_> {
             return Err(SOURCE.into());
         }
 
-        let apply = registry
-            .declarations
-            .get(&self.apply)
-            .copied()
-            .ok_or(LIVE_APPLY)?;
         let app_borrow = c::Type::External(c::ExternalType::Record {
             record: app,
             access: c::RecordAccess::ReadOnly,

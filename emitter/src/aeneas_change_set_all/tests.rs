@@ -178,6 +178,7 @@ fn authentic_change_site_requires_live_apply_in_the_actual_owned_registry() {
             original: &bytes,
             roots: &roots,
             roles: &roles,
+            declarations: None,
         },
     )
     .unwrap();
