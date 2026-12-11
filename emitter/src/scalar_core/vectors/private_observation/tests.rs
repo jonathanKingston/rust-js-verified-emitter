@@ -156,6 +156,22 @@ fn original_local_vector_observer_binds_private_roles() {
     }
 }
 
+#[test]
+#[ignore = "requires freshly pinned private owner-vector extractions"]
+fn fresh_local_vector_observer_binds_private_roles() {
+    let fixtures = std::env::var_os("LLBC_RENDER_VECTOR_FIXTURE").unwrap();
+    for profile in ["host", "wasm32"] {
+        let input = fs::read(Path::new(&fixtures).join(format!("{profile}.llbc"))).unwrap();
+        let receipt = check(&input, false, true).unwrap();
+        assert_eq!(receipt.argument, 0);
+        forged_observations(&input, false, receipt);
+        assert_eq!(
+            check(&input, false, false).unwrap_err(),
+            "private Vec observation requires a checked readonly nonescaping callee"
+        );
+    }
+}
+
 fn mutate(input: &[u8], actual: bool, change: impl FnOnce(&mut Vec<Value>)) -> Vec<u8> {
     let mut doc: Value = serde_json::from_slice(input).unwrap();
     let name = if actual { "render" } else { "observe" };
@@ -329,6 +345,8 @@ fn check_lowered_fragment(
         text_views: Default::default(),
         option_drops: Default::default(),
         fresh_records: Default::default(),
+        option_call_moves: Default::default(),
+        option_source_locals: Default::default(),
         records: &records,
         calls: &Default::default(),
         locals: BTreeMap::from_iter(body.locals.locals.iter().map(|l| (l.index, c::Type::Unit))),

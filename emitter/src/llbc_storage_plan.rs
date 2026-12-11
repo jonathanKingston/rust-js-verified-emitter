@@ -10,6 +10,8 @@ mod fresh_arm;
 mod hosted_text_suffix;
 mod owner_liveness;
 mod readonly_flow;
+mod readonly_loop_effects;
+mod readonly_option_loop;
 mod reservation;
 pub(crate) mod split;
 mod transfer;
@@ -90,6 +92,7 @@ pub struct FunctionPlan {
     fresh_host_records: Vec<fresh_host_records::Witness>,
     record_value_result: bool,
     readonly_loops: BTreeSet<usize>,
+    pub(crate) readonly_payloads: BTreeSet<l::Id>,
     value_calls: BTreeSet<l::Id>,
     capacity_call_loans: BTreeMap<usize, Vec<CapacityCallLoan>>,
 }
@@ -126,6 +129,7 @@ impl FunctionPlan {
             fresh_host_records: vec![],
             record_value_result: false,
             readonly_loops: BTreeSet::new(),
+            readonly_payloads: BTreeSet::new(),
             value_calls: BTreeSet::new(),
             capacity_call_loans: BTreeMap::new(),
         }
@@ -895,7 +899,15 @@ fn inspect(
                     {
                         return Err("borrow requires initialized owned local".into());
                     }
-                    plan.storage_locals.insert(src.local);
+                    if plan.readonly_payloads.contains(&src.local) {
+                        if access != Access::Shared || !src.fields.is_empty() {
+                            return Err(
+                                "owned Option payload admits only its checked shared loan".into()
+                            );
+                        }
+                    } else {
+                        plan.storage_locals.insert(src.local);
+                    }
                 }
                 if two_phase {
                     pending = Some(dst.local);
@@ -941,6 +953,26 @@ fn inspect(
                     }
                 }
                 let actual = match r {
+                    l::Rvalue::Use(l::Operand::Move(source), mode)
+                        if scope.field_types.hosted
+                            && matches!(dst.shape, Shape::OptionalRecord(_)) =>
+                    {
+                        let value = place(source, scope, layouts)?;
+                        if pending.is_some()
+                            || mode != "Yes"
+                            || dst.dereference
+                            || !dst.fields.is_empty()
+                            || value.dereference
+                            || !value.fields.is_empty()
+                            || dst.local == value.local
+                            || value.shape != dst.shape
+                            || initialized.contains(&dst.local)
+                            || !initialized.remove(&value.local)
+                        {
+                            return Err("private Option move requires a live source and a vacant nominal local".into());
+                        }
+                        value.shape
+                    }
                     l::Rvalue::Use(l::Operand::Move(source), mode)
                         if scope.offset != 0
                             && matches!(dest.kind, l::PlaceKind::Local(0))
@@ -1219,6 +1251,27 @@ fn inspect(
                         })
                         && matches!(result, Shape::U32 | Shape::Bool | Shape::Unit)
                 });
+                let optional_call = d.item_meta.is_local
+                    && !d.item_meta.is_extern
+                    && d.src == "Normal"
+                    && hosted_signature.as_ref().is_some_and(|(inputs, result)| {
+                        inputs
+                            .iter()
+                            .any(|shape| matches!(shape, Shape::OptionalRecord(_)))
+                            && inputs.iter().all(|shape| {
+                                matches!(
+                                    shape,
+                                    Shape::OptionalRecord(_)
+                                        | Shape::U32
+                                        | Shape::Bool
+                                        | Shape::Unit
+                                )
+                            })
+                            && matches!(
+                                result,
+                                Shape::U32 | Shape::Bool | Shape::Unit | Shape::OptionalRecord(_)
+                            )
+                    });
                 let leaf = scope
                     .field_types
                     .readonly_hosts
@@ -1249,6 +1302,7 @@ fn inspect(
                     || captures_option
                     || witnessed_text_setter
                     || readonly_product
+                    || optional_call
                 {
                     hosted_signature.ok_or("call requires a checked hosted signature")?
                 } else {
@@ -1268,6 +1322,7 @@ fn inspect(
                             q.shape,
                             Shape::Reference { .. } | Shape::SharedOptionalU32(_)
                         ) || enum_only && matches!(q.shape, Shape::Enum(_))
+                            || optional_call && matches!(q.shape, Shape::OptionalRecord(_))
                         {
                             if q.dereference
                                 || !q.fields.is_empty()
@@ -1288,7 +1343,8 @@ fn inspect(
                 let owned_result =
                     ((text_only || readonly_host || fresh_producer || readonly_product)
                         && matches!(destination.shape, Shape::Record(_)))
-                        || (readonly_host && matches!(destination.shape, Shape::OptionalRecord(_)));
+                        || ((readonly_host || optional_call)
+                            && matches!(destination.shape, Shape::OptionalRecord(_)));
                 if destination.dereference
                     || !destination.fields.is_empty()
                     || !(matches!(destination.shape, Shape::U32 | Shape::Bool | Shape::Unit)
@@ -1451,7 +1507,40 @@ fn inspect(
                 if pending.is_some() || !references.is_empty() {
                     return Err("private readonly loop cannot cross a live loan".into());
                 }
-                readonly_flow::local_loop(body, scope, &initialized)?;
+                let effects = scope
+                    .field_types
+                    .context
+                    .and_then(|records| records.private_field_observations.get(&plan.declaration))
+                    .filter(|witness| witness.field.traversal == position)
+                    .map(|witness| {
+                        readonly_loop_effects::check(
+                            scope,
+                            layouts,
+                            decls,
+                            body,
+                            &initialized,
+                            witness,
+                        )
+                    })
+                    .transpose()?;
+                if effects.is_none()
+                    && readonly_option_loop::check(body, scope, layouts, decls, plan, &initialized)?
+                {
+                    plan.readonly_loops.insert(position);
+                    continue;
+                }
+                readonly_flow::local_loop(body, scope, &initialized, effects.as_ref()).map_err(
+                    |error| {
+                        format!(
+                            "{error} in declaration {} at loop {position}",
+                            plan.declaration
+                        )
+                    },
+                )?;
+                if let Some(effects) = effects {
+                    plan.callees.insert(effects.callee);
+                    plan.storage_locals.extend(effects.storage);
+                }
                 plan.readonly_loops.insert(position);
             }
             l::StatementKind::Return => {

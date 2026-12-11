@@ -7,7 +7,7 @@ pub(crate) mod host_calls;
 pub(crate) mod literal_panic;
 mod moved_vectors;
 pub(crate) mod optional_drops;
-mod optional_records;
+pub(crate) mod optional_records;
 pub(crate) mod owned_text;
 pub(crate) mod promoted_str;
 pub(crate) mod readonly_host_leaf;
@@ -71,6 +71,7 @@ pub(crate) struct RecordContext<'source> {
     // observation's private dense input and length premise.
     pub private_vec_observations:
         BTreeMap<l::Id, vectors::bounded_map::observations::Observations<'source>>,
+    pub private_field_observations: BTreeMap<l::Id, vectors::private_observation::Witness<'source>>,
     pub enums: fieldless_enums::Enums,
     pub option_declaration: Option<&'source l::TypeDeclaration>,
     pub option_drops: optional_drops::Intrinsics,
@@ -88,6 +89,26 @@ pub(crate) struct RecordContext<'source> {
     pub promoted_globals: BTreeMap<l::Id, &'source l::GlobalDeclaration>,
 }
 impl RecordContext<'_> {
+    pub(crate) fn private_vectors<'body>(
+        &self,
+        declaration: &l::Declaration,
+        body: &'body l::StructuredBody,
+    ) -> Result<vectors::bounded_map::observations::Bound<'body>> {
+        if let Some(witness) = self.private_field_observations.get(&declaration.def_id) {
+            if self.wire_scope {
+                return Err("private Vec field observations refuse wire functions".into());
+            }
+            return witness.bind(body, &declaration.body);
+        }
+        if let Some(witness) = self.private_vec_observations.get(&declaration.def_id) {
+            if self.wire_scope || self.shared_profile != Some(witness.pointer_width()) {
+                return Err("private Vec observations require the checked pointer profile".into());
+            }
+            return witness.bind(body, &declaration.body);
+        }
+        Ok(Default::default())
+    }
+
     pub fn adt(&self, adt: &l::Adt) -> Result<c::RecordId> {
         if adt.builtin.is_some() || adt.generics.values().any(|v| !v.is_empty()) {
             return Err("record requires a nongeneric named type".into());
@@ -345,18 +366,12 @@ pub(crate) fn lower_raw(
                 .then_some(index + 1)
         })
         .collect();
-    let private_vectors = if let Some(checked) = records.private_vec_observations.get(&decl.def_id)
+    let private_vectors = records.private_vectors(decl, &body)?;
+    if (private_vectors.input.is_some() || private_vectors.owned_input.is_some())
+        && storage_plan.is_none()
     {
-        if storage_plan.is_none()
-            || records.shared_profile != Some(checked.pointer_width())
-            || records.wire_scope
-        {
-            return Err("private Vec observations require planned private storage".into());
-        }
-        checked.bind(&body, &decl.body)?
-    } else {
-        Default::default()
-    };
+        return Err("private Vec observations require planned private storage".into());
+    }
     if let Some(site) = &private_vectors.append {
         vector_appends.bind_direct(site)?;
     }
@@ -372,6 +387,7 @@ pub(crate) fn lower_raw(
     } else {
         optional_drops::Plan::build(&body, &decl.body, records, storage_plan)?
     };
+    option_drops.bind_private_observations(&vector_loans.private);
     option_drops.bind_fresh_record(&fresh_records);
     let text_views = if let Some(loan) = vector_loans.private.text_loan {
         owned_text::view::Plan::bounded_traversal(loan)

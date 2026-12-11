@@ -66,12 +66,14 @@ pub(super) fn local_loop(
     body: &l::Block,
     scope: &Scope<'_>,
     initialized: &std::collections::BTreeSet<l::Id>,
+    effects: Option<&super::readonly_loop_effects::Effects>,
 ) -> super::Result<()> {
     fn check(
         body: &l::Block,
         scope: &Scope<'_>,
         initialized: &std::collections::BTreeSet<l::Id>,
         depth: usize,
+        effects: Option<&super::readonly_loop_effects::Effects>,
     ) -> super::Result<()> {
         let scalar = |id| {
             matches!(
@@ -79,10 +81,26 @@ pub(super) fn local_loop(
                 Some(Shape::Bool | Shape::U32 | Shape::Usize)
             )
         };
-        for statement in &body.statements {
+        let option = |id| matches!(scope.locals.get(&id), Some(Shape::OptionalRecord(_)));
+        for (position, statement) in body.statements.iter().enumerate() {
+            if effects.is_some_and(|effects| effects.statements.contains(&position)) {
+                continue;
+            }
             match &statement.kind {
                 l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id)
-                    if scalar(*id) && !initialized.contains(id) => {}
+                    if !initialized.contains(id)
+                        && (scalar(*id)
+                            || option(*id)
+                            || effects.is_some_and(|effects| effects.locals.contains(id))) => {}
+                l::StatementKind::Assign(
+                    target,
+                    l::Rvalue::Use(l::Operand::Move(source), mode),
+                ) if effects.is_some()
+                    && mode == "Yes"
+                    && matches!((&target.kind, &source.kind),
+                            (l::PlaceKind::Local(to), l::PlaceKind::Local(from))
+                                if to != from && option(*to) && scope.locals.get(to) == scope.locals.get(from)) =>
+                    {}
                 l::StatementKind::Assign(target, value)
                     if matches!(target.kind, l::PlaceKind::Local(id) if scalar(id))
                         && matches!(
@@ -119,14 +137,14 @@ pub(super) fn local_loop(
                         }
                     }
                     for arm in &switch.branches {
-                        check(arm, scope, initialized, depth)?;
+                        check(arm, scope, initialized, depth, None)?;
                     }
                 }
-                l::StatementKind::Loop(inner) => check(inner, scope, initialized, depth + 1)?,
+                l::StatementKind::Loop(inner) => check(inner, scope, initialized, depth + 1, None)?,
                 _ => return Err("private storage loop has an unchecked lifetime or effect".into()),
             }
         }
         Ok(())
     }
-    check(body, scope, initialized, 1)
+    check(body, scope, initialized, 1, effects)
 }

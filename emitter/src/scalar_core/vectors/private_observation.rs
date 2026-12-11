@@ -911,6 +911,10 @@ pub(super) struct Binding<'body> {
 }
 
 impl Witness<'_> {
+    pub(crate) fn uses(&self, local: l::Id) -> usize {
+        local_place_occurrences(self.raw, local)
+    }
+
     /// Bind only the typed decode of the same original body.
     pub(crate) fn bind<'body>(
         &self,

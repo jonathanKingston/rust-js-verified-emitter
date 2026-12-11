@@ -1,4 +1,5 @@
 //! Closed LLBC dependency discovery; the legacy single-function CLI stays separate.
+mod private_vector_domain;
 mod record_traits;
 #[cfg(test)]
 mod wire_cleanup_fixture;
@@ -200,7 +201,7 @@ pub(crate) fn lower_hosted(
             .then_some((id, witness))
         })
         .collect();
-    if !owned_consumers.is_empty() {
+    if wire || !owned_consumers.is_empty() {
         // Storage planning needs each selected arm's exact source witness
         // before it walks the private source call graph.
         let mut todo = order.clone();
@@ -219,14 +220,22 @@ pub(crate) fn lower_hosted(
             else {
                 continue;
             };
-            let sites =
-                fresh_record::sites::discover(source, declaration, &owned_consumers, &records)?;
-            records.fresh_host_records.insert(id, sites);
+            if !owned_consumers.is_empty() {
+                let sites =
+                    fresh_record::sites::discover(source, declaration, &owned_consumers, &records)?;
+                records.fresh_host_records.insert(id, sites);
+            }
             let Ok(l::Body::Structured(body)) =
                 serde_json::from_value::<l::Body>(declaration.body.clone())
             else {
                 continue;
             };
+            if wire
+                && let Some(witness) =
+                    private_vector_domain::discover(source, declaration, &body, &records)?
+            {
+                records.private_field_observations.insert(id, witness);
+            }
             let mut calls = vec![];
             call_sites(&body.body, &mut calls);
             todo.extend(calls.into_iter().map(|call| {
@@ -288,7 +297,7 @@ pub(crate) fn lower_hosted(
     }
     if !storage_roots.is_empty() {
         let planner_roots = if wire { &storage_roots } else { &order };
-        let plan = if mixed.is_empty() {
+        let plan = if mixed.is_empty() && records.private_field_observations.is_empty() {
             crate::llbc_storage_plan::analyze_for_lowering(source, planner_roots)?
         } else {
             crate::llbc_storage_plan::analyze_for_lowering_with_suffixes(
@@ -304,6 +313,23 @@ pub(crate) fn lower_hosted(
             .into_iter()
             .map(|p| (p.declaration, p))
             .collect();
+        for (id, witness) in &records.private_field_observations {
+            if records.storage_plans.contains_key(id)
+                && !records
+                    .storage_plans
+                    .get(&witness.consumer.callee)
+                    .is_some_and(|plan| {
+                        matches!(plan.parameters.get(witness.consumer.argument),
+                        Some(crate::llbc_storage_plan::Shape::Reference {
+                            record, access: crate::llbc_storage_plan::Access::Shared, ..
+                        }) if *record == witness.consumer.element)
+                    })
+            {
+                return Err(
+                    "private Vec observation requires its checked readonly consumer plan".into(),
+                );
+            }
+        }
         let unwind_records = records
             .storage_plans
             .values()
@@ -378,12 +404,18 @@ pub(crate) fn lower_hosted(
             &declaration.body,
             &records.fresh_host_records[&declaration.def_id],
         )?;
-        let mut option_drops = optional_drops::Plan::build(
-            &body,
-            &declaration.body,
-            &records,
-            records.storage_plans.get(&declaration.def_id),
-        )?;
+        let private_vectors = records.private_vectors(declaration, &body)?;
+        let mut option_drops = if private_vectors.append.is_some() {
+            optional_drops::Plan::bounded_traversal(&private_vectors)
+        } else {
+            optional_drops::Plan::build(
+                &body,
+                &declaration.body,
+                &records,
+                records.storage_plans.get(&declaration.def_id),
+            )?
+        };
+        option_drops.bind_private_observations(&private_vectors);
         option_drops.bind_fresh_record(&fresh_records);
         records.literal_panic = crate::scalar_core::literal_panic::Plan::build(
             &body,
@@ -394,11 +426,26 @@ pub(crate) fn lower_hosted(
         )?;
         literal_panic_plans.insert(declaration.def_id, records.literal_panic.clone());
         let storage = records.storage_plans.get(&declaration.def_id);
-        let appends = vector_appends::Sites::bind(&body.body, storage)?;
+        let mut appends = vector_appends::Sites::bind(&body.body, storage)?;
+        if let Some(site) = &private_vectors.append {
+            appends.bind_direct(site)?;
+        }
         let option_captures =
             readonly_option::Captures::bind(&body.body, &declaration.body, storage)?;
         let planned = storage.is_some();
-        let wire_index = vectors::index::Plan::build(&body, &declaration.body, &records)?;
+        let wire_index = if private_vectors.input.is_some() || private_vectors.owned_input.is_some()
+        {
+            vectors::length::Plan::build_with_private(
+                &body,
+                &declaration.body,
+                &records,
+                &appends,
+                private_vectors,
+            )?
+            .index
+        } else {
+            vectors::index::Plan::build(&body, &declaration.body, &records)?
+        };
         if wire
             && let Some(contract) =
                 owned_text::host_window::Contract::discover(source, &body, &records)?
@@ -557,9 +604,18 @@ pub(crate) fn lower_hosted(
             return Err("expected structured body".into());
         };
         let plan = byte_slices::Plan::build(&body, &declaration.body, &records.byte_intrinsics)?;
-        let appends = vector_appends::Sites::bind(&body.body, records.storage_plans.get(id))?;
-        let vector_loans =
-            vectors::length::Plan::build(&body, &declaration.body, &records, &appends)?;
+        let private_vectors = records.private_vectors(declaration, &body)?;
+        let mut appends = vector_appends::Sites::bind(&body.body, records.storage_plans.get(id))?;
+        if let Some(site) = &private_vectors.append {
+            appends.bind_direct(site)?;
+        }
+        let vector_loans = vectors::length::Plan::build_with_private(
+            &body,
+            &declaration.body,
+            &records,
+            &appends,
+            private_vectors,
+        )?;
         let text_views = if let Some(contract) = records.hosted_text.get(id) {
             contract
                 .verify_body(&body, &declaration.body, &records, &vector_loans.index)?
@@ -819,6 +875,11 @@ pub(crate) fn lower_hosted(
             lower_raw(declarations[id], &calls, &records)
         })
         .collect::<Result<Vec<_>>>()?;
+    if !records.private_vec_observations.is_empty()
+        || !records.private_field_observations.is_empty()
+    {
+        private_vector_domain::check(&functions, roots.len(), &capabilities)?;
+    }
     let program = Program {
         functions,
         records: records.layouts,

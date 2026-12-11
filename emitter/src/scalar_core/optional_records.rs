@@ -230,14 +230,14 @@ fn binding_refusal(copy_u32: bool) -> &'static str {
     }
 }
 
-pub(super) struct SomeBinding<'a> {
+pub(crate) struct SomeBinding<'a> {
     pub destination: l::Id,
     pub target: &'a l::Place,
     pub payload: &'a l::Place,
     pub rest: &'a [l::Statement],
 }
 
-pub(super) fn some_binding<'a>(
+pub(crate) fn some_binding<'a>(
     block: &'a l::Block,
     option_local: l::Id,
     adt: &l::Adt,
@@ -293,7 +293,7 @@ fn payload_binding<'a>(
     })
 }
 
-pub(super) fn optional_arms(switch: &l::Switch, adt: &l::Adt) -> Result<(usize, usize)> {
+pub(crate) fn optional_arms(switch: &l::Switch, adt: &l::Adt) -> Result<(usize, usize)> {
     if switch.branches.len() != 2
         || switch.data.fallback.is_some()
         || switch.data.branches.len() != 2

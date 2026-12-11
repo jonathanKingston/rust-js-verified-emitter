@@ -355,6 +355,36 @@ impl Lower<'_> {
         env: &Env,
         out: &mut Vec<c::Instruction>,
     ) -> Result<(c::ValueId, c::Type)> {
+        if let l::PlaceKind::Local(local) = borrow.place.kind
+            && self
+                .storage_plan
+                .is_some_and(|plan| plan.readonly_payloads.contains(&local))
+        {
+            crate::llbc_storage_plan::validate_unit_metadata(borrow)?;
+            if !matches!(borrow.kind, l::BorrowKind::Shared) {
+                return Err("owned Option payload requires a checked shared loan".into());
+            }
+            let (value, ty) = self.read_place(&borrow.place, env, out)?;
+            let c::Type::Record(record) = ty else {
+                return Err("owned Option payload requires its nominal record".into());
+            };
+            let reference = c::Type::RecordRef {
+                record,
+                access: c::RecordAccess::ReadOnly,
+            };
+            let result = if self.type_only {
+                self.fresh()
+            } else {
+                self.push(
+                    c::Operation::RecordAllocate {
+                        value,
+                        access: c::RecordAccess::ReadOnly,
+                    },
+                    out,
+                )
+            };
+            return Ok((result, reference));
+        }
         if self.type_only {
             return self.storage_type_borrow(borrow);
         }

@@ -233,19 +233,23 @@ impl Plan {
     pub(crate) fn bounded_traversal(
         bound: &super::vectors::bounded_map::observations::Bound<'_>,
     ) -> Self {
-        Self {
-            calls: bound
-                .quiet_calls
-                .iter()
-                .map(|&call| ptr::from_ref(call))
-                .collect(),
-            drops: bound
+        let mut plan = Self::default();
+        plan.bind_private_observations(bound);
+        plan
+    }
+
+    pub(crate) fn bind_private_observations(
+        &mut self,
+        bound: &super::vectors::bounded_map::observations::Bound<'_>,
+    ) {
+        self.calls
+            .extend(bound.quiet_calls.iter().map(|&call| ptr::from_ref(call)));
+        self.drops.extend(
+            bound
                 .vacated_drops
                 .iter()
-                .map(|&statement| ptr::from_ref(statement))
-                .collect(),
-            host_text_targets: BTreeMap::new(),
-        }
+                .map(|&statement| ptr::from_ref(statement)),
+        );
     }
 
     pub(crate) fn bind_host_text(

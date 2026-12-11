@@ -47,6 +47,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/CoreVectorEmpty.lean
     lean -DwarningAsError=true --root=proof proof/CoreVectorLength.lean
     lean -DwarningAsError=true --root=proof proof/CoreVectorIndex.lean
+    lean -DwarningAsError=true --root=proof proof/CorePrivateVectorDomain.lean
     lean -DwarningAsError=true --root=proof proof/LlbcBoundedVecTraversal.lean
     lean -DwarningAsError=true --root=proof proof/CoreVectorAppend.lean
     lean -DwarningAsError=true --root=proof proof/LlbcProjectedVectorAppend.lean
@@ -405,8 +406,22 @@ time (
     LLBC_BOUNDED_VEC_FIXTURE="$bounded_fixture" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
             --lib fresh_traversal_roles -- --ignored
+    render_vector_fixture="$staged/private-render-vector"
+    mkdir "$render_vector_fixture"
+    for profile in host wasm32; do
+        observe_target=()
+        if [[ "$profile" == wasm32 ]]; then observe_target+=(--target=wasm32-unknown-unknown); fi
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$render_vector_fixture/$profile.llbc" \
+            -- --crate-name=owned_vector_observation --crate-type=lib --edition=2024 \
+            -C overflow-checks=on "${observe_target[@]}" tools/llbc_private_vector_observation_fixture.rs
+    done
+    LLBC_RENDER_VECTOR_FIXTURE="$render_vector_fixture" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib fresh_local_vector_observer_binds_private_roles -- --ignored
     readonly_fixture="$staged/readonly-host-leaf-fixture"
     mkdir "$readonly_fixture"
+    rustc --edition=2024 -C overflow-checks=on tools/llbc_readonly_optional_caller_native.rs \
+        -o "$readonly_fixture/optional-caller-native"
     for profile in host wasm32; do
         leaf_target=()
         if [[ "$profile" == wasm32 ]]; then
@@ -420,7 +435,7 @@ time (
             -C overflow-checks=on "${leaf_target[@]}" tools/llbc_readonly_optional_caller_fixture.rs
         node tools/verify_llbc_readonly_optional_caller.mjs "$app/target/emitter/debug/scalar-unit-emit" \
             "$readonly_fixture/caller-$profile.llbc" "$readonly_fixture" \
-            "$app/node_modules/typescript/bin/tsc"
+            "$app/node_modules/typescript/bin/tsc" "$readonly_fixture/optional-caller-native"
     done
     LLBC_READONLY_LEAF_FIXTURE="$readonly_fixture" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \

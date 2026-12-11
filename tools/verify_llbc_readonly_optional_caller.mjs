@@ -5,8 +5,8 @@ import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {requireLeanRejection, requireProcessSuccess} from './lean_rejection.mjs';
 
-const [emitter, source, stage, tsc] = process.argv.slice(2);
-assert(tsc, 'expected EMITTER INPUT.llbc STAGE TSC');
+const [emitter, source, stage, tsc, native] = process.argv.slice(2);
+assert(native, 'expected EMITTER INPUT.llbc STAGE TSC NATIVE');
 const out = mkdtempSync(join(stage, 'readonly-optional-caller-'));
 const artifact = name => join(out, name);
 writeFileSync(artifact('manifest.json'), JSON.stringify({
@@ -15,14 +15,22 @@ writeFileSync(artifact('manifest.json'), JSON.stringify({
     boundary: 'checked_rust_scalars',
 }));
 writeFileSync(artifact('bindings.json'), JSON.stringify({
-    imports: {open_input: ['./host.mjs', 'open_input'], lookup: ['./host.mjs', 'lookup']},
-    host_signatures: {open_input: [['text'], '?{first:u32}'], lookup: [['u32'], 'u32']},
+    imports: {
+        open_input: ['./host.mjs', 'open_input'], lookup: ['./host.mjs', 'lookup'],
+        successor: ['./host.mjs', 'successor'], detach: ['./host.mjs', 'detach'],
+    },
+    host_signatures: {
+        open_input: [['text'], '?{first:u32}'], lookup: [['u32'], 'u32'],
+        successor: [['u32'], 'u32'], detach: [['u32'], 'unit'],
+    },
 }));
 writeFileSync(artifact('host.mjs'), [
     'let active;',
     'export function install(callback) { active = callback; }',
     'export function open_input(key) { return active.open(key); }',
     'export function lookup(input) { return active.lookup(input); }',
+    'export function successor(input) { return active.successor(input); }',
+    'export function detach(input) { return active.detach(input); }',
 ].join('\n'));
 
 function emit(name, input = source) {
@@ -44,10 +52,17 @@ requireProcessSuccess(spawnSync(process.execPath, [tsc, '--strict', '--noEmit',
 
 const {observe} = await import(pathToFileURL(artifact('output.mjs')));
 const {install} = await import(pathToFileURL(artifact('host.mjs')));
-for (const [input, result] of [[null, 0], [42, 17], [0, 0xffffffff], [0xffffffff, null]]) {
+for (const [input, result, failureAt = ''] of [
+    [null, 0], [42, 17], [0, 0xffffffff], [0xffffffff, 0, 'lookup'], [5, 17, 'detach'],
+]) {
     const trace = [];
-    const failure = new TypeError('original lookup failure');
+    const failure = new TypeError('original host failure');
     const expected = input ?? 71;
+    const oracle = spawnSync(native, [String(input ?? 'none'), String(result), failureAt],
+        {encoding: 'utf8', timeout: 30000});
+    requireProcessSuccess(oracle, 'native optional readonly cleanup');
+    const [nativeResult, nativeTrace] = oracle.stdout.trimEnd().split('\n');
+    assert.equal(nativeResult, failureAt ? 'error' : String(expected));
     install({
         open(key) {
             trace.push(['open', key]);
@@ -55,13 +70,24 @@ for (const [input, result] of [[null, 0], [42, 17], [0, 0xffffffff], [0xffffffff
         },
         lookup(handle) {
             trace.push(['lookup', handle]);
-            if (result === null) throw failure;
+            if (failureAt === 'lookup') throw failure;
             return result;
         },
+        successor(handle) {
+            trace.push(['next', handle]);
+            return handle === 17 ? 23 : 0;
+        },
+        detach(handle) {
+            trace.push(['detach', handle]);
+            if (failureAt === 'detach') throw failure;
+        },
     });
-    if (result === null) assert.throws(observe, error => error === failure);
+    if (failureAt) assert.throws(observe, error => error === failure);
     else assert.equal(observe(), expected);
-    assert.deepEqual(trace, [['open', 'fixture'], ['lookup', expected]]);
+    const rows = result === 17 ? (failureAt ? [17] : [17, 23]) : result === 0 ? [] : [result];
+    assert.deepEqual(trace, [['open', 'fixture'], ['lookup', expected],
+        ...rows.flatMap(row => [['next', row], ['detach', row]])]);
+    assert.equal(trace.map(event => event.join(':')).join(','), nativeTrace);
 }
 
 const changed = JSON.parse(readFileSync(source, 'utf8'));
@@ -73,4 +99,4 @@ writeFileSync(artifact('wrong-region.llbc'), JSON.stringify(changed));
 requireLeanRejection(emit('wrong-region', artifact('wrong-region.llbc')),
     'forged readonly receiver activation', 'storage call region instantiation mismatch');
 assert(!existsSync(artifact('wrong-region.mjs')) && !existsSync(artifact('wrong-region.d.mts')));
-console.log('LLBC optional caller: four generated outcomes, exact repeat bytes and paired region refusal');
+console.log('LLBC optional caller: five native and generated outcomes, exact repeat bytes and paired region refusal');
