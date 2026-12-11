@@ -283,11 +283,11 @@ try {
     const flag = dom.dom_create("div");
     dom.dom_append(root, flag);
     const nativeFlag = fixture.lastElementChild;
-    equal(dom.dom_has_attribute(flag, "data-🦀"), false);
-    equal(dom.dom_get_attribute(flag, "data-🦀"), null);
-    dom.dom_attribute(flag, "data-🦀", "雪");
-    equal(dom.dom_has_attribute(flag, "data-🦀"), true);
-    equal(dom.dom_get_attribute(flag, "data-🦀").value, "雪");
+    equal(dom.dom_has_attribute(flag, "data-雪"), false);
+    equal(dom.dom_get_attribute(flag, "data-雪"), null);
+    dom.dom_attribute(flag, "data-雪", "雪");
+    equal(dom.dom_has_attribute(flag, "data-雪"), true);
+    equal(dom.dom_get_attribute(flag, "data-雪").value, "雪");
     dom.dom_attribute(flag, "data-empty", "");
     equal(dom.dom_get_attribute(flag, "data-empty").value, "");
     equal(dom.dom_tag_name(flag), "DIV");
@@ -296,8 +296,8 @@ try {
     equal(dom.dom_contains(root, flag), true);
     equal(dom.dom_contains(flag, flag), true);
     equal(dom.dom_contains(flag, root), false);
-    ok(dom.dom_remove_attribute(flag, "data-🦀"));
-    equal(nativeFlag.hasAttribute("data-🦀"), false);
+    ok(dom.dom_remove_attribute(flag, "data-雪"));
+    equal(nativeFlag.hasAttribute("data-雪"), false);
     ok(dom.dom_remove_attribute(flag, "absent"));
     equal(ok(dom.dom_toggle_attribute(flag, "open")), true);
     equal(nativeFlag.getAttribute("open"), "");
