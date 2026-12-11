@@ -110,7 +110,7 @@ fn argument_type(arg: Arg, binding: &Binding) -> Result<Value<'static>, String> 
         Arg::Forward(i) => match binding.params[i].1 {
             Rust::Str | Rust::StaticStr | Rust::String => Ok(Value::Text),
             Rust::Bool => Ok(Value::Bool),
-            Rust::U32 => Ok(Value::U32),
+            Rust::U32 => Ok(Value::UnsignedLong),
             Rust::ElementRef => Ok(Value::Object("Node")),
             _ => Err("argument needs an explicit native projection".into()),
         },
@@ -304,7 +304,7 @@ fn result_type(ty: Rust) -> Result<Value<'static>, String> {
     match ty {
         Rust::Unit => Ok(Value::Unit),
         Rust::Bool => Ok(Value::Bool),
-        Rust::U32 => Ok(Value::U32),
+        Rust::U32 => Ok(Value::UnsignedLong),
         Rust::String => Ok(Value::Text),
         Rust::MaybeString => Ok(optional(Value::Text)),
         Rust::Element => Ok(Value::Object("Element")),

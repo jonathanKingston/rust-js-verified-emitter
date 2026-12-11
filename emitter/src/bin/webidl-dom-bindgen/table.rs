@@ -307,7 +307,7 @@ fn argument_type(value: &Value<'_>) -> Result<Rust, String> {
     match value {
         Value::Text => Ok(Rust::Str),
         Value::Bool => Ok(Rust::Bool),
-        Value::U32 => Ok(Rust::U32),
+        Value::UnsignedLong => Ok(Rust::U32),
         _ => Err(format!(
             "argument {value:?} needs an explicit Rust projection"
         )),
@@ -320,7 +320,7 @@ fn output_type(value: &Value<'_>) -> Result<Rust, String> {
         Value::Text => Ok(Rust::String),
         Value::Optional(inner) if **inner == Value::Text => Ok(Rust::MaybeString),
         Value::Bool => Ok(Rust::Bool),
-        Value::U32 => Ok(Rust::U32),
+        Value::UnsignedLong => Ok(Rust::U32),
         Value::Object("Element") => Ok(Rust::Element),
         Value::Object("DOMTokenList") => Ok(Rust::TokenList),
         Value::Object("NodeList") => Ok(Rust::NodeList),
