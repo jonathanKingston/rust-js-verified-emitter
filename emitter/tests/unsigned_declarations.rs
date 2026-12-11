@@ -160,3 +160,33 @@ fn private_storage_results_have_no_public_declaration() {
         }
     }
 }
+
+#[test]
+fn private_array_parameters_and_results_have_no_public_declaration() {
+    for profile in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        for element in [UInt::U8, UInt::U32, UInt::Usize] {
+            let ty = Type::Array { element, length: 0 };
+            let empty = Function {
+                parameters: vec![],
+                result: ty,
+                blocks: vec![Block {
+                    parameters: vec![],
+                    instructions: vec![Instruction {
+                        result: ValueId(0),
+                        operation: Operation::Array {
+                            element,
+                            values: vec![],
+                        },
+                    }],
+                    terminator: Terminator::Return(ValueId(0)),
+                }],
+            };
+            for function in [identity(ty), empty] {
+                assert_eq!(
+                    llbc_emit_js::declarations::emit(&unit(function, profile, vec![])),
+                    Err("array declarations require separate backend admission".into())
+                );
+            }
+        }
+    }
+}
