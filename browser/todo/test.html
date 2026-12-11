@@ -208,10 +208,10 @@ try {
   document.body.append(fixture);
 
   start(() => {
-    const root = dom_query(0, "#idl-fixture");
-    const handle = dom_query(root, "#résumé-🦀");
+    const root = ok(dom_query(0, "#idl-fixture"));
+    const handle = ok(dom_query(root, "#résumé-🦀"));
     equal(handle !== 0, true);
-    equal(dom_query(root, ".new-todo"), 0);
+    equal(ok(dom_query(root, ".new-todo")), 0);
 
     dom_text(handle, "Updated");
     equal(target.textContent, "Updated");
@@ -220,13 +220,10 @@ try {
     equal(target.textContent, text);
     equal(target.childElementCount, 0);
 
-    let syntaxError = false;
-    try {
-      dom_query(root, "[");
-    } catch (error) {
-      syntaxError = error instanceof DOMException && error.name === "SyntaxError";
-    }
-    equal(syntaxError, true);
+    equal(err(dom_query(root, "[")), "SyntaxError");
+    equal(err(dom.dom_create("not a tag")), "InvalidCharacterError");
+    equal(err(dom.dom_attribute(root, "bad name", "x")), "InvalidCharacterError");
+    equal(err(dom.dom_append(root, root)), "HierarchyRequestError");
 
     dom.dom_id(root, 42);
     dom.dom_id(handle, 7);
@@ -235,18 +232,18 @@ try {
     dom.dom_html(handle, "<b>Markup</b>");
     equal(target.firstElementChild.tagName, "B");
 
-    const marker = dom.dom_create("p");
+    const marker = ok(dom.dom_create("p"));
     equal(dom.dom_get_id(marker), 0);
-    dom.dom_append(root, marker);
+    ok(dom.dom_append(root, marker));
     dom.dom_number_text(marker, 4294967295);
     equal(fixture.lastElementChild.textContent, "4294967295");
     dom.dom_remove(marker);
     equal(fixture.children.length, 1);
 
-    const input = dom.dom_create("input");
-    dom.dom_attribute(input, "id", "idl-input");
-    dom.dom_attribute(input, "type", "checkbox");
-    dom.dom_insert_before(root, input, handle);
+    const input = ok(dom.dom_create("input"));
+    ok(dom.dom_attribute(input, "id", "idl-input"));
+    ok(dom.dom_attribute(input, "type", "checkbox"));
+    ok(dom.dom_insert_before(root, input, handle));
     dom.dom_set_value(input, "form 🦀");
     equal(dom_value(dom.dom_first_child(root)), "form 🦀");
     equal(dom.dom_get_id(dom.dom_next_sibling(input)), 7);
@@ -256,16 +253,16 @@ try {
     equal(dom.dom_previous_sibling(input), 0);
     equal(dom.dom_get_id(dom.dom_parent(handle)), 42);
     equal(dom.dom_parent(root) !== 0, true);
-    equal(dom.dom_parent(dom.dom_create("p")), 0);
+    equal(dom.dom_parent(ok(dom.dom_create("p"))), 0);
 
-    const box = dom.dom_create("div");
+    const box = ok(dom.dom_create("div"));
     dom.dom_id(box, 9);
-    dom.dom_append(root, box);
+    ok(dom.dom_append(root, box));
     const nativeBox = fixture.lastElementChild;
-    const first = dom.dom_create("span");
-    const second = dom.dom_create("em");
-    dom.dom_append(box, first);
-    dom.dom_append(box, second);
+    const first = ok(dom.dom_create("span"));
+    const second = ok(dom.dom_create("em"));
+    ok(dom.dom_append(box, first));
+    ok(dom.dom_append(box, second));
     equal(dom.dom_get_id(dom.dom_parent(first)), 9);
     ok(dom.dom_remove_child(box, first));
     equal(nativeBox.firstElementChild.tagName, "EM");
@@ -280,15 +277,15 @@ try {
     ok(dom.dom_remove_child(root, box));
     equal(fixture.children.length, 2);
 
-    const flag = dom.dom_create("div");
-    dom.dom_append(root, flag);
+    const flag = ok(dom.dom_create("div"));
+    ok(dom.dom_append(root, flag));
     const nativeFlag = fixture.lastElementChild;
     equal(dom.dom_has_attribute(flag, "data-雪"), false);
     equal(dom.dom_get_attribute(flag, "data-雪"), null);
-    dom.dom_attribute(flag, "data-雪", "雪");
+    ok(dom.dom_attribute(flag, "data-雪", "雪"));
     equal(dom.dom_has_attribute(flag, "data-雪"), true);
     equal(dom.dom_get_attribute(flag, "data-雪").value, "雪");
-    dom.dom_attribute(flag, "data-empty", "");
+    ok(dom.dom_attribute(flag, "data-empty", ""));
     equal(dom.dom_get_attribute(flag, "data-empty").value, "");
     equal(dom.dom_tag_name(flag), "DIV");
     equal(ok(dom.dom_matches(flag, "div[data-empty]")), true);
@@ -345,16 +342,16 @@ try {
     equal(nativeInput.hidden, true);
     dom.dom_hidden(input, false);
     equal(nativeInput.hidden, false);
-    dom.dom_focus(input);
+    ok(dom.dom_focus(input));
     equal(document.activeElement, nativeInput);
-    equal(dom.dom_hash(), window.location.hash);
+    equal(ok(dom.dom_hash()), window.location.hash);
     equal(dom.dom_text_eq("🦀", "🦀"), true);
     equal(dom.dom_text_eq("🦀", "x"), false);
   }, () => {}, () => {})();
 
   const deliveredActions = [];
   const stopFixture = start(() => ({
-    keyListener: dom_listen(dom_query(0, "#idl-input"), "keydown", 1),
+    keyListener: dom_listen(ok(dom_query(0, "#idl-input")), "keydown", 1),
     windowListener: dom_listen(0, "js-dom-test", 2),
   }), (state, action, event) => {
     deliveredActions.push(action);
@@ -393,10 +390,10 @@ try {
 
   let oldInput;
   start(() => {
-    oldInput = dom_query(0, ".new-todo");
-    equal(dom_query(0, ".absent"), 0);
+    oldInput = ok(dom_query(0, ".new-todo"));
+    equal(ok(dom_query(0, ".absent")), 0);
     try {
-      dom_value(dom_query(0, "#app"));
+      dom_value(ok(dom_query(0, "#app")));
       throw new Error("Expected an input handle rejection");
     } catch (error) {
       equal(error instanceof TypeError, true);
@@ -405,7 +402,7 @@ try {
 
   let staleRejected = false;
   start(() => {
-    dom_query(0, ".new-todo");
+    ok(dom_query(0, ".new-todo"));
     try {
       dom_value(oldInput);
     } catch (error) {
@@ -417,7 +414,7 @@ try {
   let delivered = false;
   try {
     start(() => {
-      dom_listen(dom_query(0, "#app"), "test-mount", 0);
+      dom_listen(ok(dom_query(0, "#app")), "test-mount", 0);
       throw new Error("mount failed");
     }, () => { delivered = true; }, () => {});
   } catch (error) {

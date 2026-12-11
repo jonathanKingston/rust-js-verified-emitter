@@ -91,10 +91,11 @@ types, and accessors from the resolved member. For example, `Element?` gives
 `Option<Element>`, and each writable input property (`checked` or `value`)
 generates a getter and a setter. Compatibility overrides in
 [`policy.rs`](emitter/src/bin/webidl-dom-bindgen/policy.rs) preserve existing Rust
-and ABI names and narrow the native signatures. For example, `set_text(&str)`
-accepts a string for nullable `textContent`, variadic `append` takes one
-`&Element`, and `insert_before` requires a reference element and discards the
-returned node. The policy also defines numeric `data-id` conversion and the
+and ABI names, use web-sys names where the default differs, and narrow the
+native signatures. For example, `set_text_content(&str)` accepts a string for
+nullable `textContent`, variadic `append` becomes `append_with_node_1(&Element)`,
+and `insert_before` requires a reference element and discards the returned
+node. The policy also defines numeric `data-id` conversion and the
 cross-realm event adapters.
 
 Listener generation resolves the `EventTarget.addEventListener` and

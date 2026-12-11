@@ -65,14 +65,19 @@ impl TryFrom<u32> for Action {
 }
 
 fn route(model: &mut Model) {
-    let hash = dom::hash();
-    let value = hash.as_str();
-    let filter = if dom::text_eq(value, "#/active") {
-        Filter::Active
-    } else if dom::text_eq(value, "#/completed") {
-        Filter::Completed
-    } else {
-        Filter::All
+    // An unreadable location shows every task.
+    let filter = match dom::hash() {
+        Ok(hash) => {
+            let value = hash.as_str();
+            if dom::text_eq(value, "#/active") {
+                Filter::Active
+            } else if dom::text_eq(value, "#/completed") {
+                Filter::Completed
+            } else {
+                Filter::All
+            }
+        }
+        Err(_) => Filter::All,
     };
     set_filter(model, filter);
 }
@@ -235,7 +240,7 @@ pub fn mount() -> App {
     route(&mut app.model);
     view::install();
     apply(&app, false);
-    view::required(".new-todo").focus();
+    view::done(view::required(".new-todo").focus());
     let root = view::required(".todoapp");
     app.listeners
         .push(root.listen("submit", Action::Submit.code()));

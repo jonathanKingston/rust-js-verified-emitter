@@ -1,22 +1,39 @@
 use crate::todo::{Filter, Model, Task, view};
-use js_dom::{self as dom, Element};
+use js_dom::{self as dom, DomError, Element};
+
+// The selectors, tags and attribute names in this file are literals, so a
+// DOMException from them is a bug here. Stop with a Rust panic, as a missing
+// element already does.
+fn found(result: Result<Option<Element>, DomError>) -> Option<Element> {
+    match result {
+        Ok(node) => node,
+        Err(_) => panic!("TodoMVC DOM call failed"),
+    }
+}
+
+pub fn done(result: Result<(), DomError>) {
+    match result {
+        Ok(()) => {}
+        Err(_) => panic!("TodoMVC DOM call failed"),
+    }
+}
 
 pub fn required(selector: &str) -> Element {
-    match dom::query(selector) {
+    match found(dom::query_selector(selector)) {
         Some(node) => node,
         None => panic!("Missing TodoMVC element"),
     }
 }
 
 fn child(parent: &Element, selector: &str) -> Element {
-    match parent.query_in(selector) {
+    match found(parent.query_selector(selector)) {
         Some(node) => node,
         None => panic!("Missing TodoMVC child"),
     }
 }
 
 pub fn install() {
-    required("#app").set_markup(r##"
+    required("#app").set_inner_html(r##"
 <section class="todoapp" aria-label="Todo list">
   <header class="header">
     <h1>todos</h1>
@@ -42,9 +59,12 @@ pub fn install() {
 }
 
 fn new_row(id: u32) -> Element {
-    let item = dom::create("li");
+    let item = match dom::create_element("li") {
+        Ok(item) => item,
+        Err(_) => panic!("TodoMVC DOM call failed"),
+    };
     item.set_id(id);
-    item.set_markup(
+    item.set_inner_html(
         r#"
 <div class="view">
   <input class="toggle" type="checkbox">
@@ -69,16 +89,16 @@ fn update_row(item: &Element, task: &Task, editing: bool) {
     } else {
         ""
     };
-    item.set_attribute("class", class);
+    done(item.set_attribute("class", class));
     let title = task.title.as_str();
     let toggle = child(item, ".toggle");
     toggle.set_checked(task.done);
-    toggle.set_attribute("aria-label", title);
-    child(item, "label").set_text(title);
+    done(toggle.set_attribute("aria-label", title));
+    child(item, "label").set_text_content(title);
     if editing {
         let input = child(item, ".edit");
         input.set_value(title);
-        input.focus();
+        done(input.focus());
     }
 }
 
@@ -94,7 +114,7 @@ fn reconcile_row(
         match candidate {
             None => {
                 let row = new_row(task.id);
-                list.append(&row);
+                done(list.append_with_node_1(&row));
                 update_row(&row, task, editing);
                 return None;
             }
@@ -102,10 +122,10 @@ fn reconcile_row(
                 let id = item.id();
                 if id < task.id {
                     candidate = item.next_element_sibling();
-                    item.remove_node();
+                    item.remove();
                 } else if task.id < id {
                     let row = new_row(task.id);
-                    list.insert_before(&row, &item);
+                    done(list.insert_before(&row, &item));
                     update_row(&row, task, editing);
                     return Some(item);
                 } else {
@@ -122,7 +142,7 @@ fn remove_remaining(mut candidate: Option<Element>) {
         match candidate {
             Some(item) => {
                 candidate = item.next_element_sibling();
-                item.remove_node();
+                item.remove();
             }
             None => return,
         }
@@ -132,11 +152,11 @@ fn remove_remaining(mut candidate: Option<Element>) {
 fn select_filter(selector: &str, selected: bool) {
     let link = required(selector);
     if selected {
-        link.set_attribute("class", "selected");
-        link.set_attribute("aria-current", "page");
+        done(link.set_attribute("class", "selected"));
+        done(link.set_attribute("aria-current", "page"));
     } else {
-        link.set_attribute("class", "");
-        link.set_attribute("aria-current", "false");
+        done(link.set_attribute("class", ""));
+        done(link.set_attribute("aria-current", "false"));
     }
 }
 
@@ -167,7 +187,7 @@ pub fn render(model: &Model, editing: &Option<u32>) {
     } else {
         " items left"
     };
-    required(".todo-count span").set_text(suffix);
+    required(".todo-count span").set_text_content(suffix);
     select_filters(page.filter);
 
     let list = required(".todo-list");

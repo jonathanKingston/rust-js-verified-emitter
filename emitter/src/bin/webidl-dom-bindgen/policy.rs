@@ -19,10 +19,11 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         "querySelector",
         Method,
         Overrides {
-            rust_name: Some("query_in"),
+            rust_name: Some("query_selector"),
             abi_name: Some("dom_query"),
-            extra_wrapper: Some(("query", Scope::DefaultRoot)),
+            extra_wrapper: Some(("query_selector", Scope::DefaultRoot)),
             argument_names: &["selector"],
+            throws: true,
             ..DEFAULT
         },
     )?;
@@ -31,9 +32,11 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         "createElement",
         Method,
         Overrides {
-            rust_name: Some("create"),
+            rust_name: Some("create_element"),
+            abi_name: Some("dom_create"),
             argument_names: &["tag"],
             arity: Some(1),
+            throws: true,
             ..DEFAULT
         },
     )?;
@@ -53,7 +56,7 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         "innerHTML",
         Write,
         Overrides {
-            rust_name: Some("set_markup"),
+            rust_name: Some("set_inner_html"),
             abi_name: Some("dom_html"),
             argument_names: &["html"],
             argument_types: &[(0, Rust::StaticStr)],
@@ -65,7 +68,7 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         "textContent",
         Write,
         Overrides {
-            rust_name: Some("set_text"),
+            rust_name: Some("set_text_content"),
             abi_name: Some("dom_text"),
             argument_names: &["text"],
             argument_types: &[(0, Rust::Str)],
@@ -92,10 +95,13 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         "append",
         Method,
         Overrides {
+            rust_name: Some("append_with_node_1"),
+            abi_name: Some("dom_append"),
             receiver_name: Some("parent"),
             argument_names: &["child"],
             argument_types: &[(0, Rust::ElementRef)],
             arity: Some(1),
+            throws: true,
             ..DEFAULT
         },
     )?;
@@ -108,6 +114,7 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
             argument_names: &["child", "next"],
             argument_types: &[(0, Rust::ElementRef), (1, Rust::ElementRef)],
             result: ResultPolicy::IgnoreNode,
+            throws: true,
             ..DEFAULT
         },
     )?;
@@ -200,7 +207,6 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         "remove",
         Method,
         Overrides {
-            rust_name: Some("remove_node"),
             abi_name: Some("dom_remove"),
             ..DEFAULT
         },
@@ -213,6 +219,7 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
             abi_name: Some("dom_attribute"),
             argument_names: &["name"],
             argument_types: &[(1, Rust::Str)],
+            throws: true,
             ..DEFAULT
         },
     )?;
@@ -375,6 +382,7 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         Method,
         Overrides {
             arity: Some(0),
+            throws: true,
             ..DEFAULT
         },
     )?;
@@ -403,7 +411,15 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
             },
         )?;
     }
-    select(WindowLocation, "hash", Read, DEFAULT)?;
+    select(
+        WindowLocation,
+        "hash",
+        Read,
+        Overrides {
+            throws: true,
+            ..DEFAULT
+        },
+    )?;
 
     bindings.push(Binding::new(
         "text_eq",
