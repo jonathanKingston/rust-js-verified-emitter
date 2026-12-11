@@ -1,5 +1,23 @@
 # Aeneas TodoMVC browser root probes
 
+## Original browser application
+
+The opt-in checked assembly emits `mount`, `on_event` and `unmount` in one
+Core/Oxc module from the original pinned TodoMVC source. The JavaScript uses
+the original checked DOM host module. The production browser continues to build
+the current application through the existing emitter.
+[Original source pin](tools/fixtures/original-todo-revision)
+
+The repository verification covers the production application and the pinned
+LLBC application. The retained Aeneas application checks run separately with
+the original extracted Lean and LLBC, the kernel-replayed mount closure, and
+the checked event roles. The mount fixture reads its Rust model from the
+archived original source so the stored certificate can verify its exact bytes.
+[Retained verification driver](tools/verify_aeneas_todo_retained.sh)
+
+The sections below record the intermediate frontend probes and their refusal
+conditions.
+
 The probes reuse the checked `TodoDom` module from the unchanged browser Rust
 extraction, with the pinned Aeneas Lean printer repair at
 `fe27db2b1e1a03cd27c92d279b0c44665d74ef56`. The replay checks the source,

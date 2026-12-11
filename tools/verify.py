@@ -107,8 +107,11 @@ def verify_shared_todo_browser(chrome, no_sandbox, fixture):
     report = json.loads((fixture / "build.json").read_text())
     files = report.get("files", {})
     required = {"dist/todo-dom.mjs", "dist/todo-dom.d.mts", "dist/todo-app.mjs",
-                "dist/dom-checked.mjs", "browser/todo/test.html", "browser/todo/index.html"}
-    if report.get("complete") is not True or not required <= files.keys():
+                "dist/todo-dom-legacy.mjs", "dist/dom-checked.mjs", "browser/todo/test.html",
+                "browser/todo/index.html", "app-abi/fixture.html", "app-abi/subject.html",
+                "app-abi/fixture.mjs", "app-abi/assertions.mjs"}
+    revision = (ROOT / "tools/fixtures/original-todo-revision").read_text().strip()
+    if report.get("complete") is not True or report.get("revision") != revision or not required <= files.keys():
         raise SystemExit(f"Incomplete shared TodoMVC browser fixture at {fixture}")
     for name, expected in files.items():
         path = (fixture / name).resolve()
@@ -125,18 +128,22 @@ def verify_shared_todo_browser(chrome, no_sandbox, fixture):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            url = f"http://127.0.0.1:{server.server_port}/browser/todo/test.html"
             flags = ["--no-sandbox"] if no_sandbox else []
-            subprocess.run(["node", ROOT / "tools/browser_completion.mjs", chrome, url,
-                            "TODO BROWSER PASS", "WAITING", evidence, "--activate-page", *flags],
-                           check=True, timeout=30, stdout=subprocess.DEVNULL)
+            for path, expected, directory in [
+                ("/browser/todo/test.html", "TODO BROWSER PASS", "ordinary"),
+                ("/app-abi/fixture.html", "APP ABI PASS", "abi"),
+            ]:
+                url = f"http://127.0.0.1:{server.server_port}{path}"
+                subprocess.run(["node", ROOT / "tools/browser_completion.mjs", chrome, url,
+                                expected, "WAITING", evidence / directory, "--activate-page", *flags],
+                               check=True, timeout=30, stdout=subprocess.DEVNULL)
         except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
             raise SystemExit(f"Shared TodoMVC browser checks failed; CDP evidence at {evidence}") from error
         finally:
             server.shutdown()
             thread.join()
-    print(f"Chromium passed the existing full TodoMVC browser checks on LLBC/Core/Oxc. "
-          f"CDP evidence at {evidence}", flush=True)
+    print(f"Chromium passed the original TodoMVC browser replay and all 13 ABI comparisons "
+          f"against the existing emitter. CDP evidence at {evidence}", flush=True)
 
 
 def run_llbc_source_stage(bundle, native_env, script, directory, extra=(), inputs=()):
@@ -242,6 +249,16 @@ def verify_bit_ops(bundle, rust_env, temp):
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
          "tools/bit_ops_native.rs", "-o", native], env=rust_env)
     run(["node", "tools/bit_ops.mjs", native, output])
+
+
+@timed("wrapping and checked scalar methods")
+def verify_wrapping_checked(bundle, rust_env, temp):
+    output = emit_fixture("wrapping_checked", bundle, rust_env, temp)
+    native = temp / "wrapping-checked-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/wrapping_checked_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/wrapping_checked.mjs", native, output])
 
 
 @timed("payload enums")
@@ -686,6 +703,7 @@ def verify_all(args):
         verify_branching(bundle, native_env, temp)
         verify_signed_float(bundle, native_env, temp)
         verify_bit_ops(bundle, native_env, temp)
+        verify_wrapping_checked(bundle, native_env, temp)
         verify_payload_enum(bundle, native_env, temp)
         verify_result_try(bundle, native_env, temp)
         verify_generics(bundle, native_env, temp)
@@ -700,7 +718,7 @@ def verify_all(args):
         verify_try_from_enum(bundle, native_env, temp)
         verify_dom_rust_types(native_env, temp)
         verify_todo(bundle, native_env, temp)
-        verify_rejection("unsupported", 'rotate: foreign Rust call "rotate_left"',
+        verify_rejection("unsupported", 'rotate: unsupported integer method "rotate_left"',
                          bundle, native_env, temp)
         verify_rejection("closure_callback",
                          "mount: closures are outside the subset; pass a named fn as a host callback",
