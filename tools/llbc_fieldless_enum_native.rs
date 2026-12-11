@@ -3,7 +3,17 @@
 mod fixture;
 
 fn main() {
-    if std::env::args().nth(1).as_deref() == Some("owned") {
+    let mode = std::env::args().nth(1);
+    if mode.as_deref() == Some("method") {
+        println!(
+            "{} {} {}",
+            fixture::owned_method(0),
+            fixture::owned_method(1),
+            fixture::owned_method(u32::MAX)
+        );
+        return;
+    }
+    if mode.as_deref() == Some("owned") {
         println!(
             "{} {} {}",
             fixture::owned_free(false),

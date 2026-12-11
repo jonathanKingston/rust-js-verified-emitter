@@ -34,6 +34,23 @@ pub enum OwnedAction {
     End = 4_294_967_295,
 }
 
+impl OwnedAction {
+    fn discriminant(self) -> u32 {
+        self as u32
+    }
+}
+
+pub fn owned_method(value: u32) -> u32 {
+    let action = if value == 0 {
+        OwnedAction::Zero
+    } else if value == 1 {
+        OwnedAction::Select
+    } else {
+        OwnedAction::End
+    };
+    action.discriminant()
+}
+
 fn consume(action: OwnedAction) -> u32 {
     action as u32
 }

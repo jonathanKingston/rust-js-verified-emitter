@@ -9,6 +9,7 @@ type Tags = BTreeMap<l::Id, u32>;
 struct Schema {
     tags: Tags,
     copy: bool,
+    owner_crate: Option<String>,
 }
 
 #[derive(Default)]
@@ -72,6 +73,63 @@ impl Enums {
         Ok(self.schema(adt)?.is_some_and(|schema| schema.copy))
     }
 
+    /// Admit an inherent method through the ordinary closed value-call path.
+    /// Both Charon owner identities must agree with the checked nominal layout.
+    pub(crate) fn value_method(&self, declaration: &l::Declaration) -> Result<Option<l::Id>> {
+        let path = declaration.item_meta.name.as_slice();
+        let owner_from_path = match path {
+            [.., l::PathPart::Other(implementation), _] => {
+                implementation.pointer("/Impl/Ty/skip_binder")
+            }
+            _ => None,
+        };
+        let candidate = |ty: &Value| {
+            let id = l::Id::try_from(ty.pointer("/Untagged/Adt/id")?.as_u64()?).ok()?;
+            self.schemas.get(&id).map(|schema| (id, schema))
+        };
+        let Some((id, schema)) = declaration
+            .src
+            .pointer("/InherentImpl/self_ty")
+            .and_then(candidate)
+            .or_else(|| owner_from_path.and_then(candidate))
+        else {
+            return Ok(None);
+        };
+        let schema = schema.as_ref().map_err(String::clone)?;
+        let owner = adt(id);
+        let expected_path = json!({"Impl":{"Ty":{
+            "params":no_generics(),"skip_binder":owner,"kind":"InherentImplBlock"
+        }}});
+        let named = matches!(path, [prefix @ .., l::PathPart::Other(implementation), method]
+            if implementation == &expected_path
+                && !prefix.is_empty()
+                && schema.owner_crate.is_some()
+                && prefix[0].ident() == schema.owner_crate.as_deref()
+                && prefix.iter().all(|part| part.ident().is_some_and(|name| !name.is_empty()))
+                && method.ident().is_some_and(|name| !name.is_empty()));
+        if !named
+            || declaration.src != json!({"InherentImpl":{"self_ty":owner}})
+            || !declaration.item_meta.is_local
+            || declaration.item_meta.is_extern
+            || declaration.item_meta.opacity != "Transparent"
+            || declaration.item_meta.lang_item.is_some()
+            || !declaration.item_meta.diagnostic_item.is_null()
+        {
+            return Err("fieldless inherent method owner metadata mismatch".into());
+        }
+        if serde_json::to_value(&declaration.generics).ok() != Some(no_generics())
+            || declaration.signature
+                != json!({"is_unsafe":false,"abi":"Rust","is_variadic":false,"inputs":[owner],
+                    "output":{"Untagged":{"Scalar":{"Integer":{"Unsigned":"U32"}}}}})
+        {
+            return Err(
+                "fieldless inherent method requires a closed by-value receiver and u32 result"
+                    .into(),
+            );
+        }
+        Ok(Some(id))
+    }
+
     pub(crate) fn select(&mut self, adt: &l::Adt) -> Result<bool> {
         let Some(schema) = self.schema(adt)? else {
             return Ok(false);
@@ -101,6 +159,27 @@ impl Enums {
             .copied()
             .ok_or_else(|| "unknown fieldless enum variant".into())
     }
+}
+
+pub(crate) fn check_value_method_call(call: &l::CallStatement, receiver: l::Id) -> Result<()> {
+    let l::Function::Regular(reference) = &call.call.func;
+    let [l::Operand::Move(place)] = call.call.args.as_slice() else {
+        return Err(
+            "fieldless inherent method call requires one checked local receiver move".into(),
+        );
+    };
+    if !matches!(place.kind, l::PlaceKind::Local(_))
+        || !matches!(place.ty.get(), l::Type::Adt(adt)
+            if adt.id == receiver && adt.builtin.is_none()
+                && serde_json::to_value(&adt.generics).ok() == Some(type_args(json!([]))))
+        || call.call.safety != "Inherit"
+        || serde_json::to_value(&reference.generics).ok() != Some(type_args(json!([])))
+    {
+        return Err(
+            "fieldless inherent method call requires one checked local receiver move".into(),
+        );
+    }
+    Ok(())
 }
 
 fn check(source: &l::Source, declaration: &l::TypeDeclaration) -> Result<Schema> {
@@ -180,7 +259,17 @@ fn check(source: &l::Source, declaration: &l::TypeDeclaration) -> Result<Schema>
     {
         return Err("fieldless enum variant layout mismatch".into());
     }
-    Ok(Schema { tags, copy })
+    let owner_crate = declaration
+        .item_meta
+        .name
+        .first()
+        .and_then(l::PathPart::ident)
+        .map(str::to_owned);
+    Ok(Schema {
+        tags,
+        copy,
+        owner_crate,
+    })
 }
 
 fn standard_trait(source: &l::Source, marker: &str, path: &[&str]) -> Result<Option<l::Id>> {

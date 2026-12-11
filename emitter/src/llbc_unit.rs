@@ -246,10 +246,12 @@ pub(crate) fn lower_hosted(
         let declaration = declarations
             .get(&order[index])
             .ok_or("unknown LLBC callee")?;
+        let value_method = records.enums.value_method(declaration)?;
         if !declaration.item_meta.is_local
             || declaration.item_meta.is_extern
             || (declaration.src != "Normal"
-                && !records.storage_plans.contains_key(&declaration.def_id))
+                && !records.storage_plans.contains_key(&declaration.def_id)
+                && value_method.is_none())
         {
             return Err("scalar Core requires local normal callees".into());
         }
@@ -307,6 +309,11 @@ pub(crate) fn lower_hosted(
                 planned,
                 None,
             )?;
+            if let Some(callee) = declarations.get(&id)
+                && let Some(receiver) = records.enums.value_method(callee)?
+            {
+                fieldless_enums::check_value_method_call(call, receiver)?;
+            }
             if records.wire_scope && records.wire_callees.contains_key(&id) {
                 if ids.get(&id).is_some_and(|known| known.0 <= index) && !wire_users.contains(&id) {
                     return Err("LLBC wire call reached a function already checked as owned".into());

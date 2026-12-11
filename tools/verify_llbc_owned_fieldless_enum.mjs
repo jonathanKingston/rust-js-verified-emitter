@@ -116,3 +116,85 @@ for (const [name, reason, mutate, root] of mutations) {
     refuse(name, reason, path, root);
 }
 console.log(`LLBC owned fieldless enum: three native/Core/Oxc comparisons, strict TypeScript and ${mutations.length + controlRoot.length} exact refusals`);
+
+const methodBindings = config('method', ['owned_method']);
+const methodScript = join(out, 'method.mjs');
+requireProcessSuccess(run(emit, ['llbc', source, methodBindings, methodScript]), 'owned method Oxc');
+const methodModule = await import(pathToFileURL(methodScript));
+const methodInputs = [0, 1, 4294967295];
+const methodOutputs = [0, 8, 4294967295];
+const methodNative = run(native, ['method']);
+requireProcessSuccess(methodNative, 'owned method native');
+assert.equal(methodNative.stdout, methodOutputs.join(' ') + '\n');
+assert.deepEqual(methodInputs.map(input => methodModule.owned_method(input)), methodOutputs);
+const methodCore = run(check, ['llbc', source, methodBindings], methodInputs.map(input => `0 ${input}\n`).join(''));
+requireProcessSuccess(methodCore, 'owned method Core');
+assert.equal(methodCore.stdout, methodOutputs.join('\n') + '\n');
+assert.equal(readFileSync(join(out, 'method.d.mts'), 'utf8'),
+    'export function owned_method(p0: number): number;\n');
+const methodConsumer = join(out, 'method-consumer.mts');
+writeFileSync(methodConsumer, `
+import {owned_method} from './method.mjs';
+const code: number = owned_method(42);
+// @ts-expect-error the public wrapper accepts a number
+owned_method(true);
+// @ts-expect-error the inherent method remains private to the compiled unit
+import {discriminant} from './method.mjs';
+`);
+requireProcessSuccess(run(process.execPath, [tsc, '--strict', '--noEmit', '--target', 'ES2022',
+    '--module', 'NodeNext', methodConsumer]), 'owned method TypeScript');
+refuse('method-root', 'LLBC root must resolve uniquely', source, 'discriminant');
+
+function inspectMethod(document) {
+    const functions = document.translated.fun_decls;
+    const root = functions.find(d => d?.item_meta.name.at(-1)?.Ident?.[0] === 'owned_method');
+    const statement = root.body.Structured.body.statements.find(s => s.kind.Call);
+    const call = statement.kind.Call;
+    const method = functions.find(d => d?.def_id === call.call.func.Regular.kind.Fun);
+    const pathImpl = method.item_meta.name.at(-2).Impl.Ty;
+    assert.equal(pathImpl.kind, 'InherentImplBlock');
+    assert.deepEqual(pathImpl.skip_binder, method.src.InherentImpl.self_ty);
+    assert.deepEqual(call.call.args[0].Move.ty, pathImpl.skip_binder);
+    return {call, method, pathImpl};
+}
+const ownerMismatch = 'fieldless inherent method owner metadata mismatch';
+const shapeMismatch = 'fieldless inherent method requires a closed by-value receiver and u32 result';
+const callMismatch = 'fieldless inherent method call requires one checked local receiver move';
+const methodMutations = [
+    ['wrong-owner', ownerMismatch, ({pathImpl}) => {
+        pathImpl.skip_binder.Untagged.Adt.id = 9999;
+    }],
+    ['wrong-owner-crate', ownerMismatch, ({method}) => {
+        method.item_meta.name[0].Ident[0] = 'foreign';
+    }],
+    ['forged-free-method', ownerMismatch, ({method}) => {
+        method.src = 'Normal';
+    }],
+    ['open-method', shapeMismatch, ({method}) => {
+        delete method.generics.regions;
+    }],
+    ['wrong-signature', shapeMismatch, ({method}) => {
+        method.signature.output.Untagged.Scalar = 'Bool';
+    }],
+    ['receiver-copy', callMismatch, ({call}) => {
+        const [argument] = call.call.args;
+        call.call.args[0] = {Copy: [argument.Move, null]};
+    }],
+    ['missing-call-regions', callMismatch, ({call}) => {
+        delete call.call.func.Regular.generics.regions;
+    }],
+    ['unsafe-method-call', callMismatch, ({call}) => {
+        call.call.safety = 'Unsafe';
+    }],
+    ['method-unwind-return', 'scalar Core refuses call unwind effects', ({call}) => {
+        call.on_unwind.statements.at(-1).kind = 'Return';
+    }],
+];
+for (const [name, reason, mutate] of methodMutations) {
+    const document = structuredClone(original);
+    mutate(inspectMethod(document));
+    const path = join(out, name + '.llbc');
+    writeFileSync(path, JSON.stringify(document));
+    refuse(name, reason, path, 'owned_method');
+}
+console.log(`LLBC fieldless inherent method: three native/Core/Oxc comparisons, strict TypeScript and ${methodMutations.length + 1} exact refusals`);
