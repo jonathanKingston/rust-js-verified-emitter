@@ -5,15 +5,16 @@ import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {requireLeanRejection, requireProcessSuccess} from './lean_rejection.mjs';
 
-const [emitter, reference, source, native, stage] = process.argv.slice(2);
+const [emitter, reference, source, native, stage, root = 'observe_and_update'] = process.argv.slice(2);
+assert(['observe_and_update', 'observe_owned'].includes(root));
 assert(stage, 'expected EMITTER CORE-REFERENCE INPUT.llbc NATIVE STAGE');
 const out = mkdtempSync(join(stage, 'llbc-mixed-storage-'));
 const manifest = join(out, 'unit.json');
 const host = join(out, 'fixture-host.mjs');
 const bindings = join(out, 'bindings.json');
 writeFileSync(manifest, JSON.stringify({
-    roots: ['observe_and_update'],
-    exports: [{name: 'observe_and_update', function: 0}],
+    roots: [root],
+    exports: [{name: root, function: 0}],
     boundary: 'checked_rust_scalars',
 }));
 writeFileSync(bindings, JSON.stringify({
@@ -32,9 +33,9 @@ const emit = (input, output) => run(emitter, [
 ]);
 const output = join(out, 'unit.mjs');
 requireProcessSuccess(emit(source, output), 'mixed storage emission');
-assert.match(readFileSync(join(out, 'unit.d.mts'), 'utf8'),
-    /export function observe_and_update\(p0: number\): number;\n$/);
-const {observe_and_update} = await import(pathToFileURL(output));
+assert(readFileSync(join(out, 'unit.d.mts'), 'utf8').endsWith(
+    `export function ${root}(p0: number): number;\n`));
+const {[root]: observe_and_update} = await import(pathToFileURL(output));
 const {install} = await import(pathToFileURL(host));
 const cases = [
     ['none', 10, 33],
@@ -54,7 +55,7 @@ for (const [saved, delta, expected] of cases) {
     else assert.equal(observe_and_update(delta), expected);
     assert.deepEqual(trace, saved === 'none' ? ['open'] : ['open', 'value']);
     for (const [runner, result] of [
-        ['native', run(native, [saved, String(delta)])],
+        ['native', run(native, [saved, String(delta), root])],
         ['Core', run(reference, [source, manifest, bindings, saved, String(delta)])],
     ]) {
         requireProcessSuccess(result, runner);
@@ -70,7 +71,7 @@ assert.equal(observe_and_update(1), 24);
 
 function inventory(doc) {
     const declaration = doc.translated.fun_decls.find(f =>
-        f?.item_meta.name.at(-1).Ident?.[0] === 'observe_and_update');
+        f?.item_meta.name.at(-1).Ident?.[0] === root);
     const originals = declaration.body.Structured.body.statements;
     const site = originals.find(s => s.kind.Assign?.[1]?.Ref?.kind === 'TwoPhaseMut');
     assert(site, 'missing original two-phase receiver');
@@ -82,7 +83,7 @@ function inventory(doc) {
     return {originals, site, borrow, receiver, call, choice};
 }
 const controls = [
-    ['owner-in-prelude', 'mixed storage accepts only scalar values from the prelude',
+    ['owner-in-prelude', 'mixed storage requires an owned value from the prelude',
         ({originals, receiver, choice}) => {
             originals.splice(originals.indexOf(choice), 0, {kind: {Borrowck: {FakeRead: receiver}}});
         }],
@@ -95,6 +96,27 @@ const controls = [
     ['wrong-call-region', 'storage call region instantiation mismatch',
         ({call}) => { call.kind.Call.call.func.Regular.generics.regions[0].Body = 1000000; }],
 ];
+if (root === 'observe_owned') {
+    controls.push(
+        ['retired-prelude-owner', 'mixed storage transfer requires a live owned record on each incoming path',
+            ({originals, receiver}) => {
+                const edge = originals.findIndex(s => s.kind.StorageLive === receiver.kind.Local);
+                const carrier = originals.slice(0, edge).reverse().find(s =>
+                    s.kind.Assign?.[1]?.Use?.[0]?.Move?.ty?.Untagged?.Adt);
+                assert(edge > 0 && carrier);
+                const incoming = carrier.kind.Assign[0].kind.Local;
+                originals.splice(edge, 0, {kind: {StorageDead: incoming}});
+            }],
+        ['copied-instead-of-moved', 'storage plan refuses whole-record moves or copies',
+            ({originals, receiver}) => {
+                const edge = originals.findIndex(s => s.kind.StorageLive === receiver.kind.Local);
+                const first = originals.slice(edge).find(s =>
+                    s.kind.Assign?.[1]?.Use?.[0]?.Move?.ty?.Untagged?.Adt);
+                const use = first.kind.Assign[1].Use;
+                use[0] = {Copy: [use[0].Move, null]};
+            }],
+    );
+}
 const original = JSON.parse(readFileSync(source, 'utf8'));
 for (const [name, diagnostic, mutate] of controls) {
     const copy = structuredClone(original);

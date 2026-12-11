@@ -66,6 +66,7 @@ impl<'a> Scope<'a> {
         body: &'a l::StructuredBody,
         raw: &Value,
         start: Option<usize>,
+        wire_records: &BTreeSet<l::Id>,
     ) -> Result<Self> {
         let mut inputs: BTreeSet<_> = (1..=body.locals.arg_count).collect();
         let mut selected = None;
@@ -82,27 +83,46 @@ impl<'a> Scope<'a> {
                 return Err("mixed storage requires an exact nonempty suffix".into());
             }
             let mut prefix = BTreeSet::new();
+            let mut active_suffix = BTreeSet::new();
+            let mut transferred = BTreeSet::new();
             let mut suffix: BTreeSet<_> = (0..=body.locals.arg_count).collect();
             for statement in &originals[..offset] {
                 local_mentions(&statement["kind"], &mut prefix, false);
             }
             for statement in &originals[offset..] {
                 local_mentions(&statement["kind"], &mut suffix, true);
+                local_mentions(&statement["kind"], &mut active_suffix, false);
             }
             for local in &body.locals.locals {
-                if prefix.contains(&local.index) && suffix.contains(&local.index) {
-                    if !matches!(shape(local.ty.get()), Ok(Shape::Bool | Shape::U32))
-                        || local.index == 0
-                    {
-                        return Err(
-                            "mixed storage accepts only scalar values from the prelude".into()
-                        );
+                if prefix.contains(&local.index) && active_suffix.contains(&local.index) {
+                    let owned_value = match shape(local.ty.get()) {
+                        Ok(Shape::Bool | Shape::U32) => true,
+                        Ok(Shape::Record(id))
+                            if !wire_records.contains(&id)
+                                && !body.body.statements[offset..].iter().any(|statement| {
+                                    matches!(statement.kind, l::StatementKind::StorageLive(id)
+                                    if id == local.index)
+                                }) =>
+                        {
+                            transferred.insert(local.index);
+                            true
+                        }
+                        _ => false,
+                    };
+                    if !owned_value || local.index == 0 {
+                        return Err("mixed storage requires an owned value from the prelude".into());
                     }
-                    // Normal Core lowering checks actual initialization along
-                    // every incoming path. No capability crosses this boundary.
+                    // Core checks initialization on every incoming path. A record
+                    // can cross only by value, without a storage capability.
                     inputs.insert(local.index);
                 }
             }
+            transfer::validate(
+                &body.body.statements[..offset],
+                body,
+                wire_records,
+                &transferred,
+            )?;
             selected = Some(suffix);
         }
         let mut locals = BTreeMap::new();
