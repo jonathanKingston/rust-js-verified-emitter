@@ -11,6 +11,7 @@ pub(crate) mod promoted_str;
 pub(crate) mod storage;
 mod switch_plan;
 pub(crate) mod vectors;
+mod wire_lifetime;
 pub(crate) mod wire_views;
 use crate::llbc as l;
 use core_ir as c;
@@ -319,6 +320,7 @@ pub(crate) fn lower_raw(
     } else {
         scan_with(&body.body, records, &option_drops, false)?;
     }
+    wire_lifetime::validate(&body, &decl.body, records)?;
     let moved_vectors = moved_vectors::Plan::build(&body, &decl.body, records)?;
     let mut lower = Lower {
         storage_plan,
