@@ -62,19 +62,6 @@ pub(super) fn identify(source: &l::Source, vector_id: l::Id) -> BTreeMap<l::Id, 
 }
 
 impl Intrinsics {
-    pub(crate) fn validate_conditional_drop(
-        &self,
-        place: &l::Place,
-        function: &Value,
-        kind: &Value,
-        on_unwind: &Value,
-    ) -> Result<bool> {
-        if !self.validate_drop_metadata(place, function, kind)? {
-            return Ok(false);
-        }
-        super::super::moved_vectors::check_unwind(on_unwind)?;
-        Ok(true)
-    }
     pub(crate) fn validate_drop_metadata(
         &self,
         place: &l::Place,

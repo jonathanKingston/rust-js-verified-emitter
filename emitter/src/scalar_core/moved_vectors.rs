@@ -27,8 +27,9 @@ impl Plan {
         body: &l::StructuredBody,
         raw: &Value,
         records: &RecordContext<'_>,
+        cleanups: &super::optional_drops::Plan,
     ) -> Result<Self> {
-        if let Some(plan) = transfer::build(body, raw, records)? {
+        if let Some(plan) = transfer::build(body, raw, records, cleanups)? {
             return Ok(plan);
         }
         let mut plan = Self::default();
@@ -45,7 +46,7 @@ impl Plan {
             };
             if !records
                 .vectors
-                .validate_conditional_drop(place, fn_ptr, kind, on_unwind)?
+                .validate_drop_metadata(place, fn_ptr, kind)?
             {
                 continue;
             }
@@ -82,7 +83,7 @@ impl Plan {
             }
             let mut events = Vec::new();
             for (index, statement) in statements.iter().enumerate() {
-                if let Some(event) = event(statement, id, records)? {
+                if let Some(event) = event(statement, id, records, cleanups)? {
                     events.push((index, event));
                 }
             }
@@ -98,8 +99,20 @@ impl Plan {
                     "conditional Vec drop is not proved vacuous after one record move".into(),
                 );
             };
+            let elided_cleanups = statements
+                .iter()
+                .zip(
+                    raw_body["body"]["statements"]
+                        .as_array()
+                        .ok_or("missing vector owner body")?,
+                )
+                .filter(|(statement, _)| cleanups.is_elidable_drop(statement))
+                .map(|(_, original)| {
+                    super::local_place_occurrences(&original["kind"]["Drop"]["on_unwind"], id)
+                })
+                .sum::<usize>();
             if super::local_place_occurrences(raw, id)
-                != 3 + super::vectors::length::loan_occurrences(raw, id, records)?
+                != 3 + super::vectors::length::loan_occurrences(raw, id, records)? + elided_cleanups
             {
                 return Err(
                     "conditional Vec drop is not proved vacuous after one record move".into(),
@@ -116,18 +129,27 @@ impl Plan {
             {
                 return Err("owned Vec move requires a fresh record destination".into());
             }
+            super::optional_drops::check_moved_vector_unwind(body, raw, records, id, on_unwind)?;
         }
         Ok(plan)
     }
 }
 
-fn event(s: &l::Statement, id: l::Id, records: &RecordContext<'_>) -> Result<Option<Event>> {
+fn event(
+    s: &l::Statement,
+    id: l::Id,
+    records: &RecordContext<'_>,
+    cleanups: &super::optional_drops::Plan,
+) -> Result<Option<Event>> {
     let local = |place: &l::Place| matches!(place.kind,l::PlaceKind::Local(other) if other == id);
     Ok(match &s.kind {
         l::StatementKind::StorageLive(other) if *other == id => Some(Event::Live),
         l::StatementKind::StorageDead(other) if *other == id => Some(Event::Dead),
         l::StatementKind::Call(call)
-            if local(&call.dest) && records.vectors.validate_new_call(call)? =>
+            if local(&call.dest)
+                && records
+                    .vectors
+                    .validate_new_call(call, cleanups.call_has_elidable_cleanup(call))? =>
         {
             Some(Event::Construct)
         }
@@ -150,13 +172,4 @@ fn event(s: &l::Statement, id: l::Id, records: &RecordContext<'_>) -> Result<Opt
         l::StatementKind::Drop { place, .. } if local(place) => Some(Event::ConditionalDrop),
         _ => None,
     })
-}
-
-pub(super) fn check_unwind(raw: &Value) -> Result<()> {
-    if raw["statements"].as_array().map(Vec::as_slice).is_some_and(
-        |statements| matches!(statements, [only] if only["kind"] == json!("UnwindResume")),
-    ) {
-        return Ok(());
-    }
-    Err("conditional Vec drop requires an exact unwind resume".into())
 }

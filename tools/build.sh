@@ -121,6 +121,9 @@ time (
     rustc --edition=2024 tools/llbc_owned_text_native.rs -o "$staged/owned-text-native"
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/vector-new.llbc" \
         -- --crate-name=vector_new_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_vector_new_fixture.rs
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/vec-ctor-owned.llbc" \
+        -- --crate-name=vec_ctor_owned_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_vec_ctor_owned_fixture.rs
+    rustc --edition=2024 tools/llbc_vec_ctor_owned_native.rs -o "$staged/vec-ctor-owned-native"
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/fieldless-enum.llbc" \
         -- --crate-name=fieldless_enum_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_fieldless_enum_fixture.rs
     rustc --edition=2024 tools/llbc_fieldless_enum_native.rs -o "$staged/fieldless-enum-native"
@@ -217,6 +220,9 @@ time (
     node tools/verify_llbc_promoted_str.mjs "$app/target/emitter/debug/scalar-unit-emit" "$staged/promoted-str.llbc" "$staged"
     node tools/verify_llbc_owned_text.mjs "$app/target/emitter/debug/scalar-unit-emit" "$staged/owned-text.llbc" "$staged/owned-text-native" "$staged"
     node tools/verify_llbc_vector_new.mjs "$app/target/emitter/debug/scalar-unit-emit" "$staged/vector-new.llbc" "$staged"
+    node tools/verify_llbc_vec_ctor_owned.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/scalar-unit-check" "$staged/vec-ctor-owned.llbc" \
+        "$staged/vec-ctor-owned-native" "$staged"
     node tools/verify_llbc_fieldless_enums.mjs "$app/target/emitter/debug/scalar-unit-emit" "$staged/fieldless-enum.llbc" "$staged/fieldless-enum-native" "$staged"
     mkdir -p "$app/target/browser-fixtures"
     cargo run --quiet --locked --manifest-path crates/backend-js/Cargo.toml \

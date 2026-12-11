@@ -109,7 +109,21 @@ impl Intrinsics {
         Ok(vector_intrinsics)
     }
 
-    pub(crate) fn validate_new_call(&self, call: &l::CallStatement) -> Result<bool> {
+    pub(crate) fn validate_new_call(
+        &self,
+        call: &l::CallStatement,
+        elidable_cleanup: bool,
+    ) -> Result<bool> {
+        if !self.matches_new_call(call)? {
+            return Ok(false);
+        }
+        if !elidable_cleanup {
+            super::cleanup_free_call(call)?;
+        }
+        Ok(true)
+    }
+
+    pub(super) fn matches_new_call(&self, call: &l::CallStatement) -> Result<bool> {
         let l::Function::Regular(function) = &call.call.func;
         let l::FunctionKind::Fun(id) = function.kind;
         let Some(declaration) = self.constructors.get(&id) else {
@@ -127,7 +141,6 @@ impl Intrinsics {
         {
             return Err("Vec::new call metadata mismatch".into());
         }
-        super::cleanup_free_call(call)?;
         Ok(true)
     }
 }

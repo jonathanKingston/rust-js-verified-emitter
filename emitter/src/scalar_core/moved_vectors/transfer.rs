@@ -7,6 +7,7 @@ pub(super) fn build(
     body: &l::StructuredBody,
     raw: &Value,
     records: &RecordContext<'_>,
+    cleanups: &super::super::optional_drops::Plan,
 ) -> Result<Option<Plan>> {
     let mut transfers = vec![];
     for (index, s) in body.body.statements.iter().enumerate() {
@@ -70,7 +71,7 @@ pub(super) fn build(
                 }
             }
             l::StatementKind::Call(call)
-                if records.vectors.validate_new_call(call)?
+                if records.vectors.validate_new_call(call, cleanups.call_has_elidable_cleanup(call))?
                     && matches!(call.dest.kind, l::PlaceKind::Local(id) if id == *from) =>
             {
                 if construct.replace(index).is_some() {

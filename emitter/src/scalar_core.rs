@@ -326,7 +326,7 @@ pub(crate) fn lower_raw(
         scan_with(&body.body, records, &option_drops, false)?;
     }
     wire_lifetime::validate(&body, &decl.body, records)?;
-    let moved_vectors = moved_vectors::Plan::build(&body, &decl.body, records)?;
+    let moved_vectors = moved_vectors::Plan::build(&body, &decl.body, records, &option_drops)?;
     let mut lower = Lower {
         storage_plan,
         type_only: true,
@@ -495,7 +495,11 @@ impl Lower<'_> {
                 c::Type::UInt(c::UInt::Usize),
             ));
         }
-        if self.records.vectors.validate_new_call(call)? {
+        if self
+            .records
+            .vectors
+            .validate_new_call(call, self.option_drops.call_has_elidable_cleanup(call))?
+        {
             self.check_unwind_storage(call)?;
             let c::Type::Vector(element) = self.locate(&call.dest)?.2 else {
                 return Err("Vec::new destination type mismatch".into());
@@ -1513,7 +1517,9 @@ fn scan_at(
                     .validate_drop_metadata(place, fn_ptr, kind)? => {}
             l::StatementKind::Call(call) => {
                 if !records.vectors.validate_len_call(call)?
-                    && !records.vectors.validate_new_call(call)?
+                    && !records
+                        .vectors
+                        .validate_new_call(call, option_drops.call_has_elidable_cleanup(call))?
                     && !records.owned_text.validate_from_str_call(call)?
                     && byte_slices::intrinsic(call, intrinsics)?.is_none()
                     && host_calls::target(call, records)?.is_none()

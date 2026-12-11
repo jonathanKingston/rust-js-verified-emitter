@@ -165,6 +165,13 @@ pub(crate) struct Plan {
 
 type Empty<'a> = BTreeMap<l::Id, &'a l::Adt>;
 
+#[derive(Clone, Copy)]
+enum Cleanup {
+    Reachable,
+    AfterElidedDrop(l::Id),
+    AfterVecNew,
+}
+
 impl Plan {
     pub(crate) fn build(
         body: &l::StructuredBody,
@@ -285,7 +292,11 @@ impl Plan {
                             .map_err(|_| "invalid elided drop unwind")?;
                         empty.remove(&id);
                         if !witness.storage_and_resume(&cleanup)
-                            && !witness.check_cleanup(&cleanup, &empty, Some(id))?
+                            && !witness.check_cleanup(
+                                &cleanup,
+                                &empty,
+                                Cleanup::AfterElidedDrop(id),
+                            )?
                         {
                             return Err(
                                 "known empty Option requires storage cleanup and resume".into()
@@ -294,11 +305,17 @@ impl Plan {
                         self.drops.insert(ptr::from_ref(statement));
                         continue;
                     }
+                    // The original unwind cannot reach the next source statement.
+                    // Only this dropped place can retire a vacated local on the normal edge.
+                    empty.retain(|&id, _| {
+                        local_place_occurrences(&original["kind"]["Drop"]["place"], id) == 0
+                    });
+                    continue;
                 }
                 _ => {}
             }
             let moved = if let l::StatementKind::Assign(destination, value) = &statement.kind {
-                witness.product_move(destination, value)?
+                witness.product_move(destination, value, original)?
             } else {
                 None
             };
@@ -325,6 +342,38 @@ impl Plan {
         }
         Ok(empty)
     }
+}
+
+// A caller can use this only after checking the exact conditional drop and
+// witnessing that its vector owner was vacated on the normal path.
+pub(super) fn check_moved_vector_unwind(
+    body: &l::StructuredBody,
+    raw: &Value,
+    records: &RecordContext<'_>,
+    owner: l::Id,
+    cleanup: &Value,
+) -> Result<()> {
+    let block: l::Block = serde_json::from_value(cleanup.clone())
+        .map_err(|_| "conditional Vec drop requires an exact unwind resume")?;
+    let witness = Witness {
+        records,
+        bound: raw["Structured"]["bound_body_regions"]
+            .as_u64()
+            .unwrap_or(0),
+        locals: body
+            .locals
+            .locals
+            .iter()
+            .map(|local| (local.index, local.ty.get()))
+            .collect(),
+        borrowed: BTreeSet::new(),
+    };
+    if witness.storage_and_resume(&block)
+        || witness.check_cleanup(&block, &BTreeMap::new(), Cleanup::AfterElidedDrop(owner))?
+    {
+        return Ok(());
+    }
+    Err("conditional Vec drop requires an exact unwind resume".into())
 }
 
 fn borrowed_locals(block: &l::Block) -> BTreeSet<l::Id> {
@@ -387,40 +436,67 @@ impl Witness<'_, '_> {
         &self,
         destination: &l::Place,
         value: &'a l::Rvalue,
+        original: &Value,
     ) -> Result<Option<(l::Id, &'a l::Adt)>> {
-        let l::PlaceKind::Local(dest) = destination.kind else {
+        let (l::PlaceKind::Local(dest), l::Type::Adt(written)) =
+            (&destination.kind, destination.ty.get())
+        else {
             return Ok(None);
         };
-        let (operand, container) = match value {
-            l::Rvalue::Use(operand @ l::Operand::Move(_), mode) if mode == "Yes" => (operand, None),
+        if !self.local_type(*dest, written) {
+            return Ok(None);
+        }
+        let operands = match value {
+            l::Rvalue::Use(operand @ l::Operand::Move(_), mode) if mode == "Yes" => {
+                return Ok(self.moved_product(*dest, operand, Some(written), original));
+            }
             l::Rvalue::Aggregate(l::Aggregate::Adt(option, Some(SOME_TAG), None), fields)
                 if self.records.is_optional(option)
-                    && matches!(destination.ty.get(), l::Type::Adt(adt) if adt == option)
+                    && option == written
                     && let [operand] = fields.as_slice() =>
             {
-                (operand, self.records.optional_payload(option)?)
+                let payload = self.records.optional_payload(option)?;
+                let Some(l::Type::Adt(expected)) = payload.as_ref().map(l::Untagged::get) else {
+                    return Ok(None);
+                };
+                return Ok(self.moved_product(*dest, operand, Some(expected), original));
+            }
+            l::Rvalue::Aggregate(l::Aggregate::Adt(record, None, None), fields)
+                if record == written && record.builtin.is_none() =>
+            {
+                fields
             }
             _ => return Ok(None),
         };
+        // The actual lowering checks all aggregate field types before emission.
+        // A unique Move of this whole local vacates it only on the normal edge.
+        let mut moves = operands
+            .iter()
+            .filter_map(|operand| self.moved_product(*dest, operand, None, original));
+        let first = moves.next();
+        Ok(first.filter(|_| moves.next().is_none()))
+    }
+
+    fn moved_product<'a>(
+        &self,
+        dest: l::Id,
+        operand: &'a l::Operand,
+        expected: Option<&l::Adt>,
+        original: &Value,
+    ) -> Option<(l::Id, &'a l::Adt)> {
         let l::Operand::Move(source) = operand else {
-            return Ok(None);
+            return None;
         };
         let (l::PlaceKind::Local(id), l::Type::Adt(adt)) = (&source.kind, source.ty.get()) else {
-            return Ok(None);
+            return None;
         };
-        let written_type = container
-            .as_ref()
-            .map_or(destination.ty.get(), l::Untagged::get);
-        if *id == dest
-            || self.borrowed.contains(id)
-            || !self.records.option_drops.products.contains_key(&adt.id)
-            || !matches!(written_type, l::Type::Adt(actual) if actual == adt)
-            || !matches!(destination.ty.get(), l::Type::Adt(actual) if self.local_type(dest, actual))
-            || !self.local_type(*id, adt)
-        {
-            return Ok(None);
-        }
-        Ok(Some((*id, adt)))
+        (*id != dest
+            && !self.borrowed.contains(id)
+            && self.records.option_drops.products.contains_key(&adt.id)
+            && expected.is_none_or(|ty| ty == adt)
+            && self.local_type(*id, adt)
+            && local_place_occurrences(original, *id) == 1)
+            .then_some((*id, adt))
     }
 
     fn empty_place<'a>(&self, place: &l::Place, empty: &Empty<'a>) -> Option<(l::Id, &'a l::Adt)> {
@@ -471,21 +547,32 @@ impl Witness<'_, '_> {
         if self.records.host_regions.contains_key(&id) {
             return Ok(false);
         }
-        self.check_cleanup(&call.on_unwind, empty, None)
+        // Standard Vec::new creates an empty vector with no allocation or
+        // element operation. This is not the rule for other foreign calls.
+        let edge = if self.records.vectors.matches_new_call(call)? {
+            Cleanup::AfterVecNew
+        } else {
+            Cleanup::Reachable
+        };
+        self.check_cleanup(&call.on_unwind, empty, edge)
     }
 
-    fn check_cleanup(
-        &self,
-        block: &l::Block,
-        empty: &Empty<'_>,
-        retired: Option<l::Id>,
-    ) -> Result<bool> {
+    fn check_cleanup(&self, block: &l::Block, empty: &Empty<'_>, edge: Cleanup) -> Result<bool> {
         let Some((last, prefix)) = block.statements.split_last() else {
             return Ok(false);
         };
         if !matches!(last.kind, l::StatementKind::UnwindResume) {
             return Ok(false);
         }
+        let retired = match edge {
+            Cleanup::AfterElidedDrop(id) => Some(id),
+            Cleanup::AfterVecNew | Cleanup::Reachable => None,
+        };
+        let unreachable_inventory = match edge {
+            Cleanup::AfterElidedDrop(_) => true,
+            Cleanup::AfterVecNew => true,
+            Cleanup::Reachable => false,
+        };
         let mut dropped = BTreeSet::new();
         let mut dead = BTreeSet::new();
         for statement in prefix {
@@ -498,23 +585,34 @@ impl Witness<'_, '_> {
                     kind,
                     on_unwind,
                 } => {
-                    // A proved nonthrowing drop's own unwind edge is unreachable. In
-                    // a wire unit, validate its cleanup inventory independently of the
-                    // outer path's move facts. This does not admit an initialized owned
-                    // drop during any reachable call unwind.
+                    // On a proved nonthrowing edge, validate generated cleanup
+                    // metadata independently of the outer path's move facts. A
+                    // reachable call unwind still needs its own vacancy or wire facts.
                     let local = self.check_local_drop(place, fn_ptr, kind, empty)?;
                     let inventory_only = if local.is_none()
-                        && retired.is_some()
-                        && self.records.wire_scope
+                        && unreachable_inventory
                         && let (l::PlaceKind::Local(id), l::Type::Adt(adt)) =
                             (&place.kind, place.ty.get())
                         && self.local_type(*id, adt)
-                        && self.records.option_drops.products.contains_key(&adt.id)
                     {
-                        self.records
-                            .option_drops
-                            .check_drop(fn_ptr, kind, adt, self.bound)?;
-                        Some(*id)
+                        if self.records.option_drops.products.contains_key(&adt.id) {
+                            self.records
+                                .option_drops
+                                .check_drop(fn_ptr, kind, adt, self.bound)?;
+                            Some(*id)
+                        } else if self
+                            .records
+                            .vectors
+                            .validate_drop_metadata(place, fn_ptr, kind)?
+                        {
+                            let region = &fn_ptr["generics"]["regions"][0];
+                            if !super::wire_views::body_region(region, self.bound) {
+                                return Err("conditional Vec drop region is out of scope".into());
+                            }
+                            Some(*id)
+                        } else {
+                            None
+                        }
                     } else {
                         None
                     };

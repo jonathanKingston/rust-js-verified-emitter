@@ -19,7 +19,22 @@ theorem empty_refuses_wrong_tag (expected actual : Nat) (different : actual ≠ 
 
 theorem empty_has_no_elements (element : Nat) : (empty element).contents = [] := rfl
 
+-- The exact standard constructor establishes the success premise of this model.
+-- OOM outside the modeled empty operation and arbitrary callees are out of scope.
+def runEmpty (element : Nat) : Except Nat Sequence := .ok (empty element)
+
+def withCleanup (result : Except Nat Sequence)
+    (cleanup : Nat → Except Nat Sequence) : Except Nat Sequence :=
+  match result with
+  | .ok value => .ok value
+  | .error cause => cleanup cause
+
+theorem empty_skips_unwind_cleanup (element : Nat)
+    (cleanup : Nat → Except Nat Sequence) :
+    withCleanup (runEmpty element) cleanup = .ok (empty element) := rfl
+
 end CoreVectorEmpty
 #print axioms CoreVectorEmpty.empty_admitted
 #print axioms CoreVectorEmpty.empty_refuses_wrong_tag
 #print axioms CoreVectorEmpty.empty_has_no_elements
+#print axioms CoreVectorEmpty.empty_skips_unwind_cleanup

@@ -237,7 +237,9 @@ pub(crate) fn lower_hosted(
                 continue;
             }
             if records.vectors.validate_len_call(call)?
-                || records.vectors.validate_new_call(call)?
+                || records
+                    .vectors
+                    .validate_new_call(call, option_drops.call_has_elidable_cleanup(call))?
                 || records.owned_text.validate_from_str_call(call)?
                 || byte_slices::intrinsic(call, &records.byte_intrinsics)?.is_some()
             {
