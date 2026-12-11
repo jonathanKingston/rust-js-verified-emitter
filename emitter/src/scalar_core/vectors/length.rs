@@ -101,6 +101,7 @@ pub(crate) struct Plan {
     pub(crate) locals: BTreeSet<l::Id>,
     wire_locals: BTreeSet<l::Id>,
     pub(crate) index: super::index::Plan,
+    cleanup: super::super::wire_drop::Cleanup,
 }
 impl Plan {
     pub(crate) fn local_type(
@@ -126,7 +127,10 @@ impl Plan {
         records: &RecordContext<'_>,
         appends: &super::super::vector_appends::Sites<'_>,
     ) -> Result<Self> {
-        let mut plan = Self::default();
+        let mut plan = Self {
+            cleanup: super::super::wire_drop::Cleanup::build(body,raw,records)?,
+            ..Self::default()
+        };
         let index_loans = super::index::candidate_loans(&body.body, records);
         let count = raw["Structured"]["bound_body_regions"]
             .as_u64()
@@ -201,7 +205,7 @@ impl Plan {
                             if !matches!(call.dest.kind, l::PlaceKind::Local(_)) {
                                 return Err("wire Vec::len requires a local result".into());
                             }
-                            check_wire_cleanup(&call.on_unwind, body, "wire Vec::len refuses unwind effects")?;
+                            check_wire_cleanup(&call.on_unwind, body, "wire Vec::len refuses unwind effects",&plan.cleanup)?;
                             plan.wire_locals.insert(id);
                         } else {
                             check_cleanup(&call.on_unwind, body, count, records)?;
@@ -252,7 +256,11 @@ pub(super) fn check_wire_cleanup(
     block: &l::Block,
     body: &l::StructuredBody,
     message: &str,
+    witnessed: &super::super::wire_drop::Cleanup,
 ) -> Result<()> {
+    if witnessed.certified(block)? {
+        return Ok(());
+    }
     // Rust Vec::len is total, but the checked wire field and its fresh length
     // are observable and may throw. Only inert lifetime markers may precede
     // the original resume. In particular no live destructor is bypassed.

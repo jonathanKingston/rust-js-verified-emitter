@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(test)]
 mod app_fixture;
+mod cleanup;
+pub(crate) use cleanup::Cleanup;
 
 #[derive(Default)]
 pub(crate) struct Releases(BTreeMap<l::Id, Result<l::Id>>);
@@ -12,7 +14,18 @@ pub(crate) struct Releases(BTreeMap<l::Id, Result<l::Id>>);
 impl Releases {
     #[allow(dead_code)] // Only shared-unit discovery supplies host wire identities.
     pub(crate) fn identify(source: &l::Source, records: &RecordContext<'_>) -> Self {
-        Self::identify_records(source, records, &records.wire_records)
+        let candidates = source
+            .translated
+            .type_decls
+            .iter()
+            .flatten()
+            .filter(|decl| {
+                (decl.item_meta.is_local && decl.kind.get("Struct").is_some())
+                    || records.wire_records.contains(&decl.def_id)
+            })
+            .map(|decl| decl.def_id)
+            .collect();
+        Self::identify_records(source, records, &candidates)
     }
 
     /// Check only the requested nominal source products. This witnesses the
@@ -37,6 +50,10 @@ impl Releases {
                 })
                 .collect(),
         )
+    }
+
+    pub(super) fn candidate(&self, id: l::Id) -> bool {
+        self.0.contains_key(&id)
     }
 
     pub(crate) fn accepts(

@@ -133,7 +133,7 @@ impl Intrinsics {
         Ok(())
     }
 
-    fn check_double_unwind(
+    pub(super) fn check_double_unwind(
         &self,
         cleanup: &Value,
         locals: &BTreeMap<l::Id, &l::Type>,
@@ -419,7 +419,7 @@ pub(super) fn check_moved_vector_unwind(
     Err("conditional Vec drop requires an exact unwind resume".into())
 }
 
-fn borrowed_locals(block: &l::Block) -> BTreeSet<l::Id> {
+pub(super) fn borrowed_locals(block: &l::Block) -> BTreeSet<l::Id> {
     fn collect(block: &l::Block, found: &mut BTreeSet<l::Id>) {
         for statement in &block.statements {
             match &statement.kind {

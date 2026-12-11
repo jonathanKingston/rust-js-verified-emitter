@@ -417,6 +417,7 @@ impl Plan {
             .as_u64()
             .unwrap_or(0);
         let mut plan = Self::default();
+        let cleanup = super::super::wire_drop::Cleanup::build(body,raw,records)?;
         each_block(&body.body, |block| {
             for (position, statement) in block.statements.iter().enumerate() {
                 let l::StatementKind::Call(call) = &statement.kind else {
@@ -426,7 +427,7 @@ impl Plan {
                     continue;
                 }
                 let (result, reborrow, record) =
-                    check_scope(body, raw, &block.statements, position, call, count, records)?;
+                    check_scope(body, raw, &block.statements, position, call, count, (records,&cleanup))?;
                 if plan.elements.insert(result, record).is_some()
                     || plan.elements.insert(reborrow, record).is_some()
                 {
@@ -446,7 +447,7 @@ fn check_scope(
     position: usize,
     call: &l::CallStatement,
     count: u64,
-    records: &RecordContext<'_>,
+    (records,cleanup): (&RecordContext<'_>,&super::super::wire_drop::Cleanup),
 ) -> Result<(l::Id, l::Id, l::Id)> {
     // Unlike owned Vec::len, both bounds failure and wire observations can
     // throw. The source may require only inert lifetime ends and resume.
@@ -454,6 +455,7 @@ fn check_scope(
         &call.on_unwind,
         body,
         "wire Vec::index refuses unwind effects",
+        cleanup,
     )?;
     let [l::Operand::Move(receiver), l::Operand::Move(index)] = call.call.args.as_slice() else {
         unreachable!("validated index call")

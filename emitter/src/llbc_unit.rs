@@ -1,6 +1,8 @@
 //! Closed LLBC dependency discovery; the legacy single-function CLI stays separate.
 mod record_traits;
 #[cfg(test)]
+mod wire_cleanup_fixture;
+#[cfg(test)]
 mod wire_index_fixture;
 #[cfg(test)]
 mod wire_vector_fixture;
