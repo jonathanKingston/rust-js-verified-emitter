@@ -100,6 +100,7 @@ fn vector_allocator(id: l::Id) -> Value {
 pub(crate) struct Plan {
     pub(crate) locals: BTreeSet<l::Id>,
     wire_locals: BTreeSet<l::Id>,
+    pub(crate) index: super::index::Plan,
 }
 impl Plan {
     pub(crate) fn local_type(
@@ -126,6 +127,7 @@ impl Plan {
         appends: &super::super::vector_appends::Sites<'_>,
     ) -> Result<Self> {
         let mut plan = Self::default();
+        let index_loans = super::index::candidate_loans(&body.body, records);
         let count = raw["Structured"]["bound_body_regions"]
             .as_u64()
             .unwrap_or(0);
@@ -136,14 +138,18 @@ impl Plan {
             count: u64,
             records: &RecordContext<'_>,
             plan: &mut Plan,
-            appends: &super::super::vector_appends::Sites<'_>,
+            sites: (&super::super::vector_appends::Sites<'_>, &BTreeSet<l::Id>),
         ) -> Result<()> {
+            let (appends, index_loans) = sites;
             for (i, s) in block.statements.iter().enumerate() {
                 match &s.kind {
                     l::StatementKind::Assign(..) if appends.is_reservation(s) => {}
                     l::StatementKind::Assign(dest, l::Rvalue::Ref(b))
                         if records.vectors.element(b.place.ty.get())?.is_some() =>
                     {
+                        if matches!(dest.kind, l::PlaceKind::Local(id) if index_loans.contains(&id)) {
+                            continue;
+                        }
                         check_borrow(b, records)?;
                         if !matches!(i.checked_sub(1).and_then(|n|block.statements.get(n)),Some(l::Statement{kind:l::StatementKind::StorageLive(local)}) if matches!(dest.kind,l::PlaceKind::Local(id) if id==*local))
                         {
@@ -195,7 +201,7 @@ impl Plan {
                             if !matches!(call.dest.kind, l::PlaceKind::Local(_)) {
                                 return Err("wire Vec::len requires a local result".into());
                             }
-                            check_wire_cleanup(call, body)?;
+                            check_wire_cleanup(&call.on_unwind, body, "wire Vec::len refuses unwind effects")?;
                             plan.wire_locals.insert(id);
                         } else {
                             check_cleanup(&call.on_unwind, body, count, records)?;
@@ -203,16 +209,19 @@ impl Plan {
                     }
                     l::StatementKind::Switch(sw) => {
                         for branch in &sw.branches {
-                            walk(branch, raw, body, count, records, plan, appends)?
+                            walk(branch, raw, body, count, records, plan, sites)?
                         }
                     }
-                    l::StatementKind::Loop(b) => walk(b, raw, body, count, records, plan, appends)?,
+                    l::StatementKind::Loop(b) => walk(b, raw, body, count, records, plan, sites)?,
                     _ => {}
                 }
             }
             Ok(())
         }
-        walk(&body.body, raw, body, count, records, &mut plan, appends)?;
+        walk(&body.body, raw, body, count, records, &mut plan, (appends, &index_loans))?;
+        plan.index = super::index::Plan::build(body, raw, records)?;
+        plan.locals.extend(index_loans.iter().copied());
+        plan.wire_locals.extend(index_loans);
         Ok(plan)
     }
 }
@@ -239,12 +248,16 @@ pub(crate) fn wire_field(place: &l::Place, records: &RecordContext<'_>, count: u
     Ok(true)
 }
 
-fn check_wire_cleanup(call: &l::CallStatement, body: &l::StructuredBody) -> Result<()> {
+pub(super) fn check_wire_cleanup(
+    block: &l::Block,
+    body: &l::StructuredBody,
+    message: &str,
+) -> Result<()> {
     // Rust Vec::len is total, but the checked wire field and its fresh length
     // are observable and may throw. Only inert lifetime markers may precede
     // the original resume. In particular no live destructor is bypassed.
-    let refusal = || "wire Vec::len refuses unwind effects".to_owned();
-    let Some((last, prefix)) = call.on_unwind.statements.split_last() else {
+    let refusal = || message.to_owned();
+    let Some((last, prefix)) = block.statements.split_last() else {
         return Err(refusal());
     };
     if !matches!(last.kind, l::StatementKind::UnwindResume)

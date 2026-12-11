@@ -316,6 +316,12 @@ pub(crate) fn lower_raw(
                         return Err("planned Vec loan type mismatch".into());
                     };
                     vector_loans.local_type(local.index, inner.get(), records)?
+                } else if let Some(element) = vector_loans.index.element_type(local.index) {
+                    let record = *records
+                        .ids
+                        .get(&element)
+                        .ok_or("unknown checked wire element layout")?;
+                    c::Type::WireRecord(record)
                 } else {
                     records.ty(local.ty.get())?
                 },
@@ -343,11 +349,17 @@ pub(crate) fn lower_raw(
         return Err("source references require a plan for this declaration".into());
     }
     if storage_plan.is_some() {
-        scan_with_vector_appends(&body.body, records, &option_drops, true, &vector_appends)?;
+        scan_with_vector_appends(&body.body, records, &option_drops, true, &vector_appends, Some(&vector_loans.index))?;
     } else if records.shared_profile.is_none() {
         scan(&body.body)?;
     } else {
-        scan_with(&body.body, records, &option_drops, false)?;
+        scan_with(
+            &body.body,
+            records,
+            &option_drops,
+            false,
+            Some(&vector_loans.index),
+        )?;
     }
     wire_lifetime::validate(&body, &decl.body, records)?;
     let moved_vectors = moved_vectors::Plan::build(&body, &decl.body, records, &option_drops)?;
@@ -514,6 +526,24 @@ impl Lower<'_> {
     ) -> Result<(c::ValueId, c::Type)> {
         if let Some(target) = host_calls::target(call, self.records)? {
             return self.host_call(call, target, env, out);
+        }
+        if self.records.vectors.validate_wire_index(call)? {
+            let [receiver, index] = call.call.args.as_slice() else {
+                unreachable!("checked Vec index shape");
+            };
+            let (vector, vector_type) = self.operand(receiver, env, out)?;
+            let c::Type::WireVector(element) = vector_type else {
+                return Err("wire Vec::index requires a checked vector".into());
+            };
+            let (index, index_type) = self.operand(index, env, out)?;
+            let result = c::Type::WireRecord(element);
+            if index_type != c::Type::UInt(c::UInt::Usize) || self.locate(&call.dest)?.2 != result {
+                return Err("wire Vec::index mismatched index or element type".into());
+            }
+            return Ok((
+                self.push(c::Operation::WireVectorIndex { vector, index }, out),
+                result,
+            ));
         }
         if self.records.vectors.validate_len_call(call)? {
             let [l::Operand::Move(place)] = call.call.args.as_slice() else {
@@ -742,6 +772,30 @@ impl Lower<'_> {
                 return Err("planned Vec loan type mismatch".into());
             }
             return Ok((id, vec![], expected));
+        }
+        if let l::PlaceKind::Local(id) = p.kind
+            && let Some(element) = self.vector_loans.index.element_type(id)
+        {
+            if !matches!(p.ty.get(),l::Type::Ref(r,inner,l::Mutability::Shared)
+                if wire_views::body_region(r,self.body_regions)
+                    && matches!(inner.get(),l::Type::Adt(adt) if adt.id==element))
+            {
+                return Err("wire Vec element local requires its checked shared type".into());
+            }
+            return Ok((id, vec![], self.locals[&id]));
+        }
+        if let l::PlaceKind::Projection(reference, l::Projection::Deref) = &p.kind
+            && let l::PlaceKind::Local(id) = reference.kind
+            && self.vector_loans.index.element_type(id).is_some()
+        {
+            if !matches!(reference.ty.get(), l::Type::Ref(_,inner,l::Mutability::Shared)
+                if wire_views::same_record(inner.get(),p.ty.get()))
+            {
+                return Err(
+                    "wire Vec element dereference requires the matched nominal type".into(),
+                );
+            }
+            return self.locate(reference);
         }
         let expected = self.records.ty(p.ty.get())?;
         match &p.kind {
@@ -1065,6 +1119,10 @@ impl Lower<'_> {
     ) -> Result<(c::ValueId, c::Type)> {
         match r {
             l::Rvalue::Ref(b) if self.records.owned_text.is_string(b.place.ty.get()) => {
+                self.read_place(&b.place, env, out)
+            }
+            l::Rvalue::Ref(b) if self.vector_loans.index.is_reborrow(b) => {
+                wire_views::check_borrow(b)?;
                 self.read_place(&b.place, env, out)
             }
             l::Rvalue::Ref(b) if self.records.is_wire(b.place.ty.get()) => {
@@ -1640,6 +1698,7 @@ pub(crate) fn scan(block: &l::Block) -> Result<()> {
         &RecordContext::default(),
         &optional_drops::Plan::default(),
         false,
+        None,
     )
 }
 pub(crate) fn scan_with(
@@ -1647,8 +1706,9 @@ pub(crate) fn scan_with(
     records: &RecordContext<'_>,
     option_drops: &optional_drops::Plan,
     storage: bool,
+    wire_index: Option<&vectors::index::Plan>,
 ) -> Result<()> {
-    scan_with_vector_appends(block, records, option_drops, storage, &Default::default())
+    scan_with_vector_appends(block, records, option_drops, storage, &Default::default(), wire_index)
 }
 
 pub(crate) fn scan_with_vector_appends(
@@ -1657,8 +1717,9 @@ pub(crate) fn scan_with_vector_appends(
     option_drops: &optional_drops::Plan,
     storage: bool,
     appends: &vector_appends::Sites<'_>,
+    wire_index: Option<&vectors::index::Plan>,
 ) -> Result<()> {
-    scan_at(block, 0, records, option_drops, storage, appends)
+    scan_at(block, 0, records, option_drops, storage, appends, wire_index)
 }
 fn scan_at(
     block: &l::Block,
@@ -1667,6 +1728,7 @@ fn scan_at(
     option_drops: &optional_drops::Plan,
     storage: bool,
     appends: &vector_appends::Sites<'_>,
+    wire_index: Option<&vectors::index::Plan>,
 ) -> Result<()> {
     let intrinsics = &records.byte_intrinsics;
     let mut returned = false;
@@ -1725,12 +1787,17 @@ fn scan_at(
             ) => {}
             l::StatementKind::Switch(switch) => {
                 for branch in &switch.branches {
-                    scan_at(branch, depth, records, option_drops, storage, appends)?;
+                    scan_at(branch, depth, records, option_drops, storage, appends, wire_index)?;
                 }
             }
             l::StatementKind::Assign(..) if appends.is_reservation(statement) => {}
             l::StatementKind::Assign(_, l::Rvalue::Ref(b))
                 if records.owned_text.is_string(b.place.ty.get()) => {}
+            l::StatementKind::Assign(_, l::Rvalue::Ref(b))
+                if wire_index.is_some_and(|plan| plan.is_reborrow(b)) =>
+            {
+                wire_views::check_borrow(b)?;
+            }
             l::StatementKind::Assign(_, l::Rvalue::Ref(b)) if records.is_wire(b.place.ty.get()) => {
                 wire_views::check_borrow(b)?;
             }
@@ -1770,6 +1837,7 @@ fn scan_at(
             l::StatementKind::Call(call) if records.literal_panic.constructor(call) => {}
             l::StatementKind::Call(call) => {
                 if !records.vectors.validate_len_call(call)?
+                    && !records.vectors.validate_wire_index(call)?
                     && !records
                         .vectors
                         .validate_new_call(call, option_drops.call_has_elidable_cleanup(call))?
@@ -1797,7 +1865,7 @@ fn scan_at(
                 }
             }
             l::StatementKind::Loop(body) => {
-                scan_at(body, depth + 1, records, option_drops, storage, appends)?
+                scan_at(body, depth + 1, records, option_drops, storage, appends, wire_index)?
             }
             l::StatementKind::Break(level) | l::StatementKind::Continue(level) => {
                 if *level >= depth {

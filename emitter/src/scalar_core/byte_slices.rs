@@ -685,7 +685,7 @@ mod tests {
                     ..RecordContext::default()
                 };
                 assert_eq!(
-                    scan_with(&block, &records, &optional_drops::Plan::default(), false)
+                    scan_with(&block, &records, &optional_drops::Plan::default(), false, None)
                         .unwrap_err(),
                     "scalar Core refuses statement/effect"
                 );

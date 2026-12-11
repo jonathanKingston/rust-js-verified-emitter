@@ -1,6 +1,8 @@
 //! Closed LLBC dependency discovery; the legacy single-function CLI stays separate.
 mod record_traits;
 #[cfg(test)]
+mod wire_index_fixture;
+#[cfg(test)]
 mod wire_vector_fixture;
 use crate::{
     compilation::{HostMapping, HostTargets, Program, WireFieldMapping},
@@ -301,7 +303,8 @@ pub(crate) fn lower_hosted(
         let storage = records.storage_plans.get(&declaration.def_id);
         let appends = vector_appends::Sites::bind(&body.body, storage)?;
         let planned = storage.is_some();
-        scan_with_vector_appends(&body.body, &records, &option_drops, planned, &appends)?;
+        let wire_index = vectors::index::Plan::build(&body, &declaration.body, &records)?;
+        scan_with_vector_appends(&body.body, &records, &option_drops, planned, &appends, Some(&wire_index))?;
         let mut sites = vec![];
         call_sites(&body.body, &mut sites);
         for call in sites {
@@ -314,6 +317,7 @@ pub(crate) fn lower_hosted(
             }
             if appends.field(call).is_some()
                 || records.vectors.validate_len_call(call)?
+                || records.vectors.validate_wire_index(call)?
                 || records
                     .vectors
                     .validate_new_call(call, option_drops.call_has_elidable_cleanup(call))?
@@ -437,7 +441,9 @@ pub(crate) fn lower_hosted(
                 // originally declared owned String, without ABI admission.
                 continue;
             }
-            if vector_loans.locals.contains(&local.index) {
+            if vector_loans.locals.contains(&local.index)
+                || vector_loans.index.element_type(local.index).is_some()
+            {
                 let l::Type::Ref(_, inner, l::Mutability::Shared) = local.ty.get() else {
                     return Err("planned Vec loan type mismatch".into());
                 };
@@ -621,14 +627,34 @@ pub(crate) fn lower_hosted(
             exported_name: witness.target_export.clone(),
         });
     }
-    for (&nominal, &record) in &records.ids {
-        if !records.wire_records.contains(&nominal) {
-            continue;
-        }
+    let wire_roots: Vec<_> = records
+        .ids
+        .iter()
+        .filter_map(|(nominal, &record)| records.wire_records.contains(nominal).then_some(record))
+        .collect();
+    let elements: BTreeSet<_> = wire_roots
+        .iter()
+        .flat_map(|record| {
+            records.layouts[record.0].fields.iter().filter_map(|field| {
+                let c::Type::Vector(c::VectorElement::Record(element)) = field.ty else {
+                    return None;
+                };
+                (!wire_roots.contains(&element)).then_some(element)
+            })
+        })
+        .collect();
+    for (record, vector_fields) in wire_roots
+        .into_iter()
+        .map(|record| (record, true))
+        .chain(elements.into_iter().map(|record| (record, false)))
+    {
         for (field, layout) in records.layouts[record.0].fields.iter().enumerate() {
             let Some(result) = RecordContext::wire_field_type(layout.ty) else {
                 continue;
             };
+            if !vector_fields && matches!(result, c::Type::WireVector(_)) {
+                continue;
+            }
             let capability = c::HostCapabilityId(capabilities.len());
             capabilities.push(c::HostCapability {
                 name: format!("@wire/{}/{field}", record.0),
