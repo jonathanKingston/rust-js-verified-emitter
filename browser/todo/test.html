@@ -231,6 +231,7 @@ try {
     equal(dom.dom_get_id(handle), 7);
     dom.dom_html(handle, "<b>Markup</b>");
     equal(target.firstElementChild.tagName, "B");
+    equal(dom.dom_text_content(handle).value, "Markup");
 
     const marker = ok(dom.dom_create("p"));
     equal(dom.dom_get_id(marker), 0);
@@ -344,6 +345,29 @@ try {
     equal(nativeInput.hidden, false);
     ok(dom.dom_focus(input));
     equal(document.activeElement, nativeInput);
+    ok(dom.dom_blur(input));
+    equal(document.activeElement === nativeInput, false);
+    equal(dom.dom_element_id(input), "idl-input");
+    dom.dom_set_element_id(input, "id 🦀");
+    equal(nativeInput.id, "id 🦀");
+    dom.dom_set_element_id(input, "idl-input");
+    equal(dom.dom_disabled(input), false);
+    dom.dom_set_disabled(input, true);
+    equal(nativeInput.disabled, true);
+    equal(dom.dom_disabled(input), true);
+    dom.dom_set_disabled(input, false);
+    const field = ok(dom.dom_create("input"));
+    ok(dom.dom_append(root, field));
+    const nativeField = fixture.lastElementChild;
+    dom.dom_set_placeholder(field, "What needs 🦀?");
+    equal(nativeField.placeholder, "What needs 🦀?");
+    equal(dom.dom_placeholder(field), "What needs 🦀?");
+    dom.dom_set_value(field, "abc");
+    dom.dom_select(field);
+    equal(nativeField.selectionStart, 0);
+    equal(nativeField.selectionEnd, 3);
+    equal(dom.dom_text_content(field).value, "");
+    dom.dom_remove(field);
     equal(ok(dom.dom_hash()), window.location.hash);
     equal(dom.dom_text_eq("🦀", "🦀"), true);
     equal(dom.dom_text_eq("🦀", "x"), false);

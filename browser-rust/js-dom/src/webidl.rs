@@ -6,6 +6,7 @@ unsafe extern "Rust" {
     safe fn dom_closest(event: u32, selector: &str) -> Result<u32, DomError>;
     safe fn dom_html(node: u32, html: &str);
     safe fn dom_text(node: u32, text: &str);
+    safe fn dom_text_content(node: u32) -> Option<String>;
     safe fn dom_number_text(node: u32, number: u32);
     safe fn dom_append(parent: u32, child: u32) -> Result<(), DomError>;
     safe fn dom_insert_before(parent: u32, child: u32, next: u32) -> Result<(), DomError>;
@@ -27,6 +28,8 @@ unsafe extern "Rust" {
     safe fn dom_toggle_attribute(node: u32, name: &str) -> Result<bool, DomError>;
     safe fn dom_toggle_attribute_with_force(node: u32, name: &str, force: bool) -> Result<bool, DomError>;
     safe fn dom_tag_name(node: u32) -> String;
+    safe fn dom_element_id(node: u32) -> String;
+    safe fn dom_set_element_id(node: u32, value: &str);
     safe fn dom_class_name(node: u32) -> String;
     safe fn dom_set_class_name(node: u32, value: &str);
     safe fn dom_matches(node: u32, selector: &str) -> Result<bool, DomError>;
@@ -42,7 +45,13 @@ unsafe extern "Rust" {
     safe fn dom_set_checked(node: u32, value: bool);
     safe fn dom_value(node: u32) -> String;
     safe fn dom_set_value(node: u32, value: &str);
+    safe fn dom_disabled(node: u32) -> bool;
+    safe fn dom_set_disabled(node: u32, value: bool);
+    safe fn dom_placeholder(node: u32) -> String;
+    safe fn dom_set_placeholder(node: u32, value: &str);
+    safe fn dom_select(node: u32);
     safe fn dom_focus(node: u32) -> Result<(), DomError>;
+    safe fn dom_blur(node: u32) -> Result<(), DomError>;
     safe fn dom_key(event: u32) -> String;
     safe fn dom_prevent_default(event: u32);
     safe fn dom_stop_propagation(event: u32);
@@ -97,6 +106,10 @@ impl Element {
         dom_text(self.raw, text);
     }
 
+    pub fn text_content(&self) -> Option<String> {
+        dom_text_content(self.raw)
+    }
+
     pub fn set_number_text(&self, number: u32) {
         dom_number_text(self.raw, number);
     }
@@ -149,11 +162,11 @@ impl Element {
         dom_attribute(self.raw, name, value)
     }
 
-    pub fn set_id(&self, id: u32) {
+    pub fn set_data_id(&self, id: u32) {
         dom_id(self.raw, id);
     }
 
-    pub fn id(&self) -> u32 {
+    pub fn data_id(&self) -> u32 {
         dom_get_id(self.raw)
     }
 
@@ -179,6 +192,14 @@ impl Element {
 
     pub fn tag_name(&self) -> String {
         dom_tag_name(self.raw)
+    }
+
+    pub fn id(&self) -> String {
+        dom_element_id(self.raw)
+    }
+
+    pub fn set_id(&self, value: &str) {
+        dom_set_element_id(self.raw, value);
     }
 
     pub fn class_name(&self) -> String {
@@ -221,8 +242,32 @@ impl Element {
         dom_set_value(self.raw, value);
     }
 
+    pub fn disabled(&self) -> bool {
+        dom_disabled(self.raw)
+    }
+
+    pub fn set_disabled(&self, value: bool) {
+        dom_set_disabled(self.raw, value);
+    }
+
+    pub fn placeholder(&self) -> String {
+        dom_placeholder(self.raw)
+    }
+
+    pub fn set_placeholder(&self, value: &str) {
+        dom_set_placeholder(self.raw, value);
+    }
+
+    pub fn select(&self) {
+        dom_select(self.raw);
+    }
+
     pub fn focus(&self) -> Result<(), DomError> {
         dom_focus(self.raw)
+    }
+
+    pub fn blur(&self) -> Result<(), DomError> {
+        dom_blur(self.raw)
     }
 
     pub fn listen(&self, kind: &str, action: u32) -> Listener {
