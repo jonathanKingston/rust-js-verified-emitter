@@ -634,7 +634,15 @@ pub(crate) fn lower_hosted(
             &appends,
             private_vectors,
         )?;
-        let text_views = if let Some(loan) = vector_loans.private.text_loan {
+        let text_views = if records
+            .storage_plans
+            .get(id)
+            .is_some_and(|plan| plan.readonly_field_owner.is_some())
+        {
+            // Inventory the declared types first. The deferred field witness
+            // checks each text alias after the authorized host types are known.
+            owned_text::view::Plan::default()
+        } else if let Some(loan) = vector_loans.private.text_loan {
             owned_text::view::Plan::bounded_traversal(loan)
         } else if let Some(contract) = records.hosted_text.get(id) {
             contract
@@ -839,6 +847,30 @@ pub(crate) fn lower_hosted(
             specifier: witness.target_module.clone(),
             exported_name: witness.target_export.clone(),
         });
+    }
+    for (id, plan) in &records.storage_plans {
+        let Some(owner) = plan.readonly_field_owner else {
+            continue;
+        };
+        records.wire_scope = wire_users.contains(id);
+        if !plan.readonly_frame
+            || plan.callees.iter().any(|target| {
+                !records
+                    .storage_plans
+                    .get(target)
+                    .is_some_and(|callee| callee.readonly_frame)
+            })
+        {
+            return Err("private String field requires closed checked readonly callees".into());
+        }
+        let contract = owned_text::view::readonly_field::Contract::certify(
+            source,
+            declarations[id],
+            &records,
+            owner,
+            plan.callees.clone(),
+        )?;
+        records.readonly_field_text.insert(*id, contract);
     }
     let wire_roots: Vec<_> = records
         .ids

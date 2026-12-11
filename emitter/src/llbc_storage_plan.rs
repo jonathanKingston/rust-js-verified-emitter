@@ -3,7 +3,10 @@
 //! Region identities are retained, never interpreted as a lifetime certificate.
 use crate::{
     llbc as l,
-    scalar_core::{fresh_host_records, readonly_option, vectors::projected_push},
+    scalar_core::{
+        fresh_host_records, owned_text::view::readonly_field::StableOwner, readonly_option,
+        vectors::projected_push,
+    },
 };
 mod conditional;
 mod fresh_arm;
@@ -93,7 +96,8 @@ pub struct FunctionPlan {
     hosted_text_suffix: Option<HostedTextSuffix>,
     fresh_host_records: Vec<fresh_host_records::Witness>,
     record_value_result: bool,
-    readonly_frame: bool,
+    pub(crate) readonly_frame: bool,
+    pub(crate) readonly_field_owner: Option<StableOwner>,
     erased_panic_locals: BTreeSet<l::Id>,
     readonly_loops: BTreeSet<usize>,
     pub(crate) readonly_payloads: BTreeSet<l::Id>,
@@ -133,6 +137,7 @@ impl FunctionPlan {
             fresh_host_records: vec![],
             record_value_result: false,
             readonly_frame: false,
+            readonly_field_owner: None,
             erased_panic_locals: BTreeSet::new(),
             readonly_loops: BTreeSet::new(),
             readonly_payloads: BTreeSet::new(),

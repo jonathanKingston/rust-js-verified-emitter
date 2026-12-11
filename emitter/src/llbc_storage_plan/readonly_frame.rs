@@ -117,26 +117,29 @@ impl Frame<'_, '_> {
                 {
                     let receiver = local(target).ok_or("readonly String loan requires a local")?;
                     let source = place(&borrow.place, self.scope, self.layouts)?;
+                    let inherited = source
+                        .local
+                        .checked_sub(1)
+                        .and_then(|parameter| self.plan.parameters.get(parameter));
+                    let (Some(Shape::Reference { record, access: Access::Shared, .. }), [field]) =
+                        (inherited, source.fields.as_slice())
+                    else {
+                        return Err("readonly String view requires one field of an inherited shared record".into());
+                    };
                     if !loans.is_empty()
                         || !matches!(borrow.kind, l::BorrowKind::Shared)
                         || !source.dereference
-                        || source.fields.len() != 1
                         || source.shape != Shape::String
-                        || source.local == 0
-                        || !matches!(
-                            self.plan.parameters.get(source.local - 1),
-                            Some(Shape::Reference {
-                                access: Access::Shared,
-                                ..
-                            })
-                        )
+                        || self.plan.readonly_field_owner.is_some()
                     {
-                        return Err(
-                            "readonly String view requires one field of an inherited shared record"
-                                .into(),
-                        );
+                        return Err("readonly String view requires one field of an inherited shared record".into());
                     }
                     validate_unit_metadata(borrow)?;
+                    self.plan.readonly_field_owner = Some(StableOwner {
+                        parameter: source.local,
+                        record: *record,
+                        field: *field,
+                    });
                     string_receiver = Some(receiver);
                 }
                 l::StatementKind::Assign(target, l::Rvalue::Ref(borrow)) => {

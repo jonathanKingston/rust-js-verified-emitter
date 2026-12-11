@@ -235,12 +235,17 @@ fn replay(path: &Path, exact: bool) {
 }
 
 #[test]
-#[ignore = "requires retained TodoMVC and freshly pinned native/Wasm field-view LLBC"]
+#[ignore = "requires the retained TodoMVC LLBC extraction"]
 fn original_readonly_title_scope() {
     replay(
         Path::new(&std::env::var_os("LLBC_TITLE_ACTUAL").unwrap()),
         true,
     );
+}
+
+#[test]
+#[ignore = "requires fresh pinned native/Wasm field-view LLBC"]
+fn fresh_readonly_title_scope() {
     let fresh = std::env::var_os("LLBC_TITLE_FIXTURE").unwrap();
     for target in ["host.llbc", "wasm32.llbc"] {
         replay(&Path::new(&fresh).join(target), false);

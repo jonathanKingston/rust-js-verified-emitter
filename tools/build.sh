@@ -50,6 +50,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/CorePrivateVectorDomain.lean
     lean -DwarningAsError=true --root=proof proof/LlbcBoundedVecTraversal.lean
     lean -DwarningAsError=true --root=proof proof/LlbcConditionalVectorTraversal.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcReadonlyFieldText.lean
     lean -DwarningAsError=true --root=proof proof/CoreVectorAppend.lean
     lean -DwarningAsError=true --root=proof proof/LlbcProjectedVectorAppend.lean
     lean -DwarningAsError=true --root=proof proof/CoreFieldlessEnum.lean
@@ -459,6 +460,18 @@ time (
     LLBC_READONLY_FRAME_ACTUAL="$staged/todo-dom.llbc" LLBC_READONLY_FRAME_BINDINGS="$staged/dom-bindings.json" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
             --lib actual_readonly_frame_and_consumed_loan_refusal -- --ignored
+    readonly_title_fixture="$staged/readonly-title-fixture"
+    mkdir "$readonly_title_fixture"
+    for profile in host wasm32; do
+        title_target=()
+        if [[ "$profile" == wasm32 ]]; then title_target+=(--target=wasm32-unknown-unknown); fi
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$readonly_title_fixture/$profile.llbc" \
+            -- --crate-name=readonly_title_scope --crate-type=lib --edition=2024 \
+            -C overflow-checks=on "${title_target[@]}" tools/llbc_readonly_title_scope_fixture.rs
+    done
+    LLBC_TITLE_FIXTURE="$readonly_title_fixture" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib fresh_readonly_title_scope -- --ignored
     readonly_option_fixture="$staged/readonly-option-fixture"
     mkdir "$readonly_option_fixture"
     for profile in host wasm32; do
