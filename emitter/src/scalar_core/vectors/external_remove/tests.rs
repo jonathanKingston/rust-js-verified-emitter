@@ -107,7 +107,7 @@ fn refuses(input: &Value, expected: &str, alter: impl FnOnce(&mut Value)) {
 #[ignore = "requires fresh pinned host/wasm32 fixture and a genuine custom-drop variant"]
 fn fresh_nominal_removal_checks_layout_lifetimes_intrinsics_and_host() {
     let stage = std::path::PathBuf::from(std::env::var_os("LLBC_EXTERNAL_REMOVE_FIXTURE").unwrap());
-    for target in ["aarch64-apple-darwin", "wasm32-unknown-unknown"] {
+    for target in ["host", "wasm32"] {
         let input = read(stage.join(format!("{target}.llbc")));
         assert_eq!(
             verify(&input, HOST_TABLE, "drain").unwrap(),
