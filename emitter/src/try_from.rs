@@ -1,6 +1,6 @@
 //! Statically resolved TryFrom<u32> and Result<repr(u32) enum, ()>.
 use super::*;
-use crate::llbc::Untagged::Untagged as AstValue;
+use crate::llbc::{Untagged::Untagged as AstValue, enum_conversion::identity_converter};
 
 pub(super) const OK_TAG: Id = 0;
 const ERR_TAG: Id = 1;
@@ -287,106 +287,4 @@ fn result_arms<'a>(switch: &'a Switch, layout: &Adt) -> Option<(&'a Block, &'a B
         _ => return None,
     };
     Some((switch.branches.get(ok)?, switch.branches.get(err)?))
-}
-
-// Charon may share the return of one arm with the tail of the block.
-// Every reachable arm must be just a payload constructor and Result return.
-fn identity_converter(
-    decl: &Declaration,
-    result: &Adt,
-    action: &Adt,
-    variants: &BTreeMap<Id, u32>,
-) -> Result<bool> {
-    let Body::Structured(body) = decode(&decl.body)? else {
-        return Ok(false);
-    };
-    let mut body_statements = statements(&body.body);
-    let Some(StatementKind::Switch(decode)) = body_statements.next() else {
-        return Ok(false);
-    };
-    let Scrutinee::Value(input) = &decode.data.scrutinee else {
-        return Ok(false);
-    };
-    if body.locals.arg_count != 1
-        || !operand_reads(input, 1)
-        || !input.ty().unsigned("U32")
-        || decode.data.branches.len() != variants.len()
-        || decode.branches.len() != variants.len() + 1
-    {
-        return Ok(false);
-    }
-    let Some(fallback) = decode.data.fallback else {
-        return Ok(false);
-    };
-    let Some(default) = decode.branches.get(fallback) else {
-        return Ok(false);
-    };
-    let tail: Vec<_> = body_statements.collect();
-    if !matches!(returned_payload(default, &tail, result, ERR_TAG),
-        Some((unit, None)) if unit.builtin.as_deref() == Some("Tuple")
-            && unit.generics.values().all(Vec::is_empty))
-    {
-        return Ok(false);
-    }
-    let mut seen = BTreeSet::new();
-    Ok(decode.data.branches.iter().all(|(label, index)| {
-        let Some(arm) = decode.branches.get(*index) else {
-            return false;
-        };
-        let label = label.get();
-        let ConstantKind::Integer(IntegerConstant::Unsigned(width, value)) = &label.kind else {
-            return false;
-        };
-        let Some((adt, Some(variant))) = returned_payload(arm, &tail, result, OK_TAG) else {
-            return false;
-        };
-        *index != fallback
-            && adt == action
-            && label.ty.get().unsigned("U32")
-            && width == "U32"
-            && variants
-                .get(&variant)
-                .is_some_and(|tag| value.parse::<u32>() == Ok(*tag))
-            && seen.insert(variant)
-    }))
-}
-
-fn returned_payload<'a>(
-    arm: &'a Block,
-    tail: &[&'a StatementKind],
-    result: &Adt,
-    tag: Id,
-) -> Option<(&'a Adt, Option<Id>)> {
-    let arm: Vec<_> = statements(arm).collect();
-    let body = if arm.is_empty() { tail } else { &arm };
-    let [
-        StatementKind::Assign(
-            temp,
-            Rvalue::Aggregate(Aggregate::Adt(payload, payload_variant, None), fields),
-        ),
-        StatementKind::Assign(
-            dest,
-            Rvalue::Aggregate(Aggregate::Adt(adt, Some(variant), None), fields_of_result),
-        ),
-        StatementKind::Return,
-    ] = body
-    else {
-        return None;
-    };
-    let (PlaceKind::Local(local), [Operand::Move(value)]) =
-        (&temp.kind, fields_of_result.as_slice())
-    else {
-        return None;
-    };
-    if *local < 2
-        || !local_of_type(temp, *local, payload)
-        || !local_of_type(value, *local, payload)
-        || !local_of_type(dest, 0, result)
-        || adt != result
-        || *variant != tag
-        || !fields.is_empty()
-    {
-        return None;
-    }
-    Some((payload, *payload_variant))
 }

@@ -62,10 +62,6 @@ fn short_name(meta: &ItemMeta) -> Result<&str> {
 }
 
 impl Type {
-    fn unsigned(&self, width: &str) -> bool {
-        matches!(self, Self::Scalar(Scalar::Integer(IntegerType::Unsigned(name))) if name == width)
-    }
-
     fn boolean(&self) -> bool {
         matches!(self, Self::Scalar(Scalar::Bool))
     }
@@ -379,15 +375,6 @@ impl Module {
             format!("{BANNER}{code}\n"),
             format!("{BANNER}{}\n", declarations.join("\n")),
         ))
-    }
-}
-
-impl Operand {
-    fn ty(&self) -> &Type {
-        match self {
-            Self::Const(value) => value.get().ty.get(),
-            Self::Copy(place, _) | Self::Move(place) => place.ty.get(),
-        }
     }
 }
 
