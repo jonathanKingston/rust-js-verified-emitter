@@ -11,7 +11,7 @@ mod change_click;
 mod dispatch;
 mod edits;
 mod event_source;
-mod indexed_removal;
+use crate::external_core::indexed_removal;
 mod model_append;
 mod model_edit;
 mod owned_args;
