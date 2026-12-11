@@ -14,6 +14,8 @@ mod render_rows;
 #[cfg(test)]
 mod route;
 #[cfg(test)]
+mod set_all;
+#[cfg(test)]
 mod snapshot;
 
 const RW: c::RecordAccess = c::RecordAccess::ReadWrite;
