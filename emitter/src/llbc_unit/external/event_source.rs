@@ -8,6 +8,7 @@ use crate::{
         RecordContext,
         dispatch_prefix::direct_arms,
         owned_text::projected_mut::hash_change,
+        readonly_host_leaf,
         render_header::{self, row, tail},
         vectors::bounded_map::{live_snapshot, live_view},
     },
@@ -364,6 +365,63 @@ pub(in crate::llbc_unit) fn check<'s>(
         rows,
         reconcile,
         arms,
+    })
+}
+
+/// Only the selected Change branch. The complete source checker has
+/// already authenticated its capture, host read, mutation, and Apply order.
+pub(crate) struct ChangeSetAllSite {
+    pub(crate) caller: l::Id,
+    pub(crate) dispatch: l::Id,
+    pub(crate) capture: l::Id,
+    pub(crate) mutation_call: l::Id,
+    pub(crate) mutation: l::Id,
+    pub(crate) apply: l::Id,
+    pub(crate) selector: String,
+    pub(crate) closest: l::Id,
+    pub(crate) closest_host: l::Id,
+    pub(crate) checked_host: l::Id,
+    pub(crate) event: l::Id,
+    pub(crate) model: l::Id,
+    pub(crate) model_field: usize,
+}
+
+pub(crate) fn check_change_set_all_site(
+    source: &l::Source,
+    root: l::Id,
+    tag: u32,
+    approved: &[ResolvedCapability],
+) -> Result<ChangeSetAllSite> {
+    let records = crate::llbc_unit::source_records(
+        source,
+        source.translated.pointer_width()?,
+        approved,
+        true,
+    )?;
+    let graph = Graph::new(source)?;
+    let event = check(source, graph.get(root)?, &records, approved)?;
+    let arm = &event.arms.change;
+    if tag != arm.tag {
+        return Err("Aeneas Set All must bind the original Change action".into());
+    }
+    let direct = event.dispatch.direct.get(&tag).ok_or(GRAPH)?;
+    let (change, checked_host, model_field) = arm.checked.change_set_all().ok_or(GRAPH)?;
+    let closest =
+        readonly_host_leaf::check(source, graph.get(change.closest.call.function)?, &records)?;
+    Ok(ChangeSetAllSite {
+        caller: arm.declaration,
+        dispatch: direct.statement,
+        capture: change.all.capture,
+        mutation_call: change.all.mutation.site,
+        mutation: change.all.mutation.function,
+        apply: change.all.apply.function,
+        selector: change.closest.selector.clone(),
+        closest: change.closest.call.function,
+        closest_host: closest.host,
+        checked_host,
+        event: event.dispatch.prefix.event_nominal,
+        model: event.arms.mutations.set_all.model,
+        model_field,
     })
 }
 

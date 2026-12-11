@@ -143,9 +143,21 @@ impl CheckedFragments {
             return Err("Aeneas caller live registry refers to an unenrolled entry".into());
         }
         let (binding, capability) = self.listeners.checked_host();
-        let listen = resolve_ordinary_host(&targets, &capabilities, &abi, binding, capability)?;
+        let listen = resolve_ordinary_host(
+            &targets,
+            &capabilities,
+            &abi,
+            (&binding.specifier, &binding.exported_name),
+            capability,
+        )?;
         let (binding, capability) = self.drain.checked_host();
-        let remove = resolve_ordinary_host(&targets, &capabilities, &abi, binding, capability)?;
+        let remove = resolve_ordinary_host(
+            &targets,
+            &capabilities,
+            &abi,
+            (&binding.specifier, &binding.exported_name),
+            capability,
+        )?;
         let layouts = LayoutTables {
             record_ids,
             enum_ids,
@@ -200,16 +212,15 @@ fn check_registry<'a>(
     Ok(())
 }
 
-fn resolve_ordinary_host<'a>(
+pub(crate) fn resolve_ordinary_host<'a>(
     targets: &'a HostTargets,
     capabilities: &[c::HostCapability],
     abi: &c::ExternalAbi,
-    checked_binding: &HostMapping,
+    (specifier, exported_name): (&str, &str),
     checked_capability: &c::HostCapability,
 ) -> Result<&'a HostMapping, String> {
     let mut matches = targets.imports.iter().filter(|host| {
-        (host.specifier == checked_binding.specifier
-            && host.exported_name == checked_binding.exported_name)
+        (host.specifier == specifier && host.exported_name == exported_name)
             || capabilities
                 .get(host.capability.0)
                 .is_some_and(|cap| cap.name == checked_capability.name)
@@ -218,8 +229,8 @@ fn resolve_ordinary_host<'a>(
         .next()
         .ok_or("Aeneas live host is missing from the checked import registry")?;
     if matches.next().is_some()
-        || host.specifier != checked_binding.specifier
-        || host.exported_name != checked_binding.exported_name
+        || host.specifier != specifier
+        || host.exported_name != exported_name
         || capabilities.get(host.capability.0) != Some(checked_capability)
         || targets
             .owned_imports

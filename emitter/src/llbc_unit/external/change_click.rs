@@ -44,6 +44,15 @@ struct CheckedGetter {
 }
 
 impl Checked {
+    pub(super) fn change_set_all(&self) -> Option<(&source::Change, l::Id, usize)> {
+        match &self.schedule {
+            Schedule::Change { schedule, checked } => {
+                Some((schedule, checked.host, self.authority.model_field))
+            }
+            Schedule::Click(_) => None,
+        }
+    }
+
     pub(super) fn verify_change(
         input: &l::Source,
         records: &RecordContext<'_>,

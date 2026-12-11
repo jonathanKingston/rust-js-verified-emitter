@@ -2,6 +2,7 @@
 #[cfg(test)]
 extern crate self as llbc_emit_js;
 pub mod aeneas_apply;
+pub mod aeneas_change_set_all;
 pub mod aeneas_core;
 pub mod aeneas_drain;
 pub mod aeneas_event_prefix;

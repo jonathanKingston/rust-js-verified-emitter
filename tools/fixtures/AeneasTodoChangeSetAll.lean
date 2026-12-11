@@ -98,7 +98,17 @@ run_cmd do
     ("checked", toJson (``js_dom.dom_checked).toString),
     ("mutation", toJson (``todo.set_all).toString),
     ("apply", toJson (``apply).toString)]
-  liftIO <| IO.FS.writeFile "change-roles.json" (data.compress ++ "\n")
+  let role := data.compress
+  let serializedHeader := "{\"role\":" ++ role ++ ",\"artifacts\":"
+  elabCommand (← `(def $(mkIdent `siteHeader) : String := $(quote serializedHeader)))
+  liftIO <| IO.FS.writeFile "change-roles.json" (role ++ "\n")
+  logInfo "Checked the unchanged Change selector and Set All callee"
+
+def witnessParts (artifacts : String) : String × String × String :=
+  (siteHeader, artifacts, "}\n")
+
+def witnessDocument (artifacts : String) : String :=
+  AeneasTodoLiveSetAll.joinParts (witnessParts artifacts)
 
 #print axioms selector_bytes
 #print axioms selected_source
