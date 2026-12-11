@@ -225,6 +225,89 @@ fn converting_cast(target: &Type, source: &Type, value: &str) -> Option<(String,
     }
 }
 
+/// `wrapping_*` and `checked_*` methods of `u32` and `i32` from `core::num`.
+/// Wrapping results reduce modulo 2^32 (`>>> 0` for `u32`, `| 0` or
+/// `Math.imul` for `i32`); wrapping shifts mask the amount to five bits, as
+/// both Rust and JavaScript do. Checked methods return `null` or
+/// `{ value }`, the Option layout from `proof/LlbcOption.lean`.
+fn scalar_method(
+    meta: &ItemMeta,
+    name: &str,
+    operands: &[Operand],
+    args: &[String],
+    destination: &Type,
+) -> Result<Option<(String, Option<Helper>)>> {
+    let [root, num, PathPart::Other(_), _] = meta.name.as_slice() else {
+        return Ok(None);
+    };
+    if root.ident() != Some("core") || num.ident() != Some("num") {
+        return Ok(None);
+    }
+    let Some(receiver) = operands.first().map(Operand::ty) else {
+        return Ok(None);
+    };
+    let unsigned = receiver.unsigned("U32");
+    if !unsigned && !receiver.i32() {
+        return Ok(None);
+    }
+    let same = |operand: &Operand| {
+        if unsigned {
+            operand.ty().unsigned("U32")
+        } else {
+            operand.ty().i32()
+        }
+    };
+    let amount = |operand: &Operand| operand.ty().unsigned("U32");
+    let wrap = |code: String| {
+        if unsigned {
+            format!("({code} >>> 0)")
+        } else {
+            format!("({code} | 0)")
+        }
+    };
+    let returns_self = if unsigned {
+        destination.unsigned("U32")
+    } else {
+        destination.i32()
+    };
+    let code = match (name, operands, args) {
+        ("wrapping_add", [_, b], [x, y]) if same(b) && returns_self => {
+            (wrap(format!("{x} + {y}")), None)
+        }
+        ("wrapping_sub", [_, b], [x, y]) if same(b) && returns_self => {
+            (wrap(format!("{x} - {y}")), None)
+        }
+        ("wrapping_mul", [_, b], [x, y]) if same(b) && returns_self => {
+            (wrap(format!("Math.imul({x}, {y})")), None)
+        }
+        ("wrapping_neg", [_], [x]) if returns_self => (wrap(format!("0 - {x}")), None),
+        ("wrapping_shl", [_, b], [x, y]) if amount(b) && returns_self => {
+            (wrap(format!("{x} << {y}")), None)
+        }
+        ("wrapping_shr", [_, b], [x, y]) if amount(b) && returns_self => {
+            let operator = if unsigned { ">>>" } else { ">>" };
+            (format!("({x} {operator} {y})"), None)
+        }
+        (
+            "checked_add" | "checked_sub" | "checked_mul" | "checked_div" | "checked_rem",
+            [_, b],
+            [x, y],
+        ) if same(b) => {
+            let kind = if unsigned { "u32" } else { "i32" };
+            let op = &name["checked_".len()..];
+            (
+                format!("$checked_{kind}_{op}({x}, {y})"),
+                Some(Helper::Checked),
+            )
+        }
+        ("checked_neg", [_], [x]) if !unsigned => {
+            (format!("$checked_i32_sub(0, {x})"), Some(Helper::Checked))
+        }
+        _ => return Err(format!("unsupported integer method {name:?}")),
+    };
+    Ok(Some(code))
+}
+
 #[derive(Clone, Copy, Ord, PartialOrd, Eq, PartialEq)]
 enum Helper {
     Scalar,
@@ -239,6 +322,7 @@ enum Helper {
     I32Ops,
     U32Ops,
     Shift,
+    Checked,
     FloatCast,
     Text,
     Push,
@@ -315,6 +399,28 @@ function $u32_div(left, right) {
 function $u32_rem(left, right) {
   if (right === 0) throw new Error("Rust panic");
   return left % right;
+}"#
+            }
+            Self::Checked => {
+                r#"function $some(value, low, high) {
+  // `+ 0` turns an i32 product such as `0 * -1` from -0 into 0.
+  return value < low || value > high ? null : { value: value + 0 };
+}
+function $checked_u32_add(left, right) { return $some(left + right, 0, 0xffffffff); }
+function $checked_u32_sub(left, right) { return $some(left - right, 0, 0xffffffff); }
+function $checked_u32_mul(left, right) { return $some(left * right, 0, 0xffffffff); }
+function $checked_u32_div(left, right) {
+  return right === 0 ? null : { value: Math.floor(left / right) };
+}
+function $checked_u32_rem(left, right) { return right === 0 ? null : { value: left % right }; }
+function $checked_i32_add(left, right) { return $some(left + right, -0x80000000, 0x7fffffff); }
+function $checked_i32_sub(left, right) { return $some(left - right, -0x80000000, 0x7fffffff); }
+function $checked_i32_mul(left, right) { return $some(left * right, -0x80000000, 0x7fffffff); }
+function $checked_i32_div(left, right) {
+  return right === 0 || (left === -0x80000000 && right === -1) ? null : { value: (left / right) | 0 };
+}
+function $checked_i32_rem(left, right) {
+  return right === 0 || (left === -0x80000000 && right === -1) ? null : { value: (left % right) | 0 };
 }"#
             }
             Self::Shift => {
@@ -815,7 +921,8 @@ impl<'a> FunctionEmitter<'a> {
             }
             PlaceKind::Projection(base, Projection::Field(Some(SOME_TAG), 0))
                 if !writing
-                    && self.module.bindings.owned_collections
+                    && (self.module.bindings.owned_collections
+                        || self.module.scalar_option(base.ty.get()))
                     && matches!(base.ty.get(), Type::Adt(adt) if self.module.is_option(adt)) =>
             {
                 Ok(format!("{}.{PAYLOAD}", self.place(base, false)?))
@@ -1418,6 +1525,16 @@ impl<'a> FunctionEmitter<'a> {
             }
             return Ok(format!("{}({joined})", self.module.function_name(decl)?));
         }
+        if let Some((code, helper)) = scalar_method(meta, name, &call.args, &args, destination)? {
+            if self.module.bindings.checked_add_only {
+                return Err("add-only runtime requested for a non-add scalar operation".into());
+            }
+            if helper.is_some() && !self.module.scalar_option(destination) {
+                return Err("checked arithmetic must produce Option<u32> or Option<i32>".into());
+            }
+            self.emission.helpers.extend(helper);
+            return Ok(code);
+        }
         if self.module.bindings.owned_collections
             && let Some(code) = self.owned_call(meta, name, &call.args, &args, destination)?
         {
@@ -1643,7 +1760,7 @@ impl<'a> FunctionEmitter<'a> {
         let Type::Adt(adt) = place.ty.get() else {
             return Err("expected an Option place".into());
         };
-        if !self.module.bindings.owned_collections
+        if !(self.module.bindings.owned_collections || self.module.scalar_option(place.ty.get()))
             || !self.module.is_option(adt)
             || switch.data.fallback.is_some()
             || switch.branches.len() != 2
