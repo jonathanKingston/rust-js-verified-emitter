@@ -17,7 +17,9 @@ const optionalAware=JSON.parse(readFileSync(new URL('./fixtures/optional-u32-loo
 const vectorLength=JSON.parse(readFileSync(new URL('./fixtures/vector-length-loop-result-adapter-refusals.json',import.meta.url)));
 const optionText=readFileSync(new URL('./fixtures/option-loop-result-adapter-refusals.json',import.meta.url),'utf8');
 const optionVariant=JSON.parse(optionText);
-const current=JSON.parse(readFileSync(new URL('./fixtures/action-result-loop-result-adapter-refusals.json',import.meta.url)));
+const actionText=readFileSync(new URL('./fixtures/action-result-loop-result-adapter-refusals.json',import.meta.url),'utf8');
+const actionVariant=JSON.parse(actionText);
+const current=JSON.parse(readFileSync(new URL('./fixtures/combined-option-loop-result-adapter-refusals.json',import.meta.url)));
 const hash=text=>createHash('sha256').update(text).digest('hex');
 for(const [kind,row] of Object.entries(receipt.cases))test('exact retained loop adapter case '+kind,()=>{
  const file='/fresh/'+row.argv.at(-1).split('/').at(-1);
@@ -56,7 +58,7 @@ test('prior byte-variant result captures stay immutable and use strict refusal g
 
 test('prior slice-aware captures remain immutable and strictly checked',()=>{assert.equal(hash(sliceVariantText),'233515471f28f17c32090448231a2362cdb12f5146ae9316400f0ddae8248ad4');checkResultCapture(sliceVariant);});
 
-test('enum-result captures bind current model and positive source bytes',()=>{
+test('combined Option captures bind current model and positive source bytes',()=>{
  assert.deepEqual(Object.keys(current.models).sort(),['AeneasBorrowedText','AeneasEncoding','AeneasLoopResult','AeneasLoopState','AeneasScalar','AeneasSourceTarget','AeneasUnsigned']);
  for(const[model,row]of Object.entries(current.models))assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),row.sourceSha256);
  assert.equal(hash(readFileSync(new URL('../proof/AeneasLoopResultTests.lean',import.meta.url),'utf8')),current.positiveSourceSha256);
@@ -83,3 +85,9 @@ test('prior generic Option result captures remain immutable and strictly checked
 });
 
 test('prior vector-length result captures stay strictly checked',()=>{checkResultCapture(vectorLength);});
+
+test('prior enum-result captures remain immutable and strictly checked',()=>{
+ assert.equal(hash(actionText),'869b31cc957945c9ba7bbf20727b16e6359d9c7ac9411473ab98ea19c91623a5');
+ checkResultCapture(actionVariant);
+ checkReplayCapture(actionVariant.stateReplay,['swap','unused-effect'],5);
+});

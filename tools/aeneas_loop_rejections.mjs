@@ -14,16 +14,22 @@ const appendCurrent=JSON.parse(readFileSync(new URL('./fixtures/append-loop-resu
 const optionalU32=JSON.parse(readFileSync(new URL('./fixtures/optional-u32-loop-result-adapter-refusals.json',import.meta.url)));
 const actionResult=JSON.parse(readFileSync(new URL('./fixtures/action-result-loop-result-adapter-refusals.json',import.meta.url)));
 const optionCurrent=JSON.parse(readFileSync(new URL('./fixtures/option-loop-result-adapter-refusals.json',import.meta.url)));
+const combinedOption=JSON.parse(readFileSync(new URL('./fixtures/combined-option-loop-result-adapter-refusals.json',import.meta.url)));
 const hash=text=>createHash('sha256').update(text).digest('hex');
 export function requireLoopAdapterRejection(result,kind,file,mutatedSource) {
  assert(Object.hasOwn(receipt.cases,kind),'unknown loop adapter mutation');
- const candidates=[receipt,byteVariant,current,vectorCurrent,enumCurrent,textCurrent,appendCurrent,optionalU32,optionCurrent,actionResult].flatMap(capture=>Object.hasOwn(capture.cases,kind)?[capture.cases[kind]]:[]);
- const captured=candidates.find(row=>row.mutatedSource===mutatedSource);
- assert(captured,'loop adapter source differs from every exact captured case');
- const input=captured.inputHashes.find(input=>input.path===captured.argv.at(-1));
- assert(input,'missing loop adapter source identity');assert.equal(hash(mutatedSource),input.sha256,'loop adapter source hash mismatch');
+ const candidates=[receipt,byteVariant,current,vectorCurrent,enumCurrent,textCurrent,appendCurrent,optionalU32,optionCurrent,actionResult,combinedOption]
+  .flatMap(capture=>{
+   const cases=capture.stateReplay?.cases??{};
+   return [capture.cases[kind],cases[kind]].filter(row=>row?.mutatedSource===mutatedSource);
+  });
+ assert(candidates.length>0,'loop adapter source differs from every exact captured case');
  requireLeanRejection(result,'Loop adapter '+kind);
- const originalFile=captured.argv.at(-1);
- assert.equal(result.stdout,captured.rawStreams.stdout.replaceAll(originalFile,file),'wrong case-specific loop adapter diagnostic');
- assert.equal(result.stderr,captured.rawStreams.stderr,'unexpected loop adapter stderr');
+ assert(candidates.some(row=>{
+  const originalFile=row.argv.at(-1);
+  const input=row.inputHashes.find(input=>input.path===originalFile);
+  return input?.sha256===hash(mutatedSource)
+   && result.stdout===row.rawStreams.stdout.replaceAll(originalFile,file)
+   && result.stderr===row.rawStreams.stderr;
+ }),'wrong case-specific loop adapter diagnostic or identity');
 }
