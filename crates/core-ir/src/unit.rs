@@ -370,4 +370,44 @@ mod tests {
             Err(UnitError::RequiresRawValidation(FunctionId(0)))
         ));
     }
+    #[test]
+    fn host_units_cannot_be_repackaged_without_their_capability_table() {
+        let raw = Function {
+            parameters: vec![],
+            result: Type::Unit,
+            blocks: vec![crate::Block {
+                parameters: vec![],
+                instructions: vec![crate::Instruction {
+                    result: crate::ValueId(0),
+                    operation: crate::Operation::HostCall {
+                        capability: crate::HostCapabilityId(0),
+                        arguments: vec![],
+                    },
+                }],
+                terminator: crate::Terminator::Return(crate::ValueId(0)),
+            }],
+        };
+        let exports = vec![Export {
+            name: "run".into(),
+            function: FunctionId(0),
+        }];
+        let unit = CompilationUnit::validate_with_hosts(
+            vec![raw],
+            exports.clone(),
+            Boundary::CheckedRustScalars,
+            PointerWidth::Bits64,
+            vec![],
+            vec![],
+            vec![crate::HostCapability {
+                name: "tick".into(),
+                parameters: vec![],
+                result: Type::Unit,
+            }],
+        )
+        .unwrap();
+        assert!(matches!(
+            CompilationUnit::new(unit.functions, exports, Boundary::CheckedRustScalars),
+            Err(UnitError::RequiresRawValidation(FunctionId(0)))
+        ));
+    }
 }

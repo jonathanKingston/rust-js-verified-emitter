@@ -15,6 +15,39 @@ impl RecordContext<'_> {
         l::option_schema::payload(declaration, adt)
     }
 
+    /// A non-record `Option<T>` lowers to Core's general Option. Record
+    /// payloads keep their established optional-record carriers.
+    pub(crate) fn general_option(&self, adt: &l::Adt) -> Result<Option<c::OptionPayload>> {
+        let Some(payload) = self.optional_payload(adt)? else {
+            return Ok(None);
+        };
+        if let l::Type::Adt(inner) = payload.get()
+            && !super::unit_adt(inner)
+            && !self.owned_text.is_string(payload.get())
+            && self.enums.layout(inner)?.is_none()
+        {
+            return Ok(None);
+        }
+        let ty = self.ty(payload.get())?;
+        c::OptionPayload::of(ty)
+            .filter(|payload| *payload != c::OptionPayload::Str)
+            .map(Some)
+            .ok_or_else(|| "unsupported Option payload type".into())
+    }
+
+    /// `Option<T>` is Copy exactly when T is; owned text needs move analysis.
+    pub(crate) fn copyable_option(&self, adt: &l::Adt) -> Result<bool> {
+        Ok(matches!(
+            self.general_option(adt)?,
+            Some(
+                c::OptionPayload::Unit
+                    | c::OptionPayload::Bool
+                    | c::OptionPayload::UInt(_)
+                    | c::OptionPayload::Enum(_)
+            )
+        ))
+    }
+
     pub(crate) fn optional_record(&self, adt: &l::Adt) -> Result<c::RecordId> {
         let payload = self
             .optional_payload(adt)?
@@ -51,6 +84,7 @@ impl Lower<'_> {
         let payload_type = match self.locate(option)?.2 {
             c::Type::OptionalRecord(record) => c::Type::Record(record),
             c::Type::OptionalWireRecord(record) => c::Type::WireRecord(record),
+            c::Type::Option(payload) => payload.ty(),
             _ => return Err("optional record match type mismatch".into()),
         };
         let (none, some) = optional_arms(switch, adt)?;
@@ -90,11 +124,19 @@ pub(super) fn some_binding<'a>(
     let l::StatementKind::StorageLive(destination) = storage.kind else {
         return Err(BAD_SOME_BINDING.into());
     };
-    let l::StatementKind::Assign(target, l::Rvalue::Use(l::Operand::Move(payload), mode)) =
-        &binding.kind
-    else {
-        return Err(BAD_SOME_BINDING.into());
+    // A scalar payload is Copy, so the binding copies rather than moves it.
+    let payload = match &binding.kind {
+        l::StatementKind::Assign(target, l::Rvalue::Use(l::Operand::Move(payload), mode)) => {
+            (target, payload, mode)
+        }
+        l::StatementKind::Assign(target, l::Rvalue::Use(l::Operand::Copy(payload, _), mode))
+            if matches!(payload.ty.get(), l::Type::Scalar(_)) =>
+        {
+            (target, payload, mode)
+        }
+        _ => return Err(BAD_SOME_BINDING.into()),
     };
+    let (target, payload, mode) = payload;
     let l::PlaceKind::Projection(source, l::Projection::Field(Some(SOME_TAG), 0)) = &payload.kind
     else {
         return Err(BAD_SOME_BINDING.into());

@@ -1,0 +1,392 @@
+use weedle::{
+    Definition, Definitions, Parse,
+    argument::{Argument, ArgumentList},
+    interface::{InterfaceMember, Special, StringifierOrInheritOrStatic},
+    mixin::MixinMember,
+    types::{
+        FloatingPointType, IntegerType, NonAnyType, ReturnType, SingleType, Type, UnionMemberType,
+        UnionType,
+    },
+};
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Value<'a> {
+    Unit,
+    Text,
+    Bool,
+    /// Web IDL `long`, which web-sys and js-dom project to `i32`.
+    Long,
+    /// Web IDL `double`, which rejects NaN and the infinities on input.
+    Double,
+    /// Web IDL `unrestricted double`, exactly a JavaScript number.
+    UnrestrictedDouble,
+    /// Web IDL `unsigned long`, which web-sys and js-dom project to `u32`.
+    UnsignedLong,
+    Object(&'a str),
+    Optional(Box<Self>),
+    Union(Vec<Self>),
+    Other,
+}
+
+impl<'a> Value<'a> {
+    pub fn admits(&self, supplied: &Self) -> bool {
+        match self {
+            Self::Optional(inner) => inner.admits(supplied) || self == supplied,
+            Self::Union(choices) => choices.iter().any(|choice| choice.admits(supplied)),
+            // Every `long` is exactly a double.
+            Self::Double => matches!(supplied, Self::Double | Self::Long),
+            Self::UnrestrictedDouble => {
+                matches!(
+                    supplied,
+                    Self::UnrestrictedDouble | Self::Double | Self::Long
+                )
+            }
+            _ => self == supplied,
+        }
+    }
+
+    /// Whether this is a union, nullable or not, with a `boolean` branch.
+    pub fn bool_union(&self) -> bool {
+        match self {
+            Self::Optional(inner) => inner.bool_union(),
+            Self::Union(choices) => choices.contains(&Self::Bool),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct ArgumentType<'a> {
+    pub name: &'a str,
+    pub value: Value<'a>,
+    pub optional: bool,
+    pub variadic: bool,
+}
+
+#[derive(Debug)]
+pub enum Signature<'a> {
+    Method {
+        inputs: Vec<ArgumentType<'a>>,
+        output: Value<'a>,
+    },
+    Attribute {
+        value: Value<'a>,
+        readonly: bool,
+    },
+}
+
+pub struct Member<'a> {
+    pub name: &'a str,
+    pub signature: Signature<'a>,
+}
+
+pub struct Idl<'a>(Definitions<'a>);
+
+pub fn normalize(file: &str, source: &str) -> String {
+    // Weedle2 5.0.0 cannot parse wildcard exposure or float-valued extended
+    // attributes. HTML's numeric reflect default belongs to an unused member.
+    let normalized: String = source
+        .split_inclusive('\n')
+        .map(|line| {
+            if line.trim() == "[Exposed=*]" {
+                "\n"
+            } else {
+                line
+            }
+        })
+        .collect();
+    if file == "html.idl" {
+        normalized.replace(
+            "[CEReactions, ReflectPositive, ReflectDefault=1.0] attribute double max;",
+            "[CEReactions, ReflectPositive, ReflectDefault] attribute double max;",
+        )
+    } else {
+        normalized
+    }
+}
+
+impl<'a> Idl<'a> {
+    pub fn parse(files: &[(&str, &'a str)]) -> Result<Self, String> {
+        let mut all = Definitions::new();
+        for (file, source) in files {
+            // weedle::parse asserts that no input remains. Keep the unparsed offset.
+            let (remaining, definitions) =
+                Definitions::parse(source).map_err(|err| format!("{file}: weedle2: {err:?}"))?;
+            if !remaining.trim().is_empty() {
+                let offset = source.len() - remaining.len();
+                let line = source[..offset]
+                    .bytes()
+                    .filter(|byte| *byte == b'\n')
+                    .count()
+                    + 1;
+                let preview = remaining.trim_start().chars().take(180).collect::<String>();
+                return Err(format!("weedle2 stopped at {file}:{line}: {preview}"));
+            }
+            all.extend(definitions);
+        }
+        Ok(Self(all))
+    }
+
+    pub fn member(&self, receiver: &'a str, member: &str) -> Result<Member<'a>, String> {
+        let lineage = self.lineage(receiver)?;
+        let direct = lineage
+            .iter()
+            .flat_map(|&owner| self.interface_members(owner));
+        let included = self.0.iter().filter_map(|definition| match definition {
+            Definition::IncludesStatement(link) if lineage.contains(&link.lhs_identifier.0) => {
+                Some(link.rhs_identifier.0)
+            }
+            _ => None,
+        });
+        let mut mixed = Vec::new();
+        for owner in included {
+            let primary = exactly_one(
+                self.0.iter().filter_map(|definition| match definition {
+                    Definition::InterfaceMixin(mixin) if mixin.identifier.0 == owner => {
+                        Some(&mixin.members.body)
+                    }
+                    _ => None,
+                }),
+                owner,
+            )?;
+            let partials = self.0.iter().filter_map(|definition| match definition {
+                Definition::PartialInterfaceMixin(mixin) if mixin.identifier.0 == owner => {
+                    Some(&mixin.members.body)
+                }
+                _ => None,
+            });
+            mixed.extend(
+                std::iter::once(primary)
+                    .chain(partials)
+                    .flatten()
+                    .map(Candidate::Mixin),
+            );
+        }
+        let mut matching = direct
+            .chain(mixed)
+            .filter_map(|candidate| {
+                let name = candidate.name()?;
+                (name == member).then_some((name, candidate))
+            })
+            .peekable();
+        let qualified = format!("{receiver}.{member}");
+        // `inherit attribute` redeclares exactly one ancestor attribute, and
+        // lineage order puts the most derived declaration first.
+        let (name, candidate) = match matching.peek() {
+            Some((_, first)) if first.inherits() => {
+                let first = matching.next().ok_or("missing inherited attribute")?;
+                let ancestor = exactly_one(matching, &qualified)?;
+                if !matches!(
+                    ancestor.1,
+                    Candidate::Interface(InterfaceMember::Attribute(_))
+                ) {
+                    return Err(format!("{qualified}: inherit needs an ancestor attribute"));
+                }
+                first
+            }
+            _ => exactly_one(matching, &qualified)?,
+        };
+        let signature = candidate
+            .signature()
+            .map_err(|err| format!("{qualified}: {err}"))?;
+        Ok(Member { name, signature })
+    }
+
+    /// Whether `interface` is `ancestor` or inherits from it.
+    pub fn inherits(&self, interface: &'a str, ancestor: &str) -> Result<bool, String> {
+        Ok(self.lineage(interface)?.contains(&ancestor))
+    }
+
+    fn lineage(&self, first: &'a str) -> Result<Vec<&'a str>, String> {
+        let mut lineage = Vec::new();
+        let mut next = Some(first);
+        while let Some(name) = next {
+            if lineage.contains(&name) {
+                return Err(format!("inheritance cycle at {name}"));
+            }
+            let interface = exactly_one(
+                self.0.iter().filter_map(|def| match def {
+                    Definition::Interface(iface) if iface.identifier.0 == name => Some(iface),
+                    _ => None,
+                }),
+                name,
+            )?;
+            lineage.push(name);
+            next = interface
+                .inheritance
+                .as_ref()
+                .map(|parent| parent.identifier.0);
+        }
+        Ok(lineage)
+    }
+
+    fn interface_members(&self, owner: &'a str) -> impl Iterator<Item = Candidate<'_, 'a>> {
+        self.0
+            .iter()
+            .filter_map(move |def| match def {
+                Definition::Interface(iface) if iface.identifier.0 == owner => {
+                    Some(&iface.members.body)
+                }
+                Definition::PartialInterface(iface) if iface.identifier.0 == owner => {
+                    Some(&iface.members.body)
+                }
+                _ => None,
+            })
+            .flatten()
+            .map(Candidate::Interface)
+    }
+}
+
+fn exactly_one<T>(mut candidates: impl Iterator<Item = T>, what: &str) -> Result<T, String> {
+    match (candidates.next(), candidates.next()) {
+        (Some(value), None) => Ok(value),
+        _ => Err(format!("expected exactly one definition for {what}")),
+    }
+}
+
+enum Candidate<'d, 'a> {
+    Interface(&'d InterfaceMember<'a>),
+    Mixin(&'d MixinMember<'a>),
+}
+
+impl<'a> Candidate<'_, 'a> {
+    fn name(&self) -> Option<&'a str> {
+        match self {
+            Self::Interface(InterfaceMember::Operation(op)) => {
+                op.identifier.as_ref().map(|id| id.0)
+            }
+            Self::Mixin(MixinMember::Operation(op)) => op.identifier.as_ref().map(|id| id.0),
+            Self::Interface(InterfaceMember::Attribute(attr)) => Some(attr.identifier.0),
+            Self::Mixin(MixinMember::Attribute(attr)) => Some(attr.identifier.0),
+            _ => None,
+        }
+    }
+
+    fn inherits(&self) -> bool {
+        matches!(self, Self::Interface(InterfaceMember::Attribute(attr))
+            if matches!(attr.modifier, Some(StringifierOrInheritOrStatic::Inherit(_))))
+    }
+
+    fn signature(self) -> Result<Signature<'a>, String> {
+        match self {
+            // A named getter, setter or deleter such as `Storage.getItem` is
+            // also an ordinary operation under its own name.
+            Self::Interface(InterfaceMember::Operation(op))
+                if op.modifier.is_none()
+                    && op.identifier.is_some()
+                    && !matches!(op.special, Some(Special::LegacyCaller(_))) =>
+            {
+                Ok(method(&op.args.body, &op.return_type))
+            }
+            Self::Mixin(MixinMember::Operation(op)) if op.stringifier.is_none() => {
+                Ok(method(&op.args.body, &op.return_type))
+            }
+            Self::Interface(InterfaceMember::Attribute(attr))
+                if attr.modifier.is_none()
+                    || matches!(
+                        attr.modifier,
+                        Some(StringifierOrInheritOrStatic::Inherit(_))
+                    ) =>
+            {
+                Ok(Signature::Attribute {
+                    value: type_value(&attr.type_.type_),
+                    readonly: attr.readonly.is_some(),
+                })
+            }
+            Self::Mixin(MixinMember::Attribute(attr)) if attr.stringifier.is_none() => {
+                Ok(Signature::Attribute {
+                    value: type_value(&attr.type_.type_),
+                    readonly: attr.readonly.is_some(),
+                })
+            }
+            _ => Err("unsupported operation or attribute".into()),
+        }
+    }
+}
+
+fn method<'a>(args: &ArgumentList<'a>, result: &ReturnType<'a>) -> Signature<'a> {
+    let inputs = args
+        .list
+        .iter()
+        .map(|arg| match arg {
+            Argument::Single(arg) => ArgumentType {
+                name: arg.identifier.0,
+                value: type_value(&arg.type_.type_),
+                optional: arg.optional.is_some(),
+                variadic: false,
+            },
+            Argument::Variadic(arg) => ArgumentType {
+                name: arg.identifier.0,
+                value: type_value(&arg.type_),
+                optional: false,
+                variadic: true,
+            },
+        })
+        .collect();
+    let output = match result {
+        ReturnType::Undefined(_) => Value::Unit,
+        ReturnType::Type(ty) => type_value(ty),
+    };
+    Signature::Method { inputs, output }
+}
+
+fn optional(value: Value<'_>, nullable: bool) -> Value<'_> {
+    if nullable {
+        Value::Optional(Box::new(value))
+    } else {
+        value
+    }
+}
+
+fn type_value<'a>(ty: &Type<'a>) -> Value<'a> {
+    match ty {
+        Type::Single(SingleType::NonAny(ty)) => single(ty),
+        Type::Union(ty) => union(&ty.type_, ty.q_mark.is_some()),
+        _ => Value::Other,
+    }
+}
+
+fn single<'a>(ty: &NonAnyType<'a>) -> Value<'a> {
+    match ty {
+        NonAnyType::DOMString(ty) => optional(Value::Text, ty.q_mark.is_some()),
+        NonAnyType::USVString(ty) => optional(Value::Text, ty.q_mark.is_some()),
+        NonAnyType::Boolean(ty) => optional(Value::Bool, ty.q_mark.is_some()),
+        NonAnyType::Integer(ty) => match &ty.type_ {
+            IntegerType::Long(long) => optional(
+                if long.unsigned.is_some() {
+                    Value::UnsignedLong
+                } else {
+                    Value::Long
+                },
+                ty.q_mark.is_some(),
+            ),
+            _ => Value::Other,
+        },
+        NonAnyType::FloatingPoint(ty) => match &ty.type_ {
+            FloatingPointType::Double(double) => optional(
+                if double.unrestricted.is_some() {
+                    Value::UnrestrictedDouble
+                } else {
+                    Value::Double
+                },
+                ty.q_mark.is_some(),
+            ),
+            FloatingPointType::Float(_) => Value::Other,
+        },
+        NonAnyType::Identifier(ty) => optional(Value::Object(ty.type_.0), ty.q_mark.is_some()),
+        _ => Value::Other,
+    }
+}
+
+fn union<'a>(ty: &UnionType<'a>, nullable: bool) -> Value<'a> {
+    let choices = ty
+        .body
+        .list
+        .iter()
+        .map(|member| match member {
+            UnionMemberType::Single(ty) => single(&ty.type_),
+            UnionMemberType::Union(ty) => union(&ty.type_, ty.q_mark.is_some()),
+        })
+        .collect();
+    optional(Value::Union(choices), nullable)
+}

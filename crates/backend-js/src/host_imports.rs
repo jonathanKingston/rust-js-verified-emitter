@@ -1,6 +1,8 @@
 //! Target mapping for Core calls to already checked ESM exports.
 use crate::LoweringError;
-use core_ir::{CompilationUnit, HostCapabilityId, Operation, Type, UInt, VectorElement};
+use core_ir::{
+    CompilationUnit, HostCapabilityId, Operation, OptionPayload, Type, UInt, VectorElement,
+};
 use js_tooling::{ModuleBuilder, SchemaField, Symbol};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -40,10 +42,19 @@ pub(crate) struct Targets {
     pub wire: bool,
 }
 
+/// The checked export enforces its own contract. A `?T` contract has the
+/// default emitter's exact `null | { value }` layout, which Core shares.
 fn primitive(ty: Type) -> bool {
     matches!(
         ty,
-        Type::Unit | Type::Bool | Type::UInt(UInt::U32) | Type::Str | Type::String
+        Type::Unit
+            | Type::Bool
+            | Type::UInt(UInt::U32)
+            | Type::Str
+            | Type::String
+            | Type::Option(
+                OptionPayload::Bool | OptionPayload::UInt(UInt::U32) | OptionPayload::String
+            )
     )
 }
 
