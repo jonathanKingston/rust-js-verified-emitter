@@ -851,7 +851,12 @@ private def stringTerm (value : String) : String :=
   "(String.ofList [" ++ String.intercalate "," (value.toList.map (fun c => s!"Char.ofNat {c.toNat}")) ++ "])"
 
 private def strLiteralArguments (text : String) : String :=
-  stringTerm text ++ " (by rw [Aeneas.Std.U32.max_eq]; decide +kernel)"
+  -- The compact literal avoids re-elaborating a long Char list during source
+  -- simplification. Other characters keep the exact explicit encoding.
+  let compact := text.toByteArray.size > 256 && text.toList.all (fun character =>
+    character == '\n' || character == '\t' || (32 ≤ character.toNat && character.toNat ≤ 126))
+  let term := if compact then "(" ++ (Json.str text).compress ++ ")" else stringTerm text
+  term ++ " (by rw [Aeneas.Std.U32.max_eq]; decide +kernel)"
 
 private def termExpr : ScalarExpr → String
   | .unit => ".unit"

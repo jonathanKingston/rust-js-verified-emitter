@@ -26,21 +26,21 @@
     }
   },
   "loadedReplay": {
-    "exporterSha256": "042a9b6b8b12abe5fc7fbd80fdb899d8a581d0c78ce95bfcc2b2318da49a3283",
+    "exporterSha256": "4ab9b1a2c8bf1bb857cb6bb8bd5897a306c73e251d549e11e8c578d1a09e2bee",
     "cases": {
       "record_parameter": {
         "status": 1,
         "signal": null,
-        "driver": "/private/tmp/rust-js-studio-proof/aeneas-mount-resolver-a9688398-YWatjh/enum-literal-4I6MRO/enum/record_parameter_probe.lean",
-        "stdout": "/private/tmp/rust-js-studio-proof/aeneas-mount-resolver-a9688398-YWatjh/enum-literal-4I6MRO/enum/record_parameter_probe.lean:4:0: error: functional enum parameters require a separate decoder\n",
-        "stderr": ""
+        "stdout": "record_parameter_probe.lean:4:0: error: functional enum parameters require a separate decoder\n",
+        "stderr": "",
+        "driver": "record_parameter_probe.lean"
       },
       "payload": {
         "status": 1,
         "signal": null,
-        "driver": "/private/tmp/rust-js-studio-proof/aeneas-mount-resolver-a9688398-YWatjh/enum-literal-4I6MRO/enum/payload_probe.lean",
-        "stdout": "/private/tmp/rust-js-studio-proof/aeneas-mount-resolver-a9688398-YWatjh/enum-literal-4I6MRO/enum/payload_probe.lean:4:0: error: functional enum requires a closed U32 discriminant observer\n",
-        "stderr": ""
+        "stdout": "payload_probe.lean:4:0: error: functional enum requires a closed U32 discriminant observer\n",
+        "stderr": "",
+        "driver": "payload_probe.lean"
       }
     }
   }
