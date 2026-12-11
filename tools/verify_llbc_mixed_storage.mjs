@@ -6,7 +6,7 @@ import {pathToFileURL} from 'node:url';
 import {requireLeanRejection, requireProcessSuccess} from './lean_rejection.mjs';
 
 const [emitter, reference, source, native, stage, root = 'observe_and_update'] = process.argv.slice(2);
-assert(['observe_and_update', 'observe_owned'].includes(root));
+assert(['observe_and_update', 'observe_owned', 'observe_release'].includes(root));
 assert(stage, 'expected EMITTER CORE-REFERENCE INPUT.llbc NATIVE STAGE');
 const out = mkdtempSync(join(stage, 'llbc-mixed-storage-'));
 const manifest = join(out, 'unit.json');
@@ -76,7 +76,7 @@ function inventory(doc) {
     const site = originals.find(s => s.kind.Assign?.[1]?.Ref?.kind === 'TwoPhaseMut');
     assert(site, 'missing original two-phase receiver');
     const borrow = site.kind.Assign[1].Ref;
-    const receiver = borrow.place.kind.Projection[0];
+    const receiver = borrow.place.kind.Projection?.[0] ?? borrow.place;
     const call = originals.find(s => s.kind.Call?.call.args.some(a =>
         a.Move?.kind.Local === site.kind.Assign[0].kind.Local));
     const choice = originals.find(s => s.kind.Switch);
@@ -87,7 +87,7 @@ const controls = [
         ({originals, receiver, choice}) => {
             originals.splice(originals.indexOf(choice), 0, {kind: {Borrowck: {FakeRead: receiver}}});
         }],
-    ['forged-shared-reservation', 'projected storage borrow requires writable access',
+    ['forged-shared-reservation', root === 'observe_release' ? 'borrow kind/access mismatch' : 'projected storage borrow requires writable access',
         ({borrow}) => { borrow.kind = 'Shared'; }],
     ['kill-owner-during-reservation', 'two-phase borrow died before call',
         ({originals, call, receiver}) => {
@@ -115,6 +115,27 @@ if (root === 'observe_owned') {
                 const use = first.kind.Assign[1].Use;
                 use[0] = {Copy: [use[0].Move, null]};
             }],
+    );
+}
+if (root === 'observe_release') {
+    function ownerCleanup({call, receiver}) {
+        const block = call.kind.Call.on_unwind.statements;
+        const local = receiver.kind.Local;
+        const drop = block.find(statement => statement.kind.Drop?.place.kind.Local === local);
+        assert(drop, 'missing original owner cleanup');
+        return {block, local, drop};
+    }
+    controls.push(
+        ['unwind-renamed-glue', 'wire release requires exact generated drop instantiation', found => {
+            ownerCleanup(found).drop.kind.Drop.fn_ptr.kind.Fun = 1000000;
+        }],
+        ['unwind-owner-storage-dead', 'storage unwind requires one live exclusive or unborrowed owner', found => {
+            const {block, local, drop} = ownerCleanup(found);
+            block.splice(block.indexOf(drop), 0, {kind: {StorageDead: local}});
+        }],
+        ['unwind-observable-effect', 'nontrivial unwind effects', found => {
+            ownerCleanup(found).block.unshift({kind: 'UndefinedBehavior'});
+        }],
     );
 }
 const original = JSON.parse(readFileSync(source, 'utf8'));

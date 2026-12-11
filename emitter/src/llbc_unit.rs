@@ -210,6 +210,21 @@ pub(crate) fn lower_hosted(
             .into_iter()
             .map(|p| (p.declaration, p))
             .collect();
+        let unwind_records = records
+            .storage_plans
+            .values()
+            .flat_map(|plan| {
+                plan.unwind_owners
+                    .values()
+                    .chain(plan.drop_owners.values())
+                    .map(|owner| owner.record)
+            })
+            .collect();
+        records.storage_releases = crate::scalar_core::wire_drop::Releases::identify_records(
+            source,
+            &records,
+            &unwind_records,
+        );
     }
     let mut ids: BTreeMap<_, _> = order
         .iter()
@@ -242,7 +257,12 @@ pub(crate) fn lower_hosted(
             wire_users.insert(declaration.def_id);
         }
         records.wire_scope = wire_users.contains(&declaration.def_id);
-        let option_drops = optional_drops::Plan::build(&body, &declaration.body, &records)?;
+        let option_drops = optional_drops::Plan::build(
+            &body,
+            &declaration.body,
+            &records,
+            records.storage_plans.get(&declaration.def_id),
+        )?;
         let planned = records.storage_plans.contains_key(&declaration.def_id);
         scan_with(&body.body, &records, &option_drops, planned)?;
         let mut sites = vec![];

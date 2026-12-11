@@ -238,6 +238,9 @@ time (
     node tools/verify_llbc_mixed_storage.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/examples/mixed-storage-reference" "$staged/mixed-storage.llbc" \
         "$staged/mixed-storage-native" "$staged" observe_owned
+    node tools/verify_llbc_mixed_storage.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/examples/mixed-storage-reference" "$staged/mixed-storage.llbc" \
+        "$staged/mixed-storage-native" "$staged" observe_release
     cp tools/wire_target_companion.mjs "$staged/wire-target-companion.mjs"
     wire_specifier=$(node -p 'require("node:url").pathToFileURL(process.argv[1]).href' "$staged/wire-target-companion.mjs")
     for route in forward dispatcher; do
@@ -299,6 +302,25 @@ time (
         "$aeneas/charon" cargo --merge-crates --merged-crate-name todomvc "${extraction[@]}" \
             --dest-file="$staged/todo-dom.llbc" -- --locked --workspace
     )
+    app_drop_fixture="$staged/app-drop-fixture"
+    mkdir "$app_drop_fixture"
+    rustc --edition=2024 --cfg native_oracle tools/llbc_app_drop_witness_fixture.rs \
+        -o "$app_drop_fixture/native"
+    for profile in host wasm32; do
+        drop_target=()
+        if [[ "$profile" == wasm32 ]]; then
+            drop_target+=(--target=wasm32-unknown-unknown)
+        fi
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$app_drop_fixture/$profile.llbc" \
+            -- --crate-name=app_drop_witness --crate-type=lib --edition=2024 "${drop_target[@]}" \
+            tools/llbc_app_drop_witness_fixture.rs
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$app_drop_fixture/$profile-custom.llbc" \
+            -- --crate-name=app_drop_witness --crate-type=lib --edition=2024 "${drop_target[@]}" \
+            --cfg user_listener_drop tools/llbc_app_drop_witness_fixture.rs
+    done
+    LLBC_APP_DROP_ACTUAL="$staged/todo-dom.llbc" LLBC_APP_DROP_FIXTURE="$app_drop_fixture" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib scalar_core::wire_drop::app_fixture:: -- --ignored
     "$emitter" "$staged/todo-dom.llbc" "$staged/todo-dom.mjs" "$staged/dom-bindings.json"
     python3 tools/test_dom_signature.py "$emitter" "$staged/todo-dom.llbc" \
         "$staged/dom-bindings.json" "$staged/dom-idl-signatures.json"
