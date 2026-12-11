@@ -1109,9 +1109,13 @@ private def sourceProofTactic (tree : Tree) (program : String) (simps : List Str
   | .ret _ => "  scalar_return_finish [" ++ program ++ "] [" ++ String.intercalate "," simps ++ "]\n"
   | _ => fallback
 
+-- A proof-only envelope intentionally lies outside the Rust emitter's
+-- Document schema. Its payload is the existing closed functional IR.
+private def privateResultPrefix : String := "{\"private_aeneas_result\":"
+
 private def exportClosed (moduleText rootsText output certificate reference : String) (nominals : Array Name := #[]) (sourceEnv : Option Environment := none)
     (sourceTarget : Option AeneasSourceTarget.Header := none) (borrowedText := false)
-    (vectorAppend := false) : IO UInt32 := do
+    (vectorAppend := false) (privateProductResults := false) : IO UInt32 := do
   let roots := rootsText.splitOn ","
   unless validName moduleText && !roots.isEmpty && roots.all validName && roots.eraseDups.length == roots.length do
     throw (IO.userError "invalid/duplicate closed scalar roots")
@@ -1153,7 +1157,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   let records := state.records
   let enums := state.enums
   for entry in entries.take roots.length do
-    if hasProduct records entry.result || entry.parameters.any (hasProduct records) then
+    if (!privateProductResults && hasProduct records entry.result) ||
+        entry.parameters.any (hasProduct records) then
       throw (IO.userError "public product signatures are outside current admission")
   for entry in entries.take roots.length do
     if entry.parameters.contains .usize || entry.result == .usize || entry.result == .bytes then
@@ -1246,6 +1251,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     | some target => "documentWithSourceTarget " ++ AeneasSourceTarget.term target ++ " " ++ layouts) else
       "documentWithEnumLayouts " ++ (match sourceTarget with | none => "none" | some target => "(some " ++ AeneasSourceTarget.term target ++ ")") ++ " " ++ layouts ++ " " ++ enumLayoutTerms enums) ++
     " [" ++ String.intercalate "," documents ++ "]"
+  let documentCode := if privateProductResults then
+      "(" ++ reprStr privateResultPrefix ++ " ++ (" ++ documentCode ++ ") ++ " ++ reprStr "}" ++ ")"
+    else documentCode
   let targetProof := match sourceTarget with
     | none => ""
     | some target => "theorem source_target_bytes : AeneasSourceTarget.encode " ++ AeneasSourceTarget.term target ++
@@ -1261,27 +1269,32 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   let layoutValues := records.toList.map (fun r => (r.declName.toString,r.fields.toList.map (fun f => (f.label,f.ty))))
   let declarationValues := entries.map (fun e => (e.callee,e.parameters,e.result,e.tree))
   let enumValues := enums.toList.map (fun info => (info.declName.toString,info.constructors.toList.map Prod.snd))
-  IO.FS.writeFile output (if enums.isEmpty then match sourceTarget with
+  let documentBytes := if enums.isEmpty then match sourceTarget with
     | none => documentWithRecords layoutValues declarationValues
     | some target => documentWithSourceTarget target layoutValues declarationValues
-    else documentWithEnumLayouts sourceTarget layoutValues enumValues declarationValues)
+    else documentWithEnumLayouts sourceTarget layoutValues enumValues declarationValues
+  IO.FS.writeFile output (if privateProductResults then privateResultPrefix ++ documentBytes ++ "}"
+    else documentBytes)
   IO.FS.writeFile certificate cert
   return 0
 
 private def exportOne (args : List String) (sourceEnv : Option Environment := none) : IO UInt32 := do
+  let privateProductResults := args[5]? == some "--closed-calls" &&
+    args.getLast? == some "--private-product-results"
+  let args := if privateProductResults then args.dropLast else args
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--source-target64", header, source, leanModule] := args then
     let target ← AeneasSourceTarget.load moduleText header source leanModule
-    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target) (privateProductResults := privateProductResults)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--nominal-types", translation, source] := args then
-    return ← exportClosed moduleText roots output certificate reference (← AeneasNominal.load moduleText translation source) sourceEnv
+    return ← exportClosed moduleText roots output certificate reference (← AeneasNominal.load moduleText translation source) sourceEnv none (privateProductResults := privateProductResults)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--vector-append"] := args then
-    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv none false true
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv none false true (privateProductResults := privateProductResults)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--borrowed-text", "--vector-append"] := args then
-    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv none true true
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv none true true (privateProductResults := privateProductResults)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--borrowed-text"] := args then
-    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv none true
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv none true (privateProductResults := privateProductResults)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls"] := args then
-    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (privateProductResults := privateProductResults)
   let [moduleText, rootText, output, certificate, reference] := args
     | throw (IO.userError "usage: ExportAeneasScalar.lean MODULE ROOT OUTPUT.json CERTIFICATE.lean BYTE_REFERENCE")
   unless validName moduleText && validName rootText do throw (IO.userError "invalid module/declaration callee")
