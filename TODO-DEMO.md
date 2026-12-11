@@ -81,6 +81,13 @@ and the emitter lowers owned `Result<T, E>` values (construction, `match` and
 payload projection) to the same objects, with the host contract
 `result(T,{name:text})`.
 
+`local_storage()` returns `Result<Option<Storage>, DomError>` as in web-sys,
+which follows Gecko's nullable declaration. The standard attribute is non-null
+and throws `SecurityError` for opaque origins. `Storage::get_item`, `set_item`
+and `remove_item` also return `Result`, so a full quota reaches Rust as
+`QuotaExceededError`. Named getters, setters and deleters such as `getItem`
+resolve as ordinary operations.
+
 Weedle2 5.0.0 needs two compatibility edits to the parser input. Standalone
 `[Exposed=*]` lines are skipped, and the unrelated floating-point
 `ReflectDefault=1.0` metadata on `HTMLProgressElement.max` is omitted.

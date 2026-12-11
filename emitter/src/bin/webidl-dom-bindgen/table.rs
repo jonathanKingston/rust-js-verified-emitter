@@ -26,11 +26,15 @@ impl Target {
 
     fn receiver(self) -> (Scope, Option<&'static str>) {
         match self {
-            Self::Direct(Receiver::Document) | Self::WindowLocation => (Scope::Free, None),
+            Self::Direct(Receiver::Document | Receiver::Window) | Self::WindowLocation => {
+                (Scope::Free, None)
+            }
             Self::Direct(Receiver::QueryRoot) => (Scope::Element, Some("root")),
             Self::Direct(Receiver::TokenList) => (Scope::TokenList, Some("list")),
+            Self::Direct(Receiver::Storage) => (Scope::Storage, Some("storage")),
             Self::Direct(Receiver::NodeList) => (Scope::NodeList, Some("list")),
             Self::Direct(Receiver::HtmlCollection) => (Scope::HtmlCollection, Some("collection")),
+            Self::Direct(Receiver::DomRect) => (Scope::DomRect, Some("rect")),
             Self::Direct(_) => (Scope::Element, Some("node")),
             Self::KeyboardEvent => (Scope::KeyboardEvent, Some("event")),
             _ => (Scope::Event, Some("event")),
@@ -377,6 +381,9 @@ fn resolve_member(
             ResultPolicy::ElementTarget if matches!(native_output, Value::Optional(inner) if **inner == Value::Object("EventTarget")) => {
                 Rust::MaybeElement
             }
+            ResultPolicy::Nullable if *native_output == Value::Object("Storage") => {
+                Rust::MaybeStorage
+            }
             ResultPolicy::BoolUnion if native_output.bool_union() => Rust::Bool,
             ResultPolicy::ElementNode if matches!(native_output, Value::Optional(inner) if **inner == Value::Object("Node")) => {
                 Rust::MaybeElement
@@ -470,8 +477,10 @@ fn output_type(value: &Value<'_>) -> Result<Rust, String> {
         Value::UnsignedLong => Ok(Rust::U32),
         Value::Object("Element") => Ok(Rust::Element),
         Value::Object("DOMTokenList") => Ok(Rust::TokenList),
+        Value::Object("Storage") => Ok(Rust::Storage),
         Value::Object("NodeList") => Ok(Rust::NodeList),
         Value::Object("HTMLCollection") => Ok(Rust::HtmlCollection),
+        Value::Object("DOMRect") => Ok(Rust::DomRect),
         Value::Optional(inner) if **inner == Value::Object("Element") => Ok(Rust::MaybeElement),
         _ => Err(format!(
             "result {value:?} needs an explicit Rust projection"
@@ -515,6 +524,34 @@ mod tests {
         name: "DetachOptions",
         members: &["capture"],
     };
+    #[test]
+    fn inherit_attribute_redeclares_one_ancestor() -> Result<(), String> {
+        let idl = Idl::parse(&[(
+            "geometry.idl",
+            "interface DOMRectReadOnly {
+                readonly attribute unrestricted double x;
+                readonly attribute unrestricted double top;
+            };
+            interface DOMRect : DOMRectReadOnly {
+                inherit attribute unrestricted double x;
+            };
+            interface Shadow : DOMRectReadOnly {
+                attribute unrestricted double x;
+            };",
+        )])?;
+        let rect = Target::Direct(Receiver::DomRect);
+        let x = resolve(&idl, rect, "x", Access::Property, Overrides::NONE)?;
+        assert_eq!(x.len(), 2);
+        assert_eq!(
+            x[1].params,
+            vec![("rect".into(), Rust::U32), ("value".into(), Rust::F64)]
+        );
+        assert!(resolve(&idl, rect, "top", Access::Write, Overrides::NONE).is_err());
+        assert!(idl.member("DOMRectReadOnly", "x").is_ok());
+        assert!(idl.member("Shadow", "x").is_err());
+        Ok(())
+    }
+
     #[test]
     fn numbers_project_to_i32_and_f64() -> Result<(), String> {
         let idl = Idl::parse(&[(
@@ -860,6 +897,23 @@ mod tests {
             "interface Element { attribute boolean textContent; };",
         )])?;
         assert!(javascript::generate(&incompatible, &bindings).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn named_special_operations_resolve_by_name() -> Result<(), String> {
+        let idl = Idl::parse(&[(
+            "test.idl",
+            "interface Storage {
+                getter DOMString? getItem(DOMString key);
+                legacycaller undefined call();
+            };",
+        )])?;
+        let storage = Target::Direct(Receiver::Storage);
+        let bindings = resolve(&idl, storage, "getItem", Access::Method, Overrides::NONE)?;
+        assert_eq!(bindings[0].params[0], ("storage".into(), Rust::U32));
+        assert_eq!(bindings[0].result, Rust::MaybeString);
+        assert!(resolve(&idl, storage, "call", Access::Method, Overrides::NONE).is_err());
         Ok(())
     }
 

@@ -25,11 +25,14 @@ pub enum Rust {
     /// A `&Function` callback handle, as web-sys takes `&js_sys::Function`.
     FunctionRef,
     TokenList,
+    Storage,
+    MaybeStorage,
     /// A `&` options dictionary. It crosses the ABI as one `u32` per member.
     Dictionary(&'static Spec),
     NodeList,
     HtmlCollection,
     MaybeKeyboardEvent,
+    DomRect,
 }
 
 impl Rust {
@@ -52,10 +55,13 @@ impl Rust {
             Self::ElementRef => "&Element",
             Self::FunctionRef => "&Function",
             Self::TokenList => "DomTokenList",
+            Self::Storage => "Storage",
+            Self::MaybeStorage => "Option<Storage>",
             Self::Dictionary(_) => unreachable!("handled above"),
             Self::NodeList => "NodeList",
             Self::HtmlCollection => "HtmlCollection",
             Self::MaybeKeyboardEvent => "Option<KeyboardEvent>",
+            Self::DomRect => "DomRect",
         }
         .into()
     }
@@ -67,9 +73,12 @@ impl Rust {
             | Self::ElementRef
             | Self::FunctionRef
             | Self::TokenList
+            | Self::Storage
+            | Self::MaybeStorage
             | Self::NodeList
             | Self::HtmlCollection
-            | Self::MaybeKeyboardEvent => Self::U32,
+            | Self::MaybeKeyboardEvent
+            | Self::DomRect => Self::U32,
             Self::StaticStr => Self::Str,
             _ => self,
         }
@@ -102,8 +111,10 @@ pub enum Scope {
     WindowTarget,
     KeyboardEvent,
     TokenList,
+    Storage,
     NodeList,
     HtmlCollection,
+    DomRect,
 }
 
 impl Scope {
@@ -130,15 +141,21 @@ pub enum Receiver {
     Input,
     /// A `DOMTokenList` handle such as the one `Element.classList` returns.
     TokenList,
+    /// The current global `Window`, which js-dom never hands to Rust.
+    Window,
+    /// A `Storage` handle such as the one `Window.localStorage` returns.
+    Storage,
     /// A `NodeList` handle such as the one `querySelectorAll` returns.
     NodeList,
     /// A live `HTMLCollection` handle such as `Element.children`.
     HtmlCollection,
+    /// A `DOMRect` handle such as the one `getBoundingClientRect` returns.
+    DomRect,
 }
 
 impl Receiver {
     pub fn first_argument(self) -> usize {
-        usize::from(!matches!(self, Self::Document))
+        usize::from(!matches!(self, Self::Document | Self::Window))
     }
 
     pub fn interface(self) -> &'static str {
@@ -148,8 +165,11 @@ impl Receiver {
             Self::Html => "HTMLElement",
             Self::Input => "HTMLInputElement",
             Self::TokenList => "DOMTokenList",
+            Self::Window => "Window",
+            Self::Storage => "Storage",
             Self::NodeList => "NodeList",
             Self::HtmlCollection => "HTMLCollection",
+            Self::DomRect => "DOMRect",
         }
     }
 }
@@ -186,6 +206,9 @@ pub enum ResultPolicy {
     Discard,
     NumericId,
     ElementTarget,
+    /// Return `Option` for a handle the IDL declares non-null, where web-sys
+    /// follows Gecko's nullable declaration (`Window.localStorage`).
+    Nullable,
     /// Read a `double` attribute as `i32`, as web-sys does for `scrollTop`.
     /// The value is truncated with ECMAScript ToInt32, which is how a
     /// JavaScript number becomes a Wasm `i32`.
@@ -321,8 +344,10 @@ impl Binding {
             | Scope::Event
             | Scope::KeyboardEvent
             | Scope::TokenList
+            | Scope::Storage
             | Scope::NodeList
-            | Scope::HtmlCollection => ("    ", Some("&self"), Some("self.raw")),
+            | Scope::HtmlCollection
+            | Scope::DomRect => ("    ", Some("&self"), Some("self.raw")),
             Scope::Window => ("    ", Some("&self"), None),
             // `window()` makes a `Window` whose handle is the window's `0`.
             Scope::WindowTarget => ("    ", Some("&self"), Some("self.raw")),
@@ -365,8 +390,11 @@ impl Binding {
             match self.result {
                 Rust::Element => Some(format!("Element {{ {field} }}")),
                 Rust::TokenList => Some(format!("DomTokenList {{ {field} }}")),
+                Rust::Storage => Some(format!("Storage {{ {field} }}")),
+                Rust::MaybeStorage => Some(format!("optional_storage({raw})")),
                 Rust::NodeList => Some(format!("NodeList {{ {field} }}")),
                 Rust::HtmlCollection => Some(format!("HtmlCollection {{ {field} }}")),
+                Rust::DomRect => Some(format!("DomRect {{ {field} }}")),
                 Rust::MaybeElement => Some(format!("optional_element({raw})")),
                 Rust::MaybeKeyboardEvent => Some(format!("optional_keyboard_event({raw})")),
                 _ => None,
@@ -449,8 +477,10 @@ pub fn rust(bindings: &[Binding], dictionaries: &[Dictionary<'_>]) -> String {
         ("Window", Scope::Window),
         ("KeyboardEvent", Scope::KeyboardEvent),
         ("DomTokenList", Scope::TokenList),
+        ("Storage", Scope::Storage),
         ("NodeList", Scope::NodeList),
         ("HtmlCollection", Scope::HtmlCollection),
+        ("DomRect", Scope::DomRect),
     ]
     .map(|(name, scope)| format!("impl {name} {{\n{}\n}}", wrappers(scope)))
     .join("\n\n");
@@ -474,8 +504,10 @@ pub fn members(bindings: &[Binding]) -> String {
                     Scope::Window | Scope::WindowTarget => json!("Window"),
                     Scope::KeyboardEvent => json!("KeyboardEvent"),
                     Scope::TokenList => json!("DomTokenList"),
+                    Scope::Storage => json!("Storage"),
                     Scope::NodeList => json!("NodeList"),
                     Scope::HtmlCollection => json!("HtmlCollection"),
+                    Scope::DomRect => json!("DomRect"),
                 };
                 let (interface, member) = binding
                     .idl
@@ -518,21 +550,17 @@ pub fn contracts(bindings: &[Binding]) -> String {
 /// Admitted entries carry their Core contract; refused entries name the Core
 /// capability they still need. `tools/build.sh` diffs this against
 /// `emitter/CORE-DOM-HOSTS.json`, so a policy change shows its Core impact.
-pub fn core_hosts(bindings: &[Binding], module: &str) -> String {
+pub fn core_hosts(bindings: &[Binding]) -> String {
     let mut rows: Vec<_> = bindings
         .iter()
         .map(|binding| {
             let (params, result) = signature(binding);
             let borrowed: Vec<&str> = params.iter().map(String::as_str).collect();
-            let entry = match core_ir::HostImport::from_contract(
-                module,
-                &binding.symbol,
-                &borrowed,
-                &result,
-            ) {
-                Ok(_) => json!({ "core": [params, result] }),
-                Err(error) => json!({ "needs": needs(&error) }),
-            };
+            let entry =
+                match core_ir::HostCapability::from_contract(&binding.symbol, &borrowed, &result) {
+                    Ok(_) => json!({ "core": [params, result] }),
+                    Err(error) => json!({ "needs": needs(&error) }),
+                };
             format!("  {}: {}", json!(binding.symbol), entry)
         })
         .collect();

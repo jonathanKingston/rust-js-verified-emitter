@@ -689,6 +689,39 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
     for member in ["bubbles", "cancelable", "defaultPrevented"] {
         select(Event, member, Read, DEFAULT)?;
     }
+    // getBoundingClientRect hands Rust a DomRect handle, as in web-sys.
+    select(Direct(Element), "getBoundingClientRect", Method, DEFAULT)?;
+    for (member, abi_name, setter) in [
+        ("x", "dom_rect_x", Some("dom_rect_set_x")),
+        ("y", "dom_rect_y", Some("dom_rect_set_y")),
+        ("width", "dom_rect_width", Some("dom_rect_set_width")),
+        ("height", "dom_rect_height", Some("dom_rect_set_height")),
+        ("top", "dom_rect_top", None),
+        ("right", "dom_rect_right", None),
+        ("bottom", "dom_rect_bottom", None),
+        ("left", "dom_rect_left", None),
+    ] {
+        select(
+            Direct(DomRect),
+            member,
+            Read,
+            Overrides {
+                abi_name: Some(abi_name),
+                ..DEFAULT
+            },
+        )?;
+        if let Some(abi_name) = setter {
+            select(
+                Direct(DomRect),
+                member,
+                Write,
+                Overrides {
+                    abi_name: Some(abi_name),
+                    ..DEFAULT
+                },
+            )?;
+        }
+    }
     // `type` is a Rust keyword, so the wrapper is `type_` as in web-sys.
     select(
         Event,
@@ -720,6 +753,38 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
             ..DEFAULT
         },
     )?;
+
+    // Window.localStorage throws a SecurityError for opaque origins. web-sys
+    // returns `Result<Option<Storage>, _>`, so js-dom does too.
+    select(
+        Direct(Window),
+        "localStorage",
+        Read,
+        Overrides {
+            result: ResultPolicy::Nullable,
+            throws: true,
+            ..DEFAULT
+        },
+    )?;
+    // Storage operations throw QuotaExceededError (setItem) and SecurityError.
+    const KEY: &[&str] = &["key"];
+    for (member, abi_name, argument_names) in [
+        ("getItem", "dom_storage_get_item", KEY),
+        ("setItem", "dom_storage_set_item", &["key", "value"]),
+        ("removeItem", "dom_storage_remove_item", KEY),
+    ] {
+        select(
+            Direct(Storage),
+            member,
+            Method,
+            Overrides {
+                abi_name: Some(abi_name),
+                argument_names,
+                throws: true,
+                ..DEFAULT
+            },
+        )?;
+    }
 
     bindings.push(table::resolve_event_cast(idl, "KeyboardEvent")?);
     bindings.push(Binding::new(

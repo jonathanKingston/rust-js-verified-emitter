@@ -112,7 +112,8 @@ class ClosedCallRefusals(TestCase):
         result = captured["result"]
         completed = CompletedProcess([], result["status"], result["stdout"], result["stderr"])
         diagnostic = "scalar unit refused: scalar Core refuses statement/effect"
-        self.assertIn('"panic formatting temporaries", diagnostic="' + diagnostic + '"', SOURCE)
+        current = "scalar unit refused: scalar Core refuses generic calls"
+        self.assertIn('"panic formatting call", diagnostic="' + current + '"', SOURCE)
         require_rejection(completed, "panic formatting", diagnostic=diagnostic)
         self.assertFalse(captured["jsExists"])
         self.assertFalse(captured["typesExists"])

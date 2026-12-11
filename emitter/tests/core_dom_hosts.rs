@@ -33,21 +33,24 @@ fn admitted_dom_members_lower_to_checked_core_imports() {
         };
         let params: Vec<String> = core[0].as_array().unwrap().iter().map(contract).collect();
         let borrowed: Vec<&str> = params.iter().map(String::as_str).collect();
-        let import =
-            HostImport::from_contract("./dom-checked.mjs", &symbol, &borrowed, &contract(&core[1]))
-                .unwrap();
+        let capability =
+            HostCapability::from_contract(&symbol, &borrowed, &contract(&core[1])).unwrap();
         // One exported wrapper per member: forward its arguments, return its result.
-        let ids: Vec<_> = (0..import.parameters.len()).map(ValueId).collect();
+        let ids: Vec<_> = (0..capability.parameters.len()).map(ValueId).collect();
         let result = ValueId(ids.len());
         functions.push(Function {
-            parameters: import.parameters.clone(),
-            result: import.result,
+            parameters: capability.parameters.clone(),
+            result: capability.result,
             blocks: vec![Block {
-                parameters: ids.iter().copied().zip(import.parameters.clone()).collect(),
+                parameters: ids
+                    .iter()
+                    .copied()
+                    .zip(capability.parameters.clone())
+                    .collect(),
                 instructions: vec![Instruction {
                     result,
                     operation: Operation::HostCall {
-                        import: HostId(hosts.len()),
+                        capability: HostCapabilityId(hosts.len()),
                         arguments: ids,
                     },
                 }],
@@ -58,7 +61,7 @@ fn admitted_dom_members_lower_to_checked_core_imports() {
             name: symbol,
             function: FunctionId(exports.len()),
         });
-        hosts.push(import);
+        hosts.push(capability);
     }
     assert!(hosts.len() >= 30, "scalar js-dom members stay admitted");
     let unit = CompilationUnit::validate_with_hosts(
@@ -67,16 +70,25 @@ fn admitted_dom_members_lower_to_checked_core_imports() {
         Boundary::CheckedRustScalars,
         PointerWidth::Bits32,
         vec![],
+        vec![],
         hosts.clone(),
     )
     .unwrap();
-    let module = backend_js::lower_unit(&unit).unwrap();
-    for (index, host) in hosts.iter().enumerate() {
+    let imports: Vec<_> = hosts
+        .iter()
+        .enumerate()
+        .map(|(index, host)| backend_js::HostImport {
+            capability: HostCapabilityId(index),
+            specifier: "./dom-checked.mjs",
+            exported_name: &host.name,
+        })
+        .collect();
+    let module = backend_js::lower_unit_with_host_imports(&unit, &imports).unwrap();
+    for host in &hosts {
         assert!(
-            module.source().contains(&format!(
-                "import {{ {} as $s{index}_host }} from \"./dom-checked.mjs\";",
-                host.name
-            )),
+            module
+                .source()
+                .contains(&format!("import {{ {} as ", host.name)),
             "{}",
             host.name
         );

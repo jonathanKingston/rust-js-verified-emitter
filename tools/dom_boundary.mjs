@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { checkDomStorageBoundary } from "./dom_storage_boundary_checks.mjs";
 import { unmount } from "../dist/todo-dom.mjs";
 import { dom_hash, dom_read_json, dom_text_eq, dom_write_json } from "../dist/dom-checked.mjs";
 
@@ -65,3 +66,6 @@ for (const forged of [
   assert.throws(() => unmount(forged), /Invalid Rust value/);
 }
 console.log("The unmount entry guard rejected forged app state and listener handles.");
+
+checkDomStorageBoundary({ dom_read_json, dom_write_json });
+console.log("Typed storage boundary preserves None, identity, errors, getter order and signed zero.");
