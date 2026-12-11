@@ -1,4 +1,5 @@
-//! Generate the checked js-dom surface from pinned DOM, HTML and UI Events IDL.
+//! Generate the checked js-dom surface from pinned DOM, HTML, UI Events,
+//! CSSOM View and Geometry IDL.
 mod bindings;
 mod dictionary;
 mod idl;
@@ -16,7 +17,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         .map_err(|_| "usage: webidl-dom-bindgen WEBREF_DIRECTORY OUTPUT_DIRECTORY")?;
 
     let input = Path::new(&input);
-    let sources = ["dom.idl", "html.idl", "uievents.idl", "cssom-view.idl"].map(|name| {
+    let sources = [
+        "dom.idl",
+        "html.idl",
+        "uievents.idl",
+        "cssom-view.idl",
+        "geometry.idl",
+    ]
+    .map(|name| {
         fs::read_to_string(input.join(name)).map(|source| (name, idl::normalize(name, &source)))
     });
     let sources = sources.into_iter().collect::<Result<Vec<_>, _>>()?;
@@ -46,6 +54,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     fs::write(
         output.join("dom-idl-members.json"),
         bindings::members(&bindings),
+    )?;
+    fs::write(
+        output.join("core-dom-hosts.json"),
+        bindings::core_hosts(&bindings, "./dom-checked.mjs"),
     )?;
     Ok(())
 }

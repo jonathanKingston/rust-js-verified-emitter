@@ -1,9 +1,12 @@
 use weedle::{
     Definition, Definitions, Parse,
     argument::{Argument, ArgumentList},
-    interface::InterfaceMember,
+    interface::{InterfaceMember, Special},
     mixin::MixinMember,
-    types::{IntegerType, NonAnyType, ReturnType, SingleType, Type, UnionMemberType, UnionType},
+    types::{
+        FloatingPointType, IntegerType, NonAnyType, ReturnType, SingleType, Type, UnionMemberType,
+        UnionType,
+    },
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -11,9 +14,13 @@ pub enum Value<'a> {
     Unit,
     Text,
     Bool,
-    /// Web IDL `long`, a signed 32-bit integer.
+    /// Web IDL `long`, which web-sys and js-dom project to `i32`.
     Long,
-    /// Web IDL `unsigned long`.
+    /// Web IDL `double`, which rejects NaN and the infinities on input.
+    Double,
+    /// Web IDL `unrestricted double`, exactly a JavaScript number.
+    UnrestrictedDouble,
+    /// Web IDL `unsigned long`, which web-sys and js-dom project to `u32`.
     UnsignedLong,
     Object(&'a str),
     Optional(Box<Self>),
@@ -26,7 +33,24 @@ impl<'a> Value<'a> {
         match self {
             Self::Optional(inner) => inner.admits(supplied) || self == supplied,
             Self::Union(choices) => choices.iter().any(|choice| choice.admits(supplied)),
+            // Every `long` is exactly a double.
+            Self::Double => matches!(supplied, Self::Double | Self::Long),
+            Self::UnrestrictedDouble => {
+                matches!(
+                    supplied,
+                    Self::UnrestrictedDouble | Self::Double | Self::Long
+                )
+            }
             _ => self == supplied,
+        }
+    }
+
+    /// Whether this is a union, nullable or not, with a `boolean` branch.
+    pub fn bool_union(&self) -> bool {
+        match self {
+            Self::Optional(inner) => inner.bool_union(),
+            Self::Union(choices) => choices.contains(&Self::Bool),
+            _ => false,
         }
     }
 }
@@ -214,6 +238,11 @@ impl<'a> Idl<'a> {
             .collect())
     }
 
+    /// Whether `interface` is `ancestor` or inherits from it.
+    pub fn inherits(&self, interface: &'a str, ancestor: &str) -> Result<bool, String> {
+        Ok(self.lineage(interface)?.contains(&ancestor))
+    }
+
     fn lineage(&self, first: &'a str) -> Result<Vec<&'a str>, String> {
         let mut lineage = Vec::new();
         let mut next = Some(first);
@@ -282,7 +311,11 @@ impl<'a> Candidate<'_, 'a> {
     fn signature(self) -> Result<Signature<'a>, String> {
         match self {
             Self::Interface(InterfaceMember::Operation(op))
-                if op.modifier.is_none() && op.special.is_none() =>
+                // A named indexed getter such as `NodeList.item` is also an
+                // ordinary operation under its own name.
+                if op.modifier.is_none()
+                    && op.identifier.is_some()
+                    && matches!(op.special, None | Some(Special::Getter(_))) =>
             {
                 Ok(method(&op.args.body, &op.return_type))
             }
@@ -363,6 +396,17 @@ fn single<'a>(ty: &NonAnyType<'a>) -> Value<'a> {
                 ty.q_mark.is_some(),
             ),
             _ => Value::Other,
+        },
+        NonAnyType::FloatingPoint(ty) => match &ty.type_ {
+            FloatingPointType::Double(double) => optional(
+                if double.unrestricted.is_some() {
+                    Value::UnrestrictedDouble
+                } else {
+                    Value::Double
+                },
+                ty.q_mark.is_some(),
+            ),
+            FloatingPointType::Float(_) => Value::Other,
         },
         NonAnyType::Identifier(ty) => optional(Value::Object(ty.type_.0), ty.q_mark.is_some()),
         _ => Value::Other,

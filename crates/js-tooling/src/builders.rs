@@ -354,6 +354,8 @@ pub enum BuildError {
     ContinueOutsideLoop,
     ImmutableAssignment(String),
     DuplicateExport(String),
+    DuplicateImport(String),
+    InvalidSpecifier(String),
     Tooling(String),
     BindingMismatch,
 }
@@ -380,8 +382,9 @@ impl GeneratedModule {
 }
 
 /// Allocates unique symbols and finishes a closed JavaScript module.
-/// No arbitrary globals, imports, named-property reads, assignments, eval, or raw AST/source
-/// injection are exposed. This is a syntax subset, not a Rust type/effect checker.
+/// No arbitrary globals, named-property reads, assignments, eval, or raw AST/source
+/// injection are exposed. Imports are named bindings from validated relative
+/// module specifiers only, minted through [`ModuleBuilder::import`]. This is a syntax subset, not a Rust type/effect checker.
 ///
 /// ```
 /// use js_tooling::{Expr, ModuleBuilder, Stmt};
@@ -405,6 +408,7 @@ impl GeneratedModule {
 pub struct ModuleBuilder {
     owner: Arc<()>,
     next: usize,
+    imports: Vec<(String, String, Symbol)>,
 }
 impl ModuleBuilder {
     pub fn new() -> Self {
@@ -419,6 +423,46 @@ impl ModuleBuilder {
             id,
             name: format!("$s{id}_{hint}"),
         })
+    }
+    /// Import one named binding from a relative ES module, as a fresh local
+    /// symbol bound for the whole module. The specifier must be a relative
+    /// `./` or `../` path to a `.mjs`/`.js` file using only ASCII letters,
+    /// digits, `_`, `-`, `.` and `/` segments. Each (specifier, name) pair is
+    /// imported at most once.
+    ///
+    /// ```
+    /// use js_tooling::{Expr, ModuleBuilder, Stmt};
+    /// let mut module = ModuleBuilder::new();
+    /// let tick = module.import("./host.mjs", "tick", "host")?;
+    /// let run = module.symbol("run")?;
+    /// let output = module.finish(
+    ///     vec![Stmt::function(&run, vec![], vec![Stmt::return_(Expr::call(Expr::local(&tick), vec![]))])],
+    ///     vec![("run".into(), run)],
+    /// )?;
+    /// assert!(output.source().starts_with("import { tick as $s0_host } from \"./host.mjs\";"));
+    /// # Ok::<(), js_tooling::BuildError>(())
+    /// ```
+    pub fn import(
+        &mut self,
+        specifier: &str,
+        imported: &str,
+        hint: &str,
+    ) -> Result<Symbol, BuildError> {
+        validate_specifier(specifier)?;
+        validate_export_name(imported)?;
+        if self
+            .imports
+            .iter()
+            .any(|(m, n, _)| m == specifier && n == imported)
+        {
+            return Err(BuildError::DuplicateImport(format!(
+                "{specifier}#{imported}"
+            )));
+        }
+        let symbol = self.symbol(hint)?;
+        self.imports
+            .push((specifier.into(), imported.into(), symbol.clone()));
+        Ok(symbol)
     }
     /// Mint an opaque unbound index token; only checked_index may bind it.
     pub fn numeric_index(&mut self, hint: &str) -> Result<NumericIndex, BuildError> {
@@ -441,6 +485,9 @@ impl ModuleBuilder {
             loop_depth: 0,
         };
         let mut visible = BTreeSet::new();
+        for (_, _, symbol) in &self.imports {
+            validator.bind(symbol, &mut visible)?;
+        }
         validator.statements(&body, &mut visible, false)?;
         let mut names = BTreeSet::new();
         for (name, symbol) in &exports {
@@ -452,7 +499,35 @@ impl ModuleBuilder {
         }
         let allocator = Allocator::default();
         let ast = AstBuilder::new(&allocator);
-        let mut statements = lower_statements(&body, &ast);
+        let mut statements = ArenaVec::new_in(&ast);
+        for (specifier, imported, symbol) in &self.imports {
+            let specifier_node = ImportDeclarationSpecifier::new_import_specifier(
+                SPAN,
+                ModuleExportName::new_identifier_name(
+                    SPAN,
+                    Ident::from_str_in(imported, &ast),
+                    &ast,
+                ),
+                BindingIdentifier::new(SPAN, Ident::from_str_in(&symbol.name, &ast), &ast),
+                ImportOrExportKind::Value,
+                &ast,
+            );
+            statements.push(Statement::new_import_declaration(
+                SPAN,
+                Some(ArenaVec::from_array_in([specifier_node], &ast)),
+                StringLiteral::new(
+                    SPAN,
+                    oxc::str::JSStr::from_str_in(specifier, &ast),
+                    None,
+                    &ast,
+                ),
+                None,
+                None,
+                ImportOrExportKind::Value,
+                &ast,
+            ));
+        }
+        statements.extend(lower_statements(&body, &ast));
         for (name, symbol) in &exports {
             let specifier = ExportSpecifier::new(
                 SPAN,
@@ -510,6 +585,37 @@ pub fn validate_export_name(name: &str) -> Result<(), BuildError> {
     } else {
         Err(BuildError::InvalidName(name.into()))
     }
+}
+
+/// Relative `.mjs`/`.js` module paths only: no bare packages, URLs, queries,
+/// escapes, quotes, empty or `.`-only file names, or backslashes.
+fn validate_specifier(specifier: &str) -> Result<(), BuildError> {
+    let invalid = || BuildError::InvalidSpecifier(specifier.into());
+    let rest = specifier
+        .strip_prefix("./")
+        .or_else(|| specifier.strip_prefix("../"))
+        .ok_or_else(invalid)?;
+    let mut segments: Vec<&str> = rest.split('/').collect();
+    let file = segments.pop().ok_or_else(invalid)?;
+    let stem = file
+        .strip_suffix(".mjs")
+        .or_else(|| file.strip_suffix(".js"))
+        .ok_or_else(invalid)?;
+    let plain = |segment: &str| {
+        !segment.is_empty()
+            && segment
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    };
+    if !plain(stem) || stem.chars().all(|c| c == '.') {
+        return Err(invalid());
+    }
+    for segment in segments {
+        if segment != ".." && (!plain(segment) || segment.chars().all(|c| c == '.')) {
+            return Err(invalid());
+        }
+    }
+    Ok(())
 }
 
 fn valid_name(name: &str) -> Result<(), BuildError> {

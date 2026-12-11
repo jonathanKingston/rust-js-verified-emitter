@@ -63,7 +63,7 @@ fn new_row(id: u32) -> Element {
         Ok(item) => item,
         Err(_) => panic!("TodoMVC DOM call failed"),
     };
-    item.set_id(id);
+    item.set_data_id(id);
     item.set_inner_html(
         r#"
 <div class="view">
@@ -122,7 +122,7 @@ fn reconcile_row(
                 return None;
             }
             Some(item) => {
-                let id = item.id();
+                let id = item.data_id();
                 if id < task.id {
                     candidate = item.next_element_sibling();
                     item.remove();

@@ -40,6 +40,7 @@ time (
     target/emitter/debug/webidl-dom-bindgen node_modules/@webref/idl "$staged"
     diff -u browser-rust/js-dom/src/webidl.rs "$staged/webidl.rs"
     python3 tools/websys_parity.py "$staged/dom-idl-members.json"
+    diff -u emitter/CORE-DOM-HOSTS.json "$staged/core-dom-hosts.json"
     python3 tools/gen_todo_snapshot.py schemas/todo_snapshot.json "$staged"
     diff -u src/todo_snapshot.rs "$staged/todo_snapshot.rs"
     diff -u proof/TodoSnapshot.lean "$staged/TodoSnapshot.lean"
@@ -112,6 +113,8 @@ time (
         -- --crate-name=counter_host --crate-type=lib --edition=2024 src/host.rs
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/scanner.llbc" \
         -- --crate-name=scanner --crate-type=lib --edition=2024 -C overflow-checks=on src/scanner.rs
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/generics.llbc" \
+        -- --crate-name=generics --crate-type=lib --edition=2024 -C overflow-checks=on tools/generics.rs
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/todo.llbc" \
         -- --crate-name=todo --crate-type=lib --edition=2024 -C overflow-checks=on src/todo.rs
     cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter"
@@ -127,6 +130,11 @@ time (
         cargo run --quiet --locked --manifest-path crates/backend-js/Cargo.toml \
             --target-dir "$app/target/lint" --example record-storage -- "$storage_lane" \
             > "$app/target/browser-fixtures/core-storage-${storage_lane}.mjs"
+    done
+    for array_lane in u8 u32 usize32 usize64; do
+        cargo run --quiet --locked --manifest-path crates/backend-js/Cargo.toml \
+            --target-dir "$app/target/lint" --example immutable-arrays -- "$array_lane" \
+            > "$app/target/browser-fixtures/core-arrays-${array_lane}.mjs"
     done
     emitter="$app/target/emitter/debug/llbc-emit-js"
     "$emitter" "$staged/counter.llbc" "$staged/counter.mjs" bindings.json
@@ -155,6 +163,7 @@ time (
 )
 "$aeneas/aeneas" -backend lean "$staged/counter.llbc" -dest "$staged" -namespace CounterModel
 "$aeneas/aeneas" -backend lean "$staged/scanner.llbc" -dest "$staged" -namespace MarkdownModel
+"$aeneas/aeneas" -backend lean "$staged/generics.llbc" -dest "$staged" -namespace GenericsModel
 "$aeneas/aeneas" -backend lean "$staged/todo.llbc" -dest "$staged/Todo" -namespace TodoModel -split-files
 # The filled-in externals must declare exactly what Aeneas left open.
 diff -u <(sed -n 's/^axiom \([^ ]*\).*/\1/p' "$staged/Todo/FunsExternal_Template.lean") \
@@ -175,6 +184,8 @@ time (
         check lean -DwarningAsError=true --root="$1" -o "$1/Counter.olean" "$1/Counter.lean"
         check lean -DwarningAsError=true --root="$1" -o "$1/Scanner.olean" "$1/Scanner.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/ScannerBounds.olean" "$2/proof/ScannerBounds.lean"
+        check lean -DwarningAsError=true --root="$1" -o "$1/Generics.olean" "$1/Generics.lean"
+        check lean -DwarningAsError=true --root="$2/proof" "$2/proof/GenericsDispatch.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/Bounded.olean" "$2/proof/Bounded.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/CounterValidation.olean" "$2/proof/CounterValidation.lean"
         check lean -DwarningAsError=true --run "$2/proof/ValidateCounterMain.lean" \
