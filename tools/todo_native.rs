@@ -1,5 +1,7 @@
 #[path = "../src/todo.rs"]
 mod todo;
+#[path = "../browser-rust/todomvc/src/json.rs"]
+mod json;
 
 use std::io::{self, BufRead};
 
@@ -51,4 +53,15 @@ fn check_restore() {
     let mut saved = todo::snapshot(&model);
     saved.version += 1;
     assert_eq!(todo::view(&todo::restore(&saved)).total, 0);
+
+    let mut saved = todo::snapshot(&model);
+    saved.tasks[0].title = String::from("q\"\\\u{1}\t\u{7f}🦀");
+    let text = json::encode(&saved);
+    assert_eq!(
+        text,
+        "{\"version\":1,\"next_id\":3,\"tasks\":[{\"id\":1,\"completed\":false,\"title\":\"q\\\"\\\\\\u0001\\t\u{7f}🦀\"},{\"id\":2,\"completed\":false,\"title\":\"B\"}]}"
+    );
+    assert_eq!(json::decode(&text).unwrap().tasks[0].title, saved.tasks[0].title);
+    assert!(json::decode(&text[..text.len() - 1]).is_none());
+    assert!(json::decode(&text.replace(":1,", ":01,")).is_none());
 }

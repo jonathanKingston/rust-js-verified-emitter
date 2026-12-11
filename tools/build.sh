@@ -46,6 +46,8 @@ time (
     diff -u proof/TodoSnapshot.lean "$staged/TodoSnapshot.lean"
     lean -DwarningAsError=true --root=proof -o "$staged/CoreScalar.olean" proof/CoreScalar.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
+        lean -DwarningAsError=true --root=proof proof/ScalarBitOps.lean
+    LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof -o "$staged/CoreUnsignedValues.olean" proof/CoreUnsignedValues.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof -o "$staged/LlbcUnsigned.olean" proof/LlbcUnsigned.lean
@@ -385,6 +387,7 @@ time (
         check node "$2/tools/aeneas_byte_matches.mjs" "$1" "$2" "$3"
         check node "$2/tools/export_names.mjs" "$1" "$2"
         check node "$2/tools/aeneas_records.mjs" "$1" "$2" "$3"
+        check node "$2/tools/aeneas_options.mjs" "$1" "$2" "$3"
         check node "$2/tools/empty_records.mjs" "$1" "$2" "$3"
         check node "$2/tools/llbc_loops.mjs" "$1" "$2" "$3"
         scanner_report="$2/target/browser-fixtures/aeneas-scanner/report.json"

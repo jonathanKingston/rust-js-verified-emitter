@@ -18,8 +18,9 @@ CRATES = {
 }
 # Topological order; all are standalone Std-only models or import predecessors.
 MODELS = ("CoreScalar", "CoreUnsignedValues", "LlbcUnsigned", "CoreByteSlices", "CoreByteBoundsReuse", "CoreInitialization", "CoreRecords", "CoreRecordStorage", "CoreStorageEffects", "CoreArrays", "CoreRecordPaths",
-          "CoreCalls", "CoreControl", "ScalarCallLinking", "CoreAddJs", "CoreScalarJs")
-SUITES = ("rust", "lean-models", "build", "scanner", "branching", "signed_float", "payload_enum", "result_try", "generics", "records", "calls")
+          "CoreCalls", "CoreControl", "ScalarCallLinking", "CoreAddJs", "CoreScalarJs",
+          "ScalarBitOps")
+SUITES = ("rust", "lean-models", "build", "scanner", "branching", "signed_float", "payload_enum", "result_try", "generics", "bit_ops", "records", "calls")
 
 
 def parser():

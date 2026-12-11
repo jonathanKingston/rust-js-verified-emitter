@@ -41,6 +41,12 @@ theorem encodeExpr_record_bytes (id : Nat) (fields : List ScalarExpr) :
     change encodeExpr head :: _ = encodeExpr head :: _
     exact congrArg (List.cons (encodeExpr head)) ih
 
+theorem encodeExpr_none_bytes (payload : Scalar) :
+    encodeExpr (.none payload) = "[\"none\"," ++ encodeScalar payload ++ "]" := rfl
+theorem encodeExpr_some_bytes (value : ScalarExpr) :
+    encodeExpr (.some value) = "[\"some\"," ++ encodeExpr value ++ "]" := rfl
+theorem encode_matchOption_bytes (subject : ScalarExpr) (no yes : Tree) :
+    encode (.matchOption subject no yes) = "[\"match_option\"," ++ encodeExpr subject ++ "," ++ encode no ++ "," ++ encode yes ++ "]" := rfl
 theorem encode_ret_bytes (e : ScalarExpr) : encode (.ret e) = "[\"ret\"," ++ encodeExpr e ++ "]" := rfl
 theorem encode_add_bytes (a b : ScalarExpr) : encode (.add a b) = "[\"add\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
 theorem encode_sub_bytes (a b : ScalarExpr) : encode (.sub a b) = "[\"sub\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
@@ -87,6 +93,9 @@ theorem encodeCondition_greater_bytes (a b : ScalarExpr) : encodeCondition (.gre
 #print axioms encodeExpr_not_bytes
 #print axioms encodeExpr_field_bytes
 #print axioms encodeExpr_record_bytes
+#print axioms encodeExpr_none_bytes
+#print axioms encodeExpr_some_bytes
+#print axioms encode_matchOption_bytes
 end AeneasScalar
 
 /- Change only the term representation of string literals. `MVarId.change`
