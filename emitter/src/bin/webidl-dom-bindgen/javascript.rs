@@ -14,10 +14,13 @@ const CAPABILITIES: &[&str] = &[
     "htmlElement",
     "input",
     "tokenList",
+    "nodeList",
+    "htmlCollection",
     "invoke",
     "read",
     "write",
     "put",
+    "putElement",
     "stringify",
     "number",
     "optional",
@@ -86,6 +89,8 @@ fn receiver(kind: Receiver, params: &[Symbol], caps: &Capabilities) -> Expr {
         Receiver::Html => "htmlElement",
         Receiver::Input => "input",
         Receiver::TokenList => "tokenList",
+        Receiver::NodeList => "nodeList",
+        Receiver::HtmlCollection => "htmlCollection",
     };
     call(caps, name, vec![Expr::local(&params[0])])
 }
@@ -106,6 +111,7 @@ fn argument_type(arg: Arg, binding: &Binding) -> Result<Value<'static>, String> 
         Arg::Forward(i) => match binding.params[i].1 {
             Rust::Str | Rust::StaticStr | Rust::String => Ok(Value::Text),
             Rust::Bool => Ok(Value::Bool),
+            Rust::U32 => Ok(Value::UnsignedLong),
             Rust::ElementRef => Ok(Value::Object("Node")),
             _ => Err("argument needs an explicit native projection".into()),
         },
@@ -133,6 +139,7 @@ fn lower(
                 ResultPolicy::Native => result_type(binding.result)?,
                 ResultPolicy::IgnoreNode => Value::Object("Node"),
                 ResultPolicy::NumericId => optional(Value::Text),
+                ResultPolicy::ElementNode => optional(Value::Object("Node")),
                 ResultPolicy::ElementTarget => {
                     return Err("only event reads project event targets".into());
                 }
@@ -152,6 +159,7 @@ fn lower(
                 ResultPolicy::IgnoreNode => binding.throws.then_some("ignore"),
                 ResultPolicy::NumericId => Some("number"),
                 ResultPolicy::BoolUnion => unreachable!("rejected above"),
+                ResultPolicy::ElementNode => Some("putElement"),
             };
             emit(caps, binding, "invoke", arguments, lifted)
         }
@@ -314,10 +322,13 @@ fn result_type(ty: Rust) -> Result<Value<'static>, String> {
     match ty {
         Rust::Unit => Ok(Value::Unit),
         Rust::Bool => Ok(Value::Bool),
+        Rust::U32 => Ok(Value::UnsignedLong),
         Rust::String => Ok(Value::Text),
         Rust::MaybeString => Ok(optional(Value::Text)),
         Rust::Element => Ok(Value::Object("Element")),
         Rust::TokenList => Ok(Value::Object("DOMTokenList")),
+        Rust::NodeList => Ok(Value::Object("NodeList")),
+        Rust::HtmlCollection => Ok(Value::Object("HTMLCollection")),
         Rust::MaybeElement => Ok(optional(Value::Object("Element"))),
         _ => Err("result needs an explicit native projection".into()),
     }
@@ -326,7 +337,11 @@ fn result_type(ty: Rust) -> Result<Value<'static>, String> {
 /// Name the capability that turns a native result into its Rust wire form.
 fn lifter(result: Rust) -> Option<&'static str> {
     match result {
-        Rust::Element | Rust::MaybeElement | Rust::TokenList => Some("put"),
+        Rust::Element
+        | Rust::MaybeElement
+        | Rust::TokenList
+        | Rust::NodeList
+        | Rust::HtmlCollection => Some("put"),
         // Rust receives `Option<String>` as the emitter's `null` or `{ value }` form.
         Rust::MaybeString => Some("optional"),
         _ => None,

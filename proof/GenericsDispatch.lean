@@ -63,6 +63,20 @@ theorem square_total_spec (side : U32) (room : 4 * side.val ≤ U32.max) :
   step with U32.add_spec
   scalar_tac
 
+/-- `swap` exchanges the fields at every element type, so each struct instance
+the emitter generates for `Pair` behaves the same. -/
+theorem swap_eq {T : Type} (inst : core.marker.Copy T) (pair : Pair T) :
+    swap inst pair = ok { left := pair.right, right := pair.left } := rfl
+
+/-- A generic impl's clause is resolved per instance: `Tile<bool>` reaches the
+`bool` impl of `Size`. -/
+theorem dispatch_generic_impl (tile : Tile Bool) :
+    total (Tile.Insts.GenericsShape Bool.Insts.GenericsSize core.marker.CopyBool) tile =
+      (do
+        let area ← Tile.Insts.GenericsShape.area Bool.Insts.GenericsSize
+          core.marker.CopyBool tile
+        area + area) := rfl
+
 /-- For every `Shape` instance, not only the ones the fixture uses, `repeat`
 sums the area `times` times and is defined unless that sum overflows. This is
 the property each monomorphic copy of `repeat` inherits. -/
@@ -90,6 +104,7 @@ theorem repeat_spec {S : Type} (inst : Shape S) (shape : S) (area : U32)
     scalar_tac
 
 #print axioms repeat_spec
+#print axioms swap_eq
 #print axioms pick_eq
 #print axioms dispatch_supertrait
 #print axioms chosen_total_eq

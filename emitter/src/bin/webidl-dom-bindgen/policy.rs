@@ -28,6 +28,81 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         },
     )?;
     select(
+        Direct(QueryRoot),
+        "querySelectorAll",
+        Method,
+        Overrides {
+            rust_name: Some("query_selector_all"),
+            abi_name: Some("dom_query_all"),
+            extra_wrapper: Some(("query_selector_all", Scope::DefaultRoot)),
+            argument_names: &["selector"],
+            throws: true,
+            ..DEFAULT
+        },
+    )?;
+    // A NodeList crosses as a handle read by index, as in web-sys, so no
+    // array value crosses the boundary. `get` is web-sys's indexing getter.
+    select(
+        Direct(NodeList),
+        "length",
+        Read,
+        Overrides {
+            abi_name: Some("dom_node_list_length"),
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(NodeList),
+        "item",
+        Method,
+        Overrides {
+            abi_name: Some("dom_node_list_item"),
+            extra_wrapper: Some(("get", Scope::NodeList)),
+            result: ResultPolicy::ElementNode,
+            ..DEFAULT
+        },
+    )?;
+    // HTMLCollection is live and holds only Elements. web-sys names its
+    // indexing getter `get_with_index`.
+    select(
+        Direct(QueryRoot),
+        "getElementsByClassName",
+        Method,
+        Overrides {
+            abi_name: Some("dom_elements_by_class_name"),
+            extra_wrapper: Some(("get_elements_by_class_name", Scope::DefaultRoot)),
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(Element),
+        "children",
+        Read,
+        Overrides {
+            abi_name: Some("dom_children"),
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(HtmlCollection),
+        "length",
+        Read,
+        Overrides {
+            abi_name: Some("dom_collection_length"),
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(HtmlCollection),
+        "item",
+        Method,
+        Overrides {
+            abi_name: Some("dom_collection_item"),
+            extra_wrapper: Some(("get_with_index", Scope::HtmlCollection)),
+            ..DEFAULT
+        },
+    )?;
+    select(
         Direct(Document),
         "createElement",
         Method,
@@ -40,6 +115,7 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
             ..DEFAULT
         },
     )?;
+    select(Direct(Document), "getElementById", Method, DEFAULT)?;
     select(
         EventClosest,
         "closest",
@@ -106,6 +182,54 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
             ..DEFAULT
         },
     )?;
+    // The variadic `(Node or DOMString)...` insertions take one node, like
+    // web-sys `*_with_node_1`.
+    for (member, rust_name, abi_name, receiver_name, argument_names) in [
+        (
+            "prepend",
+            "prepend_with_node_1",
+            "dom_prepend",
+            Some("parent"),
+            &["child"],
+        ),
+        (
+            "before",
+            "before_with_node_1",
+            "dom_before",
+            None,
+            &["sibling"],
+        ),
+        (
+            "after",
+            "after_with_node_1",
+            "dom_after",
+            None,
+            &["sibling"],
+        ),
+        (
+            "replaceWith",
+            "replace_with_with_node_1",
+            "dom_replace_with",
+            None,
+            &["replacement"],
+        ),
+    ] {
+        select(
+            Direct(Element),
+            member,
+            Method,
+            Overrides {
+                rust_name: Some(rust_name),
+                abi_name: Some(abi_name),
+                receiver_name,
+                argument_names,
+                argument_types: &[(0, Rust::ElementRef)],
+                arity: Some(1),
+                throws: true,
+                ..DEFAULT
+            },
+        )?;
+    }
     select(
         Direct(Element),
         "insertBefore",
@@ -164,6 +288,9 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
             ..DEFAULT
         },
     )?;
+    select(Direct(Element), "childElementCount", Read, DEFAULT)?;
+    select(Direct(Element), "hasChildNodes", Method, DEFAULT)?;
+    select(Direct(Element), "isConnected", Read, DEFAULT)?;
     select(
         Direct(Element),
         "removeChild",
@@ -384,6 +511,27 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
             },
         )?;
     }
+
+    // Iterate a token list by index, as in web-sys.
+    select(
+        Direct(TokenList),
+        "length",
+        Read,
+        Overrides {
+            abi_name: Some("dom_token_list_length"),
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(TokenList),
+        "item",
+        Method,
+        Overrides {
+            abi_name: Some("dom_token_list_item"),
+            extra_wrapper: Some(("get", Scope::TokenList)),
+            ..DEFAULT
+        },
+    )?;
 
     // HTML types `hidden` as `(boolean or unrestricted double or DOMString)?`.
     // web-sys reads and writes it as `bool`, so js-dom does too.
