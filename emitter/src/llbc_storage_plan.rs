@@ -933,8 +933,26 @@ fn inspect(
                     && crate::scalar_core::text_calls::describe(d)
                         .transpose()?
                         .is_some();
-                let (args, result) = if text_only {
-                    signature_with(d, scope.field_types)?
+                let hosted_signature = scope
+                    .field_types
+                    .hosted
+                    .then(|| signature_with(d, scope.field_types))
+                    .transpose()?;
+                let enum_only = hosted_signature.as_ref().is_some_and(|(inputs, result)| {
+                    d.item_meta.is_local
+                        && !d.item_meta.is_extern
+                        && d.generics.values().all(Vec::is_empty)
+                        && inputs.iter().any(|shape| matches!(shape, Shape::Enum(_)))
+                        && inputs.iter().all(|shape| {
+                            matches!(
+                                shape,
+                                Shape::Enum(_) | Shape::U32 | Shape::Bool | Shape::Unit
+                            )
+                        })
+                        && matches!(result, Shape::U32 | Shape::Bool | Shape::Unit)
+                });
+                let (args, result) = if text_only || enum_only {
+                    hosted_signature.expect("checked hosted scalar-only signature")
                 } else {
                     signature(d)?
                 };
@@ -948,7 +966,9 @@ fn inspect(
                     }
                     if let l::Operand::Move(p) = a {
                         let q = place(p, scope, layouts)?;
-                        if matches!(q.shape, Shape::Reference { .. }) {
+                        if matches!(q.shape, Shape::Reference { .. })
+                            || enum_only && matches!(q.shape, Shape::Enum(_))
+                        {
                             if q.dereference
                                 || !q.fields.is_empty()
                                 || !initialized.contains(&q.local)
@@ -999,9 +1019,9 @@ fn inspect(
                 }
                 initialized.insert(destination.local);
                 pending = None;
-                // A closed text helper takes no storage loan. The full unit
-                // still discovers it and validates all original calls and types.
-                if !text_only {
+                // Value-only helpers cannot see storage loans. The closed
+                // unit still discovers and validates their source bodies.
+                if !text_only && !enum_only {
                     plan.callees.insert(id);
                 }
             }
