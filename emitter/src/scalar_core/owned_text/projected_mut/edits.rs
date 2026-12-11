@@ -5,6 +5,7 @@ use crate::scalar_core::RecordContext;
 use std::{collections::BTreeMap, ptr};
 
 pub(crate) mod begin;
+pub(crate) mod finish;
 
 const SOURCE: &str = "editing requires its original closed call, branch and store schedule";
 const CLEANUP: &str = "editing requires its original scope and unwind order";
@@ -124,6 +125,23 @@ impl<'a> Scope<'a> {
         output: &Value,
         unwind_args: &[l::Id],
     ) -> Result<&'b Value> {
+        let destination = self.call_values(row, target, regions, args, output)?;
+        endings(
+            rows(&row["kind"]["Call"]["on_unwind"])?,
+            unwind_args,
+            "UnwindResume",
+        )?;
+        Ok(destination)
+    }
+
+    fn call_values<'b>(
+        &self,
+        row: &'b Value,
+        target: l::Id,
+        regions: usize,
+        args: &[Value],
+        output: &Value,
+    ) -> Result<&'b Value> {
         let call = typed_call(row)?;
         let raw = &row["kind"]["Call"];
         let generics = &raw["call"]["func"]["Regular"]["generics"];
@@ -141,7 +159,27 @@ impl<'a> Scope<'a> {
         }
         let destination = &raw["dest"];
         self.temp(destination, output)?;
-        endings(rows(&raw["on_unwind"])?, unwind_args, "UnwindResume")?;
+        Ok(destination)
+    }
+
+    fn string_reborrow<'b>(
+        &self,
+        row: &'b Value,
+        origin: &Value,
+        text: &Value,
+    ) -> Result<&'b Value> {
+        let base = check_local(self.slots, origin)?;
+        let (destination, place, metadata) = borrow(row, "Shared")?;
+        check_local(self.slots, destination)?;
+        let width = tag(json!({"Scalar":{"Integer":{"Unsigned":"Usize"}}}));
+        if reference(&origin["ty"], "Shared", self.bound)? != text
+            || reference(&destination["ty"], "Shared", self.bound)? != text
+            || *place != dereference(base, &origin["ty"], text)
+            || *metadata
+                != json!({"Read":{"kind":{"Projection":[origin,"PtrMetadata"]},"ty":width}})
+        {
+            return Err(SOURCE.into());
+        }
         Ok(destination)
     }
 
@@ -196,11 +234,90 @@ fn formal(index: usize, referent: &Value, access: &str) -> Value {
 }
 
 fn optional_u32(source: &l::Source) -> Result<Value> {
-    let id = l::option_schema::identify(source)?.ok_or(SOURCE)?;
     let payload = tag(json!({"Scalar":{"Integer":{"Unsigned":"U32"}}}));
+    option_of(source, &payload)
+}
+
+fn option_of(source: &l::Source, payload: &Value) -> Result<Value> {
+    let id = l::option_schema::identify(source)?.ok_or(SOURCE)?;
     Ok(tag(
         json!({"Adt":{"id":id,"builtin":null,"generics":arguments(json!([]),json!([payload]))}}),
     ))
+}
+
+fn option_arms<'a>(row: &'a Value, place: &Value) -> Result<(&'a Value, &'a Value)> {
+    let switch = &row["kind"]["Switch"];
+    let [none, some] = array(&switch["branches"])? else {
+        return Err(SOURCE.into());
+    };
+    let adt = &place["ty"]["Untagged"]["Adt"];
+    let ty = tag(json!({"Scalar":{"Integer":{"Signed":"Isize"}}}));
+    let tag_value = |index: usize| tag(json!({"kind":{"Discriminant":[adt,index]},"ty":ty}));
+    if switch["data"]
+        != json!({"scrutinee":{"Discriminant":place},
+        "branches":[[tag_value(0),0],[tag_value(1),1]],"fallback":null})
+    {
+        return Err(SOURCE.into());
+    }
+    Ok((none, some))
+}
+
+fn field(from: &Value, variant: Option<usize>, index: usize, ty: &Value) -> Value {
+    json!({"kind":{"Projection":[from,{"Field":[variant,index]}]},"ty":ty})
+}
+
+fn fake_read(row: &Value, place: &Value) -> Result<()> {
+    if row["kind"] != json!({"Borrowck":{"FakeRead":place}}) {
+        return Err(SOURCE.into());
+    }
+    Ok(())
+}
+
+fn assigned(row: &Value) -> Result<(&Value, &Value)> {
+    let [destination, rhs] = array(&row["kind"]["Assign"])? else {
+        return Err(SOURCE.into());
+    };
+    Ok((destination, rhs))
+}
+
+fn validate_string_cleanup(
+    source: &l::Source,
+    records: &RecordContext<'_>,
+    scope: &Scope<'_>,
+    owner: &Value,
+    calls: &[&Value],
+    release: &Value,
+    arguments: &[l::Id],
+) -> Result<()> {
+    let glue = records.owned_text.standard_destructor(source)?;
+    let panic = l::generated_destruct::panic_in_cleanup(source)?.ok_or(CLEANUP)?;
+    let drop = &release["kind"]["Drop"];
+    let normal_region = &drop["fn_ptr"]["generics"]["regions"][0];
+    if drop["place"] != *owner {
+        return Err(CLEANUP.into());
+    }
+    wire_drop::check_pointer(
+        &drop["fn_ptr"],
+        &drop["kind"],
+        "Conditional",
+        glue,
+        json!([]),
+        scope.bound,
+    )?;
+    endings(rows(&drop["on_unwind"])?, arguments, "UnwindResume")?;
+    let mut cleanup_region = None;
+    for call in calls {
+        let region = check_cleanup(call, owner, arguments, scope.bound, glue, panic)?;
+        if *normal_region == region
+            || cleanup_region
+                .as_ref()
+                .is_some_and(|expected| *expected != region)
+        {
+            return Err(CLEANUP.into());
+        }
+        cleanup_region = Some(region);
+    }
+    Ok(())
 }
 
 fn array(value: &Value) -> Result<&[Value]> {
