@@ -78,6 +78,10 @@ pub enum ExternalEffect {
         parent_access: RecordAccess,
         access: RecordAccess,
     },
+    /// Reborrow the same live record with readonly access, with no lookup.
+    ShareRecord {
+        record: RecordId,
+    },
     ReadU32Field {
         record: RecordId,
         field: usize,
@@ -365,6 +369,9 @@ impl ExternalAbi {
                         return Err(wrong);
                     }
                     (vec![record(parent, parent_access)], record(child, access))
+                }
+                ExternalEffect::ShareRecord { record: id } => {
+                    (vec![record(id, writable)], record(id, readonly))
                 }
                 ExternalEffect::ReadU32Field {
                     record: parent,

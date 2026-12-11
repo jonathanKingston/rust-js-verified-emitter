@@ -51,6 +51,7 @@ pub(crate) enum Target {
     Import(Symbol),
     OwnedRecordImport(Symbol),
     Field(SchemaField),
+    ExternalShareRecord,
     ExternalLengthPositive(SchemaField),
     ExternalIndexBelowLength(SchemaField),
     ExternalIndexRecord,
@@ -248,6 +249,7 @@ pub(crate) fn bind(
                 | ExternalEffect::ReadOptionalU32Field { record, field, .. } => Target::Field(
                     module.admit_schema_field(&unit.records()[record.0].fields[field].name),
                 ),
+                ExternalEffect::ShareRecord { .. } => Target::ExternalShareRecord,
                 ExternalEffect::IsNullOptionalU32 { .. } => Target::ExternalOptionalIsNull,
                 ExternalEffect::ReadOptionalU32Payload { .. } => {
                     Target::Field(module.admit_schema_field("value"))

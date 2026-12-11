@@ -4,6 +4,8 @@ use crate::scalar_core::{RecordContext, vectors::external_remove::Witness};
 use core_ir as c;
 
 #[cfg(test)]
+mod apply;
+#[cfg(test)]
 mod dispatch;
 #[cfg(test)]
 mod model_append;

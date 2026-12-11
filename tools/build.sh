@@ -650,11 +650,12 @@ TS
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
             --lib scalar_core::dispatch_prefix::tests -- --ignored
     LLBC_LIVE_SNAPSHOT_ACTUAL="$staged/todo-dom.llbc" \
+    LLBC_APPLY_BINDINGS="$staged/dom-bindings.json" \
     LLBC_DISPATCH_PREFIX_ACTUAL="$staged/todo-dom.llbc" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
             --lib llbc_unit::external:: -- --ignored
     event_helpers="$staged/event-helpers"
-    mkdir "$event_helpers"
+    mkdir "$event_helpers" "$event_helpers/closest"
     for profile in host wasm32; do
         helper_target=()
         if [[ "$profile" == wasm32 ]]; then helper_target+=(--target=wasm32-unknown-unknown); fi
@@ -664,6 +665,15 @@ TS
         "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$event_helpers/hash-$profile.llbc" \
             -- --crate-name=hash_dispatch_source --crate-type=lib --edition=2024 \
             -C overflow-checks=on "${helper_target[@]}" tools/llbc_hashchange_source_fixture.rs
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$event_helpers/closest/$profile.llbc" \
+            -- --crate-name=event_closest --crate-type=lib --edition=2024 \
+            -C overflow-checks=on "${helper_target[@]}" tools/llbc_event_closest_fixture.rs
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$event_helpers/apply-$profile.llbc" \
+            -- --crate-name=conditional_apply --crate-type=lib --edition=2024 \
+            -C overflow-checks=on "${helper_target[@]}" tools/llbc_apply_source_fixture.rs
+        LLBC_APPLY_WINDOW_FIXTURE="$event_helpers/apply-$profile.llbc" \
+            cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+                --lib fresh_apply_recipe_does_not_depend_on_nominal_or_statement_ids -- --ignored
         LLBC_HASHCHANGE_FIXTURE="$event_helpers/hash-$profile.llbc" \
             cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
                 --lib fresh_hashchange_window_is_independent_of_nominal_ids -- --ignored
@@ -675,6 +685,14 @@ TS
     LLBC_HASHCHANGE_ACTUAL="$staged/todo-dom.llbc" LLBC_HASHCHANGE_BINDINGS="$staged/dom-bindings.json" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
             --lib original_hashchange_checks_clear_capture_order_comparisons_and_setter -- --ignored
+    LLBC_CLOSEST_FIXTURE="$event_helpers/closest" LLBC_READONLY_LEAF_ACTUAL="$staged/todo-dom.llbc" \
+        LLBC_READONLY_LEAF_BINDINGS="$staged/dom-bindings.json" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib actual_and_fresh_event_closest_observers -- --ignored
+    LLBC_APPLY_WINDOW_ACTUAL="$staged/todo-dom.llbc" \
+        LLBC_APPLY_WINDOW_BINDINGS="$staged/dom-bindings.json" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib unchanged_apply_separates_save_model_from_fresh_render_model_and_editing -- --ignored
     cat > "$staged/todo-shared-lifecycle.json" <<'JSON'
 {"roots":["mount","unmount"],"exports":[{"name":"mount","function":0},{"name":"unmount","function":1}],"boundary":"checked_rust_scalars"}
 JSON
