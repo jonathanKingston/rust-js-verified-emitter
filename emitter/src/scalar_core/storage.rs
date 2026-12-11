@@ -2,7 +2,7 @@
 use super::*;
 /// Discovery permits region arguments; strict source planning validates them
 /// before any reference-bearing body is lowered. Pure calls retain direct_call.
-pub(crate) fn discover_call(call: &l::CallStatement) -> Result<l::Id> {
+pub(crate) fn discover_call(call: &l::CallStatement, elidable_cleanup: bool) -> Result<l::Id> {
     let l::Function::Regular(reference) = &call.call.func;
     if reference
         .generics
@@ -10,6 +10,10 @@ pub(crate) fn discover_call(call: &l::CallStatement) -> Result<l::Id> {
         .any(|(k, v)| k != "regions" && !v.is_empty())
     {
         return Err("storage call refuses non-region generics".into());
+    }
+    let l::FunctionKind::Fun(id) = reference.kind;
+    if elidable_cleanup {
+        return Ok(id);
     }
     let Some((last, prefix)) = call.on_unwind.statements.split_last() else {
         return Err("call requires unwind resume".into());
@@ -21,7 +25,6 @@ pub(crate) fn discover_call(call: &l::CallStatement) -> Result<l::Id> {
     {
         return Err("call refuses unwind effects".into());
     }
-    let l::FunctionKind::Fun(id) = reference.kind;
     Ok(id)
 }
 struct Address {
@@ -51,7 +54,7 @@ impl Lower<'_> {
             }
             l::PlaceKind::Projection(base, l::Projection::Deref) => {
                 let Some(mut address) = self.storage_address(base)? else {
-                    return Err("storage dereference requires checked reference".into());
+                    return Ok(None);
                 };
                 if !address.fields.is_empty() {
                     return Err("nested storage dereference refused".into());

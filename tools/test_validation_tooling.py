@@ -145,7 +145,7 @@ class FocusedTests(unittest.TestCase):
     def test_full_gate_keeps_all_integration_checks(self):
         events = []
         helpers = ["verify_llbc_unsigned", "verify_llbc_u8_switches", "verify_generated_scalars", "verify_scalar_core", "verify_calls", "verify_branching", "verify_signed_float", "verify_bit_ops", "verify_wrapping_checked", "verify_payload_enum", "verify_result_try", "verify_generics", "verify_scanner",
-                   "verify_typed_host", "verify_numeric_enum", "verify_try_from_enum",
+                   "verify_typed_host", "verify_host_callbacks", "verify_numeric_enum", "verify_try_from_enum",
                    "verify_dom_rust_types", "verify_todo", "verify_records", "verify_browser"]
         commands = []
         with ExitStack() as stack:
@@ -161,7 +161,7 @@ class FocusedTests(unittest.TestCase):
         self.assertEqual(events, helpers)
         self.assertEqual([c[4] for c in commands[:4]], list(validate.CRATES.values()))
         self.assertEqual(commands[4][:2], ["bash", "tools/build.sh"])
-        self.assertEqual([c.args[0] for c in refusal.call_args_list], ["unsupported", "unsupported_match", "owned_drop", "result_unwrap"])
+        self.assertEqual([c.args[0] for c in refusal.call_args_list], ["unsupported", "closure_callback", "unsupported_match", "owned_drop", "result_unwrap"])
         for script in ("tools/scalars.mjs", "tools/dom_boundary.mjs", "tools/todo_size.py", "tools/compare.mjs", "tools/checked_add.mjs"):
             self.assertTrue(any(script in c for c in commands), script)
         self.assertEqual(sum("--example" in c for c in commands), 3)

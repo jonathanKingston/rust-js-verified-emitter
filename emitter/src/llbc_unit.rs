@@ -166,29 +166,44 @@ pub(crate) fn lower_hosted(
             if matches!(inner.get(), l::Type::Adt(adt)
                 if adt.builtin.is_none() && local_records.contains(&adt.id)))
     };
-    let storage_roots: Vec<_> = order
-        .iter()
-        .copied()
-        .filter(|id| {
-            let declaration = declarations[id];
+    let mut storage_roots = Vec::new();
+    let mut mixed = BTreeMap::new();
+    for &id in &order {
+        let declaration = declarations[&id];
+        let Ok(l::Body::Structured(body)) =
             serde_json::from_value::<l::Body>(declaration.body.clone())
-                .ok()
-                .is_some_and(|body| {
-                    let l::Body::Structured(body) = body else {
-                        return false;
-                    };
-                    !calls_wire_producer(&body.body, &wire_producers)
-                        && body
-                            .locals
-                            .locals
-                            .iter()
-                            .any(|local| record_reference(local.ty.get()))
-                })
-        })
-        .collect();
+        else {
+            continue;
+        };
+        if !body
+            .locals
+            .locals
+            .iter()
+            .any(|local| record_reference(local.ty.get()))
+        {
+            continue;
+        }
+        if calls_wire_producer(&body.body, &wire_producers) {
+            let Some(offset) = crate::llbc_storage_plan::split::start(&body, &local_records)?
+            else {
+                continue;
+            };
+            mixed.insert(id, offset);
+        }
+        storage_roots.push(id);
+    }
     if !storage_roots.is_empty() {
         let planner_roots = if wire { &storage_roots } else { &order };
-        let plan = crate::llbc_storage_plan::analyze_for_lowering(source, planner_roots)?;
+        let plan = if mixed.is_empty() {
+            crate::llbc_storage_plan::analyze_for_lowering(source, planner_roots)?
+        } else {
+            crate::llbc_storage_plan::analyze_for_lowering_with_suffixes(
+                source,
+                planner_roots,
+                &mixed,
+                &records.wire_records,
+            )?
+        };
         records.storage_plans = plan
             .functions
             .into_iter()
@@ -282,6 +297,9 @@ pub(crate) fn lower_hosted(
         {
             return collect_type(payload.get(), types, records, pending);
         }
+        if ty(t).is_ok() || records.owned_text.is_string(t) {
+            return Ok(());
+        }
         if let l::Type::Ref(_, inner, access) = t
             && (!records.storage_plans.is_empty()
                 || (matches!(access, l::Mutability::Shared) && records.is_wire(inner.get())))
@@ -290,9 +308,6 @@ pub(crate) fn lower_hosted(
         }
         if let Some(element) = records.vectors.element(t)? {
             return collect_type(element.get(), types, records, pending);
-        }
-        if ty(t).is_ok() || records.owned_text.is_string(t) {
-            return Ok(());
         }
         let l::Type::Adt(adt) = t else {
             return Err("record/scalar frontend refuses reference or unsupported type".into());

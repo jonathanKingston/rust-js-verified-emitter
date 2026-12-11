@@ -69,6 +69,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/CoreWireDrop.lean
     lean -DwarningAsError=true --root=proof proof/CoreWireVector.lean
     lean -DwarningAsError=true --root=proof proof/LlbcOwnerLiveness.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcMixedStorage.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreByteSlices.olean" proof/CoreByteSlices.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof -o "$staged/CoreByteBoundsReuse.olean" proof/CoreByteBoundsReuse.lean
@@ -181,6 +182,9 @@ time (
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/wire-view.llbc" \
         -- --crate-name=wire_loan_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_wire_view_fixture.rs
     rustc --edition=2024 -C overflow-checks=on tools/llbc_wire_view_native.rs -o "$staged/wire-view-native"
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/mixed-storage.llbc" \
+        -- --crate-name=wire_mixed_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_mixed_storage_fixture.rs
+    rustc --edition=2024 -C overflow-checks=on tools/llbc_mixed_storage_native.rs -o "$staged/mixed-storage-native"
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/wire-drop.llbc" \
         -- --crate-name=wire_drop_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_wire_drop_fixture.rs
     rustc --edition=2024 -C overflow-checks=on tools/llbc_wire_drop_native.rs -o "$staged/wire-drop-native"
@@ -227,6 +231,13 @@ time (
     node tools/verify_llbc_wire_drop.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/examples/wire-drop-reference" "$staged/wire-drop.llbc" \
         "$staged/wire-drop-native" "$staged"
+    cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" --example mixed-storage-reference
+    node tools/verify_llbc_mixed_storage.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/examples/mixed-storage-reference" "$staged/mixed-storage.llbc" \
+        "$staged/mixed-storage-native" "$staged"
+    node tools/verify_llbc_mixed_storage.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/examples/mixed-storage-reference" "$staged/mixed-storage.llbc" \
+        "$staged/mixed-storage-native" "$staged" observe_owned
     cp tools/wire_target_companion.mjs "$staged/wire-target-companion.mjs"
     wire_specifier=$(node -p 'require("node:url").pathToFileURL(process.argv[1]).href' "$staged/wire-target-companion.mjs")
     for route in forward dispatcher; do

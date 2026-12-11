@@ -136,6 +136,11 @@ impl PathPart {
         }
     }
 
+    /// A closure, or the function Charon derives from one.
+    pub fn closure(&self) -> bool {
+        matches!(self, Self::Builtin { builtin: (name, _) } if name == "Closure")
+    }
+
     pub fn drop_glue(&self) -> bool {
         matches!(self, Self::Builtin { builtin: (name, _) } if name == "DropGlue")
     }
@@ -295,8 +300,29 @@ pub enum Type {
     Ref(Value, Box<Untagged<Type>>, Mutability),
     Array(Box<Untagged<Type>>, IgnoredAny, IgnoredAny),
     Slice(Box<Untagged<Type>>, Option<IgnoredAny>),
+    /// A function pointer such as `fn(&mut App, Event)`.
+    FnPtr(Box<FnPtrBinder>),
+    /// The zero-sized type of a named function, before it is reified.
+    FnDef(IgnoredAny),
+    /// Not a type: Charon's `Cast` payload for reifying a named function to a
+    /// function pointer. It shares this enum with the scalar cast targets.
+    FnDefToFnPtr,
     #[serde(other)]
     Unsupported,
+}
+
+#[derive(Deserialize)]
+pub struct FnPtrBinder {
+    pub skip_binder: FnPtrSignature,
+}
+
+#[derive(Deserialize)]
+pub struct FnPtrSignature {
+    pub is_unsafe: bool,
+    pub is_variadic: bool,
+    pub abi: String,
+    pub inputs: Vec<Untagged<Type>>,
+    pub output: Untagged<Type>,
 }
 
 #[derive(Deserialize)]
@@ -450,6 +476,8 @@ pub enum ConstantKind {
     Bool(bool),
     Str(String),
     Discriminant(Adt, Id),
+    /// A named function, reified by a following `FnDefToFnPtr` cast.
+    FnDef(FunctionRef),
 }
 
 /// A float literal. `bits` is the exact IEEE 754 encoding.
@@ -612,4 +640,9 @@ pub struct Bindings {
     pub host_signatures: BTreeMap<String, (Vec<String>, String)>,
     #[serde(default)]
     pub export_only: Option<Vec<String>>,
+    /// The export whose result is the state every host callback receives as
+    /// its `&mut` first argument. Function pointers cross the checked host
+    /// boundary only when this is set.
+    #[serde(default)]
+    pub callback_state: Option<String>,
 }
