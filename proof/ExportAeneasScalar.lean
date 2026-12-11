@@ -850,12 +850,17 @@ private def optionalFieldsTerm (fields : List OptionalField) : String :=
 private def stringTerm (value : String) : String :=
   "(String.ofList [" ++ String.intercalate "," (value.toList.map (fun c => s!"Char.ofNat {c.toNat}")) ++ "])"
 
+private def compactLiteral (text : String) : Bool :=
+  text.toByteArray.size > 256 && text.toList.all (fun character =>
+    character == '\n' || character == '\t' || (32 ≤ character.toNat && character.toNat ≤ 126))
+
+private def quotedLiteral (text : String) : String :=
+  "(" ++ (Json.str text).compress ++ ")"
+
 private def strLiteralArguments (text : String) : String :=
   -- The compact literal avoids re-elaborating a long Char list during source
   -- simplification. Other characters keep the exact explicit encoding.
-  let compact := text.toByteArray.size > 256 && text.toList.all (fun character =>
-    character == '\n' || character == '\t' || (32 ≤ character.toNat && character.toNat ≤ 126))
-  let term := if compact then "(" ++ (Json.str text).compress ++ ")" else stringTerm text
+  let term := if compactLiteral text then quotedLiteral text else stringTerm text
   term ++ " (by rw [Aeneas.Std.U32.max_eq]; decide +kernel)"
 
 private def termExpr : ScalarExpr → String
@@ -1606,10 +1611,30 @@ private def privateVectorDefinitions (records : Array RecordInfo) (elements : Li
 private structure EncodingState where
   next : Nat := 0
   code : String := ""
-private def byteWitness (lhs bytes rule : String) (children : List String) : StateM EncodingState String := do
+private def longStrLiteralProof (text : String) : String := Id.run do
+  let chars := text.toList.toArray
+  let chunkSize := 32
+  let chunks := (List.range ((chars.size + chunkSize - 1) / chunkSize)).map fun n =>
+    String.ofList (chars.extract (n * chunkSize) ((n + 1) * chunkSize)).toList
+  let parts := "[" ++ String.intercalate "," (chunks.map quotedLiteral) ++ "]"
+  let mut lemmas := []
+  let mut proof := "by\n  have textParts : " ++ quotedLiteral text ++ " = String.join " ++ parts ++
+    " := by decide +kernel\n"
+  for (chunk, index) in chunks.eraseDups.zipIdx do
+    let lemmaName := s!"literalPart{index}"
+    let body := String.intercalate "," (chunk.toByteArray.toList.map (fun byte => toString byte.toNat))
+    proof := proof ++ "  have " ++ lemmaName ++ " : utf8DecimalBody " ++ quotedLiteral chunk ++ " = " ++
+      quotedLiteral body ++ " := by decide +kernel\n"
+    lemmas := lemmaName :: lemmas
+  return proof ++ "  have joined := utf8DecimalBody_join " ++ parts ++ " (by decide +kernel)\n" ++
+    "  rw [encodeExpr_strLiteral_bytes, textParts]\n  byte_node encodeStrLiteral_body [" ++
+    String.intercalate "," ("joined" :: lemmas.reverse) ++ "]\n"
+
+private def byteWitness (lhs bytes rule : String) (children : List String)
+    (literalProof : Option String := none) : StateM EncodingState String := do
   let currentState : EncodingState ← get
   let witnessName := s!"bytes_chunk{currentState.next}"
-  let proofText := match rule with
+  let proofText := literalProof.getD <| match rule with
     | "" => "by rfl\n"
     | "encodeExpr_strLiteral_bytes" => "by\n  rw [encodeExpr_strLiteral_bytes]\n  decide +kernel\n"
     | _ => "by\n  byte_node " ++ rule ++ " [" ++ String.intercalate "," children ++ "]\n"
@@ -1635,7 +1660,10 @@ private partial def bytesExpr (e : ScalarExpr) : StateM EncodingState String := 
     | .field _ _ base => pure ("encodeExpr_field_bytes", [← bytesExpr base])
     | .record _ fields => pure ("encodeExpr_record_bytes", ← fields.mapM bytesExpr)
     | _ => pure ("", [])
-  byteWitness ("encodeExpr " ++ termExpr e) (encodeExpr e) rule children
+  let literalProof := match e with
+    | .strLiteral text _ => if compactLiteral text then some (longStrLiteralProof text) else none
+    | _ => none
+  byteWitness ("encodeExpr " ++ termExpr e) (encodeExpr e) rule children literalProof
 private def bytesCondition (condition : Condition) : StateM EncodingState String := do
   let (rule,children) ← match condition with
     | .atom e => pure ("encodeCondition_atom_bytes", [← bytesExpr e])

@@ -57,6 +57,79 @@ theorem encodeExpr_optionalRecordSome_bytes (id : Nat) (fields : List OptionalFi
 theorem encodeExpr_strLiteral_bytes (text : String) (bound : text.toByteArray.size ≤ Aeneas.Std.U32.max) :
     encodeExpr (.strLiteral text bound) = encodeStrLiteral text := rfl
 
+-- The UTF-8 conversion and every separator remain part of the kernel equality.
+private theorem byteArrayListLoop (bytes : ByteArray) (index : Nat) (acc : List UInt8) :
+    ByteArray.toList.loop bytes index acc = acc.reverse ++ bytes.data.toList.drop index := by
+  rw [ByteArray.toList.loop.eq_def]
+  split
+  next inside =>
+    rw [byteArrayListLoop bytes (index+1) (bytes.get! index :: acc)]
+    simp only [List.reverse_cons, List.append_assoc]
+    congr 1
+    have inArray : index < bytes.data.size := by simpa only [ByteArray.size_data] using inside
+    have inList : index < bytes.data.toList.length := by simpa using inArray
+    rw [List.drop_eq_getElem_cons inList]
+    rw [Array.getElem_toList inList]
+    exact congrArg (fun b => b :: bytes.data.toList.drop (index + 1))
+      (getElem!_pos bytes.data index inArray)
+  next outside =>
+    rw [List.drop_eq_nil_of_le (by simpa using (show bytes.data.size ≤ index by
+      simpa only [ByteArray.size_data] using Nat.le_of_not_gt outside))]
+    simp
+termination_by bytes.size - index
+decreasing_by omega
+
+private theorem byteArrayList (bytes : ByteArray) : bytes.toList = bytes.data.toList := by
+  rw [ByteArray.toList.eq_1, byteArrayListLoop]
+  rfl
+
+def utf8DecimalBody (text : String) : String :=
+  String.intercalate "," (text.toByteArray.toList.map (fun byte => toString byte.toNat))
+
+private theorem byteTokensNonempty (text : String) (nonempty : text ≠ "") :
+    text.toByteArray.toList.map (fun byte => toString byte.toNat) ≠ [] := by
+  intro empty
+  apply nonempty
+  apply String.toByteArray_eq_empty_iff.mp
+  apply ByteArray.ext
+  simp only [ByteArray.data_empty]
+  apply Array.toList_eq_nil_iff.mp
+  rw [← byteArrayList]
+  exact List.map_eq_nil_iff.mp empty
+
+theorem utf8DecimalBody_append (left right : String) (first : left ≠ "") (last : right ≠ "") :
+    utf8DecimalBody (left ++ right) = utf8DecimalBody left ++ "," ++ utf8DecimalBody right := by
+  unfold utf8DecimalBody
+  rw [String.toByteArray_append, byteArrayList, ByteArray.toList_data_append, List.map_append,
+    ← byteArrayList, ← byteArrayList]
+  exact String.intercalate_append_of_ne_nil (byteTokensNonempty left first) (byteTokensNonempty right last)
+
+theorem utf8DecimalBody_join (parts : List String)
+    (allNonempty : parts.all (· != "") = true) :
+    utf8DecimalBody (String.join parts) = String.intercalate "," (parts.map utf8DecimalBody) := by
+  induction parts with
+  | nil => simp only [utf8DecimalBody, String.join_nil, String.toByteArray_empty,
+      ByteArray.toList_empty, List.map_nil, String.intercalate_nil]
+  | cons chunk rest ih =>
+    have first : chunk ≠ "" := by
+      simpa using (Bool.and_eq_true_iff.mp allNonempty).1
+    have restOk := (Bool.and_eq_true_iff.mp allNonempty).2
+    cases rest with
+    | nil => simp only [String.join_cons, String.join_nil, String.append_empty,
+        List.map_cons, List.map_nil, String.intercalate_singleton]
+    | cons next rest =>
+      have second : next ≠ "" := by
+        simpa using (Bool.and_eq_true_iff.mp restOk).1
+      have tail : String.join (next :: rest) ≠ "" := by
+        rw [String.join_cons, ne_eq, String.append_eq_empty_iff]
+        exact fun empty => second empty.1
+      rw [String.join_cons, utf8DecimalBody_append _ _ first tail, ih restOk]
+      symm
+      exact String.intercalate_cons_of_ne_nil (by simp)
+
+theorem encodeStrLiteral_body (text : String) :
+    encodeStrLiteral text = "[\"str_literal\",[" ++ utf8DecimalBody text ++ "]]" := rfl
+
 theorem encodeExpr_field_bytes (id index : Nat) (base : ScalarExpr) :
     encodeExpr (.field id index base) = "[\"field\"," ++ toString id ++ "," ++ toString index ++ "," ++ encodeExpr base ++ "]" := rfl
 
@@ -128,6 +201,8 @@ theorem encodeCondition_atom_bytes (e : ScalarExpr) : encodeCondition (.atom e) 
 theorem encodeCondition_less_bytes (a b : ScalarExpr) : encodeCondition (.less a b) = "[\"less\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
 theorem encodeCondition_greater_bytes (a b : ScalarExpr) : encodeCondition (.greater a b) = "[\"greater\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
 
+#print axioms utf8DecimalBody_join
+#print axioms encodeStrLiteral_body
 #print axioms encode_loop_bytes
 #print axioms encodeStep_cont_bytes
 #print axioms encodeStep_done_bytes
