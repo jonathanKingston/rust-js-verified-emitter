@@ -6,6 +6,22 @@ use std::io::{self, BufRead};
 fn main() {
     for input in io::stdin().lock().lines() {
         let input = input.unwrap();
+        if let Some((operation, args)) = input.split_once(':') {
+            let mut fields = args.split(':');
+            let present = fields.next().unwrap().parse().unwrap();
+            let value = fields.next().unwrap().parse().unwrap();
+            let steps = fields.next().map(|steps| steps.parse().unwrap());
+            assert!(fields.next().is_none());
+            let result = match operation {
+                "read" => fixture::read_editing(present, value),
+                "twice" => fixture::read_editing_twice(present, value),
+                "loop" => fixture::loop_editing(present, value, steps.unwrap()),
+                "nested" => fixture::loop_nested(present, value, steps.unwrap()),
+                _ => unreachable!("unknown test operation"),
+            };
+            println!("{result}");
+            continue;
+        }
         let editing = match input.as_str() {
             "none" => fixture::owned_editing(),
             "zero" => fixture::owned_zero(),

@@ -12,6 +12,14 @@ pub(crate) fn target(
     call: &l::CallStatement,
     records: &RecordContext<'_>,
 ) -> Result<Option<l::Id>> {
+    target_with_cleanup(call, records, false)
+}
+
+pub(crate) fn target_with_cleanup(
+    call: &l::CallStatement,
+    records: &RecordContext<'_>,
+    fresh_record_cleanup: bool,
+) -> Result<Option<l::Id>> {
     let l::Function::Regular(reference) = &call.call.func;
     let l::FunctionKind::Fun(id) = reference.kind;
     let Some(&region_count) = records.host_regions.get(&id) else {
@@ -31,7 +39,9 @@ pub(crate) fn target(
     {
         return Err("host call requires exact readonly region instantiation".into());
     }
-    super::cleanup_free_call(call)?;
+    if !fresh_record_cleanup {
+        super::cleanup_free_call(call)?;
+    }
     Ok(Some(id))
 }
 

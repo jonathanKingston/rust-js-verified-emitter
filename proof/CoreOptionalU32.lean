@@ -31,6 +31,40 @@ theorem some_and_none_disjoint (value : UInt32) :
   intro equal
   cases equal
 
+/- A Some edge binds its payload before the ordinary block arguments. The
+   None edge uses exactly the ordinary bindings, so a fresh Some-only local
+   cannot become initialized at a join with a None predecessor. This model
+   assumes the LLBC graph and the checked source binder match those edges. -/
+abbrev LoopBindings := List (Nat × UInt32)
+
+def lookupLoopLocal (sourceLocal : Nat) : LoopBindings → Option UInt32
+  | [] => none
+  | (slot, value) :: tail => if sourceLocal = slot then some value else lookupLoopLocal sourceLocal tail
+
+def optionalLoopEntry (destination : Nat) (explicit : LoopBindings) :
+    Option UInt32 → LoopBindings
+  | none => explicit
+  | some value => (destination, value) :: explicit
+
+theorem some_edge_binds_payload_before_explicit_args
+    (destination : Nat) (explicit : LoopBindings) (value : UInt32) :
+    lookupLoopLocal destination (optionalLoopEntry destination explicit (some value)) =
+      some value := by
+  simp [optionalLoopEntry, lookupLoopLocal]
+
+theorem optional_edge_preserves_other_locals (sourceLocal destination : Nat) (other : sourceLocal ≠ destination)
+    (explicit : LoopBindings) (matched : Option UInt32) :
+    lookupLoopLocal sourceLocal (optionalLoopEntry destination explicit matched) =
+      lookupLoopLocal sourceLocal explicit := by
+  cases matched <;> simp [optionalLoopEntry, lookupLoopLocal, other]
+
+theorem none_predecessor_leaves_payload_uninitialized (destination : Nat)
+    (explicit : LoopBindings) (fresh : lookupLoopLocal destination explicit = none) :
+    lookupLoopLocal destination (optionalLoopEntry destination explicit none) = none := fresh
+
 end CoreOptionalU32
 #print axioms CoreOptionalU32.decode_materialized
 #print axioms CoreOptionalU32.some_and_none_disjoint
+#print axioms CoreOptionalU32.some_edge_binds_payload_before_explicit_args
+#print axioms CoreOptionalU32.optional_edge_preserves_other_locals
+#print axioms CoreOptionalU32.none_predecessor_leaves_payload_uninitialized

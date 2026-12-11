@@ -95,3 +95,53 @@ pub(super) fn validate(switch: &l::Switch, subject: c::Type) -> Result<SwitchPla
         fallback,
     })
 }
+
+/// Switch on a checked nominal enum's Rust discriminant, not its variant index.
+pub(super) fn fieldless(
+    switch: &l::Switch,
+    enums: &super::fieldless_enums::Enums,
+) -> Result<Option<SwitchPlan>> {
+    let l::Scrutinee::Discriminant(place) = &switch.data.scrutinee else {
+        return Ok(None);
+    };
+    let l::Type::Adt(subject) = place.ty.get() else {
+        return Ok(None);
+    };
+    let Some(layout) = enums.layout(subject)? else {
+        return Ok(None);
+    };
+    let mut seen = BTreeSet::new();
+    let mut used = BTreeSet::new();
+    let mut cases = Vec::new();
+    for (tag, arm) in &switch.data.branches {
+        let l::ConstantKind::Discriminant(nominal, variant) = &tag.get().kind else {
+            return Err("fieldless switch requires nominal discriminant tags".into());
+        };
+        if nominal != subject || ty(tag.get().ty.get())? != c::Type::UInt(c::UInt::U32) {
+            return Err("fieldless switch tag disagrees with its nominal subject".into());
+        }
+        let discriminant = enums.constructor_tag(subject, *variant)?;
+        if !seen.insert(discriminant) {
+            return Err("duplicate fieldless switch discriminant".into());
+        }
+        used.insert(*arm);
+        cases.push((discriminant, *arm));
+    }
+    let exhaustive = seen.len() == enums.layouts[layout.0].discriminants.len();
+    let fallback = match (switch.data.fallback, exhaustive) {
+        (Some(arm), false) => {
+            used.insert(arm);
+            arm
+        }
+        (None, true) => cases.pop().ok_or("missing exhaustive fieldless branch")?.1,
+        _ => return Err("fieldless switch fallback disagrees with its admitted tags".into()),
+    };
+    if used.len() != switch.branches.len() || used.iter().any(|&arm| arm >= switch.branches.len()) {
+        return Err("unknown or unselected fieldless switch branch".into());
+    }
+    Ok(Some(SwitchPlan::Unsigned {
+        kind: c::UInt::U32,
+        cases,
+        fallback,
+    }))
+}

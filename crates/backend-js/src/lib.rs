@@ -4,8 +4,11 @@
 mod arrays;
 mod byte_bounds;
 mod host_imports;
-pub use host_imports::{CheckedWireImport, HostImport, WireFieldTarget};
+pub use host_imports::{
+    CheckedOwnedRecordImport, CheckedWireImport, CheckedWireTargets, HostImport, WireFieldTarget,
+};
 mod record_storage;
+mod text;
 mod unsigned;
 
 use core_ir::{
@@ -148,35 +151,48 @@ fn add_helper(module: &mut ModuleBuilder, name: &Symbol) -> Result<Stmt, BuildEr
     ))
 }
 
-fn vector_append_helper(module: &mut ModuleBuilder, name: &Symbol) -> Result<Stmt, BuildError> {
+fn vector_append_helper(
+    module: &mut ModuleBuilder,
+    name: &Symbol,
+    distinguish_capacity: bool,
+) -> Result<Stmt, BuildError> {
     let input = module.symbol("vector")?;
     let element = module.symbol("element")?;
     let output = module.symbol("appended")?;
     let index = module.numeric_index("index")?;
     let tail = module.numeric_index("tail")?;
-    Ok(Stmt::function(
-        name,
-        vec![input.clone(), element.clone()],
-        vec![
-            Stmt::checked_index(
-                &tail,
+    let mut body = Vec::new();
+    if distinguish_capacity {
+        body.push(Stmt::if_else(
+            Expr::binary(
+                Binary::Equal,
                 Expr::byte_slice_length(&input),
-                core_ir::VECTOR_APPEND_MAX_LENGTH,
+                Expr::number(u64::from(core_ir::VECTOR_APPEND_MAX_LENGTH))?,
             ),
-            Stmt::constant(&output, Expr::record(vec![])),
-            Stmt::for_each_index(
-                &input,
+            vec![Stmt::array_capacity_panic()],
+            vec![],
+        ));
+    }
+    body.extend([
+        Stmt::checked_index(
+            &tail,
+            Expr::byte_slice_length(&input),
+            core_ir::VECTOR_APPEND_MAX_LENGTH,
+        ),
+        Stmt::constant(&output, Expr::record(vec![])),
+        Stmt::for_each_index(
+            &input,
+            &index,
+            vec![Stmt::indexed_write(
+                &output,
                 &index,
-                vec![Stmt::indexed_write(
-                    &output,
-                    &index,
-                    Expr::indexed_read(&input, &index),
-                )],
-            ),
-            Stmt::indexed_write(&output, &tail, Expr::local(&element)),
-            Stmt::return_(Expr::local(&output)),
-        ],
-    ))
+                Expr::indexed_read(&input, &index),
+            )],
+        ),
+        Stmt::indexed_write(&output, &tail, Expr::local(&element)),
+        Stmt::return_(Expr::local(&output)),
+    ]);
+    Ok(Stmt::function(name, vec![input, element], body))
 }
 
 /// Private scalar kernel for integration into a guarded LLBC module.
@@ -204,6 +220,7 @@ pub fn lower_scalar_private(
                 entries: BTreeMap::new(),
                 wire: false,
             },
+            record_objects: &[],
             copies: None,
         },
     )?;
@@ -221,6 +238,7 @@ struct ScalarTables<'a> {
     records: &'a [RecordLayout],
     enums: &'a [EnumLayout],
     host_symbols: &'a host_imports::Targets,
+    record_objects: &'a [Symbol],
     copies: Option<&'a [Symbol]>,
 }
 
@@ -236,6 +254,7 @@ fn scalar_into(
         records,
         enums,
         host_symbols,
+        record_objects,
         copies,
     } = tables;
     let ir = function.ir();
@@ -265,6 +284,9 @@ fn scalar_into(
     let mut add = false;
     let mut sub = false;
     let mut vector_append = false;
+    let mut vector_append_capacity = false;
+
+    let mut trim = false;
     let mut casts = std::collections::BTreeSet::new();
     let mut array_copies = std::collections::BTreeSet::new();
     for (index, b) in ir.blocks.iter().enumerate() {
@@ -327,11 +349,15 @@ fn scalar_into(
                 Operation::WireVectorLength(_) | Operation::WireVectorIndex { .. }
                     if host_symbols.wire => {}
                 Operation::VectorAppend { .. } => vector_append = true,
+                Operation::VectorAppendWithCapacityTrap { .. } => vector_append_capacity = true,
                 Operation::VectorLength(_)
+                | Operation::VectorIndex { .. }
                 | Operation::ByteSliceLength(_)
                 | Operation::ByteSliceGet { .. }
                 | Operation::StringFromStr(_)
-                | Operation::StringAsStr(_) => {}
+                | Operation::StringAsStr(_)
+                | Operation::StrIsEmpty(_) => {}
+                Operation::StrTrim(_) => trim = true,
                 // Validated text equality is content equality; JS `===` on
                 // well-formed strings agrees with Rust's UTF-8 `==`.
                 Operation::Compare { ty, .. }
@@ -416,6 +442,11 @@ fn scalar_into(
             helpers.insert(subtract, f);
         }
     }
+    let trim_helper = if trim {
+        Some(text::trim_helper(m, decls)?)
+    } else {
+        None
+    };
     let mut cast_helpers = BTreeMap::new();
     for kind in casts {
         let symbol = m.symbol("unsignedCast")?;
@@ -431,7 +462,14 @@ fn scalar_into(
 
     let vector_append = if vector_append {
         let name = m.symbol("vectorAppend")?;
-        decls.push(vector_append_helper(m, &name)?);
+        decls.push(vector_append_helper(m, &name, false)?);
+        Some(name)
+    } else {
+        None
+    };
+    let vector_append_capacity = if vector_append_capacity {
+        let name = m.symbol("vectorAppendWithCapacityTrap")?;
+        decls.push(vector_append_helper(m, &name, true)?);
         Some(name)
     } else {
         None
@@ -487,9 +525,11 @@ fn scalar_into(
             }
         }
         for (instruction_index, i) in block.instructions.iter().enumerate() {
-            if let Operation::WireVectorIndex { vector, index } = i.operation {
+            if let Operation::VectorIndex { vector, index }
+            | Operation::WireVectorIndex { vector, index } = i.operation
+            {
                 let result = m.symbol("value")?;
-                body.push(Stmt::checked_wire_array_read(
+                body.push(Stmt::checked_array_read(
                     &result,
                     &vars[&vector],
                     &vars[&index],
@@ -606,6 +646,22 @@ fn scalar_into(
                             .map(|value| Expr::local(&vars[value]))
                             .collect(),
                     ),
+                    host_imports::Target::OwnedRecordImport(symbol) => Expr::call(
+                        Expr::local(symbol),
+                        arguments
+                            .iter()
+                            .map(|value| {
+                                let local = Expr::local(&vars[value]);
+                                match function.value_type(BlockId(index), *value) {
+                                    Some(Type::Record(record)) => Expr::call(
+                                        Expr::local(&record_objects[record.0]),
+                                        vec![local],
+                                    ),
+                                    _ => local,
+                                }
+                            })
+                            .collect(),
+                    ),
                     host_imports::Target::Field(field) => {
                         Expr::schema_field_read(&vars[&arguments[0]], field)
                     }
@@ -632,11 +688,26 @@ fn scalar_into(
                 Operation::Copy(v) | Operation::StringFromStr(v) | Operation::StringAsStr(v) => {
                     Expr::local(&vars[&v])
                 }
+                Operation::StrTrim(value) => Expr::call(
+                    Expr::local(trim_helper.as_ref().expect("trim helper required")),
+                    vec![Expr::local(&vars[&value])],
+                ),
+                Operation::StrIsEmpty(value) => {
+                    Expr::binary(Binary::Equal, Expr::local(&vars[&value]), Expr::string(""))
+                }
                 Operation::VectorLength(vector) | Operation::WireVectorLength(vector) => {
                     Expr::byte_slice_length(&vars[&vector])
                 }
                 Operation::VectorAppend { vector, value } => Expr::call(
                     Expr::local(vector_append.as_ref().expect("admitted vector append")),
+                    vec![Expr::local(&vars[&vector]), Expr::local(&vars[&value])],
+                ),
+                Operation::VectorAppendWithCapacityTrap { vector, value } => Expr::call(
+                    Expr::local(
+                        vector_append_capacity
+                            .as_ref()
+                            .expect("admitted capacity append"),
+                    ),
                     vec![Expr::local(&vars[&vector]), Expr::local(&vars[&value])],
                 ),
                 Operation::ByteSliceLength(slice) => Expr::byte_slice_length(&vars[&slice]),
@@ -879,7 +950,7 @@ pub fn lower_unit_with_host_imports(
     unit: &core_ir::CompilationUnit,
     imports: &[HostImport<'_>],
 ) -> Result<GeneratedModule, LoweringError> {
-    lower_with_targets(unit, imports, &[], &[], false)
+    lower_unit_with_checked_host_targets(unit, imports, &[], None)
 }
 
 /// Explicit private lazy-wire target mode. Producer modules are authorized by
@@ -892,15 +963,25 @@ pub fn lower_unit_with_wire_targets(
     wire_imports: &[CheckedWireImport<'_>],
     fields: &[WireFieldTarget],
 ) -> Result<GeneratedModule, LoweringError> {
-    lower_with_targets(unit, imports, wire_imports, fields, true)
+    lower_unit_with_checked_host_targets(
+        unit,
+        imports,
+        &[],
+        Some(CheckedWireTargets {
+            imports: wire_imports,
+            fields,
+        }),
+    )
 }
 
-fn lower_with_targets(
+/// Lower calls to explicitly authorized checked exports. Owned record imports
+/// receive fresh public objects and arrays, never the compiler's private
+/// storage. Structural results still require their own boundary contract.
+pub fn lower_unit_with_checked_host_targets(
     unit: &core_ir::CompilationUnit,
     imports: &[HostImport<'_>],
-    wire_imports: &[CheckedWireImport<'_>],
-    fields: &[WireFieldTarget],
-    wire: bool,
+    owned_imports: &[CheckedOwnedRecordImport<'_>],
+    wire: Option<CheckedWireTargets<'_>>,
 ) -> Result<GeneratedModule, LoweringError> {
     let core_ir::Boundary::CheckedRustScalars = unit.boundary();
     if unit.exports().iter().any(|export| {
@@ -942,7 +1023,7 @@ fn lower_with_targets(
         }
     }
     let mut m = ModuleBuilder::new();
-    let host_symbols = host_imports::bind(&mut m, unit, imports, wire_imports, fields, wire)?;
+    let host_symbols = host_imports::bind(&mut m, unit, imports, owned_imports, wire)?;
     let mut decls = vec![];
     let check_u32 = m.symbol("checkU32")?;
     let u = m.symbol("value")?;
@@ -1125,6 +1206,7 @@ fn lower_with_targets(
         records: unit.records(),
         enums: unit.enums(),
         host_symbols: &host_symbols,
+        record_objects: &conversions,
         copies: copies.as_deref(),
     };
     let entries = if has_calls {

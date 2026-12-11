@@ -2,17 +2,40 @@
 //! Source locals remain names until a definite-initialization fixed point has
 //! selected each block's parameters. No uninitialized Core value is invented.
 use super::*;
-use std::collections::{BTreeSet, VecDeque};
+use std::{
+    collections::{BTreeSet, VecDeque},
+    ptr,
+};
 
 enum End<'a> {
     Missing,
     Return,
     Jump(usize),
     Switch(&'a l::Switch, Vec<usize>),
+    MatchOptional {
+        option: &'a l::Place,
+        some: usize,
+        none: usize,
+        transfer: EdgeTransfer,
+    },
 }
+
+#[derive(Clone, Copy, Default)]
+struct EdgeTransfer {
+    payload: Option<l::Id>,
+    retired: Option<l::Id>,
+}
+
+impl EdgeTransfer {
+    fn carries(self, local: l::Id, outgoing: &BTreeSet<l::Id>) -> bool {
+        self.payload == Some(local) || (self.retired != Some(local) && outgoing.contains(&local))
+    }
+}
+
 struct Node<'a> {
     actions: Vec<&'a l::Statement>,
     end: End<'a>,
+    implicit_payload: Option<l::Id>,
 }
 #[derive(Default)]
 struct Graph<'a> {
@@ -24,7 +47,11 @@ impl<'a> Graph<'a> {
             return Err("scalar Core block budget exceeded".into());
         }
         let id = self.nodes.len();
-        self.nodes.push(Node { actions, end });
+        self.nodes.push(Node {
+            actions,
+            end,
+            implicit_payload: None,
+        });
         Ok(id)
     }
     fn sequence(
@@ -32,6 +59,7 @@ impl<'a> Graph<'a> {
         statements: &'a [l::Statement],
         after: usize,
         loops: &[(usize, usize)],
+        lower: &Lower<'_>,
     ) -> Result<usize> {
         let control = statements.iter().position(|s| {
             matches!(
@@ -64,20 +92,44 @@ impl<'a> Graph<'a> {
                 )
             }
             l::StatementKind::Switch(switch) => {
-                let next = self.sequence(&statements[position + 1..], after, loops)?;
-                let targets = switch
-                    .branches
-                    .iter()
-                    .map(|b| self.sequence(&b.statements, next, loops))
-                    .collect::<Result<Vec<_>>>()?;
-                End::Switch(switch, targets)
+                let next = self.sequence(&statements[position + 1..], after, loops, lower)?;
+                if matches!(switch.data.scrutinee, l::Scrutinee::Discriminant(_))
+                    && lower.enum_dispatch_plan(switch)?.is_none()
+                {
+                    let plan = lower.optional_match(switch)?;
+                    let (payload, payload_type) = plan.payload;
+                    let retired = match payload_type {
+                        c::Type::UInt(c::UInt::U32) => None,
+                        c::Type::Record(_) => Some(plan.option_local),
+                        _ => return Err("scalar Core refuses discriminant switch".into()),
+                    };
+                    let none = self.sequence(&plan.none.statements, next, loops, lower)?;
+                    let some = self.sequence(plan.some, next, loops, lower)?;
+                    self.nodes[some].implicit_payload = Some(payload);
+                    End::MatchOptional {
+                        option: plan.option,
+                        some,
+                        none,
+                        transfer: EdgeTransfer {
+                            payload: Some(payload),
+                            retired,
+                        },
+                    }
+                } else {
+                    let targets = switch
+                        .branches
+                        .iter()
+                        .map(|b| self.sequence(&b.statements, next, loops, lower))
+                        .collect::<Result<Vec<_>>>()?;
+                    End::Switch(switch, targets)
+                }
             }
             l::StatementKind::Loop(body) => {
-                let exit = self.sequence(&statements[position + 1..], after, loops)?;
+                let exit = self.sequence(&statements[position + 1..], after, loops, lower)?;
                 let header = self.add(vec![], End::Missing)?;
                 let mut inner = loops.to_vec();
                 inner.push((header, exit));
-                let body = self.sequence(&body.statements, header, &inner)?;
+                let body = self.sequence(&body.statements, header, &inner, lower)?;
                 self.nodes[header].end = End::Jump(body);
                 End::Jump(header)
             }
@@ -86,10 +138,21 @@ impl<'a> Graph<'a> {
         self.add(actions, end)
     }
 }
-fn targets(end: &End<'_>) -> Vec<usize> {
+// Only Some initializes the immediate binding and, for a nominal record,
+// retires the moved option. Other successors keep their ordinary state.
+fn targets(end: &End<'_>) -> Vec<(usize, EdgeTransfer)> {
     match end {
-        End::Jump(target) => vec![*target],
-        End::Switch(_, targets) => targets.clone(),
+        End::Jump(target) => vec![(*target, EdgeTransfer::default())],
+        End::Switch(_, targets) => targets
+            .iter()
+            .map(|target| (*target, EdgeTransfer::default()))
+            .collect(),
+        End::MatchOptional {
+            some,
+            none,
+            transfer,
+            ..
+        } => vec![(*none, EdgeTransfer::default()), (*some, *transfer)],
         _ => vec![],
     }
 }
@@ -100,27 +163,97 @@ pub(super) fn contains_loop(block: &l::Block) -> bool {
         _ => false,
     })
 }
-fn initialized_after(node: &Node<'_>, input: &BTreeSet<l::Id>) -> BTreeSet<l::Id> {
-    let mut output = input.clone();
-    for statement in &node.actions {
-        match &statement.kind {
-            l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id) => {
-                output.remove(id);
-            }
-            l::StatementKind::Assign(place, _) => {
-                if let l::PlaceKind::Local(id) = place.kind {
-                    output.insert(id);
-                }
-            }
-            l::StatementKind::Call(call) => {
-                if let l::PlaceKind::Local(id) = call.dest.kind {
-                    output.insert(id);
-                }
-            }
-            _ => {}
+type LocalMoves = BTreeMap<*const l::Statement, optional_records::OwnershipMove>;
+
+fn initialized_effect(
+    statement: &l::Statement,
+    moves: &LocalMoves,
+    initialized: &mut BTreeSet<l::Id>,
+) {
+    if let Some(transfer) = moves.get(&ptr::from_ref(statement)) {
+        for source in &transfer.sources {
+            initialized.remove(source);
         }
     }
+    match &statement.kind {
+        l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id) => {
+            initialized.remove(id);
+        }
+        l::StatementKind::Assign(place, _) => {
+            if let l::PlaceKind::Local(id) = place.kind {
+                initialized.insert(id);
+            }
+        }
+        l::StatementKind::Call(call) => {
+            if let l::PlaceKind::Local(id) = call.dest.kind {
+                initialized.insert(id);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn initialized_after(
+    node: &Node<'_>,
+    input: &BTreeSet<l::Id>,
+    moves: &LocalMoves,
+) -> BTreeSet<l::Id> {
+    let mut output = input.clone();
+    for statement in &node.actions {
+        initialized_effect(statement, moves, &mut output);
+    }
     output
+}
+
+// Reads require definite initialization, whereas introduction of an owned
+// value requires vacancy on every incoming path. Both analyses use the same
+// transfer; vacancy joins possible initialized states by union.
+fn possibly_initialized(
+    graph: &Graph<'_>,
+    order: &[usize],
+    predecessors: &[Vec<(usize, EdgeTransfer)>],
+    entry: &Env,
+    moves: &LocalMoves,
+) -> Option<Vec<BTreeSet<l::Id>>> {
+    let tracked: BTreeSet<_> = order
+        .iter()
+        .filter_map(|&node| match &graph.nodes[node].end {
+            End::MatchOptional { transfer, .. } if transfer.retired.is_some() => transfer.payload,
+            _ => None,
+        })
+        .chain(moves.values().filter_map(|transfer| transfer.destination))
+        .collect();
+    if tracked.is_empty() {
+        return None;
+    }
+    let mut incoming = vec![BTreeSet::new(); order.len()];
+    incoming[0].extend(
+        tracked
+            .iter()
+            .copied()
+            .filter(|local| entry.contains_key(local)),
+    );
+    loop {
+        let outgoing: Vec<_> = order
+            .iter()
+            .zip(&incoming)
+            .map(|(&node, locals)| initialized_after(&graph.nodes[node], locals, moves))
+            .collect();
+        let mut changed = false;
+        for (index, candidates) in incoming.iter_mut().enumerate().skip(1) {
+            for &local in &tracked {
+                if predecessors[index]
+                    .iter()
+                    .any(|(pred, transfer)| transfer.carries(local, &outgoing[*pred]))
+                {
+                    changed |= candidates.insert(local);
+                }
+            }
+        }
+        if !changed {
+            return Some(incoming);
+        }
+    }
 }
 
 pub(super) fn lower(
@@ -131,7 +264,7 @@ pub(super) fn lower(
 ) -> Result<()> {
     let mut graph = Graph::default();
     let missing = graph.add(vec![], End::Missing)?;
-    let root = graph.sequence(&body.statements, missing, &[])?;
+    let root = graph.sequence(&body.statements, missing, &[], lower)?;
     // A separate entry preserves the function ABI even when the first source
     // statement is itself a loop with fewer live/initialized header locals.
     let entry = graph.add(vec![], End::Jump(root))?;
@@ -144,12 +277,36 @@ pub(super) fn lower(
         }
         ids.insert(id, order.len());
         order.push(id);
-        queue.extend(targets(&graph.nodes[id].end));
+        queue.extend(
+            targets(&graph.nodes[id].end)
+                .into_iter()
+                .map(|(target, _)| target),
+        );
     }
     let mut predecessors = vec![vec![]; order.len()];
     for (id, &node) in order.iter().enumerate() {
-        for target in targets(&graph.nodes[node].end) {
-            predecessors[ids[&target]].push(id);
+        for (target, transfer) in targets(&graph.nodes[node].end) {
+            predecessors[ids[&target]].push((id, transfer));
+        }
+    }
+    let mut moves = LocalMoves::new();
+    for &id in &order {
+        for &statement in &graph.nodes[id].actions {
+            if let l::StatementKind::Assign(destination, value) = &statement.kind
+                && let Some(transfer) = lower.optional_local_move(destination, value)?
+            {
+                moves.insert(
+                    ptr::from_ref(statement),
+                    optional_records::OwnershipMove {
+                        sources: BTreeSet::from([transfer.source]),
+                        destination: Some(transfer.destination),
+                    },
+                );
+            } else if let l::StatementKind::Call(call) = &statement.kind
+                && let Some(transfer) = lower.option_call_moves.get(&ptr::from_ref(call))
+            {
+                moves.insert(ptr::from_ref(statement), transfer.clone());
+            }
         }
     }
     let top: BTreeSet<_> = lower.locals.keys().copied().collect();
@@ -161,13 +318,13 @@ pub(super) fn lower(
         let outgoing: Vec<_> = order
             .iter()
             .enumerate()
-            .map(|(i, &id)| initialized_after(&graph.nodes[id], &incoming[i]))
+            .map(|(i, &id)| initialized_after(&graph.nodes[id], &incoming[i], &moves))
             .collect();
         let mut changed = false;
         for i in 1..order.len() {
             let mut next = incoming[i].clone();
-            for &pred in &predecessors[i] {
-                next.retain(|local| outgoing[pred].contains(local));
+            for &(pred, transfer) in &predecessors[i] {
+                next.retain(|local| transfer.carries(*local, &outgoing[pred]));
             }
             if next != incoming[i] {
                 incoming[i] = next;
@@ -178,14 +335,26 @@ pub(super) fn lower(
             break;
         }
     }
+    let possibly_live = possibly_initialized(&graph, &order, &predecessors, &entry_env, &moves);
     lower.blocks = (0..order.len()).map(|_| None).collect();
     let mut environments = vec![entry_env];
     let mut parameters = vec![entry_parameters];
-    for initialized in incoming.iter().skip(1) {
+    for (&node, initialized) in order.iter().zip(&incoming).skip(1) {
         let mut env = Env::new();
         let mut params = vec![];
-        for &local in initialized {
-            let ty = lower.locals[&local];
+        let implicit = graph.nodes[node].implicit_payload;
+        if implicit.is_some_and(|local| !initialized.contains(&local)) {
+            return Err("optional loop payload is not initialized at its Some entry".into());
+        }
+        // The Core match binds argument zero. Explicit arguments retain the
+        // usual local order with exactly that source local omitted.
+        let locals = implicit
+            .iter()
+            .chain(initialized.iter().filter(|&&local| Some(local) != implicit));
+        for &local in locals {
+            // Core edges carry the allocated handle for a planned owner.
+            // Source annotations still describe its Rust product type.
+            let ty = lower.local_value_type(local);
             let value = lower.fresh();
             env.insert(local, (value, ty));
             params.push((value, ty));
@@ -197,13 +366,40 @@ pub(super) fn lower(
         let node = &graph.nodes[id];
         let mut env = environments[index].clone();
         let mut instructions = vec![];
-        for statement in &node.actions {
+        let mut possible = possibly_live
+            .as_ref()
+            .map(|incoming| incoming[index].clone());
+        for &statement in &node.actions {
+            if let Some(possible) = &mut possible {
+                if moves
+                    .get(&ptr::from_ref(statement))
+                    .is_some_and(|transfer| {
+                        transfer.destination.is_some_and(|destination| {
+                            possible.contains(&destination)
+                                && !transfer.sources.contains(&destination)
+                        })
+                    })
+                {
+                    return Err(optional_records::LIVE_DESTINATION.into());
+                }
+                initialized_effect(statement, &moves, possible);
+            }
             lower.effect(statement, &mut env, &mut instructions)?;
         }
-        let edge = |target: usize| -> Result<c::Edge> {
+        let edge = |target: usize, transfer: EdgeTransfer| -> Result<c::Edge> {
+            if graph.nodes[target].implicit_payload != transfer.payload {
+                return Err("optional loop payload edge mismatch".into());
+            }
             let target = ids[&target];
+            if transfer
+                .retired
+                .is_some_and(|local| incoming[target].contains(&local))
+            {
+                return Err("optional loop edge retains its moved subject".into());
+            }
             let arguments = incoming[target]
                 .iter()
+                .filter(|&&local| Some(local) != transfer.payload)
                 .map(|local| {
                     env.get(local)
                         .map(|v| v.0)
@@ -220,15 +416,38 @@ pub(super) fn lower(
             End::Return => {
                 c::Terminator::Return(env.get(&0).ok_or("uninitialized return local")?.0)
             }
-            End::Jump(target) => c::Terminator::Jump(edge(*target)?),
+            End::Jump(target) => c::Terminator::Jump(edge(*target, EdgeTransfer::default())?),
+            End::MatchOptional {
+                option,
+                some,
+                none,
+                transfer,
+            } => {
+                let payload = transfer.payload.expect("typed Some edge has a payload");
+                if env.contains_key(&payload)
+                    || (transfer.retired.is_some()
+                        && possible
+                            .as_ref()
+                            .is_some_and(|seen| seen.contains(&payload)))
+                {
+                    return Err("optional record payload requires a fresh destination".into());
+                }
+                let (option, ty) = lower.read_place(option, &env, &mut instructions)?;
+                let some = edge(*some, *transfer)?;
+                let none = edge(*none, EdgeTransfer::default())?;
+                match (ty, transfer.retired) {
+                    (c::Type::Option(c::OptionPayload::UInt(c::UInt::U32)), None)
+                    | (c::Type::OptionalRecord(_), Some(_)) => {
+                        c::Terminator::MatchOptionalRecord { option, some, none }
+                    }
+                    _ => return Err("optional loop match type mismatch".into()),
+                }
+            }
             End::Switch(switch, targets) => {
-                let l::Scrutinee::Value(operand) = &switch.data.scrutinee else {
-                    return Err("scalar Core refuses discriminant switch".into());
-                };
-                let (subject, ty) = lower.operand(operand, &env, &mut instructions)?;
+                let (subject, ty) = lower.switch_subject(switch, &env, &mut instructions)?;
                 let edges = targets
                     .iter()
-                    .map(|&target| edge(target))
+                    .map(|&target| edge(target, EdgeTransfer::default()))
                     .collect::<Result<Vec<_>>>()?;
                 switch_end(lower, switch, subject, ty, &env, &mut instructions, &edges)?
             }
@@ -251,7 +470,11 @@ fn switch_end(
     instructions: &mut Vec<c::Instruction>,
     edges: &[c::Edge],
 ) -> Result<c::Terminator> {
-    let (kind, cases, fallback) = match switch_plan::validate(switch, ty)? {
+    let plan = match lower.enum_dispatch_plan(switch)? {
+        Some(plan) => plan,
+        None => switch_plan::validate(switch, ty)?,
+    };
+    let (kind, cases, fallback) = match plan {
         switch_plan::SwitchPlan::Bool(arms) => {
             return Ok(c::Terminator::Branch {
                 condition: subject,
@@ -415,6 +638,12 @@ mod tests {
             slice_plan: byte_slices::Plan::default(),
             vector_loans: Default::default(),
             vector_appends: Default::default(),
+            option_captures: Default::default(),
+            option_call_moves: Default::default(),
+            option_source_locals: Default::default(),
+            fresh_records: Default::default(),
+            optional_parameters: Default::default(),
+            text_views: Default::default(),
             moved_vectors: super::moved_vectors::Plan::default(),
             option_drops: super::optional_drops::Plan::default(),
             records: &RecordContext::default(),

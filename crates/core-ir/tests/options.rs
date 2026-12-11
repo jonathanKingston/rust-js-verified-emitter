@@ -352,3 +352,95 @@ fn text_equality_compares_contents_and_refuses_ordering() {
         },
     );
 }
+
+fn dispatch() -> Function {
+    let word = Type::UInt(UInt::U32);
+    Function {
+        parameters: vec![Type::Option(OptionPayload::UInt(UInt::U32)), word],
+        result: word,
+        blocks: vec![
+            Block {
+                parameters: vec![
+                    (ValueId(0), Type::Option(OptionPayload::UInt(UInt::U32))),
+                    (ValueId(1), word),
+                ],
+                instructions: vec![],
+                terminator: Terminator::MatchOptionalRecord {
+                    option: ValueId(0),
+                    some: Edge {
+                        target: BlockId(1),
+                        arguments: vec![ValueId(1)],
+                    },
+                    none: Edge {
+                        target: BlockId(2),
+                        arguments: vec![ValueId(1)],
+                    },
+                },
+            },
+            Block {
+                parameters: vec![(ValueId(2), word), (ValueId(3), word)],
+                instructions: vec![Instruction {
+                    result: ValueId(4),
+                    operation: Operation::Binary {
+                        ty: UInt::U32,
+                        op: Arithmetic::Sub,
+                        overflow: Overflow::Wrapping,
+                        left: ValueId(2),
+                        right: ValueId(3),
+                    },
+                }],
+                terminator: Terminator::Return(ValueId(4)),
+            },
+            Block {
+                parameters: vec![(ValueId(5), word)],
+                instructions: vec![],
+                terminator: Terminator::Return(ValueId(5)),
+            },
+        ],
+    }
+}
+
+#[test]
+fn switch_selects_tag_and_places_payload_before_explicit_arguments() {
+    let function = dispatch().validate(PointerWidth::Bits64).unwrap();
+    for (editing, expected) in [
+        (None, 3),
+        (Some(0), 4_294_967_293),
+        (Some(u32::MAX), 4_294_967_292),
+    ] {
+        let editing = editing.map_or_else(
+            || none(OptionPayload::UInt(UInt::U32)),
+            |value| some(u32v(u64::from(value))),
+        );
+        assert_eq!(function.execute(&[editing, u32v(3)]), Ok(u32v(expected)));
+    }
+}
+
+#[test]
+fn switch_rejects_wrong_subject_and_payload_types() {
+    let mut wrong_subject = dispatch();
+    let Terminator::MatchOptionalRecord { option, .. } = &mut wrong_subject.blocks[0].terminator
+    else {
+        unreachable!();
+    };
+    *option = ValueId(1);
+    assert_eq!(
+        wrong_subject.validate(PointerWidth::Bits64).unwrap_err(),
+        ValidationError::TypeMismatch {
+            value: ValueId(1),
+            expected: Type::Option(OptionPayload::UInt(UInt::U32)),
+            actual: Type::UInt(UInt::U32),
+        }
+    );
+
+    let mut wrong_payload = dispatch();
+    wrong_payload.blocks[1].parameters[0].1 = Type::Bool;
+    assert_eq!(
+        wrong_payload.validate(PointerWidth::Bits64).unwrap_err(),
+        ValidationError::OptionalPayloadType {
+            target: BlockId(1),
+            expected: Type::UInt(UInt::U32),
+            actual: Type::Bool,
+        }
+    );
+}
