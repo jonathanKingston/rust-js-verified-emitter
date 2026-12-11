@@ -300,5 +300,8 @@ fn storage_mentions(raw: &Value, id: l::Id) -> usize {
     }
 }
 
+#[allow(dead_code)] // The isolated bound is wired by the storage planner separately.
+pub(crate) mod capacity;
+
 #[cfg(test)]
 mod tests;
