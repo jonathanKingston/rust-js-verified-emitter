@@ -1,5 +1,5 @@
 use crate::todo::{Filter, Model, Task, view};
-use js_dom::{self as dom, DomError, Element};
+use js_dom::{self as dom, DomError, Element, ScrollIntoViewOptions, ScrollLogicalPosition};
 
 // The selectors, tags and attribute names in this file are literals, so a
 // DOMException from them is a bug here. Stop with a Rust panic, as a missing
@@ -99,6 +99,9 @@ fn update_row(item: &Element, task: &Task, editing: bool) {
         let input = child(item, ".edit");
         input.set_value(title);
         done(input.focus());
+        let mut options = ScrollIntoViewOptions::new();
+        options.set_block(ScrollLogicalPosition::Nearest);
+        input.scroll_into_view_with_scroll_into_view_options(&options);
     }
 }
 

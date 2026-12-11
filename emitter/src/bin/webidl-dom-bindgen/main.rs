@@ -1,6 +1,7 @@
 //! Generate the checked js-dom surface from pinned DOM, HTML, UI Events,
 //! CSSOM View and Geometry IDL.
 mod bindings;
+mod dictionary;
 mod idl;
 mod javascript;
 mod policy;
@@ -34,11 +35,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         .collect::<Vec<_>>();
     let idl = idl::Idl::parse(&sources)?;
     let bindings = policy::bindings(&idl)?;
+    let dictionaries = policy::DICTIONARIES
+        .iter()
+        .map(|spec| dictionary::resolve(&idl, spec))
+        .collect::<Result<Vec<_>, _>>()?;
     let javascript = javascript::generate(&idl, &bindings)?;
 
     let output = Path::new(&output);
     fs::create_dir_all(output)?;
-    fs::write(output.join("webidl.rs"), bindings::rust(&bindings))?;
+    fs::write(
+        output.join("webidl.rs"),
+        bindings::rust(&bindings, &dictionaries),
+    )?;
     fs::write(
         output.join("dom-idl-signatures.json"),
         bindings::contracts(&bindings),
