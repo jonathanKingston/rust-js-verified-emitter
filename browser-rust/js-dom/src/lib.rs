@@ -28,6 +28,12 @@ pub struct DomTokenList {
     raw: u32,
 }
 
+/// A `Storage` area such as `local_storage()`, valid within the current browser
+/// callback.
+pub struct Storage {
+    raw: u32,
+}
+
 /// A static `NodeList`, such as the one `query_selector_all` returns, valid
 /// within the current browser callback. Read it by index with `item` or `get`.
 pub struct NodeList {
@@ -38,6 +44,12 @@ pub struct NodeList {
 /// the current browser callback. Read it by index with `item` or
 /// `get_with_index`.
 pub struct HtmlCollection {
+    raw: u32,
+}
+
+/// A `DOMRect`, such as an element's `get_bounding_client_rect()`, valid
+/// within the current browser callback.
+pub struct DomRect {
     raw: u32,
 }
 
@@ -105,6 +117,14 @@ fn optional_element(raw: u32) -> Option<Element> {
         None
     } else {
         Some(Element { raw })
+    }
+}
+
+fn optional_storage(raw: u32) -> Option<Storage> {
+    if raw == 0 {
+        None
+    } else {
+        Some(Storage { raw })
     }
 }
 

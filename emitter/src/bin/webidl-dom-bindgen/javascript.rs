@@ -14,8 +14,10 @@ const CAPABILITIES: &[&str] = &[
     "htmlElement",
     "input",
     "tokenList",
+    "storage",
     "nodeList",
     "htmlCollection",
+    "domRect",
     "invoke",
     "read",
     "write",
@@ -88,13 +90,16 @@ fn call(caps: &Capabilities, capability: &str, args: Vec<Expr>) -> Expr {
 fn receiver(kind: Receiver, params: &[Symbol], caps: &Capabilities) -> Expr {
     let name = match kind {
         Receiver::Document => return call(caps, "documentRoot", vec![]),
+        Receiver::Window => return call(caps, "windowRoot", vec![]),
         Receiver::QueryRoot => "queryRoot",
         Receiver::Element => "element",
         Receiver::Html => "htmlElement",
         Receiver::Input => "input",
         Receiver::TokenList => "tokenList",
+        Receiver::Storage => "storage",
         Receiver::NodeList => "nodeList",
         Receiver::HtmlCollection => "htmlCollection",
+        Receiver::DomRect => "domRect",
     };
     call(caps, name, vec![Expr::local(&params[0])])
 }
@@ -146,7 +151,7 @@ fn lower(
                 ResultPolicy::IgnoreNode => Value::Object("Node"),
                 ResultPolicy::NumericId => optional(Value::Text),
                 ResultPolicy::ElementNode => optional(Value::Object("Node")),
-                ResultPolicy::ElementTarget | ResultPolicy::Int32 => {
+                ResultPolicy::ElementTarget | ResultPolicy::Int32 | ResultPolicy::Nullable => {
                     return Err("only attribute reads use this result policy".into());
                 }
                 ResultPolicy::BoolUnion => {
@@ -160,9 +165,10 @@ fn lower(
             let mut arguments = vec![receiver(kind, params, caps), Expr::string(member)];
             arguments.extend(args.iter().map(|&arg| argument(arg, binding, params, caps)));
             let lifted = match policy {
-                ResultPolicy::Native | ResultPolicy::ElementTarget | ResultPolicy::Int32 => {
-                    lifter(binding.result)
-                }
+                ResultPolicy::Native
+                | ResultPolicy::ElementTarget
+                | ResultPolicy::Int32
+                | ResultPolicy::Nullable => lifter(binding.result),
                 // A throwing call still returns `{ ok }`, so drop the node there.
                 ResultPolicy::IgnoreNode => binding.throws.then_some("ignore"),
                 ResultPolicy::NumericId => Some("number"),
@@ -395,8 +401,13 @@ fn result_type(ty: Rust) -> Result<Value<'static>, String> {
         Rust::MaybeString => Ok(optional(Value::Text)),
         Rust::Element => Ok(Value::Object("Element")),
         Rust::TokenList => Ok(Value::Object("DOMTokenList")),
+        Rust::Storage => Ok(Value::Object("Storage")),
+        // The standard attribute is non-null. `None` mirrors web-sys, and the
+        // host lifts a null value to handle 0 like any other handle.
+        Rust::MaybeStorage => Ok(Value::Object("Storage")),
         Rust::NodeList => Ok(Value::Object("NodeList")),
         Rust::HtmlCollection => Ok(Value::Object("HTMLCollection")),
+        Rust::DomRect => Ok(Value::Object("DOMRect")),
         Rust::MaybeElement => Ok(optional(Value::Object("Element"))),
         _ => Err("result needs an explicit native projection".into()),
     }
@@ -408,8 +419,11 @@ fn lifter(result: Rust) -> Option<&'static str> {
         Rust::Element
         | Rust::MaybeElement
         | Rust::TokenList
+        | Rust::Storage
+        | Rust::MaybeStorage
         | Rust::NodeList
-        | Rust::HtmlCollection => Some("put"),
+        | Rust::HtmlCollection
+        | Rust::DomRect => Some("put"),
         // Rust receives `Option<String>` as the emitter's `null` or `{ value }` form.
         Rust::MaybeString => Some("optional"),
         _ => None,
