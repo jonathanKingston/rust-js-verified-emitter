@@ -1,5 +1,14 @@
 //! Closed LLBC dependency discovery; the legacy single-function CLI stays separate.
+pub(crate) mod aeneas_change_apply;
+pub(crate) mod aeneas_restore;
 mod external;
+pub(crate) use external::{
+    ChangeSetAllSite, LiveClickSite, append_change, append_double_click, append_finish_keyboard,
+    append_submit, check_change_set_all_site, check_click_site,
+};
+pub(crate) use external::{
+    LinkedHashChange, LiveHashChangeSite, append_aeneas_renderer, check_hash_change_site,
+};
 mod private_vector_domain;
 mod record_traits;
 #[cfg(test)]
@@ -9,7 +18,7 @@ mod wire_index_fixture;
 #[cfg(test)]
 mod wire_vector_fixture;
 use crate::{
-    compilation::{HostMapping, HostTargets, Program, WireFieldMapping},
+    compilation::{HostMapping, HostTargets, Program},
     llbc as l,
     llbc_host_capabilities::{ResolvedCapability, fresh_record},
     scalar_core::{
@@ -148,6 +157,60 @@ impl LoweredLlbc<'_> {
     }
 }
 
+fn source_records<'source>(
+    source: &'source l::Source,
+    profile: c::PointerWidth,
+    witnesses: &[ResolvedCapability],
+    wire: bool,
+) -> Result<RecordContext<'source>> {
+    let byte_intrinsics = byte_slices::identify(source)?;
+    let mut promoted_globals = BTreeMap::new();
+    for global in source.translated.global_decls.iter().flatten() {
+        if promoted_globals.insert(global.def_id, global).is_some() {
+            return Err("duplicate LLBC global identity".into());
+        }
+    }
+    let option = l::option_schema::identify(source)?;
+    let option_declaration = source
+        .translated
+        .type_decls
+        .iter()
+        .flatten()
+        .find(|declaration| Some(declaration.def_id) == option);
+    let mut records = RecordContext {
+        host_regions: witnesses
+            .iter()
+            .map(|witness| (witness.declaration, witness.readonly_regions))
+            .collect(),
+        shared_profile: Some(profile),
+        byte_intrinsics,
+        owned_text: owned_text::Intrinsics::identify(source)?,
+        vectors: vectors::Intrinsics::identify(source)?,
+        enums: fieldless_enums::Enums::identify(source),
+        promoted_globals,
+        option_declaration,
+        option_drops: optional_drops::Intrinsics::identify(source, option)?,
+        ..RecordContext::default()
+    };
+    if wire && !records.host_regions.is_empty() {
+        records.readonly_host_leaves = source
+            .translated
+            .fun_decls
+            .iter()
+            .flatten()
+            .filter(|declaration| {
+                declaration.item_meta.is_local && declaration.src.get("InherentImpl").is_some()
+            })
+            .filter_map(|declaration| {
+                crate::scalar_core::readonly_host_leaf::check(source, declaration, &records)
+                    .ok()
+                    .map(|leaf| (declaration.def_id, leaf))
+            })
+            .collect();
+    }
+    Ok(records)
+}
+
 fn lower_configured<'source>(
     source: &'source l::Source,
     roots: &[String],
@@ -166,52 +229,11 @@ fn lower_configured<'source>(
             return Err("duplicate LLBC function identity".into());
         }
     }
-    let byte_intrinsics = byte_slices::identify(source)?;
-    let mut promoted_globals = BTreeMap::new();
-    for global in source.translated.global_decls.iter().flatten() {
-        if promoted_globals.insert(global.def_id, global).is_some() {
-            return Err("duplicate LLBC global identity".into());
-        }
-    }
-    let option = l::option_schema::identify(source)?;
-    let option_declaration = source
-        .translated
-        .type_decls
-        .iter()
-        .flatten()
-        .find(|declaration| Some(declaration.def_id) == option);
     let hosts: BTreeMap<_, _> = witnesses
         .iter()
         .map(|witness| (witness.declaration, witness))
         .collect();
-    let mut records = RecordContext {
-        host_regions: witnesses
-            .iter()
-            .map(|witness| (witness.declaration, witness.readonly_regions))
-            .collect(),
-        shared_profile: Some(profile),
-        byte_intrinsics,
-        owned_text: owned_text::Intrinsics::identify(source)?,
-        vectors: vectors::Intrinsics::identify(source)?,
-        enums: fieldless_enums::Enums::identify(source),
-        promoted_globals,
-        option_declaration,
-        option_drops: optional_drops::Intrinsics::identify(source, option)?,
-        ..RecordContext::default()
-    };
-    if wire && !records.host_regions.is_empty() {
-        records.readonly_host_leaves = declarations
-            .values()
-            .filter(|declaration| {
-                declaration.item_meta.is_local && declaration.src.get("InherentImpl").is_some()
-            })
-            .filter_map(|declaration| {
-                crate::scalar_core::readonly_host_leaf::check(source, declaration, &records)
-                    .ok()
-                    .map(|leaf| (declaration.def_id, leaf))
-            })
-            .collect();
-    }
+    let mut records = source_records(source, profile, witnesses, wire)?;
     let mut wire_producers = BTreeSet::new();
     if wire {
         for witness in witnesses
@@ -1095,41 +1117,12 @@ fn lower_configured<'source>(
         .iter()
         .filter_map(|(nominal, &record)| records.wire_records.contains(nominal).then_some(record))
         .collect();
-    let elements: BTreeSet<_> = wire_roots
-        .iter()
-        .flat_map(|record| {
-            records.layouts[record.0].fields.iter().filter_map(|field| {
-                let c::Type::Vector(c::VectorElement::Record(element)) = field.ty else {
-                    return None;
-                };
-                (!wire_roots.contains(&element)).then_some(element)
-            })
-        })
-        .collect();
-    for (record, vector_fields) in wire_roots
-        .into_iter()
-        .map(|record| (record, true))
-        .chain(elements.into_iter().map(|record| (record, false)))
-    {
-        for (field, layout) in records.layouts[record.0].fields.iter().enumerate() {
-            let Some(result) = RecordContext::wire_field_type(layout.ty) else {
-                continue;
-            };
-            if !vector_fields && matches!(result, c::Type::WireVector(_)) {
-                continue;
-            }
-            let capability = c::HostCapabilityId(capabilities.len());
-            capabilities.push(c::HostCapability {
-                name: format!("@wire/{}/{field}", record.0),
-                parameters: vec![c::Type::WireRecord(record)],
-                result,
-            });
-            records.wire_fields.insert((record, field), capability);
-            targets
-                .wire_fields
-                .push(WireFieldMapping { capability, field });
-        }
-    }
+    records.wire_fields = crate::wire_targets::enroll(
+        &records.layouts,
+        &wire_roots,
+        &mut capabilities,
+        &mut targets,
+    )?;
     if !external.is_empty() || !events.is_empty() {
         targets.external = Some(c::ExternalAbi {
             roots: vec![],

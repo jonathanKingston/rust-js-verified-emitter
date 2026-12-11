@@ -147,7 +147,8 @@ impl<'body> Plan<'body> {
     ) -> Result<core_ir::Type> {
         let owned = records.ty(referent)?;
         if self.wire_locals.contains(&id) {
-            let Some(wire @ core_ir::Type::WireVector(_)) = RecordContext::wire_field_type(owned)
+            let Some(wire @ core_ir::Type::WireVector(_)) =
+                crate::scalar_core::wire_field_type(owned)
             else {
                 return Err("wire vectors require nominal record elements".into());
             };

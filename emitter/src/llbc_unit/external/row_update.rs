@@ -244,11 +244,10 @@ pub(super) fn lower_producers(
     source: &Producers<'_>,
     tail: &Tail,
     child: c::FunctionId,
-    creation: c::FunctionId,
     update_id: c::FunctionId,
-    unit: &mut super::super::LoweredLlbc<'_>,
+    records: &crate::scalar_core::RecordContext<'_>,
+    effects: &mut Effects<'_>,
 ) -> super::Result<[c::Function; 2]> {
-    let records = &unit.records;
     let record = |id| {
         records
             .ids
@@ -280,11 +279,6 @@ pub(super) fn lower_producers(
         done: source.update.done_field,
         title: source.update.title_field,
     };
-    let abi = unit
-        .targets
-        .external
-        .as_mut()
-        .ok_or("row lowering requires an enclosing external root")?;
     let text_ty = c::Type::Str;
     let unit_ty = c::Type::Unit;
     let make = create(
@@ -297,17 +291,14 @@ pub(super) fn lower_producers(
             set_id: host(source.new.set_id.host, &[U32, U32], unit_ty)?,
             set_markup: host(source.new.set_markup.host, &[U32, text_ty], unit_ty)?,
         },
-        &mut Effects {
-            function: creation,
-            capabilities: &mut unit.capabilities,
-            abi,
-        },
+        effects,
     );
     let original = &source.update;
     let [[editing_done, editing_undone], [done, undone]] = original.classes;
     if original.class.host != original.label_attribute.host {
         return Err("live DOM row must use its original checked attribute host".into());
     }
+    effects.function = update_id;
     let row = update(
         &layout,
         Targets {
@@ -326,11 +317,7 @@ pub(super) fn lower_producers(
             label_selector: original.label.selector,
             edit_selector: original.edit.selector,
         },
-        &mut Effects {
-            function: update_id,
-            capabilities: &mut unit.capabilities,
-            abi,
-        },
+        effects,
     );
     Ok([make, row])
 }

@@ -6,6 +6,20 @@ opaque kernel-checked equalities to avoid repeatedly normalizing a complete
 nested IR while checking document bytes. No executable/native decision oracle. -/
 namespace AeneasScalar
 
+theorem encodeExpr_enumLiteral_bytes (id : Nat) (tag : Fin 4294967296) :
+    encodeExpr (.enumLiteral id tag) = "[\"enum_literal\"," ++ toString id ++ "," ++ toString tag.val ++ "]" := rfl
+
+theorem encodeExpr_enumTag_bytes (id : Nat) (value : ScalarExpr) :
+    encodeExpr (.enumTag id value) =
+      "[\"enum_tag\"," ++ toString id ++ "," ++ encodeExpr value ++ "]" := rfl
+
+theorem encodeExpr_optionalU32Some_bytes (value : ScalarExpr) :
+    encodeExpr (.optionalU32Some value) =
+      "[\"optional_u32_some\"," ++ encodeExpr value ++ "]" := rfl
+
+theorem encodeExpr_vectorEmpty_bytes (element : VectorElement) :
+    encodeExpr (.vectorEmpty element) = "[\"vector_empty\"," ++ encodeVectorElement element ++ "]" := rfl
+
 theorem encodeExpr_equal_bytes (a b : ScalarExpr) :
     encodeExpr (.equal a b) = "[\"equal\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
 theorem encodeExpr_different_bytes (a b : ScalarExpr) :
@@ -21,6 +35,13 @@ theorem encodeExpr_greaterEqual_bytes (a b : ScalarExpr) :
 theorem encodeExpr_cast_bytes (target : Scalar) (value : ScalarExpr) :
     encodeExpr (.cast target value) = "[\"cast\"," ++ encodeScalar target ++ "," ++ encodeExpr value ++ "]" := rfl
 
+theorem encodeExpr_enumResultOk_bytes (id : Nat) (value : ScalarExpr) :
+    encodeExpr (.enumResultOk id value) = "[\"enum_result_ok\"," ++ toString id ++ "," ++ encodeExpr value ++ "]" := rfl
+
+theorem encodeExpr_vectorLength_bytes (element : VectorElement) (vector : ScalarExpr) :
+    encodeExpr (.vectorLength element vector) =
+      "[\"vector_length\"," ++ encodeVectorElement element ++ "," ++ encodeExpr vector ++ "]" := rfl
+
 theorem encodeExpr_byteSliceLength_bytes (slice : ScalarExpr) :
     encodeExpr (.byteSliceLength slice) = "[\"byte_slice_len\"," ++ encodeExpr slice ++ "]" := rfl
 
@@ -29,6 +50,86 @@ theorem encode_byteSliceGet_bytes (slice index : ScalarExpr) :
 
 theorem encodeExpr_not_bytes (a : ScalarExpr) :
     encodeExpr (.not a) = "[\"not\"," ++ encodeExpr a ++ "]" := rfl
+theorem encodeExpr_optionalRecordSome_bytes (id : Nat) (fields : List OptionalField) (value : ScalarExpr) :
+    encodeExpr (.optionalRecordSome id fields value) = "[\"optional_record_some\"," ++
+      toString id ++ "," ++ encodeOptionalRecordFields fields ++ "," ++ encodeExpr value ++ "]" := rfl
+
+theorem encodeExpr_strLiteral_bytes (text : String) (bound : text.toByteArray.size ≤ Aeneas.Std.U32.max) :
+    encodeExpr (.strLiteral text bound) = encodeStrLiteral text := rfl
+
+-- The UTF-8 conversion and every separator remain part of the kernel equality.
+private theorem byteArrayListLoop (bytes : ByteArray) (index : Nat) (acc : List UInt8) :
+    ByteArray.toList.loop bytes index acc = acc.reverse ++ bytes.data.toList.drop index := by
+  rw [ByteArray.toList.loop.eq_def]
+  split
+  next inside =>
+    rw [byteArrayListLoop bytes (index+1) (bytes.get! index :: acc)]
+    simp only [List.reverse_cons, List.append_assoc]
+    congr 1
+    have inArray : index < bytes.data.size := by simpa only [ByteArray.size_data] using inside
+    have inList : index < bytes.data.toList.length := by simpa using inArray
+    rw [List.drop_eq_getElem_cons inList]
+    rw [Array.getElem_toList inList]
+    exact congrArg (fun b => b :: bytes.data.toList.drop (index + 1))
+      (getElem!_pos bytes.data index inArray)
+  next outside =>
+    rw [List.drop_eq_nil_of_le (by simpa using (show bytes.data.size ≤ index by
+      simpa only [ByteArray.size_data] using Nat.le_of_not_gt outside))]
+    simp
+termination_by bytes.size - index
+decreasing_by omega
+
+private theorem byteArrayList (bytes : ByteArray) : bytes.toList = bytes.data.toList := by
+  rw [ByteArray.toList.eq_1, byteArrayListLoop]
+  rfl
+
+def utf8DecimalBody (text : String) : String :=
+  String.intercalate "," (text.toByteArray.toList.map (fun byte => toString byte.toNat))
+
+private theorem byteTokensNonempty (text : String) (nonempty : text ≠ "") :
+    text.toByteArray.toList.map (fun byte => toString byte.toNat) ≠ [] := by
+  intro empty
+  apply nonempty
+  apply String.toByteArray_eq_empty_iff.mp
+  apply ByteArray.ext
+  simp only [ByteArray.data_empty]
+  apply Array.toList_eq_nil_iff.mp
+  rw [← byteArrayList]
+  exact List.map_eq_nil_iff.mp empty
+
+theorem utf8DecimalBody_append (left right : String) (first : left ≠ "") (last : right ≠ "") :
+    utf8DecimalBody (left ++ right) = utf8DecimalBody left ++ "," ++ utf8DecimalBody right := by
+  unfold utf8DecimalBody
+  rw [String.toByteArray_append, byteArrayList, ByteArray.toList_data_append, List.map_append,
+    ← byteArrayList, ← byteArrayList]
+  exact String.intercalate_append_of_ne_nil (byteTokensNonempty left first) (byteTokensNonempty right last)
+
+theorem utf8DecimalBody_join (parts : List String)
+    (allNonempty : parts.all (· != "") = true) :
+    utf8DecimalBody (String.join parts) = String.intercalate "," (parts.map utf8DecimalBody) := by
+  induction parts with
+  | nil => simp only [utf8DecimalBody, String.join_nil, String.toByteArray_empty,
+      ByteArray.toList_empty, List.map_nil, String.intercalate_nil]
+  | cons chunk rest ih =>
+    have first : chunk ≠ "" := by
+      simpa using (Bool.and_eq_true_iff.mp allNonempty).1
+    have restOk := (Bool.and_eq_true_iff.mp allNonempty).2
+    cases rest with
+    | nil => simp only [String.join_cons, String.join_nil, String.append_empty,
+        List.map_cons, List.map_nil, String.intercalate_singleton]
+    | cons next rest =>
+      have second : next ≠ "" := by
+        simpa using (Bool.and_eq_true_iff.mp restOk).1
+      have tail : String.join (next :: rest) ≠ "" := by
+        rw [String.join_cons, ne_eq, String.append_eq_empty_iff]
+        exact fun empty => second empty.1
+      rw [String.join_cons, utf8DecimalBody_append _ _ first tail, ih restOk]
+      symm
+      exact String.intercalate_cons_of_ne_nil (by simp)
+
+theorem encodeStrLiteral_body (text : String) :
+    encodeStrLiteral text = "[\"str_literal\",[" ++ utf8DecimalBody text ++ "]]" := rfl
+
 theorem encodeExpr_field_bytes (id index : Nat) (base : ScalarExpr) :
     encodeExpr (.field id index base) = "[\"field\"," ++ toString id ++ "," ++ toString index ++ "," ++ encodeExpr base ++ "]" := rfl
 
@@ -50,6 +151,24 @@ theorem encode_matchOption_bytes (subject : ScalarExpr) (no yes : Tree) :
 theorem encode_ret_bytes (e : ScalarExpr) : encode (.ret e) = "[\"ret\"," ++ encodeExpr e ++ "]" := rfl
 theorem encode_add_bytes (a b : ScalarExpr) : encode (.add a b) = "[\"add\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
 theorem encode_sub_bytes (a b : ScalarExpr) : encode (.sub a b) = "[\"sub\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
+theorem encode_matchEnum_bytes (id : Nat) (subject : ScalarExpr) (arms : List (Nat × Tree)) :
+    encode (.matchEnum id subject arms) =
+      "[\"match_enum\"," ++ toString id ++ "," ++ encodeExpr subject ++ ",[" ++ encodeEnumArms arms ++ "]]" := rfl
+theorem encodeEnumArms_cons_bytes (tag : Nat) (arm : Tree) (rest : List (Nat × Tree)) :
+    encodeEnumArms ((tag, arm) :: rest) =
+      "[" ++ toString tag ++ "," ++ encode arm ++ "]" ++ (if rest.isEmpty then "" else ",") ++
+        encodeEnumArms rest := rfl
+theorem encode_matchOptionalU32_bytes (subject : ScalarExpr) (present absent : Tree) :
+    encode (.matchOptionalU32 subject present absent) = "[\"match_optional_u32\"," ++
+      encodeExpr subject ++ "," ++ encode present ++ "," ++ encode absent ++ "]" := rfl
+theorem encode_matchOptionalRecord_bytes (id : Nat) (fields : List OptionalField) (subject : ScalarExpr)
+    (present absent : Tree) : encode (.matchOptionalRecord id fields subject present absent) =
+    "[\"match_optional_record\"," ++ toString id ++ "," ++ encodeOptionalRecordFields fields ++ "," ++
+      encodeExpr subject ++ "," ++ encode present ++ "," ++ encode absent ++ "]" := rfl
+theorem encode_matchEnumResult_bytes (id : Nat) (tags : List Nat) (subject : ScalarExpr) (ok err : Tree) :
+    encode (.matchEnumResult id tags subject ok err) = "[\"match_enum_result\"," ++ toString id ++
+      ",[" ++ String.intercalate "," (tags.map toString) ++ "]," ++ encodeExpr subject ++
+      "," ++ encode ok ++ "," ++ encode err ++ "]" := rfl
 theorem encode_bind_bytes (ty : Scalar) (value body : Tree) : encode (.bind ty value body) = "[\"bind\"," ++ encodeScalar ty ++ "," ++ encode value ++ "," ++ encode body ++ "]" := rfl
 theorem encode_branch_bytes (condition : Condition) (yes no : Tree) : encode (.branch condition yes no) = "[\"branch\"," ++ encodeCondition condition ++ "," ++ encode yes ++ "," ++ encode no ++ "]" := rfl
 theorem encode_call_bytes (callee : String) (arguments : List ScalarExpr) : encode (.call callee arguments) = "[\"call\",\"" ++ callee ++ "\",[" ++ String.intercalate "," (arguments.map encodeExpr) ++ "]]" := rfl
@@ -65,13 +184,31 @@ theorem encodeStep_done_bytes (value : ScalarExpr) :
     encodeStep (.done value) = "[\"done\"," ++ encodeExpr value ++ "]" := rfl
 theorem encodeStep_branch_bytes (condition : Condition) (yes no : LoopStep) :
     encodeStep (.branch condition yes no) = "[\"branch\"," ++ encodeCondition condition ++ "," ++ encodeStep yes ++ "," ++ encodeStep no ++ "]" := rfl
+theorem encodeStep_matchOptionalRecord_bytes (id : Nat) (fields : List OptionalField)
+    (subject : ScalarExpr) (present absent : LoopStep) :
+    encodeStep (.matchOptionalRecord id fields subject present absent) =
+      "[\"match_optional_record\"," ++ toString id ++ "," ++ encodeOptionalRecordFields fields ++ "," ++
+      encodeExpr subject ++ "," ++ encodeStep present ++ "," ++ encodeStep absent ++ "]" := rfl
 theorem encodeStep_bind_bytes (ty : Scalar) (value : Tree) (body : LoopStep) :
     encodeStep (.bind ty value body) = "[\"bind\"," ++ encodeScalar ty ++ "," ++ encode value ++ "," ++ encodeStep body ++ "]" := rfl
+
+theorem encode_vectorIndex_bytes (element : VectorElement) (vector index : ScalarExpr) :
+    encode (.vectorIndex element vector index) = "[\"vector_index\"," ++ encodeVectorElement element ++
+      "," ++ encodeExpr vector ++ "," ++ encodeExpr index ++ "]" := rfl
+
+theorem encode_vectorAppend_bytes (element : VectorElement) (vector value : ScalarExpr) :
+    encode (.vectorAppend element vector value) = "[\"vector_append\"," ++ encodeVectorElement element ++
+      "," ++ encodeExpr vector ++ "," ++ encodeExpr value ++ "]" := rfl
+
+theorem encode_text_bytes (op : TextOp) (operand : ScalarExpr) :
+    encode (.text op operand) = "[\"" ++ op.tag ++ "\"," ++ encodeExpr operand ++ "]" := rfl
 
 theorem encodeCondition_atom_bytes (e : ScalarExpr) : encodeCondition (.atom e) = encodeExpr e := rfl
 theorem encodeCondition_less_bytes (a b : ScalarExpr) : encodeCondition (.less a b) = "[\"less\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
 theorem encodeCondition_greater_bytes (a b : ScalarExpr) : encodeCondition (.greater a b) = "[\"greater\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
 
+#print axioms utf8DecimalBody_join
+#print axioms encodeStrLiteral_body
 #print axioms encode_loop_bytes
 #print axioms encodeStep_cont_bytes
 #print axioms encodeStep_done_bytes

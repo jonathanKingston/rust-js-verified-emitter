@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Checked DoubleClick replay</title>
+<p id="result">WAITING</p>
+<div id="app"></div>
+<script type="module">
+import {mount, on_event, unmount} from './todo-dom.mjs';
+import {start} from './dom-checked.mjs';
+
+const result = document.querySelector('#result');
+const title = 'café 🦀';
+const initial = JSON.stringify({version: 1, next_id: 2, tasks: [{id: 1, completed: false, title}]});
+localStorage.setItem('todos-rust-llbc', initial);
+const stop = start(mount, on_event, unmount);
+try {
+  const row = document.querySelector('li[data-id="1"]');
+  const input = row.querySelector('.edit');
+  const label = row.querySelector('label');
+  label.dispatchEvent(new MouseEvent('dblclick', {bubbles: true}));
+  if (!row.classList.contains('editing') || document.activeElement !== input || input.value !== title
+      || document.querySelector('li[data-id="1"]') !== row
+      || localStorage.getItem('todos-rust-llbc') !== initial) {
+    throw new Error('DoubleClick changed DOM identity, focus, title or persistence');
+  }
+  result.textContent = 'DOUBLECLICK PASS';
+} finally {
+  stop();
+}
+</script>

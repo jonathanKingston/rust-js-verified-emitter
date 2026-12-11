@@ -1,0 +1,41 @@
+import assert from 'node:assert/strict';
+let emitted = '';
+for await (const chunk of process.stdin) emitted += chunk;
+const data = source => 'data:text/javascript;base64,' + Buffer.from(source).toString('base64');
+const fixture = data('export function dom_unlisten(id){return globalThis.checkedHost(id)}');
+const {unmount} = await import(data(emitted.replace('"./dom-checked.mjs"', JSON.stringify(fixture))));
+const seen = [];
+globalThis.checkedHost = id => { seen.push(id); };
+const model = {tasks: [{id: 3, done: true, title: "retained"}], next_id: 4, filter: 2};
+const editing = {value: 3};
+const listeners = [{raw: 21}, {raw: 22}];
+const app = {model, editing, listeners};
+assert.equal(unmount(app), undefined);
+assert.equal(app.model, model);
+assert.equal(app.editing, editing);
+assert.equal(app.listeners, listeners);
+assert.deepEqual(listeners, []);
+assert.deepEqual(seen, [21, 22]);
+assert.equal(unmount(app), undefined);
+assert.deepEqual(seen, [21, 22]);
+
+const marker = new Error('removed row accessor');
+const later = {raw: 24};
+const withFailure = [later];
+const first = {get raw() {
+  if (!withFailure.includes(first)) throw marker;
+  return 23;
+}};
+withFailure.unshift(first);
+app.listeners = withFailure;
+assert.throws(() => unmount(app), error => error === marker);
+assert.equal(app.listeners, withFailure);
+assert.deepEqual(withFailure, [later]);
+assert.deepEqual(seen, [21, 22]);
+
+const hostFailure = new Error('host');
+globalThis.checkedHost = () => { throw hostFailure; };
+assert.throws(() => unmount(app), error => error === hostFailure);
+assert.deepEqual(withFailure, []);
+assert.equal(app.model, model);
+assert.equal(app.editing, editing);

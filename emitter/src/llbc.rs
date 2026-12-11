@@ -31,6 +31,9 @@ pub struct Translated {
     pub trait_impls: Option<Vec<Value>>,
     pub preset: String,
     #[serde(default)]
+    #[allow(dead_code)] // Used to retain dependency paths in the Aeneas namespace.
+    pub crate_name: String,
+    #[serde(default)]
     #[allow(dead_code)]
     pub target_information: Vec<TargetInformation>,
     pub fun_decls: Vec<Option<Declaration>>,
@@ -120,7 +123,7 @@ pub struct ItemMeta {
 pub enum PathPart {
     Ident {
         #[serde(rename = "Ident")]
-        ident: (String, IgnoredAny),
+        ident: (String, Value),
     },
     Builtin {
         #[serde(rename = "Builtin")]

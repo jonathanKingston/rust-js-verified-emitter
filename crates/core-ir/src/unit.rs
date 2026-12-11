@@ -13,6 +13,8 @@ pub struct FunctionId(pub usize);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Boundary {
     CheckedRustScalars,
+    /// Opt-in scalar boundary with shared, well-formed UTF-8 text inputs.
+    CheckedRustText,
 }
 #[derive(Debug, Clone)]
 pub struct Export {
