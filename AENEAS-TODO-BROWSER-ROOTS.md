@@ -30,12 +30,17 @@ With the option flag enabled, the three roots reach different boundaries.
   flags to produce this returned value. The unchanged `Action::try_from`
   now passes Lean source, callee and exact-byte checks for discriminants
   zero through six and the `Err(())` fallback. `on_event` reaches the
-  typed `Ok`/`Err` match and then refuses the nested fieldless `Action`
-  dispatch. The private matcher derives the payload binding and both
-  alternatives from the original matcher declaration. A separate Lean proof
-  checks that the retained Action observer selects the right handler for all
-  seven tags, with the handlers left as effectful parameters. The exporter
-  still refuses that nested dispatch.
+  typed `Ok`/`Err` match. Add `--private-enum-match` after the other flags
+  to select the nested fieldless `Action` arm using its checked U32
+  discriminant. This follows the shared Core unsigned switch order. The
+  discriminant is saved before selection, and only the selected arm runs
+  with the original locals. The matcher derives all cases from the original
+  closed constructors and masks Lean's implementation thunks.
+  Unchanged `on_event` now reifies both matches and reaches
+  `TodoMvcModel.add` in its closed callees. It refuses the original
+  `toStr ".new-todo"` before the application can be emitted.
+  A separate kernel check instantiates the exact byte theorem for that
+  original selector and its extracted bound proof.
 - `unmount` first reaches `Aeneas.Std.Usize`. With the existing verified
   source-target path and the retained 64-bit LLBC metadata, it reaches
   `Vec.len` on `App.listeners`. The `--private-vector-length` suffix enables
@@ -84,7 +89,11 @@ failure before the match. Malformed resolver witnesses are refused,
 including a wrong nominal layout and an unknown U32 tag. The replay also
 rejects a forged successful branch whose bytes agree with the altered
 program. The `--private-enum-result` flag retains the private envelope and
-the refusal of enum-result parameters.
+the refusal of enum-result parameters. The nested Rust fixture checks nonordinal
+tags and failure before and inside the dispatch. It also rejects a
+byte-coherent call to the wrong branch. The separate fieldless fixture
+exercises the new node without an inner Result in the artifact, including
+refusal by both public consumers.
 
 ## Focused replay
 

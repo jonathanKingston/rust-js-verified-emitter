@@ -94,6 +94,7 @@ inductive Tree where
   | add (left right : ScalarExpr)
   | sub (left right : ScalarExpr)
   | branch (condition : Condition) (yes no : Tree)
+  | matchEnum (id : Nat) (subject : ScalarExpr) (arms : List (Nat × Tree))
   | matchEnumResult (id : Nat) (tags : List Nat) (subject : ScalarExpr) (ok err : Tree)
   | bind (ty : Scalar) (value body : Tree)
   | panic
@@ -245,6 +246,18 @@ def evalEnumResult (id : Nat) (tags : List Nat) (subject : Option Value)
   | some none => err ()
   | none => .fail .undef
 
+-- The private witness uses the shared ordering: read the nominal enum's
+-- U32 discriminant, choose its edge, and only then evaluate that arm.
+def evalEnumMatch (id : Nat) (subject : Option Value)
+    (arms : List (Nat × (Unit → Result Value))) : Result Value :=
+  match subject with
+  | some (.enumeration actual tag) =>
+    if actual != id then .fail .undef else
+      match arms.find? (fun arm => arm.1 == tag.val) with
+      | some (_, arm) => arm ()
+      | none => .fail .undef
+  | _ => .fail .undef
+
 mutual
 noncomputable def evalWith (params locals : List Value) : Tree → Result Value
   | .ret a => match evalExpr params locals a with | some v => .ok v | none => .fail .undef
@@ -255,6 +268,8 @@ noncomputable def evalWith (params locals : List Value) : Tree → Result Value
   | .branch c yes no => match evalCondition params locals c with
       | some b => if b then evalWith params locals yes else evalWith params locals no
       | none => .fail .undef
+  | .matchEnum id subject arms =>
+    evalEnumMatch id (evalExpr params locals subject) (evalEnumArmsWith params locals arms)
   | .matchEnumResult id tags subject ok err =>
     evalEnumResult id tags (evalExpr params locals subject)
       (fun payload => evalWith params (locals ++ [payload]) ok)
@@ -287,6 +302,10 @@ noncomputable def evalStepWith (params locals : List Value) : LoopStep → Resul
       evalStepWith params (locals ++ [value]) body
   | .panic => .fail .panic
   | .assertFail => .fail .assertionFailure
+noncomputable def evalEnumArmsWith (params locals : List Value) :
+    List (Nat × Tree) → List (Nat × (Unit → Result Value))
+  | [] => []
+  | (tag, arm) :: rest => (tag, fun _ => evalWith params locals arm) :: evalEnumArmsWith params locals rest
 end
 
 noncomputable def eval (tree : Tree) (params : List Value) : Result Value := evalWith params [] tree
@@ -383,6 +402,8 @@ def encode : Tree → String
   | .add a b => "[\"add\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .sub a b => "[\"sub\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .branch c y n => "[\"branch\"," ++ encodeCondition c ++ "," ++ encode y ++ "," ++ encode n ++ "]"
+  | .matchEnum id subject arms =>
+    "[\"match_enum\"," ++ toString id ++ "," ++ encodeExpr subject ++ ",[" ++ encodeEnumArms arms ++ "]]"
   | .matchEnumResult id tags subject ok err => "[\"match_enum_result\"," ++ toString id ++
       ",[" ++ String.intercalate "," (tags.map toString) ++ "]," ++ encodeExpr subject ++
       "," ++ encode ok ++ "," ++ encode err ++ "]"
@@ -404,6 +425,10 @@ def encodeStep : LoopStep → String
   | .bind ty value body => "[\"bind\"," ++ encodeScalar ty ++ "," ++ encode value ++ "," ++ encodeStep body ++ "]"
   | .panic => "[\"panic\"]"
   | .assertFail => "[\"assert_fail\"]"
+def encodeEnumArms : List (Nat × Tree) → String
+  | [] => ""
+  | (tag, arm) :: rest =>
+    "[" ++ toString tag ++ "," ++ encode arm ++ "]" ++ (if rest.isEmpty then "" else ",") ++ encodeEnumArms rest
 end
 
 def document (declName : String) (params : List Scalar) (result : Scalar) (body : Tree) : String :=

@@ -104,6 +104,58 @@ theorem checked_overflow_skips_both_arms :
     exact Aeneas.Std.bind_fail _ _
   simp only [ActionResultSource.select.eq_def, failed, bind_tc_eq, bind_fail]
 
+private def dispatchProbe (converted openArm resetArm : Result Value) : CallResolver :=
+  fun callee _ =>
+    if callee == "ActionResultSource.checked_convert" then converted
+    else if callee == "ActionResultSource.open_mode" then openArm
+    else resetArm
+
+theorem opens_without_running_reset :
+    evalCalls (dispatchProbe (.ok (.enumResult 0 (some 7#u32))) (.ok (.uint 11#u32)) (.fail .panic))
+      [.uint 6#u32, .uint 1#u32, .uint 10#u32] [] program5 = .ok (.uint 11#u32) := by
+  simp [program5, evalCalls, evalArguments, evalExpr, dispatchProbe, evalEnumResult,
+    decodeEnumResult, evalEnumArmsCalls, evalEnumMatch]
+
+theorem closes_without_running_calls :
+    evalCalls (dispatchProbe (.ok (.enumResult 0 (some 2147483649#u32))) (.fail .panic) (.fail .panic))
+      [.uint 2147483649#u32, .uint 0#u32, .uint 4294967295#u32] [] program5 = .ok (.uint 4294967295#u32) := by
+  simp [program5, evalCalls, evalArguments, evalExpr, dispatchProbe, evalEnumResult,
+    decodeEnumResult, evalEnumArmsCalls, evalEnumMatch]
+
+theorem reset_preserves_selected_failure :
+    evalCalls (dispatchProbe (.ok (.enumResult 0 (some 4294967295#u32))) (.ok (.uint 11#u32)) (.fail .integerOverflow))
+      [.uint 4294967295#u32, .uint 0#u32, .uint 0#u32] [] program5 = .fail .integerOverflow := by
+  simp [program5, evalCalls, evalArguments, evalExpr, dispatchProbe, evalEnumResult,
+    decodeEnumResult, evalEnumArmsCalls, evalEnumMatch]
+
+theorem bad_code_skips_enum_dispatch :
+    evalCalls (dispatchProbe (.ok (.enumResult 0 none)) (.fail .panic) (.fail .panic))
+      [.uint 8#u32, .uint 0#u32, .uint 4294967295#u32] [] program5 = .ok (.uint 4294967295#u32) := by
+  simp [program5, evalCalls, evalArguments, evalExpr, dispatchProbe, evalEnumResult, decodeEnumResult]
+
+theorem dispatch_precheck_failure :
+    evalCalls calls [.uint 4294967295#u32, .uint 1#u32, .uint 5#u32] [] program5 = .fail .integerOverflow := by
+  rw [source_eq5]
+  have failed : ActionResultSource.checked_convert 4294967295#u32 1#u32 = .fail .integerOverflow := by
+    rw [ActionResultSource.checked_convert.eq_def]
+    change Aeneas.Std.bind (.fail .integerOverflow) _ = _
+    exact Aeneas.Std.bind_fail _ _
+  simp only [ActionResultSource.dispatch.eq_def, failed, bind_tc_eq, bind_fail]
+
+theorem enum_dispatch_refuses_wrong_layout :
+    evalEnumMatch 0 (some (.enumeration 1 7#u32)) [(7, fun _ => .ok (.uint 1#u32))] = .fail .undef := rfl
+
+theorem enum_dispatch_refuses_unknown_tag :
+    evalEnumMatch 0 (some (.enumeration 0 8#u32)) [(7, fun _ => .ok (.uint 1#u32))] = .fail .undef := rfl
+
+#print axioms opens_without_running_reset
+#print axioms closes_without_running_calls
+#print axioms reset_preserves_selected_failure
+#print axioms bad_code_skips_enum_dispatch
+#print axioms dispatch_precheck_failure
+#print axioms enum_dispatch_refuses_wrong_layout
+#print axioms enum_dispatch_refuses_unknown_tag
+
 #print axioms matched_payload_keeps_wide_tag
 #print axioms matched_payload_keeps_max_tag
 #print axioms known_err_uses_fallback

@@ -43,6 +43,35 @@ pub fn select(code: u32, offset: u32, fallback: Mode) -> Mode {
     }
 }
 
+#[inline(never)]
+pub fn open_mode(value: u32) -> u32 {
+    value + 1
+}
+
+#[inline(never)]
+pub fn reset_mode(value: u32) -> u32 {
+    value - 1
+}
+
+pub fn dispatch(code: u32, offset: u32, value: u32) -> u32 {
+    match checked_convert(code, offset) {
+        Ok(mode) => match mode {
+            Mode::Reset => reset_mode(value),
+            Mode::Open => open_mode(value),
+            Mode::Close => value,
+        },
+        Err(()) => value,
+    }
+}
+
+pub fn fieldless(mode: Mode) -> u32 {
+    match mode {
+        Mode::Reset => 3,
+        Mode::Open => 1,
+        Mode::Close => 2,
+    }
+}
+
 pub fn unsupported_parameter(value: Result<Mode, ()>) -> Result<Mode, ()> {
     value
 }

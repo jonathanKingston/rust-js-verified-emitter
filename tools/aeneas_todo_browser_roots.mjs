@@ -116,6 +116,12 @@ for (const name of Object.keys(nextRefusals)) {
 const privateEnumResult = '--private-enum-result';
 report.roots.on_event.enumResult = exportRoot('on-event-result', 'on_event',
   [...privateModes, privateOption, privateEnumResult], 'functional fieldless enum matcher requires separate lowering');
+report.roots.on_event.enumMatch = exportRoot('on-event-enum-dispatch', 'on_event',
+  [...privateModes, privateOption, privateEnumResult, '--private-enum-match'], [
+    'unsupported scalar expression: Lean.Expr.app',
+    '  (Lean.Expr.app (Lean.Expr.const `Aeneas.Std.toStr []) (Lean.Expr.lit (Lean.Literal.strVal ".new-todo")))',
+    '  (Lean.Expr.const `TodoMvcModel.add._proof_2 [])',
+  ].join('\n'));
 const conversion = 'Action.Insts.CoreConvertTryFromU32Tuple.try_from';
 const [actionDocument, actionCertificate] = exportRoot('action-conversion', conversion,
   ['--private-product-results', privateEnumResult]);
@@ -138,6 +144,13 @@ requireLeanSuccess(dispatch, 'unchanged TodoMVC action dispatch tags',
   "'TodoActionDispatchEvidence.action_dispatch' depends on axioms: [propext, Classical.choice, Quot.sound]");
 assert.match(dispatch.stdout, /^'TodoActionDispatchEvidence.unobserved_tag' depends on axioms: \[propext, Quot.sound\]$/m);
 report.actionDispatchProof = sha(dispatchProof);
+
+const selectorProof = join(out, 'SelectorLiteral.lean');
+writeFileSync(selectorProof, readFileSync(join(root, 'tools/fixtures/AeneasTodoSelectorLiteral.lean')));
+const selector = runLean('add-selector-literal-proof', selectorProof);
+requireLeanSuccess(selector, 'original TodoMVC add selector', 'Checked the original TodoMVC add selector bytes');
+assert.match(selector.stdout, /^'TodoSelectorLiteralEvidence.selector_bytes' depends on axioms: \[propext, Classical.choice, Quot.sound\]$/m);
+report.addSelectorBytesProof = sha(selectorProof);
 
 const target = json(llbc).translated.target_information;
 assert.equal(target.length, 1);

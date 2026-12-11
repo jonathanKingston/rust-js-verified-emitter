@@ -18,6 +18,8 @@ noncomputable def evalCalls (calls : CallResolver) (params locals : List Value) 
   | .branch c yes no => match evalCondition params locals c with
       | some b => if b then evalCalls calls params locals yes else evalCalls calls params locals no
       | none => .fail .undef
+  | .matchEnum id subject arms =>
+    evalEnumMatch id (evalExpr params locals subject) (evalEnumArmsCalls calls params locals arms)
   | .matchEnumResult id tags subject ok err =>
     evalEnumResult id tags (evalExpr params locals subject)
       (fun payload => evalCalls calls params (locals ++ [payload]) ok)
@@ -53,6 +55,11 @@ noncomputable def evalStepCalls (calls : CallResolver) (params locals : List Val
       evalStepCalls calls params (locals ++ [value]) body
   | .panic => .fail .panic
   | .assertFail => .fail .assertionFailure
+noncomputable def evalEnumArmsCalls (calls : CallResolver) (params locals : List Value) :
+    List (Nat × Tree) → List (Nat × (Unit → Result Value))
+  | [] => []
+  | (tag, arm) :: rest =>
+    (tag, fun _ => evalCalls calls params locals arm) :: evalEnumArmsCalls calls params locals rest
 end
 
 theorem bind_enumResult_cases {α β γ : Type}

@@ -38,6 +38,7 @@ private structure ExportContext where
   privateOptionalU32 : Bool := false
   privateVectorLength : Bool := false
   privateEnumResult : Bool := false
+  privateEnumMatch : Bool := false
 private abbrev ExportM := ReaderT ExportContext (StateT ExportState MetaM)
 private def getRecords : ExportM (Array RecordInfo) := return (← get).records
 private def modifyRecords (f : Array RecordInfo → Array RecordInfo) : ExportM Unit :=
@@ -548,6 +549,40 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
         rest := next
       let (some okBranch, some errBranch) := (ok, err) | throwError "expected both enum Result alternatives"
       return .matchEnumResult id ((← getEnums)[id]!.constructors.toList.map Prod.snd) subject okBranch errBranch
+    if (← read).privateEnumMatch then
+      if let .enumeration id ← scalar discrType then
+        let constructors := (← getEnums)[id]!.constructors
+        let .lam _ _ target .default := matcher.motive | throwError "expected explicit fieldless enum motive"
+        unless !target.hasLooseBVar 0 && matcher.alts.size == constructors.size do
+          throwError "expected nondependent exhaustive fieldless enum matcher"
+        let subject ← expression ctx fuel matcher.discrs[0]! (some (.enumeration id))
+        unless (← operandType ctx subject) == .enumeration id do
+          throwError "fieldless enum matcher subject type mismatch"
+        let mut rest := rest
+        let mut arms : Array (Option Tree) := Array.replicate constructors.size none
+        for i in [:matcher.alts.size] do
+          let .forallE _ altType next _ := rest | throwError "missing fieldless enum alternative type"
+          let .forallE _ binderType patternType .default := altType
+            | throwError "expected fieldless enum alternative thunk"
+          let .lam _ actualType body .default := matcher.alts[i]!
+            | throwError "expected explicit fieldless enum alternative"
+          unless binderType == mkConst ``Unit && (← isDefEq actualType binderType) &&
+              patternType.getAppFn == .bvar (i+2) && patternType.getAppNumArgs == 1 do
+            throwError "expected nondependent unit thunk for fieldless enum alternative"
+          let .const ctor [] := patternType.getAppArgs[0]! | throwError "expected fieldless enum constructor pattern"
+          let some slot := constructors.findIdx? (fun declared => declared.1 == ctor)
+            | throwError "fieldless enum alternative constructor identity mismatch"
+          unless arms[slot]!.isNone do throwError "duplicate fieldless enum alternative"
+          -- Mask the implementation thunk. It carries no Rust value and
+          -- allocates no local slot in any successor.
+          let branch ← reify (none :: ctx) locals (fuel-1) body returning calls expected
+          arms := arms.set! slot (some branch)
+          rest := next
+        let branches ← (constructors.toList.zip arms.toList).mapM fun ((_, tag), branch) =>
+          match branch with
+          | some body => pure (tag, body)
+          | none => throwError "missing fieldless enum constructor alternative"
+        return .matchEnum id subject branches
     let ty ← matcherScalar discrType
     let subject ← expression ctx fuel matcher.discrs[0]! (some ty)
     checkMatcherSubject ctx subject ty
@@ -680,6 +715,8 @@ private def term : Tree → String
   | .text op operand => s!"(.text {textOpTerm op} {termExpr operand})"
   | .byteSliceGet slice index => s!"(.byteSliceGet {termExpr slice} {termExpr index})"
   | .branch c y n => s!"(.branch {termCondition c} {term y} {term n})"
+  | .matchEnum id subject arms =>
+    s!"(.matchEnum {id} {termExpr subject} [" ++ String.intercalate "," (termEnumArms arms) ++ "])"
   | .matchEnumResult id tags subject ok err =>
     s!"(.matchEnumResult {id} {repr tags} {termExpr subject} {term ok} {term err})"
   | .bind ty value body => s!"(.bind {typeTerm ty} {term value} {term body})"
@@ -696,6 +733,9 @@ private def termStep : LoopStep → String
   | .bind ty value body => s!"(.bind {typeTerm ty} {term value} {termStep body})"
   | .panic => ".panic"
   | .assertFail => ".assertFail"
+private def termEnumArms : List (Nat × Tree) → List String
+  | [] => []
+  | (tag, arm) :: rest => s!"({tag}, {term arm})" :: termEnumArms rest
 end
 
 private partial def typeName (records : Array RecordInfo) : Scalar → String
@@ -736,6 +776,7 @@ mutual
 private def callees : Tree → List String
   | .call callee _ => [callee]
   | .branch _ yes no | .matchEnumResult _ _ _ yes no => callees yes ++ callees no
+  | .matchEnum _ _ arms => enumArmCallees arms
   | .bind _ value body => callees value ++ callees body
   | .loop _ _ _ body => stepCallees body
   | _ => []
@@ -744,13 +785,22 @@ private def stepCallees : LoopStep → List String
   | .branch _ yes no => stepCallees yes ++ stepCallees no
   | .bind _ value body => callees value ++ stepCallees body
   | _ => []
+private def enumArmCallees : List (Nat × Tree) → List String
+  | [] => []
+  | (_, arm) :: rest => callees arm ++ enumArmCallees rest
 end
 
+mutual
 private def hasLoop : Tree → Bool
   | .loop .. => true
   | .branch _ yes no | .matchEnumResult _ _ _ yes no => hasLoop yes || hasLoop no
+  | .matchEnum _ _ arms => enumArmsHaveLoop arms
   | .bind _ value body => hasLoop value || hasLoop body
   | _ => false
+private def enumArmsHaveLoop : List (Nat × Tree) → Bool
+  | [] => false
+  | (_, arm) :: rest => hasLoop arm || enumArmsHaveLoop rest
+end
 
 -- Read an actual kernel theorem's right-hand side; validate that its left-hand
 -- side is this declaration applied to all binders in signature order.
@@ -1078,6 +1128,24 @@ private def enumResultCodecDefinitions (enums : Array EnumInfo) : String :=
     "  cases value with\n  | Ok payload => cases payload <;> rfl\n  | Err error => cases error; rfl\n" ++
     s!"#print axioms enum_result_match{id}\n")
 
+private def enumMatchDefinitions (enums : Array EnumInfo) : String :=
+  String.join (enums.toList.zipIdx.map fun (info,id) =>
+    let arms := (List.range info.constructors.size).map (fun i => s!"arm{i}")
+    let args := String.intercalate " " arms
+    let table := info.constructors.toList.zip arms |>.map fun ((_, tag), arm) => s!"({tag}, {arm})"
+    let recursor := s!"_root_.{info.declName}.rec"
+    let effect := "Aeneas.Std.Result"
+    s!"theorem enum_match{id} (value : EnumType{id}) ({args} : Unit → {effect} Value) :\n" ++
+    s!"  evalEnumMatch {id} (some (encodeEnum{id} value)) [" ++ String.intercalate ", " table ++ "] =\n" ++
+    s!"  {recursor} (motive := fun _ => {effect} Value) " ++
+      String.intercalate " " (arms.map (fun arm => s!"({arm} ())")) ++ " value := by cases value <;> rfl\n" ++
+    s!"#print axioms enum_match{id}\n" ++
+    s!"theorem bind_enum_match{id} " ++ "{α β : Type} " ++
+    s!"(value : EnumType{id}) ({args} : {effect} α) (next : α → {effect} β) :\n" ++
+    s!"  Aeneas.Std.bind ({recursor} (motive := fun _ => {effect} α) {args} value) next =\n" ++
+    s!"  {recursor} (motive := fun _ => {effect} β) " ++
+      String.intercalate " " (arms.map (fun arm => s!"(Aeneas.Std.bind {arm} next)")) ++ " value := by cases value <;> rfl\n")
+
 private def privateEnumDefinitions (enums : Array EnumInfo) (decoded : List Nat) : String := Id.run do
   let mut code := ""
   for id in decoded do
@@ -1210,6 +1278,8 @@ private partial def bytesTree (tree : Tree) : StateM EncodingState String := do
     | .text _ operand => pure ("encode_text_bytes", [← bytesExpr operand])
     | .byteSliceGet slice index => pure ("encode_byteSliceGet_bytes", [← bytesExpr slice, ← bytesExpr index])
     | .branch condition yes no => pure ("encode_branch_bytes", [← bytesCondition condition, ← bytesTree yes, ← bytesTree no])
+    | .matchEnum _ subject arms =>
+      pure ("encode_matchEnum_bytes", [← bytesExpr subject, ← bytesEnumArms arms])
     | .matchEnumResult _ _ subject ok err =>
       pure ("encode_matchEnumResult_bytes", [← bytesExpr subject, ← bytesTree ok, ← bytesTree err])
     | .bind _ value body => pure ("encode_bind_bytes", [← bytesTree value, ← bytesTree body])
@@ -1226,6 +1296,13 @@ private partial def bytesStep (step : LoopStep) : StateM EncodingState String :=
     | .bind _ value body => pure ("encodeStep_bind_bytes", [← bytesTree value, ← bytesStep body])
     | _ => pure ("", [])
   byteWitness ("encodeStep " ++ termStep step) (encodeStep step) rule children
+
+private partial def bytesEnumArms (arms : List (Nat × Tree)) : StateM EncodingState String := do
+  let (rule, children) ← match arms with
+    | [] => pure ("", [])
+    | (_, arm) :: rest => pure ("encodeEnumArms_cons_bytes", [← bytesTree arm, ← bytesEnumArms rest])
+  byteWitness ("encodeEnumArms [" ++ String.intercalate "," (termEnumArms arms) ++ "]")
+    (encodeEnumArms arms) rule children
 end
 
 -- These strings are untrusted proof proposals. Only the separately checked
@@ -1336,7 +1413,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (sourceTarget : Option AeneasSourceTarget.Header := none) (borrowedText := false)
     (vectorAppend := false) (privateProductResults := false) (privateVectors := false)
     (privateEnums := false) (privateOptionalU32 := false) (privateVectorLength := false)
-    (privateEnumResult := false) : IO UInt32 := do
+    (privateEnumResult := false) (privateEnumMatch := false) : IO UInt32 := do
+  if privateEnumMatch && !privateProductResults then
+    throw (IO.userError "private enum match requires --private-product-results")
   if privateEnumResult && !privateProductResults then
     throw (IO.userError "private enum result requires --private-product-results")
   if privateVectorLength then
@@ -1382,7 +1461,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         unless validName dependency do throwError "invalid functional callee callee"
         unless pending.contains dependency do pending := pending ++ [dependency]
       index := index+1
-    return entries : ExportM (List ClosedDeclaration)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult⟩ |>.run {}).toIO
+    return entries : ExportM (List ClosedDeclaration)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
@@ -1424,7 +1503,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     decodedVectors.map (fun element => vectorDecoderName element ++ "_roundtrip") ++
     decodedEnums.map (fun id => enumDecoderName id ++ "_roundtrip")
   let codecs := enumCodecDefinitions enums ++
-    (if privateEnumResult then enumResultCodecDefinitions enums else "") ++ (← codecDefinitions records) ++
+    (if privateEnumResult then enumResultCodecDefinitions enums else "") ++
+    (if privateEnumMatch then enumMatchDefinitions enums else "") ++ (← codecDefinitions records) ++
     (← privateVectorDefinitions records decodedVectors) ++ privateEnumDefinitions enums decodedEnums
   let codecNames := (List.range records.size).map (fun id => s!"encodeRecord{id}") ++ (enums.toList.zipIdx.flatMap (fun (info,id) => (List.range info.constructors.size).map (fun index => s!"enum_observe{id}_{index}")))
   let layouts := layoutTerms records
@@ -1465,6 +1545,10 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         ["Aeneas.Std.bind_assoc", "Aeneas.Std.bind_ok", "AeneasScalar.bind_enumResult_cases"] ++
         (List.range enums.size).flatMap (fun id =>
           [s!"enum_result_match{id}", s!"encodeEnumOk{id}", s!"encodeEnumErr{id}"])
+      else []) ++
+      (if privateEnumMatch then
+        ["evalEnumArmsCalls", "Aeneas.Std.bind_ok"] ++ (List.range enums.size).flatMap
+          (fun id => [s!"enum_match{id}", s!"bind_enum_match{id}"])
       else []) ++
       (if vectorAppend then ["evalVectorAppend","encodeVector","AeneasVectorAppend.push_bounded",
         "Aeneas.Std.alloc.vec.Vec.from_val","List.map_append","List.map_cons","List.map_nil",
@@ -1532,6 +1616,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   return 0
 
 private def exportOne (args : List String) (sourceEnv : Option Environment := none) : IO UInt32 := do
+  let privateEnumMatch := args[5]? == some "--closed-calls" &&
+    args.getLast? == some "--private-enum-match"
+  let args := if privateEnumMatch then args.dropLast else args
   let privateEnumResult := args[5]? == some "--closed-calls" &&
     args.getLast? == some "--private-enum-result"
   let args := if privateEnumResult then args.dropLast else args
@@ -1557,22 +1644,22 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--source-target64", header, source, leanModule] := args then
     let target ← AeneasSourceTarget.load moduleText header source leanModule
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target) (privateProductResults := privateProductResults) (privateVectors := privateVectors) (privateEnums := privateEnums) (privateOptionalU32 := privateOptionalU32)
-      (privateVectorLength := privateVectorLength) (privateEnumResult := privateEnumResult)
+      (privateVectorLength := privateVectorLength) (privateEnumResult := privateEnumResult) (privateEnumMatch := privateEnumMatch)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--nominal-types", translation, source] := args then
     return ← exportClosed moduleText roots output certificate reference (← AeneasNominal.load moduleText translation source) sourceEnv none (privateProductResults := privateProductResults) (privateVectors := privateVectors) (privateEnums := privateEnums) (privateOptionalU32 := privateOptionalU32)
-      (privateVectorLength := privateVectorLength) (privateEnumResult := privateEnumResult)
+      (privateVectorLength := privateVectorLength) (privateEnumResult := privateEnumResult) (privateEnumMatch := privateEnumMatch)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--vector-append"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv none false true (privateProductResults := privateProductResults) (privateVectors := privateVectors) (privateEnums := privateEnums) (privateOptionalU32 := privateOptionalU32)
-      (privateVectorLength := privateVectorLength) (privateEnumResult := privateEnumResult)
+      (privateVectorLength := privateVectorLength) (privateEnumResult := privateEnumResult) (privateEnumMatch := privateEnumMatch)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--borrowed-text", "--vector-append"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv none true true (privateProductResults := privateProductResults) (privateVectors := privateVectors) (privateEnums := privateEnums) (privateOptionalU32 := privateOptionalU32)
-      (privateVectorLength := privateVectorLength) (privateEnumResult := privateEnumResult)
+      (privateVectorLength := privateVectorLength) (privateEnumResult := privateEnumResult) (privateEnumMatch := privateEnumMatch)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--borrowed-text"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv none true (privateProductResults := privateProductResults) (privateVectors := privateVectors) (privateEnums := privateEnums) (privateOptionalU32 := privateOptionalU32)
-      (privateVectorLength := privateVectorLength) (privateEnumResult := privateEnumResult)
+      (privateVectorLength := privateVectorLength) (privateEnumResult := privateEnumResult) (privateEnumMatch := privateEnumMatch)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (privateProductResults := privateProductResults) (privateVectors := privateVectors) (privateEnums := privateEnums) (privateOptionalU32 := privateOptionalU32)
-      (privateVectorLength := privateVectorLength) (privateEnumResult := privateEnumResult)
+      (privateVectorLength := privateVectorLength) (privateEnumResult := privateEnumResult) (privateEnumMatch := privateEnumMatch)
   let [moduleText, rootText, output, certificate, reference] := args
     | throw (IO.userError "usage: ExportAeneasScalar.lean MODULE ROOT OUTPUT.json CERTIFICATE.lean BYTE_REFERENCE")
   unless validName moduleText && validName rootText do throw (IO.userError "invalid module/declaration callee")

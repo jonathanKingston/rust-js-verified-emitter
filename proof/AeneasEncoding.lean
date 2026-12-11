@@ -61,6 +61,13 @@ theorem encodeExpr_record_bytes (id : Nat) (fields : List ScalarExpr) :
 theorem encode_ret_bytes (e : ScalarExpr) : encode (.ret e) = "[\"ret\"," ++ encodeExpr e ++ "]" := rfl
 theorem encode_add_bytes (a b : ScalarExpr) : encode (.add a b) = "[\"add\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
 theorem encode_sub_bytes (a b : ScalarExpr) : encode (.sub a b) = "[\"sub\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
+theorem encode_matchEnum_bytes (id : Nat) (subject : ScalarExpr) (arms : List (Nat × Tree)) :
+    encode (.matchEnum id subject arms) =
+      "[\"match_enum\"," ++ toString id ++ "," ++ encodeExpr subject ++ ",[" ++ encodeEnumArms arms ++ "]]" := rfl
+theorem encodeEnumArms_cons_bytes (tag : Nat) (arm : Tree) (rest : List (Nat × Tree)) :
+    encodeEnumArms ((tag, arm) :: rest) =
+      "[" ++ toString tag ++ "," ++ encode arm ++ "]" ++ (if rest.isEmpty then "" else ",") ++
+        encodeEnumArms rest := rfl
 theorem encode_matchEnumResult_bytes (id : Nat) (tags : List Nat) (subject : ScalarExpr) (ok err : Tree) :
     encode (.matchEnumResult id tags subject ok err) = "[\"match_enum_result\"," ++ toString id ++
       ",[" ++ String.intercalate "," (tags.map toString) ++ "]," ++ encodeExpr subject ++
