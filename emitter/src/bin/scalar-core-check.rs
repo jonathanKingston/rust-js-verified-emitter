@@ -35,7 +35,7 @@ fn scalar_output(value: Value) -> Result<String, Box<dyn Error>> {
         Value::Array(_) => {
             Err("scalar-core-check supports only u32/bool results; Array result refused".into())
         }
-        Value::RecordRef(_) => {
+        Value::RecordRef(_) | Value::External(_) => {
             Err("scalar-core-check supports only u32/bool results; RecordRef result refused".into())
         }
         Value::Record(_) => {

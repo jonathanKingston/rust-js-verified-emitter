@@ -109,11 +109,80 @@ test(
           await readFile(join(outputDir, "result.json"), "utf8"),
         );
         assert.equal(receipt.valid, mode === "success");
+        assert.equal(receipt.activatePage, false);
+        assert(
+          !receipt.protocol.some((entry) => entry.method === "Page.bringToFront"),
+        );
         assert(receipt.nonce && receipt.url.includes(receipt.nonce));
         if (mode === "timeout") assert.equal(receipt.state.text, "Running…");
       }
     } finally {
       await new Promise((r) => server.close(r));
+    }
+  },
+);
+
+test("page activation requires an explicit boolean", async () => {
+  await assert.rejects(
+    waitForCompletion({
+      chrome: "unused",
+      url: "http://localhost/",
+      expected: "PASS",
+      pending: "WAITING",
+      activatePage: "true",
+    }),
+    /Invalid browser completion configuration/,
+  );
+});
+
+test(
+  "opt-in activation delivers trusted native focusout in a fresh target",
+  { skip: !chrome },
+  async () => {
+    const server = createServer((req, res) => {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      if (req.url.startsWith("/frame")) {
+        res.end('<!doctype html><input id="first"><input id="second">');
+        return;
+      }
+      res.end(`<!doctype html><p id="result">WAITING</p><script type="module">
+        const frame = document.createElement('iframe');
+        const loaded = new Promise(resolve =>
+          frame.addEventListener('load', resolve, {once:true}));
+        frame.src='/frame';document.body.append(frame);await loaded;
+        const doc=frame.contentDocument;
+        const first=doc.querySelector('#first'), second=doc.querySelector('#second');
+        let count=0, trusted=false;
+        first.addEventListener('focusout', event=>{
+          count++;trusted=event.isTrusted;
+        });
+        first.focus();second.focus();
+        if(count!==1 || !trusted || doc.activeElement!==second || !doc.hasFocus())
+          throw Error('native focus transition absent');
+        document.querySelector('#result').textContent='FOCUS PASS';
+      </script>`);
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const outputDir = await mkdtemp(join(tmpdir(), "browser-focus-test-"));
+    try {
+      await waitForCompletion({
+        chrome,
+        url: `http://127.0.0.1:${server.address().port}/`,
+        expected: "FOCUS PASS",
+        pending: "WAITING",
+        activatePage: true,
+        outputDir,
+        noSandbox: process.env.TEST_CHROME_NO_SANDBOX === "1",
+      });
+      const report = JSON.parse(
+        await readFile(join(outputDir, "result.json"), "utf8"),
+      );
+      assert.equal(report.activatePage, true);
+      const methods = report.protocol.filter((item) => item.id).map((item) => item.method);
+      assert.equal(methods.filter((method) => method === "Page.bringToFront").length, 1);
+      assert(methods.indexOf("Page.bringToFront") < methods.indexOf("Page.navigate"));
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
     }
   },
 );

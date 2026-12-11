@@ -78,3 +78,10 @@ fn main() {
         std::mem::size_of::<Task>()
     );
 }
+
+#[cfg(external_snapshot_custom_drop)]
+impl Drop for SavedTask {
+    fn drop(&mut self) {
+        self.title.clear();
+    }
+}

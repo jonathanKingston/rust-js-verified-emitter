@@ -1,7 +1,10 @@
 //! Frontend selection and manifest admission; no JS generation or legacy shim.
 use crate::{aeneas_core, llbc, llbc_unit};
-use core_ir::{Boundary, CompilationUnit, Export, FunctionId, HostCapability, HostCapabilityId};
+use core_ir::{
+    Boundary, CompilationUnit, Export, ExternalAbi, FunctionId, HostCapability, HostCapabilityId,
+};
 use serde::Deserialize;
+use std::collections::BTreeSet;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ExportSpec {
@@ -46,6 +49,7 @@ pub struct HostTargets {
     pub owned_imports: Vec<HostMapping>,
     pub wire_imports: Vec<HostMapping>,
     pub wire_fields: Vec<WireFieldMapping>,
+    pub external: Option<ExternalAbi>,
 }
 pub(crate) struct Program {
     pub functions: Vec<core_ir::Function>,
@@ -68,7 +72,7 @@ pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<Compilat
         }
         _ => return Err("unknown scalar frontend".into()),
     };
-    close_program(program, profile, manifest, vec![])
+    close_program(program, profile, manifest, vec![], None)
 }
 
 /// Compile against the caller's authorized, generated host boundary table.
@@ -78,7 +82,7 @@ pub fn compile_hosted_llbc(
     manifest: &[u8],
     authorized: &[u8],
 ) -> Result<(CompilationUnit, Vec<HostMapping>), String> {
-    let (unit, targets) = compile_hosted(input, manifest, authorized, false)?;
+    let (unit, targets) = compile_hosted(input, manifest, authorized, HostedMode::Primitive)?;
     Ok((unit, targets.imports))
 }
 
@@ -90,30 +94,60 @@ pub fn compile_hosted_llbc_wire(
     manifest: &[u8],
     authorized: &[u8],
 ) -> Result<(CompilationUnit, HostTargets), String> {
-    compile_hosted(input, manifest, authorized, true)
+    compile_hosted(input, manifest, authorized, HostedMode::Wire)
+}
+
+/// Opt in to the witnessed live external root subset alongside checked host
+/// and wire effects. Every public writable nominal source root needs a witness.
+pub fn compile_hosted_llbc_external(
+    input: &[u8],
+    manifest: &[u8],
+    authorized: &[u8],
+) -> Result<(CompilationUnit, HostTargets), String> {
+    compile_hosted(input, manifest, authorized, HostedMode::External)
+}
+
+enum HostedMode {
+    Primitive,
+    Wire,
+    External,
 }
 
 fn compile_hosted(
     input: &[u8],
     manifest: &[u8],
     authorized: &[u8],
-    wire: bool,
+    mode: HostedMode,
 ) -> Result<(CompilationUnit, HostTargets), String> {
     let manifest = checked_manifest(manifest)?;
     let (source, profile) = checked_llbc(input, &manifest)?;
     let resolved = crate::llbc_host_capabilities::resolve(&source, authorized)?;
-    let (program, capabilities, targets) =
-        llbc_unit::lower_hosted(&source, &manifest.roots, profile, &resolved, wire)?;
-    Ok((
-        close_program(program, profile, manifest, capabilities)?,
-        targets,
-    ))
+    let (program, capabilities, targets) = if matches!(mode, HostedMode::External) {
+        let exported = manifest.exports.iter().map(|e| e.function).collect();
+        llbc_unit::lower_hosted_external(&source, &manifest.roots, profile, &resolved, &exported)?
+    } else {
+        llbc_unit::lower_hosted(
+            &source,
+            &manifest.roots,
+            profile,
+            &resolved,
+            matches!(mode, HostedMode::Wire),
+        )?
+    };
+    let unit = close_program(
+        program,
+        profile,
+        manifest,
+        capabilities,
+        targets.external.clone(),
+    )?;
+    Ok((unit, targets))
 }
 
 fn checked_manifest(bytes: &[u8]) -> Result<Manifest, String> {
     let manifest: Manifest =
         serde_json::from_slice(bytes).map_err(|e| format!("unit manifest: {e}"))?;
-    let mut names = std::collections::BTreeSet::new();
+    let mut names = BTreeSet::new();
     if manifest
         .roots
         .iter()
@@ -148,6 +182,7 @@ fn close_program(
     profile: core_ir::PointerWidth,
     manifest: Manifest,
     capabilities: Vec<HostCapability>,
+    external: Option<ExternalAbi>,
 ) -> Result<CompilationUnit, String> {
     let boundary = match manifest.boundary {
         BoundarySpec::CheckedRustScalars => Boundary::CheckedRustScalars,
@@ -159,21 +194,34 @@ fn close_program(
     {
         return Err("export must refer to a selected root".into());
     }
-    CompilationUnit::validate_with_hosts(
-        program.functions,
-        manifest
-            .exports
-            .into_iter()
-            .map(|e| Export {
-                name: e.name,
-                function: FunctionId(e.function),
-            })
-            .collect(),
-        boundary,
-        profile,
-        program.records,
-        program.enums,
-        capabilities,
-    )
+    let exports = manifest
+        .exports
+        .into_iter()
+        .map(|e| Export {
+            name: e.name,
+            function: FunctionId(e.function),
+        })
+        .collect();
+    if let Some(external) = external {
+        CompilationUnit::validate_with_external_hosts(
+            program.functions,
+            exports,
+            profile,
+            program.records,
+            program.enums,
+            capabilities,
+            external,
+        )
+    } else {
+        CompilationUnit::validate_with_hosts(
+            program.functions,
+            exports,
+            boundary,
+            profile,
+            program.records,
+            program.enums,
+            capabilities,
+        )
+    }
     .map_err(|e| e.to_string())
 }

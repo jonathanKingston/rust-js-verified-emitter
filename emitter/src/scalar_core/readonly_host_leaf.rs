@@ -35,6 +35,8 @@ pub(crate) enum Input {
 pub(crate) enum Output {
     Unit,
     ScalarU32,
+    ScalarBool,
+    OwnedString,
     /// A closed one-field record built with the returned host u32.
     Record(l::Id),
     /// One closed nominal optional result computed by its approved local helper.
@@ -45,6 +47,10 @@ pub(crate) enum Output {
 }
 
 impl Leaf {
+    pub(crate) fn is_text_or_bool_getter(&self) -> bool {
+        matches!(self.result, Output::OwnedString | Output::ScalarBool)
+    }
+
     pub(crate) fn helper(&self) -> Option<l::Id> {
         match self.result {
             Output::OptionalRecord { helper, .. } => Some(helper),
@@ -59,6 +65,7 @@ enum Base {
     Bool,
     Unit(l::Id),
     Str(l::Id),
+    OwnedString(l::Id),
     Record(l::Id),
     OptionalRecord(l::Id),
 }
@@ -199,6 +206,10 @@ pub(super) fn copy_u32(source: &l::Source) -> Result<Value> {
     primitive_copy(source, raw_u32(), "u32")
 }
 
+pub(super) fn copy_bool(source: &l::Source) -> Result<Value> {
+    primitive_copy(source, json!({"Untagged":{"Scalar":"Bool"}}), "bool")
+}
+
 fn primitive_copy(source: &l::Source, ty: Value, name: &str) -> Result<Value> {
     let wrong = || format!("readonly leaf requires exact primitive {name} Copy provenance");
     let mut traits = source
@@ -272,6 +283,7 @@ struct Locals<'a> {
     receiver_fields: usize,
     forward_handles: bool,
     optional_return: Option<OptionalOutput<'a>>,
+    string_return: Option<&'a l::Adt>,
 }
 
 impl Locals<'_> {
@@ -283,6 +295,14 @@ impl Locals<'_> {
                 return Ok(Type::Value(Base::OptionalRecord(out.record)));
             }
             return Err("readonly leaf optional return place type mismatch".into());
+        }
+        if id == 0
+            && let Some(string) = self.string_return
+        {
+            if matches!(ty, l::Type::Adt(adt) if adt == string) {
+                return Ok(Type::Value(Base::OwnedString(string.id)));
+            }
+            return Err("readonly leaf owned String return place type mismatch".into());
         }
         shape(ty)
     }
@@ -493,6 +513,11 @@ pub(crate) fn check(
         }
         _ => None,
     };
+    let string_return = match head.output.get() {
+        l::Type::Adt(adt) if records.owned_text.is_string(head.output.get()) => Some(adt),
+        _ => None,
+    };
+    let boolean_return = shape(head.output.get()) == Ok(BOOL);
     let mut locals = Locals {
         types: BTreeMap::new(),
         arguments: body.locals.arg_count,
@@ -501,10 +526,11 @@ pub(crate) fn check(
         receiver_fields,
         forward_handles,
         optional_return,
+        string_return,
     };
     for local in &body.locals.locals {
         let ty = locals.type_of(local.ty.get(), local.index)?;
-        if ty == BOOL && !boolean_input {
+        if ty == BOOL && !(boolean_input || boolean_return && local.index == 0) {
             return Err("readonly leaf type is unsupported".into());
         }
         if matches!(ty, Type::Shared(_, region) if !matches!(region, Region::Body(id) if id < locals.region_count))
@@ -576,10 +602,16 @@ pub(crate) fn check(
     if (text_pair || boolean_input) && !matches!(result, Type::Value(Base::Unit(_))) {
         return Err("readonly leaf forwarding a text pair or bool requires a unit result".into());
     }
+    let direct_result = matches!(
+        result,
+        Type::Value(Base::U32 | Base::Bool | Base::OwnedString(_))
+    );
     match result {
-        Type::Value(Base::Unit(_) | Base::U32 | Base::OptionalRecord(_)) => {}
+        Type::Value(
+            Base::Unit(_) | Base::U32 | Base::Bool | Base::OwnedString(_) | Base::OptionalRecord(_),
+        ) => {}
         Type::Value(Base::Record(id)) if closed_scalar_product(source, id)? == 1 => {}
-        _ => return Err("readonly leaf requires unit or an owned one-field u32 result".into()),
+        _ => return Err("readonly leaf result type is unsupported".into()),
     }
 
     let raw_statements = raw["body"]["statements"]
@@ -595,9 +627,9 @@ pub(crate) fn check(
     else {
         return Err(wrong_body());
     };
-    let (host_out, body_tail) = if result == U32 {
+    let (host_out, body_tail) = if direct_result {
         if locals.arguments != 1 {
-            return Err("readonly leaf direct u32 result requires only its receiver".into());
+            return Err("readonly leaf direct result requires only its receiver".into());
         }
         (&0, remaining)
     } else if let [
@@ -657,7 +689,7 @@ pub(crate) fn check(
     }
     let host_signature = signature(foreign)?;
     check_binders(foreign, records.host_regions[&host])?;
-    let host_result = shape(host_signature.output.get())?;
+    let host_result = locals.type_of(host_signature.output.get(), *host_out)?;
     if locals.check_place(&call.dest, *host_out)? != host_result
         || preparation.len() != call.call.args.len() * 2
         || host_signature.inputs.len() != call.call.args.len()
@@ -668,9 +700,7 @@ pub(crate) fn check(
     }
 
     let copy = copy_u32(source)?;
-    let copy_bool = boolean_input
-        .then(|| primitive_copy(source, json!({"Untagged":{"Scalar":"Bool"}}), "bool"))
-        .transpose()?;
+    let copy_bool = boolean_input.then(|| copy_bool(source)).transpose()?;
     let mut arguments = Vec::new();
     let mut temporaries = Vec::new();
     let mut host_region = 0;
@@ -768,6 +798,12 @@ pub(crate) fn check(
     }
     let (tail, result_witness) = match (result, host_result, result_tail) {
         (U32, U32, tail) if *host_out == 0 => (tail, Output::ScalarU32),
+        (BOOL, BOOL, tail) if *host_out == 0 => (tail, Output::ScalarBool),
+        (Type::Value(Base::OwnedString(owner)), Type::Value(Base::OwnedString(host)), tail)
+            if *host_out == 0 && owner == host =>
+        {
+            (tail, Output::OwnedString)
+        }
         (
             Type::Value(Base::Unit(_)),
             host_unit,
@@ -945,6 +981,14 @@ pub(crate) fn lower(
         Output::Unit if signature.result == c::Type::Unit => value,
         Output::ScalarU32
             if host.result == c::Type::UInt(c::UInt::U32) && signature.result == host.result =>
+        {
+            value
+        }
+        Output::ScalarBool if host.result == c::Type::Bool && signature.result == host.result => {
+            value
+        }
+        Output::OwnedString
+            if host.result == c::Type::String && signature.result == host.result =>
         {
             value
         }

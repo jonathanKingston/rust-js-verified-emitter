@@ -82,14 +82,7 @@ fn fresh_statement_ids(row: &mut Value, next: &mut u64) {
 
 fn common(input: &Value) -> Witness {
     let proof = witness(input, "snapshot").unwrap();
-    assert_eq!(
-        proof.premise,
-        Premise {
-            input_parameter: 1,
-            input_field: 0,
-            maximum_length: core_ir::VECTOR_APPEND_MAX_LENGTH
-        }
-    );
+    assert_eq!(proof.input, (1, 0));
     assert_eq!((proof.output, proof.counter), (2, 3));
     assert!(proof.length.position < proof.index.position);
     assert!(proof.index.position < proof.reservation.position);

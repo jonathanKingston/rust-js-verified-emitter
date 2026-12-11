@@ -76,6 +76,7 @@ export async function waitForCompletion({
   pending,
   timeoutMs = 20000,
   noSandbox = false,
+  activatePage = false,
   outputDir,
 }) {
   if (
@@ -83,6 +84,7 @@ export async function waitForCompletion({
     !expected ||
     !pending ||
     expected === pending ||
+    typeof activatePage !== "boolean" ||
     !Number.isFinite(timeoutMs) ||
     timeoutMs <= 0
   )
@@ -208,6 +210,10 @@ export async function waitForCompletion({
     });
   })()`,
     });
+    // Opt-in for focus-dependent correctness documents: a newly created CDP
+    // target may be backgrounded while activeElement still changes. Activate
+    // normally; do not synthesize DOM focus/blur events or emulate focus.
+    if (activatePage) await send("Page.bringToFront");
     const navigation = await send("Page.navigate", { url });
     if (navigation.errorText)
       throw Error("Navigation failed: " + navigation.errorText);
@@ -308,6 +314,7 @@ export async function waitForCompletion({
           url,
           expected,
           pending,
+          activatePage,
           state,
           profile,
           chrome,
@@ -338,6 +345,7 @@ if (
       pending,
       outputDir,
       noSandbox: flags.includes("--no-sandbox"),
+      activatePage: flags.includes("--activate-page"),
     });
     process.stdout.write(result.html + "\n");
   } catch (e) {

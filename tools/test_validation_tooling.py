@@ -146,19 +146,29 @@ class FocusedTests(unittest.TestCase):
         events = []
         helpers = ["verify_llbc_unsigned", "verify_llbc_u8_switches", "verify_generated_scalars", "verify_scalar_core", "verify_calls", "verify_branching", "verify_signed_float", "verify_bit_ops", "verify_payload_enum", "verify_result_try", "verify_generics", "verify_scanner",
                    "verify_typed_host", "verify_host_callbacks", "verify_numeric_enum", "verify_try_from_enum",
-                   "verify_dom_rust_types", "verify_todo", "verify_records", "verify_browser"]
-        commands = []
+                   "verify_dom_rust_types", "verify_todo", "verify_records", "verify_browser", "verify_shared_todo_browser"]
         with ExitStack() as stack:
-            for name in helpers:
-                stack.enter_context(patch.object(verify, name, side_effect=lambda *a, name=name: events.append(name)))
-            stack.enter_context(patch.object(verify.TIMINGS, "run", side_effect=lambda command, **kw: commands.append(command)))
+            root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            (root / "rust-toolchain.toml").write_bytes((verify.ROOT / "rust-toolchain.toml").read_bytes())
+            stack.enter_context(patch.object(verify, "ROOT", root))
+            stages = {
+                name: stack.enter_context(patch.object(
+                    verify, name, side_effect=lambda *a, name=name: events.append(name)))
+                for name in helpers
+            }
+            run = stack.enter_context(patch.object(verify.TIMINGS, "run"))
             stack.enter_context(patch.object(verify.shutil, "copyfile"))
             stack.enter_context(patch.object(verify, "emit_fixture", return_value=Path("fixture.mjs")))
             stack.enter_context(patch.object(verify, "extract_fixture", return_value=Path("fixture.llbc")))
             refusal = stack.enter_context(patch.object(verify, "verify_rejection"))
             with redirect_stdout(io.StringIO()):
                 verify.verify_all(argparse.Namespace(aeneas_dir=Path("/bundle"), chrome="chrome", chrome_no_sandbox=False))
+            fixture = stages["verify_shared_todo_browser"].call_args.args[2]
+            self.assertTrue(fixture.is_dir())
+            self.assertEqual(fixture.parent, root / "target/browser-fixtures/todo-shared-llbc")
+            self.assertEqual(run.call_args_list[4].kwargs["env"]["LLBC_TODO_SHARED_BROWSER_OUTPUT"], str(fixture))
         self.assertEqual(events, helpers)
+        commands = [call.args[0] for call in run.call_args_list]
         self.assertEqual([c[4] for c in commands[:4]], list(validate.CRATES.values()))
         self.assertEqual(commands[4][:2], ["bash", "tools/build.sh"])
         self.assertEqual([c.args[0] for c in refusal.call_args_list], ["unsupported", "closure_callback", "unsupported_match", "owned_drop", "result_unwrap"])

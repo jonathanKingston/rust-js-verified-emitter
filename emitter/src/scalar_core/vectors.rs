@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 pub(crate) mod bounded_map;
 mod drop_glue;
+pub(crate) mod external_remove;
 pub(crate) mod index;
 pub(crate) mod length;
 pub(crate) mod private_observation;

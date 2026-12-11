@@ -35,7 +35,7 @@ fn record_json(
         Value::Str(_) => {
             return Err("string results require a separate diagnostic ABI".into());
         }
-        Value::RecordRef(_) => {
+        Value::RecordRef(_) | Value::External(_) => {
             return Err("storage references require a separate diagnostic ABI".into());
         }
         Value::Unit => serde_json::Value::Null,
@@ -146,7 +146,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Ok(Value::Str(_)) => {
                 return Err("string results require a separate diagnostic ABI".into());
             }
-            Ok(Value::RecordRef(_)) => {
+            Ok(Value::RecordRef(_) | Value::External(_)) => {
                 return Err("storage references require a separate diagnostic ABI".into());
             }
             Err(ExecutionError::Trap(_)) => println!("panic"),

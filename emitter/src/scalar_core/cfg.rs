@@ -97,7 +97,10 @@ impl<'a> Graph<'a> {
                     && lower.enum_dispatch_plan(switch)?.is_none()
                 {
                     let plan = lower.optional_match(switch)?;
-                    let (payload, payload_type) = plan.payload;
+                    let payload = plan.payload.local.ok_or(
+                        "ignored optional record payload requires the straight-line observer",
+                    )?;
+                    let payload_type = plan.payload.ty;
                     let retired = match payload_type {
                         c::Type::UInt(c::UInt::U32) => None,
                         c::Type::Record(_) => Some(plan.option_local),

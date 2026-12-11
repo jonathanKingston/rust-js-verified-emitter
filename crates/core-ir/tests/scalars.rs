@@ -281,6 +281,7 @@ fn booleans_comparisons_copy_and_not_preserve_types() {
                 | Type::WireVector(_)
                 | Type::Enum(_)
                 | Type::Record(_)
+                | Type::External(_)
                 | Type::RecordRef { .. } => {
                     unreachable!("scalar-only test table")
                 }
