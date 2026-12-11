@@ -32,6 +32,7 @@ struct Witness {
 }
 
 pub struct CheckedApply {
+    declaration: String,
     app: String,
     model: String,
     model_field: usize,
@@ -202,6 +203,7 @@ pub fn prepare(
             .ok_or(SOURCE)?,
     };
     Ok(CheckedApply {
+        declaration: witness.apply,
         app: witness.app,
         model: witness.model,
         model_field: sites.render_model.field,
@@ -213,6 +215,10 @@ pub fn prepare(
 }
 
 impl CheckedApply {
+    pub(crate) fn declaration(&self) -> &str {
+        &self.declaration
+    }
+
     pub(crate) fn live_layout(&self, registry: &Registry<'_>) -> Result<ApplyLayout, String> {
         if registry.profile != c::PointerWidth::Bits64 {
             return Err(SOURCE.into());

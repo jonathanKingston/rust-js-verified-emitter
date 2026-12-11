@@ -1416,12 +1416,12 @@ fn lower_document(
     // are checked by the shared Core/backend boundary.
     for root in roots {
         let declaration = declarations.get(root).ok_or("missing functional root")?;
-        let reject_optional_record_root = match features {
+        let public_root = match features {
             #[cfg(test)]
             Features::PrivateHostHelpers => false,
             _ => true,
         };
-        if reject_optional_record_root
+        if public_root
             && declaration
                 .parameters
                 .iter()
@@ -1430,11 +1430,12 @@ fn lower_document(
         {
             return Err("public Aeneas optional records are outside current admission".into());
         }
-        if declaration
-            .parameters
-            .iter()
-            .chain(std::iter::once(&declaration.result))
-            .any(|ty| ty.core() == c::Type::OptionalU32)
+        if public_root
+            && declaration
+                .parameters
+                .iter()
+                .chain(std::iter::once(&declaration.result))
+                .any(|ty| ty.core() == c::Type::OptionalU32)
         {
             return Err("public Aeneas Option<u32> is outside current admission".into());
         }

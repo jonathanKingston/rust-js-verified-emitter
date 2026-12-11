@@ -200,6 +200,10 @@ impl CheckedIndexedRemoval {
         &self.witness.remove.declaration
     }
 
+    pub(crate) fn clear_declaration(&self) -> &str {
+        &self.witness.clear.declaration
+    }
+
     pub(crate) fn source_change(
         &self,
         files: crate::aeneas_set_all::SourceFiles<'_>,
