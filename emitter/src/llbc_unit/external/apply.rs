@@ -1,7 +1,7 @@
 //! Core lowering for a conditional checked save followed by a live consumer.
 use super::Effects;
 use crate::{
-    external_core::{ApplyLayout, lower_live_apply},
+    external_core::{ApplyLayout, lower_live_apply, snapshot},
     llbc_host_capabilities::apply::Sites,
     llbc_unit::LoweredLlbc,
     scalar_core::vectors::bounded_map::live_snapshot::LiveSnapshot,
@@ -24,7 +24,7 @@ pub(super) fn append(
         return Err("conditional save requires the checked original snapshot producer".into());
     }
     let records = &unit.records;
-    let layout = super::snapshot::Layout::from_source(source, &records.ids)?;
+    let layout = snapshot::Layout::from_source(source, &records.ids)?;
     let host = records
         .host_signatures
         .get(&sites.write.host)
@@ -54,7 +54,7 @@ pub(super) fn append(
     };
     let apply_body = lower_live_apply(&apply_layout, save, renderer, &mut effects);
     effects.function = save;
-    let save_body = super::snapshot::lower(
+    let save_body = snapshot::lower(
         layout,
         &sites.key,
         roles.version_value,

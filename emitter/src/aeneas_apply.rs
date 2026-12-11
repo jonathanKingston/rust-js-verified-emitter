@@ -4,9 +4,13 @@ use crate::{
     aeneas_drain::SourceFiles,
     aeneas_restore_prefix::Artifacts,
     compilation::aeneas_live::Registry,
-    external_core::{ApplyLayout, Effects, lower_live_apply},
-    llbc as l, llbc_host_capabilities,
-    scalar_core::{RecordContext, optional_drops, owned_text, vectors},
+    external_core::{ApplyLayout, Effects, lower_live_apply, snapshot},
+    llbc as l,
+    llbc_host_capabilities::{self, ResolvedCapability},
+    scalar_core::{
+        RecordContext, optional_drops, owned_text,
+        vectors::{self, bounded_map::live_snapshot},
+    },
 };
 use core_ir as c;
 use serde::Deserialize;
@@ -32,6 +36,36 @@ pub struct CheckedApply {
     model: String,
     model_field: usize,
     editing_field: usize,
+    save: LiveSave,
+}
+
+struct LiveSave {
+    task: String,
+    saved_task: String,
+    snapshot: String,
+    vector_field: usize,
+    id_field: usize,
+    done_field: usize,
+    title_field: usize,
+    next_id_field: usize,
+    version: u32,
+    key: String,
+    write: ResolvedCapability,
+}
+
+fn nominal_record(registry: &Registry<'_>, nominal: &str) -> Result<c::RecordId, String> {
+    let id = *registry.record_ids.get(nominal).ok_or(SOURCE)?;
+    if id.0 >= registry.program.records.len()
+        || registry
+            .record_ids
+            .values()
+            .filter(|other| **other == id)
+            .count()
+            != 1
+    {
+        return Err(SOURCE.into());
+    }
+    Ok(id)
 }
 
 /// The replay comes from checking the original functional Apply equation in
@@ -143,15 +177,118 @@ pub fn prepare(
     {
         return Err(SOURCE.into());
     }
+    let snapshot = live_snapshot::certify(&source, snapshot)?;
+    let roles = snapshot.roles();
+    if roles.model != model.id || roles.snapshot != sites.write.nominal {
+        return Err(SOURCE.into());
+    }
+    let name = |id| qualified(&record(id)?.item_meta).ok_or(SOURCE);
+    let save = LiveSave {
+        task: name(roles.task)?,
+        saved_task: name(roles.saved_task)?,
+        snapshot: name(roles.snapshot)?,
+        vector_field: roles.input.1,
+        id_field: roles.row_fields[0].field,
+        done_field: roles.row_fields[1].field,
+        title_field: roles.row_fields[2].field,
+        next_id_field: roles.next_id.field,
+        version: roles.version_value,
+        key: sites.key,
+        write: approved
+            .into_iter()
+            .find(|host| host.declaration == sites.write.host)
+            .ok_or(SOURCE)?,
+    };
     Ok(CheckedApply {
         app: witness.app,
         model: witness.model,
         model_field: sites.render_model.field,
         editing_field: sites.render_editing.field,
+        save,
     })
 }
 
 impl CheckedApply {
+    /// Lower the independently checked live snapshot against its authorized
+    /// structural write import. The pure snapshot remains available separately.
+    pub fn append_save_to(&self, registry: &mut Registry<'_>) -> Result<c::FunctionId, String> {
+        if registry.profile != c::PointerWidth::Bits64 {
+            return Err(SOURCE.into());
+        }
+        let save = &self.save;
+        let layout = snapshot::Layout {
+            model: nominal_record(registry, &self.model)?,
+            row: nominal_record(registry, &save.task)?,
+            saved_row: nominal_record(registry, &save.saved_task)?,
+            snapshot: nominal_record(registry, &save.snapshot)?,
+            vector_field: save.vector_field,
+            id_field: save.id_field,
+            done_field: save.done_field,
+            title_field: save.title_field,
+            next_id_field: save.next_id_field,
+        };
+        let expected = c::HostCapability {
+            name: save.write.symbol.clone(),
+            parameters: vec![c::Type::Str, c::Type::Record(layout.snapshot)],
+            result: c::Type::Unit,
+        };
+        let same_import = |binding: &&crate::compilation::HostMapping| {
+            (binding.specifier == save.write.target_module
+                && binding.exported_name == save.write.target_export)
+                || registry
+                    .capabilities
+                    .get(binding.capability.0)
+                    .is_some_and(|cap| cap.name == expected.name)
+        };
+        let mut bindings = registry.targets.owned_imports.iter().filter(same_import);
+        let binding = bindings.next().ok_or(SOURCE)?;
+        let cap = binding.capability;
+        if bindings.next().is_some()
+            || registry
+                .targets
+                .imports
+                .iter()
+                .chain(&registry.targets.wire_imports)
+                .any(|binding| same_import(&binding))
+            || registry
+                .targets
+                .wire_fields
+                .iter()
+                .any(|field| field.capability == cap)
+            || registry
+                .targets
+                .external
+                .as_ref()
+                .is_some_and(|abi| abi.effect(cap).is_some())
+            || binding.specifier != save.write.target_module
+            || binding.exported_name != save.write.target_export
+            || registry.capabilities.get(cap.0) != Some(&expected)
+        {
+            return Err(SOURCE.into());
+        }
+        let id = c::FunctionId(registry.program.functions.len());
+        let abi = registry
+            .targets
+            .external
+            .get_or_insert_with(|| c::ExternalAbi {
+                roots: vec![],
+                capabilities: vec![],
+            });
+        let body = snapshot::lower(
+            layout,
+            &save.key,
+            save.version,
+            cap,
+            &mut Effects {
+                function: id,
+                capabilities: &mut registry.capabilities,
+                abi,
+            },
+        );
+        registry.program.functions.push(body);
+        Ok(id)
+    }
+
     /// The compiler caller supplies the independently checked live save and
     /// renderer bodies, including the storage key and authorized hosts. The
     /// owned Aeneas versions cannot satisfy these external signatures.
@@ -165,22 +302,9 @@ impl CheckedApply {
         if registry.profile != c::PointerWidth::Bits64 || save == render {
             return Err(SOURCE.into());
         }
-        let record = |nominal: &str| {
-            let id = *registry.record_ids.get(nominal).ok_or(SOURCE)?;
-            if registry
-                .record_ids
-                .values()
-                .filter(|other| **other == id)
-                .count()
-                != 1
-            {
-                return Err(SOURCE);
-            }
-            Ok(id)
-        };
         let layout = ApplyLayout {
-            app: record(&self.app)?,
-            model: record(&self.model)?,
+            app: nominal_record(registry, &self.app)?,
+            model: nominal_record(registry, &self.model)?,
             model_field: self.model_field,
             editing_field: self.editing_field,
         };
@@ -271,6 +395,9 @@ mod tests {
         let records = std::collections::BTreeMap::from([
             (apply.app.clone(), app),
             (apply.model.clone(), model),
+            (apply.save.task.clone(), c::RecordId(2)),
+            (apply.save.saved_task.clone(), c::RecordId(3)),
+            (apply.save.snapshot.clone(), c::RecordId(4)),
         ]);
         let stub = |parameters| c::Function {
             parameters,
@@ -297,6 +424,9 @@ mod tests {
                         ],
                     },
                     c::RecordLayout { fields: vec![] },
+                    c::RecordLayout { fields: vec![] },
+                    c::RecordLayout { fields: vec![] },
+                    c::RecordLayout { fields: vec![] },
                 ],
                 enums: vec![],
             },
@@ -312,14 +442,39 @@ mod tests {
         assert!(apply.append_to(&mut registry, save, render).is_err());
         assert_eq!(registry.program.functions.len(), 2);
         assert!(registry.targets.external.is_none() && registry.capabilities.is_empty());
-        registry.program.functions[save.0] = stub(vec![layout.model_type()]);
+        use crate::compilation::HostMapping;
+        let host = &apply.save.write;
+        registry.capabilities.push(c::HostCapability {
+            name: host.symbol.clone(),
+            parameters: vec![c::Type::Str, c::Type::Record(c::RecordId(4))],
+            result: c::Type::Unit,
+        });
+        let mut mapping = HostMapping {
+            capability: c::HostCapabilityId(0),
+            specifier: host.target_module.clone(),
+            exported_name: "wrong_write".into(),
+        };
+        registry.targets.owned_imports.push(mapping);
+        assert!(apply.append_save_to(&mut registry).is_err());
+        assert_eq!(registry.program.functions.len(), 2);
+        assert!(registry.targets.external.is_none());
+        mapping = registry.targets.owned_imports.pop().unwrap();
+        mapping.exported_name = host.target_export.clone();
+        registry.targets.owned_imports.push(mapping);
+        let save = apply.append_save_to(&mut registry).unwrap();
+        assert_eq!(save, c::FunctionId(2));
+        assert_eq!(
+            registry.program.functions[save.0].parameters,
+            [layout.model_type()]
+        );
+        let before = registry.capabilities.len();
         let private = apply.append_to(&mut registry, save, render).unwrap();
-        assert_eq!(private, c::FunctionId(2));
+        assert_eq!(private, c::FunctionId(3));
         assert_eq!(
             registry.program.functions[private.0].parameters,
             [layout.app_type(), c::Type::Bool]
         );
-        assert_eq!(registry.capabilities.len(), 2);
+        assert_eq!(registry.capabilities.len(), before + 2);
         assert!(
             registry.declarations.is_empty() && registry.targets.external.unwrap().roots.is_empty()
         );

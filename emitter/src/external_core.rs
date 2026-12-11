@@ -4,12 +4,25 @@ use core_ir as c;
 mod apply;
 mod bool_map;
 mod dispatch;
+pub(crate) mod snapshot;
 pub(crate) use apply::{ApplyLayout, lower_live_apply};
 pub(crate) use bool_map::{BoolMapLayout, lower_conditional_bool_map};
 pub(crate) use dispatch::lower_dispatch;
 
 const RW: c::RecordAccess = c::RecordAccess::ReadWrite;
-const RO: c::RecordAccess = c::RecordAccess::ReadOnly;
+pub(crate) const RO: c::RecordAccess = c::RecordAccess::ReadOnly;
+
+pub(crate) const U32: c::Type = c::Type::UInt(c::UInt::U32);
+
+pub(crate) fn word(id: usize, value: u32) -> c::Instruction {
+    instruction(
+        id,
+        c::Operation::Literal(c::Value::UInt {
+            ty: c::UInt::U32,
+            value: value.into(),
+        }),
+    )
+}
 
 pub(crate) struct Effects<'a> {
     pub(crate) function: c::FunctionId,

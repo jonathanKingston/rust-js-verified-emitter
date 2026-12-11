@@ -1,7 +1,7 @@
 //! Lower the exact witnessed external collection loop as ordered Core effects.
 use super::Result;
 use crate::{
-    external_core::{self, DrainLayout, Effects, call, edge, host, instruction},
+    external_core::{self, DrainLayout, Effects, call, edge, host, instruction, word},
     scalar_core::{RecordContext, vectors::external_remove::Witness},
 };
 use core_ir as c;
@@ -26,22 +26,11 @@ mod snapshot;
 mod submit;
 mod view;
 
+pub(super) use crate::external_core::U32;
 pub(super) use event_source::check as check_event;
 
 const RW: c::RecordAccess = c::RecordAccess::ReadWrite;
 const RO: c::RecordAccess = c::RecordAccess::ReadOnly;
-
-pub(super) const U32: c::Type = c::Type::UInt(c::UInt::U32);
-
-fn word(id: usize, value: u32) -> c::Instruction {
-    instruction(
-        id,
-        c::Operation::Literal(c::Value::UInt {
-            ty: c::UInt::U32,
-            value: value.into(),
-        }),
-    )
-}
 
 fn text(id: usize, value: &str) -> c::Instruction {
     instruction(id, c::Operation::Literal(c::Value::Str(value.into())))
