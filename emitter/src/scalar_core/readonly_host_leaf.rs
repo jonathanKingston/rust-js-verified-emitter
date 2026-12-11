@@ -12,6 +12,9 @@ pub(crate) struct Leaf {
     pub(crate) receiver: l::Id,
     pub(crate) host: l::Id,
     pub(crate) arguments: Vec<Input>,
+    /// Wrapper signature slot whose caller must supply a proven static string.
+    /// The approved host still sees the ordinary readonly text argument.
+    pub(crate) static_text_argument: Option<usize>,
     pub(crate) result: Output,
 }
 
@@ -41,6 +44,7 @@ enum Base {
 enum Region {
     Free(u64),
     Body(u64),
+    Static,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -58,6 +62,8 @@ fn shape(ty: &l::Type) -> Result<Type> {
             (region == &json!({"Body":index})).then_some(Region::Body(index))
         } else if let Some(index) = region["Var"]["Free"].as_u64() {
             (region == &json!({"Var":{"Free":index}})).then_some(Region::Free(index))
+        } else if region == "Static" && matches!(base, Base::Str(_)) {
+            Some(Region::Static)
         } else {
             None
         };
@@ -358,6 +364,8 @@ pub(crate) fn check(
         }
     }
     let mut next_region = 0;
+    let mut has_text = false;
+    let mut static_text_argument = None;
     if head.inputs.len() != locals.arguments {
         return Err("readonly leaf argument inventory mismatch".into());
     }
@@ -374,14 +382,23 @@ pub(crate) fn check(
                 next_region += 1;
                 ordered && base == actual && (index == 0 || matches!(base, Base::Str(_)))
             }
+            (
+                Type::Shared(Base::Str(expected), Region::Static),
+                Some(Type::Shared(Base::Str(actual), Region::Body(_))),
+            ) if index > 0 && expected == actual => {
+                static_text_argument = Some(index);
+                true
+            }
             _ => false,
         };
         if !matches {
             return Err("readonly leaf source argument or region mismatch".into());
         }
-    }
-    if next_region > 2 {
-        return Err("readonly leaf allows at most one shared string argument".into());
+        if matches!(declared, Type::Shared(Base::Str(_), _))
+            && std::mem::replace(&mut has_text, true)
+        {
+            return Err("readonly leaf allows at most one shared string argument".into());
+        }
     }
     check_binders(declaration, next_region as usize)?;
     let result = shape(head.output.get())?;
@@ -576,6 +593,7 @@ pub(crate) fn check(
         receiver,
         host,
         arguments,
+        static_text_argument,
         result: result_witness,
     })
 }
