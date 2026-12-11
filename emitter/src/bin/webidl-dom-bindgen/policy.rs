@@ -19,10 +19,11 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         "querySelector",
         Method,
         Overrides {
-            rust_name: Some("query_in"),
+            rust_name: Some("query_selector"),
             abi_name: Some("dom_query"),
-            extra_wrapper: Some(("query", Scope::DefaultRoot)),
+            extra_wrapper: Some(("query_selector", Scope::DefaultRoot)),
             argument_names: &["selector"],
+            throws: true,
             ..DEFAULT
         },
     )?;
@@ -31,9 +32,11 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         "createElement",
         Method,
         Overrides {
-            rust_name: Some("create"),
+            rust_name: Some("create_element"),
+            abi_name: Some("dom_create"),
             argument_names: &["tag"],
             arity: Some(1),
+            throws: true,
             ..DEFAULT
         },
     )?;
@@ -43,6 +46,7 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         Method,
         Overrides {
             argument_names: &["selector"],
+            throws: true,
             ..DEFAULT
         },
     )?;
@@ -52,7 +56,7 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         "innerHTML",
         Write,
         Overrides {
-            rust_name: Some("set_markup"),
+            rust_name: Some("set_inner_html"),
             abi_name: Some("dom_html"),
             argument_names: &["html"],
             argument_types: &[(0, Rust::StaticStr)],
@@ -64,7 +68,7 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         "textContent",
         Write,
         Overrides {
-            rust_name: Some("set_text"),
+            rust_name: Some("set_text_content"),
             abi_name: Some("dom_text"),
             argument_names: &["text"],
             argument_types: &[(0, Rust::Str)],
@@ -91,10 +95,13 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         "append",
         Method,
         Overrides {
+            rust_name: Some("append_with_node_1"),
+            abi_name: Some("dom_append"),
             receiver_name: Some("parent"),
             argument_names: &["child"],
             argument_types: &[(0, Rust::ElementRef)],
             arity: Some(1),
+            throws: true,
             ..DEFAULT
         },
     )?;
@@ -107,6 +114,7 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
             argument_names: &["child", "next"],
             argument_types: &[(0, Rust::ElementRef), (1, Rust::ElementRef)],
             result: ResultPolicy::IgnoreNode,
+            throws: true,
             ..DEFAULT
         },
     )?;
@@ -164,6 +172,7 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
             argument_names: &["child"],
             argument_types: &[(0, Rust::ElementRef)],
             result: ResultPolicy::IgnoreNode,
+            throws: true,
             ..DEFAULT
         },
     )?;
@@ -198,7 +207,6 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         "remove",
         Method,
         Overrides {
-            rust_name: Some("remove_node"),
             abi_name: Some("dom_remove"),
             ..DEFAULT
         },
@@ -211,6 +219,7 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
             abi_name: Some("dom_attribute"),
             argument_names: &["name"],
             argument_types: &[(1, Rust::Str)],
+            throws: true,
             ..DEFAULT
         },
     )?;
@@ -246,6 +255,116 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         },
     )?;
     select(
+        Direct(Element),
+        "getAttribute",
+        Method,
+        Overrides {
+            argument_names: &["name"],
+            ..DEFAULT
+        },
+    )?;
+    for (member, abi_name, throws) in [
+        ("hasAttribute", "dom_has_attribute", false),
+        ("removeAttribute", "dom_remove_attribute", true),
+        ("toggleAttribute", "dom_toggle_attribute", true),
+    ] {
+        select(
+            Direct(Element),
+            member,
+            Method,
+            Overrides {
+                abi_name: Some(abi_name),
+                argument_names: &["name"],
+                arity: Some(1),
+                throws,
+                ..DEFAULT
+            },
+        )?;
+    }
+    select(
+        Direct(Element),
+        "toggleAttribute",
+        Method,
+        Overrides {
+            rust_name: Some("toggle_attribute_with_force"),
+            abi_name: Some("dom_toggle_attribute_with_force"),
+            argument_names: &["name", "force"],
+            arity: Some(2),
+            throws: true,
+            ..DEFAULT
+        },
+    )?;
+
+    select(Direct(Element), "tagName", Read, DEFAULT)?;
+    select(Direct(Element), "className", Property, DEFAULT)?;
+    select(
+        Direct(Element),
+        "matches",
+        Method,
+        Overrides {
+            argument_names: &["selector"],
+            throws: true,
+            ..DEFAULT
+        },
+    )?;
+    select(
+        Direct(Element),
+        "contains",
+        Method,
+        Overrides {
+            argument_names: &["other"],
+            argument_types: &[(0, Rust::ElementRef)],
+            ..DEFAULT
+        },
+    )?;
+
+    // Element.classList hands Rust a DomTokenList handle, as in web-sys.
+    select(
+        Direct(Element),
+        "classList",
+        Read,
+        Overrides {
+            abi_name: Some("dom_class_list"),
+            ..DEFAULT
+        },
+    )?;
+    const TOKEN: &[&str] = &["token"];
+    const TOKEN_FORCE: &[&str] = &["token", "force"];
+    for (member, rust_name, abi_name, argument_names, throws) in [
+        ("add", "add_1", "dom_token_list_add", TOKEN, true),
+        ("remove", "remove_1", "dom_token_list_remove", TOKEN, true),
+        ("toggle", "toggle", "dom_token_list_toggle", TOKEN, true),
+        (
+            "toggle",
+            "toggle_with_force",
+            "dom_token_list_toggle_with_force",
+            TOKEN_FORCE,
+            true,
+        ),
+        (
+            "contains",
+            "contains",
+            "dom_token_list_contains",
+            TOKEN,
+            false,
+        ),
+    ] {
+        select(
+            Direct(TokenList),
+            member,
+            Method,
+            Overrides {
+                rust_name: Some(rust_name),
+                abi_name: Some(abi_name),
+                argument_names,
+                arity: Some(argument_names.len()),
+                throws,
+                ..DEFAULT
+            },
+        )?;
+    }
+
+    select(
         Direct(Html),
         "hidden",
         Write,
@@ -263,12 +382,44 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         Method,
         Overrides {
             arity: Some(0),
+            throws: true,
             ..DEFAULT
         },
     )?;
     select(KeyboardEvent, "key", Read, DEFAULT)?;
     select(Event, "preventDefault", Method, DEFAULT)?;
-    select(WindowLocation, "hash", Read, DEFAULT)?;
+    select(Event, "stopPropagation", Method, DEFAULT)?;
+    // `type` is a Rust keyword, so the wrapper is `type_` as in web-sys.
+    select(
+        Event,
+        "type",
+        Read,
+        Overrides {
+            rust_name: Some("type_"),
+            abi_name: Some("dom_event_type"),
+            ..DEFAULT
+        },
+    )?;
+    for member in ["target", "currentTarget"] {
+        select(
+            Event,
+            member,
+            Read,
+            Overrides {
+                result: ResultPolicy::ElementTarget,
+                ..DEFAULT
+            },
+        )?;
+    }
+    select(
+        WindowLocation,
+        "hash",
+        Read,
+        Overrides {
+            throws: true,
+            ..DEFAULT
+        },
+    )?;
 
     bindings.push(Binding::new(
         "text_eq",

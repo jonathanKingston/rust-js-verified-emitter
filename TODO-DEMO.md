@@ -60,8 +60,26 @@ The build derives 25 entries in the `js-dom` binding table from selected Web IDL
 members and adds a Rust text equality helper. The resolver reads
 `dom.idl`, `html.idl` and `uievents.idl` from `@webref/idl@3.86.0` and finds
 members on base interfaces, partial declarations and included mixins. The
-same table drives all 32 foreign declarations, the public Rust wrappers and Oxc
+same table drives all 52 foreign declarations, the public Rust wrappers and Oxc
 dispatch. The build compares the generated ABI with the Lean host contract.
+
+The build also compares each generated wrapper with web-sys 0.3.107 (pinned in
+`tools/websys-parity`, read but never built). For the same Web IDL member,
+the Rust name must exist on the receiver's web-sys interface chain, the
+wrapper returns `Result` exactly when web-sys catches exceptions, and it
+returns `Option` exactly when web-sys does. Known differences are listed in
+`tools/websys_parity_gaps.json`; a new difference or a gap that has been fixed
+both fail the build, so the list only shrinks.
+
+Members that web-sys binds with `catch` return `Result<T, DomError>`, where
+`DomError { name }` carries the DOMException name (for example `SyntaxError`
+for a bad selector). The host runs the native call through `attempt`, which
+returns `{ ok }` on success and `{ err: { name } }` for a DOMException. Any
+other error, such as a stale or wrong-kind handle, still propagates. The Lean
+contract checks this as `Shape.result`, with exactly one `ok` or `err` field,
+and the emitter lowers owned `Result<T, E>` values (construction, `match` and
+payload projection) to the same objects, with the host contract
+`result(T,{name:text})`.
 
 Weedle2 5.0.0 needs two compatibility edits to the parser input. Standalone
 `[Exposed=*]` lines are skipped, and the unrelated floating-point
@@ -73,10 +91,11 @@ types, and accessors from the resolved member. For example, `Element?` gives
 `Option<Element>`, and each writable input property (`checked` or `value`)
 generates a getter and a setter. Compatibility overrides in
 [`policy.rs`](emitter/src/bin/webidl-dom-bindgen/policy.rs) preserve existing Rust
-and ABI names and narrow the native signatures. For example, `set_text(&str)`
-accepts a string for nullable `textContent`, variadic `append` takes one
-`&Element`, and `insert_before` requires a reference element and discards the
-returned node. The policy also defines numeric `data-id` conversion and the
+and ABI names, use web-sys names where the default differs, and narrow the
+native signatures. For example, `set_text_content(&str)` accepts a string for
+nullable `textContent`, variadic `append` becomes `append_with_node_1(&Element)`,
+and `insert_before` requires a reference element and discards the returned
+node. The policy also defines numeric `data-id` conversion and the
 cross-realm event adapters.
 
 Listener generation resolves the `EventTarget.addEventListener` and
@@ -123,6 +142,17 @@ recovers missing state for a malformed snapshot. See
 The suite rejects altered host signatures, invalid JS argument and result types,
 stale or wrong-kind DOM handles, and using an event as an element in Rust.
 Chromium exercises the app's behavior, persistence failures and listener removal.
+
+Lean also proves model invariants over the Aeneas translation of
+`src/todo.rs` in `proof/TodoInvariants.lean`. A model is valid when its task
+IDs are positive, strictly increasing and below `next_id`. A new model is
+valid, `dispatch` (add, toggle, remove, set filter), `edit`, `set_all` and
+`clear_completed` preserve validity, and `restore` returns a valid model for
+any snapshot. So task IDs stay unique and are never reused. The string
+functions stay opaque in `proof/TodoFunsExternal.lean`, so the results hold
+for any `trim` or `is_empty`; the build checks that file declares exactly the
+externals Aeneas leaves open. These are partial-correctness results about the
+Rust model; they do not cover the emitted JavaScript or the DOM layer.
 
 These checks are checked in as `tools/todo.mjs`, `tools/todo_sequences.mjs` and
 `browser/todo/test.html`, and run through `tools/verify.py` in the main CI gate.
