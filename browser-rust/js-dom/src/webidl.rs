@@ -70,6 +70,9 @@ unsafe extern "Rust" {
     safe fn dom_select(node: u32);
     safe fn dom_focus(node: u32) -> Result<(), DomError>;
     safe fn dom_blur(node: u32) -> Result<(), DomError>;
+    safe fn dom_scroll_into_view(node: u32);
+    safe fn dom_scroll_into_view_with_bool(node: u32, arg: bool);
+    safe fn dom_scroll_into_view_with_options(node: u32, arg_behavior: u32, arg_block: u32, arg_inline: u32, arg_container: u32);
     safe fn dom_scroll_top(node: u32) -> i32;
     safe fn dom_set_scroll_top(node: u32, value: i32);
     safe fn dom_scroll_left(node: u32) -> i32;
@@ -116,14 +119,31 @@ unsafe extern "Rust" {
     safe fn dom_target(event: u32) -> u32;
     safe fn dom_current_target(event: u32) -> u32;
     safe fn dom_hash() -> Result<String, DomError>;
+    safe fn dom_mouse_screen_x(event: u32) -> i32;
+    safe fn dom_mouse_screen_y(event: u32) -> i32;
+    safe fn dom_mouse_client_x(event: u32) -> i32;
+    safe fn dom_mouse_client_y(event: u32) -> i32;
+    safe fn dom_mouse_x(event: u32) -> i32;
+    safe fn dom_mouse_y(event: u32) -> i32;
+    safe fn dom_mouse_page_x(event: u32) -> i32;
+    safe fn dom_mouse_page_y(event: u32) -> i32;
+    safe fn dom_mouse_offset_x(event: u32) -> i32;
+    safe fn dom_mouse_offset_y(event: u32) -> i32;
+    safe fn dom_mouse_ctrl_key(event: u32) -> bool;
+    safe fn dom_mouse_shift_key(event: u32) -> bool;
+    safe fn dom_mouse_alt_key(event: u32) -> bool;
+    safe fn dom_mouse_meta_key(event: u32) -> bool;
     safe fn dom_local_storage() -> Result<u32, DomError>;
     safe fn dom_storage_get_item(storage: u32, key: &str) -> Result<Option<String>, DomError>;
     safe fn dom_storage_set_item(storage: u32, key: &str, value: &str) -> Result<(), DomError>;
     safe fn dom_storage_remove_item(storage: u32, key: &str) -> Result<(), DomError>;
     safe fn dom_keyboard_event(event: u32) -> u32;
+    safe fn dom_mouse_event(event: u32) -> u32;
     safe fn dom_text_eq(left: &str, right: &str) -> bool;
     safe fn dom_add_event_listener(node: u32, type_: &str, listener: u32) -> Result<(), DomError>;
+    safe fn dom_add_event_listener_with_options(node: u32, type_: &str, listener: u32, options_capture: u32, options_once: u32, options_passive: u32) -> Result<(), DomError>;
     safe fn dom_remove_event_listener(node: u32, type_: &str, listener: u32) -> Result<(), DomError>;
+    safe fn dom_remove_event_listener_with_options(node: u32, type_: &str, listener: u32, options_capture: u32) -> Result<(), DomError>;
     safe fn dom_set_timeout(handler: u32, timeout: u32) -> Result<u32, DomError>;
     safe fn dom_clear_timeout(handle: u32);
     safe fn dom_request_animation_frame(callback: u32) -> Result<u32, DomError>;
@@ -401,6 +421,18 @@ impl Element {
         dom_blur(self.raw)
     }
 
+    pub fn scroll_into_view(&self) {
+        dom_scroll_into_view(self.raw);
+    }
+
+    pub fn scroll_into_view_with_bool(&self, arg: bool) {
+        dom_scroll_into_view_with_bool(self.raw, arg);
+    }
+
+    pub fn scroll_into_view_with_scroll_into_view_options(&self, arg: &ScrollIntoViewOptions) {
+        dom_scroll_into_view_with_options(self.raw, arg.behavior, arg.block, arg.inline, arg.container);
+    }
+
     pub fn scroll_top(&self) -> i32 {
         dom_scroll_top(self.raw)
     }
@@ -469,8 +501,16 @@ impl Element {
         dom_add_event_listener(self.raw, type_, listener.raw)
     }
 
+    pub fn add_event_listener_with_callback_and_add_event_listener_options(&self, type_: &str, listener: &Function, options: &AddEventListenerOptions) -> Result<(), DomError> {
+        dom_add_event_listener_with_options(self.raw, type_, listener.raw, options.capture, options.once, options.passive)
+    }
+
     pub fn remove_event_listener_with_callback(&self, type_: &str, listener: &Function) -> Result<(), DomError> {
         dom_remove_event_listener(self.raw, type_, listener.raw)
+    }
+
+    pub fn remove_event_listener_with_callback_and_event_listener_options(&self, type_: &str, listener: &Function, options: &EventListenerOptions) -> Result<(), DomError> {
+        dom_remove_event_listener_with_options(self.raw, type_, listener.raw, options.capture)
     }
 }
 
@@ -521,6 +561,10 @@ impl Event {
     pub fn dyn_ref_keyboard_event(&self) -> Option<KeyboardEvent> {
         optional_keyboard_event(dom_keyboard_event(self.raw))
     }
+
+    pub fn dyn_ref_mouse_event(&self) -> Option<MouseEvent> {
+        optional_mouse_event(dom_mouse_event(self.raw))
+    }
 }
 
 impl Window {
@@ -528,8 +572,16 @@ impl Window {
         dom_add_event_listener(self.raw, type_, listener.raw)
     }
 
+    pub fn add_event_listener_with_callback_and_add_event_listener_options(&self, type_: &str, listener: &Function, options: &AddEventListenerOptions) -> Result<(), DomError> {
+        dom_add_event_listener_with_options(self.raw, type_, listener.raw, options.capture, options.once, options.passive)
+    }
+
     pub fn remove_event_listener_with_callback(&self, type_: &str, listener: &Function) -> Result<(), DomError> {
         dom_remove_event_listener(self.raw, type_, listener.raw)
+    }
+
+    pub fn remove_event_listener_with_callback_and_event_listener_options(&self, type_: &str, listener: &Function, options: &EventListenerOptions) -> Result<(), DomError> {
+        dom_remove_event_listener_with_options(self.raw, type_, listener.raw, options.capture)
     }
 
     pub fn set_timeout_with_callback_and_timeout_and_arguments_0(&self, handler: &Function, timeout: u32) -> Result<u32, DomError> {
@@ -580,6 +632,64 @@ impl KeyboardEvent {
 
     pub fn meta_key(&self) -> bool {
         dom_meta_key(self.raw)
+    }
+}
+
+impl MouseEvent {
+    pub fn screen_x(&self) -> i32 {
+        dom_mouse_screen_x(self.raw)
+    }
+
+    pub fn screen_y(&self) -> i32 {
+        dom_mouse_screen_y(self.raw)
+    }
+
+    pub fn client_x(&self) -> i32 {
+        dom_mouse_client_x(self.raw)
+    }
+
+    pub fn client_y(&self) -> i32 {
+        dom_mouse_client_y(self.raw)
+    }
+
+    pub fn x(&self) -> i32 {
+        dom_mouse_x(self.raw)
+    }
+
+    pub fn y(&self) -> i32 {
+        dom_mouse_y(self.raw)
+    }
+
+    pub fn page_x(&self) -> i32 {
+        dom_mouse_page_x(self.raw)
+    }
+
+    pub fn page_y(&self) -> i32 {
+        dom_mouse_page_y(self.raw)
+    }
+
+    pub fn offset_x(&self) -> i32 {
+        dom_mouse_offset_x(self.raw)
+    }
+
+    pub fn offset_y(&self) -> i32 {
+        dom_mouse_offset_y(self.raw)
+    }
+
+    pub fn ctrl_key(&self) -> bool {
+        dom_mouse_ctrl_key(self.raw)
+    }
+
+    pub fn shift_key(&self) -> bool {
+        dom_mouse_shift_key(self.raw)
+    }
+
+    pub fn alt_key(&self) -> bool {
+        dom_mouse_alt_key(self.raw)
+    }
+
+    pub fn meta_key(&self) -> bool {
+        dom_mouse_meta_key(self.raw)
     }
 }
 
@@ -707,4 +817,101 @@ impl DomRect {
     pub fn left(&self) -> f64 {
         dom_rect_left(self.raw)
     }
+}
+
+/// The Web IDL `EventListenerOptions` dictionary. Members left unset take the browser default.
+pub struct EventListenerOptions {
+    capture: u32,
+}
+
+impl EventListenerOptions {
+    #[allow(clippy::new_without_default, reason = "trait implementations are outside the emitter subset")]
+    pub fn new() -> Self {
+        Self { capture: 0 }
+    }
+
+    pub fn set_capture(&mut self, val: bool) {
+        self.capture = if val { 2 } else { 1 };
+    }
+}
+
+/// The Web IDL `AddEventListenerOptions` dictionary. Members left unset take the browser default.
+pub struct AddEventListenerOptions {
+    capture: u32,
+    once: u32,
+    passive: u32,
+}
+
+impl AddEventListenerOptions {
+    #[allow(clippy::new_without_default, reason = "trait implementations are outside the emitter subset")]
+    pub fn new() -> Self {
+        Self { capture: 0, once: 0, passive: 0 }
+    }
+
+    pub fn set_capture(&mut self, val: bool) {
+        self.capture = if val { 2 } else { 1 };
+    }
+
+    pub fn set_once(&mut self, val: bool) {
+        self.once = if val { 2 } else { 1 };
+    }
+
+    pub fn set_passive(&mut self, val: bool) {
+        self.passive = if val { 2 } else { 1 };
+    }
+}
+
+/// The Web IDL `ScrollIntoViewOptions` dictionary. Members left unset take the browser default.
+pub struct ScrollIntoViewOptions {
+    behavior: u32,
+    block: u32,
+    inline: u32,
+    container: u32,
+}
+
+impl ScrollIntoViewOptions {
+    #[allow(clippy::new_without_default, reason = "trait implementations are outside the emitter subset")]
+    pub fn new() -> Self {
+        Self { behavior: 0, block: 0, inline: 0, container: 0 }
+    }
+
+    pub fn set_behavior(&mut self, val: ScrollBehavior) {
+        self.behavior = val as u32;
+    }
+
+    pub fn set_block(&mut self, val: ScrollLogicalPosition) {
+        self.block = val as u32;
+    }
+
+    pub fn set_inline(&mut self, val: ScrollLogicalPosition) {
+        self.inline = val as u32;
+    }
+
+    pub fn set_container(&mut self, val: ScrollIntoViewContainer) {
+        self.container = val as u32;
+    }
+}
+
+/// The Web IDL `ScrollBehavior` enum.
+#[repr(u32)]
+pub enum ScrollBehavior {
+    Auto = 1,
+    Instant = 2,
+    Smooth = 3,
+}
+
+/// The Web IDL `ScrollIntoViewContainer` enum.
+#[repr(u32)]
+pub enum ScrollIntoViewContainer {
+    All = 1,
+    Nearest = 2,
+}
+
+/// The Web IDL `ScrollLogicalPosition` enum.
+#[repr(u32)]
+pub enum ScrollLogicalPosition {
+    Start = 1,
+    Center = 2,
+    End = 3,
+    Nearest = 4,
 }

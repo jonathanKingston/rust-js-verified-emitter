@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, error::Error};
 
 use crate::{
     bindings::{Arg, Binding, HEADER, Plan, Receiver, ResultPolicy, Rust},
+    dictionary::{self, Spec},
     idl::{Idl, Signature, Value},
 };
 
@@ -33,6 +34,7 @@ const CAPABILITIES: &[&str] = &[
     "attempt",
     "eventClosest",
     "keyboardRead",
+    "mouseRead",
     "eventCast",
     "eventRead",
     "eventElement",
@@ -41,6 +43,7 @@ const CAPABILITIES: &[&str] = &[
     "unlisten",
     "schedule",
     "cancel",
+    "dictionary",
 ];
 
 type Capabilities = BTreeMap<&'static str, Symbol>;
@@ -60,12 +63,24 @@ pub fn generate(idl: &Idl<'_>, bindings: &[Binding]) -> Result<String, Box<dyn E
     }
     for binding in bindings {
         let function = module.symbol(&binding.symbol)?;
-        let params = binding
-            .params
-            .iter()
-            .map(|(name, _)| module.symbol(name))
-            .collect::<Result<Vec<_>, _>>()?;
-        let operation = lower(idl, binding, &params, &caps)
+        // One symbol per ABI parameter, grouped by Rust parameter: a
+        // dictionary has one per member.
+        let mut groups = Vec::new();
+        let mut abi = binding.abi_params().into_iter();
+        for (_, ty) in &binding.params {
+            let width = match ty {
+                Rust::Dictionary(spec) => spec.members.len(),
+                _ => 1,
+            };
+            let group = abi
+                .by_ref()
+                .take(width)
+                .map(|(name, _)| module.symbol(&name))
+                .collect::<Result<Vec<_>, _>>()?;
+            groups.push(group);
+        }
+        let params: Vec<_> = groups.iter().flatten().cloned().collect();
+        let operation = lower(idl, binding, &groups, &caps)
             .map_err(|error| format!("{}: {error}", binding.symbol))?;
         let statement = if binding.result == Rust::Unit && !binding.throws {
             Stmt::expression(operation)
@@ -104,15 +119,35 @@ fn receiver(kind: Receiver, params: &[Symbol], caps: &Capabilities) -> Expr {
     call(caps, name, vec![Expr::local(&params[0])])
 }
 
-fn argument(arg: Arg, binding: &Binding, params: &[Symbol], caps: &Capabilities) -> Expr {
-    match arg {
-        Arg::Forward(i) if binding.params[i].1 == Rust::ElementRef => {
-            call(caps, "element", vec![Expr::local(&params[i])])
-        }
-        Arg::Forward(i) => Expr::local(&params[i]),
-        Arg::Stringify(i) => call(caps, "stringify", vec![Expr::local(&params[i])]),
+fn argument(
+    idl: &Idl<'_>,
+    arg: Arg,
+    binding: &Binding,
+    groups: &[Vec<Symbol>],
+    caps: &Capabilities,
+) -> Result<Expr, String> {
+    Ok(match arg {
+        Arg::Forward(i) => match binding.params[i].1 {
+            Rust::ElementRef => call(caps, "element", vec![Expr::local(&groups[i][0])]),
+            Rust::Dictionary(spec) => dictionary_value(idl, spec, &groups[i], caps)?,
+            _ => Expr::local(&groups[i][0]),
+        },
+        Arg::Stringify(i) => call(caps, "stringify", vec![Expr::local(&groups[i][0])]),
         Arg::Literal(text) => Expr::string(text),
-    }
+    })
+}
+
+/// Build the native dictionary from its member codes at the call.
+fn dictionary_value(
+    idl: &Idl<'_>,
+    spec: &'static Spec,
+    members: &[Symbol],
+    caps: &Capabilities,
+) -> Result<Expr, String> {
+    let resolved = dictionary::resolve(idl, spec)?;
+    let mut arguments = vec![Expr::string(resolved.runtime_spec())];
+    arguments.extend(members.iter().map(Expr::local));
+    Ok(call(caps, "dictionary", arguments))
 }
 
 fn argument_type(arg: Arg, binding: &Binding) -> Result<Value<'static>, String> {
@@ -124,6 +159,7 @@ fn argument_type(arg: Arg, binding: &Binding) -> Result<Value<'static>, String> 
             Rust::F64 => Ok(Value::UnrestrictedDouble),
             Rust::U32 => Ok(Value::UnsignedLong),
             Rust::ElementRef => Ok(Value::Object("Node")),
+            Rust::Dictionary(spec) => Ok(Value::Object(spec.name)),
             _ => Err("argument needs an explicit native projection".into()),
         },
         Arg::Stringify(i) if binding.params[i].1 == Rust::U32 => Ok(Value::Text),
@@ -135,9 +171,11 @@ fn argument_type(arg: Arg, binding: &Binding) -> Result<Value<'static>, String> 
 fn lower(
     idl: &Idl<'_>,
     binding: &Binding,
-    params: &[Symbol],
+    groups: &[Vec<Symbol>],
     caps: &Capabilities,
 ) -> Result<Expr, String> {
+    let params: Vec<_> = groups.iter().map(|group| group[0].clone()).collect();
+    let params = params.as_slice();
     let local = |i: usize| Expr::local(&params[i]);
     let native = match binding.plan {
         Plan::Method(kind, name, arguments, policy) => {
@@ -149,6 +187,12 @@ fn lower(
             let output = match policy {
                 ResultPolicy::Native => result_type(binding.result)?,
                 ResultPolicy::IgnoreNode => Value::Object("Node"),
+                ResultPolicy::Discard => match idl.member(kind.interface(), name)?.signature {
+                    Signature::Method { output, .. } => output,
+                    Signature::Attribute { .. } => {
+                        return Err("only operations can discard their result".into());
+                    }
+                },
                 ResultPolicy::NumericId => optional(Value::Text),
                 ResultPolicy::ElementNode => optional(Value::Object("Node")),
                 ResultPolicy::ElementTarget | ResultPolicy::Int32 | ResultPolicy::Nullable => {
@@ -163,7 +207,9 @@ fn lower(
                 method(idl, Receiver::Document.interface(), name, &inputs, &output)?;
             }
             let mut arguments = vec![receiver(kind, params, caps), Expr::string(member)];
-            arguments.extend(args.iter().map(|&arg| argument(arg, binding, params, caps)));
+            for &arg in &args {
+                arguments.push(argument(idl, arg, binding, groups, caps)?);
+            }
             let lifted = match policy {
                 ResultPolicy::Native
                 | ResultPolicy::ElementTarget
@@ -171,6 +217,7 @@ fn lower(
                 | ResultPolicy::Nullable => lifter(binding.result),
                 // A throwing call still returns `{ ok }`, so drop the node there.
                 ResultPolicy::IgnoreNode => binding.throws.then_some("ignore"),
+                ResultPolicy::Discard => Some("ignore"),
                 ResultPolicy::NumericId => Some("number"),
                 ResultPolicy::BoolUnion => unreachable!("rejected above"),
                 ResultPolicy::ElementNode => Some("putElement"),
@@ -232,7 +279,7 @@ fn lower(
                 vec![
                     receiver(kind, params, caps),
                     Expr::string(member),
-                    argument(*source, binding, params, caps),
+                    argument(idl, *source, binding, groups, caps)?,
                 ],
                 None,
             )
@@ -263,7 +310,12 @@ fn lower(
             )
         }
         Plan::EventCast(interface) => {
-            if binding.result != Rust::MaybeKeyboardEvent || binding.throws {
+            let handle = match interface {
+                "KeyboardEvent" => Rust::MaybeKeyboardEvent,
+                "MouseEvent" => Rust::MaybeMouseEvent,
+                _ => return Err(format!("{interface} has no js-dom handle type")),
+            };
+            if binding.result != handle || binding.throws {
                 return Err("event casts return an optional event handle".into());
             }
             call(caps, "eventCast", vec![local(0), Expr::string(interface)])
@@ -276,6 +328,28 @@ fn lower(
                 "keyboardRead",
                 vec![local(0), Expr::string(member)],
                 None,
+            )
+        }
+        Plan::MouseRead(name, truncate) => {
+            if truncate && binding.result != Rust::I32 {
+                return Err("a truncated mouse read projects only to i32".into());
+            }
+            let expected = if truncate {
+                Value::UnrestrictedDouble
+            } else {
+                result_type(binding.result)?
+            };
+            // Browsers that ship fractional pointer coordinates return them
+            // even where the IDL says `long`, so every i32 read is truncated
+            // as a Wasm i32 import would be.
+            let lift = (binding.result == Rust::I32).then_some("int32");
+            let member = read(idl, "MouseEvent", name, &expected)?;
+            emit(
+                caps,
+                binding,
+                "mouseRead",
+                vec![local(0), Expr::string(member)],
+                lift,
             )
         }
         Plan::EventMethod(name) => {
@@ -331,34 +405,20 @@ fn lower(
             return Err("this js-dom helper cannot report DOM exceptions".into());
         }
         Plan::Listen { add, remove } => {
-            let [_, _, _] = params else {
-                return Err("listeners take a target, an event type and a callback".into());
-            };
-            emit(
-                caps,
-                binding,
-                "listen",
-                vec![
-                    local(0),
-                    local(1),
-                    local(2),
-                    Expr::string(add),
-                    Expr::string(remove),
-                ],
-                None,
-            )
+            let mut arguments = vec![
+                local(0),
+                local(1),
+                local(2),
+                Expr::string(add),
+                Expr::string(remove),
+            ];
+            arguments.extend(listener_options(idl, binding, groups, caps)?);
+            emit(caps, binding, "listen", arguments, None)
         }
         Plan::Unlisten { remove } => {
-            let [_, _, _] = params else {
-                return Err("listeners take a target, an event type and a callback".into());
-            };
-            emit(
-                caps,
-                binding,
-                "unlisten",
-                vec![local(0), local(1), local(2), Expr::string(remove)],
-                None,
-            )
+            let mut arguments = vec![local(0), local(1), local(2), Expr::string(remove)];
+            arguments.extend(listener_options(idl, binding, groups, caps)?);
+            emit(caps, binding, "unlisten", arguments, None)
         }
         Plan::Schedule {
             set,
@@ -384,6 +444,23 @@ fn lower(
         Plan::TextEq => Expr::binary(Binary::Equal, local(0), local(1)),
     };
     Ok(native)
+}
+
+/// A listener call is `(target, type, callback)`, optionally followed by an
+/// options dictionary, which must be a member argument of the native method.
+fn listener_options(
+    idl: &Idl<'_>,
+    binding: &Binding,
+    groups: &[Vec<Symbol>],
+    caps: &Capabilities,
+) -> Result<Option<Expr>, String> {
+    match binding.params.as_slice() {
+        [_, _, (_, Rust::FunctionRef)] => Ok(None),
+        [_, _, (_, Rust::FunctionRef), (_, Rust::Dictionary(spec))] => {
+            Ok(Some(dictionary_value(idl, spec, &groups[3], caps)?))
+        }
+        _ => Err("listeners take a target, an event type, a callback and maybe options".into()),
+    }
 }
 
 fn optional(value: Value<'static>) -> Value<'static> {

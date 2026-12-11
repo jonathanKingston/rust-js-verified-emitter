@@ -1,9 +1,29 @@
 //! Select the current js-dom surface and preserve its Rust API and host ABI.
 use crate::{
     bindings::{Arg::*, Binding, Plan, Receiver::*, ResultPolicy, Rust, Scope},
+    dictionary::Spec,
     idl::Idl,
     table::{self, Access::*, ArgumentAdapter, Overrides, Target::*},
 };
+
+pub const EVENT_LISTENER_OPTIONS: Spec = Spec {
+    name: "EventListenerOptions",
+    members: &["capture"],
+};
+/// `signal` needs an `AbortSignal` handle, which js-dom does not have yet.
+pub const ADD_EVENT_LISTENER_OPTIONS: Spec = Spec {
+    name: "AddEventListenerOptions",
+    members: &["capture", "once", "passive"],
+};
+pub const SCROLL_INTO_VIEW_OPTIONS: Spec = Spec {
+    name: "ScrollIntoViewOptions",
+    members: &["behavior", "block", "inline", "container"],
+};
+pub const DICTIONARIES: [&Spec; 3] = [
+    &EVENT_LISTENER_OPTIONS,
+    &ADD_EVENT_LISTENER_OPTIONS,
+    &SCROLL_INTO_VIEW_OPTIONS,
+];
 
 pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
     const DEFAULT: Overrides = Overrides::NONE;
@@ -573,6 +593,36 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
             },
         )?;
     }
+    // CSSOM View now returns a promise, which web-sys's `()` drops.
+    for (rust_name, abi_name, arity, argument_types) in [
+        ("scroll_into_view", "dom_scroll_into_view", 0, &[][..]),
+        (
+            "scroll_into_view_with_bool",
+            "dom_scroll_into_view_with_bool",
+            1,
+            &[(0, Rust::Bool)][..],
+        ),
+        (
+            "scroll_into_view_with_scroll_into_view_options",
+            "dom_scroll_into_view_with_options",
+            1,
+            &[(0, Rust::Dictionary(&SCROLL_INTO_VIEW_OPTIONS))][..],
+        ),
+    ] {
+        select(
+            Direct(Element),
+            "scrollIntoView",
+            Method,
+            Overrides {
+                rust_name: Some(rust_name),
+                abi_name: Some(abi_name),
+                argument_types,
+                arity: Some(arity),
+                result: ResultPolicy::Discard,
+                ..DEFAULT
+            },
+        )?;
+    }
 
     // CSSOM View geometry. web-sys keeps the older `long` signatures, so the
     // `unrestricted double` scroll offsets are read as `i32` (truncated like
@@ -704,6 +754,40 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         },
     )?;
 
+    // Mouse reads live on MouseEvent, reached by `dyn_ref_mouse_event`. web-sys
+    // keeps `long` coordinates, so CSSOM View's `double` ones are truncated.
+    for (member, abi_name, truncate) in [
+        ("screenX", "dom_mouse_screen_x", false),
+        ("screenY", "dom_mouse_screen_y", false),
+        ("clientX", "dom_mouse_client_x", false),
+        ("clientY", "dom_mouse_client_y", false),
+        ("x", "dom_mouse_x", true),
+        ("y", "dom_mouse_y", true),
+        ("pageX", "dom_mouse_page_x", true),
+        ("pageY", "dom_mouse_page_y", true),
+        ("offsetX", "dom_mouse_offset_x", true),
+        ("offsetY", "dom_mouse_offset_y", true),
+        ("ctrlKey", "dom_mouse_ctrl_key", false),
+        ("shiftKey", "dom_mouse_shift_key", false),
+        ("altKey", "dom_mouse_alt_key", false),
+        ("metaKey", "dom_mouse_meta_key", false),
+    ] {
+        select(
+            MouseEvent,
+            member,
+            Read,
+            Overrides {
+                abi_name: Some(abi_name),
+                result: if truncate {
+                    ResultPolicy::Int32
+                } else {
+                    ResultPolicy::Native
+                },
+                ..DEFAULT
+            },
+        )?;
+    }
+
     // Window.localStorage throws a SecurityError for opaque origins. web-sys
     // returns `Result<Option<Storage>, _>`, so js-dom does too.
     select(
@@ -737,6 +821,7 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
     }
 
     bindings.push(table::resolve_event_cast(idl, "KeyboardEvent")?);
+    bindings.push(table::resolve_event_cast(idl, "MouseEvent")?);
     bindings.push(Binding::new(
         "text_eq",
         None,
@@ -749,6 +834,7 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         idl,
         "addEventListener",
         "removeEventListener",
+        (&ADD_EVENT_LISTENER_OPTIONS, &EVENT_LISTENER_OPTIONS),
     )?);
     bindings.extend(table::resolve_timer_pair(
         idl,

@@ -96,21 +96,44 @@ function callback(id) {
 
 const eventTarget = id => id === 0 ? window : element(id);
 
-// Stopping the application removes the listeners it still has.
-function registerListener(id, type, listener, add, remove) {
-  const target = eventTarget(id);
-  const native = callback(listener);
-  target[add](type, native);
-  frame.scope.listeners.push({ target, type, native, remove });
+// Build a Web IDL dictionary from js-dom member codes. `spec` lists members
+// as `name:bool` or `name=value|value`. Code 0 leaves a member out, and code
+// k selects the k-th value, with `false` before `true`.
+function dictionary(spec, ...codes) {
+  const members = spec.split(";");
+  if (codes.length !== members.length) throw new TypeError("Invalid DOM dictionary");
+  const result = {};
+  members.forEach((member, i) => {
+    const code = codes[i];
+    const [name, values] = member.endsWith(":bool")
+      ? [member.slice(0, -":bool".length), [false, true]]
+      : [member.split("=")[0], member.split("=")[1].split("|")];
+    if (code === 0) return;
+    if (!(code <= values.length)) throw new TypeError(`Invalid DOM dictionary member ${name}`);
+    result[name] = values[code - 1];
+  });
+  return result;
 }
 
-function removeListener(id, type, listener, remove) {
+// A listener is the target, type, function and capture flag, as in the DOM.
+// Stopping the application removes the listeners it still has.
+const captures = options => typeof options === "object" ? options.capture === true : options === true;
+
+function registerListener(id, type, listener, add, remove, options) {
   const target = eventTarget(id);
   const native = callback(listener);
-  target[remove](type, native);
+  target[add](type, native, options);
+  frame.scope.listeners.push({ target, type, native, remove, capture: captures(options) });
+}
+
+function removeListener(id, type, listener, remove, options) {
+  const target = eventTarget(id);
+  const native = callback(listener);
+  target[remove](type, native, options);
+  const capture = captures(options);
   const { scope } = frame;
-  scope.listeners = scope.listeners.filter(entry =>
-    entry.target !== target || entry.type !== type || entry.native !== native);
+  scope.listeners = scope.listeners.filter(entry => entry.target !== target
+    || entry.type !== type || entry.native !== native || entry.capture !== capture);
 }
 
 // Stopping the application also cancels its pending timers and frames.
@@ -134,7 +157,7 @@ function cancel(handle, set, clear) {
 // attribute whose native getter brand-checks the event. Unlike `instanceof`,
 // the brand check also accepts events made in another browser realm.
 // The interfaces are looked up on use, so this module still loads outside a browser.
-const eventBrands = { KeyboardEvent: "key" };
+const eventBrands = { KeyboardEvent: "key", MouseEvent: "button" };
 
 function eventCast(id, name) {
   if (!Object.hasOwn(eventBrands, name)) throw new TypeError(`Unknown event interface ${name}`);
@@ -184,6 +207,7 @@ const capabilities = {
     return target instanceof Element ? target[closestMember](selector) : null;
   },
   keyboardRead: (id, member) => eventProperty(id, KeyboardEvent.prototype, member),
+  mouseRead: (id, member) => eventProperty(id, MouseEvent.prototype, member),
   // Narrowing keeps the event's handle, so the narrowed view shares its scope.
   eventCast,
   eventRead: (id, member) => eventProperty(id, Event.prototype, member),
@@ -196,6 +220,7 @@ const capabilities = {
   unlisten: removeListener,
   schedule,
   cancel,
+  dictionary,
 };
 const generatedDom = Object.create(null);
 bindDom(name => capabilities[name], (name, operation) => { generatedDom[name] = operation; });
@@ -233,7 +258,9 @@ export function start(mount, unmount) {
   }
 
   function dispose() {
-    for (const { target, type, native, remove } of scope.listeners) target[remove](type, native);
+    for (const { target, type, native, remove, capture } of scope.listeners) {
+      target[remove](type, native, capture);
+    }
     scope.listeners = [];
     for (const clear of scope.timers.values()) clear();
     scope.timers.clear();

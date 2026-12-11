@@ -20,7 +20,7 @@ through validated Core IR and restricted Oxc builders; default output is unchang
 | Lean dependencies | The release bundle's `lake-manifest.json` revisions and matching Mathlib cache |
 | Elan installer | `v4.5.0` |
 | Oxc wrapper | `=0.162.0`; separate `crates/js-tooling/Cargo.lock` |
-| Web IDL | DOM, HTML and UI Events from curated `@webref/idl@3.86.0`, parsed by `weedle2=5.0.0` |
+| Web IDL | DOM, HTML, UI Events and CSSOM View from curated `@webref/idl@3.86.0`, parsed by `weedle2=5.0.0` |
 | Node / Python | `24.22.1` / `3.12.12` |
 | TypeScript and npm formatter | `package-lock.json`, installed with `npm ci --include=dev` |
 | Chromium | Chrome for Testing headless shell `131.0.6778.85`, Linux x86-64 |

@@ -1,5 +1,6 @@
 use crate::{
     bindings::{Arg, Arguments, Binding, Plan, Receiver, ResultPolicy, Rust, Scope},
+    dictionary::Spec,
     idl::{Idl, Signature, Value},
 };
 
@@ -8,6 +9,7 @@ pub enum Target {
     Direct(Receiver),
     EventClosest,
     KeyboardEvent,
+    MouseEvent,
     Event,
     WindowLocation,
 }
@@ -18,6 +20,7 @@ impl Target {
             Self::Direct(receiver) => receiver.interface(),
             Self::EventClosest => "Element",
             Self::KeyboardEvent => "KeyboardEvent",
+            Self::MouseEvent => "MouseEvent",
             Self::Event => "Event",
             Self::WindowLocation => "Location",
         }
@@ -36,6 +39,7 @@ impl Target {
             Self::Direct(Receiver::DomRect) => (Scope::DomRect, Some("rect")),
             Self::Direct(_) => (Scope::Element, Some("node")),
             Self::KeyboardEvent => (Scope::KeyboardEvent, Some("event")),
+            Self::MouseEvent => (Scope::MouseEvent, Some("event")),
             _ => (Scope::Event, Some("event")),
         }
     }
@@ -67,6 +71,10 @@ impl Target {
                 _ => Plan::EventRead(member),
             }),
             (Self::KeyboardEvent, Access::Read) => Ok(Plan::KeyboardRead(member)),
+            (Self::MouseEvent, Access::Read) => Ok(Plan::MouseRead(
+                member,
+                matches!(policy.result, ResultPolicy::Int32),
+            )),
             (Self::WindowLocation, Access::Read) => Ok(Plan::Hash(member)),
             _ => Err(format!(
                 "unsupported dispatch for {}.{member}",
@@ -145,6 +153,7 @@ pub fn resolve_event_cast(idl: &Idl<'_>, interface: &'static str) -> Result<Bind
     }
     let result = match interface {
         "KeyboardEvent" => Rust::MaybeKeyboardEvent,
+        "MouseEvent" => Rust::MaybeMouseEvent,
         _ => return Err(format!("{interface} has no js-dom handle type")),
     };
     let name = snake_case(interface);
@@ -159,44 +168,73 @@ pub fn resolve_event_cast(idl: &Idl<'_>, interface: &'static str) -> Result<Bind
 }
 
 /// Project a native EventTarget pair onto web-sys's `*_with_callback` members,
-/// for elements and the window.
+/// for elements and the window, with and without an options dictionary.
 pub fn resolve_listener_pair(
     idl: &Idl<'_>,
     add: &'static str,
     remove: &'static str,
-) -> Result<[Binding; 2], String> {
+    options: (&'static Spec, &'static Spec),
+) -> Result<Vec<Binding>, String> {
     let kind = listener_method(idl, "EventTarget", add)?;
     listener_method(idl, "EventTarget", remove)?;
     for receiver in ["Element", "Window"] {
         listener_method(idl, receiver, add)?;
         listener_method(idl, receiver, remove)?;
     }
-    let params = || {
-        vec![
-            ("node".into(), Rust::U32),
-            ("type_".into(), kind),
-            ("listener".into(), Rust::FunctionRef),
-        ]
-    };
-    let pair = [
-        (add, "add_event_listener", Plan::Listen { add, remove }),
-        (remove, "remove_event_listener", Plan::Unlisten { remove }),
-    ];
-    Ok(pair.map(|(member, abi, plan)| {
-        let name = format!("{abi}_with_callback");
-        let mut binding = Binding::new(
-            &name,
-            Some(&format!("dom_{abi}")),
-            Scope::Element,
-            params(),
-            Rust::Unit,
-            plan,
-        );
-        binding.add_wrapper(&name, Scope::WindowTarget);
-        binding.idl = Some(("EventTarget", member));
-        binding.throws = true;
-        binding
-    }))
+    let mut bindings = Vec::new();
+    for (member, abi, plan, spec) in [
+        (
+            add,
+            "add_event_listener",
+            Plan::Listen { add, remove },
+            options.0,
+        ),
+        (
+            remove,
+            "remove_event_listener",
+            Plan::Unlisten { remove },
+            options.1,
+        ),
+    ] {
+        let Signature::Method { inputs, .. } = idl.member("EventTarget", member)?.signature else {
+            return Err(format!("EventTarget.{member} must be an operation"));
+        };
+        if !inputs
+            .get(2)
+            .is_some_and(|input| input.value.admits(&Value::Object(spec.name)))
+        {
+            return Err(format!(
+                "EventTarget.{member} must accept {} options",
+                spec.name
+            ));
+        }
+        let plain = format!("{abi}_with_callback");
+        let with_options = format!("{plain}_and_{}", snake_case(spec.name));
+        for (name, symbol, options) in [
+            (plain, format!("dom_{abi}"), None),
+            (with_options, format!("dom_{abi}_with_options"), Some(spec)),
+        ] {
+            let mut params = vec![
+                ("node".into(), Rust::U32),
+                ("type_".into(), kind),
+                ("listener".into(), Rust::FunctionRef),
+            ];
+            params.extend(options.map(|spec| ("options".into(), Rust::Dictionary(spec))));
+            let mut binding = Binding::new(
+                &name,
+                Some(&symbol),
+                Scope::Element,
+                params,
+                Rust::Unit,
+                plan,
+            );
+            binding.add_wrapper(&name, Scope::WindowTarget);
+            binding.idl = Some(("EventTarget", member));
+            binding.throws = true;
+            bindings.push(binding);
+        }
+    }
+    Ok(bindings)
 }
 
 /// Project a window timer pair, such as `setTimeout` and `clearTimeout`, onto
@@ -339,6 +377,7 @@ fn resolve_member(
         let result = match policy.result {
             ResultPolicy::Native => output_type(native_output)?,
             ResultPolicy::IgnoreNode if *native_output == Value::Object("Node") => Rust::Unit,
+            ResultPolicy::Discard => Rust::Unit,
             ResultPolicy::NumericId if matches!(native_output, Value::Optional(inner) if **inner == Value::Text) => {
                 Rust::U32
             }
@@ -457,7 +496,7 @@ fn output_type(value: &Value<'_>) -> Result<Rust, String> {
     }
 }
 
-fn snake_case(name: &str) -> String {
+pub fn snake_case(name: &str) -> String {
     let mut result = String::new();
     let mut previous = None;
     let mut chars = name.chars().peekable();
@@ -485,6 +524,14 @@ mod tests {
 
     const ELEMENT: Target = Target::Direct(Receiver::Element);
 
+    const ATTACH: Spec = Spec {
+        name: "AttachOptions",
+        members: &["capture", "once"],
+    };
+    const DETACH: Spec = Spec {
+        name: "DetachOptions",
+        members: &["capture"],
+    };
     #[test]
     fn inherit_attribute_redeclares_one_ancestor() -> Result<(), String> {
         let idl = Idl::parse(&[(
@@ -564,9 +611,11 @@ mod tests {
     }
 
     const LISTENER_IDL: &str = "
+        dictionary DetachOptions { boolean capture = false; };
+        dictionary AttachOptions : DetachOptions { boolean once = false; };
         interface EventTarget {
-            undefined attach(DOMString type, EventListener? callback, optional boolean capture);
-            undefined detach(DOMString type, EventListener? callback, optional boolean capture);
+            undefined attach(DOMString type, EventListener? callback, optional (AttachOptions or boolean) options = {});
+            undefined detach(DOMString type, EventListener? callback, optional (DetachOptions or boolean) options = {});
         };
         callback interface EventListener { undefined handleEvent(Event event); };
         interface Node : EventTarget {};
@@ -578,8 +627,8 @@ mod tests {
     fn listener_pair_resolves_inherited_operations_and_keeps_rust_ownership()
     -> Result<(), Box<dyn std::error::Error>> {
         let idl = Idl::parse(&[("listener.idl", LISTENER_IDL)])?;
-        let bindings = resolve_listener_pair(&idl, "attach", "detach")?;
-        let rust = bindings::rust(&bindings);
+        let bindings = resolve_listener_pair(&idl, "attach", "detach", (&ATTACH, &DETACH))?;
+        let rust = bindings::rust(&bindings, &[]);
         for member in ["add", "remove"] {
             let signature = format!(
                 "pub fn {member}_event_listener_with_callback(&self, type_: &str, listener: &Function) -> Result<(), DomError>"
@@ -588,19 +637,33 @@ mod tests {
             assert_eq!(rust.matches(&signature).count(), 2, "{rust}");
         }
         assert!(rust.contains("dom_add_event_listener(self.raw, type_, listener.raw)"));
-        assert_eq!(bindings[0].symbol, "dom_add_event_listener");
-        assert_eq!(bindings[1].symbol, "dom_remove_event_listener");
+        assert!(rust.contains(
+            "pub fn add_event_listener_with_callback_and_attach_options(&self, type_: &str, listener: &Function, options: &AttachOptions) -> Result<(), DomError>"
+        ));
+        assert!(rust.contains(
+            "dom_add_event_listener_with_options(self.raw, type_, listener.raw, options.capture, options.once)"
+        ));
+        let symbols: Vec<_> = bindings.iter().map(|b| b.symbol.as_str()).collect();
+        assert_eq!(
+            symbols,
+            [
+                "dom_add_event_listener",
+                "dom_add_event_listener_with_options",
+                "dom_remove_event_listener",
+                "dom_remove_event_listener_with_options"
+            ]
+        );
 
         let javascript = javascript::generate(&idl, &bindings)?;
         assert!(javascript.contains(r#""attach", "detach""#));
+        assert!(javascript.contains(r#""capture:bool;once:bool""#));
         Ok(())
     }
 
     #[test]
     fn listener_pair_rejects_incompatible_removal_and_missing_window_member() -> Result<(), String>
     {
-        let remove =
-            "undefined detach(DOMString type, EventListener? callback, optional boolean capture)";
+        let remove = "undefined detach(DOMString type, EventListener? callback, optional (DetachOptions or boolean) options = {})";
         for (before, after, expected) in [
             (
                 remove,
@@ -614,6 +677,11 @@ mod tests {
             ),
             (
                 remove,
+                "undefined detach(DOMString type, EventListener? callback, optional boolean capture)",
+                "EventTarget.detach",
+            ),
+            (
+                remove,
                 "boolean detach(DOMString type, EventListener? callback)",
                 "EventTarget.detach",
             ),
@@ -622,7 +690,7 @@ mod tests {
             let source = LISTENER_IDL.replace(before, after);
             let idl = Idl::parse(&[("listener.idl", &source)])?;
             assert!(
-                resolve_listener_pair(&idl, "attach", "detach")
+                resolve_listener_pair(&idl, "attach", "detach", (&ATTACH, &DETACH))
                     .err()
                     .is_some_and(|error| error.contains(expected)),
                 "the pair accepted {after}"
@@ -664,7 +732,7 @@ mod tests {
             "FrameRequestCallback",
             ("request_animation_frame", "cancel_animation_frame"),
         )?);
-        let rust = bindings::rust(&bindings);
+        let rust = bindings::rust(&bindings, &[]);
         for signature in [
             "pub fn set_timeout(&self, handler: &Function, timeout: u32) -> Result<u32, DomError>",
             "pub fn clear_timeout(&self, handle: u32)",
@@ -719,7 +787,7 @@ mod tests {
         )])?;
         let cast = resolve_event_cast(&idl, "KeyboardEvent")?;
         assert_eq!(cast.symbol, "dom_keyboard_event");
-        assert!(bindings::rust(&[cast]).contains(
+        assert!(bindings::rust(&[cast], &[]).contains(
             "pub fn dyn_ref_keyboard_event(&self) -> Option<KeyboardEvent> {\n        optional_keyboard_event(dom_keyboard_event(self.raw))"
         ));
         assert!(resolve_event_cast(&idl, "Event").is_err());
@@ -829,7 +897,7 @@ mod tests {
                 ..Overrides::NONE
             },
         )?;
-        assert!(bindings::rust(&bindings).contains("pub fn set_text(&self, text: &str)"));
+        assert!(bindings::rust(&bindings, &[]).contains("pub fn set_text(&self, text: &str)"));
         assert!(javascript::generate(&idl, &bindings).is_ok());
 
         let incompatible = Idl::parse(&[(
