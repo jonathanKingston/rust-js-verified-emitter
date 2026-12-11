@@ -37,6 +37,33 @@ def toOwned (view : Str) : Result String :=
   | some text => .ok text
   | none => .fail .undef
 
+-- A Rust String owns valid UTF-8. The canonical view preserves every byte
+-- and uses the source usize bound rather than the narrower literal helper.
+def ownedBytes (text : String) : List U8 :=
+  text.toByteArray.toList.map fun byte => ⟨⟨byte.toNat, byte.toNat_lt⟩⟩
+
+def borrowOwned (text : String) : Result Str :=
+  if fits : (ownedBytes text).length ≤ Usize.max then
+    .ok (Slice.from (ownedBytes text) fits)
+  else
+    .fail .undef
+
+theorem borrowOwned_bytes {text : String} {view : Str}
+    (accepted : borrowOwned text = .ok view) :
+    view.val.map (fun byte => byte.val) = text.toByteArray.toList.map UInt8.toNat := by
+  unfold borrowOwned at accepted
+  split at accepted
+  · rw [← Result.ok_injective accepted, Slice.from_val, ownedBytes, List.map_map]
+    rfl
+  · exact (fail_not_ok accepted).elim
+
+theorem borrowOwned_accepts {text : String}
+    (fits : text.toByteArray.toList.length ≤ Usize.max) :
+    ∃ view, borrowOwned text = .ok view := by
+  have bound : (ownedBytes text).length ≤ Usize.max := by
+    simpa only [ownedBytes, List.length_map] using fits
+  exact ⟨Slice.from _ bound, by simp only [borrowOwned, dite_eq_left bound]⟩
+
 -- Rust char::is_whitespace uses Unicode White_Space, including NEL and
 -- excluding the BOM. Compare code points explicitly to keep the model pinned.
 def whitespace (c : Char) : Bool :=
@@ -61,3 +88,6 @@ end AeneasBorrowedText
 #print axioms AeneasBorrowedText.decode_exact
 #print axioms AeneasBorrowedText.decode_refuses_invalid
 #print axioms AeneasBorrowedText.toStr_values
+
+#print axioms AeneasBorrowedText.borrowOwned_bytes
+#print axioms AeneasBorrowedText.borrowOwned_accepts

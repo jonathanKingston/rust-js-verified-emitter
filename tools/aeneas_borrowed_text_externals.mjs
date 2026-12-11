@@ -2,20 +2,23 @@
 import assert from 'node:assert/strict';
 
 const bindings = [
-  ['core::str::{str}::is_empty', 'core.str.Str.is_empty', 'Bool', 'isEmpty'],
-  ['core::str::{str}::trim', 'core.str.Str.trim', 'Str', 'trim'],
+  ['core::str::{str}::is_empty', 'core.str.Str.is_empty', 'Str', 'Bool', 'isEmpty'],
+  ['core::str::{str}::trim', 'core.str.Str.trim', 'Str', 'Str', 'trim'],
   ["alloc::string::{core::convert::From<alloc::string::String, &'0 str>}::from",
-    'alloc.string.String.Insts.CoreConvertFromShared0Str.from', 'String', 'toOwned'],
+    'alloc.string.String.Insts.CoreConvertFromShared0Str.from', 'Str', 'String', 'toOwned'],
 ];
+const viewBinding = ['alloc::string::{alloc::string::String}::as_str',
+  'alloc.string.String.as_str', 'String', 'Str', 'borrowOwned'];
 const escape = value => value.replace(/[.*+?^{}$()|[\]\\]/g, '\\$&');
 
-export function bindBorrowedText(template) {
+export function bindBorrowedText(template, {ownedView = false} = {}) {
   assert.equal(template.split('public import Aeneas\n').length, 2);
   let source = template;
-  for (const [rustName, leanName, result, model] of bindings) {
+  const selected = ownedView ? [...bindings, viewBinding] : bindings;
+  for (const [rustName, leanName, input, result, model] of selected) {
     const declaration = new RegExp(
       '(@\\[rust_fun\\s+"' + escape(rustName) + '"\\]\\s*)axiom ' +
-      escape(leanName) + '\\s*:\\s*Str → Result ' + result + '$', 'gm',
+      escape(leanName) + '\\s*:\\s*' + input + ' → Result ' + result + '$', 'gm',
     );
     const rustAttribute = new RegExp('@\\[rust_fun\\s+"' + escape(rustName) + '"\\]', 'g');
     const leanDeclaration = new RegExp('^axiom ' + escape(leanName) + '\\b', 'gm');
@@ -26,7 +29,7 @@ export function bindBorrowedText(template) {
     assert.equal(leanMatches, 1, 'pinned external Lean name ' + leanName);
     assert.equal([...template.matchAll(declaration)].length, 1, 'pinned external declaration ' + rustName);
     source = source.replace(declaration, (_, attribute) =>
-      attribute + 'def ' + leanName + ' : Str → Result ' + result + ' := AeneasBorrowedText.' + model);
+      attribute + 'def ' + leanName + ' : ' + input + ' → Result ' + result + ' := AeneasBorrowedText.' + model);
   }
   return source === template ? source :
     source.replace('public import Aeneas\n', 'public import Aeneas\npublic import AeneasBorrowedText\n');

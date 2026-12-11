@@ -89,13 +89,17 @@ inductive Condition where
   | greater (left right : ScalarExpr)
   deriving Repr
 inductive TextOp where
-  | isEmpty | toOwned | trim
+  | isEmpty | toOwned | trim | asStr
   deriving Repr
+
+def TextOp.input : TextOp → Scalar
+  | .asStr => .string
+  | _ => .str
 
 def TextOp.result : TextOp → Scalar
   | .isEmpty => .bool
   | .toOwned => .string
-  | .trim => .str
+  | .trim | .asStr => .str
 
 mutual
 inductive Tree where
@@ -271,6 +275,7 @@ def evalText : TextOp → Option Value → Result Value
   | .isEmpty, some (.str view) => do return .boolean (← AeneasBorrowedText.isEmpty view)
   | .toOwned, some (.str view) => do return .string (← AeneasBorrowedText.toOwned view)
   | .trim, some (.str view) => do return .str (← AeneasBorrowedText.trim view)
+  | .asStr, some (.string owned) => do return .str (← AeneasBorrowedText.borrowOwned owned)
   | _, _ => .fail .undef
 
 -- A malformed nominal value or unobserved tag is distinct from Rust Err ().
@@ -488,6 +493,7 @@ def encodeCondition : Condition → String
 def TextOp.tag : TextOp → String
   | .isEmpty => "str_is_empty"
   | .toOwned => "string_from_str"
+  | .asStr => "string_as_str"
   | .trim => "str_trim"
 
 mutual

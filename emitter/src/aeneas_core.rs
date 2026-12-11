@@ -4,7 +4,7 @@ use core_ir as c;
 use serde::Deserialize;
 use serde_json::Value;
 mod source_provenance;
-pub(crate) use source_provenance::{source_profile, SourceArtifacts};
+pub(crate) use source_provenance::{SourceArtifacts, source_profile};
 use std::collections::BTreeMap;
 type Result<T> = std::result::Result<T, String>;
 #[derive(Deserialize, Clone, Copy)]
@@ -484,13 +484,26 @@ impl Lower<'_> {
                 );
                 self.finish_value(index, result, &frame, exit)
             }
-            (tag @ ("str_is_empty" | "string_from_str" | "str_trim"), [operand]) => {
+            (
+                tag @ ("str_is_empty" | "string_from_str" | "str_trim" | "string_as_str"),
+                [operand],
+            ) => {
                 let exit = mode.value()?;
                 let (value, ty) = self.expression(operand, &frame, &mut out)?;
-                if ty != c::Type::Str {
-                    return Err("functional borrowed text operation requires Str".into());
+                let expected = if tag == "string_as_str" {
+                    c::Type::String
+                } else {
+                    c::Type::Str
+                };
+                if ty != expected {
+                    return Err(if tag == "string_as_str" {
+                        "functional String view requires String".into()
+                    } else {
+                        "functional borrowed text operation requires Str".into()
+                    });
                 }
                 let operation = match tag {
+                    "string_as_str" => c::Operation::StringAsStr(value),
                     "str_is_empty" => c::Operation::StrIsEmpty(value),
                     "string_from_str" => c::Operation::StringFromStr(value),
                     _ => c::Operation::StrTrim(value),
@@ -750,7 +763,10 @@ pub(crate) fn lower_program(bytes: &[u8], roots: &[String]) -> Result<crate::com
                 dependencies(body, remaining - 1, found)?;
             }
             ("loop", [_, _, _, body]) => dependencies(body, remaining - 1, found)?,
-            ("ret" | "done" | "str_is_empty" | "string_from_str" | "str_trim", [_])
+            (
+                "ret" | "done" | "str_is_empty" | "string_from_str" | "str_trim" | "string_as_str",
+                [_],
+            )
             | ("continue", [_])
             | ("add" | "sub" | "byte_slice_get", [_, _])
             | ("panic" | "assert_fail", []) => {}

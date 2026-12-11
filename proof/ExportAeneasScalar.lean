@@ -276,6 +276,7 @@ private def borrowedTextCall (callee : Name) : MetaM (Option TextOp) := do
   if pointsTo ``AeneasBorrowedText.isEmpty then return some .isEmpty
   if pointsTo ``AeneasBorrowedText.toOwned then return some .toOwned
   if pointsTo ``AeneasBorrowedText.trim then return some .trim
+  if pointsTo ``AeneasBorrowedText.borrowOwned then return some .asStr
   return none
 
 mutual
@@ -751,8 +752,8 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
   if (← read).borrowedText && a.size == 1 then
     if let .const callee [] := e.getAppFn then
       if let some op ← borrowedTextCall callee then
-        let operand ← expression ctx fuel a[0]! (some .str)
-        unless (← operandType ctx operand) == .str && expected == some op.result do
+        let operand ← expression ctx fuel a[0]! (some op.input)
+        unless (← operandType ctx operand) == op.input && expected == some op.result do
           throwError "functional borrowed text operation type mismatch"
         return .text op operand
   if calls then
@@ -822,6 +823,7 @@ private def termExpr : ScalarExpr → String
 private def textOpTerm : TextOp → String
   | .isEmpty => ".isEmpty"
   | .toOwned => ".toOwned"
+  | .asStr => ".asStr"
   | .trim => ".trim"
 
 private def termCondition : Condition → String

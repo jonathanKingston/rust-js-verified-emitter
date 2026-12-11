@@ -45,7 +45,7 @@ function run(...args) {
   return result.stdout;
 }
 
-function extract(module, namespace, source) {
+function extract(module, namespace, source, {ownedView = false} = {}) {
   const llbc = join(out, module + '.llbc');
   const directory = join(out, module);
   mkdirSync(directory);
@@ -62,7 +62,14 @@ function extract(module, namespace, source) {
   const unbound = readFileSync(template, 'utf8');
   assert.throws(() => bindBorrowedText(unbound.replace('Str → Result Bool', 'Str → Result U32')),
     /pinned external declaration/);
-  writeFileSync(external, bindBorrowedText(unbound));
+  if (ownedView) {
+    assert.match(bindBorrowedText(unbound), /axiom alloc\.string\.String\.as_str/);
+    assert.throws(() => bindBorrowedText(unbound.replace('String → Result Str', 'Bool → Result Str'), {ownedView}),
+      /pinned external declaration/);
+    assert.throws(() => bindBorrowedText(unbound.replaceAll('String}::as_str', 'String}::other'), {ownedView}),
+      /pinned external Rust name/);
+  }
+  writeFileSync(external, bindBorrowedText(unbound, {ownedView}));
   for (const section of ['Types', 'FunsExternal', 'Funs'])
     run(module + '-' + section, lean, [...flags, '-o', join(directory, section + '.olean'), join(directory, section + '.lean')]);
   return { rust: sha(source), llbc: sha(llbc), template: sha(template), external: sha(external),
@@ -162,6 +169,63 @@ for (const bytes of malformed) {
   assert.equal(result.stdout, '');
   assert.match(result.stderr, /^scalar unit check: (?:invalid|incomplete) utf-8/);
 }
+
+const ownedSource = join(root, 'tools/fixtures/aeneas-owned-view-binding.rs');
+receipt.ownedView = extract('Owned', 'OwnedSource', ownedSource, {ownedView: true});
+const ownedNames = ['copy_via_owned_view', 'test_owned_view'];
+const ownedRoots = ownedNames.map(name => 'OwnedSource.' + name);
+run('owned-view-export', lean, exportArgs('Owned.Funs', ownedRoots, 'owned-view'));
+const ownedDoc = join(out, 'owned-view.json');
+const ownedCert = join(out, 'owned-view.lean');
+const ownedOriginal = readFileSync(ownedDoc, 'utf8');
+assert.match(ownedOriginal, /"string_as_str"/);
+function checkOwnedCertificate() {
+  const result = invoke('owned-source-and-bytes', lean, [...flags, ownedCert]);
+  requireClosedCompletion(result, readFileSync(ownedCert, 'utf8'), 'Owned String view source and bytes', ownedNames.length);
+  for (const [, axioms] of result.stdout.matchAll(/depends on axioms: \[([^\]]*)\]/g))
+    assert(axioms.split(',').every(axiom => standardAxioms.has(axiom.trim())), axioms);
+}
+checkOwnedCertificate();
+const ownedManifest = join(out, 'owned-manifest.json');
+writeFileSync(ownedManifest, JSON.stringify({
+  roots: ownedRoots,
+  exports: ownedNames.map((name, i) => ({name, function: i})),
+  boundary: 'checked_rust_text',
+}));
+try {
+  writeFileSync(ownedDoc, ownedOriginal.replace('"string_as_str"', '"string_from_str"'));
+  requireKernelFalseClaim(invoke('owned-forged-byte', lean, [...flags, ownedCert]), 'forged owned-view bytes');
+  const declined = invoke('owned-forged-type', emitter,
+    ['aeneas', ownedDoc, ownedManifest, join(out, 'owned-refused.mjs')]);
+  requireLeanRejection(declined, 'owned-view wrong argument type',
+    'scalar unit refused: functional borrowed text operation requires Str');
+  assert(!existsSync(join(out, 'owned-refused.mjs')) && !existsSync(join(out, 'owned-refused.d.mts')));
+} finally {
+  writeFileSync(ownedDoc, ownedOriginal);
+}
+const ownedJs = join(out, 'owned-view.mjs');
+run('owned-view-oxc', emitter, ['aeneas', ownedDoc, ownedManifest, ownedJs]);
+const owned = await import(pathToFileURL(ownedJs));
+const ownedCore = run('owned-view-core', checker, ['aeneas', ownedDoc, ownedManifest],
+  rows.flatMap(row => ['0 str:' + hex(row), '1 str:' + hex(row) + ' 2 5']).join('\n') + '\n')
+  .trimEnd().split('\n').map(line => JSON.parse(line));
+for (const [index, row] of rows.entries()) {
+  const expected = [row, row.length === 0 ? 8 : 7];
+  assert.deepEqual(ownedCore.slice(2 * index, 2 * index + 2), expected);
+  assert.deepEqual([owned.copy_via_owned_view(row), owned.test_owned_view(row, 2, 5)], expected);
+}
+assert.throws(() => owned.test_owned_view('', 0xffffffff, 9), {message: 'Rust panic'});
+assert.throws(() => owned.test_owned_view('é', 0, 0), {message: 'Rust panic'});
+const ownedNative = join(out, 'owned-native');
+run('owned-native-build', 'rustc', ['--edition=2024', '-C', 'overflow-checks=on', '--test', ownedSource, '-o', ownedNative], undefined, root);
+assert.match(run('owned-native-suite', ownedNative, []), /3 passed; 0 failed/);
+Object.assign(receipt.ownedView, {
+  checkedClaims: ownedNames.length * 2 + 1,
+  comparedRows: rows.length,
+  document: sha(ownedDoc),
+  certificate: sha(ownedCert),
+  javascript: sha(ownedJs),
+});
 
 receipt.todo = extract('Todo', 'TodoCoreModel', join(root, 'src/todo.rs'));
 const audit = join(out, 'TodoAddAxioms.lean');
