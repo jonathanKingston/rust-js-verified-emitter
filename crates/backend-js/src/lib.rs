@@ -850,6 +850,9 @@ pub fn lower_unit_with_checked_host_targets(
     owned_imports: &[CheckedOwnedRecordImport<'_>],
     wire: Option<CheckedWireTargets<'_>>,
 ) -> Result<GeneratedModule, LoweringError> {
+    if unit.external_abi().is_some() {
+        return Err(LoweringError::UnsupportedSignature);
+    }
     let core_ir::Boundary::CheckedRustScalars = unit.boundary();
     if unit.exports().iter().any(|export| {
         let ir = unit.functions()[export.function.0].ir();

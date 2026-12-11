@@ -122,7 +122,7 @@ fn type_text(ty: Type, aliases: &[String], unit: &CompilationUnit) -> Result<Str
         Type::WireRecord(_) | Type::OptionalWireRecord(_) | Type::WireVector(_) => {
             return Err("public declaration does not support host wire records".into());
         }
-        Type::RecordRef { .. } => {
+        Type::RecordRef { .. } | Type::External(_) => {
             return Err("public declaration does not support storage references".into());
         }
         Type::Record(id) => aliases

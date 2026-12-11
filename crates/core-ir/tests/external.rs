@@ -1,0 +1,461 @@
+use core_ir::{
+    Block, BlockId, Boundary, CompilationUnit, Edge, ExecutionError, Export, ExternalAbi,
+    ExternalAbiError, ExternalCapability, ExternalEffect, ExternalHandle, ExternalType, Function,
+    FunctionId, Host, HostCapability, HostCapabilityError, HostCapabilityId, HostFailure,
+    Instruction, Operation, PointerWidth, RecordAccess, RecordError, RecordField, RecordId,
+    RecordLayout, Terminator, Type, UInt, UnitError, ValidationError, Value, ValueId,
+    VectorElement,
+};
+
+const ROOT: RecordId = RecordId(0);
+const ROW: RecordId = RecordId(1);
+const RW: RecordAccess = RecordAccess::ReadWrite;
+const RO: RecordAccess = RecordAccess::ReadOnly;
+const ROOT_TYPE: Type = Type::External(ExternalType::Record {
+    record: ROOT,
+    access: RW,
+});
+const ROW_TYPE: Type = Type::External(ExternalType::Record {
+    record: ROW,
+    access: RO,
+});
+const READ_VECTOR: Type = Type::External(ExternalType::Vector {
+    element: ROW,
+    access: RO,
+});
+const WRITE_VECTOR: Type = Type::External(ExternalType::Vector {
+    element: ROW,
+    access: RW,
+});
+const READ: HostCapabilityId = HostCapabilityId(0);
+const POSITIVE: HostCapabilityId = HostCapabilityId(1);
+const WRITE: HostCapabilityId = HostCapabilityId(2);
+const REMOVE: HostCapabilityId = HostCapabilityId(3);
+const FORWARD: HostCapabilityId = HostCapabilityId(4);
+const SINK: HostCapabilityId = HostCapabilityId(5);
+
+fn host(result: usize, capability: HostCapabilityId, arg: usize) -> Instruction {
+    Instruction {
+        result: ValueId(result),
+        operation: Operation::HostCall {
+            capability,
+            arguments: vec![ValueId(arg)],
+        },
+    }
+}
+
+fn edge(target: usize, arguments: &[usize]) -> Edge {
+    Edge {
+        target: BlockId(target),
+        arguments: arguments.iter().copied().map(ValueId).collect(),
+    }
+}
+
+struct Fixture {
+    functions: Vec<Function>,
+    records: Vec<RecordLayout>,
+    exports: Vec<Export>,
+    hosts: Vec<HostCapability>,
+    abi: ExternalAbi,
+}
+
+impl Fixture {
+    fn validate(self) -> Result<CompilationUnit, UnitError> {
+        CompilationUnit::validate_with_external_hosts(
+            self.functions,
+            self.exports,
+            PointerWidth::Bits64,
+            self.records,
+            vec![],
+            self.hosts,
+            self.abi,
+        )
+    }
+}
+
+fn fixture() -> Fixture {
+    Fixture {
+        functions: vec![Function {
+            parameters: vec![ROOT_TYPE],
+            result: Type::Unit,
+            blocks: vec![
+                Block {
+                    parameters: vec![(ValueId(0), ROOT_TYPE)],
+                    instructions: vec![host(1, READ, 0), host(2, POSITIVE, 1)],
+                    terminator: Terminator::Branch {
+                        condition: ValueId(2),
+                        yes: edge(1, &[0]),
+                        no: edge(2, &[]),
+                    },
+                },
+                Block {
+                    parameters: vec![(ValueId(3), ROOT_TYPE)],
+                    instructions: vec![host(4, WRITE, 3), host(5, REMOVE, 4), host(6, FORWARD, 5)],
+                    terminator: Terminator::Jump(edge(0, &[3])),
+                },
+                Block {
+                    parameters: vec![],
+                    instructions: vec![Instruction {
+                        result: ValueId(7),
+                        operation: Operation::Literal(Value::Unit),
+                    }],
+                    terminator: Terminator::Return(ValueId(7)),
+                },
+            ],
+        }],
+        records: vec![
+            RecordLayout {
+                fields: vec![RecordField {
+                    name: "rows".into(),
+                    ty: Type::Vector(VectorElement::Record(ROW)),
+                }],
+            },
+            RecordLayout {
+                fields: vec![RecordField {
+                    name: "raw".into(),
+                    ty: Type::UInt(UInt::U32),
+                }],
+            },
+        ],
+        exports: vec![Export {
+            name: "drain".into(),
+            function: FunctionId(0),
+        }],
+        hosts: [
+            ("capture_read", ROOT_TYPE, READ_VECTOR),
+            ("length_positive", READ_VECTOR, Type::Bool),
+            ("capture_write", ROOT_TYPE, WRITE_VECTOR),
+            ("remove_first", WRITE_VECTOR, ROW_TYPE),
+            ("read_then_checked_sink", ROW_TYPE, Type::Unit),
+            ("checked_sink", Type::UInt(UInt::U32), Type::Unit),
+        ]
+        .into_iter()
+        .map(|(name, arg, result)| HostCapability {
+            name: name.into(),
+            parameters: vec![arg],
+            result,
+        })
+        .collect(),
+        abi: ExternalAbi {
+            roots: vec![FunctionId(0)],
+            capabilities: [
+                (
+                    READ,
+                    ExternalEffect::CaptureVector {
+                        record: ROOT,
+                        field: 0,
+                        access: RO,
+                    },
+                ),
+                (POSITIVE, ExternalEffect::LengthPositive { element: ROW }),
+                (
+                    WRITE,
+                    ExternalEffect::CaptureVector {
+                        record: ROOT,
+                        field: 0,
+                        access: RW,
+                    },
+                ),
+                (REMOVE, ExternalEffect::RemoveFirst { element: ROW }),
+                (
+                    FORWARD,
+                    ExternalEffect::CallU32Field {
+                        record: ROW,
+                        field: 0,
+                        checked_host: SINK,
+                    },
+                ),
+            ]
+            .into_iter()
+            .map(|(id, effect)| ExternalCapability { id, effect })
+            .collect(),
+        },
+    }
+}
+
+fn handle(ty: Type, id: u64) -> Value {
+    let Type::External(kind) = ty else {
+        panic!("external type");
+    };
+    Value::External(ExternalHandle::new(kind, id))
+}
+
+#[derive(Default)]
+struct Script {
+    events: Vec<(String, u64)>,
+    committed: bool,
+    failure: bool,
+    bad_identity: bool,
+}
+
+impl Host for Script {
+    fn call(
+        &mut self,
+        capability: &HostCapability,
+        arguments: &[Value],
+    ) -> Result<Value, HostFailure> {
+        let [Value::External(handle)] = arguments else {
+            panic!("late scalar materialization or unchecked host call");
+        };
+        assert_eq!(arguments[0].ty(), capability.parameters[0]);
+        self.events.push((capability.name.clone(), handle.token()));
+        Ok(match capability.name.as_str() {
+            "capture_read" => self::handle(READ_VECTOR, if self.committed { 703 } else { 701 }),
+            "length_positive" => Value::Bool(handle.token() == 701),
+            "capture_write" => self::handle(WRITE_VECTOR, 702),
+            "remove_first" => {
+                assert_eq!(handle.token(), 702);
+                self.committed = true;
+                self::handle(
+                    if self.bad_identity {
+                        ROOT_TYPE
+                    } else {
+                        ROW_TYPE
+                    },
+                    704,
+                )
+            }
+            "read_then_checked_sink" => {
+                assert!(self.committed);
+                if self.failure {
+                    return Err(HostFailure {
+                        message: "original late host failure".into(),
+                    });
+                }
+                Value::Unit
+            }
+            _ => panic!("unexpected host effect"),
+        })
+    }
+}
+
+fn run(unit: &CompilationUnit, host: &mut Script) -> Result<Value, ExecutionError> {
+    unit.execute_with_host(
+        FunctionId(0),
+        &[handle(ROOT_TYPE, 81)],
+        100,
+        &mut unit.record_storage(),
+        host,
+    )
+}
+
+#[test]
+fn ordered_existing_host_calls_keep_distinct_captures_and_preserve_failure() {
+    let unit = fixture().validate().unwrap();
+    let ordered = [
+        ("capture_read", 81),
+        ("length_positive", 701),
+        ("capture_write", 81),
+        ("remove_first", 702),
+        ("read_then_checked_sink", 704),
+        ("capture_read", 81),
+        ("length_positive", 703),
+    ];
+    let mut success = Script::default();
+    assert_eq!(run(&unit, &mut success), Ok(Value::Unit));
+    assert_eq!(
+        success.events,
+        ordered.map(|(name, token)| (name.into(), token))
+    );
+
+    let mut failure = Script {
+        failure: true,
+        ..Script::default()
+    };
+    assert_eq!(
+        run(&unit, &mut failure),
+        Err(ExecutionError::HostFailure {
+            capability: FORWARD,
+            error: HostFailure {
+                message: "original late host failure".into()
+            },
+        })
+    );
+    assert!(failure.committed);
+    assert_eq!(
+        failure.events,
+        ordered[..5]
+            .iter()
+            .map(|&(name, token)| (name.into(), token))
+            .collect::<Vec<_>>()
+    );
+
+    let mut invalid = Script {
+        bad_identity: true,
+        ..Script::default()
+    };
+    assert_eq!(
+        run(&unit, &mut invalid),
+        Err(ExecutionError::HostResultShape(REMOVE))
+    );
+    assert!(invalid.committed);
+    assert_eq!(invalid.events.len(), 4);
+    assert!(
+        unit.execute(FunctionId(0), &[handle(ROOT_TYPE, 81)], 100)
+            .is_err()
+    );
+    assert!(
+        unit.execute(FunctionId(0), &[handle(ROW_TYPE, 81)], 100)
+            .is_err()
+    );
+}
+
+#[test]
+fn ordinary_units_and_unregistered_capabilities_refuse_external_handles() {
+    let Fixture {
+        functions,
+        records,
+        exports,
+        hosts,
+        ..
+    } = fixture();
+    assert!(matches!(
+        CompilationUnit::validate_with_hosts(
+            functions,
+            exports,
+            Boundary::CheckedRustScalars,
+            PointerWidth::Bits64,
+            records,
+            vec![],
+            hosts
+        ),
+        Err(UnitError::Host(HostCapabilityError::BorrowedStorage {
+            capability: READ,
+            ..
+        }))
+    ));
+
+    let mut fixture = fixture();
+    fixture.abi.capabilities.remove(1);
+    assert!(matches!(
+        fixture.validate(),
+        Err(UnitError::Host(HostCapabilityError::BorrowedStorage {
+            capability: POSITIVE,
+            ..
+        }))
+    ));
+}
+
+#[test]
+fn nominal_access_and_mapped_sink_must_match_the_validated_layout() {
+    let mut wrong = fixture();
+    wrong.abi.capabilities[0].effect = ExternalEffect::CaptureVector {
+        record: ROOT,
+        field: 1,
+        access: RO,
+    };
+    assert_eq!(
+        wrong.validate().unwrap_err(),
+        UnitError::External(ExternalAbiError::InvalidCapability(READ))
+    );
+
+    let mut wrong = fixture();
+    wrong.hosts[REMOVE.0].parameters = vec![READ_VECTOR];
+    assert_eq!(
+        wrong.validate().unwrap_err(),
+        UnitError::External(ExternalAbiError::InvalidCapability(REMOVE))
+    );
+
+    let mut wrong = fixture();
+    wrong.hosts[SINK.0].parameters = vec![Type::Bool];
+    assert_eq!(
+        wrong.validate().unwrap_err(),
+        UnitError::External(ExternalAbiError::InvalidCapability(FORWARD))
+    );
+
+    let mut wrong = fixture();
+    wrong.abi.capabilities[3].effect = ExternalEffect::RemoveFirst { element: ROOT };
+    assert_eq!(
+        wrong.validate().unwrap_err(),
+        UnitError::External(ExternalAbiError::InvalidCapability(REMOVE))
+    );
+
+    let mut wrong = fixture();
+    wrong.abi.capabilities.push(wrong.abi.capabilities[0]);
+    assert_eq!(
+        wrong.validate().unwrap_err(),
+        UnitError::External(ExternalAbiError::InvalidCapability(READ))
+    );
+}
+
+#[test]
+fn external_identity_cannot_escape_the_root_as_data_or_an_internal_argument() {
+    let mut wrong = fixture();
+    wrong.functions[0].result = ROOT_TYPE;
+    assert_eq!(
+        wrong.validate().unwrap_err(),
+        UnitError::External(ExternalAbiError::InvalidRoot(FunctionId(0)))
+    );
+
+    let mut wrong = fixture();
+    wrong.exports[0].function = FunctionId(1);
+    assert_eq!(
+        wrong.validate().unwrap_err(),
+        UnitError::External(ExternalAbiError::InvalidRoot(FunctionId(0)))
+    );
+
+    let mut wrong = fixture();
+    wrong.records[0].fields.push(RecordField {
+        name: "ref".into(),
+        ty: ROOT_TYPE,
+    });
+    assert_eq!(
+        wrong.validate().unwrap_err(),
+        UnitError::Records(RecordError::ReferenceField {
+            record: ROOT,
+            field: 1
+        })
+    );
+
+    let invalid_ops = [
+        (
+            Operation::Copy(ValueId(0)),
+            ValidationError::ExternalReferenceEscape,
+        ),
+        (
+            Operation::Literal(handle(ROOT_TYPE, 4)),
+            ValidationError::LiteralOutOfRange,
+        ),
+        (
+            Operation::Call {
+                function: FunctionId(0),
+                arguments: vec![ValueId(0)],
+            },
+            ValidationError::ExternalReferenceEscape,
+        ),
+        (
+            Operation::Cast {
+                value: ValueId(0),
+                target: UInt::U32,
+            },
+            ValidationError::InvalidCast,
+        ),
+    ];
+    for (operation, error) in invalid_ops {
+        let mut wrong = fixture();
+        wrong.functions[0].blocks[0].instructions.insert(
+            0,
+            Instruction {
+                result: ValueId(88),
+                operation,
+            },
+        );
+        assert_eq!(
+            wrong.validate().unwrap_err(),
+            UnitError::Function {
+                function: FunctionId(0),
+                error
+            }
+        );
+    }
+
+    let mut wrong = fixture();
+    wrong.functions.push(wrong.functions[0].clone());
+    assert_eq!(
+        wrong.validate().unwrap_err(),
+        UnitError::Function {
+            function: FunctionId(1),
+            error: ValidationError::ExternalReferenceScope,
+        }
+    );
+}
