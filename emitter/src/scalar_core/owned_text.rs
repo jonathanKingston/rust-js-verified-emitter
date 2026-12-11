@@ -4,6 +4,7 @@ use super::{Result, l};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 pub(crate) mod host_window;
+pub(crate) mod projected_mut;
 pub(crate) mod view;
 
 #[derive(Default)]
