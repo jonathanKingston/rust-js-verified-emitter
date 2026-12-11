@@ -405,17 +405,59 @@ pub fn members(bindings: &[Binding]) -> String {
     format!("{}\n", Value::Array(entries))
 }
 
+/// The host contract of one binding: parameter contracts and the result contract.
+fn signature(binding: &Binding) -> (Vec<String>, String) {
+    let params = binding
+        .params
+        .iter()
+        .map(|(_, ty)| ty.contract().to_owned())
+        .collect();
+    (params, binding.contract())
+}
+
 pub fn contracts(bindings: &[Binding]) -> String {
     let signatures: Map<String, Value> = bindings
         .iter()
         .map(|binding| {
-            let params = binding
-                .params
-                .iter()
-                .map(|(_, ty)| ty.contract())
-                .collect::<Vec<_>>();
-            (binding.symbol.clone(), json!([params, binding.contract()]))
+            let (params, result) = signature(binding);
+            (binding.symbol.clone(), json!([params, result]))
         })
         .collect();
     format!("{}\n", Value::Object(signatures))
+}
+
+/// Which host contracts the shared Core/Oxc backend admits, one symbol per line.
+/// Admitted entries carry their Core contract; refused entries name the Core
+/// capability they still need. `tools/build.sh` diffs this against
+/// `emitter/CORE-DOM-HOSTS.json`, so a policy change shows its Core impact.
+pub fn core_hosts(bindings: &[Binding], module: &str) -> String {
+    let mut rows: Vec<_> = bindings
+        .iter()
+        .map(|binding| {
+            let (params, result) = signature(binding);
+            let borrowed: Vec<&str> = params.iter().map(String::as_str).collect();
+            let entry = match core_ir::HostImport::from_contract(
+                module,
+                &binding.symbol,
+                &borrowed,
+                &result,
+            ) {
+                Ok(_) => json!({ "core": [params, result] }),
+                Err(error) => json!({ "needs": needs(&error) }),
+            };
+            format!("  {}: {}", json!(binding.symbol), entry)
+        })
+        .collect();
+    rows.sort();
+    format!("{{\n{}\n}}\n", rows.join(",\n"))
+}
+
+fn needs(error: &core_ir::ContractError) -> &'static str {
+    match error {
+        core_ir::ContractError::NeedsText(_) => "strings",
+        core_ir::ContractError::NeedsNumber(_) => "numbers",
+        core_ir::ContractError::NeedsOption(_) => "option",
+        core_ir::ContractError::NeedsResult(_) => "result",
+        core_ir::ContractError::Unsupported(_) => "unsupported",
+    }
 }
