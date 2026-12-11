@@ -63,6 +63,14 @@ pub struct FunctionPlan {
     pub storage_locals: BTreeSet<l::Id>,
     pub borrows: Vec<BorrowSite>,
     pub callees: BTreeSet<l::Id>,
+    pub(crate) unwind_owners: BTreeMap<usize, UnwindOwner>,
+    pub(crate) drop_owners: BTreeMap<usize, UnwindOwner>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct UnwindOwner {
+    pub(crate) local: l::Id,
+    pub(crate) record: l::Id,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoragePlan {
@@ -442,6 +450,8 @@ fn analyze_impl(
             storage_locals: BTreeSet::new(),
             borrows: vec![],
             callees: BTreeSet::new(),
+            unwind_owners: BTreeMap::new(),
+            drop_owners: BTreeMap::new(),
         };
         if body
             .body
@@ -896,7 +906,19 @@ fn inspect(
                 let Some((last, prefix)) = call.on_unwind.statements.split_last() else {
                     return Err("missing unwind resume".into());
                 };
-                if !matches!(last.kind,l::StatementKind::UnwindResume)||prefix.iter().any(|s|!matches!(s.kind,l::StatementKind::StorageDead(id) if locals.contains_key(&id))){return Err("nontrivial unwind effects".into());}
+                let checked_inventory = prefix.iter().all(|statement| match &statement.kind {
+                    l::StatementKind::StorageDead(id) => locals.contains_key(id),
+                    l::StatementKind::Drop { place, .. } if scope.field_types.hosted => {
+                        matches!(place.kind, l::PlaceKind::Local(id) if locals.contains_key(&id))
+                    }
+                    _ => false,
+                });
+                if !matches!(last.kind, l::StatementKind::UnwindResume) || !checked_inventory {
+                    return Err("nontrivial unwind effects".into());
+                }
+                // A direct generated Drop is only an inventory here. The
+                // reservation pass resolves its live owner, then scalar Core
+                // independently checks the generated drop and unwind.
                 for id in consumed {
                     references.remove(&id);
                     initialized.remove(&id);
@@ -904,6 +926,16 @@ fn inspect(
                 initialized.insert(destination.local);
                 pending = None;
                 plan.callees.insert(id);
+            }
+            l::StatementKind::Drop { place, .. }
+                if scope.field_types.hosted
+                    && pending.is_none()
+                    && matches!(place.kind, l::PlaceKind::Local(id)
+                        if plan.storage_locals.contains(&id) && initialized.remove(&id)
+                        && matches!(locals.get(&id), Some(Shape::Record(_)))) =>
+            {
+                // The ordered source pass checks the owner and absence of
+                // loans, and lowering must separately prove silent drop glue.
             }
             l::StatementKind::Drop { place, .. }
                 if scope.offset != 0
@@ -956,7 +988,7 @@ pub(crate) fn analyze_for_lowering_with_suffixes(
     wire_records: &BTreeSet<l::Id>,
     field_types: FieldTypes<'_>,
 ) -> Result<StoragePlan> {
-    let plan = analyze_impl(source, roots, true, mixed, wire_records, field_types)?;
+    let mut plan = analyze_impl(source, roots, true, mixed, wire_records, field_types)?;
     let declarations: BTreeMap<_, _> = source
         .translated
         .fun_decls
@@ -971,7 +1003,7 @@ pub(crate) fn analyze_for_lowering_with_suffixes(
         .flatten()
         .map(|d| (d.def_id, d))
         .collect();
-    for function in &plan.functions {
+    for function in &mut plan.functions {
         let declaration = declarations[&function.declaration];
         let references: Vec<_> = function
             .parameters
