@@ -86,6 +86,35 @@ fixture connects the typed Aeneas value for the actual `App.editing`
 field to the existing `CoreOptionalU32` proof through identical
 32-bit payloads.
 
+## Conditional Event::closest certificate
+
+The retained LLBC declaration for `js_dom::dom_closest` takes a U32
+event handle and a readonly `&str` and returns a U32. The replay joins
+that declaration to the authorized BrowserBoundary table and its checked
+`./dom-checked.mjs` export. The regenerated host JavaScript matches the
+retained bytes, and its imports and signatures match the authorized table.
+The shared LLBC emitter reaches the storage-plan refusal for `target_id`
+with those bindings and rejects a forged result schema during host
+capability resolution.
+
+The Lean certificate states an explicit premise relating the observed
+checked host response to the original opaque Aeneas declaration. It
+unfolds the real `Event::closest` wrapper, uses the existing UTF-8 decoder
+and ordered Core host model, and checks the zero sentinel and nonzero
+handle identity. The ordered host result retains the original exception
+and post-call state. The source projection carries the Aeneas error class
+supplied by the premise. The exporter still refuses the opaque callee.
+
+The pinned Aeneas library supplies no checked body for the retained
+`String::as_str` axiom. The shared LLBC route recognizes the separate
+`string_as_str` diagnostic item and checks its shared loan and call
+shape. Its owned-text proof supplies no equation about the opaque
+Aeneas constant. The unmount proof unfolds the actual loop condition and
+checks that failure of `Vec::remove` skips unlisten, and that unlisten
+failure skips the functional continuation. These statements leave
+the opaque removal result and public write-before-failure contract
+under their existing authority.
+
 ## Vector length checks
 
 The genuine Rust fixture checks scalar and record vector lengths and a
