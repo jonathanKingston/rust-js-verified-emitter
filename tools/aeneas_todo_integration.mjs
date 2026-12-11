@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { requireClosedCompletion } from './aeneas_completion.mjs';
 import { requireEnumCompletion, requireEnumResultConversion } from './aeneas_enum_checks.mjs';
@@ -101,8 +101,18 @@ if (llbcHandoff) {
   assert.equal(sha(generated.path), generated.sha256);
   const browser = json(handoff.browserResults);
   assert(browser.passed && browser.unchangedDuringRun);
+  const approved = handoff.approvedBindings;
+  assert.equal(sha(approved.path), approved.sha256);
+  const bindings = json(approved.path);
+  const readStorage = ['text'];
+  const snapshot = '?{version:u32,next_id:u32,tasks:[{id:u32,completed:bool,title:text}]}';
+  assert.deepEqual(bindings.host_signatures.dom_read_json, [readStorage, snapshot]);
+  assert.deepEqual(bindings.imports.dom_read_json, ['./dom-checked.mjs', 'dom_read_json']);
+  const hostModule = join(dirname(handoff.browserResults), 'web/dist/dom-checked.mjs');
+  assert.equal(sha(hostModule), handoff.hostModule.sha256);
   report.llbcBrowserReceipt = { handoff: llbcHandoff, handoffSha256: sha(llbcHandoff),
-    results: handoff.browserResults, resultsSha256: sha(handoff.browserResults), sharedJsSha256: generated.sha256 };
+    results: handoff.browserResults, resultsSha256: sha(handoff.browserResults), sharedJsSha256: generated.sha256,
+    approvedBindings: approved, hostModule, hostModuleSha256: handoff.hostModule.sha256 };
 }
 
 const privateFlags = ['--source-target64', targetPath, llbc, source, '--borrowed-text', '--vector-append',
