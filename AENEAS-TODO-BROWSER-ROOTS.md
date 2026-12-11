@@ -152,6 +152,42 @@ reaches opaque `String::as_str` on the nonempty path. The conditional
 proof and the replay are in `tools/fixtures/AeneasTodoMountRead.lean` and
 `tools/aeneas_todo_mount_read.mjs`.
 
+## Conditional String view
+
+The pinned Rust `String::as_str` borrows the vector's byte slice and uses
+String's UTF-8 invariant. The retained app and the fresh Rust fixture
+carry the same Charon diagnostic item and readonly signature, with one
+late-bound region shared by the receiver and returned view. The fresh
+call's LLBC records the receiver reborrow, the view's pointer metadata,
+the local consumer, and the storage ends. The escaping Rust control
+retains the outgoing borrow. The shared LLBC view planner validates
+those facts and rejects loans that outlive their source owner.
+
+At Aeneas `7d2dc3990a5947c7769da8ef5e16c028fc49b592`, the generated
+builtin table maps the owned type to Lean `String`. The borrowed value
+is `Slice U8`. The ordinary extraction leaves the method opaque.
+Including the method with pinned Charon exposes its Rust body. Aeneas
+then fails in `alloc/src/raw_vec/mod.rs` at the raw-vector pointer cast
+and generates a partial definition with a proof placeholder.
+
+The private Lean fixture checks a bounded candidate against the pinned
+UTF-8 slice construction. It certifies the original fresh caller and
+consumer under an explicit equality for the opaque source call. The
+byte controls cover Unicode, NUL, empty input, mismatched bytes, and
+invalid UTF-8. The checked failure order includes arithmetic before the
+view, failure at the view, and failure in the consumer. In the actual
+nonempty restore step, an observed failure while borrowing the first
+title propagates before trim and the model update. In the real `add`
+wrapper, a view failure after the observed host reads skips the model
+update and the subsequent field write.
+
+The unchanged `todo.restore` and `on_event` exporter probes still
+refuse at the opaque declaration. An executable bridge needs a verified
+binding for the exact inherent method and its shared loan, or a
+successful pinned translation of the raw-vector path. The test fixture,
+including the partial-translation refusal, is replayed by
+`tools/aeneas_todo_owned_view.mjs`.
+
 ## Vector length checks
 
 The genuine Rust fixture checks scalar and record vector lengths and a
