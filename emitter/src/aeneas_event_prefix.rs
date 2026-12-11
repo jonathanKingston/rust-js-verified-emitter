@@ -421,9 +421,6 @@ impl CheckedDispatch {
             record: app,
             access: c::RecordAccess::ReadWrite,
         });
-        if linked.len() != self.arms().len() {
-            return Err("Aeneas dispatch requires every independently checked live arm".into());
-        }
         let mut by_tag = BTreeMap::new();
         let mut used = BTreeSet::new();
         for binding in linked {
@@ -433,10 +430,14 @@ impl CheckedDispatch {
                     callee.parameters != [input, c::Type::Record(event)]
                         || callee.result != c::Type::Unit
                 })
+                || !self.arms().contains(binding.source)
                 || by_tag.insert(binding.source.tag, binding).is_some()
             {
                 return Err("invalid private Aeneas live arm binding".into());
             }
+        }
+        if linked.len() != self.arms().len() {
+            return Err("Aeneas dispatch requires every independently checked live arm".into());
         }
         let targets = self
             .arms()

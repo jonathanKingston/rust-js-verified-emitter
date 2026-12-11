@@ -383,13 +383,6 @@ fn emit_artifacts(unit: &c::CompilationUnit, targets: HostTargets) -> (String, S
         },
     )
     .unwrap();
-    assert_eq!(
-        unit.exports()
-            .iter()
-            .map(|entry| entry.name.as_str())
-            .collect::<Vec<_>>(),
-        ["mount", "unmount"]
-    );
     let declarations = crate::declarations::emit(unit).unwrap();
     (generated.source().to_owned(), declarations)
 }

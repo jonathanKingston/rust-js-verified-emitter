@@ -28,7 +28,7 @@ struct Witness {
     key: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct Artifacts {
     lean: Stamp,
@@ -46,7 +46,7 @@ impl Artifacts {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Stamp {
     sha256: String,

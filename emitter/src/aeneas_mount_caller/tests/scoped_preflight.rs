@@ -3,16 +3,28 @@ use super::*;
 #[test]
 #[ignore = "requires independently checked whole-mount and storage replays"]
 fn original_scoped_mount_preflight() {
-    check_scope(false);
+    check_scope(Assembly::Preflight);
 }
 
 #[test]
 #[ignore = "requires the pinned source, storage and complete original mount closure replays"]
 fn original_scoped_mount_assembles() {
-    check_scope(true);
+    check_scope(Assembly::Mount);
 }
 
-fn check_scope(assemble: bool) {
+#[test]
+#[ignore = "requires the pinned complete original mount and all seven event checks"]
+fn unchanged_aeneas_application_assembles_all_three_exports() {
+    check_scope(Assembly::Application);
+}
+
+enum Assembly {
+    Preflight,
+    Mount,
+    Application,
+}
+
+fn check_scope(assembly: Assembly) {
     let read = |name| fs::read(env::var(name).unwrap()).unwrap();
     let source_folder = PathBuf::from(env::var_os("AENEAS_MOUNT_STORAGE_CERTIFICATE_DIR").unwrap());
     let evidence = |name: &str| fs::read(source_folder.join(name)).unwrap();
@@ -171,8 +183,10 @@ fn check_scope(assemble: bool) {
         "first render requires its exact source witness bytes"
     );
     let out = PathBuf::from(env::var_os("AENEAS_MOUNT_OUT").unwrap());
-    if assemble {
-        checked_assembly(&checked, &out);
+    match assembly {
+        Assembly::Preflight => {}
+        Assembly::Mount => checked_assembly(&checked, &out),
+        Assembly::Application => checked_application(&checked, &out),
     }
     fs::write(
         out.join("scoped-preflight.json"),
@@ -189,8 +203,7 @@ fn check_scope(assemble: bool) {
 }
 
 fn checked_assembly(checked: &scoped::CheckedScope<'_>, out: &std::path::Path) {
-    let report = fs::read(env::var_os("AENEAS_MOUNT_CLOSURE").unwrap()).unwrap();
-    let checked_report = fs::read(env::var_os("AENEAS_MOUNT_CHECKED_CLOSURE").unwrap()).unwrap();
+    let (report, checked_report) = read_closure();
     let proof = Replay {
         witness: &report,
         trusted: &checked_report,
@@ -253,8 +266,63 @@ fn checked_assembly(checked: &scoped::CheckedScope<'_>, out: &std::path::Path) {
             .unwrap(),
         "scoped renderer may only be reached by its checked mount closure",
     );
+    emit_repeat(out, &["mount", "unmount"], || {
+        checked.assemble(proof, &selected)
+    });
+}
+
+fn checked_application(checked: &scoped::CheckedScope<'_>, out: &std::path::Path) {
+    let (report, checked_report) = read_closure();
+    let proof = Replay {
+        witness: &report,
+        trusted: &checked_report,
+    };
+    crate::aeneas_change_apply::tests::with_event_replays(|change, _, event| {
+        let selected = [
+            SelectedExport {
+                declaration: checked.root(),
+                public_name: "mount",
+            },
+            SelectedExport {
+                declaration: change.checked_dispatch().declaration(),
+                public_name: "on_event",
+            },
+            SelectedExport {
+                declaration: "TodoMvcModel.unmount",
+                public_name: "unmount",
+            },
+        ];
+        assert!(
+            checked
+                .assemble_application(proof, change, event, &selected[..2])
+                .is_err()
+        );
+        emit_repeat(out, &["mount", "on_event", "unmount"], || {
+            checked.assemble_application(proof, change, event, &selected)
+        });
+    });
+}
+
+fn read_closure() -> (Vec<u8>, Vec<u8>) {
+    (
+        fs::read(env::var_os("AENEAS_MOUNT_CLOSURE").unwrap()).unwrap(),
+        fs::read(env::var_os("AENEAS_MOUNT_CHECKED_CLOSURE").unwrap()).unwrap(),
+    )
+}
+
+fn emit_repeat(
+    out: &std::path::Path,
+    exports: &[&str],
+    assemble: impl Fn() -> Result<(c::CompilationUnit, HostTargets), String>,
+) {
     let lower = || {
-        let (unit, targets) = checked.assemble(proof, &selected).unwrap();
+        let (unit, targets) = assemble().unwrap();
+        assert!(
+            unit.exports()
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .eq(exports.iter().copied())
+        );
         emit_artifacts(&unit, targets)
     };
     let (js, dts) = lower();

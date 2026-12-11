@@ -1,0 +1,96 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Checked Aeneas on_event</title>
+<p id="result">WAITING</p>
+<div id="app"></div>
+<script type="module">
+import {on_event} from './on_event.mjs';
+import {mount, unmount} from './todo-dom.mjs';
+import {start} from './dom-checked.mjs';
+
+const result = document.querySelector('#result');
+const key = 'todos-rust-llbc';
+const tasks = [
+  {id: 1, completed: false, title: 'first'},
+  {id: 2, completed: true, title: 'second'},
+  {id: 3, completed: false, title: 'third'},
+];
+localStorage.setItem(key, JSON.stringify({version: 1, next_id: 4, tasks}));
+const seen = [];
+let failure;
+let live;
+const stop = start(() => { live = mount(); return live; }, (app, tag, raw) => {
+  try {
+    on_event(app, tag, raw);
+    seen.push(tag);
+  } catch (error) {
+    failure = error;
+    throw error;
+  }
+}, unmount);
+try {
+  const readRows = () => [...document.querySelectorAll('.todo-list li')];
+  const stored = () => JSON.parse(localStorage.getItem(key));
+  const check = (ok, detail) => { if (!ok) throw failure ?? new Error(detail); };
+  const send = (target, type) => target.dispatchEvent(new Event(type, {bubbles: true, cancelable: true}));
+  const before = readRows();
+  const input = document.querySelector('.new-todo');
+  input.value = '  café 🦀  ';
+  send(input.form, 'submit');
+  const added = readRows();
+  check(added.length === 4 && before.every((row, i) => row === added[i]) && input.value === '', 'submit');
+  check(stored().tasks[3].title === 'café 🦀' && stored().next_id === 5, 'submit persistence');
+  send(added[0].querySelector('.toggle'), 'change');
+  check(stored().tasks[0].completed, 'toggle');
+  send(added[1].querySelector('.destroy'), 'click');
+  check(stored().tasks.map(task => task.id).join(',') === '1,3,4', 'destroy');
+  send(document.querySelector('.clear-completed'), 'click');
+  check(stored().tasks.map(task => task.id).join(',') === '3,4', 'clear completed');
+  check(readRows().every((row, i) => row === added[i + 2]), 'survivor identity');
+  {
+    send(readRows()[1].querySelector('.toggle'), 'change');
+    const changed = new Promise(resolve => window.addEventListener('hashchange', resolve, {once: true}));
+    window.location.hash = '#/completed';
+    await changed;
+    const filtered = readRows();
+    check(filtered.length === 1 && filtered[0] === added[3], 'hash filter and survivor identity');
+    check(stored().tasks.length === 2, 'hash did not save a filtered subset');
+  }
+  {
+    const row = readRows()[0];
+    const beforeEdit = JSON.stringify(stored());
+    send(row.querySelector('label'), 'dblclick');
+    check(readRows()[0] === row && row.classList.contains('editing'), 'DoubleClick editing identity');
+    check(document.activeElement === row.querySelector('.edit'), 'DoubleClick focus');
+    check(JSON.stringify(stored()) === beforeEdit, 'DoubleClick must not write storage');
+  }
+  const row = readRows()[0];
+  const edit = row.querySelector('.edit');
+  const keyEvent = key => {
+    const event = new KeyboardEvent('keydown', {key, bubbles: true, cancelable: true});
+    edit.dispatchEvent(event);
+    check(event.defaultPrevented, 'KeyDown must prevent default');
+  };
+  edit.value = 'discard this';
+  keyEvent('Escape');
+  check(!row.classList.contains('editing') && stored().tasks[1].title === 'café 🦀', 'Escape cancels');
+  send(row.querySelector('label'), 'dblclick');
+  edit.value = '  via focusout  ';
+  edit.dispatchEvent(new FocusEvent('focusout', {bubbles: true}));
+  check(!row.classList.contains('editing') && stored().tasks[1].title === 'via focusout', 'FocusOut saves');
+  send(row.querySelector('label'), 'dblclick');
+  edit.value = '  via Enter  ';
+  keyEvent('Enter');
+  check(readRows()[0] === row && !row.classList.contains('editing'), 'Enter preserves row and ends editing');
+  check(row.querySelector('label').textContent === 'via Enter' && stored().tasks[1].title === 'via Enter', 'Enter saves');
+  const beforeUnknown = localStorage.getItem(key);
+  check(on_event(live, 0xffffffff, 0) === undefined, 'unknown action result');
+  check(localStorage.getItem(key) === beforeUnknown && readRows()[0] === row, 'unknown action state');
+  check(seen.join(',') === '0,1,2,2,1,6,3,4,5,3,4,3,5', 'original handler tags ' + seen.join(','));
+  result.textContent = 'ON_EVENT PASS ' + seen.join(',');
+} catch (error) {
+  result.textContent = 'ON_EVENT FAIL ' + error.stack;
+} finally {
+  stop();
+}
+</script>

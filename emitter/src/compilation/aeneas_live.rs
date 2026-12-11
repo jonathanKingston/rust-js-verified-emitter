@@ -286,6 +286,91 @@ pub(crate) fn resolve_ordinary_host<'a>(
     Ok(host)
 }
 
+/// Enroll ordinary imports already authenticated by the Aeneas host linker.
+/// The registry must agree with any existing import, and enrollment is atomic.
+pub(crate) fn enroll_ordinary_imports(
+    registry: &mut Registry<'_>,
+    capabilities: Vec<c::HostCapability>,
+    imports: &[HostMapping],
+) -> Result<Vec<c::HostCapabilityId>, String> {
+    const IMPORT: &str = "Aeneas ordinary imports differ from the checked registry";
+    let empty = c::ExternalAbi {
+        roots: vec![],
+        capabilities: vec![],
+    };
+    let abi = registry.targets.external.as_ref().unwrap_or(&empty);
+    let registered = registry
+        .targets
+        .imports
+        .iter()
+        .chain(&registry.targets.owned_imports)
+        .chain(&registry.targets.wire_imports);
+    let size = registry.capabilities.len();
+    if imports.len() != capabilities.len()
+        || registered.clone().any(|host| host.capability.0 >= size)
+        || registry
+            .targets
+            .wire_fields
+            .iter()
+            .any(|field| field.capability.0 >= size)
+        || abi.capabilities.iter().any(|effect| effect.id.0 >= size)
+    {
+        return Err(IMPORT.into());
+    }
+    let mut names = BTreeSet::new();
+    let mut targets = BTreeSet::new();
+    let mut additions = vec![];
+    let mut remapped = Vec::with_capacity(capabilities.len());
+    for (local, capability) in capabilities.into_iter().enumerate() {
+        let origin = imports
+            .iter()
+            .find(|host| host.capability.0 == local)
+            .ok_or(IMPORT)?;
+        let target = (origin.specifier.as_str(), origin.exported_name.as_str());
+        if !names.insert(capability.name.clone()) || !targets.insert(target) {
+            return Err(IMPORT.into());
+        }
+        let matching_names = registry
+            .capabilities
+            .iter()
+            .filter(|cap| cap.name == capability.name)
+            .count();
+        let target_exists = registered
+            .clone()
+            .any(|host| (host.specifier.as_str(), host.exported_name.as_str()) == target);
+        let id = if matching_names != 0 || target_exists {
+            if matching_names != 1 {
+                return Err(IMPORT.into());
+            }
+            resolve_ordinary_host(
+                &registry.targets,
+                &registry.capabilities,
+                abi,
+                target,
+                &capability,
+            )?
+            .capability
+        } else {
+            let id = c::HostCapabilityId(size + additions.len());
+            additions.push((
+                capability,
+                HostMapping {
+                    capability: id,
+                    specifier: origin.specifier.clone(),
+                    exported_name: origin.exported_name.clone(),
+                },
+            ));
+            id
+        };
+        remapped.push(id);
+    }
+    for (capability, target) in additions {
+        registry.capabilities.push(capability);
+        registry.targets.imports.push(target);
+    }
+    Ok(remapped)
+}
+
 fn tail_calls(function: &c::Function, tail: c::FunctionId) -> usize {
     function.blocks.iter()
         .flat_map(|block| &block.instructions)

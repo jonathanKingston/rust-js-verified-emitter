@@ -7,7 +7,9 @@ mod host_calls;
 pub(crate) mod render_replay;
 mod source_provenance;
 mod wire_shapes;
-pub(crate) use source_provenance::{SourceArtifacts, qualified_rust_path, source_profile};
+pub(crate) use source_provenance::{
+    SourceArtifacts, qualified_rust_declaration, qualified_rust_path, source_profile,
+};
 use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, String>;
 #[derive(Deserialize, Clone, Copy)]
@@ -176,15 +178,16 @@ impl Mode {
 type WireFields = BTreeMap<(c::RecordId, usize), c::HostCapabilityId>;
 
 #[derive(Clone, Copy)]
-enum Features {
+enum Features<'a> {
     Scalar,
     Hosted,
+    ScopedOptionalResult(&'a str),
     #[cfg(test)]
     PrivateHostHelpers,
     RenderReplay,
 }
 
-impl Features {
+impl Features<'_> {
     fn hosted(self) -> bool {
         !matches!(self, Self::Scalar)
     }
@@ -204,7 +207,7 @@ struct Lower<'a> {
     signature: Vec<c::Type>,
     budget: usize,
     expression_budget: usize,
-    features: Features,
+    features: Features<'a>,
 }
 impl Lower<'_> {
     fn fresh(&mut self) -> c::ValueId {
@@ -1183,6 +1186,94 @@ pub(crate) fn lower_hosted_program(
         .map(LinkedProgram::ordinary)
 }
 
+/// Lower the exact original private Change helper family. The general
+/// hosted entry continues to reject this private document and result.
+pub(crate) fn lower_change_helpers(
+    bytes: &[u8],
+    files: crate::aeneas_drain::SourceFiles<'_>,
+    namespace: &str,
+    declarations: &[String; 7],
+    records: &[String; 2],
+) -> Result<(
+    crate::compilation::Program,
+    Vec<c::HostCapability>,
+    crate::compilation::HostTargets,
+)> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Private {
+        private_aeneas_result: serde_json::Value,
+    }
+    let envelope: Private = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    let inner =
+        serde_json::to_vec(&envelope.private_aeneas_result).map_err(|error| error.to_string())?;
+    let (doc, source, lean) = scoped_host_source(&inner, files)?;
+    if !doc.functions.iter().map(|f| &f.name).eq(declarations)
+        || !doc.records.iter().map(|r| &r.name).eq(records)
+        || !doc.enums.is_empty()
+    {
+        return Err("Aeneas Change helpers differ from the original declaration inventory".into());
+    }
+    let roots = &declarations[..4];
+    host_calls::check_dependency_sources(&doc, &source, files.bindings, namespace, lean)?;
+    let mut linked = host_calls::link(&doc, &source, files.bindings, roots)?;
+    let (program, _) = lower_document(
+        &doc,
+        roots,
+        &mut linked,
+        Features::ScopedOptionalResult(&declarations[1]),
+        None,
+    )?;
+    Ok((program, linked.capabilities, linked.targets))
+}
+
+/// Check named ordinary dependency definitions from a verified live caller.
+pub(crate) fn lower_ordinary_event_hosts(
+    bytes: &[u8],
+    files: crate::aeneas_drain::SourceFiles<'_>,
+    namespace: &str,
+    declarations: &[String],
+    records: &[String],
+) -> Result<(Vec<c::HostCapability>, crate::compilation::HostTargets)> {
+    let (doc, source, lean) = scoped_host_source(bytes, files)?;
+    if !doc.functions.iter().map(|f| &f.name).eq(declarations)
+        || !doc.records.iter().map(|r| &r.name).eq(records)
+        || !doc.enums.is_empty()
+    {
+        return Err(
+            "Aeneas event host helpers differ from the original declaration inventory".into(),
+        );
+    }
+    host_calls::check_dependency_sources(&doc, &source, files.bindings, namespace, lean)?;
+    let mut linked = host_calls::link(&doc, &source, files.bindings, declarations)?;
+    lower_document(&doc, declarations, &mut linked, Features::Hosted, None)?;
+    Ok((linked.capabilities, linked.targets))
+}
+
+fn scoped_host_source<'a>(
+    bytes: &[u8],
+    files: crate::aeneas_drain::SourceFiles<'a>,
+) -> Result<(Document, crate::llbc::Source, &'a str)> {
+    let lean = std::str::from_utf8(files.lean).map_err(|error| error.to_string())?;
+    let llbc = std::str::from_utf8(files.llbc).map_err(|error| error.to_string())?;
+    let doc = document(bytes)?;
+    let target = doc
+        .source_target
+        .as_ref()
+        .ok_or("missing checked event source profile")?;
+    source_profile(
+        bytes,
+        Some(&SourceArtifacts {
+            module_name: target.module_name.clone(),
+            llbc: llbc.into(),
+            lean_module: lean.into(),
+        }),
+    )?;
+    let source: crate::llbc::Source =
+        serde_json::from_str(llbc).map_err(|error| error.to_string())?;
+    Ok((doc, source, lean))
+}
+
 // Check ordinary functional helpers used only inside a compiled test unit.
 #[cfg(test)]
 pub(crate) fn lower_private_host_helpers(
@@ -1230,7 +1321,7 @@ fn lower_linked_program(
     roots: &[String],
     source: &crate::llbc::Source,
     authorized: &[u8],
-    features: Features,
+    features: Features<'_>,
     replay: Option<&render_replay::RenderReplay<'_>>,
 ) -> Result<LinkedProgram> {
     let doc = document(bytes)?;
@@ -1257,7 +1348,7 @@ fn lower_document(
     doc: &Document,
     roots: &[String],
     linked: &mut host_calls::Linked,
-    features: Features,
+    features: Features<'_>,
     replay: Option<&render_replay::RenderReplay<'_>>,
 ) -> Result<(crate::compilation::Program, BTreeMap<String, c::FunctionId>)> {
     if doc.enums.len() > 256 {
@@ -1339,7 +1430,7 @@ fn lower_document(
         tree: &Value,
         remaining: usize,
         found: &mut Vec<String>,
-        features: Features,
+        features: Features<'_>,
     ) -> Result<()> {
         if remaining == 0 {
             return Err("functional call discovery depth exceeded".into());
@@ -1427,12 +1518,14 @@ fn lower_document(
         {
             return Err("public Aeneas optional records are outside current admission".into());
         }
+        let scoped_optional_result =
+            matches!(features, Features::ScopedOptionalResult(name) if name == root);
         if public_root
-            && declaration
+            && (declaration
                 .parameters
                 .iter()
-                .chain(std::iter::once(&declaration.result))
                 .any(|ty| ty.core() == c::Type::OptionalU32)
+                || (!scoped_optional_result && declaration.result.core() == c::Type::OptionalU32))
         {
             return Err("public Aeneas Option<u32> is outside current admission".into());
         }

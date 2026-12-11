@@ -172,6 +172,10 @@ pub fn prepare<'a>(
 }
 
 impl CheckedTitleEdit<'_> {
+    pub(crate) fn declaration(&self) -> &str {
+        &self.role.declaration
+    }
+
     /// This edit consumes a previously observed App editing payload through its
     /// established live type. An owned u32 conversion would change JS equality.
     pub fn append_to(

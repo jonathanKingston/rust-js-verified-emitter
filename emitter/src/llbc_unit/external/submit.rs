@@ -36,6 +36,10 @@ struct HostSource {
 }
 
 impl Checked {
+    pub(super) fn selector(&self) -> &str {
+        &self.selector
+    }
+
     pub(super) fn verify(
         source: &l::Source,
         records: &RecordContext<'_>,

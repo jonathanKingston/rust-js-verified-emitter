@@ -1,6 +1,7 @@
 //! Bind the original Aeneas hash routing to the checked live App schedule.
 use crate::{
     aeneas_apply::CheckedApply,
+    aeneas_change_apply::RegistryApply,
     aeneas_core::qualified_rust_path,
     aeneas_drain::{LayoutTables, SourceFiles},
     aeneas_event_prefix::{Arm, BoundArm, CheckedDispatch, Role},
@@ -125,6 +126,24 @@ pub fn prepare<'a>(
 }
 
 impl<'a> CheckedHashChange<'a> {
+    pub fn append_with_live_apply(
+        &self,
+        registry: &mut Registry<'_>,
+        apply: &RegistryApply,
+        files: SourceFiles<'_>,
+    ) -> Result<BoundArm<'a>, String> {
+        if !self.plan.artifacts.matches(files) {
+            return Err(SOURCE.into());
+        }
+        let layout = self.apply.live_layout(registry)?;
+        let target = apply.resolve_registry_target(
+            files,
+            (layout.app, layout.model, layout.model_field),
+            registry,
+        )?;
+        self.append_to(registry, target)
+    }
+
     /// Keep the previously captured Model across the real Aeneas hash calls,
     /// then reuse the live Apply on the current App.
     pub fn append_to(

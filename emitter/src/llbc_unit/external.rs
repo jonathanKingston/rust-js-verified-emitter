@@ -30,7 +30,8 @@ mod view;
 pub(super) use crate::external_core::U32;
 pub(super) use event_source::check as check_event;
 pub(crate) use event_source::{
-    ChangeSetAllSite, LiveClickSite, check_change_set_all_site, check_click_site,
+    ChangeSetAllSite, LiveClickSite, append_change, append_double_click, append_finish_keyboard,
+    append_submit, check_change_set_all_site, check_click_site,
 };
 pub(crate) use event_source::{LinkedHashChange, LiveHashChangeSite, check_hash_change_site};
 

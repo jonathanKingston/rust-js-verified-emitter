@@ -17,6 +17,14 @@ use core_ir as c;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+mod aeneas_change;
+pub(crate) use aeneas_change::append_change;
+mod aeneas_double_click;
+pub(crate) use aeneas_double_click::append_double_click;
+mod aeneas_finish_keyboard;
+pub(crate) use aeneas_finish_keyboard::append_finish_keyboard;
+mod aeneas_submit;
+pub(crate) use aeneas_submit::append_submit;
 pub(super) mod arms;
 mod target;
 
@@ -373,6 +381,12 @@ pub(in crate::llbc_unit) fn check<'s>(
 /// Only the selected Change branch. The complete source checker has
 /// already authenticated its capture, host read, mutation, and Apply order.
 pub(crate) struct ChangeSetAllSite {
+    pub(crate) app: l::Id,
+    pub(crate) snapshot: l::Id,
+    pub(crate) write: l::Id,
+    pub(crate) render: l::Id,
+    pub(crate) editing_field: usize,
+    pub(crate) key: String,
     pub(crate) caller: l::Id,
     pub(crate) dispatch: l::Id,
     pub(crate) capture: l::Id,
@@ -383,7 +397,9 @@ pub(crate) struct ChangeSetAllSite {
     pub(crate) closest: l::Id,
     pub(crate) closest_host: l::Id,
     pub(crate) checked_host: l::Id,
+    pub(crate) helpers: [l::Id; 7],
     pub(crate) event: l::Id,
+    pub(crate) element: l::Id,
     pub(crate) model: l::Id,
     pub(crate) model_field: usize,
 }
@@ -410,7 +426,21 @@ pub(crate) fn check_change_set_all_site(
     let (change, checked_host, model_field) = arm.checked.change_set_all().ok_or(GRAPH)?;
     let closest =
         readonly_host_leaf::check(source, graph.get(change.closest.call.function)?, &records)?;
+    let readonly_host_leaf::Output::OptionalRecord {
+        record: element,
+        helper,
+    } = closest.result
+    else {
+        return Err(GRAPH.into());
+    };
+    let helpers = &event.arms.helpers;
     Ok(ChangeSetAllSite {
+        app: event.dispatch.prefix.record,
+        snapshot: event.apply.write.producer,
+        write: event.apply.write.host,
+        render: event.apply.render_function,
+        editing_field: event.apply.render_editing.field,
+        key: event.apply.key,
         caller: arm.declaration,
         dispatch: direct.statement,
         capture: change.all.capture,
@@ -421,7 +451,17 @@ pub(crate) fn check_change_set_all_site(
         closest: change.closest.call.function,
         closest_host: closest.host,
         checked_host,
+        helpers: [
+            helpers.matches,
+            helpers.target_id,
+            change.checked.function,
+            event.dispatch.prefix.constructor,
+            helpers.closest,
+            helpers.id,
+            helper,
+        ],
         event: event.dispatch.prefix.event_nominal,
+        element,
         model: event.arms.mutations.set_all.model,
         model_field,
     })

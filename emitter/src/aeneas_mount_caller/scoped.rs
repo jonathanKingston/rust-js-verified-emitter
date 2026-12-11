@@ -204,6 +204,23 @@ impl CheckedScope<'_> {
         })
     }
 
+    /// Compile the three original exports in one checked Core unit. The
+    /// borrowed event helpers share the App ABI and its nominal layouts.
+    pub fn assemble_application(
+        &self,
+        replay: Replay<'_>,
+        change: &crate::aeneas_change_set_all::CheckedChangeSetAll<'_>,
+        event: crate::aeneas_on_event::EventReplays<'_>,
+        selected: &[SelectedExport<'_>],
+    ) -> Result<(c::CompilationUnit, HostTargets), String> {
+        self.assemble_scope(
+            replay,
+            selected,
+            Some(change.checked_dispatch()),
+            |registry| crate::aeneas_on_event::append(change, event, self.files, registry),
+        )
+    }
+
     pub(crate) fn assemble_scope(
         &self,
         replay: Replay<'_>,
