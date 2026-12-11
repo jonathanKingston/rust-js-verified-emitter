@@ -289,3 +289,16 @@ immutable get/set and failure-before-conversion. No new array semantics were
 introduced to justify duplicate model lemmas. Actual TypeFact preservation,
 private shape/alias discipline, native JavaScript operations and Oxc printing
 remain open proof bridges.
+
+## Typed host imports
+
+`lower_unit` emits one `import { name as $sN_host } from "module"` per declared
+host import, through the restricted `ModuleBuilder::import`. A `HostCall`
+lowers to a direct call of that binding with the already-evaluated arguments.
+`u32` results pass the same `checkU32` guard as public arguments, and `bool`
+results pass `checkBool`, before any later use. `unit` results are discarded,
+because Rust observes only `()`. Host exceptions propagate unchanged.
+`lower_scalar_private` has no import table and refuses host calls.
+`tests/hosts.rs` runs a DOM-shaped fixture against a scripted
+`./dom-checked.mjs` in Node, covering call order, panics between calls, thrown
+`DOMException`s and ill-typed results. `examples/dom-hosts.rs` prints the module.

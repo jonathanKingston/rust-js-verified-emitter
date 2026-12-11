@@ -169,6 +169,10 @@ pub enum ResultPolicy {
     /// The value is truncated with ECMAScript ToInt32, which is how a
     /// JavaScript number becomes a Wasm `i32`.
     Int32,
+    /// Read a union with a `boolean` branch, such as `HTMLElement.hidden`, as
+    /// web-sys's `bool`. Other branches convert as Web IDL converts a value to
+    /// `boolean` (ECMAScript ToBoolean), so `"until-found"` reads as `true`.
+    BoolUnion,
     /// Project a `Node?` collection item to `Option<Element>`, keeping only
     /// Elements, since js-dom has no `Node` handle.
     ElementNode,
@@ -177,7 +181,7 @@ pub enum ResultPolicy {
 #[derive(Clone, Copy)]
 pub enum Plan {
     Method(Receiver, &'static str, Arguments, ResultPolicy),
-    Read(Receiver, &'static str),
+    Read(Receiver, &'static str, ResultPolicy),
     /// Read a `double` attribute and truncate it to `i32` (`ResultPolicy::Int32`).
     ReadInt32(Receiver, &'static str),
     Write(Receiver, &'static str, Arguments),
