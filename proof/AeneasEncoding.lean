@@ -46,7 +46,7 @@ theorem encode_byteSliceGet_bytes (slice index : ScalarExpr) :
 
 theorem encodeExpr_not_bytes (a : ScalarExpr) :
     encodeExpr (.not a) = "[\"not\"," ++ encodeExpr a ++ "]" := rfl
-theorem encodeExpr_optionalRecordSome_bytes (id : Nat) (fields : List Scalar) (value : ScalarExpr) :
+theorem encodeExpr_optionalRecordSome_bytes (id : Nat) (fields : List OptionalField) (value : ScalarExpr) :
     encodeExpr (.optionalRecordSome id fields value) = "[\"optional_record_some\"," ++
       toString id ++ "," ++ encodeOptionalRecordFields fields ++ "," ++ encodeExpr value ++ "]" := rfl
 
@@ -78,7 +78,7 @@ theorem encodeEnumArms_cons_bytes (tag : Nat) (arm : Tree) (rest : List (Nat × 
 theorem encode_matchOptionalU32_bytes (subject : ScalarExpr) (present absent : Tree) :
     encode (.matchOptionalU32 subject present absent) = "[\"match_optional_u32\"," ++
       encodeExpr subject ++ "," ++ encode present ++ "," ++ encode absent ++ "]" := rfl
-theorem encode_matchOptionalRecord_bytes (id : Nat) (fields : List Scalar) (subject : ScalarExpr)
+theorem encode_matchOptionalRecord_bytes (id : Nat) (fields : List OptionalField) (subject : ScalarExpr)
     (present absent : Tree) : encode (.matchOptionalRecord id fields subject present absent) =
     "[\"match_optional_record\"," ++ toString id ++ "," ++ encodeOptionalRecordFields fields ++ "," ++
       encodeExpr subject ++ "," ++ encode present ++ "," ++ encode absent ++ "]" := rfl

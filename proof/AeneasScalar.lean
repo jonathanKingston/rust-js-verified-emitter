@@ -9,6 +9,14 @@ open Aeneas Aeneas.Std
 inductive VectorElement where
   | u32 | u8 | bool | string | record (id : Nat)
   deriving Repr, Inhabited, BEq, DecidableEq
+-- This schema is part of private optional-record evidence. Nominal fields
+-- include the nested layout, and vector membership checks every row in order.
+inductive OptionalField where
+  | u32 | u8 | bool | string
+  | record (id : Nat) (fields : List OptionalField)
+  | vector (element : VectorElement) (item : OptionalField)
+  deriving Repr, Inhabited
+
 inductive Scalar where
   | u32 | u8 | bool | unit | usize | bytes | str
   | record (id : Nat)
@@ -81,7 +89,7 @@ inductive ScalarExpr where
   | enumResultErr (id : Nat)
   | strLiteral (text : String) (bound : text.toByteArray.size ≤ U32.max)
   | optionalRecordNone (id : Nat)
-  | optionalRecordSome (id : Nat) (fields : List Scalar) (value : ScalarExpr)
+  | optionalRecordSome (id : Nat) (fields : List OptionalField) (value : ScalarExpr)
   deriving Repr
 inductive Condition where
   | atom (value : ScalarExpr)
@@ -110,7 +118,7 @@ inductive Tree where
   | matchEnum (id : Nat) (subject : ScalarExpr) (arms : List (Nat × Tree))
   | matchEnumResult (id : Nat) (tags : List Nat) (subject : ScalarExpr) (ok err : Tree)
   | matchOptionalU32 (subject : ScalarExpr) (present absent : Tree)
-  | matchOptionalRecord (id : Nat) (fields : List Scalar) (subject : ScalarExpr) (present absent : Tree)
+  | matchOptionalRecord (id : Nat) (fields : List OptionalField) (subject : ScalarExpr) (present absent : Tree)
   | bind (ty : Scalar) (value body : Tree)
   | panic
   | assertFail
@@ -170,19 +178,43 @@ theorem evalVectorLength_refuses_width (element : VectorElement) (items : List V
     evalVectorLength element (.vector element items) = none := by
   simp [evalVectorLength, Nat.not_le_of_gt overwide]
 
-def optionalRecordFieldMatches : Scalar → Value → Bool
+def optionalVectorElement : OptionalField → Option VectorElement
+  | .u8 => some .u8
+  | .u32 => some .u32
+  | .bool => some .bool
+  | .string => some .string
+  | .record id _ => some (.record id)
+  | .vector _ _ => none
+
+mutual
+def optionalRecordFieldMatches : OptionalField → Value → Bool
   | .u32, .uint _ | .u8, .byte _ | .bool, .boolean _ | .string, .string _ => true
+  | .record id fields, .record actual values => actual == id && optionalRecordFieldsMatch fields values
+  | .vector element item, .vector actual values =>
+    decide (actual = element) && decide (optionalVectorElement item = some element) &&
+      decide (values.length ≤ Usize.max) && values.all (optionalRecordFieldMatches item)
   | _, _ => false
 
-def optionalRecordFieldsMatch : List Scalar → List Value → Bool
+def optionalRecordFieldsMatch : List OptionalField → List Value → Bool
   | [], [] => true
   | field :: fields, value :: values =>
     optionalRecordFieldMatches field value && optionalRecordFieldsMatch fields values
   | _, _ => false
+end
 
-def optionalRecordPayloadMatches (id : Nat) (fields : List Scalar) : Value → Bool
-  | .record actual values => actual == id && optionalRecordFieldsMatch fields values
-  | _ => false
+def optionalRecordPayloadMatches (id : Nat) (fields : List OptionalField) : Value → Bool :=
+  optionalRecordFieldMatches (.record id fields)
+
+theorem optionalRecordVectorFits (encode : α → Value)
+    (vec : alloc.vec.Vec α) : decide ((vec.val.map encode).length ≤ Usize.max) = true := by
+  simp [vec.property]
+
+theorem optionalRecordVectorFields (shape : OptionalField) (encode : α → Value)
+    (checked : ∀ value, optionalRecordFieldMatches shape (encode value) = true) (values : List α) :
+    (values.map encode).all (optionalRecordFieldMatches shape) = true := by
+  induction values with
+  | nil => rfl
+  | cons head tail ih => simp [checked, ih]
 
 def evalExpr (params locals : List Value) : ScalarExpr → Option Value
   | .unit => some (.unit ())
@@ -320,7 +352,7 @@ theorem evalOptionalU32_encoded (value : Option U32)
 
 -- Only Some transfers a nominal record to its successor. None and malformed
 -- witnesses have distinct outcomes, regardless of any numeric field values.
-def evalOptionalRecord (id : Nat) (fields : List Scalar) (subject : Option Value)
+def evalOptionalRecord (id : Nat) (fields : List OptionalField) (subject : Option Value)
     (present : Value → Result Value) (absent : Unit → Result Value) : Result Value :=
   match subject with
   | some (.optionalRecord actual payload) =>
@@ -409,8 +441,27 @@ def encodeScalar : Scalar → String
 
 
 -- A literal carries the Rust UTF-8 bytes independent of JSON string escaping.
-def encodeOptionalRecordFields (fields : List Scalar) : String :=
-  "[" ++ String.intercalate "," (fields.map encodeScalar) ++ "]"
+private partial def encodeOptionalFieldRuntime : OptionalField → String
+  | .u32 => "\"u32\""
+  | .u8 => "\"u8\""
+  | .bool => "\"bool\""
+  | .string => "\"string\""
+  | .record id fields => "{\"record\":" ++ toString id ++ ",\"fields\":[" ++
+      String.intercalate "," (fields.map encodeOptionalFieldRuntime) ++ "]}"
+  | .vector element item => "{\"vector\":" ++ encodeVectorElement element ++
+      ",\"item\":" ++ encodeOptionalFieldRuntime item ++ "}"
+
+@[implemented_by encodeOptionalFieldRuntime]
+def encodeOptionalField : OptionalField → String :=
+  OptionalField.rec (motive_1 := fun _ => String) (motive_2 := fun _ => List String)
+    "\"u32\"" "\"u8\"" "\"bool\"" "\"string\""
+    (fun id _ fields => "{\"record\":" ++ toString id ++ ",\"fields\":[" ++
+      String.intercalate "," fields ++ "]}")
+    (fun element _ item => "{\"vector\":" ++ encodeVectorElement element ++ ",\"item\":" ++ item ++ "}")
+    [] (fun _ _ field fields => field :: fields)
+
+def encodeOptionalRecordFields (fields : List OptionalField) : String :=
+  "[" ++ String.intercalate "," (fields.map encodeOptionalField) ++ "]"
 
 def encodeStrLiteral (text : String) : String :=
   "[\"str_literal\",[" ++ String.intercalate "," (text.toByteArray.toList.map (fun byte => toString byte.toNat)) ++ "]]"

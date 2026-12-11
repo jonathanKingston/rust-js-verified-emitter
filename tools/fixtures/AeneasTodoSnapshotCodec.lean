@@ -107,6 +107,22 @@ theorem checked_host_roundtrip (layout : Layout) (wire : Except ε BrowserBounda
     | error => rfl
     | ok saved => simp [decodeOutcome, Except.map, roundtrip]
 
+private def snapshotFields (layout : Layout) : List OptionalField :=
+  [.u32, .u32, .vector (.record layout.savedTask) (.record layout.savedTask [.u32, .bool, .string])]
+
+theorem encoded_snapshot_matches_nested_fields (layout : Layout) (snapshot : todo.Snapshot) :
+    optionalRecordPayloadMatches layout.snapshot (snapshotFields layout)
+      (encodeSnapshot layout snapshot) = true := by
+  simp [snapshotFields, encodeSnapshot, optionalRecordPayloadMatches, optionalRecordFieldMatches,
+    optionalRecordFieldsMatch, optionalVectorElement, encodeVector, encodeRow]
+
+theorem checked_host_some_matches_nested_fields (layout : Layout) (wire : Except ε BrowserBoundary.Wire)
+    (snapshot : todo.Snapshot) (checked : AeneasTodoMountRead.checkedOutcome wire = some (.ok (some snapshot))) :
+    ∃ payload, checkedValue layout wire = some (.ok (.optionalRecord layout.snapshot (some payload))) ∧
+      optionalRecordPayloadMatches layout.snapshot (snapshotFields layout) payload = true := by
+  refine ⟨encodeSnapshot layout snapshot, ?_, encoded_snapshot_matches_nested_fields layout snapshot⟩
+  simp [checkedValue, checked, Except.map, encode, encodeOptionalRecord]
+
 private abbrev testLayout : Layout := ⟨3, 4⟩
 
 private def valueWith (tag : Nat) (rows : List Value) : Value :=
@@ -147,5 +163,7 @@ run_cmd liftTermElabM do
 #print axioms roundtrip
 #print axioms sound
 #print axioms checked_host_roundtrip
+#print axioms encoded_snapshot_matches_nested_fields
+#print axioms checked_host_some_matches_nested_fields
 
 end AeneasTodoSnapshotCodec

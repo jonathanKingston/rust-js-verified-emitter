@@ -157,6 +157,9 @@ for (const [name, reason] of [
     privateRefusal: exportRoot(name + '-private', name, privateFlags, reason),
   };
 }
+report.roots.mount.nestedPrivateRefusal = exportRoot('mount-nested-private', 'mount',
+  [...privateFlags, '--private-nested-optional-record'],
+  'source has no unfolding theorem: TodoMvcModel.dom_read_json');
 const conversion = 'Action.Insts.CoreConvertTryFromU32Tuple.try_from';
 const action = exportRoot('action-conversion', conversion, ['--private-product-results', '--private-enum-result']);
 requireEnumResultConversion(action.functions[0], [0, 1, 2, 3, 4, 5, 6]);
@@ -184,7 +187,8 @@ const fixture = join(root, 'tools/fixtures/AeneasTodoSnapshotCodec.lean');
 write('AeneasTodoSnapshotCodec.lean', read(fixture));
 const codec = invoke('snapshot-codec-proof', lean, [...kernel, join(out, 'AeneasTodoSnapshotCodec.lean')]);
 requireLeanSuccess(codec, 'snapshot codec', 'Checked the snapshot codec against the retained mount storage result type');
-for (const claim of ['roundtrip', 'sound', 'checked_host_roundtrip']) {
+for (const claim of ['roundtrip', 'sound', 'checked_host_roundtrip',
+  'encoded_snapshot_matches_nested_fields', 'checked_host_some_matches_nested_fields']) {
   assert(codec.stdout.includes("'AeneasTodoSnapshotCodec." + claim + "' depends on axioms: [propext, Classical.choice, Quot.sound]"));
 }
 report.proofs.snapshotCodec = { fixture: sha(fixture), mountRead: sha(mountRead) };
