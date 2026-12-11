@@ -4,3 +4,4 @@
 __pycache__/
 /emitter/target/
 /browser-rust/target/
+/crates/*/target/
