@@ -3,3 +3,4 @@
 /target/
 __pycache__/
 /emitter/target/
+/browser-rust/target/
