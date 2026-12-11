@@ -76,3 +76,15 @@ The compiler implementation is Rust/Lean/Oxc. Python remains in 13 verification,
 proof-preparation, mutation and reporting scripts as of PR 6; the supported full
 build still needs Python. Removing that tooling dependency is separate from
 behavioral compiler conformance and must not be described as already complete.
+
+## Deferred tooling
+
+**Parallel Lean proof workers.** Closed PR #74 (branch
+`feature/shared-backend-proof-workers-unsigned`, `tools/proof-workers/`)
+prototyped running the proof gate's Lean drivers in a bounded worker pool,
+with dependency barriers, per-invocation identity and resource accounting, and
+a comparison against a complete serial reference run. A nine-run cohort on one
+machine matched the serial artifacts with two workers. It was never wired into
+CI and is about 700 commits behind main. Revisit it if proof CI time becomes
+the bottleneck; the measured policy is machine-specific and would need
+re-measuring.

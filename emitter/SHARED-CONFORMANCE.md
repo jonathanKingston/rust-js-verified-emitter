@@ -52,3 +52,34 @@ The pinned original browser TodoMVC LLBC SHA-256 is
 The earlier refusal probes for this extraction remain in
 `todo-full-workspace-gap-03`. The completed browser runs are functional
 comparisons for the original workload. This inventory reports no timings.
+
+## Mutable storage and failure-state findings
+
+These come from a bounded storage probe run on 2026-12-09 against the legacy
+emitter and a pinned Aeneas extraction (closed PR #57, branch
+`feature/shared-backend-conformance-inventory`, `tools/storage-order-probe/`
+and `tools/conformance/`). They describe current behavior that any shared
+mutable-storage lowering must preserve or explicitly replace.
+
+- **Writes before a panic stay visible.** Legacy JavaScript writes through
+  `&mut` record arguments at their source positions, with no rollback. On
+  overflow, native Rust (overflow checks, unwind) and legacy JS agreed across 20
+  observations: `pair.right = 7` before a failing `increment(pair)` remains 7
+  in caller storage, and in `distinct_arguments(first, second)` the write to
+  `first.left` remains when incrementing `second.left` panics.
+- **Aeneas loses that write order.** Aeneas extracts `write_then_check` as
+  `increment { pair with right := 7#u32 } : Result Pair` and
+  `distinct_arguments` as returning `(U32 × Pair × Pair)` only on success.
+  Its `Result.fail` carries no heap write or updated value. A wrapper that
+  copies returned records back at function exit would therefore drop writes
+  that native Rust has already made visible when the call fails. Aeneas
+  mutable lowering needs original LLBC order and borrow provenance, or an
+  explicitly justified restriction, not functional source equality alone.
+- **No alias check on public `&mut` inputs.** `owned_public_arg` in
+  `emitter/src/owned.rs` validates record and list shapes and passes the
+  caller's object through without cloning or cross-argument alias checks.
+  Passing the same object as both `&mut` arguments to `distinct_arguments`
+  succeeds in legacy JS (`{"left":8,"right":19}`), which Rust itself cannot
+  express. This documents existing raw-JS behavior, not a policy; the shared
+  boundary must choose one. Getter, proxy, reentrant host and nested-alias
+  inputs were not tested.
