@@ -279,11 +279,11 @@ try {
     const flag = dom.dom_create("div");
     dom.dom_append(root, flag);
     const nativeFlag = fixture.lastElementChild;
-    equal(dom.dom_has_attribute(flag, "data-🦀"), false);
-    dom.dom_attribute(flag, "data-🦀", "雪");
-    equal(dom.dom_has_attribute(flag, "data-🦀"), true);
-    dom.dom_remove_attribute(flag, "data-🦀");
-    equal(nativeFlag.hasAttribute("data-🦀"), false);
+    equal(dom.dom_has_attribute(flag, "data-雪"), false);
+    dom.dom_attribute(flag, "data-雪", "雪");
+    equal(dom.dom_has_attribute(flag, "data-雪"), true);
+    dom.dom_remove_attribute(flag, "data-雪");
+    equal(nativeFlag.hasAttribute("data-雪"), false);
     dom.dom_remove_attribute(flag, "absent");
     equal(dom.dom_toggle_attribute(flag, "open"), true);
     equal(nativeFlag.getAttribute("open"), "");
