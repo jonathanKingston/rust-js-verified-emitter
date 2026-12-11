@@ -5,13 +5,13 @@ set_option Aeneas.customDoElab false
 namespace AeneasMountOwnedReplay
 open Aeneas.Std TodoMvcModel
 
-private noncomputable def readModel : Result todo.Model := do
+noncomputable def readModel : Result todo.Model := do
   let saved ← dom_read_json (toStr "todos-rust-llbc")
   match saved with
   | none => todo.new_model
   | some snapshot => todo.restore snapshot
 
-private noncomputable def routeFilter : Result todo.Filter := do
+noncomputable def routeFilter : Result todo.Filter := do
   let hash ← js_dom.dom_hash
   let value ← TodoMvcModel.alloc.string.String.as_str hash
   let active ← js_dom.dom_text_eq value (toStr "#/active")
