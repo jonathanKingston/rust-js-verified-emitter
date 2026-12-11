@@ -35,7 +35,7 @@
         "status": 1,
         "signal": null,
         "stdout": "",
-        "stderr": "LLBC emission failed: unit_argument: public inputs must be u32 or bool\n"
+        "stderr": "LLBC emission failed: unit_argument: public inputs must be u32, i32, f64 or bool\n"
       },
       "jsExists": false,
       "typesExists": false
