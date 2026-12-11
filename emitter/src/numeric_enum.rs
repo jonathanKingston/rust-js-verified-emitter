@@ -57,7 +57,9 @@ impl Module {
         let mut tags = BTreeSet::new();
         let mut result = BTreeMap::new();
         for variant in variants {
-            let IntegerConstant::Unsigned(width, value) = &variant.discriminant;
+            let IntegerConstant::Unsigned(width, value) = &variant.discriminant else {
+                return Err(unsupported.into());
+            };
             if !variant.fields.is_empty() || width != "U32" {
                 return Err(unsupported.into());
             }
