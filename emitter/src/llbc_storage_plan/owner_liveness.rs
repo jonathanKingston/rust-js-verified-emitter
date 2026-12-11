@@ -118,6 +118,12 @@ impl OwnerLiveness {
                 }
             }
             l::StatementKind::Call(call) => {
+                if matches!(call.dest.kind, l::PlaceKind::Local(id) if self.owned.contains(&id)) {
+                    let l::PlaceKind::Local(id) = call.dest.kind else {
+                        unreachable!()
+                    };
+                    self.active.insert(id, position);
+                }
                 for argument in &call.call.args {
                     if let l::Operand::Move(p) = argument
                         && matches!(p.ty.get(), l::Type::Ref(..))

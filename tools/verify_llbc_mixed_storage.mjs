@@ -6,7 +6,12 @@ import {pathToFileURL} from 'node:url';
 import {requireLeanRejection, requireProcessSuccess} from './lean_rejection.mjs';
 
 const [emitter, reference, source, native, stage, root = 'observe_and_update'] = process.argv.slice(2);
-assert(['observe_and_update', 'observe_owned', 'observe_release'].includes(root));
+assert(['observe_and_update', 'observe_owned', 'observe_release', 'observe_text_helper', 'observe_vec_append'].includes(root));
+const observesText = root === 'observe_text_helper' || root === 'observe_vec_append';
+const observesAppend = root === 'observe_vec_append';
+const original = JSON.parse(readFileSync(source, 'utf8'));
+const hasTextHost = original.translated.fun_decls.some(declaration =>
+    declaration?.item_meta.is_extern && declaration.item_meta.name.at(-1)?.Ident?.[0] === 'text_word');
 assert(stage, 'expected EMITTER CORE-REFERENCE INPUT.llbc NATIVE STAGE');
 const out = mkdtempSync(join(stage, 'llbc-mixed-storage-'));
 const manifest = join(out, 'unit.json');
@@ -17,16 +22,25 @@ writeFileSync(manifest, JSON.stringify({
     exports: [{name: root, function: 0}],
     boundary: 'checked_rust_scalars',
 }));
-writeFileSync(bindings, JSON.stringify({
+const targets = {
     imports: {open_saved: ['./fixture-host.mjs', 'open_saved']},
     host_signatures: {open_saved: [['text'], '?{value:u32}']},
-}));
+};
+if (hasTextHost) {
+    targets.imports.text_word = ['./fixture-host.mjs', 'text_word'];
+    targets.host_signatures.text_word = [['text'], 'u32'];
+}
+writeFileSync(bindings, JSON.stringify(targets));
 writeFileSync(host, `let fixture;
 export function install(value) { fixture = value; }
 export function open_saved(key) {
     if (key !== 'wire-and-storage') throw new Error('unexpected key');
     return fixture();
-}`);
+}
+let text;
+export function installText(target) { text = target; }
+export function text_word(value) { return text(value); }
+`);
 const run = (command, args) => spawnSync(command, args, {encoding: 'utf8', timeout: 30000});
 const emit = (input, output) => run(emitter, [
     'llbc', input, manifest, output, '--host-bindings', bindings, '--wire-views',
@@ -36,7 +50,7 @@ requireProcessSuccess(emit(source, output), 'mixed storage emission');
 assert(readFileSync(join(out, 'unit.d.mts'), 'utf8').endsWith(
     `export function ${root}(p0: number): number;\n`));
 const {[root]: observe_and_update} = await import(pathToFileURL(output));
-const {install} = await import(pathToFileURL(host));
+const {install, installText} = await import(pathToFileURL(host));
 const cases = [
     ['none', 10, 33],
     ['0', 8, 8],
@@ -51,12 +65,19 @@ for (const [saved, delta, expected] of cases) {
         if (saved === 'none') return null;
         return {value: {get value() { trace.push('value'); return Number(saved); }}};
     });
+    installText(value => {
+        assert.equal(value, 'suffix-text');
+        trace.push('text');
+        return 0;
+    });
     if (expected === 'overflow') assert.throws(() => observe_and_update(delta), /^Error: Rust panic$/);
     else assert.equal(observe_and_update(delta), expected);
-    assert.deepEqual(trace, saved === 'none' ? ['open'] : ['open', 'value']);
+    const expectedTrace = saved === 'none' ? ['open'] : ['open', 'value'];
+    if (observesText && expected !== 'overflow') expectedTrace.push('text');
+    assert.deepEqual(trace, expectedTrace);
     for (const [runner, result] of [
         ['native', run(native, [saved, String(delta), root])],
-        ['Core', run(reference, [source, manifest, bindings, saved, String(delta)])],
+        ['Core', run(reference, [source, manifest, bindings, saved, String(delta), root])],
     ]) {
         requireProcessSuccess(result, runner);
         assert.equal(result.stderr, '');
@@ -87,7 +108,7 @@ const controls = [
         ({originals, receiver, choice}) => {
             originals.splice(originals.indexOf(choice), 0, {kind: {Borrowck: {FakeRead: receiver}}});
         }],
-    ['forged-shared-reservation', root === 'observe_release' ? 'borrow kind/access mismatch' : 'projected storage borrow requires writable access',
+    ['forged-shared-reservation', ['observe_release', 'observe_vec_append'].includes(root) ? 'borrow kind/access mismatch' : 'projected storage borrow requires writable access',
         ({borrow}) => { borrow.kind = 'Shared'; }],
     ['kill-owner-during-reservation', 'two-phase borrow died before call',
         ({originals, call, receiver}) => {
@@ -117,7 +138,7 @@ if (root === 'observe_owned') {
             }],
     );
 }
-if (root === 'observe_release') {
+if (root === 'observe_release' || observesAppend) {
     function ownerCleanup({call, receiver}) {
         const block = call.kind.Call.on_unwind.statements;
         const local = receiver.kind.Local;
@@ -138,7 +159,30 @@ if (root === 'observe_release') {
         }],
     );
 }
-const original = JSON.parse(readFileSync(source, 'utf8'));
+if (observesText) {
+    const describe = docName => original.translated.fun_decls.find(f =>
+        f?.item_meta.name.at(-1)?.Ident?.[0] === docName);
+    const target = describe(observesAppend ? 'prepare_append' : 'load_word').def_id;
+    controls.push(
+        ['wrong-text-call-region', 'storage call region instantiation mismatch', ({originals}) => {
+            const helper = originals.find(statement =>
+                statement.kind.Call?.call.func.Regular.kind.Fun === target);
+            helper.kind.Call.call.func.Regular.generics.regions[0].Body = 1000000;
+        }],
+        ['foreign-text-callee-abi', 'closed text callee requires exact readonly regions and an owned result', (_, copy) => {
+            const helper = copy.translated.fun_decls.find(f => f?.def_id === target);
+            helper.signature.abi = 'C';
+        }],
+        ['escaping-text-result', 'closed text callee requires exact readonly regions and an owned result', (_, copy) => {
+            const helper = copy.translated.fun_decls.find(f => f?.def_id === target);
+            helper.signature.output = structuredClone(helper.signature.inputs[0]);
+        }],
+    );
+    const textFailure = new URIError('text observer failure');
+    install(() => null);
+    installText(() => { throw textFailure; });
+    assert.throws(() => observe_and_update(1), error => error === textFailure);
+}
 const nominal = name => original.translated.type_decls.find(
     type => type?.item_meta.name.at(-1)?.Ident?.[0] === name,
 )?.def_id;
@@ -164,7 +208,7 @@ if (mode !== undefined && constructor(inventory(original).originals, mode)) {
 }
 for (const [name, diagnostic, mutate] of controls) {
     const copy = structuredClone(original);
-    mutate(inventory(copy));
+    mutate(inventory(copy), copy);
     assert.notDeepEqual(copy, original);
     const input = join(out, name + '.llbc');
     const absent = join(out, name + '.mjs');

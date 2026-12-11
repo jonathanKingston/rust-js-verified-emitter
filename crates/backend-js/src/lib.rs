@@ -148,6 +148,37 @@ fn add_helper(module: &mut ModuleBuilder, name: &Symbol) -> Result<Stmt, BuildEr
     ))
 }
 
+fn vector_append_helper(module: &mut ModuleBuilder, name: &Symbol) -> Result<Stmt, BuildError> {
+    let input = module.symbol("vector")?;
+    let element = module.symbol("element")?;
+    let output = module.symbol("appended")?;
+    let index = module.numeric_index("index")?;
+    let tail = module.numeric_index("tail")?;
+    Ok(Stmt::function(
+        name,
+        vec![input.clone(), element.clone()],
+        vec![
+            Stmt::checked_index(
+                &tail,
+                Expr::byte_slice_length(&input),
+                core_ir::VECTOR_APPEND_MAX_LENGTH,
+            ),
+            Stmt::constant(&output, Expr::record(vec![])),
+            Stmt::for_each_index(
+                &input,
+                &index,
+                vec![Stmt::indexed_write(
+                    &output,
+                    &index,
+                    Expr::indexed_read(&input, &index),
+                )],
+            ),
+            Stmt::indexed_write(&output, &tail, Expr::local(&element)),
+            Stmt::return_(Expr::local(&output)),
+        ],
+    ))
+}
+
 /// Private scalar kernel for integration into a guarded LLBC module.
 #[derive(Debug)]
 pub struct PrivateScalarModule {
@@ -233,6 +264,7 @@ fn scalar_into(
     }
     let mut add = false;
     let mut sub = false;
+    let mut vector_append = false;
     let mut casts = std::collections::BTreeSet::new();
     let mut array_copies = std::collections::BTreeSet::new();
     for (index, b) in ir.blocks.iter().enumerate() {
@@ -294,6 +326,7 @@ fn scalar_into(
                 Operation::OptionSome(_) => {}
                 Operation::WireVectorLength(_) | Operation::WireVectorIndex { .. }
                     if host_symbols.wire => {}
+                Operation::VectorAppend { .. } => vector_append = true,
                 Operation::VectorLength(_)
                 | Operation::ByteSliceLength(_)
                 | Operation::ByteSliceGet { .. }
@@ -395,6 +428,14 @@ fn scalar_into(
         decls.push(arrays::copy_helper(m, &symbol, length)?);
         array_helpers.insert(length, symbol);
     }
+
+    let vector_append = if vector_append {
+        let name = m.symbol("vectorAppend")?;
+        decls.push(vector_append_helper(m, &name)?);
+        Some(name)
+    } else {
+        None
+    };
     // Keep the established forward-only output byte stable. Functions with a
     // backward edge use a local dispatch loop, never recursive block calls.
     let cyclic = ir.blocks.iter().enumerate().any(|(index, block)| {
@@ -594,6 +635,10 @@ fn scalar_into(
                 Operation::VectorLength(vector) | Operation::WireVectorLength(vector) => {
                     Expr::byte_slice_length(&vars[&vector])
                 }
+                Operation::VectorAppend { vector, value } => Expr::call(
+                    Expr::local(vector_append.as_ref().expect("admitted vector append")),
+                    vec![Expr::local(&vars[&vector]), Expr::local(&vars[&value])],
+                ),
                 Operation::ByteSliceLength(slice) => Expr::byte_slice_length(&vars[&slice]),
                 Operation::ByteSliceGet {
                     slice,

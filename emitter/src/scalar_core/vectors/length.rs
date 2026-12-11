@@ -105,6 +105,7 @@ impl Plan {
         body: &l::StructuredBody,
         raw: &Value,
         records: &RecordContext<'_>,
+        appends: &super::super::vector_appends::Sites<'_>,
     ) -> Result<Self> {
         let mut plan = Self::default();
         let count = raw["Structured"]["bound_body_regions"]
@@ -117,9 +118,11 @@ impl Plan {
             count: u64,
             records: &RecordContext<'_>,
             plan: &mut Plan,
+            appends: &super::super::vector_appends::Sites<'_>,
         ) -> Result<()> {
             for (i, s) in block.statements.iter().enumerate() {
                 match &s.kind {
+                    l::StatementKind::Assign(..) if appends.is_reservation(s) => {}
                     l::StatementKind::Assign(dest, l::Rvalue::Ref(b))
                         if records.vectors.element(b.place.ty.get())?.is_some() =>
                     {
@@ -174,16 +177,16 @@ impl Plan {
                     }
                     l::StatementKind::Switch(sw) => {
                         for branch in &sw.branches {
-                            walk(branch, raw, body, count, records, plan)?
+                            walk(branch, raw, body, count, records, plan, appends)?
                         }
                     }
-                    l::StatementKind::Loop(b) => walk(b, raw, body, count, records, plan)?,
+                    l::StatementKind::Loop(b) => walk(b, raw, body, count, records, plan, appends)?,
                     _ => {}
                 }
             }
             Ok(())
         }
-        walk(&body.body, raw, body, count, records, &mut plan)?;
+        walk(&body.body, raw, body, count, records, &mut plan, appends)?;
         Ok(plan)
     }
 }

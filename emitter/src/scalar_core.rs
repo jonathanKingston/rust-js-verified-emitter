@@ -10,6 +10,8 @@ pub(crate) mod owned_text;
 pub(crate) mod promoted_str;
 pub(crate) mod storage;
 mod switch_plan;
+pub(crate) mod text_calls;
+pub(crate) mod vector_appends;
 pub(crate) mod vectors;
 pub(crate) mod wire_drop;
 mod wire_lifetime;
@@ -62,6 +64,7 @@ pub(crate) struct RecordContext<'source> {
     pub wire_releases: wire_drop::Releases,
     pub storage_releases: wire_drop::Releases,
     pub wire_callees: BTreeMap<l::Id, Result<wire_views::Callee>>,
+    pub text_callees: BTreeMap<l::Id, Result<text_calls::Callee>>,
     pub wire_fields: BTreeMap<(c::RecordId, usize), c::HostCapabilityId>,
     pub host_regions: BTreeMap<l::Id, usize>,
     pub host_signatures: BTreeMap<l::Id, host_calls::HostSignature>,
@@ -209,6 +212,9 @@ pub(crate) fn selected_call(
     if let Some(id) = wire_views::call(call, records, empty_cleanup, body_regions)? {
         return Ok(id);
     }
+    if let Some(id) = text_calls::call(call, records, empty_cleanup, body_regions)? {
+        return Ok(id);
+    }
     if storage {
         storage::discover_call(call, empty_cleanup)
     } else {
@@ -267,6 +273,8 @@ pub(crate) fn lower_raw(
         && let Some(wire_callee) = records.wire_callees.get(&decl.def_id)
     {
         wire_callee.as_ref().map_err(String::clone)?;
+    } else if let Some(text_callee) = records.text_callees.get(&decl.def_id) {
+        text_callee.as_ref().map_err(String::clone)?;
     } else if storage_plan.is_none() && records.shared_profile.is_some() {
         byte_slices::source_regions(decl)?;
     } else if storage_plan.is_none() && decl.generics.values().any(|v| !v.is_empty()) {
@@ -283,13 +291,16 @@ pub(crate) fn lower_raw(
         return Err("scalar Core requires structured body".into());
     };
     let slice_plan = byte_slices::Plan::build(&body, &decl.body, &records.byte_intrinsics)?;
-    let vector_loans = vectors::length::Plan::build(&body, &decl.body, records)?;
+    let vector_appends = vector_appends::Sites::bind(&body.body, storage_plan)?;
+    let vector_loans = vectors::length::Plan::build(&body, &decl.body, records, &vector_appends)?;
     let mut locals = BTreeMap::new();
     for local in &body.locals.locals {
         if locals
             .insert(
                 local.index,
-                if slice_plan.locals.contains(&local.index) {
+                if vector_appends.is_loan_local(local.index) {
+                    c::Type::Unit // Source-only marker, never emitted as a value.
+                } else if slice_plan.locals.contains(&local.index) {
                     c::Type::UInt(c::UInt::U8)
                 } else if vector_loans.locals.contains(&local.index) {
                     let l::Type::Ref(_, inner, l::Mutability::Shared) = local.ty.get() else {
@@ -323,7 +334,7 @@ pub(crate) fn lower_raw(
         return Err("source references require a plan for this declaration".into());
     }
     if storage_plan.is_some() {
-        scan_with(&body.body, records, &option_drops, true)?;
+        scan_with_vector_appends(&body.body, records, &option_drops, true, &vector_appends)?;
     } else if records.shared_profile.is_none() {
         scan(&body.body)?;
     } else {
@@ -337,6 +348,7 @@ pub(crate) fn lower_raw(
         slice_plan,
         moved_vectors,
         vector_loans,
+        vector_appends,
         option_drops,
         locals,
         next: 0,
@@ -386,6 +398,7 @@ struct Lower<'a> {
     slice_plan: byte_slices::Plan,
     moved_vectors: moved_vectors::Plan,
     vector_loans: vectors::length::Plan,
+    vector_appends: vector_appends::Sites<'a>,
     option_drops: optional_drops::Plan,
     records: &'a RecordContext<'a>,
     calls: &'a BTreeMap<l::Id, CallSignature>,
@@ -425,6 +438,7 @@ impl Lower<'_> {
             .collect();
         for statement in statements {
             match &statement.kind {
+                l::StatementKind::Assign(..) if self.vector_appends.is_reservation(statement) => {}
                 l::StatementKind::Assign(place, value) => {
                     let mut discarded = vec![];
                     let (value, ty) = self.rvalue(value, &environment, &mut discarded)?;
@@ -442,8 +456,10 @@ impl Lower<'_> {
                 }
                 l::StatementKind::Call(call) => {
                     let mut out = vec![];
-                    let (value, result) = self.call(call, &environment, &mut out)?;
-                    self.write_place(&call.dest, value, result, &mut environment, &mut out)?;
+                    if !self.vector_append_effect(call, &mut environment, &mut out)? {
+                        let (value, result) = self.call(call, &environment, &mut out)?;
+                        self.write_place(&call.dest, value, result, &mut environment, &mut out)?;
+                    }
                 }
                 l::StatementKind::Drop { place, .. } => {
                     self.vacuous_drop(statement, place, &mut environment)?
@@ -1305,11 +1321,15 @@ impl Lower<'_> {
                     }
                 }
             }
+            l::StatementKind::Assign(..) if self.vector_appends.is_reservation(s) => {}
             l::StatementKind::Assign(place, value) => {
                 let (v, t) = self.rvalue(value, env, out)?;
                 self.write_place(place, v, t, env, out)?;
             }
             l::StatementKind::Call(call) => {
+                if self.vector_append_effect(call, env, out)? {
+                    return Ok(());
+                }
                 let (value, result) = self.call(call, env, out)?;
                 self.write_place(&call.dest, value, result, env, out)?;
                 if self.storage_plan.is_some() {
@@ -1439,7 +1459,17 @@ pub(crate) fn scan_with(
     option_drops: &optional_drops::Plan,
     storage: bool,
 ) -> Result<()> {
-    scan_at(block, 0, records, option_drops, storage)
+    scan_with_vector_appends(block, records, option_drops, storage, &Default::default())
+}
+
+pub(crate) fn scan_with_vector_appends(
+    block: &l::Block,
+    records: &RecordContext<'_>,
+    option_drops: &optional_drops::Plan,
+    storage: bool,
+    appends: &vector_appends::Sites<'_>,
+) -> Result<()> {
+    scan_at(block, 0, records, option_drops, storage, appends)
 }
 fn scan_at(
     block: &l::Block,
@@ -1447,6 +1477,7 @@ fn scan_at(
     records: &RecordContext<'_>,
     option_drops: &optional_drops::Plan,
     storage: bool,
+    appends: &vector_appends::Sites<'_>,
 ) -> Result<()> {
     let intrinsics = &records.byte_intrinsics;
     let mut returned = false;
@@ -1505,9 +1536,10 @@ fn scan_at(
             ) => {}
             l::StatementKind::Switch(switch) => {
                 for branch in &switch.branches {
-                    scan_at(branch, depth, records, option_drops, storage)?;
+                    scan_at(branch, depth, records, option_drops, storage, appends)?;
                 }
             }
+            l::StatementKind::Assign(..) if appends.is_reservation(statement) => {}
             l::StatementKind::Assign(_, l::Rvalue::Ref(b)) if records.is_wire(b.place.ty.get()) => {
                 wire_views::check_borrow(b)?;
             }
@@ -1543,6 +1575,7 @@ fn scan_at(
                 || records
                     .vectors
                     .validate_drop_metadata(place, fn_ptr, kind)? => {}
+            l::StatementKind::Call(call) if appends.field(call).is_some() => {}
             l::StatementKind::Call(call) => {
                 if !records.vectors.validate_len_call(call)?
                     && !records
@@ -1562,7 +1595,7 @@ fn scan_at(
                 }
             }
             l::StatementKind::Loop(body) => {
-                scan_at(body, depth + 1, records, option_drops, storage)?
+                scan_at(body, depth + 1, records, option_drops, storage, appends)?
             }
             l::StatementKind::Break(level) | l::StatementKind::Continue(level) => {
                 if *level >= depth {
@@ -1632,6 +1665,7 @@ mod dispatch_tests {
             type_only: false,
             slice_plan: byte_slices::Plan::default(),
             vector_loans: Default::default(),
+            vector_appends: Default::default(),
             moved_vectors: moved_vectors::Plan::default(),
             option_drops: optional_drops::Plan::default(),
             calls: &BTreeMap::new(),

@@ -1,5 +1,6 @@
 use core_ir::{
-    ExecutionError, FunctionId, Host, HostCapability, HostFailure, Trap, Type, UInt, Value,
+    ExecutionError, FunctionId, Host, HostCapability, HostFailure, Operation, Trap, Type, UInt,
+    Value,
 };
 use std::{env, fs};
 
@@ -9,6 +10,15 @@ struct Fixture {
 }
 impl Host for Fixture {
     fn call(&mut self, capability: &HostCapability, args: &[Value]) -> Result<Value, HostFailure> {
+        if capability.name == "text_word" {
+            self.trace.push("text");
+            assert!(matches!(args, [Value::Str(text)] if text.as_ref() == "suffix-text"));
+            assert_eq!(capability.result, Type::UInt(UInt::U32));
+            return Ok(Value::UInt {
+                ty: UInt::U32,
+                value: 0,
+            });
+        }
         if capability.name == "open_saved" {
             self.trace.push("open");
             assert!(matches!(args, [Value::Str(key)] if key.as_ref() == "wire-and-storage"));
@@ -32,14 +42,41 @@ impl Host for Fixture {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let [source, manifest, bindings, saved, delta] = args.as_slice() else {
-        return Err("expected SOURCE MANIFEST HOST_BINDINGS CASE DELTA".into());
+    let [source, manifest, bindings, saved, delta, root] = args.as_slice() else {
+        return Err("expected SOURCE MANIFEST HOST_BINDINGS CASE DELTA ROOT".into());
     };
     let (unit, _) = llbc_emit_js::compilation::compile_hosted_llbc_wire(
         &fs::read(source)?,
         &fs::read(manifest)?,
         &fs::read(bindings)?,
     )?;
+    if root == "observe_vec_append" {
+        let mut found = false;
+        for block in &unit.functions()[0].ir().blocks {
+            for (index, append) in block.instructions.iter().enumerate() {
+                let Operation::VectorAppend { vector, value } = append.operation else {
+                    continue;
+                };
+                let read = &block.instructions[index - 1];
+                let write = &block.instructions[index + 1];
+                let Operation::RecordRead { record, field } = read.operation else {
+                    panic!("projected append must read the private field at activation");
+                };
+                assert_eq!(vector, read.result);
+                assert!(matches!(write.operation,
+                    Operation::RecordWrite { record: target, field: slot, value: stored }
+                        if target == record && slot == field && stored == append.result));
+                assert!(
+                    block.instructions[..index - 1]
+                        .iter()
+                        .any(|instruction| instruction.result == value
+                            && matches!(instruction.operation, Operation::Call { .. }))
+                );
+                found = true;
+            }
+        }
+        assert!(found, "expected a projected append in the lowered Core");
+    }
     let source = (saved != "none").then(|| saved.parse().unwrap());
     let mut fixture = Fixture {
         source,
@@ -49,13 +86,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ty: UInt::U32,
         value: u64::from(delta.parse::<u32>()?),
     };
-    match unit.execute_with_host(
+    let result = unit.execute_with_host(
         FunctionId(0),
         &[delta],
         300,
         &mut unit.record_storage(),
         &mut fixture,
-    ) {
+    );
+    let mut expected_trace = vec!["open"];
+    if source.is_some() {
+        expected_trace.push("value");
+    }
+    if matches!(root.as_str(), "observe_text_helper" | "observe_vec_append") && result.is_ok() {
+        expected_trace.push("text");
+    }
+    assert_eq!(fixture.trace, expected_trace);
+    match result {
         Ok(Value::UInt {
             ty: UInt::U32,
             value,
@@ -63,13 +109,5 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(ExecutionError::Trap(Trap::Overflow)) => println!("overflow"),
         other => panic!("unexpected mixed storage result: {other:?}"),
     }
-    assert_eq!(
-        fixture.trace,
-        if source.is_some() {
-            &["open", "value"][..]
-        } else {
-            &["open"][..]
-        }
-    );
     Ok(())
 }

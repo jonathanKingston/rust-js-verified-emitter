@@ -414,6 +414,7 @@ mod tests {
             type_only: false,
             slice_plan: byte_slices::Plan::default(),
             vector_loans: Default::default(),
+            vector_appends: Default::default(),
             moved_vectors: super::moved_vectors::Plan::default(),
             option_drops: super::optional_drops::Plan::default(),
             records: &RecordContext::default(),
