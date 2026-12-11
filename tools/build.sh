@@ -237,6 +237,9 @@ time (
     node tools/verify_llbc_mixed_storage.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/examples/mixed-storage-reference" "$staged/mixed-storage.llbc" \
         "$staged/mixed-storage-native" "$staged" observe_readonly
+    node tools/verify_llbc_mixed_storage.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/examples/mixed-storage-reference" "$staged/mixed-storage.llbc" \
+        "$staged/mixed-storage-native" "$staged" observe_readonly_host
     cp tools/wire_target_companion.mjs "$staged/wire-target-companion.mjs"
     wire_specifier=$(node -p 'require("node:url").pathToFileURL(process.argv[1]).href' "$staged/wire-target-companion.mjs")
     for route in forward dispatcher; do
@@ -321,6 +324,20 @@ time (
     LLBC_PROJECTED_PUSH_FIXTURE="$append_fixture" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
             --lib scalar_core::vectors::projected_push::tests::fresh_charon_projected_push_source_guards -- --ignored
+    readonly_fixture="$staged/readonly-host-leaf-fixture"
+    mkdir "$readonly_fixture"
+    for profile in host wasm32; do
+        leaf_target=()
+        if [[ "$profile" == wasm32 ]]; then
+            leaf_target+=(--target=wasm32-unknown-unknown)
+        fi
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$readonly_fixture/$profile.llbc" \
+            -- --crate-name=readonly_host_leaf_fixture --crate-type=lib --edition=2024 \
+            -C overflow-checks=on "${leaf_target[@]}" tools/llbc_readonly_host_leaf_fixture.rs
+    done
+    LLBC_READONLY_LEAF_FIXTURE="$readonly_fixture" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib scalar_core::readonly_host_leaf::tests::fresh_readonly_leaf_identity_and_nonescape -- --ignored
     "$emitter" "$staged/todo-dom.llbc" "$staged/todo-dom.mjs" "$staged/dom-bindings.json"
     python3 tools/test_dom_signature.py "$emitter" "$staged/todo-dom.llbc" "$staged/dom-bindings.json"
     (

@@ -3,7 +3,7 @@
 //! Caller-side loans, host effects and emission remain separate.
 #![allow(dead_code)] // Consumed by opt-in storage admission.
 
-use super::{RecordContext, Result, host_calls, l, promoted_str};
+use super::{CallSignature, RecordContext, Result, c, host_calls, l, promoted_str};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -611,6 +611,88 @@ fn check_result(
         (Some(id), [l::Operand::Move(place)]) if locals.check_place(place, id)? == U32 => Ok(()),
         _ => Err(wrong()),
     }
+}
+
+pub(crate) fn lower(
+    leaf: &Leaf,
+    signature: &CallSignature,
+    records: &RecordContext<'_>,
+) -> Result<c::Function> {
+    let receiver = *records
+        .ids
+        .get(&leaf.receiver)
+        .ok_or("missing readonly leaf receiver layout")?;
+    let Some(&c::Type::RecordRef {
+        record,
+        access: c::RecordAccess::ReadOnly,
+    }) = signature.parameters.first()
+    else {
+        return Err("readonly leaf requires a readonly Core storage handle".into());
+    };
+    if record != receiver {
+        return Err("readonly leaf requires the declared receiver layout".into());
+    }
+    let host = records
+        .host_signatures
+        .get(&leaf.host)
+        .ok_or("missing readonly leaf host binding")?;
+    let parameters = signature
+        .parameters
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(index, ty)| (c::ValueId(index), ty))
+        .collect::<Vec<_>>();
+    let mut instructions = vec![];
+    let mut next = parameters.len();
+    let mut emit = |operation| {
+        let result = c::ValueId(next);
+        next += 1;
+        instructions.push(c::Instruction { result, operation });
+        result
+    };
+    let arguments = leaf
+        .arguments
+        .iter()
+        .map(|input| match *input {
+            Input::ReceiverField(field) => Ok(emit(c::Operation::RecordRead {
+                record: c::ValueId(0),
+                field,
+            })),
+            Input::Argument(position) => parameters
+                .get(position)
+                .map(|&(value, _)| value)
+                .ok_or_else(|| "readonly leaf argument is not in the signature".into()),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let value = emit(c::Operation::HostCall {
+        capability: host.capability,
+        arguments,
+    });
+    let result = match leaf.result {
+        Output::Unit if signature.result == c::Type::Unit => value,
+        Output::Record(id)
+            if records.ids.get(&id).copied().map(c::Type::Record) == Some(signature.result) =>
+        {
+            let c::Type::Record(record) = signature.result else {
+                return Err("readonly leaf requires the declared result layout".into());
+            };
+            emit(c::Operation::Record {
+                record,
+                fields: vec![value],
+            })
+        }
+        _ => return Err("readonly leaf result does not match its signature".into()),
+    };
+    Ok(c::Function {
+        parameters: signature.parameters.clone(),
+        result: signature.result,
+        blocks: vec![c::Block {
+            parameters,
+            instructions,
+            terminator: c::Terminator::Return(result),
+        }],
+    })
 }
 
 #[cfg(test)]

@@ -177,3 +177,33 @@ pub fn observe_readonly(delta: u32) -> u32 {
     let borrowed = &state;
     read_shared(borrowed, delta)
 }
+
+unsafe extern "Rust" {
+    safe fn read_host(raw: u32, label: &str, argument: u32) -> u32;
+}
+
+struct HostReceiver {
+    raw: u32,
+}
+
+struct HostReceipt {
+    value: u32,
+}
+
+impl HostReceiver {
+    fn observe(&self, label: &str, argument: u32) -> HostReceipt {
+        HostReceipt {
+            value: read_host(self.raw, label, argument),
+        }
+    }
+}
+
+pub fn observe_readonly_host(delta: u32) -> u32 {
+    let observed = match open_saved("wire-and-storage") {
+        Some(saved) => saved.value,
+        None => 23,
+    };
+    let receiver = HostReceiver { raw: observed };
+    let argument = observed + delta;
+    receiver.observe("leaf-text", argument).value
+}

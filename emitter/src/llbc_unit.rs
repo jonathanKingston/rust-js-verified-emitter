@@ -100,6 +100,19 @@ pub(crate) fn lower_hosted(
         option_drops: optional_drops::Intrinsics::identify(source, option)?,
         ..RecordContext::default()
     };
+    if wire && !records.host_regions.is_empty() {
+        records.readonly_host_leaves = declarations
+            .values()
+            .filter(|declaration| {
+                declaration.item_meta.is_local && declaration.src.get("InherentImpl").is_some()
+            })
+            .filter_map(|declaration| {
+                crate::scalar_core::readonly_host_leaf::check(source, declaration, &records)
+                    .ok()
+                    .map(|leaf| (declaration.def_id, leaf))
+            })
+            .collect();
+    }
     let mut wire_producers = BTreeSet::new();
     if wire {
         for witness in witnesses
@@ -246,6 +259,11 @@ pub(crate) fn lower_hosted(
         let declaration = declarations
             .get(&order[index])
             .ok_or("unknown LLBC callee")?;
+        if let Some(leaf) = records.readonly_host_leaves.get(&declaration.def_id) {
+            used_hosts.insert(leaf.host);
+            index += 1;
+            continue;
+        }
         let value_method = records.enums.value_method(declaration)?;
         if !declaration.item_meta.is_local
             || declaration.item_meta.is_extern
@@ -386,6 +404,10 @@ pub(crate) fn lower_hosted(
             .chain(std::iter::once(&signature.output))
         {
             collect_type(t.get(), &types, &mut records, &mut pending)?;
+        }
+        if records.readonly_host_leaves.contains_key(id) {
+            // The exact leaf witness already checked every local and original effect.
+            continue;
         }
         let l::Body::Structured(body) =
             serde_json::from_value(declaration.body.clone()).map_err(|e| e.to_string())?
@@ -606,6 +628,9 @@ pub(crate) fn lower_hosted(
         .iter()
         .map(|id| {
             records.wire_scope = wire_users.contains(id);
+            if let Some(leaf) = records.readonly_host_leaves.get(id) {
+                return crate::scalar_core::readonly_host_leaf::lower(leaf, &calls[id], &records);
+            }
             records.literal_panic = literal_panic_plans
                 .remove(id)
                 .expect("planned discovered function");

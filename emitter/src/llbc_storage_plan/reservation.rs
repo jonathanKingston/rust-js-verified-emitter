@@ -123,13 +123,13 @@ fn release_candidate(
 fn exceptional_owned_origin(
     call: &l::CallStatement,
     writable: Option<&Loan>,
-    readonly: Option<&Loan>,
+    readonly: Option<(&Loan, bool)>,
     scope: &split::Scope<'_>,
     function: &FunctionPlan,
     owners: &super::owner_liveness::OwnerLiveness,
     origins: &BTreeMap<l::Id, Origin>,
 ) -> Result<Option<UnwindOwner>> {
-    if readonly.is_some() {
+    if readonly.is_some() && writable.is_some() {
         return Ok(None);
     }
     let mut selected = None;
@@ -146,7 +146,17 @@ fn exceptional_owned_origin(
                 let exclusive = writable.is_some_and(|loan| loan.origin == origin);
                 let unborrowed =
                     writable.is_none() && !origins.values().any(|value| *value == origin);
-                if !(exclusive || unborrowed) || selected.is_some() || dead.contains(&owner.local) {
+                let ending_readonly = readonly.is_some_and(|(loan, consumed)| {
+                    consumed
+                        && loan.origin == origin
+                        && origins
+                            .iter()
+                            .all(|(id, found)| *found != origin || loan.chain.contains(id))
+                });
+                if !(exclusive || unborrowed || ending_readonly)
+                    || selected.is_some()
+                    || dead.contains(&owner.local)
+                {
                     return Err(
                         "storage unwind requires one live exclusive or unborrowed owner".into(),
                     );
@@ -221,6 +231,10 @@ pub(super) fn check(
                     {}
                 l::StatementKind::Assign(destination, l::Rvalue::Use(operand, _))
                     if inert_local_scalar(destination, operand) => {}
+                l::StatementKind::Assign(destination, l::Rvalue::Aggregate(_, operands))
+                    if operands.is_empty()
+                        && matches!(destination.kind, l::PlaceKind::Local(_))
+                        && matches!(scope.shape(destination.ty.get()), Ok(Shape::Enum(_))) => {}
                 l::StatementKind::Call(_) => {}
                 _ => return Err("standalone readonly loan must end at its checked call".into()),
             }
@@ -273,7 +287,7 @@ pub(super) fn check(
                 if scope.field_types.hosted
                     && crate::scalar_core::promoted_str::is_str(borrow.place.ty.get()) =>
             {
-                if writable.is_some() || readonly.is_some() {
+                if writable.is_some() {
                     return Err("a string view cannot intervene in a storage reservation".into());
                 }
             }
@@ -419,14 +433,19 @@ pub(super) fn check(
                     .into_iter()
                     .chain(readonly.as_ref().map(|l| (Access::Shared, l.leaf)))
                     .collect();
-                if consumed != expected {
+                let prepares_value = scope.field_types.hosted
+                    && writable.is_none()
+                    && readonly.is_some()
+                    && consumed.is_empty()
+                    && function.value_calls.contains(&id);
+                if consumed != expected && !prepares_value {
                     return Err("storage call must consume exactly its reserved loan".into());
                 }
                 if scope.field_types.hosted
                     && let Some(owner) = exceptional_owned_origin(
                         call,
                         writable.as_ref(),
-                        readonly.as_ref(),
+                        readonly.as_ref().map(|loan| (loan, !prepares_value)),
                         scope,
                         function,
                         &owners,
@@ -435,7 +454,7 @@ pub(super) fn check(
                 {
                     function.unwind_owners.insert(position, owner);
                 }
-                if let Some(shared) = readonly.take() {
+                if !prepares_value && let Some(shared) = readonly.take() {
                     retired.extend(shared.chain.iter().copied());
                 }
                 for (_, id) in consumed {

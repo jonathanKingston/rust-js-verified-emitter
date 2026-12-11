@@ -18,6 +18,13 @@ pub fn text_word(text: &str) -> u32 {
     0
 }
 
+#[unsafe(no_mangle)]
+pub fn read_host(raw: u32, label: &str, argument: u32) -> u32 {
+    assert_eq!(label, "leaf-text");
+    assert!(argument >= raw);
+    argument
+}
+
 fn main() {
     let delta: u32 = std::env::args().nth(2).unwrap().parse().unwrap();
     std::panic::set_hook(Box::new(|_| {}));
@@ -33,6 +40,7 @@ fn main() {
         Some("observe_owned") => fixture::observe_owned(delta).to_string(),
         Some("observe_release") => fixture::observe_release(delta).to_string(),
         Some("observe_readonly") => fixture::observe_readonly(delta).to_string(),
+        Some("observe_readonly_host") => fixture::observe_readonly_host(delta).to_string(),
         Some("observe_text_helper") => fixture::observe_text_helper(delta).to_string(),
         Some("observe_vec_append") => fixture::observe_vec_append(delta).to_string(),
         Some("observe_snapshot_vec") => {

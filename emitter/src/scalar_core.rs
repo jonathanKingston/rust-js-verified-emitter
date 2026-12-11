@@ -68,6 +68,7 @@ pub(crate) struct RecordContext<'source> {
     pub storage_releases: wire_drop::Releases,
     pub wire_callees: BTreeMap<l::Id, Result<wire_views::Callee>>,
     pub text_callees: BTreeMap<l::Id, Result<text_calls::Callee>>,
+    pub readonly_host_leaves: BTreeMap<l::Id, readonly_host_leaf::Leaf>,
     pub wire_fields: BTreeMap<(c::RecordId, usize), c::HostCapabilityId>,
     pub host_regions: BTreeMap<l::Id, usize>,
     pub host_signatures: BTreeMap<l::Id, host_calls::HostSignature>,

@@ -19,6 +19,15 @@ impl Host for Fixture {
                 value: 0,
             });
         }
+        if capability.name == "read_host" {
+            self.trace.push("leaf");
+            assert!(matches!(args, [Value::UInt { ty: UInt::U32, value: raw },
+                Value::Str(text), Value::UInt { ty: UInt::U32, value: argument }]
+                if Some(*raw as u32) == self.source.or(Some(23))
+                    && text.as_ref() == "leaf-text" && argument >= raw));
+            assert_eq!(capability.result, Type::UInt(UInt::U32));
+            return Ok(args[2].clone());
+        }
         if capability.name == "open_saved" {
             self.trace.push("open");
             assert!(matches!(args, [Value::Str(key)] if key.as_ref() == "wire-and-storage"));
@@ -123,6 +132,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ) && result.is_ok()
     {
         expected_trace.push("text");
+    }
+    if root == "observe_readonly_host" && result.is_ok() {
+        expected_trace.push("leaf");
     }
     assert_eq!(fixture.trace, expected_trace);
     match result {

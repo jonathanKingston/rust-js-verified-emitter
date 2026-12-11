@@ -6,7 +6,7 @@ import {pathToFileURL} from 'node:url';
 import {requireLeanRejection, requireProcessSuccess} from './lean_rejection.mjs';
 
 const [emitter, reference, source, native, stage, root = 'observe_and_update', tsc] = process.argv.slice(2);
-assert(['observe_and_update', 'observe_owned', 'observe_release', 'observe_text_helper', 'observe_vec_append', 'observe_snapshot', 'observe_snapshot_vec', 'observe_readonly'].includes(root));
+assert(['observe_and_update', 'observe_owned', 'observe_release', 'observe_text_helper', 'observe_vec_append', 'observe_snapshot', 'observe_snapshot_vec', 'observe_readonly', 'observe_readonly_host'].includes(root));
 const snapshotVector = root === 'observe_snapshot_vec';
 const observesAppend = root === 'observe_vec_append' || snapshotVector;
 const observesText = root === 'observe_text_helper' || observesAppend;
@@ -15,7 +15,8 @@ const hasTextHost = original.translated.fun_decls.some(declaration =>
     declaration?.item_meta.is_extern && declaration.item_meta.name.at(-1)?.Ident?.[0] === 'text_word');
 
 const snapshot = root === 'observe_snapshot';
-const readonly = root === 'observe_readonly';
+const readonlyHost = root === 'observe_readonly_host';
+const readonly = root === 'observe_readonly' || readonlyHost;
 if (snapshot || snapshotVector) assert(tsc, 'expected TSC for the owned result control');
 assert(stage, 'expected EMITTER CORE-REFERENCE INPUT.llbc NATIVE STAGE');
 const out = mkdtempSync(join(stage, 'llbc-mixed-storage-'));
@@ -35,6 +36,12 @@ if (hasTextHost) {
     targets.imports.text_word = ['./fixture-host.mjs', 'text_word'];
     targets.host_signatures.text_word = [['text'], 'u32'];
 }
+if (original.translated.fun_decls.some(declaration =>
+    declaration?.item_meta.is_extern && declaration.item_meta.name.at(-1)?.Ident?.[0] === 'read_host')) {
+    targets.imports.read_host = ['./fixture-host.mjs', 'read_host'];
+    targets.host_signatures.read_host = [['u32', 'text', 'u32'], 'u32'];
+}
+
 writeFileSync(bindings, JSON.stringify(targets));
 writeFileSync(host, `let fixture;
 export function install(value) { fixture = value; }
@@ -45,6 +52,9 @@ export function open_saved(key) {
 let text;
 export function installText(target) { text = target; }
 export function text_word(value) { return text(value); }
+let leaf;
+export function installRead(target) { leaf = target; }
+export function read_host(raw, label, argument) { return leaf(raw, label, argument); }
 `);
 const run = (command, args) => spawnSync(command, args, {encoding: 'utf8', timeout: 30000});
 const emit = (input, output) => run(emitter, [
@@ -73,7 +83,7 @@ result(0n);
     assert(declarations.endsWith(`export function ${root}(p0: number): number;\n`));
 }
 const {[root]: observe_and_update} = await import(pathToFileURL(output));
-const {install, installText} = await import(pathToFileURL(host));
+const {install, installText, installRead} = await import(pathToFileURL(host));
 const cases = [
     ['none', 10, 33],
     ['0', 8, 8],
@@ -94,10 +104,18 @@ for (const [saved, delta, expected] of cases) {
         trace.push('text');
         return 0;
     });
+    installRead((raw, label, argument) => {
+        assert.equal(raw, saved === 'none' ? 23 : Number(saved));
+        assert.equal(label, 'leaf-text');
+        assert.equal(argument, expected);
+        trace.push('leaf');
+        return argument;
+    });
     if (expected === 'overflow') assert.throws(() => observe_and_update(delta), /^Error: Rust panic$/);
     else assert.deepEqual(observe_and_update(delta), resultValue(expected));
     const expectedTrace = saved === 'none' ? ['open'] : ['open', 'value'];
     if (observesText && expected !== 'overflow') expectedTrace.push('text');
+    if (readonlyHost && expected !== 'overflow') expectedTrace.push('leaf');
     assert.deepEqual(trace, expectedTrace);
     for (const [runner, result] of [
         ['native', run(native, [saved, String(delta), root])],
@@ -113,7 +131,14 @@ const failure = new TypeError('selected getter failure');
 install(() => ({value: {get value() { throw failure; }}}));
 assert.throws(() => observe_and_update(0xffffffff), error => error === failure);
 install(() => null);
+installRead((raw, label, argument) => argument);
 assert.deepEqual(observe_and_update(1), resultValue(24));
+if (readonlyHost) {
+    const hostError = new URIError('readonly receiver host failure');
+    installRead(() => { throw hostError; });
+    assert.throws(() => observe_and_update(1), error => error === hostError);
+}
+
 if (snapshot) {
     const first = observe_and_update(1);
     assert.deepEqual(Object.keys(first), ['cell', 'stable']);
@@ -138,7 +163,7 @@ function inventory(doc) {
     const borrow = site.kind.Assign[1].Ref;
     const receiver = borrow.place.kind.Projection?.[0] ?? borrow.place;
     const callee = readonly && doc.translated.fun_decls.find(f =>
-        f?.item_meta.name.at(-1)?.Ident?.[0] === 'read_shared').def_id;
+        f?.item_meta.name.at(-1)?.Ident?.[0] === (readonlyHost ? 'observe' : 'read_shared')).def_id;
     const call = originals.find(s => readonly
         ? s.kind.Call?.call.func.Regular.kind.Fun === callee
         : s.kind.Call?.call.args.some(a => a.Move?.kind.Local === site.kind.Assign[0].kind.Local));
@@ -203,7 +228,7 @@ if (readonly) {
         ['wrong-shared-call-region', 'storage call region instantiation mismatch', ({call}) => {
             call.kind.Call.call.func.Regular.generics.regions[0].Body = 1000000;
         }],
-        ['reuse-borrow-after-call', 'readonly temporary used after its consuming call',
+        ['reuse-borrow-after-call', readonlyHost ? 'fake read of uninitialized local' : 'readonly temporary used after its consuming call',
             ({originals, site, call}) => {
                 originals.splice(originals.indexOf(call) + 1, 0, {
                     kind: {Borrowck: {FakeRead: site.kind.Assign[0]}},

@@ -72,6 +72,7 @@ pub struct FunctionPlan {
     pub(crate) unwind_owners: BTreeMap<usize, UnwindOwner>,
     pub(crate) drop_owners: BTreeMap<usize, UnwindOwner>,
     pub(crate) vector_appends: Vec<VectorAppendSite>,
+    value_calls: BTreeSet<l::Id>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +125,7 @@ pub(crate) struct FieldTypes<'a> {
     option: Option<&'a l::TypeDeclaration>,
     vectors: Option<&'a crate::scalar_core::vectors::Intrinsics>,
     enums: Option<&'a crate::scalar_core::fieldless_enums::Enums>,
+    readonly_hosts: Option<&'a BTreeMap<l::Id, crate::scalar_core::readonly_host_leaf::Leaf>>,
 }
 
 impl<'a> FieldTypes<'a> {
@@ -133,6 +135,7 @@ impl<'a> FieldTypes<'a> {
             option: records.option_declaration,
             vectors: Some(&records.vectors),
             enums: Some(&records.enums),
+            readonly_hosts: Some(&records.readonly_host_leaves),
         }
     }
 }
@@ -410,7 +413,7 @@ fn analyze_impl(
         if !d.item_meta.is_local || d.item_meta.is_extern {
             return Err("storage plan requires local definitions".into());
         }
-        let (parameters, result) = signature(d)?;
+        let (parameters, result) = signature_with(d, field_types)?;
         if matches!(result, Shape::Reference { .. })
             || roots.contains(&id)
                 && parameters
@@ -440,13 +443,7 @@ fn analyze_impl(
             return Err("requires structured body".into());
         };
         let start = mixed.get(&id).copied();
-        let scope = split::Scope::for_body(
-            &body,
-            &d.body,
-            start,
-            wire_records,
-            start.map_or(FieldTypes::default(), |_| field_types),
-        )?;
+        let scope = split::Scope::for_body(&body, &d.body, start, wire_records, field_types)?;
         let locals = &scope.locals;
         if body.locals.arg_count != parameters.len()
             || locals.get(&0) != Some(&result)
@@ -473,6 +470,7 @@ fn analyze_impl(
             unwind_owners: BTreeMap::new(),
             drop_owners: BTreeMap::new(),
             vector_appends: vec![],
+            value_calls: BTreeSet::new(),
         };
         if body
             .body
@@ -1024,7 +1022,11 @@ fn inspect(
                         })
                         && matches!(result, Shape::U32 | Shape::Bool | Shape::Unit)
                 });
-                let (args, result) = if text_only || enum_only {
+                let readonly_host = scope
+                    .field_types
+                    .readonly_hosts
+                    .is_some_and(|leaves| leaves.contains_key(&id));
+                let (args, result) = if text_only || enum_only || readonly_host {
                     hosted_signature.expect("checked hosted scalar-only signature")
                 } else {
                     signature(d)?
@@ -1061,7 +1063,7 @@ fn inspect(
                 if destination.dereference
                     || !destination.fields.is_empty()
                     || !(matches!(destination.shape, Shape::U32 | Shape::Bool | Shape::Unit)
-                        || text_only
+                        || (text_only || readonly_host)
                             && matches!(destination.shape, Shape::Record(_))
                             && !initialized.contains(&destination.local))
                 {
@@ -1094,7 +1096,9 @@ fn inspect(
                 pending = None;
                 // Value-only helpers cannot see storage loans. The closed
                 // unit still discovers and validates their source bodies.
-                if !text_only && !enum_only {
+                if text_only || enum_only {
+                    plan.value_calls.insert(id);
+                } else if !readonly_host {
                     plan.callees.insert(id);
                 }
             }
@@ -1207,9 +1211,7 @@ pub(crate) fn analyze_for_lowering_with_suffixes(
             &declaration.body,
             mixed.get(&function.declaration).copied(),
             wire_records,
-            mixed
-                .get(&function.declaration)
-                .map_or(FieldTypes::default(), |_| field_types),
+            field_types,
         )?;
         for local in &body.locals.locals {
             if scope.locals.contains_key(&local.index)

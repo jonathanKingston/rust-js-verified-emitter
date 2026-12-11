@@ -1,5 +1,5 @@
 use super::*;
-use crate::llbc_host_capabilities;
+use llbc_emit_js::llbc_host_capabilities;
 use std::{fs, path::Path};
 
 fn read(path: impl AsRef<Path>) -> Value {
@@ -30,8 +30,11 @@ fn named<'a>(source: &'a l::Source, name: &str) -> &'a l::Declaration {
 fn witness(input: &Value, bindings: &[u8], name: &str) -> Result<Leaf> {
     let source: l::Source =
         serde_json::from_value(input.clone()).map_err(|error| error.to_string())?;
+    // The legacy binary compiles its own decoder. Resolve the very same
+    // input through the library's authorized-capability resolver in both.
+    let host_source = serde_json::from_value(input.clone()).map_err(|error| error.to_string())?;
     let records = RecordContext {
-        host_regions: llbc_host_capabilities::resolve(&source, bindings)?
+        host_regions: llbc_host_capabilities::resolve(&host_source, bindings)?
             .iter()
             .map(|capability| (capability.declaration, capability.readonly_regions))
             .collect(),
@@ -93,7 +96,7 @@ fn refuses(base: &Value, name: &str, reason: &str, edit: impl FnOnce(&mut Value)
 #[ignore = "requires freshly pinned Charon source for the Rust fixture"]
 fn fresh_readonly_leaf_identity_and_nonescape() {
     let stage = std::path::PathBuf::from(std::env::var_os("LLBC_READONLY_LEAF_FIXTURE").unwrap());
-    for target in ["aarch64-apple-darwin", "wasm32-unknown-unknown"] {
+    for target in ["host", "wasm32"] {
         let input = read(stage.join(format!("{target}.llbc")));
         let source: l::Source = serde_json::from_value(input.clone()).unwrap();
         let notified = witness(&input, TEST_BINDINGS, "notify").unwrap();
