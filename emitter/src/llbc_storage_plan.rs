@@ -25,6 +25,14 @@ pub enum Shape {
     Bool,
     U32,
     OptionalU32,
+    Vector(Box<Shape>),
+    VectorReference {
+        region: RegionIdentity,
+        element: Box<Shape>,
+        access: Access,
+    },
+    Str,
+    Enum(l::Id),
     Record(l::Id),
     Reference {
         region: RegionIdentity,
@@ -87,19 +95,56 @@ fn region(v: &Value) -> Result<RegionIdentity> {
     }
     Err("storage plan requires explicit supported region identity".into())
 }
-fn shape(t: &l::Type) -> Result<Shape> {
-    shaped(t, None)
+#[derive(Clone, Copy, Default)]
+pub(crate) struct FieldTypes<'a> {
+    hosted: bool,
+    option: Option<&'a l::TypeDeclaration>,
+    vectors: Option<&'a crate::scalar_core::vectors::Intrinsics>,
+    enums: Option<&'a crate::scalar_core::fieldless_enums::Enums>,
 }
 
-fn shaped(t: &l::Type, option: Option<&l::TypeDeclaration>) -> Result<Shape> {
-    if let (l::Type::Adt(adt), Some(option)) = (t, option)
+impl<'a> FieldTypes<'a> {
+    pub(crate) fn shared(records: &'a crate::scalar_core::RecordContext<'_>) -> Self {
+        Self {
+            hosted: true,
+            option: records.option_declaration,
+            vectors: Some(&records.vectors),
+            enums: Some(&records.enums),
+        }
+    }
+}
+
+fn shape(t: &l::Type) -> Result<Shape> {
+    shaped(t, FieldTypes::default())
+}
+
+fn shaped(t: &l::Type, types: FieldTypes<'_>) -> Result<Shape> {
+    if let (l::Type::Adt(adt), Some(option)) = (t, types.option)
         && adt.id == option.def_id
         && l::option_schema::payload(option, adt)?
             .is_some_and(|ty| shape(ty.get()) == Ok(Shape::U32))
     {
         return Ok(Shape::OptionalU32);
     }
-
+    if types.hosted && crate::scalar_core::promoted_str::shared_ref(t) {
+        return Ok(Shape::Str);
+    }
+    if let Some(vectors) = types.vectors
+        && let Some(element) = vectors.element(t)?
+    {
+        let element = shaped(element.get(), types)?;
+        if !matches!(element, Shape::Bool | Shape::U32 | Shape::Record(_)) {
+            return Err("mixed storage refuses this owned Vec element shape".into());
+        }
+        return Ok(Shape::Vector(Box::new(element)));
+    }
+    if let l::Type::Adt(adt) = t
+        && types.enums.is_some_and(|enums| enums.is_candidate(adt))
+        && adt.builtin.is_none()
+        && adt.generics.values().all(Vec::is_empty)
+    {
+        return Ok(Shape::Enum(adt.id));
+    }
     Ok(match t {
         l::Type::Scalar(l::Scalar::Bool) => Shape::Bool,
         l::Type::Scalar(l::Scalar::Integer(l::IntegerType::Unsigned(w))) if w == "U32" => {
@@ -115,16 +160,23 @@ fn shaped(t: &l::Type, option: Option<&l::TypeDeclaration>) -> Result<Shape> {
             }
         }
         l::Type::Ref(r, t, a) => {
-            let Shape::Record(record) = shape(t.get())? else {
-                return Err("storage plan refuses scalar-cell or nested references".into());
+            let region = region(r)?;
+            let access = match a {
+                l::Mutability::Shared => Access::Shared,
+                l::Mutability::Mut => Access::Writable,
             };
-            Shape::Reference {
-                region: region(r)?,
-                record,
-                access: match a {
-                    l::Mutability::Shared => Access::Shared,
-                    l::Mutability::Mut => Access::Writable,
+            match shaped(t.get(), types)? {
+                Shape::Record(record) => Shape::Reference {
+                    region,
+                    record,
+                    access,
                 },
+                Shape::Vector(element) => Shape::VectorReference {
+                    region,
+                    element,
+                    access,
+                },
+                _ => return Err("storage plan refuses scalar-cell or nested references".into()),
             }
         }
         _ => return Err("storage plan requires u32/bool/unit or flat records".into()),
@@ -239,6 +291,9 @@ fn operand(
             if matches!(s, Shape::Record(_)) {
                 return Err("storage plan refuses whole-record moves or copies".into());
             }
+            if matches!(s, Shape::Vector(_)) {
+                return Err("storage plan requires an explicit owned Vec transfer".into());
+            }
             if matches!(o, l::Operand::Copy(..)) && matches!(s, Shape::Reference { .. }) {
                 return Err("storage plan requires explicit reference moves".into());
             }
@@ -279,7 +334,7 @@ pub fn analyze(source: &l::Source, roots: &[l::Id]) -> Result<StoragePlan> {
         false,
         &BTreeMap::new(),
         &BTreeSet::new(),
-        None,
+        FieldTypes::default(),
     )
 }
 fn analyze_impl(
@@ -288,7 +343,7 @@ fn analyze_impl(
     disjoint: bool,
     mixed: &BTreeMap<l::Id, usize>,
     wire_records: &BTreeSet<l::Id>,
-    option: Option<&l::TypeDeclaration>,
+    field_types: FieldTypes<'_>,
 ) -> Result<StoragePlan> {
     if source.has_errors
         || source.charon_version != "0.1.336"
@@ -358,7 +413,13 @@ fn analyze_impl(
             return Err("requires structured body".into());
         };
         let start = mixed.get(&id).copied();
-        let scope = split::Scope::for_body(&body, &d.body, start, wire_records, start.and(option))?;
+        let scope = split::Scope::for_body(
+            &body,
+            &d.body,
+            start,
+            wire_records,
+            start.map_or(FieldTypes::default(), |_| field_types),
+        )?;
         let locals = &scope.locals;
         if body.locals.arg_count != parameters.len()
             || locals.get(&0) != Some(&result)
@@ -371,7 +432,7 @@ fn analyze_impl(
         }
         for s in locals.values() {
             if let Shape::Record(id) | Shape::Reference { record: id, .. } = s {
-                collect_layout(*id, &types, &mut layouts, scope.option)?;
+                collect_layout(*id, &types, &mut layouts, scope.field_types)?;
             }
         }
         let mut plan = FunctionPlan {
@@ -405,7 +466,7 @@ fn collect_layout(
     root: l::Id,
     declarations: &BTreeMap<l::Id, &l::TypeDeclaration>,
     layouts: &mut BTreeMap<l::Id, Vec<Shape>>,
-    option: Option<&l::TypeDeclaration>,
+    field_types: FieldTypes<'_>,
 ) -> Result<()> {
     let mut pending = vec![(root, None)];
     let mut active = BTreeSet::new();
@@ -432,13 +493,17 @@ fn collect_layout(
             serde_json::from_value(declaration.kind.clone()).map_err(|_| "requires struct")?;
         let fields = fields
             .iter()
-            .map(|f| shaped(f.ty.get(), option))
+            .map(|f| shaped(f.ty.get(), field_types))
             .collect::<Result<Vec<_>>>()?;
         let mut children = vec![];
         for field in &fields {
             match field {
                 Shape::Record(child) => children.push((*child, None)),
-                Shape::U32 | Shape::Bool | Shape::OptionalU32 => {}
+                Shape::U32
+                | Shape::Bool
+                | Shape::OptionalU32
+                | Shape::Vector(_)
+                | Shape::Enum(_) => {}
                 _ => return Err("storage plan refuses nested or unsupported fields".into()),
             }
         }
@@ -507,6 +572,28 @@ fn inspect(
                 {
                     return Err("non-inert fake read during reservation".into());
                 }
+            }
+            l::StatementKind::Assign(dest, l::Rvalue::Ref(b))
+                if scope.field_types.hosted
+                    && crate::scalar_core::promoted_str::is_str(b.place.ty.get()) =>
+            {
+                let dst = place(dest, scope, layouts)?;
+                if pending.is_some()
+                    || dst.dereference
+                    || !dst.fields.is_empty()
+                    || dst.shape != Shape::Str
+                {
+                    return Err("mixed storage string loan requires an unreserved local".into());
+                }
+                // Normal scalar lowering checks the exact promoted literal or
+                // reborrow (including source identity and pointer metadata).
+                if !matches!(b.place.kind, l::PlaceKind::Global(_)) {
+                    let base = crate::scalar_core::promoted_str::reborrow(b)?;
+                    if !initialized.contains(&place(base, scope, layouts)?.local) {
+                        return Err("mixed storage string reborrow requires a live source".into());
+                    }
+                }
+                initialized.insert(dst.local);
             }
             l::StatementKind::Assign(dest, l::Rvalue::Ref(b)) => {
                 if pending.is_some() && !(disjoint && matches!(b.kind, l::BorrowKind::Shared)) {
@@ -663,6 +750,17 @@ fn inspect(
                         }
                         Shape::OptionalU32
                     }
+                    l::Rvalue::Aggregate(l::Aggregate::Adt(a, Some(variant), None), args)
+                        if let Some(enums) = scope.field_types.enums
+                            && dst.shape == Shape::Enum(a.id)
+                            && enums.is_candidate(a) =>
+                    {
+                        if !args.is_empty() {
+                            return Err("mixed storage fieldless enum has operands".into());
+                        }
+                        enums.constructor_tag(a, *variant)?;
+                        Shape::Enum(a.id)
+                    }
                     l::Rvalue::Aggregate(l::Aggregate::Adt(a, None, None), args) => {
                         if pending.is_some()
                             || dst.dereference
@@ -689,7 +787,7 @@ fn inspect(
                             return Err("aggregate arity mismatch".into());
                         }
                         for (a, t) in args.iter().zip(fields) {
-                            if matches!(t, Shape::Record(_)) {
+                            if matches!(t, Shape::Record(_) | Shape::Vector(_)) {
                                 let l::Operand::Move(p) = a else {
                                     return Err(
                                         "nested record construction requires a local record move"
@@ -735,6 +833,22 @@ fn inspect(
                 initialized.insert(dst.local);
             }
             l::StatementKind::Call(call) => {
+                if let Some(vectors) = scope.field_types.vectors
+                    && vectors.matches_new_call(call)?
+                {
+                    let destination = place(&call.dest, scope, layouts)?;
+                    if pending.is_some()
+                        || destination.dereference
+                        || !destination.fields.is_empty()
+                        || !matches!(destination.shape, Shape::Vector(_))
+                        || !initialized.insert(destination.local)
+                    {
+                        return Err("Vec::new in mixed storage requires a fresh local outside a reservation".into());
+                    }
+                    // The ordinary scalar Core discovery still checks the
+                    // original constructor and its unreachable cleanup.
+                    continue;
+                }
                 if call.call.safety != Value::String("Inherit".into()) {
                     return Err("call requires explicit inherited safety".into());
                 }
@@ -795,7 +909,7 @@ fn inspect(
                 if scope.offset != 0
                     && matches!(place.kind, l::PlaceKind::Local(id)
                         if !initialized.contains(&id) && !plan.storage_locals.contains(&id)
-                        && matches!(locals.get(&id), Some(Shape::Record(_)))) =>
+                        && matches!(locals.get(&id), Some(Shape::Record(_) | Shape::Vector(_)))) =>
             {
                 // The original drop and unwind still need a separate checked
                 // vacancy witness in scalar Core discovery and lowering.
@@ -826,7 +940,13 @@ fn inspect(
 /// call; one fresh disjoint local readonly argument may be prepared alongside it.
 /// No public references, arbitrary aliases, callbacks or reentrant calls.
 pub(crate) fn analyze_for_lowering(source: &l::Source, roots: &[l::Id]) -> Result<StoragePlan> {
-    analyze_for_lowering_with_suffixes(source, roots, &BTreeMap::new(), &BTreeSet::new(), None)
+    analyze_for_lowering_with_suffixes(
+        source,
+        roots,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        FieldTypes::default(),
+    )
 }
 
 pub(crate) fn analyze_for_lowering_with_suffixes(
@@ -834,9 +954,9 @@ pub(crate) fn analyze_for_lowering_with_suffixes(
     roots: &[l::Id],
     mixed: &BTreeMap<l::Id, usize>,
     wire_records: &BTreeSet<l::Id>,
-    option: Option<&l::TypeDeclaration>,
+    field_types: FieldTypes<'_>,
 ) -> Result<StoragePlan> {
-    let plan = analyze_impl(source, roots, true, mixed, wire_records, option)?;
+    let plan = analyze_impl(source, roots, true, mixed, wire_records, field_types)?;
     let declarations: BTreeMap<_, _> = source
         .translated
         .fun_decls
@@ -874,7 +994,9 @@ pub(crate) fn analyze_for_lowering_with_suffixes(
             &declaration.body,
             mixed.get(&function.declaration).copied(),
             wire_records,
-            mixed.get(&function.declaration).and(option),
+            mixed
+                .get(&function.declaration)
+                .map_or(FieldTypes::default(), |_| field_types),
         )?;
         for local in &body.locals.locals {
             if scope.locals.contains_key(&local.index)

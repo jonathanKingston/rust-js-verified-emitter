@@ -7,11 +7,19 @@ unsafe extern "Rust" {
 pub struct Cell {
     pub value: u32,
 }
+#[repr(u32)]
+#[derive(Clone, Copy)]
+pub enum Mode {
+    Idle = 0,
+    Active = 7,
+}
 pub struct State {
     pub cell: Cell,
     pub stable: u32,
     #[allow(dead_code)] // Exercise the composite storage layout beside the live field.
     pub editing: Option<u32>,
+    #[allow(dead_code)] // Use the fieldless tag layout of the containing record.
+    pub mode: Mode,
 }
 impl Cell {
     fn change(&mut self, delta: u32) {
@@ -27,8 +35,10 @@ pub fn observe_and_update(delta: u32) -> u32 {
         cell: Cell { value: observed },
         stable: 0,
         editing: None,
+        mode: Mode::Idle,
     };
     state.cell.change(delta);
+    let _label = &*"mixed-slot";
     state.cell.value + state.stable
 }
 
@@ -42,7 +52,9 @@ pub fn observe_owned(delta: u32) -> u32 {
         cell: forward,
         stable: 0,
         editing: Some(delta),
+        mode: Mode::Active,
     };
     state.cell.change(delta);
+    let _label = &*"mixed-slot";
     state.cell.value + state.stable
 }

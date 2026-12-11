@@ -59,7 +59,7 @@ pub(super) struct Scope<'a> {
     pub(super) offset: usize,
     pub(super) locals: BTreeMap<l::Id, Shape>,
     pub(super) inputs: BTreeSet<l::Id>,
-    pub(super) option: Option<&'a l::TypeDeclaration>,
+    pub(super) field_types: FieldTypes<'a>,
 }
 
 impl<'a> Scope<'a> {
@@ -68,7 +68,7 @@ impl<'a> Scope<'a> {
         raw: &Value,
         start: Option<usize>,
         wire_records: &BTreeSet<l::Id>,
-        option: Option<&'a l::TypeDeclaration>,
+        field_types: FieldTypes<'a>,
     ) -> Result<Self> {
         let mut inputs: BTreeSet<_> = (1..=body.locals.arg_count).collect();
         let mut selected = None;
@@ -137,7 +137,7 @@ impl<'a> Scope<'a> {
                 .as_ref()
                 .is_none_or(|selected| selected.contains(&local.index))
             {
-                locals.insert(local.index, shaped(local.ty.get(), option)?);
+                locals.insert(local.index, shaped(local.ty.get(), field_types)?);
             }
         }
         Ok(Self {
@@ -145,10 +145,10 @@ impl<'a> Scope<'a> {
             offset,
             locals,
             inputs,
-            option,
+            field_types,
         })
     }
     pub(super) fn shape(&self, ty: &l::Type) -> Result<Shape> {
-        shaped(ty, self.option)
+        shaped(ty, self.field_types)
     }
 }
