@@ -321,7 +321,7 @@ impl<'source> Shapes<'_, 'source> {
                 if self.records.option_drops.has_product_metadata(adt.id) {
                     self.product(adt.id, raw_element, visiting)?;
                 } else {
-                    self.trivial_element_without_glue(adt)?;
+                    self.trivial_scalar_product_without_glue(adt)?;
                 }
             }
             let place = serde_json::from_value(drop["place"].clone())
@@ -389,6 +389,12 @@ impl<'source> Shapes<'_, 'source> {
                 )
             }));
         }
+        if let l::Type::Adt(adt) = ty
+            && !self.records.option_drops.has_product_metadata(adt.id)
+            && self.trivial_scalar_product_without_glue(adt).is_ok()
+        {
+            return Ok(true);
+        }
         Ok(raw == unit
             || matches!(
                 super::ty(ty),
@@ -396,7 +402,7 @@ impl<'source> Shapes<'_, 'source> {
             ))
     }
 
-    fn trivial_element_without_glue(&self, adt: &l::Adt) -> Result<()> {
+    fn trivial_scalar_product_without_glue(&self, adt: &l::Adt) -> Result<()> {
         let refuse =
             || "wire release lacks a closed scalar element and no-custom-drop witness".to_owned();
         if adt.builtin.is_some()

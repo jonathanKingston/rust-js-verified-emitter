@@ -142,8 +142,8 @@ pub(crate) fn certify(
                     && owner_uses == 1
                     && matches!(operand, l::Operand::Copy(place, _) | l::Operand::Move(place)
                         if matches!(place.ty.get(), l::Type::Scalar(_))
-                            && matches!(field_origin(source, &body, place),
-                                Ok((owner, _, field)) if owner == target.owner && field != target.field)) =>
+                            && first_owner_field(source, &body, place)
+                                .is_some_and(|(owner, field)| owner == target.owner && field != target.field)) =>
             {
                 // A by-value scalar read of a separately declared field has no alias.
             }
@@ -283,6 +283,45 @@ fn fresh_origin(
     })
 }
 
+fn first_owner_field(
+    source: &l::Source,
+    body: &l::StructuredBody,
+    mut place: &l::Place,
+) -> Option<(l::Id, usize)> {
+    while let l::PlaceKind::Projection(base, l::Projection::Field(None, _)) = &place.kind {
+        if let Ok((owner, _, field)) = field_origin(source, body, place) {
+            return Some((owner, field));
+        }
+        place = base;
+    }
+    None
+}
+
+fn scalar_preparation(statement: &l::Statement, body: &l::StructuredBody) -> bool {
+    let scalar = |ty: &l::Type| {
+        matches!(
+            super::super::super::ty(ty),
+            Ok(core_ir::Type::Bool | core_ir::Type::UInt(core_ir::UInt::U32))
+        )
+    };
+    match &statement.kind {
+        l::StatementKind::StorageLive(id) => typed_local(body, *id).is_some_and(scalar),
+        l::StatementKind::Assign(destination, l::Rvalue::Use(operand, _))
+            if local(destination).is_some_and(|id| typed_local(body, id).is_some_and(scalar))
+                && scalar(destination.ty.get()) =>
+        {
+            match operand {
+                l::Operand::Const(value) => scalar(value.get().ty.get()),
+                l::Operand::Copy(place, _) | l::Operand::Move(place) => {
+                    local(place).is_some_and(|id| typed_local(body, id).is_some_and(scalar))
+                        && scalar(place.ty.get())
+                }
+            }
+        }
+        _ => false,
+    }
+}
+
 fn loan_slot(
     body: &l::StructuredBody,
     raw: &[Value],
@@ -342,6 +381,12 @@ fn consuming_call(
             return Err(OWNER_ESCAPE.into());
         }
         loan = loan_slot(body, raw, destination, borrow)?;
+        position += 1;
+    }
+    while sequence
+        .get(position)
+        .is_some_and(|s| scalar_preparation(s, body))
+    {
         position += 1;
     }
     let Some(l::StatementKind::Call(call)) = sequence.get(position).map(|s| &s.kind) else {

@@ -73,14 +73,24 @@ pub struct FunctionPlan {
     pub(crate) drop_owners: BTreeMap<usize, UnwindOwner>,
     pub(crate) vector_appends: Vec<VectorAppendSite>,
     value_calls: BTreeSet<l::Id>,
+    capacity_call_loans: BTreeMap<usize, Vec<CapacityCallLoan>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct VectorAppendSite {
     pub(crate) reservation: usize,
     pub(crate) call: usize,
+    call_statement_id: l::Id,
     pub(crate) loan: l::Id,
     pub(crate) owner: l::Id,
+    pub(crate) max_len_before: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CapacityCallLoan {
+    callee: l::Id,
+    argument: usize,
+    footprint: projected_push::capacity::CallFootprint,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -471,6 +481,7 @@ fn analyze_impl(
             drop_owners: BTreeMap::new(),
             vector_appends: vec![],
             value_calls: BTreeSet::new(),
+            capacity_call_loans: BTreeMap::new(),
         };
         if body
             .body
@@ -583,8 +594,10 @@ fn inspect(
             plan.vector_appends.push(VectorAppendSite {
                 reservation: position,
                 call: site.call.position,
+                call_statement_id: site.call.statement_id,
                 loan: site.loan,
                 owner: site.owner,
+                max_len_before: None,
             });
             initialized.insert(site.loan);
             continue;
@@ -1264,6 +1277,43 @@ pub(crate) fn analyze_for_lowering_with_suffixes(
     let mut done = BTreeSet::new();
     for id in roots {
         visit(*id, &functions, &mut BTreeSet::new(), &mut done)?;
+    }
+    for function in plan
+        .functions
+        .iter_mut()
+        .filter(|plan| !plan.vector_appends.is_empty())
+    {
+        let vectors = field_types
+            .vectors
+            .ok_or("projected Vec requires checked intrinsics")?;
+        let declaration = declarations[&function.declaration];
+        let capacity =
+            projected_push::capacity::certify(source, declaration, vectors, |obligation| {
+                done.contains(&obligation.callee)
+                    && function
+                        .capacity_call_loans
+                        .get(&obligation.site.position)
+                        .is_some_and(|loans| {
+                            loans.contains(&CapacityCallLoan {
+                                callee: obligation.callee,
+                                argument: obligation.argument,
+                                footprint: obligation.footprint,
+                            })
+                        })
+            })?
+            .ok_or("missing projected Vec capacity witness")?;
+        for site in &mut function.vector_appends {
+            let at = projected_push::Site {
+                position: site.call,
+                statement_id: site.call_statement_id,
+            };
+            site.max_len_before = Some(
+                capacity
+                    .max_len_before(at)
+                    .filter(|length| *length < core_ir::VECTOR_APPEND_MAX_LENGTH)
+                    .ok_or("projected Vec append requires a bounded incoming length")?,
+            );
+        }
     }
     Ok(plan)
 }

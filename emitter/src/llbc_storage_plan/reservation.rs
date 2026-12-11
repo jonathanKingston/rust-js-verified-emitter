@@ -97,6 +97,32 @@ fn inert_local_scalar(destination: &l::Place, operand: &l::Operand) -> bool {
         }
 }
 
+fn capacity_footprint(
+    scope: &split::Scope<'_>,
+    loan: &Loan,
+    access: Access,
+) -> Option<projected_push::capacity::CallFootprint> {
+    use projected_push::capacity::CallFootprint;
+    let Origin::Owned(owner) = loan.origin else {
+        return None;
+    };
+    let statement = scope
+        .statements
+        .get(loan.start.checked_sub(scope.offset)?)?;
+    let l::StatementKind::Assign(_, l::Rvalue::Ref(borrow)) = &statement.kind else {
+        return None;
+    };
+    match &borrow.place.kind {
+        l::PlaceKind::Projection(base, l::Projection::Field(None, field)) if matches!(base.kind, l::PlaceKind::Local(id) if id == owner) => {
+            Some(CallFootprint::DisjointField(*field))
+        }
+        l::PlaceKind::Local(id) if *id == owner && access == Access::Shared => {
+            Some(CallFootprint::WholeReadOnly)
+        }
+        _ => None,
+    }
+}
+
 fn release_candidate(
     place: &l::Place,
     function: &FunctionPlan,
@@ -453,6 +479,30 @@ pub(super) fn check(
                     )?
                 {
                     function.unwind_owners.insert(position, owner);
+                }
+                if !function.vector_appends.is_empty() && function.callees.contains(&id) {
+                    let grants = [
+                        writable.as_ref().map(|loan| (loan, Access::Writable)),
+                        readonly.as_ref().map(|loan| (loan, Access::Shared)),
+                    ];
+                    for (argument, operand) in call.call.args.iter().enumerate() {
+                        if let l::Operand::Move(place) = operand
+                            && let l::PlaceKind::Local(local) = place.kind
+                            && let Some((loan, access)) =
+                                grants.iter().flatten().find(|(loan, _)| loan.leaf == local)
+                            && let Some(footprint) = capacity_footprint(scope, loan, *access)
+                        {
+                            function
+                                .capacity_call_loans
+                                .entry(position)
+                                .or_default()
+                                .push(CapacityCallLoan {
+                                    callee: id,
+                                    argument,
+                                    footprint,
+                                });
+                        }
+                    }
                 }
                 if !prepares_value && let Some(shared) = readonly.take() {
                     retired.extend(shared.chain.iter().copied());

@@ -14,6 +14,12 @@ impl<'body> Sites<'body> {
     pub(crate) fn bind(body: &'body l::Block, plan: Option<&FunctionPlan>) -> Result<Self> {
         let mut sites = Self::default();
         for site in plan.into_iter().flat_map(|plan| &plan.vector_appends) {
+            if !site
+                .max_len_before
+                .is_some_and(|length| length < c::VECTOR_APPEND_MAX_LENGTH)
+            {
+                return Err("projected Vec lowering requires the proven incoming length".into());
+            }
             let reservation = body
                 .statements
                 .get(site.reservation)

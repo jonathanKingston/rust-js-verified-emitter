@@ -118,18 +118,23 @@ fn prepare_append(text: &str) -> u32 {
     text_word(text)
 }
 
+pub struct ProjectedBuffer {
+    pub value: Cell,
+    pub bytes: Vec<u32>,
+}
+
 pub fn observe_vec_append(delta: u32) -> u32 {
     let observed = match open_saved("wire-and-storage") {
         Some(saved) => saved.value,
         None => 23,
     };
-    let mut state = OwnedBuffer {
-        value: observed,
+    let mut state = ProjectedBuffer {
+        value: Cell { value: observed },
         bytes: Vec::new(),
     };
-    state.change(delta);
+    state.value.change(delta);
     state.bytes.push(prepare_append("suffix-text"));
-    state.value
+    state.value.value
 }
 
 pub struct SnapshotState {
@@ -150,16 +155,16 @@ pub fn observe_snapshot(delta: u32) -> SnapshotState {
     state
 }
 
-pub fn observe_snapshot_vec(delta: u32) -> OwnedBuffer {
+pub fn observe_snapshot_vec(delta: u32) -> ProjectedBuffer {
     let observed = match open_saved("wire-and-storage") {
         Some(saved) => saved.value,
         None => 23,
     };
-    let mut state = OwnedBuffer {
-        value: observed,
+    let mut state = ProjectedBuffer {
+        value: Cell { value: observed },
         bytes: Vec::new(),
     };
-    state.change(delta);
+    state.value.change(delta);
     state.bytes.push(prepare_append("suffix-text"));
     state
 }

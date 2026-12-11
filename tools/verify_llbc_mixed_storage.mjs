@@ -69,7 +69,7 @@ if (snapshot || snapshotVector) {
     const consumer = join(out, 'consumer.mts');
     writeFileSync(consumer, `
 import { ${root} as result } from './unit.mjs';
-type State = ${snapshot ? '{ cell: { value: number }; stable: number }' : '{ value: number; bytes: number[] }'};
+type State = ${snapshot ? '{ cell: { value: number }; stable: number }' : '{ value: { value: number }; bytes: number[] }'};
 declare const state: State;
 const returned: ReturnType<typeof result> = state;
 const expected: State = result(0);
@@ -92,7 +92,7 @@ const cases = [
     ['4294967294', 1, 0xffffffff],
     ['4294967295', 1, 'overflow'],
 ];
-const resultValue = value => snapshot ? {cell: {value}, stable: 5} : snapshotVector ? {value, bytes: [0]} : value;
+const resultValue = value => snapshot ? {cell: {value}, stable: 5} : snapshotVector ? {value: {value}, bytes: [0]} : value;
 for (const [saved, delta, expected] of cases) {
     const trace = [];
     install(() => {
@@ -208,7 +208,7 @@ const controls = [
         ({originals, receiver, choice}) => {
             originals.splice(originals.indexOf(choice), 0, {kind: {Borrowck: {FakeRead: receiver}}});
         }],
-    ['forged-shared-reservation', (root === 'observe_release' || observesAppend) ? 'borrow kind/access mismatch' : 'projected storage borrow requires writable access',
+    ['forged-shared-reservation', root === 'observe_release' ? 'borrow kind/access mismatch' : 'projected storage borrow requires writable access',
         ({borrow}) => { borrow.kind = 'Shared'; }],
     ['kill-owner-during-reservation', 'two-phase borrow died before call',
         ({originals, call, receiver}) => {

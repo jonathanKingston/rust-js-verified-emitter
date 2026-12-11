@@ -348,6 +348,9 @@ time (
     LLBC_PROJECTED_PUSH_FIXTURE="$append_fixture" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
             --lib scalar_core::vectors::projected_push::tests::fresh_charon_projected_push_source_guards -- --ignored
+    LLBC_PROJECTED_PUSH_FIXTURE="$append_fixture" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib scalar_core::vectors::projected_push::capacity::tests::fresh_source_capacity_and_exact_refusals -- --ignored
     readonly_fixture="$staged/readonly-host-leaf-fixture"
     mkdir "$readonly_fixture"
     for profile in host wasm32; do
