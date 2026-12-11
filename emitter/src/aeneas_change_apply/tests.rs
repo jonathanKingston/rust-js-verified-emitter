@@ -259,10 +259,17 @@ fn with_mounted_registry(
         .map(|(i, entry)| (entry["name"].as_str().unwrap().to_owned(), c::EnumId(i)))
         .collect::<BTreeMap<_, _>>();
     let event_source = input("AENEAS_CHANGE_EVENT_HOST_IR");
-    assert_eq!(
-        format!("{:x}", Sha256::digest(&event_source)),
-        "5cbb312f9e1810444a1997b94898fa3dfeb13a32919177892325ff26350d196c"
-    );
+    if env::var_os("AENEAS_CHANGE_EVENT_HOST_TRUSTED").is_some() {
+        assert!(
+            event_source == input("AENEAS_CHANGE_EVENT_HOST_TRUSTED"),
+            "Event host document differs from the independent Lean replay"
+        );
+    } else {
+        assert_eq!(
+            format!("{:x}", Sha256::digest(&event_source)),
+            "5cbb312f9e1810444a1997b94898fa3dfeb13a32919177892325ff26350d196c"
+        );
+    }
     let event_name = "TodoMvcModel.js_dom.Event";
     let (events, _, _) = aeneas_core::lower_hosted_program(
         &event_source,

@@ -375,8 +375,9 @@ function checkExport(label, declarations, options) {
   requireProcessSuccess(result, label + ' staged source and bytes');
   const directory = result.stdout.trim().split('\n').find(line => basename(line).startsWith('aeneas-closed-replay-'));
   assert.equal(json(receipt(directory)).complete, true, label + ': incomplete proof');
-  assert.deepEqual(readFileSync(generated.document), readFileSync(join(directory, basename(generated.document))));
-  return generated.document;
+  const checked = join(directory, basename(generated.document));
+  assert.deepEqual(readFileSync(generated.document), readFileSync(checked));
+  return {candidate:generated.document, checked};
 }
 const keyboardHosts = checkExport('keyboard',
   ['js_dom.Event.from_host', 'js_dom.Event.key', 'js_dom.text_eq', 'js_dom.Event.prevent_default'], simple);
@@ -435,7 +436,7 @@ const changeInputs = work('checked-change');
 checkedInputs(changeInputs, {lean:linkedLean, lean_object:linkedObject, llbc, bindings,
   change_roles:join(change, 'change-roles.json'), set_all_witness:setAllWitness, set_all_replay:setAllWitness});
 const doubleInputs = work('checked-double-click');
-checkedInputs(doubleInputs, {llbc, lean:linkedLean, bindings, private_unit:doubleClick.document, matches,
+checkedInputs(doubleInputs, {llbc, lean:linkedLean, bindings, private_unit:doubleClick.document, matches:matches.checked,
   edit_body:doubleBody});
 
 const application = join(out, 'emitted');
@@ -454,16 +455,17 @@ const replayEnv = {
   AENEAS_CHANGE_SET_ALL_WITNESS:setAllWitness, AENEAS_CHANGE_SITE_WITNESS:join(change, 'change-set-all-witness.json'),
   AENEAS_CHANGE_OWNED_MOUNT_IR:mount.document,
   AENEAS_CHANGE_APPLY_WITNESS:join(changeApply, 'change-apply-witness.json'), AENEAS_LIVE_APPLY_WITNESS:liveApply,
-  AENEAS_CHANGE_HELPERS_IR:changeHelpers, AENEAS_CHANGE_HELPERS_TRUSTED:changeHelpers,
-  AENEAS_CHANGE_EVENT_HOST_IR:keyboardHosts, AENEAS_CHANGE_CLOSEST_IR:matches,
+  AENEAS_CHANGE_HELPERS_IR:changeHelpers.candidate, AENEAS_CHANGE_HELPERS_TRUSTED:changeHelpers.checked,
+  AENEAS_CHANGE_EVENT_HOST_IR:keyboardHosts.candidate, AENEAS_CHANGE_EVENT_HOST_TRUSTED:keyboardHosts.checked,
+  AENEAS_CHANGE_CLOSEST_IR:matches.checked,
   AENEAS_SUBMIT_ROLE:submitRole, AENEAS_SUBMIT_ROLE_TRUSTED:submitRole,
-  AENEAS_SUBMIT_HOSTS:submitHosts, AENEAS_SUBMIT_HOSTS_TRUSTED:submitHosts,
+  AENEAS_SUBMIT_HOSTS:submitHosts.candidate, AENEAS_SUBMIT_HOSTS_TRUSTED:submitHosts.checked,
   AENEAS_COMBINED_CLICK_WITNESS:liveClick, AENEAS_COMBINED_CLICK_TRUSTED:liveClick,
   AENEAS_COMBINED_REMOVAL_WITNESS:join(removal, 'indexed-removal-witness.json'),
   AENEAS_COMBINED_HASH_WITNESS:liveHash, AENEAS_COMBINED_HASH_TRUSTED:liveHash,
   AENEAS_COMBINED_DOUBLE_PRIVATE:doubleClick.document, AENEAS_COMBINED_DOUBLE_BODY:doubleBody,
   AENEAS_COMBINED_FINISH_WITNESS:finishRole, AENEAS_COMBINED_FINISH_TRUSTED:finishRole,
-  AENEAS_COMBINED_KEYDOWN_HOSTS:keyboardHosts, AENEAS_COMBINED_KEYDOWN_HOSTS_TRUSTED:keyboardHosts,
+  AENEAS_COMBINED_KEYDOWN_HOSTS:keyboardHosts.candidate, AENEAS_COMBINED_KEYDOWN_HOSTS_TRUSTED:keyboardHosts.checked,
   AENEAS_COMBINED_TITLE_WITNESS:join(title, 'title-edit-witness.json'),
 };
 run('assemble-all-exports', 'bash', [join(root, 'tools/verify_aeneas_todo_retained.sh'), cargo, application],
