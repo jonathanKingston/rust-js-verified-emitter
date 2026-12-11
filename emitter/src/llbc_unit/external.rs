@@ -7,6 +7,8 @@ use core_ir as c;
 mod dispatch;
 #[cfg(test)]
 mod model_append;
+#[cfg(test)]
+mod snapshot;
 
 const RW: c::RecordAccess = c::RecordAccess::ReadWrite;
 const RO: c::RecordAccess = c::RecordAccess::ReadOnly;
@@ -36,6 +38,47 @@ impl Effects<'_> {
             .push(c::ExternalCapability { id, effect });
         id
     }
+}
+
+#[cfg(test)]
+const U32: c::Type = c::Type::UInt(c::UInt::U32);
+
+#[cfg(test)]
+fn instruction(id: usize, operation: c::Operation) -> c::Instruction {
+    c::Instruction {
+        result: c::ValueId(id),
+        operation,
+    }
+}
+
+#[cfg(test)]
+fn host(id: usize, capability: c::HostCapabilityId, arguments: &[usize]) -> c::Instruction {
+    instruction(
+        id,
+        c::Operation::HostCall {
+            capability,
+            arguments: arguments.iter().copied().map(c::ValueId).collect(),
+        },
+    )
+}
+
+#[cfg(test)]
+fn edge(target: usize, arguments: &[usize]) -> c::Edge {
+    c::Edge {
+        target: c::BlockId(target),
+        arguments: arguments.iter().copied().map(c::ValueId).collect(),
+    }
+}
+
+#[cfg(test)]
+fn word(id: usize, value: u32) -> c::Instruction {
+    instruction(
+        id,
+        c::Operation::Literal(c::Value::UInt {
+            ty: c::UInt::U32,
+            value: value.into(),
+        }),
+    )
 }
 
 pub(super) fn root_type(witness: &Witness, records: &RecordContext<'_>) -> Result<c::Type> {

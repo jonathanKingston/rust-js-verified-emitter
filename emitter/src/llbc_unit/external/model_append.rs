@@ -1,45 +1,10 @@
 //! The scoped source schedule for a string-gated append followed by an increment.
-use super::{Effects, RW};
+use super::{Effects, RW, U32, edge, host, instruction, word};
 use crate::scalar_core::owned_text::projected_mut::schedule::Schedule;
 use core_ir as c;
 
-const U32: c::Type = c::Type::UInt(c::UInt::U32);
 const BOOL: c::Type = c::Type::Bool;
 const STR: c::Type = c::Type::Str;
-
-fn instruction(id: usize, operation: c::Operation) -> c::Instruction {
-    c::Instruction {
-        result: c::ValueId(id),
-        operation,
-    }
-}
-
-fn host(id: usize, capability: c::HostCapabilityId, arguments: &[usize]) -> c::Instruction {
-    instruction(
-        id,
-        c::Operation::HostCall {
-            capability,
-            arguments: arguments.iter().copied().map(c::ValueId).collect(),
-        },
-    )
-}
-
-fn edge(target: usize, arguments: &[usize]) -> c::Edge {
-    c::Edge {
-        target: c::BlockId(target),
-        arguments: arguments.iter().copied().map(c::ValueId).collect(),
-    }
-}
-
-fn word(id: usize, value: u32) -> c::Instruction {
-    instruction(
-        id,
-        c::Operation::Literal(c::Value::UInt {
-            ty: c::UInt::U32,
-            value: value.into(),
-        }),
-    )
-}
 
 pub(super) fn lower(
     schedule: &Schedule,
