@@ -29,6 +29,7 @@ if [[ $("$aeneas/charon" toolchain-version) != "$toolchain" ||
 fi
 
 staged=$(mktemp -d)
+original_todo="$staged/original-todo"
 trap 'rm -rf -- "$staged"' EXIT
 artifacts=(counter-aeneas.mjs counter-aeneas.d.mts counter-aeneas.json counter-unit-llbc.mjs counter-unit-llbc.d.mts counter-core.mjs counter-core.d.mts counter.mjs counter.d.mts host.mjs host.d.mts scalar.mjs scalar-add.mjs
     scanner.mjs scanner.d.mts todo.mjs todo.d.mts todo-dom.mjs todo-dom.d.mts
@@ -397,6 +398,7 @@ time (
         "$aeneas/charon" cargo --merge-crates --merged-crate-name todomvc "${extraction[@]}" \
             --dest-file="$staged/todo-dom.llbc" -- --locked --workspace
     )
+    bash tools/stage_original_todo.sh "$app" "$aeneas" "$original_todo"
     model_cleanup_fixture="$staged/wire-model-cleanup-fixture"
     mkdir "$model_cleanup_fixture"
     rustc --edition=2024 --cfg native_oracle -C overflow-checks=on \
@@ -470,7 +472,7 @@ time (
             -- --crate-name=bounded_vec_traversal --crate-type=lib --edition=2024 \
             -C overflow-checks=on "${bounded_target[@]}" tools/llbc_bounded_vec_traversal_fixture.rs
     done
-    LLBC_BOUNDED_VEC_ACTUAL="$staged/todo-dom.llbc" LLBC_BOUNDED_VEC_FIXTURE="$bounded_fixture" \
+    LLBC_BOUNDED_VEC_ACTUAL="$original_todo/todo-dom.llbc" LLBC_BOUNDED_VEC_FIXTURE="$bounded_fixture" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
             --lib checked_direct_append_builds_ordered_rows_through_core_and_oxc -- --ignored
     LLBC_BOUNDED_VEC_FIXTURE="$bounded_fixture" \
@@ -522,10 +524,10 @@ time (
     LLBC_READONLY_LEAF_FIXTURE="$readonly_fixture" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
             --lib scalar_core::readonly_host_leaf::tests::fresh_readonly_leaf_identity_and_nonescape -- --ignored
-    LLBC_READONLY_LEAF_ACTUAL="$staged/todo-dom.llbc" LLBC_READONLY_LEAF_BINDINGS="$staged/dom-bindings.json" \
+    LLBC_READONLY_LEAF_ACTUAL="$original_todo/todo-dom.llbc" LLBC_READONLY_LEAF_BINDINGS="$original_todo/dom-bindings.json" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
             --lib actual_readonly_optional_element_leaves -- --ignored
-    LLBC_READONLY_FRAME_ACTUAL="$staged/todo-dom.llbc" LLBC_READONLY_FRAME_BINDINGS="$staged/dom-bindings.json" \
+    LLBC_READONLY_FRAME_ACTUAL="$original_todo/todo-dom.llbc" LLBC_READONLY_FRAME_BINDINGS="$original_todo/dom-bindings.json" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
             --lib actual_readonly_frame_and_consumed_loan_refusal -- --ignored
     readonly_title_fixture="$staged/readonly-title-fixture"
@@ -612,9 +614,9 @@ time (
 {"roots":["mount"],"exports":[{"name":"mount","function":0}],"boundary":"checked_rust_scalars"}
 JSON
     for file in todo-shared-mount todo-shared-mount-repeat; do
-        "$app/target/emitter/debug/scalar-unit-emit" llbc "$staged/todo-dom.llbc" \
+        "$app/target/emitter/debug/scalar-unit-emit" llbc "$original_todo/todo-dom.llbc" \
             "$staged/todo-shared-mount.json" "$staged/$file.mjs" \
-            --host-bindings "$staged/dom-bindings.json" --wire-views
+            --host-bindings "$original_todo/dom-bindings.json" --wire-views
     done
     cmp "$staged/todo-shared-mount.mjs" "$staged/todo-shared-mount-repeat.mjs"
     cmp "$staged/todo-shared-mount.d.mts" "$staged/todo-shared-mount-repeat.d.mts"
