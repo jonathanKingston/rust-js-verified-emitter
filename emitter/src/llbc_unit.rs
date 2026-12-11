@@ -315,7 +315,12 @@ pub(crate) fn lower_hosted(
                 || records
                     .vectors
                     .validate_new_call(call, option_drops.call_has_elidable_cleanup(call))?
-                || records.owned_text.validate_from_str_call(call)?
+                || records
+                    .owned_text
+                    .validate_from_str_call(call, option_drops.call_has_elidable_cleanup(call))?
+                || records
+                    .owned_text
+                    .validate_as_str_call(call, option_drops.call_has_elidable_cleanup(call))?
                 || byte_slices::intrinsic(call, &records.byte_intrinsics)?.is_some()
             {
                 continue;
@@ -418,7 +423,14 @@ pub(crate) fn lower_hosted(
         let appends = vector_appends::Sites::bind(&body.body, records.storage_plans.get(id))?;
         let vector_loans =
             vectors::length::Plan::build(&body, &declaration.body, &records, &appends)?;
+        let text_views =
+            crate::scalar_core::owned_text::view::Plan::build(&body, &declaration.body, &records)?;
         for local in &body.locals.locals {
+            if text_views.loans.contains(&local.index) {
+                // The view plan checks this ephemeral reference against its
+                // originally declared owned String, without ABI admission.
+                continue;
+            }
             if vector_loans.locals.contains(&local.index) {
                 let l::Type::Ref(_, inner, l::Mutability::Shared) = local.ty.get() else {
                     return Err("planned Vec loan type mismatch".into());
@@ -609,7 +621,10 @@ pub(crate) fn lower_hosted(
         }
         for (field, layout) in records.layouts[record.0].fields.iter().enumerate() {
             let result = layout.ty;
-            if !matches!(result, c::Type::UInt(c::UInt::U32) | c::Type::Bool) {
+            if !matches!(
+                result,
+                c::Type::UInt(c::UInt::U32) | c::Type::Bool | c::Type::String
+            ) {
                 continue;
             }
             let capability = c::HostCapabilityId(capabilities.len());

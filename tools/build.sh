@@ -126,6 +126,12 @@ time (
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/owned-text.llbc" \
         -- --crate-name=owned_text_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_owned_text_fixture.rs
     rustc --edition=2024 tools/llbc_owned_text_native.rs -o "$staged/owned-text-native"
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/string-view-host.llbc" \
+        -- --crate-name=llbc_string_view --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_string_view_fixture.rs
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/string-view-wasm.llbc" \
+        -- --crate-name=llbc_string_view --crate-type=lib --edition=2024 --target wasm32-unknown-unknown \
+        -C overflow-checks=on tools/llbc_string_view_fixture.rs
+    rustc --edition=2024 tools/llbc_string_view_native.rs -o "$staged/string-view-native"
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/vector-new.llbc" \
         -- --crate-name=vector_new_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_vector_new_fixture.rs
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/vec-ctor-owned.llbc" \
@@ -262,6 +268,12 @@ time (
         "$staged/moved-vector-native" "$staged" "$app/node_modules/typescript/bin/tsc"
     node tools/verify_llbc_promoted_str.mjs "$app/target/emitter/debug/scalar-unit-emit" "$staged/promoted-str.llbc" "$staged"
     node tools/verify_llbc_owned_text.mjs "$app/target/emitter/debug/scalar-unit-emit" "$staged/owned-text.llbc" "$staged/owned-text-native" "$staged"
+    cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" --example string-view-reference
+    for profile in host wasm; do
+        node tools/verify_llbc_string_view.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+            "$app/target/emitter/debug/examples/string-view-reference" "$staged/string-view-$profile.llbc" \
+            "$staged/string-view-native" "$staged"
+    done
     node tools/verify_llbc_vector_new.mjs "$app/target/emitter/debug/scalar-unit-emit" "$staged/vector-new.llbc" "$staged"
     node tools/verify_llbc_vec_ctor_owned.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/scalar-unit-check" "$staged/vec-ctor-owned.llbc" \

@@ -286,6 +286,7 @@ pub(crate) fn lower_raw(
     let slice_plan = byte_slices::Plan::build(&body, &decl.body, &records.byte_intrinsics)?;
     let vector_appends = vector_appends::Sites::bind(&body.body, storage_plan)?;
     let vector_loans = vectors::length::Plan::build(&body, &decl.body, records, &vector_appends)?;
+    let text_views = owned_text::view::Plan::build(&body, &decl.body, records)?;
     let mut locals = BTreeMap::new();
     for local in &body.locals.locals {
         if locals
@@ -299,6 +300,8 @@ pub(crate) fn lower_raw(
                     c::Type::Unit
                 } else if slice_plan.locals.contains(&local.index) {
                     c::Type::UInt(c::UInt::U8)
+                } else if text_views.loans.contains(&local.index) {
+                    c::Type::String
                 } else if vector_loans.locals.contains(&local.index) {
                     let l::Type::Ref(_, inner, l::Mutability::Shared) = local.ty.get() else {
                         return Err("planned Vec loan type mismatch".into());
@@ -346,6 +349,7 @@ pub(crate) fn lower_raw(
         moved_vectors,
         vector_loans,
         vector_appends,
+        text_views,
         option_drops,
         locals,
         next: 0,
@@ -404,6 +408,7 @@ struct Lower<'a> {
     moved_vectors: moved_vectors::Plan,
     vector_loans: vectors::length::Plan,
     vector_appends: vector_appends::Sites<'a>,
+    text_views: owned_text::view::Plan,
     option_drops: optional_drops::Plan,
     records: &'a RecordContext<'a>,
     calls: &'a BTreeMap<l::Id, CallSignature>,
@@ -532,7 +537,34 @@ impl Lower<'_> {
             let result = self.push(c::Operation::VectorEmpty(element), out);
             return Ok((result, c::Type::Vector(element)));
         }
-        if self.records.owned_text.validate_from_str_call(call)? {
+        let checked_cleanup = self.option_drops.call_has_elidable_cleanup(call);
+        if self
+            .records
+            .owned_text
+            .validate_as_str_call(call, checked_cleanup)?
+        {
+            self.check_unwind_storage(call)?;
+            let [l::Operand::Move(receiver)] = call.call.args.as_slice() else {
+                return Err("String::as_str requires one moved shared loan".into());
+            };
+            if !matches!(receiver.kind,l::PlaceKind::Local(id) if self.text_views.loans.contains(&id))
+            {
+                return Err("String::as_str requires a planned local loan".into());
+            }
+            let (value, ty) = self.read_place(receiver, env, out)?;
+            if ty != c::Type::String || self.locate(&call.dest)?.2 != c::Type::Str {
+                return Err("String::as_str operand/destination type mismatch".into());
+            }
+            return Ok((
+                self.push(c::Operation::StringAsStr(value), out),
+                c::Type::Str,
+            ));
+        }
+        if self
+            .records
+            .owned_text
+            .validate_from_str_call(call, checked_cleanup)?
+        {
             self.check_unwind_storage(call)?;
             let [argument] = call.call.args.as_slice() else {
                 return Err("String::from operand arity mismatch".into());
@@ -654,6 +686,17 @@ impl Lower<'_> {
             }
             self.locate(base)?;
             return Ok((id, vec![], c::Type::UInt(c::UInt::U8)));
+        }
+        if let l::PlaceKind::Local(id) = p.kind
+            && self.text_views.loans.contains(&id)
+        {
+            if !matches!(p.ty.get(), l::Type::Ref(_, inner, l::Mutability::Shared)
+                if self.records.owned_text.is_string(inner.get()))
+                || self.locals.get(&id) != Some(&c::Type::String)
+            {
+                return Err("planned String loan type mismatch".into());
+            }
+            return Ok((id, vec![], c::Type::String));
         }
         if let l::PlaceKind::Local(id) = p.kind
             && self.vector_loans.locals.contains(&id)
@@ -955,6 +998,9 @@ impl Lower<'_> {
         out: &mut Vec<c::Instruction>,
     ) -> Result<(c::ValueId, c::Type)> {
         match r {
+            l::Rvalue::Ref(b) if self.records.owned_text.is_string(b.place.ty.get()) => {
+                self.read_place(&b.place, env, out)
+            }
             l::Rvalue::Ref(b) if self.records.is_wire(b.place.ty.get()) => {
                 wire_views::check_borrow(b)?;
                 self.read_place(&b.place, env, out)
@@ -1397,6 +1443,7 @@ impl Lower<'_> {
                 if self.storage_plan.is_some() {
                     for argument in &call.call.args {
                         if let l::Operand::Move(place) = argument
+                            && !matches!(place.kind, l::PlaceKind::Local(id) if self.text_views.loans.contains(&id))
                             && matches!(self.records.ty(place.ty.get())?, c::Type::RecordRef { .. })
                         {
                             let l::PlaceKind::Local(id) = place.kind else {
@@ -1610,6 +1657,8 @@ fn scan_at(
                 }
             }
             l::StatementKind::Assign(..) if appends.is_reservation(statement) => {}
+            l::StatementKind::Assign(_, l::Rvalue::Ref(b))
+                if records.owned_text.is_string(b.place.ty.get()) => {}
             l::StatementKind::Assign(_, l::Rvalue::Ref(b)) if records.is_wire(b.place.ty.get()) => {
                 wire_views::check_borrow(b)?;
             }
@@ -1652,7 +1701,13 @@ fn scan_at(
                     && !records
                         .vectors
                         .validate_new_call(call, option_drops.call_has_elidable_cleanup(call))?
-                    && !records.owned_text.validate_from_str_call(call)?
+                    && !records.owned_text.validate_from_str_call(
+                        call,
+                        option_drops.call_has_elidable_cleanup(call),
+                    )?
+                    && !records
+                        .owned_text
+                        .validate_as_str_call(call, option_drops.call_has_elidable_cleanup(call))?
                     && byte_slices::intrinsic(call, intrinsics)?.is_none()
                     && host_calls::target(call, records)?.is_none()
                 {
@@ -1738,6 +1793,7 @@ mod dispatch_tests {
             slice_plan: byte_slices::Plan::default(),
             vector_loans: Default::default(),
             vector_appends: Default::default(),
+            text_views: Default::default(),
             moved_vectors: moved_vectors::Plan::default(),
             option_drops: optional_drops::Plan::default(),
             calls: &BTreeMap::new(),
