@@ -353,6 +353,15 @@ pub(super) fn check(
                     retired.remove(&id);
                 }
                 writable = None;
+                if scope.field_types.hosted
+                    && let l::PlaceKind::Local(local) = call.dest.kind
+                    && matches!(locals.get(&local), Some(Shape::Record(_)))
+                    && local != 0
+                    && local > function.parameters.len()
+                    && owned.insert(local, position).is_some()
+                {
+                    reconstructed.insert(local);
+                }
             }
             l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id) => {
                 if writable.is_some() {
