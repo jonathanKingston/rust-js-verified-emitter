@@ -14,6 +14,16 @@ const previous = localStorage.getItem(storageKey);
 function equal(actual, expected) {
   if (actual !== expected) throw new Error(`Expected ${expected}, got ${actual}`);
 }
+// Throwing js-dom calls return `{ ok }` or `{ err: { name } }`, as Rust's
+// `Result<T, DomError>`.
+function ok(result) {
+  equal(JSON.stringify(Object.keys(result)), '["ok"]');
+  return result.ok;
+}
+function err(result) {
+  equal(JSON.stringify(Object.keys(result)), '["err"]');
+  return result.err.name;
+}
 
 async function loadApp(route = "#/") {
   const frame = document.createElement("iframe");
@@ -257,23 +267,17 @@ try {
     dom.dom_append(box, first);
     dom.dom_append(box, second);
     equal(dom.dom_get_id(dom.dom_parent(first)), 9);
-    dom.dom_remove_child(box, first);
+    ok(dom.dom_remove_child(box, first));
     equal(nativeBox.firstElementChild.tagName, "EM");
     equal(dom.dom_parent(first), 0);
-    let notFound = false;
-    try {
-      dom.dom_remove_child(box, first);
-    } catch (error) {
-      notFound = error instanceof DOMException && error.name === "NotFoundError";
-    }
-    equal(notFound, true);
+    equal(err(dom.dom_remove_child(box, first)), "NotFoundError");
     dom.dom_replace_children(box, first);
     equal(nativeBox.children.length, 1);
     equal(nativeBox.firstElementChild.tagName, "SPAN");
     equal(dom.dom_parent(second), 0);
     dom.dom_clear_children(box);
     equal(nativeBox.childNodes.length, 0);
-    dom.dom_remove_child(root, box);
+    ok(dom.dom_remove_child(root, box));
     equal(fixture.children.length, 2);
 
     const flag = dom.dom_create("div");
@@ -287,63 +291,52 @@ try {
     dom.dom_attribute(flag, "data-empty", "");
     equal(dom.dom_get_attribute(flag, "data-empty").value, "");
     equal(dom.dom_tag_name(flag), "DIV");
-    equal(dom.dom_matches(flag, "div[data-empty]"), true);
-    equal(dom.dom_matches(flag, "span"), false);
+    equal(ok(dom.dom_matches(flag, "div[data-empty]")), true);
+    equal(ok(dom.dom_matches(flag, "span")), false);
     equal(dom.dom_contains(root, flag), true);
     equal(dom.dom_contains(flag, flag), true);
     equal(dom.dom_contains(flag, root), false);
-    dom.dom_remove_attribute(flag, "data-🦀");
+    ok(dom.dom_remove_attribute(flag, "data-🦀"));
     equal(nativeFlag.hasAttribute("data-🦀"), false);
-    dom.dom_remove_attribute(flag, "absent");
-    equal(dom.dom_toggle_attribute(flag, "open"), true);
+    ok(dom.dom_remove_attribute(flag, "absent"));
+    equal(ok(dom.dom_toggle_attribute(flag, "open")), true);
     equal(nativeFlag.getAttribute("open"), "");
-    equal(dom.dom_toggle_attribute(flag, "open"), false);
-    equal(dom.dom_toggle_attribute_with_force(flag, "open", true), true);
-    equal(dom.dom_toggle_attribute_with_force(flag, "open", true), true);
-    equal(dom.dom_toggle_attribute_with_force(flag, "open", false), false);
+    equal(ok(dom.dom_toggle_attribute(flag, "open")), false);
+    equal(ok(dom.dom_toggle_attribute_with_force(flag, "open", true)), true);
+    equal(ok(dom.dom_toggle_attribute_with_force(flag, "open", true)), true);
+    equal(ok(dom.dom_toggle_attribute_with_force(flag, "open", false)), false);
     equal(nativeFlag.hasAttribute("open"), false);
 
     const classes = dom.dom_class_list(flag);
     equal(classes !== 0, true);
     let wrongHandle = false;
     try {
-      dom.dom_token_list_add(flag, "done");
+      ok(dom.dom_token_list_add(flag, "done"));
     } catch (error) {
       wrongHandle = error instanceof TypeError;
     }
     equal(wrongHandle, true);
-    dom.dom_token_list_add(classes, "done");
-    dom.dom_token_list_add(classes, "done");
-    dom.dom_token_list_add(classes, "雪");
+    ok(dom.dom_token_list_add(classes, "done"));
+    ok(dom.dom_token_list_add(classes, "done"));
+    ok(dom.dom_token_list_add(classes, "雪"));
     equal(nativeFlag.className, "done 雪");
     equal(dom.dom_token_list_contains(classes, "done"), true);
     equal(dom.dom_token_list_contains(classes, "Done"), false);
-    dom.dom_token_list_remove(classes, "done");
+    ok(dom.dom_token_list_remove(classes, "done"));
     equal(nativeFlag.className, "雪");
-    equal(dom.dom_token_list_toggle(classes, "editing"), true);
-    equal(dom.dom_token_list_toggle(classes, "editing"), false);
-    equal(dom.dom_token_list_toggle_with_force(classes, "hidden", false), false);
-    equal(dom.dom_token_list_toggle_with_force(classes, "hidden", true), true);
-    equal(dom.dom_token_list_toggle_with_force(classes, "hidden", true), true);
+    equal(ok(dom.dom_token_list_toggle(classes, "editing")), true);
+    equal(ok(dom.dom_token_list_toggle(classes, "editing")), false);
+    equal(ok(dom.dom_token_list_toggle_with_force(classes, "hidden", false)), false);
+    equal(ok(dom.dom_token_list_toggle_with_force(classes, "hidden", true)), true);
+    equal(ok(dom.dom_token_list_toggle_with_force(classes, "hidden", true)), true);
     equal(nativeFlag.className, "雪 hidden");
     equal(dom.dom_class_name(flag), "雪 hidden");
     dom.dom_set_class_name(flag, "a b");
     equal(dom.dom_token_list_contains(classes, "b"), true);
     dom.dom_set_class_name(flag, "雪 hidden");
-    let tokenError = false;
-    try {
-      dom.dom_token_list_add(classes, "two words");
-    } catch (error) {
-      tokenError = error instanceof DOMException && error.name === "InvalidCharacterError";
-    }
-    equal(tokenError, true);
-    let attributeError = false;
-    try {
-      dom.dom_toggle_attribute(flag, "");
-    } catch (error) {
-      attributeError = error instanceof DOMException && error.name === "InvalidCharacterError";
-    }
-    equal(attributeError, true);
+    equal(err(dom.dom_token_list_add(classes, "two words")), "InvalidCharacterError");
+    equal(err(dom.dom_toggle_attribute(flag, "")), "InvalidCharacterError");
+    equal(err(dom.dom_matches(flag, "[")), "SyntaxError");
     dom.dom_remove(flag);
     dom.dom_set_checked(input, true);
     equal(dom.dom_checked(input), true);
@@ -371,12 +364,13 @@ try {
       equal(dom_value(dom.dom_target(event)), "form 🦀");
       equal(dom_value(dom.dom_current_target(event)), "form 🦀");
       dom.dom_stop_propagation(event);
-      equal(dom.dom_get_id(dom.dom_closest(event, "#idl-fixture")), 42);
-      equal(dom.dom_closest(event, "#missing"), 0);
+      equal(dom.dom_get_id(ok(dom.dom_closest(event, "#idl-fixture"))), 42);
+      equal(ok(dom.dom_closest(event, "#missing")), 0);
+      equal(err(dom.dom_closest(event, "[")), "SyntaxError");
       dom.dom_prevent_default(event);
       dom.dom_unlisten(state.keyListener);
     } else {
-      equal(dom.dom_closest(event, "#idl-fixture"), 0);
+      equal(ok(dom.dom_closest(event, "#idl-fixture")), 0);
       equal(dom.dom_event_type(event), "js-dom-test");
       equal(dom.dom_target(event), 0);
       equal(dom.dom_current_target(event), 0);

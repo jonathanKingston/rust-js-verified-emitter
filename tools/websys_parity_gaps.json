@@ -1,16 +1,4 @@
 {
-  "DomTokenList::add_1": [
-    "result"
-  ],
-  "DomTokenList::remove_1": [
-    "result"
-  ],
-  "DomTokenList::toggle": [
-    "result"
-  ],
-  "DomTokenList::toggle_with_force": [
-    "result"
-  ],
   "Element::append": [
     "name"
   ],
@@ -20,17 +8,8 @@
   "Element::insert_before": [
     "result"
   ],
-  "Element::matches": [
-    "result"
-  ],
   "Element::query_in": [
     "name"
-  ],
-  "Element::remove_attribute": [
-    "result"
-  ],
-  "Element::remove_child": [
-    "result"
   ],
   "Element::remove_node": [
     "name"
@@ -43,15 +22,6 @@
   ],
   "Element::set_text": [
     "name"
-  ],
-  "Element::toggle_attribute": [
-    "result"
-  ],
-  "Element::toggle_attribute_with_force": [
-    "result"
-  ],
-  "Event::closest": [
-    "result"
   ],
   "js_dom::create": [
     "name"

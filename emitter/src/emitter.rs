@@ -622,6 +622,18 @@ impl<'a> FunctionEmitter<'a> {
             {
                 Ok(format!("{}.{PAYLOAD}", self.place(base, false)?))
             }
+            PlaceKind::Projection(base, Projection::Field(Some(variant), 0))
+                if !writing
+                    && let Type::Adt(result) = base.ty.get()
+                    && self.module.owned_result(result) =>
+            {
+                let key = match *variant {
+                    try_from::OK_TAG => owned::OK_KEY,
+                    try_from::ERR_TAG => owned::ERR_KEY,
+                    _ => return Err("invalid Result variant projection".into()),
+                };
+                Ok(format!("{}.{key}", self.place(base, false)?))
+            }
             PlaceKind::Projection(base, Projection::Field(Some(try_from::OK_TAG), 0))
                 if !writing
                     && let Type::Adt(result) = base.ty.get()
@@ -803,6 +815,25 @@ impl<'a> FunctionEmitter<'a> {
             Rvalue::Aggregate(shape, operands) => {
                 let values = self.operands(operands)?;
                 match shape {
+                    Aggregate::Adt(adt, Some(variant), None) if module.owned_result(adt) => {
+                        if !matches!(target, Type::Adt(target) if target == adt) {
+                            return Err("invalid Result constructor".into());
+                        }
+                        let key = match *variant {
+                            try_from::OK_TAG => owned::OK_KEY,
+                            try_from::ERR_TAG => owned::ERR_KEY,
+                            _ => return Err("invalid Result variant".into()),
+                        };
+                        let ([operand], [value]) = (operands.as_slice(), values.as_slice()) else {
+                            return Err("a Result variant has one payload".into());
+                        };
+                        let value = if operand.ty().unit() {
+                            "undefined"
+                        } else {
+                            value
+                        };
+                        Ok(format!("{{ {key}: {value} }}"))
+                    }
                     Aggregate::Adt(adt, Some(variant), None) if module.is_result(adt) => {
                         self.enum_result(adt, *variant, target, operands, &values)
                     }
@@ -1007,6 +1038,9 @@ impl<'a> FunctionEmitter<'a> {
                 };
                 if self.module.is_option(adt) {
                     return self.option_switch(switch, depth, lines);
+                }
+                if self.module.owned_result(adt) {
+                    return self.owned_result_switch(switch, place, adt, depth, lines);
                 }
                 if self.module.is_result(adt) {
                     return self.result_switch(switch, place, adt, depth, lines);

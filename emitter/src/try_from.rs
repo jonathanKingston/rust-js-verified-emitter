@@ -3,11 +3,20 @@ use super::*;
 use crate::llbc::Untagged::Untagged as AstValue;
 
 pub(super) const OK_TAG: Id = 0;
-const ERR_TAG: Id = 1;
+pub(super) const ERR_TAG: Id = 1;
 
 impl Module {
     pub(super) fn is_result(&self, adt: &Adt) -> bool {
         self.std_type(adt, "core", "result", "Result")
+    }
+
+    /// `Result<T, E>` over owned values, as js-dom host results use. The
+    /// `Result<fieldless enum, ()>` of `TryFrom<u32>` keeps its own lowering.
+    pub(super) fn owned_result(&self, adt: &Adt) -> bool {
+        self.bindings.owned_collections
+            && self.is_result(adt)
+            && self.result_enum(adt).is_err()
+            && self.owned_result_type(adt, 8).is_ok()
     }
 
     pub(super) fn result_enum(&self, result: &Adt) -> Result<Adt> {
@@ -105,6 +114,28 @@ impl FunctionEmitter<'_> {
             }
         }
         Err("invalid Result constructor".into())
+    }
+
+    pub(super) fn owned_result_switch(
+        &mut self,
+        switch: &Switch,
+        place: &Place,
+        adt: &Adt,
+        depth: usize,
+        lines: &mut Vec<String>,
+    ) -> Result<()> {
+        let (ok, err) = result_arms(switch, adt).ok_or("expected a two-arm Result match")?;
+        let selector = self.place(place, false)?;
+        let indent = "  ".repeat(depth);
+        lines.push(format!(
+            "{indent}if (Object.hasOwn({selector}, \"{}\")) {{",
+            owned::OK_KEY
+        ));
+        self.block(ok, depth + 1, lines)?;
+        lines.push(format!("{indent}}} else {{"));
+        self.block(err, depth + 1, lines)?;
+        lines.push(format!("{indent}}}"));
+        Ok(())
     }
 
     pub(super) fn result_switch(

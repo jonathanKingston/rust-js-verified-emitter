@@ -43,6 +43,17 @@ function get(id, kind) {
 const element = id => get(id, Element);
 const input = id => get(id, HTMLInputElement);
 
+// A throwing member reports a DOMException to Rust as `{ err: { name } }`.
+// Other errors, such as a stale or wrong-kind handle, still propagate.
+function attemptDom(lift, operation, ...args) {
+  try {
+    return { ok: lift(operation(...args)) };
+  } catch (error) {
+    if (error instanceof DOMException) return { err: { name: error.name } };
+    throw error;
+  }
+}
+
 function invokeDomMethod(receiver, member, ...args) {
   return receiver[member](...args);
 }
@@ -89,6 +100,9 @@ const capabilities = {
   stringify: value => String(value),
   number: value => Number(value),
   optional: value => value === null ? null : { value },
+  same: value => value,
+  ignore: () => undefined,
+  attempt: attemptDom,
   eventClosest: (id, selector, targetMember, closestMember) => {
     const target = eventProperty(id, Event.prototype, targetMember);
     return target instanceof Element ? target[closestMember](selector) : null;

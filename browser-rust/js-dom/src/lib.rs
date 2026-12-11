@@ -10,6 +10,12 @@ pub struct Event {
     raw: u32,
 }
 
+/// The DOMException a throwing member reported, such as `SyntaxError` for an
+/// invalid selector. Other JavaScript errors are not caught.
+pub struct DomError {
+    pub name: String,
+}
+
 /// A live `DOMTokenList`, such as an element's `class_list()`, valid within the
 /// current browser callback.
 pub struct DomTokenList {
