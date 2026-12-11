@@ -147,7 +147,7 @@ mod tests {
                     kind: l::PlaceKind::Local(0),
                     ty: u32_type(),
                 },
-                l::Rvalue::Use(l::Operand::Move(field(reference)), serde::de::IgnoredAny),
+                l::Rvalue::Use(l::Operand::Move(field(reference)), serde_json::json!("Yes")),
             ),
         }
     }
@@ -188,7 +188,7 @@ mod tests {
                         )),
                         ty: u32_type(),
                     })),
-                    serde::de::IgnoredAny,
+                    serde_json::json!("Yes"),
                 ),
             ),
         };
