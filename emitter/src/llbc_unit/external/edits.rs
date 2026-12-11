@@ -29,6 +29,10 @@ pub(super) struct CheckedBegin {
 }
 
 impl CheckedBegin {
+    pub(super) fn source(&self) -> &begin::Witness {
+        &self.source
+    }
+
     pub(super) fn verify(
         input: &l::Source,
         records: &RecordContext<'_>,

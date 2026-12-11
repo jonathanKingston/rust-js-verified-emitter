@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    aeneas_apply, aeneas_click,
+    aeneas_apply, aeneas_click, aeneas_double_click,
     aeneas_event_prefix::{Arm, BoundArm, Role},
     aeneas_hash_change, aeneas_indexed_removal, aeneas_submit,
 };
@@ -111,16 +111,29 @@ fn assert_dispatch_controls(
 #[test]
 #[ignore = "requires pinned unchanged Aeneas and independently checked live Click/Submit/Change inputs"]
 fn existing_click_joins_submit_and_change() {
-    emit_combined(false);
+    emit_combined(Checkpoint::Click);
 }
 
 #[test]
 #[ignore = "requires the original checked HashChange witness and combined event inputs"]
 fn existing_hash_change_joins_the_combined_browser_registry() {
-    emit_combined(true);
+    emit_combined(Checkpoint::HashChange);
 }
 
-fn emit_combined(include_hash: bool) {
+#[test]
+#[ignore = "requires the retained exact begin_edit source and combined event inputs"]
+fn existing_double_click_joins_the_combined_browser_registry() {
+    emit_combined(Checkpoint::DoubleClick);
+}
+
+enum Checkpoint {
+    Click,
+    HashChange,
+    DoubleClick,
+}
+
+fn emit_combined(checkpoint: Checkpoint) {
+    let include_hash = !matches!(checkpoint, Checkpoint::Click);
     let hash_roots = ["TodoMvcModel.js_dom.hash", "TodoMvcModel.js_dom.text_eq"];
     let roots = if include_hash { &hash_roots[..] } else { &[] };
     with_live_change(
@@ -245,6 +258,61 @@ fn emit_combined(include_hash: bool) {
                 );
                 exports.push(("checked_hash_change", hash.function));
                 arms.push(hash);
+            }
+            if matches!(checkpoint, Checkpoint::DoubleClick) {
+                let unit = input("AENEAS_COMBINED_DOUBLE_PRIVATE");
+                let body = input("AENEAS_COMBINED_DOUBLE_BODY");
+                let trusted_unit = Replay {
+                    witness: &unit,
+                    trusted: &unit,
+                };
+                let trusted_body = Replay {
+                    witness: &body,
+                    trusted: &body,
+                };
+                let before = registry.program.functions.len();
+                for selector_only in [true, false] {
+                    let mut changed: Value = serde_json::from_slice(&body).unwrap();
+                    if selector_only {
+                        changed[2][2][1][1][0] = json!(35);
+                    } else {
+                        changed[3][2][3][2][2][1][1] = json!(true);
+                    }
+                    let encoded = serde_json::to_vec(&changed).unwrap();
+                    let mut altered: Value = serde_json::from_slice(&unit).unwrap();
+                    altered["private_aeneas_result"]["functions"][0]["body"] = changed;
+                    let altered = serde_json::to_vec(&altered).unwrap();
+                    assert!(
+                        aeneas_double_click::append(
+                            dispatch,
+                            Replay {
+                                witness: &altered,
+                                trusted: &altered
+                            },
+                            Replay {
+                                witness: &encoded,
+                                trusted: &encoded
+                            },
+                            &live_apply,
+                            files,
+                            &mut registry
+                        )
+                        .is_err()
+                    );
+                }
+                assert_eq!(registry.program.functions.len(), before);
+                let double = aeneas_double_click::append(
+                    dispatch,
+                    trusted_unit,
+                    trusted_body,
+                    &live_apply,
+                    files,
+                    &mut registry,
+                )
+                .unwrap();
+                println!("DoubleClick {}", double.function.0);
+                exports.push(("checked_double_click", double.function));
+                arms.push(double);
             }
             assert_dispatch_controls(dispatch, &mut registry, &arms);
             emit_arm_probes(

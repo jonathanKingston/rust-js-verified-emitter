@@ -19,51 +19,7 @@ const APPLY: &str = "TodoMvcModel.apply";
 const EVENT: &str = "TodoMvcModel.js_dom.Event";
 const ELEMENT: &str = "TodoMvcModel.js_dom.Element";
 
-fn exact_edit_schedule(
-    body: &Value,
-    app: usize,
-    model: usize,
-    listeners: usize,
-    selector: &str,
-) -> bool {
-    let event = json!(["param", 1]);
-    let original = json!(["param", 0]);
-    let updated = json!([
-        "record",
-        app,
-        [
-            ["field", app, model, original],
-            ["local", 1],
-            ["field", app, listeners, original]
-        ]
-    ]);
-    *body
-        == json!([
-            "bind",
-            "bool",
-            [
-                "call",
-                MATCHES,
-                [event, ["str_literal", selector.as_bytes()]]
-            ],
-            [
-                "branch",
-                ["local", 0],
-                [
-                    "bind",
-                    "optional_u32",
-                    ["call", TARGET, [event]],
-                    [
-                        "bind",
-                        "unit",
-                        ["call", APPLY, [updated, ["boolean", false]]],
-                        ["ret", updated]
-                    ]
-                ],
-                ["ret", original]
-            ]
-        ])
-}
+use crate::aeneas_double_click::exact_edit_schedule;
 
 fn relocate_matches(
     functions: &mut [c::Function],
