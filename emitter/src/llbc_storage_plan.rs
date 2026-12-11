@@ -1270,12 +1270,14 @@ fn inspect(
                     return Err("reserved borrow not consumed by immediate call".into());
                 }
                 let destination = place(&call.dest, scope, layouts)?;
+                let owned_result =
+                    ((text_only || readonly_host || fresh_producer || readonly_product)
+                        && matches!(destination.shape, Shape::Record(_)))
+                        || (readonly_host && matches!(destination.shape, Shape::OptionalRecord(_)));
                 if destination.dereference
                     || !destination.fields.is_empty()
                     || !(matches!(destination.shape, Shape::U32 | Shape::Bool | Shape::Unit)
-                        || (text_only || readonly_host || fresh_producer || readonly_product)
-                            && matches!(destination.shape, Shape::Record(_))
-                            && !initialized.contains(&destination.local))
+                        || owned_result && !initialized.contains(&destination.local))
                 {
                     return Err("call destination requires scalar/unit local".into());
                 }
