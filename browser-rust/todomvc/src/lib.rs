@@ -4,7 +4,7 @@
 mod todo;
 mod view;
 
-use js_dom::{self as dom, Element, Event, Listener};
+use js_dom::{self as dom, Element, Event, Function};
 use todo::{
     Filter, Model, Snapshot, clear_completed, edit, new_model, restore, set_all, set_filter,
     snapshot,
@@ -18,51 +18,10 @@ unsafe extern "Rust" {
 pub struct App {
     model: Model,
     editing: Option<u32>,
-    listeners: Vec<Listener>,
+    listeners: Vec<Function>,
 }
 
-/// Stable numeric codes shared with browser listener registration.
-#[repr(u32)]
-enum Action {
-    Submit = 0,
-    Change = 1,
-    Click = 2,
-    DoubleClick = 3,
-    FocusOut = 4,
-    KeyDown = 5,
-    HashChange = 6,
-}
-
-impl Action {
-    const SUBMIT: u32 = Self::Submit as u32;
-    const CHANGE: u32 = Self::Change as u32;
-    const CLICK: u32 = Self::Click as u32;
-    const DOUBLE_CLICK: u32 = Self::DoubleClick as u32;
-    const FOCUS_OUT: u32 = Self::FocusOut as u32;
-    const KEY_DOWN: u32 = Self::KeyDown as u32;
-    const HASH_CHANGE: u32 = Self::HashChange as u32;
-
-    fn code(self) -> u32 {
-        self as u32
-    }
-}
-
-impl TryFrom<u32> for Action {
-    type Error = ();
-
-    fn try_from(code: u32) -> Result<Self, Self::Error> {
-        match code {
-            Self::SUBMIT => Ok(Self::Submit),
-            Self::CHANGE => Ok(Self::Change),
-            Self::CLICK => Ok(Self::Click),
-            Self::DOUBLE_CLICK => Ok(Self::DoubleClick),
-            Self::FOCUS_OUT => Ok(Self::FocusOut),
-            Self::KEY_DOWN => Ok(Self::KeyDown),
-            Self::HASH_CHANGE => Ok(Self::HashChange),
-            _ => Err(()),
-        }
-    }
-}
+js_dom::callbacks!(App);
 
 fn route(model: &mut Model) {
     // An unreadable location shows every task.
@@ -227,6 +186,50 @@ fn keyboard(app: &mut App, event: &Event) {
     }
 }
 
+fn on_submit(app: &mut App, event: Event) {
+    add(app, &event);
+}
+
+fn on_change(app: &mut App, event: Event) {
+    change(app, &event);
+}
+
+fn on_click(app: &mut App, event: Event) {
+    click(app, &event);
+}
+
+fn on_double_click(app: &mut App, event: Event) {
+    begin_edit(app, &event);
+}
+
+fn on_focus_out(app: &mut App, event: Event) {
+    finish_edit(app, &event, true);
+}
+
+fn on_key_down(app: &mut App, event: Event) {
+    keyboard(app, &event);
+}
+
+fn on_hash_change(app: &mut App, _event: Event) {
+    app.editing = None;
+    route(&mut app.model);
+    apply(app, false);
+}
+
+fn window() -> dom::Window {
+    match dom::window() {
+        Some(window) => window,
+        None => panic!("Missing browser window"),
+    }
+}
+
+/// Listen on `.todoapp`, keeping the function so `unmount` can remove it.
+fn listen(app: &mut App, root: &Element, kind: &str, handler: fn(&mut App, Event)) {
+    let listener = event_function(handler);
+    view::done(root.add_event_listener_with_callback(kind, &listener));
+    app.listeners.push(listener);
+}
+
 pub fn mount() -> App {
     let model = match dom_read_json("todos-rust-llbc") {
         Some(saved) => restore(&saved),
@@ -242,50 +245,32 @@ pub fn mount() -> App {
     apply(&app, false);
     view::done(view::required(".new-todo").focus());
     let root = view::required(".todoapp");
-    app.listeners
-        .push(root.listen("submit", Action::Submit.code()));
-    app.listeners
-        .push(root.listen("change", Action::Change.code()));
-    app.listeners
-        .push(root.listen("click", Action::Click.code()));
-    app.listeners
-        .push(root.listen("dblclick", Action::DoubleClick.code()));
-    app.listeners
-        .push(root.listen("focusout", Action::FocusOut.code()));
-    app.listeners
-        .push(root.listen("keydown", Action::KeyDown.code()));
-    app.listeners
-        .push(dom::listen_window("hashchange", Action::HashChange.code()));
+    listen(&mut app, &root, "submit", on_submit);
+    listen(&mut app, &root, "change", on_change);
+    listen(&mut app, &root, "click", on_click);
+    listen(&mut app, &root, "dblclick", on_double_click);
+    listen(&mut app, &root, "focusout", on_focus_out);
+    listen(&mut app, &root, "keydown", on_key_down);
+    let hash_change = event_function(on_hash_change);
+    view::done(window().add_event_listener_with_callback("hashchange", &hash_change));
+    app.listeners.push(hash_change);
     app
 }
 
-pub fn on_event(app: &mut App, code: u32, handle: u32) {
-    let event = Event::from_host(handle);
-    let Ok(action) = Action::try_from(code) else {
-        return;
-    };
-
-    match action {
-        Action::Submit => add(app, &event),
-        Action::Change => change(app, &event),
-        Action::Click => click(app, &event),
-        Action::DoubleClick => begin_edit(app, &event),
-        Action::FocusOut => finish_edit(app, &event, true),
-        Action::KeyDown => keyboard(app, &event),
-        Action::HashChange => {
-            app.editing = None;
-            route(&mut app.model);
-            apply(app, false);
-        }
-    }
+fn unlisten(app: &mut App, root: &Element, kind: &str) {
+    let listener = app.listeners.remove(0);
+    view::done(root.remove_event_listener_with_callback(kind, &listener));
 }
 
-#[expect(
-    clippy::len_zero,
-    reason = "Vec::is_empty is outside the emitter subset"
-)]
+/// Remove the listeners in the order `mount` added them.
 pub fn unmount(app: &mut App) {
-    while 0 < app.listeners.len() {
-        app.listeners.remove(0).remove();
-    }
+    let root = view::required(".todoapp");
+    unlisten(app, &root, "submit");
+    unlisten(app, &root, "change");
+    unlisten(app, &root, "click");
+    unlisten(app, &root, "dblclick");
+    unlisten(app, &root, "focusout");
+    unlisten(app, &root, "keydown");
+    let hash_change = app.listeners.remove(0);
+    view::done(window().remove_event_listener_with_callback("hashchange", &hash_change));
 }

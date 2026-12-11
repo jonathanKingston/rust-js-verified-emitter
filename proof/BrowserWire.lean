@@ -8,6 +8,8 @@ inductive Wire where
   | null
   | array (items : List Wire)
   | object (fields : List (String × Wire))
+  /-- A JavaScript function, such as an emitted Rust callback. -/
+  | callable
   | other
 
 abbrev U32 := Fin (2 ^ 32)

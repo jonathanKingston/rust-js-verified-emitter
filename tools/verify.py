@@ -16,6 +16,7 @@ import uuid
 from test_validation import require_rejection
 from validation_timing import TIMINGS, timed
 from test_typed_host import verify_typed_host
+from test_host_callbacks import verify_host_callbacks
 from verify_generated_scalars import verify as verify_generated_scalars
 from verify_scalar_core import verify as verify_scalar_core, verify_calls
 
@@ -580,11 +581,17 @@ def verify_all(args):
         typed_host = extract_fixture("typed_host", bundle, native_env, temp)
         with TIMINGS.stage("typed host integration"):
             verify_typed_host(ROOT / "target/emitter/debug/llbc-emit-js", typed_host, temp)
+        host_callbacks = extract_fixture("host_callbacks", bundle, native_env, temp)
+        with TIMINGS.stage("host callback integration"):
+            verify_host_callbacks(ROOT / "target/emitter/debug/llbc-emit-js", host_callbacks, temp)
         verify_numeric_enum(bundle, native_env, temp)
         verify_try_from_enum(bundle, native_env, temp)
         verify_dom_rust_types(native_env, temp)
         verify_todo(bundle, native_env, temp)
         verify_rejection("unsupported", "remainder: unsupported rvalue: BinaryOp",
+                         bundle, native_env, temp)
+        verify_rejection("closure_callback",
+                         "mount: closures are outside the subset; pass a named fn as a host callback",
                          bundle, native_env, temp)
         verify_rejection("unsupported_match", "signed_match: unsupported LLBC shape: unknown variant `Signed`",
                          bundle, native_env, temp)

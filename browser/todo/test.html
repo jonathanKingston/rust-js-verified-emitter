@@ -3,9 +3,9 @@
 <title>TodoMVC browser verification</title>
 <p id="result">WAITING</p>
 <script type="module">
-import { mount, on_event, unmount } from "../../dist/todo-dom.mjs";
+import { mount, unmount } from "../../dist/todo-dom.mjs";
 import * as dom from "../../dist/dom-checked.mjs";
-const { dom_listen, dom_query, dom_text, dom_value, start } = dom;
+const { dom_query, dom_text, dom_value, start } = dom;
 
 const result = document.querySelector("#result");
 const storageKey = "todos-rust-llbc";
@@ -189,7 +189,7 @@ try {
   const app = document.createElement("div");
   app.id = "app";
   document.body.append(app);
-  const stop = start(mount, on_event, unmount);
+  const stop = start(mount, unmount);
   const title = app.querySelector(".new-todo");
   const form = app.querySelector("form");
   title.value = "Remove listeners";
@@ -280,11 +280,11 @@ try {
     const flag = ok(dom.dom_create("div"));
     ok(dom.dom_append(root, flag));
     const nativeFlag = fixture.lastElementChild;
-    equal(dom.dom_has_attribute(flag, "data-🦀"), false);
-    equal(dom.dom_get_attribute(flag, "data-🦀"), null);
-    ok(dom.dom_attribute(flag, "data-🦀", "雪"));
-    equal(dom.dom_has_attribute(flag, "data-🦀"), true);
-    equal(dom.dom_get_attribute(flag, "data-🦀").value, "雪");
+    equal(dom.dom_has_attribute(flag, "data-雪"), false);
+    equal(dom.dom_get_attribute(flag, "data-雪"), null);
+    ok(dom.dom_attribute(flag, "data-雪", "雪"));
+    equal(dom.dom_has_attribute(flag, "data-雪"), true);
+    equal(dom.dom_get_attribute(flag, "data-雪").value, "雪");
     ok(dom.dom_attribute(flag, "data-empty", ""));
     equal(dom.dom_get_attribute(flag, "data-empty").value, "");
     equal(dom.dom_tag_name(flag), "DIV");
@@ -293,8 +293,8 @@ try {
     equal(dom.dom_contains(root, flag), true);
     equal(dom.dom_contains(flag, flag), true);
     equal(dom.dom_contains(flag, root), false);
-    ok(dom.dom_remove_attribute(flag, "data-🦀"));
-    equal(nativeFlag.hasAttribute("data-🦀"), false);
+    ok(dom.dom_remove_attribute(flag, "data-雪"));
+    equal(nativeFlag.hasAttribute("data-雪"), false);
     ok(dom.dom_remove_attribute(flag, "absent"));
     equal(ok(dom.dom_toggle_attribute(flag, "open")), true);
     equal(nativeFlag.getAttribute("open"), "");
@@ -347,32 +347,51 @@ try {
     equal(ok(dom.dom_hash()), window.location.hash);
     equal(dom.dom_text_eq("🦀", "🦀"), true);
     equal(dom.dom_text_eq("🦀", "x"), false);
-  }, () => {}, () => {})();
+  }, () => {})();
 
-  const deliveredActions = [];
-  const stopFixture = start(() => ({
-    keyListener: dom_listen(ok(dom_query(0, "#idl-input")), "keydown", 1),
-    windowListener: dom_listen(0, "js-dom-test", 2),
-  }), (state, action, event) => {
-    deliveredActions.push(action);
-    if (action === 1) {
-      equal(dom.dom_key(event), "Ω");
-      equal(dom.dom_event_type(event), "keydown");
-      equal(dom_value(dom.dom_target(event)), "form 🦀");
-      equal(dom_value(dom.dom_current_target(event)), "form 🦀");
-      dom.dom_stop_propagation(event);
-      equal(dom.dom_get_id(ok(dom.dom_closest(event, "#idl-fixture"))), 42);
-      equal(ok(dom.dom_closest(event, "#missing")), 0);
-      equal(err(dom.dom_closest(event, "[")), "SyntaxError");
-      dom.dom_prevent_default(event);
-      dom.dom_unlisten(state.keyListener);
-    } else {
-      equal(ok(dom.dom_closest(event, "#idl-fixture")), 0);
-      equal(dom.dom_event_type(event), "js-dom-test");
-      equal(dom.dom_target(event), 0);
-      equal(dom.dom_current_target(event), 0);
-      dom.dom_unlisten(state.windowListener);
+  // A Rust callback receives the application state and, for an event, a
+  // handle valid during the call: `fn(&mut State, Event)` as `(state, { raw })`.
+  const delivered = [];
+  const onKey = (state, { raw: event }) => {
+    delivered.push(`key:${state.name}`);
+    equal(dom.dom_key(event), "Ω");
+    equal(dom.dom_event_type(event), "keydown");
+    equal(dom_value(dom.dom_target(event)), "form 🦀");
+    equal(dom_value(dom.dom_current_target(event)), "form 🦀");
+    dom.dom_stop_propagation(event);
+    equal(dom.dom_get_id(ok(dom.dom_closest(event, "#idl-fixture"))), 42);
+    equal(ok(dom.dom_closest(event, "#missing")), 0);
+    equal(err(dom.dom_closest(event, "[")), "SyntaxError");
+    dom.dom_prevent_default(event);
+    ok(dom.dom_remove_event_listener(ok(dom_query(0, "#idl-input")), "keydown", state.key.raw));
+  };
+  const onWindow = (state, { raw: event }) => {
+    delivered.push(`window:${state.name}`);
+    equal(ok(dom.dom_closest(event, "#idl-fixture")), 0);
+    equal(dom.dom_event_type(event), "js-dom-test");
+    equal(dom.dom_target(event), 0);
+    equal(dom.dom_current_target(event), 0);
+    ok(dom.dom_remove_event_listener(0, "js-dom-test", state.window.raw));
+  };
+  const stopFixture = start(() => {
+    const key = dom.dom_event_function(onKey);
+    // A handler keeps one function, so removal finds the listener it added.
+    equal(dom.dom_event_function(onKey).raw, key.raw);
+    const window = dom.dom_event_function(onWindow);
+    equal(window.raw !== key.raw, true);
+    ok(dom.dom_add_event_listener(ok(dom_query(0, "#idl-input")), "keydown", key.raw));
+    ok(dom.dom_add_event_listener(0, "js-dom-test", window.raw));
+    for (const bad of [() => dom.dom_add_event_listener(0, "js-dom-test", 999),
+                       () => dom.dom_event_function(42),
+                       () => dom.dom_timer_function("handler")]) {
+      try {
+        bad();
+        throw new Error("Expected a callback rejection");
+      } catch (error) {
+        equal(error instanceof TypeError, true);
+      }
     }
+    return { name: "fixture", key, window };
   }, () => {});
   let bubbled = 0;
   fixture.addEventListener("keydown", () => { bubbled += 1; });
@@ -384,8 +403,68 @@ try {
   equal(bubbled, 1);
   window.dispatchEvent(new Event("js-dom-test"));
   window.dispatchEvent(new Event("js-dom-test"));
-  equal(deliveredActions.join(","), "1,2");
+  equal(delivered.join(","), "key:fixture,window:fixture");
   stopFixture();
+
+  // Timers and animation frames run timer callbacks with the state, and
+  // cleared handles never run. Headless virtual time does not reliably
+  // render frames, so a fake frame clock stands in for the window's.
+  const nativeFrames = [window.requestAnimationFrame, window.cancelAnimationFrame];
+  const frames = new Map();
+  let nextFrame = 1;
+  window.requestAnimationFrame = callback => {
+    frames.set(nextFrame, callback);
+    return nextFrame++;
+  };
+  window.cancelAnimationFrame = handle => { frames.delete(handle); };
+  const renderFrame = () => {
+    const due = [...frames.values()];
+    frames.clear();
+    for (const callback of due) callback(performance.now());
+  };
+  const nextTask = () => new Promise(resolve => setTimeout(resolve, 0));
+  try {
+    const ran = [];
+    let timerState;
+    const stopTimers = start(() => {
+      const state = { frames: 0, timeouts: 0 };
+      const timeout = dom.dom_timer_function(app => { app.timeouts += 1; ran.push("timeout"); });
+      // A frame callback can ask for the next frame.
+      state.frame = dom.dom_timer_function(app => {
+        app.frames += 1;
+        ran.push(`frame${app.frames}`);
+        if (app.frames < 3) equal(ok(dom.dom_request_animation_frame(app.frame.raw)) > 0, true);
+      });
+      const never = dom.dom_timer_function(() => ran.push("never"));
+      equal(ok(dom.dom_set_timeout(timeout.raw, 0)) > 0, true);
+      ok(dom.dom_request_animation_frame(state.frame.raw));
+      dom.dom_clear_timeout(ok(dom.dom_set_timeout(never.raw, 0)));
+      ok(dom.dom_cancel_animation_frame(ok(dom.dom_request_animation_frame(never.raw))));
+      timerState = state;
+      return state;
+    }, () => {});
+    await nextTask();
+    equal(timerState.timeouts, 1);
+    for (let i = 0; i < 4; i++) renderFrame();
+    equal(timerState.frames, 3);
+    equal(ran.join(","), "timeout,frame1,frame2,frame3");
+    stopTimers();
+
+    // Stopping the application cancels its pending timers and frames.
+    const late = [];
+    const stopLate = start(() => {
+      ok(dom.dom_set_timeout(dom.dom_timer_function(() => late.push("timeout")).raw, 0));
+      ok(dom.dom_request_animation_frame(dom.dom_timer_function(() => late.push("frame")).raw));
+      return {};
+    }, () => {});
+    equal(frames.size, 1);
+    stopLate();
+    equal(frames.size, 0);
+    await nextTask();
+    equal(late.length, 0);
+  } finally {
+    [window.requestAnimationFrame, window.cancelAnimationFrame] = nativeFrames;
+  }
   fixture.remove();
 
   let oldInput;
@@ -398,7 +477,7 @@ try {
     } catch (error) {
       equal(error instanceof TypeError, true);
     }
-  }, () => {}, () => {})();
+  }, () => {})();
 
   let staleRejected = false;
   start(() => {
@@ -408,20 +487,21 @@ try {
     } catch (error) {
       staleRejected = error instanceof TypeError;
     }
-  }, () => {}, () => {})();
+  }, () => {})();
   equal(staleRejected, true);
 
-  let delivered = false;
+  let mountDelivered = false;
   try {
     start(() => {
-      dom_listen(ok(dom_query(0, "#app")), "test-mount", 0);
+      const listener = dom.dom_event_function(() => { mountDelivered = true; });
+      ok(dom.dom_add_event_listener(ok(dom_query(0, "#app")), "test-mount", listener.raw));
       throw new Error("mount failed");
-    }, () => { delivered = true; }, () => {});
+    }, () => {});
   } catch (error) {
     equal(error.message, "mount failed");
   }
   app.dispatchEvent(new Event("test-mount"));
-  equal(delivered, false);
+  equal(mountDelivered, false);
   result.textContent = "TODO BROWSER PASS";
 } catch (error) {
   result.textContent = error.stack;

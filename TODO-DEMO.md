@@ -17,12 +17,12 @@ extracted with Charon and emitted to one JavaScript ES module. The HTML document
 loads the module and stylesheets. Rust supplies the app markup at mount and
 writes untrusted task titles through `textContent`.
 
-The controller uses a fieldless Rust `#[repr(u32)]` action enum. Listener
-registration sends its numeric tags, and the callback recognises those same
-tags before dispatching on named variants. Unknown `u32` codes are ignored.
-The Rust callback validates codes with `Action::try_from(code)`. The compact
-emitter combines that validation and the dispatch into one JavaScript switch
-with numeric cases and an explicit default.
+The controller registers one named handler per event, such as
+`fn on_click(app: &mut App, event: Event)`. `js_dom::callbacks!(App)` turns a
+handler into a `Function` that `add_event_listener_with_callback` accepts, as
+web-sys takes `&js_sys::Function`. The host calls the handler with the `App`
+that `mount` returned, so handlers capture nothing. Each emitted handler
+checks its state and event arguments on entry, as an export does.
 The controller, model and view use a fieldless `Filter` enum with `All`,
 `Active`, and `Completed` variants. JavaScript carries the existing numeric
 tags, and generated guards accept only those three values. An unknown hash
@@ -49,7 +49,7 @@ own storage key.
 ## DOM crate
 
 `browser-rust/js-dom` exposes a small subset of the DOM with distinct Rust
-`Element`, `Event` and `Listener` types. Query and closest use
+`Element`, `Event`, `Window` and `Function` types. Query and closest use
 `Option<Element>` for missing nodes. The app uses delegated listeners and
 detaches them on unmount. The host discards event and node handles when their
 current Rust callback returns. Handles are never reused and each use checks
@@ -100,10 +100,19 @@ cross-realm event adapters.
 
 Listener generation resolves the `EventTarget.addEventListener` and
 `EventTarget.removeEventListener` pair, including inheritance on `Element` and
-`Window`. The Rust bridge uses an action code in place of the callback, omits
-the optional native settings, and returns an owned `Listener` handle.
-The host saves the target, event kind and callback in a detach closure.
-`Listener::remove(self)` consumes the handle and runs that closure.
+`Window`, as web-sys's `add_event_listener_with_callback` and
+`remove_event_listener_with_callback`. Timer generation resolves
+`setTimeout`/`clearTimeout` and `requestAnimationFrame`/`cancelAnimationFrame`
+on `Window`. Timer handles are `u32` until js-dom has signed integers, where
+web-sys uses `i32`.
+
+A `Function` names one Rust handler for the life of the application, so
+asking twice for the same handler gives the same function and removal finds
+the listener. Calling it queues the handler, which runs after the current
+callback with the application state. The host records the listeners, timers
+and frames that are still registered, and stopping the application removes or
+cancels them. Rust callbacks are named functions. Closure literals are refused
+by the emitter, even when they capture nothing.
 
 TodoMVC's typed storage adapter uses [the snapshot schema](schemas/todo_snapshot.json).
 The schema generates the Rust records, Lean decoder and ABI shape, and

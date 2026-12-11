@@ -51,8 +51,12 @@ unsafe extern "Rust" {
     safe fn dom_current_target(event: u32) -> u32;
     safe fn dom_hash() -> Result<String, DomError>;
     safe fn dom_text_eq(left: &str, right: &str) -> bool;
-    safe fn dom_listen(node: u32, kind: &str, action: u32) -> u32;
-    safe fn dom_unlisten(listener: u32);
+    safe fn dom_add_event_listener(node: u32, type_: &str, listener: u32) -> Result<(), DomError>;
+    safe fn dom_remove_event_listener(node: u32, type_: &str, listener: u32) -> Result<(), DomError>;
+    safe fn dom_set_timeout(handler: u32, timeout: u32) -> Result<u32, DomError>;
+    safe fn dom_clear_timeout(handle: u32);
+    safe fn dom_request_animation_frame(callback: u32) -> Result<u32, DomError>;
+    safe fn dom_cancel_animation_frame(handle: u32) -> Result<(), DomError>;
 }
 
 pub fn query_selector(selector: &str) -> Result<Option<Element>, DomError> {
@@ -75,10 +79,6 @@ pub fn hash() -> Result<String, DomError> {
 
 pub fn text_eq(left: &str, right: &str) -> bool {
     dom_text_eq(left, right)
-}
-
-pub fn listen_window(kind: &str, action: u32) -> Listener {
-    Listener { raw: dom_listen(0, kind, action) }
 }
 
 impl Element {
@@ -225,8 +225,12 @@ impl Element {
         dom_focus(self.raw)
     }
 
-    pub fn listen(&self, kind: &str, action: u32) -> Listener {
-        Listener { raw: dom_listen(self.raw, kind, action) }
+    pub fn add_event_listener_with_callback(&self, type_: &str, listener: &Function) -> Result<(), DomError> {
+        dom_add_event_listener(self.raw, type_, listener.raw)
+    }
+
+    pub fn remove_event_listener_with_callback(&self, type_: &str, listener: &Function) -> Result<(), DomError> {
+        dom_remove_event_listener(self.raw, type_, listener.raw)
     }
 }
 
@@ -263,9 +267,29 @@ impl Event {
     }
 }
 
-impl Listener {
-    pub fn remove(self) {
-        dom_unlisten(self.raw);
+impl Window {
+    pub fn add_event_listener_with_callback(&self, type_: &str, listener: &Function) -> Result<(), DomError> {
+        dom_add_event_listener(self.raw, type_, listener.raw)
+    }
+
+    pub fn remove_event_listener_with_callback(&self, type_: &str, listener: &Function) -> Result<(), DomError> {
+        dom_remove_event_listener(self.raw, type_, listener.raw)
+    }
+
+    pub fn set_timeout_with_callback_and_timeout_and_arguments_0(&self, handler: &Function, timeout: u32) -> Result<u32, DomError> {
+        dom_set_timeout(handler.raw, timeout)
+    }
+
+    pub fn clear_timeout_with_handle(&self, handle: u32) {
+        dom_clear_timeout(handle);
+    }
+
+    pub fn request_animation_frame(&self, callback: &Function) -> Result<u32, DomError> {
+        dom_request_animation_frame(callback.raw)
+    }
+
+    pub fn cancel_animation_frame(&self, handle: u32) -> Result<(), DomError> {
+        dom_cancel_animation_frame(handle)
     }
 }
 
