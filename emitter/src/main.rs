@@ -1,5 +1,6 @@
 mod emitter;
 mod llbc;
+mod monomorphise;
 mod option_bindings;
 mod scalar_bindings;
 mod scalar_core;
@@ -17,8 +18,10 @@ fn run() -> Result<(), String> {
     let output = Path::new(&output);
     let bindings = Path::new(&bindings);
     let read = |path: &Path| fs::read(path).map_err(|err| format!("{}: {err}", path.display()));
-    let source =
+    let mut source: serde_json::Value =
         serde_json::from_slice(&read(input)?).map_err(|err| format!("LLBC JSON: {err}"))?;
+    monomorphise::run(&mut source["translated"])?;
+    let source = serde_json::from_value(source).map_err(|err| format!("LLBC JSON: {err}"))?;
     let bindings =
         serde_json::from_slice(&read(bindings)?).map_err(|err| format!("bindings JSON: {err}"))?;
     let (js, declarations) = emitter::emit(source, bindings)?;
