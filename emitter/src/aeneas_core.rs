@@ -6,7 +6,7 @@ use serde_json::Value;
 mod host_calls;
 mod source_provenance;
 mod wire_shapes;
-pub(crate) use source_provenance::{SourceArtifacts, source_profile};
+pub(crate) use source_provenance::{SourceArtifacts, qualified_rust_path, source_profile};
 use std::collections::BTreeMap;
 type Result<T> = std::result::Result<T, String>;
 #[derive(Deserialize, Clone, Copy)]

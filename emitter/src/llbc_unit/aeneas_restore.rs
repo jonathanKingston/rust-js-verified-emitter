@@ -26,7 +26,8 @@ pub(crate) fn checked_mount(
     {
         return Err("Aeneas restore requires the pinned 64-bit LLBC extraction".into());
     }
-    let leaf = root.rsplit('.').next().ok_or("missing mount name")?;
+    let (module, path) = root.split_once('.').ok_or("missing mount namespace")?;
+    let leaf = path.rsplit('.').next().ok_or("missing mount name")?;
     let hosts = crate::llbc_host_capabilities::resolve(source, bindings)?;
     let lowered = lower_configured(
         source,
@@ -37,12 +38,8 @@ pub(crate) fn checked_mount(
         None,
         PrivateDependencies::default(),
     )?;
-    let qualify = |path: &[l::PathPart]| -> Option<String> {
-        let (module, _) = root.split_once('.')?;
-        let mut parts = path.iter();
-        parts.next()?.ident()?;
-        let suffix: Vec<_> = parts.map(l::PathPart::ident).collect::<Option<_>>()?;
-        (!suffix.is_empty()).then(|| format!("{module}.{}", suffix.join(".")))
+    let qualify = |path: &[l::PathPart]| {
+        crate::aeneas_core::qualified_rust_path(module, &source.translated.crate_name, path)
     };
     let mut names = BTreeMap::new();
     let mut host_names = BTreeMap::new();
@@ -50,15 +47,15 @@ pub(crate) fn checked_mount(
         let Some(name) = qualify(&decl.item_meta.name) else {
             continue;
         };
-        if let Some(signature) = lowered.calls.get(&decl.def_id) {
-            if names.insert(name.clone(), signature.function).is_some() {
-                return Err("ambiguous private LLBC function identity".into());
-            }
+        if let Some(signature) = lowered.calls.get(&decl.def_id)
+            && names.insert(name.clone(), signature.function).is_some()
+        {
+            return Err("ambiguous private LLBC function identity".into());
         }
-        if let Some(signature) = lowered.records.host_signatures.get(&decl.def_id) {
-            if host_names.insert(name, signature.capability).is_some() {
-                return Err("ambiguous LLBC host identity".into());
-            }
+        if let Some(signature) = lowered.records.host_signatures.get(&decl.def_id)
+            && host_names.insert(name, signature.capability).is_some()
+        {
+            return Err("ambiguous LLBC host identity".into());
         }
     }
     if names.get(root) != Some(&c::FunctionId(0)) {

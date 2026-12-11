@@ -35,24 +35,20 @@ const HOST: &str = "Aeneas host call requires the original authorized declaratio
 
 struct Source<'a> {
     namespace: &'a str,
+    source_crate: &'a str,
     document: &'a Document,
     records: BTreeMap<l::Id, &'a l::TypeDeclaration>,
     text: owned_text::Intrinsics,
     vectors: vectors::Intrinsics,
 }
 
-// The Lean namespace is selected by the extraction driver. Retain every
-// original Rust path segment after its crate, including nominal parents.
-fn name_matches(qualified: &str, namespace: &str, rust: &[l::PathPart]) -> bool {
-    let Some((head, tail)) = qualified.split_once('.') else {
-        return false;
-    };
-    head == namespace
-        && !tail.is_empty()
-        && tail
-            .split('.')
-            .map(Some)
-            .eq(rust.iter().skip(1).map(l::PathPart::ident))
+fn name_matches(
+    qualified: &str,
+    namespace: &str,
+    source_crate: &str,
+    rust: &[l::PathPart],
+) -> bool {
+    super::qualified_rust_path(namespace, source_crate, rust).as_deref() == Some(qualified)
 }
 
 impl Source<'_> {
@@ -101,8 +97,12 @@ impl Source<'_> {
                 let record = self.document.records.get(id.0).ok_or(HOST)?;
                 let l::RecordKind::Struct(fields) =
                     serde_json::from_value(rust.kind.clone()).map_err(|_| HOST)?;
-                if !name_matches(&record.name, self.namespace, &rust.item_meta.name)
-                    || record.fields.len() != fields.len()
+                if !name_matches(
+                    &record.name,
+                    self.namespace,
+                    self.source_crate,
+                    &rust.item_meta.name,
+                ) || record.fields.len() != fields.len()
                 {
                     return Err(HOST.into());
                 }
@@ -131,12 +131,16 @@ pub(super) fn link(
         .and_then(|root| root.split_once('.'))
         .ok_or(HOST)?
         .0;
+    if source.translated.crate_name.is_empty() {
+        return Err(HOST.into());
+    }
     if doc.hosts.is_empty() || doc.hosts.len() > 256 {
         return Err("hosted Aeneas requires a bounded nonempty host inventory".into());
     }
     let approved = llbc_host_capabilities::resolve(source, authorized)?;
     let metadata = Source {
         namespace,
+        source_crate: &source.translated.crate_name,
         document: doc,
         records: source
             .translated
@@ -162,8 +166,12 @@ pub(super) fn link(
             .flatten()
             .find(|decl| decl.def_id == witness.declaration)
             .ok_or(HOST)?;
-        if !name_matches(&spec.name, namespace, &declaration.item_meta.name)
-            || !used_symbols.insert(&spec.symbol)
+        if !name_matches(
+            &spec.name,
+            namespace,
+            metadata.source_crate,
+            &declaration.item_meta.name,
+        ) || !used_symbols.insert(&spec.symbol)
             || linked.calls.contains_key(&spec.name)
             || doc
                 .functions

@@ -262,11 +262,34 @@ try {
   JSON.parse = originalParse;
 }
 
+// The linked project supplies this declaration from a referenced Rust crate.
+const externalRoot = 'TodoMvcModel.HostedFixture.equal';
+const externalCallee = 'TodoMvcModel.js_dom.dom_text_eq';
+const external = {...doc, records: [], hosts: [{
+  name: externalCallee, symbol: 'dom_text_eq', parameters: ['str', 'str'], result: 'bool',
+}], functions: [{
+  name: externalRoot, parameters: ['str', 'str'], result: 'bool',
+  body: ['call', externalCallee, [['param', 0], ['param', 1]]],
+}]};
+const externalManifest = {...manifest, roots: [externalRoot], exports: [{name: 'equal', function: 0}]};
+requireProcessSuccess(emit('external-namespace', external, externalManifest), 'checked dependency host');
+requireProcessSuccess(emit('external-repeat', external, externalManifest), 'repeat checked dependency host');
+for (const extension of ['.mjs', '.d.mts'])
+  assert.deepEqual(readFileSync(path('external-namespace' + extension)), readFileSync(path('external-repeat' + extension)));
+const {equal} = await import(pathToFileURL(path('external-namespace.mjs')));
+assert.equal(equal('🦀', '🦀'), true);
+assert.equal(equal('é', 'e\u0301'), false);
+const stripped = structuredClone(external);
+stripped.hosts[0].name = 'TodoMvcModel.dom_text_eq';
+stripped.functions[0].body[1] = stripped.hosts[0].name;
+requireLeanRejection(emit('stripped-namespace', stripped, externalManifest), 'stripped dependency namespace', untrusted);
+assert(!existsSync(path('stripped-namespace.mjs')) && !existsSync(path('stripped-namespace.d.mts')));
+
 write('report.json', {
   complete: true,
   fixture: 'synthetic functional body using original authorized source declaration and checked browser host',
   artifacts: Object.fromEntries(['first.mjs', 'first.d.mts', 'wire.mjs', 'wire.d.mts',
-    'private-values.mjs', 'private-values.d.mts'].map(name => [name, digest(readFileSync(path(name)))])),
-  checkedSource: digest(leanSource), originalLlbc: digest(llbcSource), observed, refusalCases: 21,
+    'private-values.mjs', 'private-values.d.mts', 'external-namespace.mjs', 'external-namespace.d.mts'].map(name => [name, digest(readFileSync(path(name)))])),
+  checkedSource: digest(leanSource), originalLlbc: digest(llbcSource), observed, refusalCases: 22,
 });
 console.log(out);

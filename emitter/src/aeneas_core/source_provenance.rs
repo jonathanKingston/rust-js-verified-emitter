@@ -147,6 +147,24 @@ pub(crate) fn source_profile(
     Ok(PointerWidth::Bits64)
 }
 
+// Aeneas replaces the source crate name with the selected Lean namespace.
+// Paths from dependency crates retain their own crate segment.
+pub(crate) fn qualified_rust_path(
+    namespace: &str,
+    source_crate: &str,
+    rust: &[crate::llbc::PathPart],
+) -> Option<String> {
+    let first = rust.first()?.ident()?;
+    let skip = usize::from(first == source_crate);
+    let parts = rust
+        .iter()
+        .skip(skip)
+        .map(crate::llbc::PathPart::ident)
+        .collect::<Option<Vec<_>>>()?;
+    (!source_crate.is_empty() && !parts.is_empty())
+        .then(|| format!("{namespace}.{}", parts.join(".")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
