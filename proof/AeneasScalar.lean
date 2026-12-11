@@ -112,6 +112,7 @@ inductive Tree where
   | assertFail
   | call (callee : String) (arguments : List ScalarExpr)
   | byteSliceGet (slice index : ScalarExpr)
+  | vectorIndex (element : VectorElement) (vector index : ScalarExpr)
   | vectorAppend (element : VectorElement) (vector value : ScalarExpr)
   | text (op : TextOp) (operand : ScalarExpr)
   | loop (result : Scalar) (states : List Scalar) (initial : List ScalarExpr) (body : LoopStep)
@@ -256,6 +257,16 @@ def evalVectorAppend (element : VectorElement) : Option Value → Option Value �
     else .fail .maximumSizeExceeded
   | _, _ => .fail .undef
 
+-- Use the pinned Aeneas lookup on the encoded values. The usize is preserved
+-- through the bounds check and the lookup returns the existing element.
+def evalVectorIndex (element : VectorElement) : Option Value → Option Value → Result Value
+  | some (.vector actual values), some (.usize index) =>
+    if actual ≠ element then .fail .undef
+    else if fits : values.length ≤ Usize.max then
+      alloc.vec.Vec.index_usize (alloc.vec.Vec.from values fits) index
+    else .fail .undef
+  | _, _ => .fail .undef
+
 def evalText : TextOp → Option Value → Result Value
   | .isEmpty, some (.str view) => do return .boolean (← AeneasBorrowedText.isEmpty view)
   | .toOwned, some (.str view) => do return .string (← AeneasBorrowedText.toOwned view)
@@ -345,6 +356,8 @@ noncomputable def evalWith (params locals : List Value) : Tree → Result Value
   | .panic => .fail .panic
   | .assertFail => .fail .assertionFailure
   | .call _ _ => .fail .undef
+  | .vectorIndex element vector index =>
+    evalVectorIndex element (evalExpr params locals vector) (evalExpr params locals index)
   | .vectorAppend element vector value =>
     evalVectorAppend element (evalExpr params locals vector) (evalExpr params locals value)
   | .text op operand => evalText op (evalExpr params locals operand)
@@ -497,6 +510,8 @@ def encode : Tree → String
   | .panic => "[\"panic\"]"
   | .assertFail => "[\"assert_fail\"]"
   | .call callee arguments => "[\"call\",\"" ++ callee ++ "\",[" ++ String.intercalate "," (arguments.map encodeExpr) ++ "]]"
+  | .vectorIndex element vector index => "[\"vector_index\"," ++ encodeVectorElement element ++
+    "," ++ encodeExpr vector ++ "," ++ encodeExpr index ++ "]"
   | .vectorAppend element vector value => "[\"vector_append\"," ++ encodeVectorElement element ++
       "," ++ encodeExpr vector ++ "," ++ encodeExpr value ++ "]"
   | .text op operand => "[\"" ++ op.tag ++ "\"," ++ encodeExpr operand ++ "]"

@@ -58,9 +58,13 @@ With the option flag enabled, the three roots reach different boundaries.
 - Direct `click` reaches a `usize` value. The private text and vector modes
   can be combined with the retained 64-bit source target. This moves
   `click` to `Vec.len`, then to the original polymorphic `Vec.index` on
-  the owned task vector with vector length enabled. The Lean bridge checks
-  the original usize instance against the shared owned-vector lookup,
-  including the out-of-bounds result.
+  the owned task vector with vector length enabled. Add
+  `--private-vector-index` as the last suffix to recognize the exact pinned
+  `SliceIndexUsizeSlice` instance. The source evaluator keeps the whole
+  index through the bounds check and returns the selected encoded element.
+  Lean connects this evaluator to the shared owned-vector lookup and its
+  bounds failure. The unchanged `click` now refuses the opaque
+  `TodoMvcModel.alloc.vec.Vec.remove` in the same loop.
 - `unmount` first reaches `Aeneas.Std.Usize`. With the existing verified
   source-target path and the retained 64-bit LLBC metadata, it reaches
   `Vec.len` on `App.listeners`. The `--private-vector-length` suffix enables

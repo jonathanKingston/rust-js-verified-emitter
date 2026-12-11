@@ -104,6 +104,10 @@ theorem encodeStep_branch_bytes (condition : Condition) (yes no : LoopStep) :
 theorem encodeStep_bind_bytes (ty : Scalar) (value : Tree) (body : LoopStep) :
     encodeStep (.bind ty value body) = "[\"bind\"," ++ encodeScalar ty ++ "," ++ encode value ++ "," ++ encodeStep body ++ "]" := rfl
 
+theorem encode_vectorIndex_bytes (element : VectorElement) (vector index : ScalarExpr) :
+    encode (.vectorIndex element vector index) = "[\"vector_index\"," ++ encodeVectorElement element ++
+      "," ++ encodeExpr vector ++ "," ++ encodeExpr index ++ "]" := rfl
+
 theorem encode_vectorAppend_bytes (element : VectorElement) (vector value : ScalarExpr) :
     encode (.vectorAppend element vector value) = "[\"vector_append\"," ++ encodeVectorElement element ++
       "," ++ encodeExpr vector ++ "," ++ encodeExpr value ++ "]" := rfl

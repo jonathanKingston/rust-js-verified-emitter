@@ -212,6 +212,8 @@ report.roots.click.withSourceTarget = exportRoot('click-source-target', 'click',
 const clickVectorModes = clickTargetModes.toSpliced(clickTargetModes.indexOf('--private-enum-result'), 0, '--private-vector-length');
 report.roots.click.withVectorLength = exportRoot('click-vector-length', 'click', clickVectorModes,
   'expected monomorphic direct functional call: Aeneas.Std.alloc.vec.Vec.index');
+report.roots.click.withVectorIndex = exportRoot('click-vector-index', 'click', [...clickVectorModes, '--private-vector-index'],
+  'expected monomorphic direct functional call: TodoMvcModel.alloc.vec.Vec.remove');
 
 report.roots.unmount.withSourceTarget = exportRoot('unmount-target', 'unmount', [
   '--source-target64', headerFile, llbc, sourceLean, ...privateModes.slice(2), privateOption,
@@ -316,7 +318,8 @@ if (coreVectorIndex) {
   writeFileSync(bridge, read(join(root, 'tools/fixtures/AeneasTodoOwnedVectorIndex.lean')));
   const proof = runLean('owned-vector-index', bridge);
   requireLeanSuccess(proof, 'actual owned Task vector index', 'Found the original owned Task vector usize index');
-  for (const claim of ['pinned_index_agrees_with_core', 'pinned_index_rejects_full_width'])
+  assert(proof.stdout.includes('The same retained loop calls opaque Vec::remove without an unfolding theorem'));
+  for (const claim of ['pinned_index_agrees_with_core', 'pinned_index_rejects_full_width', 'exported_index_agrees_with_core'])
     assert(proof.stdout.includes("'TodoOwnedVectorIndexEvidence." + claim + "' "));
   report.ownedVectorIndex = { proof: sha(bridge), coreProof: sha(shared) };
 }

@@ -43,6 +43,7 @@ private structure ExportContext where
   privateStrLiterals : Bool := false
   privateOptionalRecord : Bool := false
   privateOptionalU32Match : Bool := false
+  privateVectorIndex : Bool := false
 private abbrev ExportM := ReaderT ExportContext (StateT ExportState MetaM)
 private def getRecords : ExportM (Array RecordInfo) := return (← get).records
 private def modifyRecords (f : Array RecordInfo → Array RecordInfo) : ExportM Unit :=
@@ -725,6 +726,19 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     let right ← expression ctx fuel a[5]!
     return if head e ``HAdd.hAdd 6 then .add left right else .sub left right
   if head e ``Aeneas.Std.Result.fail 2 && a[1]! == mkConst ``Aeneas.Std.Error.panic then return .panic
+  if (← read).privateVectorIndex && head e ``Aeneas.Std.alloc.vec.Vec.index 6 then
+    let usize := mkConst ``Aeneas.Std.Usize
+    let pinnedInstance := mkApp (mkConst ``Aeneas.Std.core.slice.index.SliceIndexUsizeSlice [.zero]) a[0]!
+    unless (← isDefEq a[1]! usize) && (← isDefEq a[2]! a[0]!) && a[3]! == pinnedInstance do
+      throwError "functional Vec::index requires the pinned usize slice index instance"
+    let vectorType ← scalar (mkApp (mkConst ``Aeneas.Std.alloc.vec.Vec [.zero]) a[0]!)
+    let .vector element := vectorType | throwError "expected typed functional Vec::index"
+    unless expected == some (elementScalar element) do throwError "functional Vec::index result type mismatch"
+    let vector ← expression ctx fuel a[4]! (some vectorType)
+    let index ← expression ctx fuel a[5]! (some .usize)
+    unless (← operandType ctx vector) == vectorType && (← operandType ctx index) == .usize do
+      throwError "functional Vec::index operand type mismatch"
+    return .vectorIndex element vector index
   if (← read).vectorAppend && head e ``Aeneas.Std.alloc.vec.Vec.push 3 then
     let vectorType ← scalar (mkApp (mkConst ``Aeneas.Std.alloc.vec.Vec [.zero]) a[0]!)
     let .vector element := vectorType | throwError "expected typed functional Vec::push"
@@ -820,6 +834,8 @@ private def term : Tree → String
   | .ret a => s!"(.ret {termExpr a})"
   | .add a b => s!"(.add {termExpr a} {termExpr b})"
   | .sub a b => s!"(.sub {termExpr a} {termExpr b})"
+  | .vectorIndex element vector index =>
+    s!"(.vectorIndex {elementTerm element} {termExpr vector} {termExpr index})"
   | .vectorAppend element vector value =>
     s!"(.vectorAppend {elementTerm element} {termExpr vector} {termExpr value})"
   | .text op operand => s!"(.text {textOpTerm op} {termExpr operand})"
@@ -1416,6 +1432,7 @@ private partial def bytesTree (tree : Tree) : StateM EncodingState String := do
     | .ret e => pure ("encode_ret_bytes", [← bytesExpr e])
     | .add a b => pure ("encode_add_bytes", [← bytesExpr a, ← bytesExpr b])
     | .sub a b => pure ("encode_sub_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .vectorIndex _ vector index => pure ("encode_vectorIndex_bytes", [← bytesExpr vector, ← bytesExpr index])
     | .vectorAppend _ vector value => pure ("encode_vectorAppend_bytes", [← bytesExpr vector, ← bytesExpr value])
     | .text _ operand => pure ("encode_text_bytes", [← bytesExpr operand])
     | .byteSliceGet slice index => pure ("encode_byteSliceGet_bytes", [← bytesExpr slice, ← bytesExpr index])
@@ -1563,7 +1580,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (vectorAppend := false) (privateProductResults := false) (privateVectors := false)
     (privateEnums := false) (privateOptionalU32 := false) (privateVectorLength := false)
     (privateEnumResult := false) (privateEnumMatch := false) (privateStrLiterals := false)
-    (privateOptionalRecord := false) (privateOptionalU32Match := false) : IO UInt32 := do
+    (privateOptionalRecord := false) (privateOptionalU32Match := false) (privateVectorIndex := false) : IO UInt32 := do
+  if privateVectorIndex && !privateProductResults then
+    throw (IO.userError "private vector index requires --private-product-results")
   if privateOptionalU32Match && !(privateOptionalU32 && privateProductResults) then
     throw (IO.userError "private optional u32 matching requires --private-optional-u32 and --private-product-results")
   if privateOptionalRecord && !privateProductResults then
@@ -1619,7 +1638,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         unless validName dependency do throwError "invalid functional callee callee"
         unless pending.contains dependency do pending := pending ++ [dependency]
       index := index+1
-    return entries : ExportM (List ClosedDeclaration)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match⟩ |>.run {}).toIO
+    return entries : ExportM (List ClosedDeclaration)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match,privateVectorIndex⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
@@ -1659,7 +1678,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     parameterPlan records ty s!"p{index}" privateVectors privateEnums
   let decodedVectors := (plans.flatten.flatMap (·.vectorCodecs)).eraseDups
   let decodedEnums := (plans.flatten.flatMap (·.enumCodecs)).eraseDups
-  let expandedVectorProofs := vectorAppend && privateVectorLength
+  let expandedVectorProofs := vectorAppend && (privateVectorLength || privateVectorIndex)
   let privateRoundtrip :=
     decodedVectors.map (fun element => vectorDecoderName element ++ "_roundtrip") ++
     decodedEnums.map (fun id => enumDecoderName id ++ "_roundtrip")
@@ -1707,6 +1726,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       codecNames ++
       (if entry.textCalls.isEmpty then [] else "evalText" :: textAliases) ++
       privateRoundtrip ++ mappedVectorRules ++
+      (if privateVectorIndex then
+        ["AeneasScalar.evalVectorIndex_encodeVector", "AeneasScalar.evalVectorIndex_mapped", "Aeneas.Std.bind_assoc"]
+      else []) ++
       (if privateEnumResult then
         ["Aeneas.Std.bind_assoc", "Aeneas.Std.bind_ok", "AeneasScalar.bind_enumResult_cases"] ++
         (List.range enums.size).flatMap (fun id =>
@@ -1790,6 +1812,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   return 0
 
 private def exportOne (args : List String) (sourceEnv : Option Environment := none) : IO UInt32 := do
+  let privateVectorIndex := args[5]? == some "--closed-calls" &&
+    args.getLast? == some "--private-vector-index"
+  let args := if privateVectorIndex then args.dropLast else args
   let privateOptionalU32Match := args[5]? == some "--closed-calls" &&
     args.getLast? == some "--private-optional-u32-match"
   let args := if privateOptionalU32Match then args.dropLast else args
@@ -1837,6 +1862,9 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
         (privateOptionalU32 := privateOptionalU32) (privateVectorLength := privateVectorLength)
         (privateEnumResult := privateEnumResult) (privateEnumMatch := privateEnumMatch) (privateStrLiterals := privateStrLiterals)
         (privateOptionalRecord := privateOptionalRecord) (privateOptionalU32Match := privateOptionalU32Match)
+        (privateVectorIndex := privateVectorIndex)
+  if privateVectorIndex then
+    throw (IO.userError "private vector index requires 64-bit source target provenance")
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--nominal-types", translation, source] := args then
     return ← exportClosed moduleText roots output certificate reference (← AeneasNominal.load moduleText translation source) sourceEnv none (privateProductResults := privateProductResults) (privateVectors := privateVectors) (privateEnums := privateEnums) (privateOptionalU32 := privateOptionalU32)
       (privateVectorLength := privateVectorLength) (privateEnumResult := privateEnumResult) (privateEnumMatch := privateEnumMatch)

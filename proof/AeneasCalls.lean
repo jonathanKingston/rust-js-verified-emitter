@@ -40,6 +40,8 @@ noncomputable def evalCalls (calls : CallResolver) (params locals : List Value) 
   | .call callee arguments => match evalArguments params locals arguments with
       | some values => calls callee values
       | none => .fail .undef
+  | .vectorIndex element vector index =>
+    evalVectorIndex element (evalExpr params locals vector) (evalExpr params locals index)
   | .vectorAppend element vector value =>
     evalVectorAppend element (evalExpr params locals vector) (evalExpr params locals value)
   | .text op operand => evalText op (evalExpr params locals operand)
@@ -85,6 +87,27 @@ theorem evalVectorLength_mapped {α : Type} (element : VectorElement)
     evalVectorLength element (.vector element (vector.val.map encode)) =
       some (.usize (alloc.vec.Vec.len vector)) :=
   evalVectorLength_encodeVector element encode vector
+
+-- Match the result effect before encoding the selected element. In particular,
+-- failure carries the same bounds error and never runs a continuation.
+theorem evalVectorIndex_mapped {α : Type} (element : VectorElement)
+    (encode : α → Value) (vector : alloc.vec.Vec α) (index : Usize) :
+    evalVectorIndex element (some (.vector element (vector.val.map encode))) (some (.usize index)) =
+      Aeneas.Std.bind (alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice α) vector index)
+        (fun value => .ok (encode value)) := by
+  rw [alloc.vec.Vec.index_slice_index]
+  by_cases inside : index.val < vector.val.length
+  · simp [evalVectorIndex, List.length_map, vector.property, alloc.vec.Vec.index_usize, inside,
+      Aeneas.Std.bind_ok]
+  · simp [evalVectorIndex, List.length_map, vector.property, alloc.vec.Vec.index_usize, inside,
+      Aeneas.Std.bind_fail]
+
+theorem evalVectorIndex_encodeVector {α : Type} (element : VectorElement)
+    (encode : α → Value) (vector : alloc.vec.Vec α) (index : Usize) :
+    evalVectorIndex element (some (encodeVector element encode vector)) (some (.usize index)) =
+      Aeneas.Std.bind (alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice α) vector index)
+        (fun value => .ok (encode value)) :=
+  evalVectorIndex_mapped element encode vector index
 
 theorem bind_option_record_cases {α β γ : Type}
     (value : Option α) (absent : Result β) (present : α → Result β) (next : β → Result γ) :
