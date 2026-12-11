@@ -1,0 +1,40 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Checked Change / Set All replay</title>
+<p id="result">WAITING</p>
+<div id="app"></div>
+<script type="module">
+import {mount, on_event, unmount} from './todo-dom.mjs';
+import {start} from './dom-checked.mjs';
+
+const result = document.querySelector('#result');
+const key = 'todos-rust-llbc';
+const tasks = [
+  {id: 1, completed: false, title: 'café 🦀'},
+  {id: 2, completed: true, title: 'second'},
+];
+localStorage.setItem(key, JSON.stringify({version: 1, next_id: 3, tasks}));
+const stop = start(mount, on_event, unmount);
+try {
+  const toggle = document.querySelector('.toggle-all');
+  const rows = [...document.querySelectorAll('.todo-list li')];
+  for (const completion of [true, false]) {
+    toggle.checked = completion;
+    toggle.dispatchEvent(new Event('change', {bubbles: true}));
+    const updated = [...document.querySelectorAll('.todo-list li')];
+    const stored = JSON.parse(localStorage.getItem(key));
+    if (updated.length !== 2 || rows.some((row, i) => updated[i] !== row)
+        || rows.some(row => row.classList.contains('completed') !== completion)
+        || rows.some(row => row.querySelector('.toggle').checked !== completion)
+        || document.querySelector('.todo-count strong').textContent !== (completion ? '0' : '2')
+        || stored.version !== 1 || stored.next_id !== 3 || stored.tasks.length !== 2
+        || stored.tasks.some((task, i) => task.id !== tasks[i].id || task.title !== tasks[i].title
+             || task.completed !== completion)) {
+      throw new Error('Set All changed row identity, counters, titles, or persistence');
+    }
+  }
+  result.textContent = 'CHANGE SET ALL PASS';
+} finally {
+  stop();
+}
+</script>

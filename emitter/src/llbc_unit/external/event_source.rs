@@ -343,3 +343,9 @@ mod tests;
 
 #[cfg(test)]
 mod double_click_test;
+
+#[cfg(test)]
+mod change_set_all_test;
+
+#[cfg(test)]
+mod replay_test;
