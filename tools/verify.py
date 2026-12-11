@@ -214,6 +214,22 @@ def verify_result_try(bundle, rust_env, temp):
     run(["node", "tools/result_try.mjs", native, output])
 
 
+@timed("generics")
+def verify_generics(bundle, rust_env, temp):
+    output = emit_fixture("generics", bundle, rust_env, temp)
+    native = temp / "generics-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/generics_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/generics.mjs", native, output])
+    for name, diagnostic in [
+        ("generic_export", "generic_export::identity: public generic functions cannot be exported"),
+        ("const_generic", "const_generic::head: const generics are outside the subset"),
+        ("dyn_trait", "dyn_trait::measure: dyn Trait is outside the subset"),
+    ]:
+        verify_rejection(name, diagnostic, bundle, rust_env, temp)
+
+
 @timed("branching")
 def verify_branching(bundle, rust_env, temp):
     output = emit_fixture("branching", bundle, rust_env, temp)
@@ -611,6 +627,7 @@ def verify_all(args):
         verify_signed_float(bundle, native_env, temp)
         verify_payload_enum(bundle, native_env, temp)
         verify_result_try(bundle, native_env, temp)
+        verify_generics(bundle, native_env, temp)
         verify_scanner(bundle, native_env, temp)
         typed_host = extract_fixture("typed_host", bundle, native_env, temp)
         with TIMINGS.stage("typed host integration"):

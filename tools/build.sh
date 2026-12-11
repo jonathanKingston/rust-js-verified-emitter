@@ -130,6 +130,8 @@ time (
         -- --crate-name=counter_host --crate-type=lib --edition=2024 src/host.rs
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/scanner.llbc" \
         -- --crate-name=scanner --crate-type=lib --edition=2024 -C overflow-checks=on src/scanner.rs
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/generics.llbc" \
+        -- --crate-name=generics --crate-type=lib --edition=2024 -C overflow-checks=on tools/generics.rs
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/todo.llbc" \
         -- --crate-name=todo --crate-type=lib --edition=2024 -C overflow-checks=on src/todo.rs
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/promoted-str.llbc" \
@@ -287,6 +289,7 @@ time (
 )
 "$aeneas/aeneas" -backend lean "$staged/counter.llbc" -dest "$staged" -namespace CounterModel
 "$aeneas/aeneas" -backend lean "$staged/scanner.llbc" -dest "$staged" -namespace MarkdownModel
+"$aeneas/aeneas" -backend lean "$staged/generics.llbc" -dest "$staged" -namespace GenericsModel
 "$aeneas/aeneas" -backend lean "$staged/todo.llbc" -dest "$staged/Todo" -namespace TodoModel -split-files
 # The filled-in externals must declare exactly what Aeneas left open.
 diff -u <(sed -n 's/^axiom \([^ ]*\).*/\1/p' "$staged/Todo/FunsExternal_Template.lean") \
@@ -307,6 +310,8 @@ time (
         check lean -DwarningAsError=true --root="$1" -o "$1/Counter.olean" "$1/Counter.lean"
         check lean -DwarningAsError=true --root="$1" -o "$1/Scanner.olean" "$1/Scanner.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/ScannerBounds.olean" "$2/proof/ScannerBounds.lean"
+        check lean -DwarningAsError=true --root="$1" -o "$1/Generics.olean" "$1/Generics.lean"
+        check lean -DwarningAsError=true --root="$2/proof" "$2/proof/GenericsDispatch.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/Bounded.olean" "$2/proof/Bounded.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/CounterValidation.olean" "$2/proof/CounterValidation.lean"
         check lean -DwarningAsError=true --run "$2/proof/ValidateCounterMain.lean" \

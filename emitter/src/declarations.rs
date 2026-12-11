@@ -96,9 +96,6 @@ fn type_text(ty: Type, aliases: &[String], unit: &CompilationUnit) -> Result<Str
             core_ir::PointerWidth::Bits64 => "number | bigint",
         }
         .into(),
-        Type::Array { .. } => {
-            return Err("array declarations require separate backend admission".into());
-        }
         Type::Bool => "boolean".into(),
         Type::ByteSlice => {
             return Err("public byte slice results/record fields are refused".into());
@@ -129,6 +126,9 @@ fn type_text(ty: Type, aliases: &[String], unit: &CompilationUnit) -> Result<Str
             }
         ),
         Type::Unit => "void".into(),
+        Type::Array { .. } => {
+            return Err("array declarations require separate backend admission".into());
+        }
         Type::WireRecord(_) | Type::OptionalWireRecord(_) | Type::WireVector(_) => {
             return Err("public declaration does not support host wire records".into());
         }
