@@ -115,6 +115,43 @@ failure skips the functional continuation. These statements leave
 the opaque removal result and public write-before-failure contract
 under their existing authority.
 
+## Conditional mount storage read
+
+The storage replay joins declaration 138 in the retained LLBC to
+`TodoMvcModel.dom_read_json` and its authorized BrowserBoundary entry.
+It checks the original mount key `todos-rust-llbc` byte for byte, plus the
+nominal IDs and field types of `Option<Snapshot>`, `Vec<SavedTask>`, and
+the String title. The LLBC emitter rejects a forged task field type during
+host capability resolution. The authorized table passes that resolution
+and reaches the private storage-loop lifetime/effect refusal for this
+pinned emitter revision.
+
+The Lean theorem uses the original `mount` equation to recover the
+continuation after the storage read and the restore-or-new branch. An
+explicit premise relates the opaque Aeneas declaration to an observation
+of the checked browser wrapper. A schema-valid observation maps to a
+typed Snapshot with the original version, next ID, row order, completed
+flags, and title bytes. Null or a recovered invalid payload maps to
+absence. The Core host step retains outward exception identity and
+post-call state. A read failure skips restore and route, and a restore
+failure skips route. The real restore guards and the empty collection
+step have their own checks.
+
+The same-workload host replay covers missing storage, malformed JSON,
+storage and parse exceptions, invalid shape and text, and the checked
+wrapper's distinction between recovered TypeError and outward
+exceptions. It observes the original payload, tasks array, and row
+objects. A controlled getter can expose a different array on a later
+read, so a typed owned snapshot still requires an authorized coherent
+payload observation that preserves getter and failure order.
+
+The unchanged Aeneas `mount` still refuses the non-flat
+`Option<Snapshot>`, and its direct storage declaration remains opaque.
+With the verified 64-bit vector-index modes, the unchanged `todo.restore`
+reaches opaque `String::as_str` on the nonempty path. The conditional
+proof and the replay are in `tools/fixtures/AeneasTodoMountRead.lean` and
+`tools/aeneas_todo_mount_read.mjs`.
+
 ## Vector length checks
 
 The genuine Rust fixture checks scalar and record vector lengths and a
