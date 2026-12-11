@@ -254,6 +254,7 @@ pub struct FnPtrSignature {
 #[derive(Deserialize)]
 pub enum Scalar {
     Integer(IntegerType),
+    Float(String),
     Bool,
     #[serde(other)]
     Unsupported,
@@ -262,7 +263,7 @@ pub enum Scalar {
 #[derive(Deserialize)]
 pub enum IntegerType {
     Unsigned(String),
-    Signed(IgnoredAny),
+    Signed(String),
     #[serde(other)]
     Unsupported,
 }
@@ -387,6 +388,7 @@ pub struct Constant {
 #[derive(Deserialize)]
 pub enum ConstantKind {
     Integer(IntegerConstant),
+    Float(FloatConstant),
     Bool(bool),
     Str(String),
     Discriminant(Adt, Id),
@@ -394,9 +396,17 @@ pub enum ConstantKind {
     FnDef(FunctionRef),
 }
 
+/// A float literal. `bits` is the exact IEEE 754 encoding.
+#[derive(Deserialize)]
+pub struct FloatConstant {
+    pub bits: String,
+    pub ty: String,
+}
+
 #[derive(Deserialize)]
 pub enum IntegerConstant {
     Unsigned(String, String),
+    Signed(String, String),
 }
 
 #[derive(Deserialize)]
@@ -419,12 +429,19 @@ pub enum BinaryOp {
     Ge,
     Add(Overflow),
     Sub(Overflow),
-    Rem(IgnoredAny),
+    Mul(Overflow),
+    Div(Overflow),
+    Rem(Overflow),
 }
 
 #[derive(Deserialize)]
 pub enum Overflow {
     Panic,
+    /// Float arithmetic, which never panics.
+    Wrap,
+    /// Float division and remainder.
+    #[serde(rename = "UB")]
+    Ub,
     #[serde(other)]
     Unsupported,
 }
@@ -433,6 +450,7 @@ pub enum Overflow {
 pub enum UnaryOp {
     Cast(Type),
     Not,
+    Neg(Overflow),
 }
 
 #[derive(Deserialize)]

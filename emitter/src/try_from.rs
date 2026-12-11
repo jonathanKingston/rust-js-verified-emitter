@@ -13,10 +13,13 @@ impl Module {
     /// `Result<T, E>` over owned values, as js-dom host results use. The
     /// `Result<fieldless enum, ()>` of `TryFrom<u32>` keeps its own lowering.
     pub(super) fn owned_result(&self, adt: &Adt) -> bool {
-        self.bindings.owned_collections
-            && self.is_result(adt)
+        self.is_result(adt)
             && self.result_enum(adt).is_err()
-            && self.owned_result_type(adt, 8).is_ok()
+            && if self.bindings.owned_collections {
+                self.owned_result_type(adt, 8).is_ok()
+            } else {
+                self.result_sides(adt).is_ok()
+            }
     }
 
     pub(super) fn result_enum(&self, result: &Adt) -> Result<Adt> {
