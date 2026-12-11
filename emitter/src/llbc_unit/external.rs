@@ -6,6 +6,8 @@ use core_ir as c;
 #[cfg(test)]
 mod apply;
 #[cfg(test)]
+mod change_click;
+#[cfg(test)]
 mod dispatch;
 #[cfg(test)]
 mod event_source;
