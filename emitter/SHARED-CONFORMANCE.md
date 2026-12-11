@@ -9,9 +9,9 @@ and general formal preservation are separate milestones.
 | Unchanged `src/scanner.rs`, LLBC/Core/Oxc | Compiles; separate 300-case and 4,247-history cohorts pass, including native/Core/legacy/JS comparisons, TS and one fresh browser document | The observed changing-own-length gap is fixed by conservative dominating-bound reuse; eight Node/browser controls and a separate fresh 4,247-history cohort pass. Complete combined gate/publication remain required, with broader boundary/edge coverage still distinct. |
 | Same scanner, Aeneas/Core/Oxc | The unchanged scanner exports and lowers through Core/Oxc on its explicit 64-bit source target. Its source and byte certificate checked in one cohort. A separate runtime cohort passed all 4,247 histories, 6,526 Core transitions, eight getter cases, strict TypeScript and Chromium. | Run the combined source, provenance, behavior and browser gates on the integration tree before merging. The Rust-to-extraction and Core-to-JavaScript proof bridges remain open. |
 | Unchanged `src/todo.rs`, LLBC/Core/Oxc | Exact retained source artifact probed; all eight roots strictly refuse | Aggregate/new_model first needs `Vec::<Task>::new` at line90. Other first refusals involve mutable Model/Vec and string/field borrows. Prepared flat private record storage does not cover these. |
-| Full browser-rust TodoMVC, LLBC/Core/Oxc | Fresh pinned merged extraction succeeds; all four embedded current Rust components match the production baseline; combined and three individual application roots strictly refuse | `mount` first needs promoted UTF8 str for `dom_read_json`; `on_event` needs mutable App reborrow; `unmount` needs Vec<Listener> borrowing. Core-Todo is a separate workload/cohort. |
+| Original browser TodoMVC, LLBC/Core/Oxc | The three original Rust exports compile together from the revision in [the fixture pin](../tools/fixtures/original-todo-revision). The [pinned gate](../CI.md) compares freshly emitted output with the existing emitter in Chromium and checks the declarations. | The revised production app remains on its separate existing path. Its first observed opt-in refusal is the checked `dom_query` Result payload. |
 | Unchanged `src/todo.rs`, Aeneas/Core/Oxc | The generated Lean elaborates. `new_model` and `dispatch` refuse with `Vec<Task>` as their first unsupported functional type. | Add the typed owned-vector and composite-record semantics those actual roots require. |
-| Full browser-rust TodoMVC, Aeneas/Core/Oxc | Aeneas emits Lean for the unchanged application. Lean rejects two unescaped markup literals and a monadic Boolean whose inferred type is `Prop`. Both failures reproduce independently with smaller Rust inputs. | Fix the pinned translator’s Lean string literal rendering and Boolean binding, then probe the unchanged app through the shared exporter. DOM imports and listener effects still need shared contracts. |
+| Original browser TodoMVC, Aeneas/Core/Oxc | The [retained application check](../tools/verify_aeneas_todo_retained.sh) assembles all three exports with no fallback, using checked source, host and closure witnesses for this revision. Chromium replay and all 13 ABI controls agree with the existing emitter. Strict TypeScript and repeat emission pass. | The repository gate checks the enrolled Aeneas prerequisites. Reconstruct and replay the whole application's witness set from a clean CI checkout before general admission or any default switch. |
 
 The real observed scanner exotic-input counterexample uses a view `[35,32]`
 with an own length getter yielding `[2,2,0]` and repeating the last value.
@@ -47,9 +47,8 @@ passes the full gate. Prepared arrays/storage/reference work stays draft until
 its actual consumer and acceptance are demonstrated. Production default changes
 also require complete conformance, review and scoped performance evidence.
 
-Fresh full TodoMVC LLBC SHA256: `079a2d0fa9c6e0ea2f4b9efd59cfb6d1ddbde3ec854da9b47221b26af444aeba`.
-The diagnostic used the exact merged build flags, a separate jobs2 target and
-locked workspace; eight local source/manifest/lock hashes stayed unchanged.
-Raw source, metadata, statements, strict refusals and paired-output checks are
-retained in the task-owned external `todo-full-workspace-gap-03` directory.
-No source rewrite, DOM/browser success, or performance result is claimed.
+The pinned original browser TodoMVC LLBC SHA-256 is
+`079a2d0fa9c6e0ea2f4b9efd59cfb6d1ddbde3ec854da9b47221b26af444aeba`.
+The earlier refusal probes for this extraction remain in
+`todo-full-workspace-gap-03`. The completed browser runs are functional
+comparisons for the original workload. This inventory reports no timings.
