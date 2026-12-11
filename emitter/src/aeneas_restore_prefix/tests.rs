@@ -1,4 +1,6 @@
 use super::*;
+
+mod borrow;
 use crate::{aeneas_core::lower_hosted_program, llbc};
 use backend_js::{CheckedWireImport, WireFieldTarget, lower_unit_with_wire_targets};
 use serde_json::{Value, json};
@@ -176,6 +178,13 @@ fn unchanged_mount_wire_restore_prefix_uses_shared_targets() {
         bodies[1].parameters,
         [c::Type::WireRecord(records["TodoMvcModel.todo.Snapshot"])]
     );
+    let matched = borrow::check(
+        &bodies[1],
+        &capabilities,
+        &targets,
+        records["TodoMvcModel.todo.Snapshot"],
+        records["TodoMvcModel.todo.SavedTask"],
+    );
     let model = records["TodoMvcModel.todo.Model"];
     let mut escaped = program.records.clone();
     escaped[model.0].fields[0].ty = c::Type::WireRecord(records["TodoMvcModel.todo.Snapshot"]);
@@ -321,6 +330,17 @@ fn unchanged_mount_wire_restore_prefix_uses_shared_targets() {
     let output = PathBuf::from(std::env::var_os("AENEAS_RESTORE_OUTPUT").unwrap());
     fs::write(output.join("restore-prefix.mjs"), emitted.source()).unwrap();
     fs::write(output.join("restore-prefix.d.mts"), declarations).unwrap();
+    fs::write(
+        output.join("borrow-match.json"),
+        serde_json::to_vec_pretty(&json!({
+            "sourceSha256": format!("{:x}", Sha256::digest(&llbc)),
+            "leanSha256": format!("{:x}", Sha256::digest(&lean)),
+            "hostBindingsSha256": format!("{:x}", Sha256::digest(&bindings)),
+            "paths": matched,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
 }
 
 #[derive(Default)]
