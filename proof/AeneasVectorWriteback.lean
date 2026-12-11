@@ -40,7 +40,8 @@ private def continuation (expr : Expr) : Expr :=
   let expr := expr.consumeMData
   if expr.isAppOfArity ``Aeneas.Std.uncurry 4 then expr.getAppArgs[3]! else expr
 
-private def checkReplacement (shape : Shape) (task replacement : Expr) : MetaM Unit := do
+def checkReplacement (shape : Shape) (task replacement : Expr)
+    (checkUpdatedValue : Expr → MetaM Unit) : MetaM Unit := do
   let env ← getEnv
   let some info := getStructureInfo? env shape.row | throwError "writeback row is not a structure"
   let .inductInfo row ← getConstInfo shape.row | throwError "writeback row is not inductive"
@@ -54,11 +55,25 @@ private def checkReplacement (shape : Shape) (task replacement : Expr) : MetaM U
     let projection := shape.row ++ field
     let value := replacement.getAppArgs[i]!.consumeMData
     if field == shape.updatedField then
-      expect (value.isFVar && (← inferType value) == mkConst ``Bool)
-        "writeback must use a previously evaluated Bool"
+      checkUpdatedValue value
     else
       expect (value == mkApp (mkConst projection) task)
         "writeback must preserve every other field of the indexed row"
+
+/-- Consume the original closure once in the selected branch and require its
+    result at the declared success path. The caller validates the row value. -/
+def checkFinal (back body : Expr) (path : List (Name × Nat))
+    (checkValue : Expr → MetaM Unit) : MetaM Unit := do
+  let .letE binderName ty value result _ := body | throwError "expected a single final writeback let"
+  expect (!mentions back ty && value.isApp && value.getAppFn == back &&
+    value.getAppArgs.size == 1) "expected one unary call of the captured writeback closure"
+  let replacement := value.getAppArgs[0]!
+  expect (!mentions back replacement) "writeback closure escapes through replacement"
+  checkValue replacement
+  withLocalDeclD binderName ty fun updated => do
+    let result := result.instantiate1 updated
+    expect (!mentions back result) "writeback closure escapes or is used more than once"
+    checkResult updated result path
 
 private partial def checkBody (shape : Shape) (task back body : Expr) : MetaM Nat := do
   let body := body.consumeMData
@@ -70,22 +85,17 @@ private partial def checkBody (shape : Shape) (task back body : Expr) : MetaM Na
     return ← lambdaTelescope (continuation cont) fun vars rest => do
       expect (vars.size == arity) "unexpected writeback continuation"
       return (← checkBody shape task back rest) + 1
-  let .letE binderName ty value result _ := body | throwError "expected a single final writeback let"
-  expect (!mentions back ty && value.isApp && value.getAppFn == back &&
-    value.getAppArgs.size == 1) "expected one unary call of the captured writeback closure"
-  let replacement := value.getAppArgs[0]!
-  expect (!mentions back replacement) "writeback closure escapes through replacement"
-  checkReplacement shape task replacement
-  withLocalDeclD binderName ty fun updated => do
-    let result := result.instantiate1 updated
-    expect (!mentions back result) "writeback closure escapes or is used more than once"
-    checkResult updated result shape.resultPath
-    return 0
+  checkFinal back body shape.resultPath fun replacement =>
+    checkReplacement shape task replacement fun value => do
+      expect (value.isFVar && (← inferType value) == mkConst ``Bool)
+        "writeback must use a previously evaluated Bool"
+  return 0
 
 private def isMutableIndex (term : Expr) : Bool :=
   term.isAppOfArity ``alloc.vec.Vec.index_mut 6
 
-private def checkCall (shape : Shape) (receiver index call cont : Expr) : MetaM Nat := do
+private def checkCall {α : Type} (shape : Shape) (receiver index call cont : Expr)
+    (checkContinuation : Expr → Expr → Expr → MetaM α) : MetaM α := do
   let args := call.getAppArgs
   let taskType := mkConst shape.row
   let instanceArg := mkApp (mkConst ``core.slice.index.SliceIndexUsizeSlice [.zero]) taskType
@@ -97,7 +107,7 @@ private def checkCall (shape : Shape) (receiver index call cont : Expr) : MetaM 
   lambdaTelescope (continuation cont) fun vars body => do
     expect (vars.size == 2) "writeback requires a row and its closure"
     expect ((body.find? isMutableIndex).isNone) "additional mutable index inside writeback continuation"
-    checkBody shape vars[0]! vars[1]! body
+    checkContinuation vars[0]! vars[1]! body
 
 private def castIndex (index value : Expr) : Bool :=
   value.isAppOfArity ``Aeneas.Std.lift 2 &&
@@ -109,41 +119,46 @@ private def rejectHiddenIndex (term : Expr) : MetaM Unit :=
 
 -- Search the source continuation as written. Only the exact lift of a U32
 -- index into Usize may change the syntactic index accepted at the call.
-private partial def findSite (shape : Shape) (receiver original current body : Expr) :
-    MetaM (List Nat) := do
+private partial def findSite {α : Type} (shape : Shape) (receiver original current body : Expr)
+    (checkContinuation : Expr → Expr → Expr → MetaM α) : MetaM (List α) := do
   let body := body.consumeMData
   if let .letE _ _ value result _ := body then
     rejectHiddenIndex value
-    return ← findSite shape receiver original current (result.instantiate1 value)
+    return ← findSite shape receiver original current (result.instantiate1 value) checkContinuation
   if body.isAppOfArity ``ite 5 then
     let args := body.getAppArgs
     for argument in args.extract 0 3 do rejectHiddenIndex argument
-    let left ← findSite shape receiver original current args[3]!
-    let right ← findSite shape receiver original current args[4]!
+    let left ← findSite shape receiver original current args[3]! checkContinuation
+    let right ← findSite shape receiver original current args[4]! checkContinuation
     return left ++ right
   if body.isAppOfArity ``Aeneas.Std.bind 4 then
     let args := body.getAppArgs
     let call := args[2]!.consumeMData
     let cont := args[3]!.consumeMData
     if isMutableIndex call then
-      return [← checkCall shape receiver current call cont]
+      return [← checkCall shape receiver current call cont checkContinuation]
     if castIndex original call then
       return ← lambdaTelescope cont fun vars rest => do
         expect (vars.size == 1) "unexpected usize cast continuation"
-        findSite shape receiver original vars[0]! rest
+        findSite shape receiver original vars[0]! rest checkContinuation
   rejectHiddenIndex body
   return []
 
-/-- Check an actual definition and report how many checked binds intervene
-    between the registered mutable index and its single final writeback. -/
-def check (source : Name) (shape : Shape) : MetaM Nat := do
+/-- Find one original typed index site and inspect its still-scoped row
+    and writeback continuation. The caller supplies its precise use rule. -/
+def withSingleSite {α : Type} (source : Name) (shape : Shape)
+    (checkContinuation : Array Expr → Expr → Expr → Expr → MetaM α) : MetaM α := do
   let .defnInfo sourceDef ← getConstInfo source | throwError "expected a checked source definition"
   lambdaTelescope sourceDef.value fun vars body => do
     let some receiver := vars[shape.receiverParam]? | throwError "missing vector receiver parameter"
     let some index := vars[shape.indexParam]? | throwError "missing index parameter"
     let receiver := (shape.receiverField.map fun field => mkApp (mkConst field) receiver).getD receiver
-    let [effectCount] ← findSite shape receiver index index body
+    let [checked] ← findSite shape receiver index index body (checkContinuation vars)
       | throwError "expected one registered Vec::index_mut writeback"
-    return effectCount
+    return checked
+
+/-- Check an actual Boolean writeback and report the number of intervening binds. -/
+def check (source : Name) (shape : Shape) : MetaM Nat :=
+  withSingleSite source shape fun _ => checkBody shape
 
 end AeneasVectorWriteback
