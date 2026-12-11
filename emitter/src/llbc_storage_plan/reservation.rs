@@ -19,11 +19,13 @@ fn access(ty: &Shape) -> Option<Access> {
         None
     }
 }
-pub(super) fn check_parameters(function: &FunctionPlan) -> Result<()> {
+pub(super) fn check_parameters(function: &FunctionPlan, hosted: bool) -> Result<()> {
     let refs: Vec<_> = function.parameters.iter().filter_map(access).collect();
     if refs.iter().filter(|a| **a == Access::Writable).count() > 1
         || refs.iter().filter(|a| **a == Access::Shared).count() > 1
-        || (refs.contains(&Access::Shared) && refs.as_slice() != [Access::Writable, Access::Shared])
+        || (refs.contains(&Access::Shared)
+            && refs.as_slice() != [Access::Writable, Access::Shared]
+            && !(hosted && refs.as_slice() == [Access::Shared]))
         || function
             .parameters
             .iter()
@@ -83,6 +85,18 @@ fn read_places(value: &l::Rvalue) -> Vec<&l::Place> {
         l::Rvalue::Ref(b) => vec![&b.place],
     }
 }
+fn inert_local_scalar(destination: &l::Place, operand: &l::Operand) -> bool {
+    matches!(destination.kind, l::PlaceKind::Local(_))
+        && matches!(shape(destination.ty.get()), Ok(Shape::U32 | Shape::Bool))
+        && match operand {
+            l::Operand::Const(_) => true,
+            l::Operand::Move(source) | l::Operand::Copy(source, _) => {
+                matches!(source.kind, l::PlaceKind::Local(_))
+                    && matches!(shape(source.ty.get()), Ok(Shape::U32 | Shape::Bool))
+            }
+        }
+}
+
 fn release_candidate(
     place: &l::Place,
     function: &FunctionPlan,
@@ -195,6 +209,22 @@ pub(super) fn check(
         if used.iter().any(|p| retired.contains(&root(p))) {
             return Err("readonly temporary used after its consuming call".into());
         }
+        if writable.is_none()
+            && let Some(loan) = &readonly
+        {
+            match &statement.kind {
+                l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id)
+                    if Origin::Owned(*id) != loan.origin && !loan.chain.contains(id) => {}
+                l::StatementKind::Assign(_, l::Rvalue::Ref(borrow))
+                    if matches!(borrow.kind, l::BorrowKind::Shared) => {}
+                l::StatementKind::Borrowck(l::Borrowck::FakeRead(place)) if matches!(place.kind, l::PlaceKind::Local(id) if id == loan.leaf) =>
+                    {}
+                l::StatementKind::Assign(destination, l::Rvalue::Use(operand, _))
+                    if inert_local_scalar(destination, operand) => {}
+                l::StatementKind::Call(_) => {}
+                _ => return Err("standalone readonly loan must end at its checked call".into()),
+            }
+        }
         if let Some(site) = next_append.next_if(|site| site.reservation == position) {
             if active_append.is_some()
                 || writable.is_some()
@@ -281,10 +311,13 @@ pub(super) fn check(
                         }
                     }
                     l::BorrowKind::Shared => {
-                        let parent = writable
-                            .as_ref()
-                            .ok_or("readonly argument requires an active writable reservation")?;
-                        if source == parent.origin {
+                        let parent = writable.as_ref();
+                        if parent.is_none() && !scope.field_types.hosted {
+                            return Err(
+                                "readonly argument requires an active writable reservation".into(),
+                            );
+                        }
+                        if parent.is_some_and(|loan| source == loan.origin) {
                             return Err(
                                 "readonly argument aliases the reserved writable origin".into()
                             );
@@ -312,9 +345,9 @@ pub(super) fn check(
                                 );
                             }
                             if local <= function.parameters.len()
-                                || owned
-                                    .get(&local)
-                                    .is_none_or(|created| *created >= parent.start)
+                                || owned.get(&local).is_none_or(|created| {
+                                    *created >= parent.map_or(position, |loan| loan.start)
+                                })
                             {
                                 return Err("readonly local must be constructed before writable reservation".into());
                             }

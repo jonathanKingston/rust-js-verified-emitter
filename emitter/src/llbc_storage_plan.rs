@@ -1191,7 +1191,7 @@ pub(crate) fn analyze_for_lowering_with_suffixes(
             .iter()
             .filter(|s| matches!(s, Shape::Reference { .. }))
             .collect();
-        reservation::check_parameters(function)?;
+        reservation::check_parameters(function, field_types.hosted)?;
         check_region_binders(declaration, references.len())?;
         check_inherent_identity(declaration, &types)?;
         let l::Body::Structured(body) =

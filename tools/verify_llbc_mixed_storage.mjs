@@ -6,7 +6,7 @@ import {pathToFileURL} from 'node:url';
 import {requireLeanRejection, requireProcessSuccess} from './lean_rejection.mjs';
 
 const [emitter, reference, source, native, stage, root = 'observe_and_update', tsc] = process.argv.slice(2);
-assert(['observe_and_update', 'observe_owned', 'observe_release', 'observe_text_helper', 'observe_vec_append', 'observe_snapshot', 'observe_snapshot_vec'].includes(root));
+assert(['observe_and_update', 'observe_owned', 'observe_release', 'observe_text_helper', 'observe_vec_append', 'observe_snapshot', 'observe_snapshot_vec', 'observe_readonly'].includes(root));
 const snapshotVector = root === 'observe_snapshot_vec';
 const observesAppend = root === 'observe_vec_append' || snapshotVector;
 const observesText = root === 'observe_text_helper' || observesAppend;
@@ -15,6 +15,7 @@ const hasTextHost = original.translated.fun_decls.some(declaration =>
     declaration?.item_meta.is_extern && declaration.item_meta.name.at(-1)?.Ident?.[0] === 'text_word');
 
 const snapshot = root === 'observe_snapshot';
+const readonly = root === 'observe_readonly';
 if (snapshot || snapshotVector) assert(tsc, 'expected TSC for the owned result control');
 assert(stage, 'expected EMITTER CORE-REFERENCE INPUT.llbc NATIVE STAGE');
 const out = mkdtempSync(join(stage, 'llbc-mixed-storage-'));
@@ -127,12 +128,20 @@ function inventory(doc) {
     const declaration = doc.translated.fun_decls.find(f =>
         f?.item_meta.name.at(-1).Ident?.[0] === root);
     const originals = declaration.body.Structured.body.statements;
-    const site = originals.find(s => s.kind.Assign?.[1]?.Ref?.kind === 'TwoPhaseMut');
+    const site = originals.find(s => {
+        const borrow = s.kind.Assign?.[1]?.Ref;
+        return readonly
+            ? borrow?.kind === 'Shared' && borrow.place.kind.Local !== undefined
+            : borrow?.kind === 'TwoPhaseMut';
+    });
     assert(site, 'missing original two-phase receiver');
     const borrow = site.kind.Assign[1].Ref;
     const receiver = borrow.place.kind.Projection?.[0] ?? borrow.place;
-    const call = originals.find(s => s.kind.Call?.call.args.some(a =>
-        a.Move?.kind.Local === site.kind.Assign[0].kind.Local));
+    const callee = readonly && doc.translated.fun_decls.find(f =>
+        f?.item_meta.name.at(-1)?.Ident?.[0] === 'read_shared').def_id;
+    const call = originals.find(s => readonly
+        ? s.kind.Call?.call.func.Regular.kind.Fun === callee
+        : s.kind.Call?.call.args.some(a => a.Move?.kind.Local === site.kind.Assign[0].kind.Local));
     const choice = originals.find(s => s.kind.Switch);
     const move = originals.find(s => s.kind.Assign?.[0]?.kind.Local === 0
         && s.kind.Assign[1].Use?.[0]?.Move?.kind.Local === receiver.kind.Local);
@@ -182,6 +191,26 @@ const controls = [
     ['wrong-call-region', 'storage call region instantiation mismatch',
         ({call}) => { call.kind.Call.call.func.Regular.generics.regions[0].Body = 1000000; }],
 ];
+if (readonly) {
+    controls.splice(0, controls.length,
+        ['mutate-shared-loan', 'borrow kind/access mismatch', ({borrow}) => {
+            borrow.kind = 'Mut';
+        }],
+        ['end-owner-before-use', 'standalone readonly loan must end at its checked call',
+            ({originals, call, receiver}) => {
+                originals.splice(originals.indexOf(call), 0, {kind: {StorageDead: receiver.kind.Local}});
+            }],
+        ['wrong-shared-call-region', 'storage call region instantiation mismatch', ({call}) => {
+            call.kind.Call.call.func.Regular.generics.regions[0].Body = 1000000;
+        }],
+        ['reuse-borrow-after-call', 'readonly temporary used after its consuming call',
+            ({originals, site, call}) => {
+                originals.splice(originals.indexOf(call) + 1, 0, {
+                    kind: {Borrowck: {FakeRead: site.kind.Assign[0]}},
+                });
+            }],
+    );
+}
 if (root === 'observe_owned') {
     controls.push(
         ['retired-prelude-owner', 'mixed storage transfer requires a live owned record on each incoming path',

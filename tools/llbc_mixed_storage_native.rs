@@ -32,6 +32,7 @@ fn main() {
         }
         Some("observe_owned") => fixture::observe_owned(delta).to_string(),
         Some("observe_release") => fixture::observe_release(delta).to_string(),
+        Some("observe_readonly") => fixture::observe_readonly(delta).to_string(),
         Some("observe_text_helper") => fixture::observe_text_helper(delta).to_string(),
         Some("observe_vec_append") => fixture::observe_vec_append(delta).to_string(),
         Some("observe_snapshot_vec") => {

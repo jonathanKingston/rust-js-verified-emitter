@@ -234,6 +234,9 @@ time (
     node tools/verify_llbc_mixed_storage.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/examples/mixed-storage-reference" "$staged/mixed-storage.llbc" \
         "$staged/mixed-storage-native" "$staged" observe_snapshot_vec "$app/node_modules/typescript/bin/tsc"
+    node tools/verify_llbc_mixed_storage.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/examples/mixed-storage-reference" "$staged/mixed-storage.llbc" \
+        "$staged/mixed-storage-native" "$staged" observe_readonly
     cp tools/wire_target_companion.mjs "$staged/wire-target-companion.mjs"
     wire_specifier=$(node -p 'require("node:url").pathToFileURL(process.argv[1]).href' "$staged/wire-target-companion.mjs")
     for route in forward dispatcher; do

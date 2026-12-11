@@ -163,3 +163,17 @@ pub fn observe_snapshot_vec(delta: u32) -> OwnedBuffer {
     state.bytes.push(prepare_append("suffix-text"));
     state
 }
+
+fn read_shared(state: &Cell, delta: u32) -> u32 {
+    state.value + delta
+}
+
+pub fn observe_readonly(delta: u32) -> u32 {
+    let observed = match open_saved("wire-and-storage") {
+        Some(saved) => saved.value,
+        None => 23,
+    };
+    let state = Cell { value: observed };
+    let borrowed = &state;
+    read_shared(borrowed, delta)
+}
