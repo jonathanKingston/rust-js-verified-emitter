@@ -94,6 +94,9 @@ impl RecordContext<'_> {
             && !unit_adt(adt)
         {
             if self.is_optional(adt) {
+                if let Some(general) = self.general_option(adt)? {
+                    return Ok(c::Type::Option(general));
+                }
                 let record = self.optional_record(adt)?;
                 let payload = self
                     .optional_payload(adt)?
@@ -856,6 +859,7 @@ impl Lower<'_> {
             l::Operand::Copy(p, _) | l::Operand::Move(p) => {
                 if let l::Type::Adt(adt) = p.ty.get()
                     && self.records.is_optional(adt)
+                    && !self.records.copyable_option(adt)?
                 {
                     return Err("optional record operands require an admitted match or move".into());
                 }
@@ -917,6 +921,23 @@ impl Lower<'_> {
                 };
                 let (value, ty) = self.read_place(base, env, out)?;
                 Ok((self.push(c::Operation::Copy(value), out), ty))
+            }
+            l::Rvalue::Aggregate(l::Aggregate::Adt(adt, Some(variant), None), values)
+                if self.records.is_optional(adt) && self.records.general_option(adt)?.is_some() =>
+            {
+                let payload = self.records.general_option(adt)?.expect("general Option");
+                let op = match (*variant, values.as_slice()) {
+                    (crate::option_bindings::NONE_TAG, []) => c::Operation::OptionNone(payload),
+                    (crate::option_bindings::SOME_TAG, [value]) => {
+                        let (value, ty) = self.operand(value, env, out)?;
+                        if ty != payload.ty() {
+                            return Err("Option constructor payload type mismatch".into());
+                        }
+                        c::Operation::OptionSome(value)
+                    }
+                    _ => return Err("Option constructor variant or arity mismatch".into()),
+                };
+                Ok((self.push(op, out), c::Type::Option(payload)))
             }
             l::Rvalue::Aggregate(l::Aggregate::Adt(adt, Some(variant), None), values)
                 if self.records.is_optional(adt) =>

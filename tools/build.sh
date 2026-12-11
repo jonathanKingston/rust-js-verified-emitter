@@ -149,6 +149,9 @@ time (
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/optional-record.llbc" \
         -- --crate-name=optional_record_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_optional_record_fixture.rs
     rustc --edition=2024 tools/llbc_optional_record_native.rs -o "$staged/optional-record-native"
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/optional-scalar.llbc" \
+        -- --crate-name=optional_scalar_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_optional_scalar_fixture.rs
+    rustc --edition=2024 tools/llbc_optional_scalar_native.rs -o "$staged/optional-scalar-native"
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/primitive-host.llbc" \
         -- --crate-name=primitive_host_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_primitive_host_fixture.rs
     rustc --edition=2024 tools/llbc_primitive_host_native.rs -o "$staged/primitive-host-native"
@@ -222,6 +225,8 @@ time (
         "$staged/primitive-host-native" "$staged/dom-bindings.json" "$staged/dom-checked.mjs" "$staged"
     node tools/verify_llbc_optional_record.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/scalar-unit-check" "$staged/optional-record.llbc" "$staged/optional-record-native" "$staged"
+    node tools/verify_llbc_optional_scalar.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/scalar-unit-check" "$staged/optional-scalar.llbc" "$staged/optional-scalar-native" "$staged"
     node tools/verify_llbc_moved_vector.mjs "$app/target/emitter/debug/scalar-unit-check" \
         "$app/target/emitter/debug/scalar-unit-emit" "$staged/moved-vector.llbc" "$staged/todo.llbc" \
         "$staged/moved-vector-native" "$staged" "$app/node_modules/typescript/bin/tsc"
