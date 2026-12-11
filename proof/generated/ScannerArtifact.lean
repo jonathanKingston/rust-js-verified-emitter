@@ -1,10 +1,11 @@
 import ScannerValidation
+import ScannerSpec
 
 set_option maxRecDepth 32768
 set_option maxHeartbeats 4000000
 
 namespace ScannerArtifact
-open Aeneas Aeneas.Std JsLoops ScannerJs ScannerValidation
+open Aeneas Aeneas.Std JsLoops ScannerJs ScannerValidation ScannerSpec
 
 -- Exact module bytes read by the validator; parsing is checked by reduction.
 def javascript : String := "// Generated from Charon LLBC.\nimport { addU32 as $add } from \"./scalar-add.mjs\";\n\nfunction $bytes(value) {\n  if (!(value instanceof Uint8Array) || value.length > 0xffffffff) {\n    throw new TypeError(\"Expected a Rust byte slice\");\n  }\n}\n\nfunction $u32(value) {\n  if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) {\n    throw new RangeError(\"Expected a Rust u32\");\n  }\n}\n\nfunction $rust_scan(chunk, phase, headings) {\n  $bytes(chunk);\n  $u32(phase);\n  $u32(headings);\n  let v0, offset, byte;\n  offset = 0;\n  $loop0: while (offset < chunk.length) {\n    byte = chunk[offset];\n    offset += 1;\n    switch (byte) {\n      case 10: {\n        phase = 0;\n        continue $loop0;\n      }\n      case 35: {\n        if (phase === 0) {\n          phase = 1;\n          continue $loop0;\n        }\n        break;\n      }\n      case 32: {\n        if (phase === 1) {\n          headings = ($add(headings, 1));\n        }\n        break;\n      }\n      default: {\n        break;\n      }\n    }\n    phase = 2;\n  }\n  return { phase: phase, headings: headings };\n}\n\nexport { $rust_scan as scan };\n"
@@ -95,9 +96,31 @@ theorem scan_bounded (chunk : Slice U8) (phase headings : U32) (fuel : Nat)
       .ok (.record [(ScannerJs.phase, .num p), (ScannerJs.headings, .num h)]) :=
   certified_bounded javascript parses chunk phase headings fuel small valid room
 
+/-- Feeding each returned state into the next call, any chunking of a stream
+    gives the result of scanning the concatenated bytes. -/
+theorem stream_implements_spec (chunks : List (List Nat)) (phase headings : Nat)
+    (small : ∀ c ∈ chunks, c.length ≤ u32Max) (validPhase : phase ≤ u32Max)
+    (validHeadings : headings ≤ u32Max) :
+    runChunks javascript chunks phase headings =
+      resultValue (scanBytes chunks.flatten phase headings) :=
+  runChunks_spec javascript parses chunks phase headings small validPhase validHeadings
+
+/-- From the initial state, the shipped module counts exactly the line-start
+    `# ` markers of the whole stream, however it is chunked. -/
+theorem stream_counts_markers (chunks : List (List Nat))
+    (small : ∀ c ∈ chunks, c.length ≤ u32Max) :
+    runChunks javascript chunks 0 0 =
+      if markers true chunks.flatten ≤ u32Max then
+        .ok (.record [(ScannerJs.phase, .num (endPhase 0 chunks.flatten)),
+          (ScannerJs.headings, .num (markers true chunks.flatten))])
+      else .error .thrown :=
+  runChunks_count javascript parses chunks small
+
 end ScannerArtifact
 
 #print axioms ScannerArtifact.parses
 #print axioms ScannerArtifact.scan_implements_spec
 #print axioms ScannerArtifact.scan_implements_model
 #print axioms ScannerArtifact.scan_bounded
+#print axioms ScannerArtifact.stream_implements_spec
+#print axioms ScannerArtifact.stream_counts_markers
