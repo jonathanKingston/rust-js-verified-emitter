@@ -261,6 +261,8 @@ time (
         "$app/target/emitter/debug/scalar-unit-check" "$staged/vec-ctor-owned.llbc" \
         "$staged/vec-ctor-owned-native" "$staged"
     node tools/verify_llbc_fieldless_enums.mjs "$app/target/emitter/debug/scalar-unit-emit" "$staged/fieldless-enum.llbc" "$staged/fieldless-enum-native" "$staged"
+    node tools/verify_llbc_owned_fieldless_enum.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/scalar-unit-check" "$staged/fieldless-enum.llbc" "$staged/fieldless-enum-native" "$staged" "$app/node_modules/typescript/bin/tsc"
     mkdir -p "$app/target/browser-fixtures"
     cargo run --quiet --locked --manifest-path crates/backend-js/Cargo.toml \
         --target-dir "$app/target/lint" --example cycles > "$app/target/browser-fixtures/core-cycles.mjs"

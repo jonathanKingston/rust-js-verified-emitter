@@ -371,6 +371,14 @@ pub(crate) fn lower_raw(
     }
     lower.blocks.push(None);
     if cfg::contains_loop(&body.body) {
+        for local in &body.locals.locals {
+            if let l::Type::Adt(adt) = local.ty.get()
+                && records.enums.is_candidate(adt)
+                && !records.enums.checked_copy_layout(adt)?
+            {
+                return Err("move-only fieldless enum in loop-bearing source is refused".into());
+            }
+        }
         cfg::lower(&mut lower, &body.body, env, params)?;
     } else {
         lower.path(body.body.statements.iter().collect(), env, params, 0)?;
@@ -754,6 +762,15 @@ impl Lower<'_> {
             return Ok(());
         }
         let (value, ty) = self.rvalue(rvalue, env, out)?;
+        if !self.type_only {
+            match rvalue {
+                l::Rvalue::Use(operand, _) | l::Rvalue::UnaryOp(_, operand) => {
+                    self.consume_enum_moves(std::slice::from_ref(operand), env)?;
+                }
+                l::Rvalue::Aggregate(_, operands) => self.consume_enum_moves(operands, env)?,
+                _ => {}
+            }
+        }
         self.write_place(destination, value, ty, env, out)
     }
     fn write_place(
@@ -882,6 +899,22 @@ impl Lower<'_> {
     ) -> Result<(c::ValueId, c::Type)> {
         match o {
             l::Operand::Copy(p, _) | l::Operand::Move(p) => {
+                if let l::Type::Adt(adt) = p.ty.get()
+                    && self.records.enums.is_candidate(adt)
+                    && !self.records.enums.checked_copy_layout(adt)?
+                {
+                    match o {
+                        l::Operand::Copy(..) => {
+                            return Err("source Copy requires a fieldless enum Copy witness".into());
+                        }
+                        l::Operand::Move(_) if !matches!(p.kind, l::PlaceKind::Local(_)) => {
+                            return Err(
+                                "move-only fieldless enum requires a direct local operand".into()
+                            );
+                        }
+                        _ => {}
+                    }
+                }
                 if let l::Type::Adt(adt) = p.ty.get()
                     && self.records.is_optional(adt)
                 {
@@ -1307,6 +1340,23 @@ impl Lower<'_> {
         env.remove(&id);
         Ok(())
     }
+    fn consume_enum_moves(&self, operands: &[l::Operand], env: &mut Env) -> Result<()> {
+        for operand in operands {
+            if let l::Operand::Move(place) = operand
+                && let l::Type::Adt(adt) = place.ty.get()
+                && self.records.enums.is_candidate(adt)
+                && !self.records.enums.checked_copy_layout(adt)?
+            {
+                let l::PlaceKind::Local(id) = place.kind else {
+                    return Err("move-only fieldless enum requires a direct local operand".into());
+                };
+                if env.remove(&id).is_none() {
+                    return Err("move-only fieldless enum requires a live owned local".into());
+                }
+            }
+        }
+        Ok(())
+    }
     fn effect(
         &mut self,
         s: &l::Statement,
@@ -1340,6 +1390,7 @@ impl Lower<'_> {
                     return Ok(());
                 }
                 let (value, result) = self.call(call, env, out)?;
+                self.consume_enum_moves(&call.call.args, env)?;
                 self.write_place(&call.dest, value, result, env, out)?;
                 if self.storage_plan.is_some() {
                     for argument in &call.call.args {
