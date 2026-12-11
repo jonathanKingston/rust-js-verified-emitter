@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod cleanup;
 pub(crate) mod conditional_map;
 pub(crate) mod live_snapshot;
+pub(crate) mod live_view;
 pub(crate) mod observations;
 use cleanup::Drops;
 

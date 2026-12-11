@@ -1,7 +1,7 @@
 //! Bound private vector observations, direct append, and moves to one proven traversal.
 //! Dense input provenance and the traversal bound still belong to the caller.
 use super::*;
-use crate::scalar_core::{RecordContext, wire_drop::Releases};
+use crate::scalar_core::{RecordContext, fieldless_enums, optional_drops, wire_drop::Releases};
 use std::ptr;
 
 pub(crate) struct Observations<'source> {
@@ -263,6 +263,37 @@ impl<'body> Bound<'body> {
     }
 }
 
+pub(super) fn is_original_declaration(source: &l::Source, declaration: &l::Declaration) -> bool {
+    let mut candidates = source
+        .translated
+        .fun_decls
+        .iter()
+        .flatten()
+        .filter(|candidate| candidate.def_id == declaration.def_id);
+    candidates
+        .next()
+        .is_some_and(|original| ptr::eq(original, declaration))
+        && candidates.next().is_none()
+}
+
+/// Resolve exact library and cleanup authorities from this same source.
+pub(super) fn source_authorities(source: &l::Source) -> Result<RecordContext<'_>> {
+    let option = l::option_schema::identify(source)?;
+    Ok(RecordContext {
+        vectors: Intrinsics::identify(source)?,
+        owned_text: owned_text::Intrinsics::identify(source)?,
+        enums: fieldless_enums::Enums::identify(source),
+        option_drops: optional_drops::Intrinsics::identify(source, option)?,
+        option_declaration: source
+            .translated
+            .type_decls
+            .iter()
+            .flatten()
+            .find(|ty| Some(ty.def_id) == option),
+        ..RecordContext::default()
+    })
+}
+
 /// The shared source check discharges all original output releases. Target
 /// storage and the behavior of later observations belong to each caller.
 pub(super) fn checked_traversal_source(
@@ -319,12 +350,32 @@ fn checked_output_release(
     Ok(())
 }
 
+pub(super) fn checked_conditional_source(
+    source: &l::Source,
+    declaration: &l::Declaration,
+    records: &RecordContext<'_>,
+) -> Result<conditional_map::Conditional> {
+    let roles = conditional_map::check(
+        source,
+        declaration,
+        &records.vectors,
+        &records.owned_text,
+        &mut crate::scalar_core::fieldless_enums::Enums::identify(source),
+    )?;
+    let original = &declaration.body["Structured"];
+    let steps =
+        &original["body"]["statements"][roles.traversal.position]["kind"]["Loop"]["statements"];
+    let append = &steps[roles.selection_switch.position]["kind"]["Switch"]["branches"][0]["statements"]
+        [roles.append.position]["kind"]["Call"];
+    checked_output_release(source, records, original, append)?;
+    Ok(roles)
+}
+
 // A separate enrollment path keeps the unconditional snapshot inventory
 // and projected/wire overloads independent of this traversal.
 pub(crate) struct ConditionalObservation<'source> {
     original: &'source Value,
     pub(crate) roles: conditional_map::Conditional,
-    width: core_ir::PointerWidth,
 }
 
 pub(crate) struct ConditionalSites<'body> {
@@ -341,28 +392,15 @@ impl<'source> ConditionalObservation<'source> {
         declaration: &'source l::Declaration,
         records: &RecordContext<'source>,
     ) -> Result<Self> {
-        let roles = conditional_map::check(
-            source,
-            declaration,
-            &records.vectors,
-            &records.owned_text,
-            &mut crate::scalar_core::fieldless_enums::Enums::identify(source),
-        )?;
-        let original = &declaration.body["Structured"];
-        let steps =
-            &original["body"]["statements"][roles.traversal.position]["kind"]["Loop"]["statements"];
-        let append = &steps[roles.selection_switch.position]["kind"]["Switch"]["branches"][0]["statements"]
-            [roles.append.position]["kind"]["Call"];
-        checked_output_release(source, records, original, append)?;
+        let roles = checked_conditional_source(source, declaration, records)?;
         Ok(Self {
             original: &declaration.body,
             roles,
-            width: source.translated.pointer_width()?,
         })
     }
 
     pub(crate) fn pointer_width(&self) -> core_ir::PointerWidth {
-        self.width
+        self.roles.pointer_width
     }
 
     pub(crate) fn bind<'body>(
@@ -438,13 +476,17 @@ impl<'source> ConditionalObservation<'source> {
                 statement(root, roles.drop_moved)?,
                 statement(root, roles.drop_output)?,
             ],
-            input: Some((roles.premise.input_parameter, roles.premise.input_field)),
+            input: Some(roles.input),
             conditional: Some(ConditionalSites {
                 mention: statement(steps, roles.enum_mention)?,
                 switch,
                 clone_call,
                 clone_loan,
-                cases: roles.cases.clone(),
+                cases: roles
+                    .cases
+                    .iter()
+                    .map(|case| (case.tag, case.branch))
+                    .collect(),
             }),
             ..Bound::default()
         })

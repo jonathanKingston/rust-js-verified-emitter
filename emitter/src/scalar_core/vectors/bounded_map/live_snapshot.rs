@@ -3,11 +3,13 @@
 //! stable length, late field shape or bounded output is established here.
 #![allow(dead_code)] // Consumed only after external snapshot effects are integrated.
 
-use super::{Result, Witness, array, l, observations::checked_traversal_source};
-use crate::scalar_core::{
-    RecordContext, fieldless_enums, optional_drops, owned_text, readonly_host_leaf, vectors,
+use super::{
+    Result, Witness, array, l,
+    observations::{checked_traversal_source, is_original_declaration, source_authorities},
 };
+use crate::scalar_core::readonly_host_leaf;
 use serde_json::Value;
+#[cfg(test)]
 use std::ptr;
 
 pub(crate) struct LiveSnapshot<'source> {
@@ -29,36 +31,10 @@ pub(crate) fn certify<'source>(
     source: &'source l::Source,
     declaration: &'source l::Declaration,
 ) -> Result<LiveSnapshot<'source>> {
-    let mut candidates = source
-        .translated
-        .fun_decls
-        .iter()
-        .flatten()
-        .filter(|candidate| candidate.def_id == declaration.def_id);
-    if !candidates
-        .next()
-        .is_some_and(|original| ptr::eq(original, declaration))
-        || candidates.next().is_some()
-    {
+    if !is_original_declaration(source, declaration) {
         return Err("live snapshot requires its original unique LLBC declaration".into());
     }
-
-    // Resolve standard Vec, String, and cleanup authorities from the same
-    // source as the selected body. A caller cannot substitute another table.
-    let option = l::option_schema::identify(source)?;
-    let records = RecordContext {
-        vectors: vectors::Intrinsics::identify(source)?,
-        owned_text: owned_text::Intrinsics::identify(source)?,
-        enums: fieldless_enums::Enums::identify(source),
-        option_drops: optional_drops::Intrinsics::identify(source, option)?,
-        option_declaration: source
-            .translated
-            .type_decls
-            .iter()
-            .flatten()
-            .find(|ty| Some(ty.def_id) == option),
-        ..RecordContext::default()
-    };
+    let records = source_authorities(source)?;
     let roles = checked_traversal_source(source, declaration, &records)?;
     let original = &declaration.body["Structured"];
     let root = array(&original["body"]["statements"])?;
