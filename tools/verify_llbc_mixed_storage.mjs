@@ -6,8 +6,9 @@ import {pathToFileURL} from 'node:url';
 import {requireLeanRejection, requireProcessSuccess} from './lean_rejection.mjs';
 
 const [emitter, reference, source, native, stage, root = 'observe_and_update'] = process.argv.slice(2);
-assert(['observe_and_update', 'observe_owned', 'observe_release', 'observe_text_helper'].includes(root));
-const observesText = root === 'observe_text_helper';
+assert(['observe_and_update', 'observe_owned', 'observe_release', 'observe_text_helper', 'observe_vec_append'].includes(root));
+const observesText = root === 'observe_text_helper' || root === 'observe_vec_append';
+const observesAppend = root === 'observe_vec_append';
 const original = JSON.parse(readFileSync(source, 'utf8'));
 const hasTextHost = original.translated.fun_decls.some(declaration =>
     declaration?.item_meta.is_extern && declaration.item_meta.name.at(-1)?.Ident?.[0] === 'text_word');
@@ -107,7 +108,7 @@ const controls = [
         ({originals, receiver, choice}) => {
             originals.splice(originals.indexOf(choice), 0, {kind: {Borrowck: {FakeRead: receiver}}});
         }],
-    ['forged-shared-reservation', root === 'observe_release' ? 'borrow kind/access mismatch' : 'projected storage borrow requires writable access',
+    ['forged-shared-reservation', ['observe_release', 'observe_vec_append'].includes(root) ? 'borrow kind/access mismatch' : 'projected storage borrow requires writable access',
         ({borrow}) => { borrow.kind = 'Shared'; }],
     ['kill-owner-during-reservation', 'two-phase borrow died before call',
         ({originals, call, receiver}) => {
@@ -137,7 +138,7 @@ if (root === 'observe_owned') {
             }],
     );
 }
-if (root === 'observe_release') {
+if (root === 'observe_release' || observesAppend) {
     function ownerCleanup({call, receiver}) {
         const block = call.kind.Call.on_unwind.statements;
         const local = receiver.kind.Local;
@@ -161,7 +162,7 @@ if (root === 'observe_release') {
 if (observesText) {
     const describe = docName => original.translated.fun_decls.find(f =>
         f?.item_meta.name.at(-1)?.Ident?.[0] === docName);
-    const target = describe('load_word').def_id;
+    const target = describe(observesAppend ? 'prepare_append' : 'load_word').def_id;
     controls.push(
         ['wrong-text-call-region', 'storage call region instantiation mismatch', ({originals}) => {
             const helper = originals.find(statement =>

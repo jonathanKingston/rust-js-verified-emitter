@@ -1,7 +1,7 @@
 //! Structural plans and a narrower admission policy for private record loans.
 //! The public analyze API alone never authorizes executable lowering.
 //! Region identities are retained, never interpreted as a lifetime certificate.
-use crate::llbc as l;
+use crate::{llbc as l, scalar_core::vectors::projected_push};
 mod owner_liveness;
 mod reservation;
 pub(crate) mod split;
@@ -65,6 +65,15 @@ pub struct FunctionPlan {
     pub callees: BTreeSet<l::Id>,
     pub(crate) unwind_owners: BTreeMap<usize, UnwindOwner>,
     pub(crate) drop_owners: BTreeMap<usize, UnwindOwner>,
+    pub(crate) vector_appends: Vec<VectorAppendSite>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct VectorAppendSite {
+    pub(crate) reservation: usize,
+    pub(crate) call: usize,
+    pub(crate) loan: l::Id,
+    pub(crate) owner: l::Id,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -456,6 +465,7 @@ fn analyze_impl(
             callees: BTreeSet::new(),
             unwind_owners: BTreeMap::new(),
             drop_owners: BTreeMap::new(),
+            vector_appends: vec![],
         };
         if body
             .body
@@ -468,7 +478,12 @@ fn analyze_impl(
         {
             crate::scalar_core::lower(d).map_err(|e| format!("scalar dependency: {e}"))?;
         } else {
-            inspect(&scope, &layouts, &decls, &mut plan, disjoint)?;
+            let appends = if let Some(vectors) = scope.field_types.vectors {
+                projected_push::Catalog::build(source, d, vectors)?
+            } else {
+                projected_push::Catalog::default()
+            };
+            inspect(&scope, &layouts, &decls, &mut plan, disjoint, &appends)?;
         }
         queue.extend(plan.callees.iter().copied());
         plans.push(plan);
@@ -533,6 +548,7 @@ fn inspect(
     decls: &BTreeMap<l::Id, &l::Declaration>,
     plan: &mut FunctionPlan,
     disjoint: bool,
+    appends: &projected_push::Catalog,
 ) -> Result<()> {
     let locals = &scope.locals;
     let mut initialized = scope.inputs.clone();
@@ -542,6 +558,49 @@ fn inspect(
     for (position, s) in (scope.offset..).zip(scope.statements) {
         if returned {
             return Err("statement after return".into());
+        }
+        if let Some(site) = appends.at_reservation(position) {
+            if pending.is_some()
+                || !initialized.contains(&site.owner)
+                || initialized.contains(&site.loan)
+                || locals.get(&site.owner) != Some(&Shape::Record(site.owner_type))
+                || !matches!(locals.get(&site.loan), Some(Shape::VectorReference {
+                    access: Access::Writable, element, ..
+                }) if layouts.get(&site.owner_type).and_then(|fields| fields.get(site.field))
+                    == Some(&Shape::Vector(element.clone())))
+            {
+                return Err(
+                    "projected Vec reservation requires a live private owner and fresh loan".into(),
+                );
+            }
+            plan.storage_locals.insert(site.owner);
+            plan.vector_appends.push(VectorAppendSite {
+                reservation: position,
+                call: site.call.position,
+                loan: site.loan,
+                owner: site.owner,
+            });
+            initialized.insert(site.loan);
+            continue;
+        }
+        if let Some(site) = appends.at_call(position) {
+            let element = place(&site.element, scope, layouts)?;
+            let destination = place(&site.destination, scope, layouts)?;
+            if pending.is_some()
+                || !initialized.contains(&site.owner)
+                || !initialized.remove(&site.loan)
+                || !initialized.remove(&element.local)
+                || plan.storage_locals.contains(&element.local)
+                || !initialized.insert(destination.local)
+                || !matches!(layouts[&site.owner_type].get(site.field),
+                    Some(Shape::Vector(expected)) if **expected == element.shape)
+                || destination.shape != Shape::Unit
+            {
+                return Err(
+                    "projected Vec activation requires a live loan and fresh moved element".into(),
+                );
+            }
+            continue;
         }
         match &s.kind {
             l::StatementKind::StorageLive(id) => {

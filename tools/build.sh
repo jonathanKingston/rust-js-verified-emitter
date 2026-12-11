@@ -54,6 +54,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/CoreVectorEmpty.lean
     lean -DwarningAsError=true --root=proof proof/CoreVectorLength.lean
     lean -DwarningAsError=true --root=proof proof/CoreVectorAppend.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcProjectedVectorAppend.lean
     lean -DwarningAsError=true --root=proof proof/CoreFieldlessEnum.lean
     lean -DwarningAsError=true --root=proof proof/CoreMovedVector.lean
     lean -DwarningAsError=true --root=proof proof/CoreOwnedReturn.lean
@@ -246,6 +247,9 @@ time (
     node tools/verify_llbc_mixed_storage.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/examples/mixed-storage-reference" "$staged/mixed-storage.llbc" \
         "$staged/mixed-storage-native" "$staged" observe_text_helper
+    node tools/verify_llbc_mixed_storage.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/examples/mixed-storage-reference" "$staged/mixed-storage.llbc" \
+        "$staged/mixed-storage-native" "$staged" observe_vec_append
     cp tools/wire_target_companion.mjs "$staged/wire-target-companion.mjs"
     wire_specifier=$(node -p 'require("node:url").pathToFileURL(process.argv[1]).href' "$staged/wire-target-companion.mjs")
     for route in forward dispatcher; do
@@ -326,6 +330,20 @@ time (
     LLBC_APP_DROP_ACTUAL="$staged/todo-dom.llbc" LLBC_APP_DROP_FIXTURE="$app_drop_fixture" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
             --lib scalar_core::wire_drop::app_fixture:: -- --ignored
+    append_fixture="$staged/projected-append-fixture"
+    mkdir "$append_fixture"
+    for profile in host wasm32; do
+        append_target=()
+        if [[ "$profile" == wasm32 ]]; then
+            append_target+=(--target=wasm32-unknown-unknown)
+        fi
+        "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$append_fixture/$profile.llbc" \
+            -- --crate-name=projected_vec_push_fixture --crate-type=lib --edition=2024 \
+            -C overflow-checks=on "${append_target[@]}" tools/llbc_projected_vec_push_fixture.rs
+    done
+    LLBC_PROJECTED_PUSH_FIXTURE="$append_fixture" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib scalar_core::vectors::projected_push::tests::fresh_charon_projected_push_source_guards -- --ignored
     "$emitter" "$staged/todo-dom.llbc" "$staged/todo-dom.mjs" "$staged/dom-bindings.json"
     python3 tools/test_dom_signature.py "$emitter" "$staged/todo-dom.llbc" \
         "$staged/dom-bindings.json" "$staged/dom-idl-signatures.json"

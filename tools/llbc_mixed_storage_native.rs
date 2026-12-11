@@ -25,6 +25,7 @@ fn main() {
         Some("observe_owned") => fixture::observe_owned,
         Some("observe_release") => fixture::observe_release,
         Some("observe_text_helper") => fixture::observe_text_helper,
+        Some("observe_vec_append") => fixture::observe_vec_append,
         _ => fixture::observe_and_update,
     };
     match std::panic::catch_unwind(|| run(delta)) {
