@@ -126,7 +126,7 @@ fn checked_nominal(
     Ok(())
 }
 
-fn check_source(witness: &Witness, source: &l::Source) -> Result<(), String> {
+fn check_source(witness: &Witness, source: &l::Source) -> Result<l::Id, String> {
     let Shape::Record { nominal: app, .. } = &witness.app else {
         return Err(SOURCE.into());
     };
@@ -257,10 +257,10 @@ fn check_source(witness: &Witness, source: &l::Source) -> Result<(), String> {
             }
         }
     }
-    Ok(())
+    Ok(root.def_id)
 }
 
-pub struct CheckedDispatch(Witness);
+pub struct CheckedDispatch(Witness, l::Id);
 
 /// Check exact functional source evidence and independently verify the Rust
 /// prefix and arm identities. Inline positions alone never authorize effects.
@@ -281,8 +281,8 @@ pub fn prepare_dispatch(
     }
     let source: l::Source =
         serde_json::from_slice(input.llbc).map_err(|error| error.to_string())?;
-    check_source(&witness, &source)?;
-    Ok(CheckedDispatch(witness))
+    let root = check_source(&witness, &source)?;
+    Ok(CheckedDispatch(witness, root))
 }
 
 /// Produced by separately checking the live arm for this entire source role.
@@ -298,6 +298,19 @@ impl CheckedDispatch {
     }
     pub fn arms(&self) -> &[Arm] {
         &self.0.arms
+    }
+
+    pub(crate) fn source_id(
+        &self,
+        files: crate::aeneas_drain::SourceFiles<'_>,
+    ) -> Result<l::Id, String> {
+        if !self.0.artifacts.lean.matches(files.lean)
+            || !self.0.artifacts.lean_object.matches(files.lean_object)
+            || !self.0.artifacts.llbc.matches(files.llbc)
+        {
+            return Err("Aeneas dispatch and Change require the same source artifacts".into());
+        }
+        Ok(self.1)
     }
 
     /// Enroll the checked public dispatcher alongside the caller's private
@@ -341,15 +354,10 @@ impl CheckedDispatch {
         Ok(root)
     }
 
-    /// Assemble only the pure selection CFG. The caller supplies checked live
-    /// bodies and explicitly registers the resulting public root separately.
-    pub fn lower(
+    pub(crate) fn resolve_layouts(
         &self,
         layouts: &LayoutTables<'_>,
-        functions: &[c::Function],
-        root: c::FunctionId,
-        linked: &[BoundArm<'_>],
-    ) -> Result<c::Function, String> {
+    ) -> Result<(c::RecordId, c::RecordId), String> {
         let resolve = |shape: &Shape| {
             let Shape::Record { nominal, .. } = shape else {
                 return Err(SOURCE);
@@ -374,8 +382,19 @@ impl CheckedDispatch {
             }
             Ok(id)
         };
-        let app = resolve(&self.0.app)?;
-        let event = resolve(&self.0.event)?;
+        Ok((resolve(&self.0.app)?, resolve(&self.0.event)?))
+    }
+
+    /// Assemble only the pure selection CFG. The caller supplies checked live
+    /// bodies and explicitly registers the resulting public root separately.
+    pub fn lower(
+        &self,
+        layouts: &LayoutTables<'_>,
+        functions: &[c::Function],
+        root: c::FunctionId,
+        linked: &[BoundArm<'_>],
+    ) -> Result<c::Function, String> {
+        let (app, event) = self.resolve_layouts(layouts)?;
         let input = c::Type::External(c::ExternalType::Record {
             record: app,
             access: c::RecordAccess::ReadWrite,

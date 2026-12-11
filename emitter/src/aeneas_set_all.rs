@@ -143,7 +143,7 @@ fn check_record(
         })
 }
 
-pub struct CheckedSetAll(Witness);
+pub struct CheckedSetAll(Witness, l::Id);
 
 /// Join the first-order functional proof with the exact checked Rust write
 /// schedule. The supplemental source check supplies the public timing of the
@@ -216,12 +216,25 @@ pub fn prepare_set_all(
             "the checked Rust traversal differs from the Aeneas field and type roles".into(),
         );
     }
-    Ok(CheckedSetAll(witness))
+    Ok(CheckedSetAll(witness, id))
 }
 
 impl CheckedSetAll {
     pub fn declaration(&self) -> &str {
         &self.0.declaration
+    }
+
+    pub(crate) fn source_id(
+        &self,
+        files: crate::aeneas_drain::SourceFiles<'_>,
+    ) -> Result<l::Id, String> {
+        if !self.0.artifacts.lean.matches(files.lean)
+            || !self.0.artifacts.lean_object.matches(files.lean_object)
+            || !self.0.artifacts.llbc.matches(files.llbc)
+        {
+            return Err("Aeneas Set All and Change require the same source artifacts".into());
+        }
+        Ok(self.1)
     }
 
     /// Lower a private live helper in the caller's checked App registry.
