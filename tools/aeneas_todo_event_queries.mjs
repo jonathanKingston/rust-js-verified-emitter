@@ -193,4 +193,5 @@ report.outputs = Object.fromEntries([
 ].map(name => [name, sha(join(out, name))]));
 report.complete = true;
 write('report.json', report);
-console.log('Checked the original DoubleClick source order, eight native/legacy query traces and seven legacy event traces.');
+const { queries, doubleClick } = report.replay;
+console.log(`Checked original DoubleClick source order, ${queries.length} native/legacy query traces and ${Object.keys(doubleClick).length} legacy event traces.`);

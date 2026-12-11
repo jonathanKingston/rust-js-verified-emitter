@@ -70,12 +70,18 @@ export function replay(host, legacy, nativeText) {
   assert.deepEqual(queries, native);
 
   const doubleClick = {};
-  for (const mode of ['miss', 'missing-row', 'zero-id', 'max-id', 'target-error', 'id-error', 'setter-error']) {
+  for (const mode of [
+    'miss', 'missing-row', 'zero-id', 'max-id', 'target-error', 'id-error', 'setter-error',
+    'label-mutates-then-throws', 'label-mutates-then-matches',
+  ]) {
     const marker = new Error(mode);
     const trace = [];
     const original = {value: 17};
     let editing = original;
-    const model = {tasks: [], filter: 0, next_id: 1};
+    const originalModel = {tasks: [], filter: 0, next_id: 1};
+    const replacementModel = {tasks: [], filter: 0, next_id: 2};
+    const hostEditing = {value: 29};
+    let model = originalModel;
     globalThis.document = {
       querySelector() {
         trace.push('render');
@@ -86,7 +92,15 @@ export function replay(host, legacy, nativeText) {
     class Node {
       closest(value) {
         trace.push(value);
-        if (value === label) return mode === 'miss' ? null : this;
+        if (value === label) {
+          if (mode === 'label-mutates-then-throws' || mode === 'label-mutates-then-matches') {
+            trace.push('host updates app');
+            model = replacementModel;
+            editing = hostEditing;
+            if (mode === 'label-mutates-then-throws') throw marker;
+          }
+          return mode === 'miss' ? null : this;
+        }
         assert.equal(value, row);
         if (mode === 'target-error') throw marker;
         return mode === 'missing-row' ? null : this;
@@ -99,7 +113,10 @@ export function replay(host, legacy, nativeText) {
       }
     }
     const app = {
-      get model() { trace.push('model'); return model; },
+      get model() {
+        trace.push(model === replacementModel ? 'replacement model' : 'model');
+        return model;
+      },
       listeners: [],
       get editing() { trace.push('editing'); return editing; },
       set editing(value) {
@@ -127,13 +144,18 @@ export function replay(host, legacy, nativeText) {
       'target-error': select,
       'id-error': idRead,
       'setter-error': [...idRead, 'write'],
+      'label-mutates-then-throws': [...observe, 'host updates app'],
+      'label-mutates-then-matches': [...observe, 'host updates app', row, 'id',
+        'write', 'replacement model', 'editing', 'render'],
     };
     assert.deepEqual(trace, expected[mode], mode);
-    assert.equal(editing === original ? 'original' : editing?.value ?? null, {
+    const value = editing === original ? 'original' : editing?.value ?? null;
+    assert.equal(value, {
       miss: 'original', 'missing-row': null, 'zero-id': null, 'max-id': max,
       'target-error': 'original', 'id-error': 'original', 'setter-error': 'original',
+      'label-mutates-then-throws': 29, 'label-mutates-then-matches': max,
     }[mode]);
-    doubleClick[mode] = {trace, editing: editing === original ? 'original' : editing?.value ?? null};
+    doubleClick[mode] = {trace, editing: value};
   }
   return {queries, doubleClick};
 }
