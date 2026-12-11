@@ -25,6 +25,11 @@ is monomorphic and every call names a concrete function.
   methods, methods with their own type parameters, associated functions without
   `self`, and supertrait methods (`ParentClause`, resolved through the impl's
   implied trait references).
+- **Generic structs.** After functions are instantiated, every reference to a
+  local generic struct in an emitted signature or body is replaced by a
+  monomorphic copy of the struct, one per argument list, with its field types
+  substituted. The copies keep the struct's name and fields, so JS records and
+  declarations are unchanged in shape.
 - **Shared borrows of records.** `&self` receivers need `&record` and `&*reference`
   reborrows. These pass the JS object. The accepted record fields have no interior
   mutability, so no write can be observed through the borrow.
@@ -37,7 +42,11 @@ is monomorphic and every call names a concrete function.
 
 - Private generic functions over the existing value types (`u32`, `i32`, `f64`,
   `bool`, records), with trait bounds from local traits.
-- Local traits and impls as listed above, called through bounds or directly.
+- Local traits and impls as listed above, called through bounds or directly,
+  including generic impls such as `impl<T: Size + Copy> Shape for Tile<T>` and
+  local traits implemented for primitive types.
+- Generic structs whose substituted fields are accepted record field types,
+  including as public results.
 
 ## Refused, with a compiler error
 
@@ -47,7 +56,9 @@ is monomorphic and every call names a concrete function.
 - `dyn Trait`: `dyn Trait is outside the subset` (planned: vtables as JS objects).
 - A trait call that does not resolve to a source impl, such as a built-in or
   standard-library impl, inside an instance.
-- Generic structs and enums are still refused by record admission.
+- Generic enums, and generic structs whose substituted fields are not accepted
+  record field types (for example a nested record), are refused by record
+  admission as before.
 
 ## Checks
 

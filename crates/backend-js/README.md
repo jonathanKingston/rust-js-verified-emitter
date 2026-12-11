@@ -284,6 +284,7 @@ order, captured child identity and absent `value`. A test-only producer companio
 calls the unchanged checked producer before exposing the alias hook; all module,
 companion and generated authority-table bytes are recorded. This is not a full
 Snapshot codec, Rust/LLBC admission, restore implementation or TodoMVC milestone.
+
 ## Private immutable arrays (prepared backend stage)
 
 The general lowering path also accepts flat `Core::Array { element, length }`

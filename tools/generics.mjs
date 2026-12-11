@@ -25,6 +25,10 @@ for (const side of unsigned) {
   for (const times of small) cases.push(["repeated", side, times]);
 }
 cases.push(["repeated", 1, 2000]);
+for (const left of unsigned) for (const right of [0, 0xffffffff]) cases.push(["swapped_left", left, right]);
+for (const left of [true, false]) for (const right of [true, false]) cases.push(["swapped_flag", left, right]);
+for (const left of ints) for (const right of ints) cases.push(["make_pair", left, right]);
+for (const value of unsigned) for (const flag of [true, false]) cases.push(["tiles", value, flag]);
 
 const lines = cases.map(case_ => case_.map(String).join(" "));
 const expected = execFileSync(native, { encoding: "utf8", input: lines.join("\n") + "\n" })
@@ -34,13 +38,15 @@ for (const [index, [name, ...args]] of cases.entries()) {
   if (expected[index] === "panic") {
     assert.throws(() => js[name](...args), /^Error: Rust panic$/, lines[index]);
   } else {
-    assert.equal(String(js[name](...args)), expected[index], lines[index]);
+    const got = js[name](...args);
+    assert.equal(name === "make_pair" ? `${got.left},${got.right}` : String(got), expected[index], lines[index]);
   }
 }
 
 // Instances are private: only the monomorphic wrappers are exported.
-assert.deepEqual(Object.keys(js).sort(), ["chosen_total", "mixed", "pick_bool", "pick_i32",
-  "pick_u32", "rect_total", "repeated", "scores", "sides_total", "square_total"]);
+assert.deepEqual(Object.keys(js).sort(), ["chosen_total", "make_pair", "mixed", "pick_bool",
+  "pick_i32", "pick_u32", "rect_total", "repeated", "scores", "sides_total", "square_total",
+  "swapped_flag", "swapped_left", "tiles"]);
 assert.throws(() => js.pick_u32(1, 0, 0), TypeError);
 assert.throws(() => js.pick_i32(true, 0.5, 0), RangeError);
 // One instance per (function, arguments): pick is reached at u32 (twice), bool and i32.
