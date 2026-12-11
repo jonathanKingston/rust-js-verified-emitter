@@ -118,6 +118,17 @@ pub enum ExternalEffect {
     LengthPositive {
         element: RecordId,
     },
+    /// Evaluate the ordinary comparison of a full-width index and the
+    /// readonly capture's currently observed length.
+    IndexBelowLength {
+        element: RecordId,
+    },
+    /// Observe this capture's current length, check the original usize, then
+    /// read one element identity with the same access as the captured vector.
+    IndexRecord {
+        element: RecordId,
+        access: RecordAccess,
+    },
     /// Check zero against a writable capture's fresh length, then remove in place.
     RemoveFirst {
         element: RecordId,
@@ -410,6 +421,14 @@ impl ExternalAbi {
                 ExternalEffect::LengthPositive { element } => {
                     (vec![vector(element, readonly)], Type::Bool)
                 }
+                ExternalEffect::IndexBelowLength { element } => (
+                    vec![vector(element, readonly), Type::UInt(UInt::Usize)],
+                    Type::Bool,
+                ),
+                ExternalEffect::IndexRecord { element, access } => (
+                    vec![vector(element, access), Type::UInt(UInt::Usize)],
+                    record(element, access),
+                ),
                 ExternalEffect::RemoveFirst { element } => {
                     (vec![vector(element, writable)], record(element, readonly))
                 }

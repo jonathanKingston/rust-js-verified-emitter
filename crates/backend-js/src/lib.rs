@@ -499,9 +499,22 @@ fn scalar_into(
             }
         }
         for (instruction_index, i) in block.instructions.iter().enumerate() {
-            if let Operation::VectorIndex { vector, index }
-            | Operation::WireVectorIndex { vector, index } = i.operation
-            {
+            let checked_index = match &i.operation {
+                Operation::VectorIndex { vector, index }
+                | Operation::WireVectorIndex { vector, index } => Some((*vector, *index)),
+                Operation::HostCall {
+                    capability,
+                    arguments,
+                } if matches!(
+                    host_symbols.entries.get(&capability.0),
+                    Some(host_imports::Target::ExternalIndexRecord)
+                ) =>
+                {
+                    Some((arguments[0], arguments[1]))
+                }
+                _ => None,
+            };
+            if let Some((vector, index)) = checked_index {
                 let result = m.symbol("value")?;
                 body.push(Stmt::checked_array_read(
                     &result,
@@ -616,6 +629,11 @@ fn scalar_into(
                         Expr::number(0)?,
                         Expr::schema_field_read(&vars[&arguments[0]], length),
                     ),
+                    host_imports::Target::ExternalIndexBelowLength(length) => Expr::binary(
+                        Binary::Less,
+                        Expr::local(&vars[&arguments[1]]),
+                        Expr::schema_field_read(&vars[&arguments[0]], length),
+                    ),
                     host_imports::Target::ExternalCheckedField { field, host } => Expr::call(
                         Expr::local(host),
                         vec![Expr::schema_field_read(&vars[&arguments[0]], field)],
@@ -695,8 +713,11 @@ fn scalar_into(
                         )));
                         Expr::unit()
                     }
-                    host_imports::Target::ExternalRemoveFirst => {
-                        unreachable!("external removal emits an ordered statement sequence")
+                    host_imports::Target::ExternalRemoveFirst
+                    | host_imports::Target::ExternalIndexRecord => {
+                        unreachable!(
+                            "checked external indexing emits an ordered statement sequence"
+                        )
                     }
                 },
                 Operation::EnumConstruct { discriminant, .. } => {

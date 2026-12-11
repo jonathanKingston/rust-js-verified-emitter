@@ -52,6 +52,8 @@ pub(crate) enum Target {
     OwnedRecordImport(Symbol),
     Field(SchemaField),
     ExternalLengthPositive(SchemaField),
+    ExternalIndexBelowLength(SchemaField),
+    ExternalIndexRecord,
     ExternalRemoveFirst,
     ExternalU32Equal,
     ExternalOptionalIsNull,
@@ -268,6 +270,10 @@ pub(crate) fn bind(
                 ExternalEffect::LengthPositive { .. } => {
                     Target::ExternalLengthPositive(module.admit_schema_field("length"))
                 }
+                ExternalEffect::IndexBelowLength { .. } => {
+                    Target::ExternalIndexBelowLength(module.admit_schema_field("length"))
+                }
+                ExternalEffect::IndexRecord { .. } => Target::ExternalIndexRecord,
                 ExternalEffect::RemoveFirst { .. } => Target::ExternalRemoveFirst,
                 ExternalEffect::CallU32Field {
                     record,
