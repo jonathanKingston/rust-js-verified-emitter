@@ -1,8 +1,8 @@
 //! Target mapping for Core calls to already checked ESM exports.
 use crate::LoweringError;
 use core_ir::{
-    CompilationUnit, HostCapability, HostCapabilityId, Operation, OptionPayload, Type, UInt,
-    VectorElement,
+    Comparison, CompilationUnit, ExternalAbi, ExternalEffect, HostCapability, HostCapabilityId,
+    Operation, OptionPayload, Type, UInt, VectorElement,
 };
 use js_tooling::{ModuleBuilder, SchemaField, Symbol};
 use std::collections::{BTreeMap, BTreeSet};
@@ -51,11 +51,28 @@ pub(crate) enum Target {
     Import(Symbol),
     OwnedRecordImport(Symbol),
     Field(SchemaField),
+    ExternalShareRecord,
+    ExternalLengthPositive(SchemaField),
+    ExternalIndexBelowLength(SchemaField),
+    ExternalIndexRecord,
+    ExternalRemove { first: bool },
+    ExternalStrictEqual,
+    ExternalCompareObserved(Comparison),
+    ExternalTruthy,
+    ExternalOptionalIsNull,
+    ExternalU32CheckedAdd,
+    ExternalU32Write(SchemaField),
+    ExternalDataWrite { field: SchemaField, optional: bool },
+    ExternalAppendRecord(Vec<String>),
+    ExternalEmptyDetachedVector,
+    ExternalCheckedRecord { fields: Vec<String>, host: Symbol },
+    ExternalCheckedField { field: SchemaField, host: Symbol },
 }
 
 pub(crate) struct Targets {
     pub entries: BTreeMap<usize, Target>,
     pub wire: bool,
+    pub external: bool,
 }
 
 /// The checked export enforces its own contract. A `?T` contract has the
@@ -111,6 +128,7 @@ pub(crate) fn bind(
     imports: &[HostImport<'_>],
     owned_imports: &[CheckedOwnedRecordImport<'_>],
     wire: Option<CheckedWireTargets<'_>>,
+    external: Option<&ExternalAbi>,
 ) -> Result<Targets, LoweringError> {
     let declared = unit.host_capabilities();
     let mut mappings = BTreeMap::new();
@@ -120,7 +138,7 @@ pub(crate) fn bind(
             return Err(LoweringError::InvalidHostImport(id));
         }
     }
-    let used: BTreeSet<_> = unit
+    let mut used: BTreeSet<_> = unit
         .functions()
         .iter()
         .flat_map(|function| &function.ir().blocks)
@@ -130,6 +148,17 @@ pub(crate) fn bind(
             _ => None,
         })
         .collect();
+    if let Some(external) = external {
+        for entry in &external.capabilities {
+            if used.contains(&entry.id.0)
+                && let ExternalEffect::CallU32Field { checked_host, .. }
+                | ExternalEffect::CallDetachedRecord { checked_host, .. }
+                | ExternalEffect::CallObservedPrimitive { checked_host } = entry.effect
+            {
+                used.insert(checked_host.0);
+            }
+        }
+    }
     let mut symbols = BTreeMap::new();
     for &index in &used {
         let Some(import) = mappings.get(&index) else {
@@ -215,8 +244,109 @@ pub(crate) fn bind(
             symbols.insert(id.0, Target::Field(module.admit_schema_field(&field.name)));
         }
     }
+    if let Some(external) = external {
+        for entry in &external.capabilities {
+            let id = entry.id;
+            if !assigned.insert(id.0) {
+                return Err(LoweringError::InvalidHostImport(id));
+            }
+            if !used.contains(&id.0) {
+                continue;
+            }
+            let target = match entry.effect {
+                ExternalEffect::CaptureVector { record, field, .. }
+                | ExternalEffect::CaptureRecord { record, field, .. }
+                | ExternalEffect::ReadU32Field { record, field, .. }
+                | ExternalEffect::ReadDataField { record, field, .. }
+                | ExternalEffect::ReadOptionalU32Field { record, field, .. } => Target::Field(
+                    module.admit_schema_field(&unit.records()[record.0].fields[field].name),
+                ),
+                ExternalEffect::ShareRecord { .. } => Target::ExternalShareRecord,
+                ExternalEffect::IsNullOptionalU32 { .. } => Target::ExternalOptionalIsNull,
+                ExternalEffect::ReadOptionalU32Payload { .. } => {
+                    Target::Field(module.admit_schema_field("value"))
+                }
+                ExternalEffect::EqualsU32 { .. }
+                | ExternalEffect::EqualsBool { .. }
+                | ExternalEffect::MatchesEnum { .. } => Target::ExternalStrictEqual,
+                ExternalEffect::CompareObservedU32 { op } => Target::ExternalCompareObserved(op),
+                ExternalEffect::TruthyBool { .. } => Target::ExternalTruthy,
+                ExternalEffect::CheckedAddU32 { .. } => Target::ExternalU32CheckedAdd,
+                ExternalEffect::WriteU32Field { record, field } => Target::ExternalU32Write(
+                    module.admit_schema_field(&unit.records()[record.0].fields[field].name),
+                ),
+                ExternalEffect::WriteDataField { record, field } => {
+                    let field = &unit.records()[record.0].fields[field];
+                    Target::ExternalDataWrite {
+                        field: module.admit_schema_field(&field.name),
+                        optional: field.ty
+                            == Type::Option(core_ir::OptionPayload::UInt(core_ir::UInt::U32)),
+                    }
+                }
+                ExternalEffect::AppendRecord { element } => Target::ExternalAppendRecord(
+                    unit.records()[element.0]
+                        .fields
+                        .iter()
+                        .map(|field| field.name.clone())
+                        .collect(),
+                ),
+                ExternalEffect::EmptyDetachedVector { .. } => Target::ExternalEmptyDetachedVector,
+                ExternalEffect::CallDetachedRecord {
+                    record,
+                    checked_host,
+                } => {
+                    let Some(Target::OwnedRecordImport(host)) = symbols.get(&checked_host.0) else {
+                        return Err(LoweringError::InvalidHostImport(checked_host));
+                    };
+                    Target::ExternalCheckedRecord {
+                        fields: unit.records()[record.0]
+                            .fields
+                            .iter()
+                            .map(|field| field.name.clone())
+                            .collect(),
+                        host: host.clone(),
+                    }
+                }
+                ExternalEffect::LengthPositive { .. } => {
+                    Target::ExternalLengthPositive(module.admit_schema_field("length"))
+                }
+                ExternalEffect::IndexBelowLength { .. }
+                | ExternalEffect::IndexU32BelowLength { .. }
+                | ExternalEffect::DetachedU32BelowLength { .. } => {
+                    Target::ExternalIndexBelowLength(module.admit_schema_field("length"))
+                }
+                ExternalEffect::IndexRecord { .. }
+                | ExternalEffect::IndexU32Record { .. }
+                | ExternalEffect::DetachedU32Record { .. } => Target::ExternalIndexRecord,
+                ExternalEffect::RemoveFirst { .. } => Target::ExternalRemove { first: true },
+                ExternalEffect::RemoveU32At { .. } => Target::ExternalRemove { first: false },
+                ExternalEffect::CallObservedPrimitive { checked_host } => {
+                    let Some(Target::Import(host)) = symbols.get(&checked_host.0) else {
+                        return Err(LoweringError::InvalidHostImport(checked_host));
+                    };
+                    Target::Import(host.clone())
+                }
+                ExternalEffect::CallU32Field {
+                    record,
+                    field,
+                    checked_host,
+                } => {
+                    let Some(Target::Import(host)) = symbols.get(&checked_host.0) else {
+                        return Err(LoweringError::InvalidHostImport(checked_host));
+                    };
+                    Target::ExternalCheckedField {
+                        field: module
+                            .admit_schema_field(&unit.records()[record.0].fields[field].name),
+                        host: host.clone(),
+                    }
+                }
+            };
+            symbols.insert(id.0, target);
+        }
+    }
     Ok(Targets {
         entries: symbols,
         wire: wire_enabled,
+        external: external.is_some(),
     })
 }

@@ -1,4 +1,5 @@
 //! Closed LLBC dependency discovery; the legacy single-function CLI stays separate.
+mod external;
 mod private_vector_domain;
 mod record_traits;
 #[cfg(test)]
@@ -90,6 +91,72 @@ pub(crate) fn lower_hosted(
     witnesses: &[ResolvedCapability],
     wire: bool,
 ) -> Result<(Program, Vec<c::HostCapability>, HostTargets)> {
+    lower_configured(
+        source,
+        roots,
+        profile,
+        witnesses,
+        wire,
+        None,
+        PrivateDependencies::default(),
+    )
+    .map(LoweredLlbc::into_artifacts)
+}
+
+pub(crate) fn lower_hosted_external(
+    source: &l::Source,
+    roots: &[String],
+    profile: c::PointerWidth,
+    witnesses: &[ResolvedCapability],
+    exported: &BTreeSet<usize>,
+) -> Result<(Program, Vec<c::HostCapability>, HostTargets)> {
+    lower_configured(
+        source,
+        roots,
+        profile,
+        witnesses,
+        true,
+        Some(exported),
+        PrivateDependencies::default(),
+    )
+    .map(LoweredLlbc::into_artifacts)
+}
+
+#[derive(Default)]
+struct PrivateDependencies<'a> {
+    callees: &'a [l::Id],
+    hosts: &'a [l::Id],
+}
+
+struct LoweredLlbc<'source> {
+    functions: Vec<c::Function>,
+    records: RecordContext<'source>,
+    // Private closures link using declaration identity before final assembly.
+    calls: BTreeMap<l::Id, CallSignature>,
+    capabilities: Vec<c::HostCapability>,
+    targets: HostTargets,
+}
+
+impl LoweredLlbc<'_> {
+    fn into_artifacts(self) -> (Program, Vec<c::HostCapability>, HostTargets) {
+        let program = Program {
+            functions: self.functions,
+            records: self.records.layouts,
+            enums: self.records.enums.layouts,
+        };
+        (program, self.capabilities, self.targets)
+    }
+}
+
+fn lower_configured<'source>(
+    source: &'source l::Source,
+    roots: &[String],
+    profile: c::PointerWidth,
+    witnesses: &[ResolvedCapability],
+    wire: bool,
+    external_roots: Option<&BTreeSet<usize>>,
+    private: PrivateDependencies<'_>,
+) -> Result<LoweredLlbc<'source>> {
     let mut declarations = BTreeMap::new();
     for declaration in source.translated.fun_decls.iter().flatten() {
         if declarations
@@ -190,6 +257,61 @@ pub(crate) fn lower_hosted(
         }
         order.push(matches[0].def_id);
     }
+    let mut external = BTreeMap::new();
+    let mut events = BTreeMap::new();
+    if let Some(exported) = external_roots {
+        for &index in exported {
+            let id = order
+                .get(index)
+                .ok_or("export must refer to a selected root")?;
+            let declaration = declarations[id];
+            let signature: l::Signature = serde_json::from_value(declaration.signature.clone())
+                .map_err(|error| error.to_string())?;
+            if signature.inputs.iter().any(|input| {
+                matches!(input.get(), l::Type::Ref(_, inner, l::Mutability::Mut)
+                    if matches!(inner.get(), l::Type::Adt(adt) if adt.builtin.is_none()))
+            }) {
+                if matches!(
+                    signature.inputs.as_slice(),
+                    [_, code, handle] if ty(code.get()) == Ok(external::U32)
+                        && ty(handle.get()) == Ok(external::U32)
+                ) {
+                    let event = external::check_event(source, declaration, &records, witnesses)?;
+                    if events.insert(*id, event).is_some() {
+                        return Err("duplicate external dispatch root".into());
+                    }
+                } else {
+                    let witness = vectors::external_remove::check(source, declaration, &records)?;
+                    external.insert(*id, witness);
+                }
+            }
+        }
+        if external.is_empty() && events.is_empty() {
+            return Err("external ABI requires an exported witnessed mutable record root".into());
+        }
+    }
+    // A source plan may need ordinary checked helpers that its custom Core
+    // bodies call directly. Their indices follow the selected public roots,
+    // and they still use normal declaration and transitive validation below.
+    let mut private_dependencies = BTreeSet::new();
+    for id in private
+        .callees
+        .iter()
+        .copied()
+        .chain(events.values().flat_map(|event| event.callees()))
+    {
+        if !declarations.get(&id).is_some_and(|declaration| {
+            declaration.item_meta.is_local && !declaration.item_meta.is_extern
+        }) {
+            return Err(
+                "checked private dependency requires its original local declaration".into(),
+            );
+        }
+        if !order.contains(&id) {
+            private_dependencies.insert(id);
+            order.push(id);
+        }
+    }
     let owned_consumers: BTreeMap<_, _> = hosts
         .iter()
         .filter_map(|(&id, &witness)| {
@@ -201,13 +323,14 @@ pub(crate) fn lower_hosted(
             .then_some((id, witness))
         })
         .collect();
+    let mut reachable_direct_getter = false;
     if wire || !owned_consumers.is_empty() {
         // Storage planning needs each selected arm's exact source witness
         // before it walks the private source call graph.
         let mut todo = order.clone();
         let mut seen = BTreeSet::new();
         while let Some(id) = todo.pop() {
-            if !seen.insert(id) {
+            if external.contains_key(&id) || events.contains_key(&id) || !seen.insert(id) {
                 continue;
             }
             if seen.len() > 256 {
@@ -220,6 +343,10 @@ pub(crate) fn lower_hosted(
             else {
                 continue;
             };
+            reachable_direct_getter |= records
+                .readonly_host_leaves
+                .get(&id)
+                .is_some_and(crate::scalar_core::readonly_host_leaf::Leaf::is_text_or_bool_getter);
             if !owned_consumers.is_empty() {
                 let sites =
                     fresh_record::sites::discover(source, declaration, &owned_consumers, &records)?;
@@ -283,6 +410,9 @@ pub(crate) fn lower_hosted(
     let mut storage_roots = Vec::new();
     let mut mixed = BTreeMap::new();
     for &id in &order {
+        if external.contains_key(&id) || events.contains_key(&id) {
+            continue;
+        }
         let declaration = declarations[&id];
         let Ok(l::Body::Structured(body)) =
             serde_json::from_value::<l::Body>(declaration.body.clone())
@@ -310,12 +440,24 @@ pub(crate) fn lower_hosted(
     }
     if !storage_roots.is_empty() {
         let planner_roots = if wire { &storage_roots } else { &order };
-        let plan = if mixed.is_empty()
+        let plan = if private_dependencies.is_empty()
+            && mixed.is_empty()
             && records.private_field_observations.is_empty()
             && records.private_vec_observations.is_empty()
             && records.conditional_vec_producers.is_empty()
         {
-            crate::llbc_storage_plan::analyze_for_lowering(source, planner_roots)?
+            if reachable_direct_getter {
+                crate::llbc_storage_plan::analyze_for_lowering_with_suffixes(
+                    source,
+                    planner_roots,
+                    &mixed,
+                    &records.wire_records,
+                    crate::llbc_storage_plan::FieldTypes::for_direct_getters(&records),
+                    &private_dependencies,
+                )?
+            } else {
+                crate::llbc_storage_plan::analyze_for_lowering(source, planner_roots)?
+            }
         } else {
             crate::llbc_storage_plan::analyze_for_lowering_with_suffixes(
                 source,
@@ -323,6 +465,7 @@ pub(crate) fn lower_hosted(
                 &mixed,
                 &records.wire_records,
                 crate::llbc_storage_plan::FieldTypes::shared(&records),
+                &private_dependencies,
             )?
         };
         records.storage_plans = plan
@@ -363,7 +506,7 @@ pub(crate) fn lower_hosted(
             &unwind_records,
         );
     }
-    if !mixed.is_empty() {
+    if !mixed.is_empty() || !private_dependencies.is_empty() {
         records.text_callees = crate::scalar_core::text_calls::identify(source);
     }
     let mut ids: BTreeMap<_, _> = order
@@ -372,6 +515,17 @@ pub(crate) fn lower_hosted(
         .map(|(index, id)| (*id, c::FunctionId(index)))
         .collect();
     let mut used_hosts = BTreeSet::new();
+    for id in private
+        .hosts
+        .iter()
+        .copied()
+        .chain(events.values().flat_map(|event| event.hosts()))
+    {
+        if !hosts.contains_key(&id) {
+            return Err("checked private closure requires its original authorized host".into());
+        }
+        used_hosts.insert(id);
+    }
     let mut wire_users = BTreeSet::new();
     let mut literal_panic_plans = BTreeMap::new();
     let mut index = 0;
@@ -382,6 +536,18 @@ pub(crate) fn lower_hosted(
         let declaration = declarations
             .get(&order[index])
             .ok_or("unknown LLBC callee")?;
+        if events.contains_key(&declaration.def_id) {
+            index += 1;
+            continue;
+        }
+        if let Some(witness) = external.get(&declaration.def_id) {
+            if !hosts.contains_key(&witness.host) {
+                return Err("external ABI source host is not authorized".into());
+            }
+            used_hosts.insert(witness.host);
+            index += 1;
+            continue;
+        }
         if let Some(leaf) = records.readonly_host_leaves.get(&declaration.def_id) {
             used_hosts.insert(leaf.host);
             if let Some(helper) = leaf.helper()
@@ -604,6 +770,33 @@ pub(crate) fn lower_hosted(
         let declaration = declarations[id];
         let signature: l::Signature =
             serde_json::from_value(declaration.signature.clone()).map_err(|e| e.to_string())?;
+        if let Some(event) = events.get(id) {
+            let [app, ..] = signature.inputs.as_slice() else {
+                return Err("external dispatch lost its checked receiver".into());
+            };
+            let l::Type::Ref(_, app, l::Mutability::Mut) = app.get() else {
+                return Err("external dispatch lost its checked mutable receiver".into());
+            };
+            collect_type(app.get(), &types, &mut records, &mut pending)?;
+            let constructor = declarations[&event.event_constructor()];
+            let constructor: l::Signature = serde_json::from_value(constructor.signature.clone())
+                .map_err(|error| error.to_string())?;
+            collect_type(constructor.output.get(), &types, &mut records, &mut pending)?;
+            continue;
+        }
+        if let Some(witness) = external.get(id) {
+            let [input] = signature.inputs.as_slice() else {
+                return Err("external ABI root signature lost its exact argument".into());
+            };
+            let l::Type::Ref(_, inner, l::Mutability::Mut) = input.get() else {
+                return Err("external ABI root signature lost its mutable record".into());
+            };
+            if !matches!(inner.get(), l::Type::Adt(adt) if adt.id == witness.record) {
+                return Err("external ABI root signature changed nominal identity".into());
+            }
+            collect_type(inner.get(), &types, &mut records, &mut pending)?;
+            continue;
+        }
         for t in signature
             .inputs
             .iter()
@@ -796,6 +989,26 @@ pub(crate) fn lower_hosted(
         .iter()
         .map(|id| {
             records.wire_scope = wire_users.contains(id);
+            if let Some(event) = events.get(id) {
+                return Ok((
+                    *id,
+                    CallSignature {
+                        function: ids[id],
+                        parameters: event.parameters(&records)?,
+                        result: c::Type::Unit,
+                    },
+                ));
+            }
+            if let Some(witness) = external.get(id) {
+                return Ok((
+                    *id,
+                    CallSignature {
+                        function: ids[id],
+                        parameters: vec![external::root_type(witness, &records)?],
+                        result: c::Type::Unit,
+                    },
+                ));
+            }
             let declaration = declarations.get(id).ok_or("unknown LLBC callee")?;
             let signature: l::Signature =
                 serde_json::from_value(declaration.signature.clone()).map_err(|e| e.to_string())?;
@@ -917,10 +1130,34 @@ pub(crate) fn lower_hosted(
                 .push(WireFieldMapping { capability, field });
         }
     }
+    if !external.is_empty() || !events.is_empty() {
+        targets.external = Some(c::ExternalAbi {
+            roots: vec![],
+            capabilities: vec![],
+        });
+    }
     let functions = order
         .iter()
         .map(|id| {
             records.wire_scope = wire_users.contains(id);
+            if events.contains_key(id) {
+                // The closed, witnessed handlers receive indices after the
+                // ordinary source functions have been assigned theirs.
+                return Ok(c::Function {
+                    parameters: calls[id].parameters.clone(),
+                    result: c::Type::Unit,
+                    blocks: vec![],
+                });
+            }
+            if let Some(witness) = external.get(id) {
+                return external::lower(
+                    witness,
+                    ids[id],
+                    &records,
+                    &mut capabilities,
+                    targets.external.as_mut().expect("planned external ABI"),
+                );
+            }
             if let Some(leaf) = records.readonly_host_leaves.get(id) {
                 return crate::scalar_core::readonly_host_leaf::lower(
                     leaf, &calls[id], &records, &calls,
@@ -932,6 +1169,27 @@ pub(crate) fn lower_hosted(
             lower_raw(declarations[id], &calls, &records)
         })
         .collect::<Result<Vec<_>>>()?;
+    let mut lowered = LoweredLlbc {
+        functions,
+        records,
+        calls,
+        capabilities,
+        targets,
+    };
+    for id in &order {
+        if let Some(event) = events.get(id) {
+            let entry = ids[id];
+            let body = event.lower(entry, &mut lowered)?;
+            lowered.functions[entry.0] = body;
+        }
+    }
+    let LoweredLlbc {
+        functions,
+        records,
+        calls,
+        capabilities,
+        targets,
+    } = lowered;
     if !records.private_vec_observations.is_empty()
         || !records.private_field_observations.is_empty()
         || !records.conditional_vec_producers.is_empty()
@@ -945,10 +1203,110 @@ pub(crate) fn lower_hosted(
             .collect();
         private_vector_domain::check(&functions, roots.len(), &capabilities, &witnesses)?;
     }
-    let program = Program {
+    Ok(LoweredLlbc {
         functions,
-        records: records.layouts,
-        enums: records.enums.layouts,
-    };
-    Ok((program, capabilities, targets))
+        records,
+        calls,
+        capabilities,
+        targets,
+    })
+}
+
+#[cfg(test)]
+mod private_dependencies {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires the retained unchanged TodoMVC source and authorized bindings"]
+    fn checked_dom_helpers_lower_by_original_private_identity() {
+        let input = std::env::var_os("LLBC_RENDER_HEADER_ACTUAL").unwrap();
+        let bindings = std::env::var_os("LLBC_RENDER_HEADER_BINDINGS").unwrap();
+        let source: l::Source = serde_json::from_slice(&std::fs::read(input).unwrap()).unwrap();
+        let resolved =
+            crate::llbc_host_capabilities::resolve(&source, &std::fs::read(bindings).unwrap())
+                .unwrap();
+        let names = ["required", "child", "remove_remaining"];
+        let selected: Vec<_> = names
+            .iter()
+            .map(|name| {
+                source
+                    .translated
+                    .fun_decls
+                    .iter()
+                    .flatten()
+                    .find(|decl| {
+                        decl.item_meta.name.last().and_then(l::PathPart::ident) == Some(*name)
+                    })
+                    .unwrap()
+                    .def_id
+            })
+            .collect();
+        let profile = source.translated.pointer_width().unwrap();
+        let lowered = lower_configured(
+            &source,
+            &[],
+            profile,
+            &resolved,
+            true,
+            None,
+            PrivateDependencies {
+                callees: &selected,
+                hosts: &[],
+            },
+        )
+        .unwrap_or_else(|failure| {
+            let isolated: Vec<_> = selected
+                .iter()
+                .zip(names)
+                .map(|(&callee, name)| {
+                    let error = lower_configured(
+                        &source,
+                        &[],
+                        profile,
+                        &resolved,
+                        true,
+                        None,
+                        PrivateDependencies {
+                            callees: &[callee],
+                            hosts: &[],
+                        },
+                    )
+                    .err();
+                    (name, error)
+                })
+                .collect();
+            panic!("{failure}; private helper checks: {isolated:?}");
+        });
+        assert_eq!(lowered.functions[0].parameters, [c::Type::Str]);
+        assert!(matches!(lowered.functions[0].result, c::Type::Record(_)));
+        assert!(matches!(
+            lowered.functions[1].parameters.as_slice(),
+            [
+                c::Type::RecordRef {
+                    access: c::RecordAccess::ReadOnly,
+                    ..
+                },
+                c::Type::Str
+            ]
+        ));
+        assert!(matches!(
+            lowered.functions[2].parameters.as_slice(),
+            [c::Type::OptionalRecord(_)]
+        ));
+        assert!(
+            lower_configured(
+                &source,
+                &[],
+                profile,
+                &resolved,
+                true,
+                None,
+                PrivateDependencies {
+                    callees: &[l::Id::MAX],
+                    hosts: &[]
+                }
+            )
+            .is_err()
+        );
+    }
 }

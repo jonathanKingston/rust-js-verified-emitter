@@ -267,6 +267,18 @@ fn call_sites<'a>(block: &'a l::Block, sites: &mut Vec<&'a l::CallStatement>) {
     }
 }
 
+/// Authenticate the same readonly comparison for a caller with its own
+/// checked owned-text loan and cleanup schedule.
+pub(super) fn checked_comparison(
+    source: &l::Source,
+    records: &RecordContext<'_>,
+    id: l::Id,
+) -> Result<l::Id> {
+    let role = authorized_role(source, records, id)?;
+    verify_role(source, records, &role, Mode::Compare)?;
+    Ok(role.host)
+}
+
 fn authorized_role(source: &l::Source, records: &RecordContext<'_>, id: l::Id) -> Result<Role> {
     let host = if records.host_regions.contains_key(&id) {
         id

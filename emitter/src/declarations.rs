@@ -1,5 +1,5 @@
 //! Declaration text for an admitted shared unit. Runtime JS remains Oxc built.
-use core_ir::{CompilationUnit, Type, UInt};
+use core_ir::{CompilationUnit, ExternalType, RecordAccess, Type, UInt};
 use std::collections::BTreeSet;
 pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
     for export in unit.exports() {
@@ -38,6 +38,9 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
     }
     for (index, export) in unit.exports().iter().enumerate() {
         let function = unit.functions()[export.function.0].ir();
+        let external = unit
+            .external_abi()
+            .is_some_and(|abi| abi.roots.contains(&export.function));
         let params = function
             .parameters
             .iter()
@@ -45,6 +48,14 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
             .map(|(index, t)| {
                 if matches!(t, Type::Array { .. }) {
                     return Err("array declarations require separate backend admission".into());
+                }
+                if external
+                    && let Type::External(ExternalType::Record {
+                        record,
+                        access: RecordAccess::ReadWrite,
+                    }) = t
+                {
+                    return Ok(format!("p{index}: {}", ty(Type::Record(*record))?));
                 }
                 if !matches!(t, Type::UInt(_) | Type::Bool | Type::ByteSlice) {
                     return Err("public declaration requires admitted scalar parameters".into());
@@ -132,7 +143,7 @@ fn type_text(ty: Type, aliases: &[String], unit: &CompilationUnit) -> Result<Str
         Type::WireRecord(_) | Type::OptionalWireRecord(_) | Type::WireVector(_) => {
             return Err("public declaration does not support host wire records".into());
         }
-        Type::RecordRef { .. } => {
+        Type::RecordRef { .. } | Type::External(_) => {
             return Err("public declaration does not support storage references".into());
         }
         Type::Record(id) => aliases

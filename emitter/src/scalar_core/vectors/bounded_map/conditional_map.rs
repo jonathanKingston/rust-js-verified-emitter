@@ -5,29 +5,80 @@ use crate::scalar_core::fieldless_enums::Enums;
 
 #[derive(Debug)]
 pub(crate) struct Conditional {
-    pub(crate) premise: Premise,
+    pub(crate) pointer_width: core_ir::PointerWidth,
+    /// Receiver local and the field independently captured by both calls.
+    pub(crate) input: (l::Id, usize),
+    pub(crate) model: l::Id,
+    pub(crate) task: l::Id,
+    pub(crate) output_type: l::Id,
+    pub(crate) filter_type: l::Id,
+    pub(crate) output: l::Id,
+    pub(crate) counter: l::Id,
+    pub(crate) active: l::Id,
     pub(crate) traversal: Site,
     pub(crate) initializer: Site,
+    pub(crate) guard_copy: Site,
+    pub(crate) guard_cast: Site,
+    pub(crate) comparison: Site,
+    pub(crate) guard: Site,
     pub(crate) length_loan: Site,
     pub(crate) length: Site,
     pub(crate) index_loan: Site,
+    pub(crate) index_copy: Site,
+    pub(crate) index_cast: Site,
     pub(crate) index: Site,
     pub(crate) element_loan: Site,
+    pub(crate) completion: FieldRead,
+    pub(crate) active_switch: Site,
     pub(crate) active_increment: Site,
+    pub(crate) active_advance: Site,
+    /// This LLBC marker does not read a JavaScript property.
     pub(crate) enum_mention: Site,
+    /// Exhaustive for the Rust enum. The legacy JS switch has no default,
+    /// so an unmatched late external value leaves the previous selection intact.
     pub(crate) enum_switch: Site,
+    pub(crate) read_show: Site,
     pub(crate) selection_switch: Site,
     pub(crate) reservation: Site,
     pub(crate) clone_loan: Site,
     pub(crate) clone_call: Site,
-    pub(crate) clone_target: l::Id,
+    pub(crate) clone: CloneRoles,
     pub(crate) append: Site,
     pub(crate) increment: Site,
+    pub(crate) advance: Site,
     pub(crate) terminal_move: Site,
+    pub(crate) read_active: Site,
+    pub(crate) read_total: Site,
+    /// A separate source read after the loop, in final product field order.
+    pub(crate) tail_selector: FieldRead,
     pub(crate) result: Site,
-    pub(crate) cases: Vec<(u32, usize)>,
+    pub(crate) cases: Vec<SelectorCase>,
     pub(crate) drop_moved: Site,
     pub(crate) drop_output: Site,
+}
+
+#[derive(Debug)]
+pub(crate) struct CloneRoles {
+    pub(crate) declaration: l::Id,
+    pub(crate) fields: [FieldRead; 3],
+    pub(crate) title_view: Site,
+    pub(crate) title_copy: Site,
+    pub(crate) construct: Site,
+    pub(crate) drop_moved: Site,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SelectorCase {
+    pub(crate) tag: u32,
+    pub(crate) branch: usize,
+    pub(crate) action: SelectorAction,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SelectorAction {
+    Constant(bool),
+    ReadDone(Site),
+    NegateDone { read: Site, negate: Site },
 }
 
 pub(crate) fn check(
@@ -122,14 +173,16 @@ pub(crate) fn check(
     )?;
 
     let (tested, flag, _) = copy(*completion)?;
-    require(tested["ty"] == bool_type() && field_of(flag, local(row)?).is_ok())?;
+    let done_field = field_of(flag, local(row)?)?;
+    require(tested["ty"] == bool_type())?;
     let (skip_active, bump_active) = bool_switch(*update_active, tested)?;
     let [active_add, active_write] = activity(bump_active)?.try_into().map_err(|_| SHAPE)?;
     require(array(&skip_active["statements"])?.is_empty())?;
     let active_scratch = checked_increment(active_add, active_write, active)?;
 
     let selector = &kind(*mention)["PlaceMention"];
-    require(field_of(selector, 1)? != input)?;
+    let filter_field = field_of(selector, 1)?;
+    require(filter_field != input)?;
     let (enum_return, copied_selector, copy_witness) = copy(*read_selector)?;
     let selector_type = parsed_type(&selector["ty"])?;
     let l::Type::Adt(adt) = selector_type.get() else {
@@ -153,7 +206,8 @@ pub(crate) fn check(
     let clone_place = &cx.borrow(clone_loan, "Shared")?["place"];
     require(deref_of(clone_place, local(row)?) && clone_place["ty"] == element)?;
     let cloned = cx.method(clone_call, &[clone_input])?;
-    let clone_target = check_clone(&cx, clone_call, cloned, &element)?;
+    let clone = check_clone(&cx, clone_call, cloned, &element)?;
+    let task = nominal(&element)?;
     let output_loan = assign(reserve)?.0;
     cx.method(append, &[output_loan, cloned])?;
     let push = call(append)?;
@@ -232,29 +286,53 @@ pub(crate) fn check(
 
     cx.lifetimes(body, loop_.0, guard.0, true)?;
     Ok(Conditional {
-        premise: Premise {
-            input_parameter: 1,
-            input_field: input,
-            maximum_length: core_ir::VECTOR_APPEND_MAX_LENGTH,
-        },
+        pointer_width: source.translated.pointer_width()?,
+        input: (1, input),
+        model: nominal(cx.reference(cx.locals[&1], "Shared")?.1)?,
+        task,
+        output_type: nominal(cx.locals[&0])?,
+        filter_type: adt.id,
+        output,
+        counter: local(counter)?,
+        active: local(active)?,
         traversal: site(*loop_)?,
         initializer: site(*new)?,
+        guard_copy: site(*guard_copy)?,
+        guard_cast: site(*guard_cast)?,
+        comparison: site(*compare)?,
+        guard: site(*guard)?,
         length_loan: site(*length_loan)?,
         length: site(*length)?,
         index_loan: site(*index_loan)?,
+        index_copy: site(*index_copy)?,
+        index_cast: site(*index_cast)?,
         index: site(*index)?,
         element_loan: site(*item_loan)?,
+        completion: FieldRead {
+            site: site(*completion)?,
+            field: done_field,
+        },
+        active_switch: site(*update_active)?,
         active_increment: site(active_add)?,
+        active_advance: site(active_write)?,
         enum_mention: site(*mention)?,
         enum_switch: site(*select)?,
+        read_show: site(*read_show)?,
         selection_switch: site(*conditional_append)?,
         reservation: site(reserve)?,
         clone_loan: site(clone_loan)?,
         clone_call: site(clone_call)?,
-        clone_target,
+        clone,
         append: site(append)?,
         increment: site(*increment)?,
+        advance: site(*advance)?,
         terminal_move: site(*move_vec)?,
+        read_active: site(*read_active)?,
+        read_total: site(*read_total)?,
+        tail_selector: FieldRead {
+            site: site(*read_selector)?,
+            field: filter_field,
+        },
         result: site(*finish)?,
         cases,
         drop_moved: site(*drop_moved)?,
@@ -323,7 +401,7 @@ fn check_selector(
     show: &Value,
     adt: &l::Adt,
     enums: &mut Enums,
-) -> Result<Vec<(u32, usize)>> {
+) -> Result<Vec<SelectorCase>> {
     let switch = &kind(row)["Switch"];
     let data = &switch["data"];
     let branches = array(&switch["branches"])?;
@@ -355,16 +433,25 @@ fn check_selector(
                 && seen_tags.insert(tag)
                 && seen_branches.insert(id(branch)?),
         )?;
-        cases.push((tag, id(branch)?));
-        let branch = branches.get(id(branch)?).ok_or(FLOW)?;
+        let branch_index = id(branch)?;
+        let branch = branches.get(branch_index).ok_or(FLOW)?;
         let steps = activity(branch)?;
-        match steps.as_slice() {
+        let action = match steps.as_slice() {
             [step] => {
                 let (dest, rhs) = assign(*step)?;
                 let value = operand(rhs, "Use")?;
-                require(dest == show && (copy(*step).is_ok_and(|(_, src, _)| src == flag)
-                    || [false, true].into_iter().any(|truth| *value
-                        == json!({"Const":{"Untagged":{"kind":{"Bool":truth},"ty":bool_type()}}}))))?;
+                require(dest == show)?;
+                if copy(*step).is_ok_and(|(_, src, _)| src == flag) {
+                    SelectorAction::ReadDone(site(*step)?)
+                } else {
+                    let constant = &value["Const"]["Untagged"];
+                    let truth = constant["kind"]["Bool"].as_bool().ok_or(FLOW)?;
+                    require(
+                        *value
+                            == json!({"Const":{"Untagged":{"kind":{"Bool":truth},"ty":bool_type()}}}),
+                    )?;
+                    SelectorAction::Constant(truth)
+                }
             }
             [read, negate] => {
                 let (scratch, flag_source, _) = copy(*read)?;
@@ -383,9 +470,18 @@ fn check_selector(
                     live["kind"] == json!({"StorageLive":local(scratch)?})
                         && dead["kind"] == json!({"StorageDead":local(scratch)?}),
                 )?;
+                SelectorAction::NegateDone {
+                    read: site(*read)?,
+                    negate: site(*negate)?,
+                }
             }
             _ => return Err(FLOW.into()),
-        }
+        };
+        cases.push(SelectorCase {
+            tag,
+            branch: branch_index,
+            action,
+        });
     }
     require(seen_tags.len() == known.len() && known.iter().all(|tag| seen_tags.contains(tag)))?;
     Ok(cases)
@@ -393,7 +489,12 @@ fn check_selector(
 
 // Accept one exact readonly record projection and standard text clone.
 // The call's body is checked independently of its name or extraction ID.
-fn check_clone(cx: &Source<'_>, row: Row<'_>, cloned: &Value, element: &Value) -> Result<l::Id> {
+fn check_clone(
+    cx: &Source<'_>,
+    row: Row<'_>,
+    cloned: &Value,
+    element: &Value,
+) -> Result<CloneRoles> {
     let call = &kind(row)["Call"]["call"];
     let function = &call["func"]["Regular"];
     let target = id(&function["kind"]["Fun"])?;
@@ -467,6 +568,7 @@ fn check_clone(cx: &Source<'_>, row: Row<'_>, cloned: &Value, element: &Value) -
     for step in [as_str, from_str] {
         drop_tail(&kind(*step)["Call"]["on_unwind"])?;
     }
+    let drop_site = site(*drop)?;
     let drop = &kind(*drop)["Drop"];
     let metadata = &drop["fn_ptr"];
     let [region] = array(&metadata["generics"]["regions"])? else {
@@ -484,7 +586,27 @@ fn check_clone(cx: &Source<'_>, row: Row<'_>, cloned: &Value, element: &Value) -
     let mut live = BTreeSet::from([1]);
     clone.lifetime_segment(array(&body["statements"])?, &mut live, true)?;
     require(live == BTreeSet::from([0]))?;
-    Ok(target)
+    Ok(CloneRoles {
+        declaration: target,
+        fields: [
+            FieldRead {
+                site: site(*read_number)?,
+                field: 0,
+            },
+            FieldRead {
+                site: site(*read_flag)?,
+                field: 1,
+            },
+            FieldRead {
+                site: site(*input_loan)?,
+                field: 2,
+            },
+        ],
+        title_view: site(*as_str)?,
+        title_copy: site(*from_str)?,
+        construct: site(*create)?,
+        drop_moved: drop_site,
+    })
 }
 
 #[cfg(test)]

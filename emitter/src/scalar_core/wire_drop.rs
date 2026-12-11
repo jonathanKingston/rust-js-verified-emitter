@@ -71,6 +71,19 @@ impl Releases {
         )
     }
 
+    /// Check a closed scalar element whose scope carries no executable
+    /// destructor. A retained destructor requires its own source witness.
+    pub(crate) fn require_trivial_element(
+        source: &l::Source,
+        records: &RecordContext<'_>,
+        element: &l::Adt,
+    ) -> Result<()> {
+        if records.option_drops.has_product_metadata(element.id) {
+            return Err("external removal refuses a retained element destructor".into());
+        }
+        Shapes { source, records }.trivial_scalar_product_without_glue(element)
+    }
+
     pub(super) fn candidate(&self, id: l::Id) -> bool {
         self.0.contains_key(&id)
     }

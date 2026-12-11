@@ -1,13 +1,17 @@
-//! Source witness for one closed, ordered traversal from a private shared Vec
+//! Source witness for one closed, ordered traversal from a shared Vec
 //! field into one fresh owned local Vec. This module grants no admission and
-//! does not discharge the input provenance or length premise.
+//! does not discharge the input provenance or attach a runtime length bound.
 use super::{Intrinsics, Result, l, projected_push::Site, push_intrinsic};
 use crate::scalar_core::owned_text;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 mod cleanup;
 pub(crate) mod conditional_map;
+pub(crate) mod indexed_removal;
+pub(crate) mod live_snapshot;
+pub(crate) mod live_view;
 pub(crate) mod observations;
+pub(crate) mod set_all;
 use cleanup::Drops;
 
 const SHAPE: &str = "bounded Vec traversal source shape mismatch";
@@ -21,24 +25,46 @@ pub(crate) struct Premise {
     pub(crate) maximum_length: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FieldRead {
+    pub(crate) site: Site,
+    pub(crate) field: usize,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Witness {
     pub(crate) pointer_width: core_ir::PointerWidth,
-    pub(crate) premise: Premise,
+    /// Receiver local and ordinal of the separately captured Vec field.
+    pub(crate) input: (l::Id, usize),
+    pub(crate) model: l::Id,
+    pub(crate) task: l::Id,
+    pub(crate) saved_task: l::Id,
+    pub(crate) snapshot: l::Id,
     pub(crate) output: l::Id,
     pub(crate) counter: l::Id,
     pub(crate) traversal: Site,
     pub(crate) initializer: Site,
+    pub(crate) guard_copy: Site,
+    pub(crate) guard_cast: Site,
     pub(crate) length_loan: Site,
     pub(crate) length: Site,
+    pub(crate) comparison: Site,
+    pub(crate) guard: Site,
     pub(crate) index_loan: Site,
+    pub(crate) index_copy: Site,
+    pub(crate) index_cast: Site,
     pub(crate) element_loan: Site,
     pub(crate) index: Site,
+    /// In source order. Title observation is the original shared field loan.
+    pub(crate) row_fields: [FieldRead; 3],
     pub(crate) title_loan: Site,
     pub(crate) title_view: Site,
     pub(crate) row: Site,
     pub(crate) drop_title: Site,
     pub(crate) snapshot_version: Site,
+    pub(crate) version_declaration: l::Id,
+    pub(crate) version_value: u32,
+    pub(crate) next_id: FieldRead,
     pub(crate) result: Site,
     pub(crate) drop_moved: Site,
     pub(crate) drop_output: Site,
@@ -46,6 +72,7 @@ pub(crate) struct Witness {
     pub(crate) reservation: Site,
     pub(crate) append: Site,
     pub(crate) increment: Site,
+    pub(crate) advance: Site,
     pub(crate) terminal_move: Site,
 }
 
@@ -218,8 +245,8 @@ pub(crate) fn check(
             && move_to(*advance)? == (counter, local(advanced)?),
     )?;
 
-    let version_result = context.constant_call(*version)?;
-    let (next_id, _) = copy_field(*read_version, 1)?;
+    let (version_result, version_declaration, version_value) = context.constant_call(*version)?;
+    let (next_id, next_id_field) = copy_field(*read_version, 1)?;
     require(u32_type(&next_id["ty"]))?;
     let (moved, from) = move_to(*move_vec)?;
     require(
@@ -281,25 +308,51 @@ pub(crate) fn check(
 
     Ok(Witness {
         pointer_width,
-        premise: Premise {
-            input_parameter: 1,
-            input_field: input,
-            maximum_length: core_ir::VECTOR_APPEND_MAX_LENGTH,
-        },
+        input: (1, input),
+        model: nominal(context.reference(context.locals[&1], "Shared")?.1)?,
+        task: nominal(&input_element)?,
+        saved_task: nominal(&element)?,
+        snapshot: nominal(context.locals[&0])?,
         output,
         counter,
         traversal: site(*loop_)?,
         initializer: site(*new)?,
+        guard_copy: site(*guard_copy)?,
+        guard_cast: site(*guard_cast)?,
         length_loan: site(*length_loan)?,
         length: site(*length_call)?,
+        comparison: site(*compare)?,
+        guard: site(*branch)?,
         index_loan: site(*index_loan)?,
+        index_copy: site(*index_copy)?,
+        index_cast: site(*index_cast)?,
         element_loan: site(*item_loan)?,
         index: site(*index_call)?,
+        row_fields: [
+            FieldRead {
+                site: site(*read_id)?,
+                field: id_field,
+            },
+            FieldRead {
+                site: site(*read_flag)?,
+                field: flag_field,
+            },
+            FieldRead {
+                site: site(*title_loan)?,
+                field: title_field,
+            },
+        ],
         title_loan: site(*title_loan)?,
         title_view: site(*view)?,
         row: site(*construct)?,
         drop_title: site(*drop_title)?,
         snapshot_version: site(*version)?,
+        version_declaration,
+        version_value,
+        next_id: FieldRead {
+            site: site(*read_version)?,
+            field: next_id_field,
+        },
         result: site(*finish)?,
         drop_moved: site(*drop_moved)?,
         drop_output: site(*drop_vec)?,
@@ -307,6 +360,7 @@ pub(crate) fn check(
         reservation: site(*reserve)?,
         append: site(*append)?,
         increment: site(*increment)?,
+        advance: site(*advance)?,
         terminal_move: site(*move_vec)?,
     })
 }
@@ -327,6 +381,10 @@ fn id(value: &Value) -> Result<l::Id> {
         .as_u64()
         .and_then(|n| n.try_into().ok())
         .ok_or_else(|| SHAPE.into())
+}
+
+fn nominal(ty: &Value) -> Result<l::Id> {
+    id(&ty["Untagged"]["Adt"]["id"])
 }
 
 fn local(place: &Value) -> Result<l::Id> {
@@ -677,7 +735,7 @@ impl Source<'_> {
         Ok(destination)
     }
 
-    fn constant_call<'a>(&self, row: Row<'a>) -> Result<&'a Value> {
+    fn constant_call<'a>(&self, row: Row<'a>) -> Result<(&'a Value, l::Id, u32)> {
         let call = &kind(row)["Call"];
         let function = &call["call"]["func"]["Regular"];
         let target = id(&function["kind"]["Fun"])?;
@@ -697,6 +755,10 @@ impl Source<'_> {
         };
         let (destination, assigned) = assign(*initialize)?;
         let value = operand(assigned, "Use")?;
+        let decimal = value["Const"]["Untagged"]["kind"]["Integer"]["Unsigned"][1]
+            .as_str()
+            .ok_or(FLOW)?;
+        let version = decimal.parse::<u32>().map_err(|_| FLOW)?;
         require(
             matching.next().is_none()
                 && declaration.item_meta.is_local
@@ -710,12 +772,10 @@ impl Source<'_> {
                     == json!({"func":{"Regular":{"kind":{"Fun":target},"generics":{"regions":[],"types":[],"const_generics":[],"trait_refs":[]}}},"safety":"Inherit","args":[]})
                 && u32_type(return_type)
                 && destination == &local_place(0, return_type)
-                && value["Const"]["Untagged"]["kind"]["Integer"]["Unsigned"][1]
-                    .as_str()
-                    .is_some_and(|n| n.parse::<u32>().is_ok() && constant(value, n))
+                && constant(value, decimal)
                 && kind(*return_) == "Return",
         )?;
-        Ok(&call["dest"])
+        Ok((&call["dest"], target, version))
     }
 
     fn lifetimes(

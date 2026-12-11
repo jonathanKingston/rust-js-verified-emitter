@@ -100,13 +100,12 @@ fn run(path: &Path, exact: bool) {
     let compiled = crate::scalar_core::lower_raw(declaration, &BTreeMap::new(), &ctx).unwrap();
     run_generated(&source, ctx, compiled, exact);
     let witness = certify(&source, declaration).unwrap();
-    assert_eq!(witness.premise.maximum_length, u32::MAX);
     if exact {
         assert_eq!(witness.length.statement_id, 2833);
         assert_eq!(witness.index.statement_id, 2863);
         assert_eq!(witness.active_increment.statement_id, 2872);
         assert_eq!(witness.enum_switch.statement_id, 2892);
-        assert_eq!(witness.clone_target, 123);
+        assert_eq!(witness.clone.declaration, 123);
         assert_eq!(witness.append.statement_id, 2938);
     }
     let loop_path = format!(
@@ -171,7 +170,7 @@ fn run(path: &Path, exact: bool) {
         .as_array_mut()
         .unwrap()
         .iter_mut()
-        .find(|d| d["def_id"] == witness.clone_target)
+        .find(|d| d["def_id"] == witness.clone.declaration)
         .unwrap();
     let helper_body = helper["body"]["Structured"]["body"]["statements"]
         .as_array_mut()

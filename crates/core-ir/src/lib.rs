@@ -135,6 +135,7 @@ pub enum Type {
     /// Normal absence or a checked host's opaque borrowed record identity.
     OptionalWireRecord(RecordId),
     Enum(EnumId),
+    External(ExternalType),
     RecordRef {
         record: RecordId,
         access: RecordAccess,
@@ -179,6 +180,7 @@ pub enum Value {
         discriminant: u32,
     },
     RecordRef(RecordHandle),
+    External(ExternalHandle),
     Record(RecordValue),
     Unit,
     UInt {
@@ -225,6 +227,7 @@ impl Value {
             Self::Bool(_) => Type::Bool,
             Self::Unit => Type::Unit,
             Self::Record(value) => Type::Record(value.record_id()),
+            Self::External(handle) => Type::External(handle.kind()),
             Self::RecordRef(handle) => Type::RecordRef {
                 record: handle.record_id(),
                 access: handle.access(),
@@ -250,6 +253,7 @@ impl Value {
             | Self::WireRecord { .. }
             | Self::WireVector { .. }
             | Self::Enum { .. }
+            | Self::External(_)
             | Self::RecordRef(_)
             | Self::Record(_) => false,
         }
@@ -471,6 +475,8 @@ pub struct Function {
 pub enum ValidationError {
     ExpectedArray(ValueId),
     ArrayLengthOutOfRange(u64),
+    ExternalReferenceScope,
+    ExternalReferenceEscape,
     ExpectedRecordReference(ValueId),
     ReadOnlyReference(ValueId),
     ExpectedScalarField {
@@ -557,7 +563,7 @@ impl Function {
     /// Cyclic edges preserve typed transfers but do not establish termination.
     /// Reference execution uses an explicit budget; calls require closed-unit validation.
     pub fn validate(self, profile: PointerWidth) -> Result<ValidatedFunction, ValidationError> {
-        self.validate_in(profile, &[], &Arc::from([]), &Arc::from([]), &[])
+        self.validate_in(profile, &[], &Arc::from([]), &Arc::from([]), &[], false)
     }
     fn validate_in(
         self,
@@ -566,8 +572,12 @@ impl Function {
         records: &Arc<[RecordLayout]>,
         enums: &Arc<[EnumLayout]>,
         capabilities: &[HostCapability],
+        external_scope: bool,
     ) -> Result<ValidatedFunction, ValidationError> {
         let check_type = |ty: Type| -> Result<(), ValidationError> {
+            if matches!(ty, Type::External(_)) && !external_scope {
+                return Err(ValidationError::ExternalReferenceScope);
+            }
             if let Type::Array { length, .. } = ty
                 && u128::from(length) >= UInt::Usize.modulus(profile)
             {
@@ -575,6 +585,9 @@ impl Function {
             }
             check_type(ty, records, enums)
         };
+        if matches!(self.result, Type::External(_)) {
+            return Err(ValidationError::ExternalReferenceEscape);
+        }
         check_type(self.result)?;
         for ty in &self.parameters {
             check_type(*ty)?;
@@ -685,6 +698,35 @@ fn check_type(
         records
             .get(id.0)
             .ok_or(ValidationError::UnknownRecord(id))?;
+    }
+    if let Type::External(kind) = ty
+        && kind.layout().0 >= records.len()
+    {
+        return Err(ValidationError::UnknownRecord(kind.layout()));
+    }
+    let observation = match ty {
+        Type::External(ExternalType::U32Observation { record, field }) => {
+            Some((record, field, true))
+        }
+        Type::External(ExternalType::OptionalU32Observation { record, field }) => {
+            Some((record, field, false))
+        }
+        _ => None,
+    };
+    if let Some((record, field, word)) = observation {
+        match records[record.0].fields.get(field).map(|field| field.ty) {
+            Some(Type::Option(OptionPayload::UInt(UInt::U32))) => {}
+            Some(Type::UInt(UInt::U32)) if word => {}
+            _ => return Err(ValidationError::UnknownField { record, field }),
+        }
+    }
+    if let Type::External(ExternalType::DataObservation { record, field }) = ty
+        && !matches!(
+            records[record.0].fields.get(field).map(|field| field.ty),
+            Some(Type::Bool | Type::String | Type::Enum(_))
+        )
+    {
+        return Err(ValidationError::UnknownField { record, field });
     }
     if let Type::Enum(layout) | Type::Option(OptionPayload::Enum(layout)) = ty
         && layout.0 >= enums.len()
@@ -1024,6 +1066,15 @@ fn operation_type(
             let signature = signatures
                 .get(function.0)
                 .ok_or(ValidationError::UnknownFunction(function))?;
+            if matches!(signature.result, Type::External(_))
+                || !signature.private_external
+                    && signature
+                        .parameters
+                        .iter()
+                        .any(|ty| matches!(ty, Type::External(_)))
+            {
+                return Err(ValidationError::ExternalReferenceEscape);
+            }
             if arguments.len() != signature.parameters.len() {
                 return Err(ValidationError::CallArity {
                     function,
@@ -1061,7 +1112,13 @@ fn operation_type(
             }
             value.ty()
         }
-        Operation::Copy(id) => lookup(local, id)?,
+        Operation::Copy(id) => {
+            let ty = lookup(local, id)?;
+            if matches!(ty, Type::External(_)) {
+                return Err(ValidationError::ExternalReferenceEscape);
+            }
+            ty
+        }
         Operation::Not(id) => {
             expect(local, id, Type::Bool)?;
             Type::Bool
@@ -1091,6 +1148,7 @@ fn operation_type(
                     | Type::WireVector(_)
                     | Type::Enum(_)
                     | Type::Record(_)
+                    | Type::External(_)
                     | Type::RecordRef { .. }
             ) {
                 return Err(ValidationError::InvalidComparison);
@@ -1327,6 +1385,7 @@ impl ValidatedFunction {
 struct Signature {
     parameters: Vec<Type>,
     result: Type,
+    private_external: bool,
 }
 struct Frame<'a> {
     function: &'a ValidatedFunction,
@@ -1408,6 +1467,7 @@ fn integer(value: &Value) -> u128 {
         | Value::OptionalWireRecord { .. }
         | Value::WireRecord { .. }
         | Value::WireVector { .. }
+        | Value::External(_)
         | Value::Enum { .. }
         | Value::Bool(_)
         | Value::Unit
@@ -1430,6 +1490,7 @@ fn boolean(value: &Value) -> bool {
         | Value::OptionalWireRecord { .. }
         | Value::WireRecord { .. }
         | Value::WireVector { .. }
+        | Value::External(_)
         | Value::Enum { .. }
         | Value::UInt { .. }
         | Value::Unit
@@ -1793,6 +1854,7 @@ fn evaluate(
                 | Type::WireVector(_)
                 | Type::Enum(_)
                 | Type::Record(_)
+                | Type::External(_)
                 | Type::RecordRef { .. } => {
                     unreachable!("unsupported types cannot reach a comparison")
                 }
@@ -1813,6 +1875,11 @@ fn evaluate(
         }
     })
 }
+
+mod external;
+pub use external::{
+    ExternalAbi, ExternalAbiError, ExternalCapability, ExternalEffect, ExternalHandle, ExternalType,
+};
 
 mod unit;
 pub use unit::{Boundary, CompilationUnit, Export, FunctionId, UnitError};

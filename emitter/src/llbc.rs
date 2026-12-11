@@ -1,6 +1,7 @@
 //! Typed subset of Charon 0.1.336's untagged LLBC JSON.
 //! The full AST is version-specific. Only bodies selected for emission are decoded.
 
+pub(crate) mod enum_conversion;
 pub(crate) mod option_schema;
 
 use serde::{Deserialize, de::IgnoredAny};
@@ -311,6 +312,12 @@ pub enum Type {
     Unsupported,
 }
 
+impl Type {
+    pub(crate) fn unsigned(&self, width: &str) -> bool {
+        matches!(self, Self::Scalar(Scalar::Integer(IntegerType::Unsigned(name))) if name == width)
+    }
+}
+
 #[derive(Deserialize)]
 pub struct FnPtrBinder {
     pub skip_binder: FnPtrSignature,
@@ -461,6 +468,15 @@ pub enum Operand {
     Const(Untagged<Constant>),
     Copy(Place, IgnoredAny),
     Move(Place),
+}
+
+impl Operand {
+    pub(crate) fn ty(&self) -> &Type {
+        match self {
+            Self::Const(value) => value.get().ty.get(),
+            Self::Copy(place, _) | Self::Move(place) => place.ty.get(),
+        }
+    }
 }
 
 #[derive(Deserialize)]

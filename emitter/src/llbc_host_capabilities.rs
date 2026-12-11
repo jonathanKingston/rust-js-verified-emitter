@@ -1,5 +1,6 @@
 //! Metadata-only foreign capability resolution against an authorized generated
 //! boundary table. This module emits no Core/JavaScript and admits no host call.
+pub(crate) mod apply;
 pub(crate) mod fresh_record;
 
 use crate::{llbc as l, scalar_core};

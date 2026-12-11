@@ -2,6 +2,7 @@ use super::*;
 use llbc_emit_js::llbc_host_capabilities;
 use std::{fs, path::Path};
 
+mod direct_results;
 mod handles;
 mod optional;
 mod text_bool;

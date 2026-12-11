@@ -207,6 +207,7 @@ pub(crate) struct FieldTypes<'a> {
     vectors: Option<&'a crate::scalar_core::vectors::Intrinsics>,
     enums: Option<&'a crate::scalar_core::fieldless_enums::Enums>,
     readonly_hosts: Option<&'a BTreeMap<l::Id, crate::scalar_core::readonly_host_leaf::Leaf>>,
+    getter_strings: Option<&'a crate::scalar_core::owned_text::Intrinsics>,
     context: Option<&'a crate::scalar_core::RecordContext<'a>>,
 }
 
@@ -218,8 +219,33 @@ impl<'a> FieldTypes<'a> {
             vectors: Some(&records.vectors),
             enums: Some(&records.enums),
             readonly_hosts: Some(&records.readonly_host_leaves),
+            getter_strings: None,
             context: Some(records),
         }
+    }
+
+    pub(crate) fn for_direct_getters(records: &'a crate::scalar_core::RecordContext<'a>) -> Self {
+        Self {
+            readonly_hosts: Some(&records.readonly_host_leaves),
+            getter_strings: Some(&records.owned_text),
+            ..Self::default()
+        }
+    }
+
+    fn readonly_leaf(self, id: l::Id) -> Option<&'a crate::scalar_core::readonly_host_leaf::Leaf> {
+        self.readonly_hosts?
+            .get(&id)
+            .filter(|leaf| self.hosted || leaf.is_text_or_bool_getter())
+    }
+
+    fn direct_getter_call(
+        self,
+        call: &l::CallStatement,
+    ) -> Option<&'a crate::scalar_core::readonly_host_leaf::Leaf> {
+        let l::Function::Regular(reference) = &call.call.func;
+        let l::FunctionKind::Fun(id) = reference.kind;
+        self.readonly_leaf(id)
+            .filter(|leaf| leaf.is_text_or_bool_getter())
     }
 }
 
@@ -250,6 +276,9 @@ fn shaped(t: &l::Type, types: FieldTypes<'_>) -> Result<Shape> {
     if types
         .context
         .is_some_and(|records| records.owned_text.is_string(t))
+        || types
+            .getter_strings
+            .is_some_and(|strings| strings.is_string(t))
     {
         return Ok(Shape::String);
     }
@@ -471,6 +500,7 @@ pub fn analyze(source: &l::Source, roots: &[l::Id]) -> Result<StoragePlan> {
         source,
         roots,
         false,
+        &BTreeSet::new(),
         &BTreeMap::new(),
         &BTreeSet::new(),
         FieldTypes::default(),
@@ -480,6 +510,7 @@ fn analyze_impl(
     source: &l::Source,
     roots: &[l::Id],
     disjoint: bool,
+    private_dependencies: &BTreeSet<l::Id>,
     mixed: &BTreeMap<l::Id, usize>,
     wire_records: &BTreeSet<l::Id>,
     field_types: FieldTypes<'_>,
@@ -529,10 +560,28 @@ fn analyze_impl(
             return Err("storage plan requires local definitions".into());
         }
         let (parameters, result) = signature_with(d, field_types)?;
+        let checked_private = private_dependencies.contains(&id);
+        let public_root = roots.contains(&id) && !checked_private;
+        if checked_private
+            && parameters.iter().any(|ty| {
+                matches!(
+                    ty,
+                    Shape::Reference {
+                        access: Access::Writable,
+                        ..
+                    }
+                )
+            })
+        {
+            return Err("checked private helper refuses writable formal references".into());
+        }
+        if checked_private {
+            readonly_frames.insert(id);
+        }
         if matches!(
             result,
             Shape::Reference { .. } | Shape::SharedOptionalU32(_) | Shape::SharedString(_)
-        ) || roots.contains(&id)
+        ) || public_root
             && parameters.iter().any(|t| {
                 matches!(
                     t,
@@ -562,6 +611,13 @@ fn analyze_impl(
         else {
             return Err("requires structured body".into());
         };
+        if !public_root
+            && let Some(records) = field_types.context
+            && crate::scalar_core::optional_records::observer::check(&body, &d.body, records)?
+                .is_some()
+        {
+            readonly_frames.insert(id);
+        }
         let start = mixed.get(&id).copied();
         let hosted_text = match (start, field_types.context) {
             (None, Some(records)) => HostedTextSuffix::find(source, &d.body, &body, records)?,
@@ -608,12 +664,51 @@ fn analyze_impl(
         {
             return Err("signature/local mismatch".into());
         }
+        if field_types.getter_strings.is_some() {
+            // Ordinary caller planning recognizes an owned String only at the
+            // original result local of an authenticated direct getter.
+            let getter_results: BTreeSet<_> = scope
+                .statements
+                .iter()
+                .filter_map(|statement| {
+                    let l::StatementKind::Call(call) = &statement.kind else {
+                        return None;
+                    };
+                    let l::PlaceKind::Local(destination) = call.dest.kind else {
+                        return None;
+                    };
+                    field_types
+                        .direct_getter_call(call)
+                        .is_some_and(|leaf| {
+                            leaf.result
+                                == crate::scalar_core::readonly_host_leaf::Output::OwnedString
+                        })
+                        .then_some(destination)
+                })
+                .collect();
+            if locals.iter().any(|(&id, shape)| {
+                *shape == Shape::String
+                    && ((1..=parameters.len()).contains(&id) || !getter_results.contains(&id))
+            }) {
+                return Err(
+                    "ordinary storage String requires an authenticated getter destination".into(),
+                );
+            }
+        }
         for s in locals.values() {
             if let Shape::Record(id)
             | Shape::OptionalRecord(id)
             | Shape::Reference { record: id, .. } = s
             {
-                collect_layout(*id, &types, &mut layouts, scope.field_types)?;
+                collect_layout(
+                    *id,
+                    &types,
+                    &mut layouts,
+                    FieldTypes {
+                        getter_strings: None,
+                        ..scope.field_types
+                    },
+                )?;
             }
         }
         let mut plan = FunctionPlan::empty(id, parameters, result);
@@ -638,7 +733,7 @@ fn analyze_impl(
             .context
             .is_some_and(|context| context.bounded_vector_producer(id))
         {
-            if scope.offset != 0 || roots.contains(&id) || !plan.record_value_result {
+            if scope.offset != 0 || public_root || !plan.record_value_result {
                 return Err("bounded private Vec producer requires a closed readonly call and record result".into());
             }
             // The original-body witness owns all local loans, loop effects
@@ -647,7 +742,7 @@ fn analyze_impl(
             continue;
         }
         if readonly_frames.contains(&id) {
-            if roots.contains(&id)
+            if public_root
                 || scope.offset != 0
                 || plan.parameters.iter().any(|shape| {
                     matches!(
@@ -880,6 +975,12 @@ fn inspect(
                 if !locals.contains_key(id) {
                     return Err("unknown storage local".into());
                 }
+                if scope.field_types.getter_strings.is_some()
+                    && locals.get(id) == Some(&Shape::String)
+                    && initialized.contains(id)
+                {
+                    return Err("cannot renew a live owned String getter result".into());
+                }
                 initialized.remove(id);
                 references.remove(id);
                 promoted_text.remove(id);
@@ -890,6 +991,12 @@ fn inspect(
                 }
                 if pending.is_some() && !matches!(locals.get(id), Some(Shape::U32 | Shape::Bool)) {
                     return Err("two-phase borrow died before call".into());
+                }
+                if scope.field_types.getter_strings.is_some()
+                    && locals.get(id) == Some(&Shape::String)
+                    && initialized.contains(id)
+                {
+                    return Err("cannot end storage for a live owned String getter result".into());
                 }
                 initialized.remove(id);
                 references.remove(id);
@@ -1326,9 +1433,9 @@ fn inspect(
                     && crate::scalar_core::text_calls::describe(d)
                         .transpose()?
                         .is_some();
-                let hosted_signature = scope
-                    .field_types
-                    .hosted
+                let leaf = scope.field_types.readonly_leaf(id);
+                let readonly_host = leaf.is_some();
+                let hosted_signature = (scope.field_types.hosted || readonly_host)
                     .then(|| signature_with(d, scope.field_types))
                     .transpose()?;
                 let enum_only = hosted_signature.as_ref().is_some_and(|(inputs, result)| {
@@ -1365,11 +1472,6 @@ fn inspect(
                                 Shape::U32 | Shape::Bool | Shape::Unit | Shape::OptionalRecord(_)
                             )
                     });
-                let leaf = scope
-                    .field_types
-                    .readonly_hosts
-                    .and_then(|leaves| leaves.get(&id));
-                let readonly_host = leaf.is_some();
                 if let Some(position) = leaf.and_then(|leaf| leaf.static_text_argument) {
                     let Some(l::Operand::Move(argument)) = call.call.args.get(position) else {
                         return Err("readonly host static text must move a promoted string".into());
@@ -1435,11 +1537,33 @@ fn inspect(
                     return Err("reserved borrow not consumed by immediate call".into());
                 }
                 let destination = place(&call.dest, scope, layouts)?;
+                let string_getter = destination.shape == Shape::String
+                    && leaf.is_some_and(|leaf| {
+                        leaf.result == crate::scalar_core::readonly_host_leaf::Output::OwnedString
+                    });
+                if string_getter && scope.field_types.getter_strings.is_some() {
+                    let live = scope.statements[..position - scope.offset]
+                        .iter()
+                        .rev()
+                        .find_map(|statement| match statement.kind {
+                            l::StatementKind::StorageLive(id) if id == destination.local => {
+                                Some(true)
+                            }
+                            l::StatementKind::StorageDead(id) if id == destination.local => {
+                                Some(false)
+                            }
+                            _ => None,
+                        });
+                    if live != Some(true) || initialized.contains(&destination.local) {
+                        return Err("owned String getter requires a vacant live local".into());
+                    }
+                }
                 let owned_result =
                     ((text_only || readonly_host || fresh_producer || readonly_product)
                         && matches!(destination.shape, Shape::Record(_)))
                         || ((readonly_host || optional_call)
-                            && matches!(destination.shape, Shape::OptionalRecord(_)));
+                            && matches!(destination.shape, Shape::OptionalRecord(_)))
+                        || string_getter;
                 if destination.dereference
                     || !destination.fields.is_empty()
                     || !(matches!(destination.shape, Shape::U32 | Shape::Bool | Shape::Unit)
@@ -1663,6 +1787,7 @@ pub(crate) fn analyze_for_lowering(source: &l::Source, roots: &[l::Id]) -> Resul
         &BTreeMap::new(),
         &BTreeSet::new(),
         FieldTypes::default(),
+        &BTreeSet::new(),
     )
 }
 
@@ -1672,8 +1797,17 @@ pub(crate) fn analyze_for_lowering_with_suffixes(
     mixed: &BTreeMap<l::Id, usize>,
     wire_records: &BTreeSet<l::Id>,
     field_types: FieldTypes<'_>,
+    private_dependencies: &BTreeSet<l::Id>,
 ) -> Result<StoragePlan> {
-    let mut plan = analyze_impl(source, roots, true, mixed, wire_records, field_types)?;
+    let mut plan = analyze_impl(
+        source,
+        roots,
+        true,
+        private_dependencies,
+        mixed,
+        wire_records,
+        field_types,
+    )?;
     let declarations: BTreeMap<_, _> = source
         .translated
         .fun_decls
@@ -1916,4 +2050,63 @@ fn check_inherent_identity(
         return Err("storage inherent path and Self identity mismatch".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn check_optional_observer_for_test(
+    source: &l::Source,
+    declaration: &l::Declaration,
+    records: &crate::scalar_core::RecordContext<'_>,
+) -> Result<FunctionPlan> {
+    let l::Body::Structured(body) =
+        serde_json::from_value(declaration.body.clone()).map_err(|error| error.to_string())?
+    else {
+        return Err("expected structured observer".into());
+    };
+    crate::scalar_core::optional_records::observer::check(&body, &declaration.body, records)?
+        .ok_or("expected its checked original Option observation")?;
+    let fields = FieldTypes::shared(records);
+    let scope = split::Scope::for_body(
+        &body,
+        &declaration.body,
+        None,
+        &BTreeSet::new(),
+        fields,
+        None,
+        &BTreeSet::new(),
+    )?;
+    let (inputs, output) = signature_with(declaration, fields)?;
+    let mut plan = FunctionPlan::empty(declaration.def_id, inputs, output);
+    let types = source
+        .translated
+        .type_decls
+        .iter()
+        .flatten()
+        .map(|ty| (ty.def_id, ty))
+        .collect();
+    let declarations = source
+        .translated
+        .fun_decls
+        .iter()
+        .flatten()
+        .map(|def| (def.def_id, def))
+        .collect();
+    let mut layouts = BTreeMap::new();
+    for shape in scope.locals.values() {
+        if let Shape::Record(id) | Shape::OptionalRecord(id) | Shape::Reference { record: id, .. } =
+            shape
+        {
+            collect_layout(*id, &types, &mut layouts, fields)?;
+        }
+    }
+    readonly_frame::check(
+        &scope,
+        &layouts,
+        &declarations,
+        &mut plan,
+        declaration,
+        &Default::default(),
+    )?;
+    plan.readonly_frame = true;
+    Ok(plan)
 }

@@ -229,6 +229,18 @@ fn exceptional_owned_origin(
     Ok(selected)
 }
 
+fn immediately_consumed_by_getter(scope: &split::Scope<'_>, position: usize, id: l::Id) -> bool {
+    let Some(l::Statement {
+        kind: l::StatementKind::Call(call),
+    }) = scope.statements.get(position - scope.offset + 1)
+    else {
+        return false;
+    };
+    scope.field_types.direct_getter_call(call).is_some()
+        && matches!(call.call.args.as_slice(), [l::Operand::Move(place)]
+            if matches!(place.kind, l::PlaceKind::Local(loan) if loan == id))
+}
+
 pub(super) fn check(
     function: &mut FunctionPlan,
     scope: &split::Scope<'_>,
@@ -464,7 +476,11 @@ pub(super) fn check(
                     }
                     l::BorrowKind::Shared => {
                         let parent = writable.as_ref();
-                        if parent.is_none() && !scope.field_types.hosted {
+                        if parent.is_none()
+                            && !scope.field_types.hosted
+                            && !(matches!(borrow.place.kind, l::PlaceKind::Local(_))
+                                && immediately_consumed_by_getter(scope, position, id))
+                        {
                             return Err(
                                 "readonly argument requires an active writable reservation".into(),
                             );

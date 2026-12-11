@@ -88,6 +88,35 @@ to emitted UTF-8 bytes. No Oxc arenas or mutable syntax escape.
 bindings/unresolved names and refuses all parser/semantic syntax diagnostics. It
 cannot turn source into `Expr`, `Stmt`, or `GeneratedModule`.
 
+## Structural record predicates
+
+`RecordSchema::predicate` builds the ordered JavaScript admission predicate for an
+object with required own fields. Schemas use module-owned `SchemaField` labels and
+support nested records, booleans, u32, ordered finite enum tags, nullable value
+wrappers, arrays, and well-formed UTF-16 strings. Predicates short-circuit in
+field order. A u32 leaf reads its path for `Number.isInteger`, the lower bound
+and the upper bound. The bounds retain ordinary JavaScript relational behavior
+when successive getters return different values.
+
+Array and text builders return a unary helper statement to place before the
+predicate that uses it. The predicate reads the helper argument once. The
+array helper checks `Array.isArray` and uses an ordinary length read at each
+loop test and one item lookup per visited index. A present option wrapper
+follows the legacy `typeof`, array and own-property checks after its null
+alternative.
+
+`Stmt::check_rust_value(schema.predicate(&root))` evaluates that predicate once
+and throws `TypeError("Invalid Rust value")` when it returns false. Getter
+exceptions propagate unchanged. A successful guard retains the original
+root, and later property reads remain ordinary observations.
+
+The external unmount fixture assembles a structural guard, two independent
+field observations, a checked in-place removal, and a checked import call. It
+tests the generated Oxc module with hostile getters, proxies and ordinary
+JavaScript length comparisons. Frontend admission and Core external references
+are separate integration work. The opt-in test uses Node's EventTarget and
+loads the frozen checked DOM module via `FROZEN_CHECKED_DOM_MODULE`.
+
 ## Tests
 
 ```sh

@@ -2,6 +2,7 @@
 use super::{CallSignature, Lower, RecordContext, Result, c, l};
 use crate::option_bindings::{NONE_TAG, SOME_TAG};
 use std::collections::BTreeSet;
+pub(crate) mod observer;
 
 impl RecordContext<'_> {
     pub(crate) fn is_optional(&self, adt: &l::Adt) -> bool {
@@ -81,7 +82,12 @@ pub(super) struct Match<'a> {
     pub option_local: l::Id,
     pub none: &'a l::Block,
     pub some: &'a [l::Statement],
-    pub payload: (l::Id, c::Type),
+    pub payload: Payload,
+}
+
+pub(super) struct Payload {
+    pub local: Option<l::Id>,
+    pub ty: c::Type,
 }
 
 impl Lower<'_> {
@@ -218,6 +224,20 @@ impl Lower<'_> {
             _ => return Err("optional record match type mismatch".into()),
         };
         let (none, some) = optional_arms(switch, adt)?;
+        if self.option_drops.ignores_optional_payload(switch)
+            && matches!(option_type, c::Type::OptionalRecord(_))
+        {
+            return Ok(Match {
+                option,
+                option_local,
+                none: &switch.branches[none],
+                some: &switch.branches[some].statements,
+                payload: Payload {
+                    local: None,
+                    ty: payload_type,
+                },
+            });
+        }
         let copy_u32 = option_type == c::Type::Option(c::OptionPayload::UInt(c::UInt::U32));
         let binding = payload_binding(
             &switch.branches[some],
@@ -242,7 +262,10 @@ impl Lower<'_> {
             option_local,
             none: &switch.branches[none],
             some: binding.rest,
-            payload: (binding.destination, payload_type),
+            payload: Payload {
+                local: Some(binding.destination),
+                ty: payload_type,
+            },
         })
     }
 }

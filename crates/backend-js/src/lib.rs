@@ -3,6 +3,8 @@
 //! private kernels require their caller to supply admission.
 mod arrays;
 mod byte_bounds;
+mod external;
+pub use external::CheckedExternalTargets;
 mod host_imports;
 pub use host_imports::{
     CheckedOwnedRecordImport, CheckedWireImport, CheckedWireTargets, HostImport, WireFieldTarget,
@@ -12,8 +14,9 @@ mod text;
 mod unsigned;
 
 use core_ir::{
-    Arithmetic, BlockId, EnumLayout, HostCapabilityId, Operation, OptionPayload, Overflow,
-    RecordLayout, Terminator, Type, UInt, ValidatedFunction, Value, ValueId, VectorElement,
+    Arithmetic, BlockId, Comparison, EnumLayout, ExternalType, HostCapabilityId, Operation,
+    OptionPayload, Overflow, RecordLayout, Terminator, Type, UInt, ValidatedFunction, Value,
+    ValueId, VectorElement,
 };
 use js_tooling::{Binary, BuildError, Expr, GeneratedModule, ModuleBuilder, Stmt, Symbol};
 use std::{collections::BTreeMap, fmt};
@@ -40,6 +43,7 @@ pub enum LoweringError {
     UnsupportedOperation(ValueId),
     InvalidHostImport(HostCapabilityId),
     InvalidWireField(HostCapabilityId),
+    InvalidExternalTargets,
     UnsupportedHostSignature(HostCapabilityId),
     Construction(BuildError),
 }
@@ -219,6 +223,7 @@ pub fn lower_scalar_private(
             host_symbols: &host_imports::Targets {
                 entries: BTreeMap::new(),
                 wire: false,
+                external: false,
             },
             record_objects: &[],
             copies: None,
@@ -242,6 +247,17 @@ struct ScalarTables<'a> {
     copies: Option<&'a [Symbol]>,
 }
 
+fn comparison(op: Comparison) -> Binary {
+    match op {
+        Comparison::Equal => Binary::Equal,
+        Comparison::NotEqual => Binary::NotEqual,
+        Comparison::Less => Binary::Less,
+        Comparison::LessEqual => Binary::LessEqual,
+        Comparison::Greater => Binary::Greater,
+        Comparison::GreaterEqual => Binary::GreaterEqual,
+    }
+}
+
 fn scalar_into(
     m: &mut ModuleBuilder,
     function: &ValidatedFunction,
@@ -249,7 +265,6 @@ fn scalar_into(
     links: Option<FunctionLinks<'_>>,
     tables: ScalarTables<'_>,
 ) -> Result<js_tooling::Symbol, LoweringError> {
-    use core_ir::{Comparison, Type};
     let ScalarTables {
         records,
         enums,
@@ -274,6 +289,7 @@ fn scalar_into(
             || matches!(t, Type::RecordRef {record,..} if copies.is_some() && record.0 < records.len())
             || matches!(t, Type::Enum(id) if id.0 < enums.len())
             || matches!(t, Type::Option(payload) if option_payload(payload, records.len(), enums.len()))
+            || (host_symbols.external && matches!(t, Type::External(_)))
             || (host_symbols.wire
                 && matches!(t, Type::WireRecord(id) | Type::OptionalWireRecord(id) | Type::WireVector(id) if id.0 < records.len()))
             || arrays::accepted(t)
@@ -370,6 +386,7 @@ fn scalar_into(
                                 | Type::Option(_)
                                 | Type::Enum(_)
                                 | Type::RecordRef { .. }
+                                | Type::External(_)
                         ) => {}
                 Operation::Cast { value, target } => {
                     let Some(Type::UInt(source)) = function.value_type(BlockId(index), value)
@@ -525,14 +542,50 @@ fn scalar_into(
             }
         }
         for (instruction_index, i) in block.instructions.iter().enumerate() {
-            if let Operation::VectorIndex { vector, index }
-            | Operation::WireVectorIndex { vector, index } = i.operation
-            {
+            let checked_index = match &i.operation {
+                Operation::VectorIndex { vector, index }
+                | Operation::WireVectorIndex { vector, index } => Some((*vector, *index)),
+                Operation::HostCall {
+                    capability,
+                    arguments,
+                } if matches!(
+                    host_symbols.entries.get(&capability.0),
+                    Some(host_imports::Target::ExternalIndexRecord)
+                ) =>
+                {
+                    Some((arguments[0], arguments[1]))
+                }
+                _ => None,
+            };
+            if let Some((vector, index)) = checked_index {
                 let result = m.symbol("value")?;
                 body.push(Stmt::checked_array_read(
                     &result,
                     &vars[&vector],
                     &vars[&index],
+                ));
+                vars.insert(i.result, result);
+                continue;
+            }
+            if let Operation::HostCall {
+                capability,
+                ref arguments,
+            } = i.operation
+                && let Some(host_imports::Target::ExternalRemove { first }) =
+                    host_symbols.entries.get(&capability.0)
+            {
+                let index = if *first {
+                    let zero = m.symbol("firstIndex")?;
+                    body.push(Stmt::constant(&zero, Expr::number(0)?));
+                    zero
+                } else {
+                    vars[&arguments[1]].clone()
+                };
+                let result = m.symbol("value")?;
+                body.push(Stmt::checked_wire_array_remove(
+                    &result,
+                    &vars[&arguments[0]],
+                    &index,
                 ));
                 vars.insert(i.result, result);
                 continue;
@@ -665,6 +718,126 @@ fn scalar_into(
                     host_imports::Target::Field(field) => {
                         Expr::schema_field_read(&vars[&arguments[0]], field)
                     }
+                    host_imports::Target::ExternalShareRecord => Expr::local(&vars[&arguments[0]]),
+                    host_imports::Target::ExternalLengthPositive(length) => Expr::binary(
+                        Binary::Less,
+                        Expr::number(0)?,
+                        Expr::schema_field_read(&vars[&arguments[0]], length),
+                    ),
+                    host_imports::Target::ExternalIndexBelowLength(length) => Expr::binary(
+                        Binary::Less,
+                        Expr::local(&vars[&arguments[1]]),
+                        Expr::schema_field_read(&vars[&arguments[0]], length),
+                    ),
+                    host_imports::Target::ExternalCheckedField { field, host } => Expr::call(
+                        Expr::local(host),
+                        vec![Expr::schema_field_read(&vars[&arguments[0]], field)],
+                    ),
+                    host_imports::Target::ExternalOptionalIsNull => Expr::binary(
+                        Binary::Equal,
+                        Expr::local(&vars[&arguments[0]]),
+                        Expr::null(),
+                    ),
+                    host_imports::Target::ExternalStrictEqual => Expr::binary(
+                        Binary::Equal,
+                        Expr::local(&vars[&arguments[0]]),
+                        Expr::local(&vars[&arguments[1]]),
+                    ),
+                    host_imports::Target::ExternalCompareObserved(op) => Expr::binary(
+                        comparison(*op),
+                        Expr::local(&vars[&arguments[0]]),
+                        Expr::local(&vars[&arguments[1]]),
+                    ),
+                    host_imports::Target::ExternalTruthy => {
+                        Expr::logical_not(Expr::logical_not(Expr::local(&vars[&arguments[0]])))
+                    }
+                    host_imports::Target::ExternalU32CheckedAdd => {
+                        // This reproduces the existing JavaScript scalar
+                        // helper on a late external value. It cannot grant a
+                        // typed u32 fact about the observed value or result.
+                        let sum = m.symbol("checkedSum")?;
+                        body.push(Stmt::constant(
+                            &sum,
+                            Expr::binary(
+                                Binary::Add,
+                                Expr::local(&vars[&arguments[0]]),
+                                Expr::local(&vars[&arguments[1]]),
+                            ),
+                        ));
+                        body.push(Stmt::if_else(
+                            Expr::binary(
+                                Binary::Greater,
+                                Expr::local(&sum),
+                                Expr::number(u64::from(u32::MAX))?,
+                            ),
+                            vec![Stmt::rust_panic()],
+                            vec![],
+                        ));
+                        Expr::local(&sum)
+                    }
+                    host_imports::Target::ExternalU32Write(field) => {
+                        body.push(Stmt::schema_field_write(
+                            &vars[&arguments[0]],
+                            field,
+                            Expr::local(&vars[&arguments[1]]),
+                        ));
+                        Expr::unit()
+                    }
+                    host_imports::Target::ExternalDataWrite { field, optional } => {
+                        let record = &vars[&arguments[0]];
+                        let value = Expr::local(&vars[&arguments[1]]);
+                        if *optional {
+                            let absent = Expr::binary(Binary::Equal, value, Expr::null());
+                            let payload = m.admit_schema_field("value");
+                            body.push(Stmt::if_else(
+                                absent,
+                                vec![Stmt::schema_field_write(record, field, Expr::null())],
+                                vec![Stmt::schema_field_write(
+                                    record,
+                                    field,
+                                    Expr::object(vec![(
+                                        "value".into(),
+                                        Expr::schema_field_read(&vars[&arguments[1]], &payload),
+                                    )])?,
+                                )],
+                            ));
+                        } else {
+                            body.push(Stmt::schema_field_write(record, field, value));
+                        }
+                        Expr::unit()
+                    }
+                    host_imports::Target::ExternalAppendRecord(fields) => {
+                        let element = m.symbol("appendElement")?;
+                        let properties = fields
+                            .iter()
+                            .zip(&arguments[1..])
+                            .map(|(name, value)| (name.clone(), Expr::local(&vars[value])))
+                            .collect();
+                        body.push(Stmt::constant(&element, Expr::object(properties)?));
+                        body.push(Stmt::expression(Expr::array_push_one(
+                            &vars[&arguments[0]],
+                            Expr::local(&element),
+                        )));
+                        Expr::unit()
+                    }
+                    host_imports::Target::ExternalEmptyDetachedVector => Expr::record(vec![]),
+                    host_imports::Target::ExternalCheckedRecord { fields, host } => {
+                        let properties = fields
+                            .iter()
+                            .zip(&arguments[1..])
+                            .map(|(name, value)| (name.clone(), Expr::local(&vars[value])))
+                            .collect();
+                        Expr::call(
+                            Expr::local(host),
+                            vec![Expr::local(&vars[&arguments[0]]), Expr::object(properties)?],
+                        )
+                    }
+                    host_imports::Target::ExternalRemove { .. }
+                    | host_imports::Target::ExternalIndexRecord => {
+                        unreachable!(
+                            "checked external indexing emits an ordered statement sequence"
+                        )
+                    }
                 },
                 Operation::EnumConstruct { discriminant, .. } => {
                     Expr::number(u64::from(discriminant))?
@@ -756,14 +929,7 @@ fn scalar_into(
                 Operation::Compare {
                     op, left, right, ..
                 } => Expr::binary(
-                    match op {
-                        Comparison::Equal => Binary::Equal,
-                        Comparison::NotEqual => Binary::NotEqual,
-                        Comparison::Less => Binary::Less,
-                        Comparison::LessEqual => Binary::LessEqual,
-                        Comparison::Greater => Binary::Greater,
-                        Comparison::GreaterEqual => Binary::GreaterEqual,
-                    },
+                    comparison(op),
                     Expr::local(&vars[&left]),
                     Expr::local(&vars[&right]),
                 ),
@@ -983,6 +1149,30 @@ pub fn lower_unit_with_checked_host_targets(
     owned_imports: &[CheckedOwnedRecordImport<'_>],
     wire: Option<CheckedWireTargets<'_>>,
 ) -> Result<GeneratedModule, LoweringError> {
+    lower_unit_with_targets(unit, imports, owned_imports, wire, None)
+}
+
+/// Lower explicitly authorized live public external references without copying
+/// them. The selected roots are guarded against their ordered nominal schemas.
+/// Checked scalar sinks still require their ordinary authorized host imports.
+pub fn lower_unit_with_external_targets(
+    unit: &core_ir::CompilationUnit,
+    imports: &[HostImport<'_>],
+    owned_imports: &[CheckedOwnedRecordImport<'_>],
+    wire: Option<CheckedWireTargets<'_>>,
+    external: CheckedExternalTargets<'_>,
+) -> Result<GeneratedModule, LoweringError> {
+    lower_unit_with_targets(unit, imports, owned_imports, wire, Some(external))
+}
+
+fn lower_unit_with_targets(
+    unit: &core_ir::CompilationUnit,
+    imports: &[HostImport<'_>],
+    owned_imports: &[CheckedOwnedRecordImport<'_>],
+    wire: Option<CheckedWireTargets<'_>>,
+    external: Option<CheckedExternalTargets<'_>>,
+) -> Result<GeneratedModule, LoweringError> {
+    let external = external::authorize(unit, external)?;
     let core_ir::Boundary::CheckedRustScalars = unit.boundary();
     if unit.exports().iter().any(|export| {
         let ir = unit.functions()[export.function.0].ir();
@@ -1023,7 +1213,7 @@ pub fn lower_unit_with_checked_host_targets(
         }
     }
     let mut m = ModuleBuilder::new();
-    let host_symbols = host_imports::bind(&mut m, unit, imports, owned_imports, wire)?;
+    let host_symbols = host_imports::bind(&mut m, unit, imports, owned_imports, wire, external)?;
     let mut decls = vec![];
     let check_u32 = m.symbol("checkU32")?;
     let u = m.symbol("value")?;
@@ -1235,6 +1425,7 @@ pub fn lower_unit_with_checked_host_targets(
         }
         entries
     };
+    let external_schemas = external::schemas(&mut m, unit, external, &mut decls)?;
     let mut exports = vec![];
     for export in unit.exports() {
         let ir = unit.functions()[export.function.0].ir();
@@ -1258,6 +1449,15 @@ pub fn lower_unit_with_checked_host_targets(
                 core_ir::Type::Bool => &check_bool,
                 core_ir::Type::Vector(_) | core_ir::Type::Enum(_) => {
                     return Err(LoweringError::UnsupportedSignature);
+                }
+                Type::External(ExternalType::Record { .. }) => {
+                    let schema = external_schemas
+                        .get(&export.function.0)
+                        .ok_or(LoweringError::InvalidExternalTargets)?;
+                    body.push(Stmt::check_rust_value(schema.predicate(&p)));
+                    arguments.push(Expr::local(&p));
+                    params.push(p);
+                    continue;
                 }
                 core_ir::Type::ByteSlice => {
                     body.push(Stmt::check_byte_slice(&p));

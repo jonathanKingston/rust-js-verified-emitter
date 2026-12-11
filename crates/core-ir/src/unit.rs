@@ -1,8 +1,9 @@
 //! Frontend-independent scalar module boundary. Backends own target admission.
 use crate::{EnumError, EnumLayout, RecordError, RecordLayout};
 use crate::{
-    ExecutionError, Function, Host, HostCapability, HostCapabilityError, PointerWidth, Signature,
-    Type, ValidatedFunction, ValidationError, Value, host,
+    ExecutionError, ExternalAbi, ExternalAbiError, Function, Host, HostCapability,
+    HostCapabilityError, PointerWidth, Signature, Type, ValidatedFunction, ValidationError, Value,
+    host,
 };
 use std::{collections::BTreeSet, sync::Arc};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,12 +27,14 @@ pub struct CompilationUnit {
     records: Arc<[RecordLayout]>,
     enums: Arc<[EnumLayout]>,
     capabilities: Vec<HostCapability>,
+    external: Option<ExternalAbi>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnitError {
     Records(RecordError),
     Enums(EnumError),
     Host(HostCapabilityError),
+    External(ExternalAbiError),
     RequiresRawValidation(FunctionId),
     Function {
         function: FunctionId,
@@ -102,30 +105,93 @@ impl CompilationUnit {
         enums: Vec<EnumLayout>,
         capabilities: Vec<HostCapability>,
     ) -> Result<Self, UnitError> {
+        Self::validate_configured(
+            functions,
+            exports,
+            (boundary, None),
+            profile,
+            records,
+            enums,
+            capabilities,
+        )
+    }
+
+    /// Admit external identities only at the selected public roots and their
+    /// exact host effects. Target-specific schema guards are still required.
+    pub fn validate_with_external_hosts(
+        functions: Vec<Function>,
+        exports: Vec<Export>,
+        profile: PointerWidth,
+        records: Vec<RecordLayout>,
+        enums: Vec<EnumLayout>,
+        capabilities: Vec<HostCapability>,
+        external: ExternalAbi,
+    ) -> Result<Self, UnitError> {
+        Self::validate_configured(
+            functions,
+            exports,
+            (Boundary::CheckedRustScalars, Some(external)),
+            profile,
+            records,
+            enums,
+            capabilities,
+        )
+    }
+
+    fn validate_configured(
+        functions: Vec<Function>,
+        exports: Vec<Export>,
+        (boundary, external): (Boundary, Option<ExternalAbi>),
+        profile: PointerWidth,
+        records: Vec<RecordLayout>,
+        enums: Vec<EnumLayout>,
+        capabilities: Vec<HostCapability>,
+    ) -> Result<Self, UnitError> {
         crate::enums::validate_layouts(&enums, &records).map_err(UnitError::Enums)?;
         let enums: Arc<[EnumLayout]> = enums.into();
         crate::records::validate_layouts(&records).map_err(UnitError::Records)?;
         let records: Arc<[RecordLayout]> = records.into();
-        host::validate_capabilities(&capabilities, &records, &enums).map_err(UnitError::Host)?;
+        if let Some(abi) = &external {
+            abi.validate(&functions, &exports, &records, &capabilities)
+                .map_err(UnitError::External)?;
+        }
+        host::validate_capabilities(&capabilities, &records, &enums, external.as_ref())
+            .map_err(UnitError::Host)?;
+        let private_external = external
+            .as_ref()
+            .map(|abi| abi.private_functions(&functions, &exports))
+            .unwrap_or_default();
         let signatures: Vec<_> = functions
             .iter()
-            .map(|f| Signature {
+            .enumerate()
+            .map(|(index, f)| Signature {
                 parameters: f.parameters.clone(),
                 result: f.result,
+                private_external: private_external.contains(&index),
             })
             .collect();
         let functions = functions
             .into_iter()
             .enumerate()
             .map(|(index, f)| {
-                f.validate_in(profile, &signatures, &records, &enums, &capabilities)
-                    .map_err(|error| UnitError::Function {
-                        function: FunctionId(index),
-                        error,
-                    })
+                let external_root = external
+                    .as_ref()
+                    .is_some_and(|abi| abi.roots.contains(&FunctionId(index)));
+                f.validate_in(
+                    profile,
+                    &signatures,
+                    &records,
+                    &enums,
+                    &capabilities,
+                    external_root || private_external.contains(&index),
+                )
+                .map_err(|error| UnitError::Function {
+                    function: FunctionId(index),
+                    error,
+                })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        Self::assemble(functions, exports, boundary, capabilities)
+        Self::assemble(functions, exports, boundary, capabilities, external)
     }
     /// An explicit reference-interpreter budget, not an emitted JavaScript limit.
     /// Each instruction (including calls) and terminator consumes one step.
@@ -206,13 +272,14 @@ impl CompilationUnit {
         }) {
             return Err(UnitError::RequiresRawValidation(FunctionId(index)));
         }
-        Self::assemble(functions, exports, boundary, vec![])
+        Self::assemble(functions, exports, boundary, vec![], None)
     }
     fn assemble(
         functions: Vec<ValidatedFunction>,
         exports: Vec<Export>,
         boundary: Boundary,
         capabilities: Vec<HostCapability>,
+        external: Option<ExternalAbi>,
     ) -> Result<Self, UnitError> {
         if functions.is_empty() {
             return Err(UnitError::NoFunctions);
@@ -266,6 +333,7 @@ impl CompilationUnit {
             records,
             enums,
             capabilities,
+            external,
         })
     }
     /// All admitted members use this one explicit target pointer width.
@@ -289,6 +357,9 @@ impl CompilationUnit {
     }
     pub fn host_capabilities(&self) -> &[HostCapability] {
         &self.capabilities
+    }
+    pub fn external_abi(&self) -> Option<&ExternalAbi> {
+        self.external.as_ref()
     }
     pub fn functions(&self) -> &[ValidatedFunction] {
         &self.functions

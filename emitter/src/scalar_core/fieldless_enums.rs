@@ -74,6 +74,11 @@ impl Enums {
         }
     }
 
+    /// Read the tags without enrolling the enum in a Core compilation unit.
+    pub(super) fn checked_variants(&self, adt: &l::Adt) -> Result<Option<&BTreeMap<l::Id, u32>>> {
+        Ok(self.schema(adt)?.map(|schema| &schema.tags))
+    }
+
     pub(crate) fn checked_copy_layout(&self, adt: &l::Adt) -> Result<bool> {
         Ok(self
             .schema(adt)?
@@ -181,6 +186,10 @@ impl Enums {
             .copied()
             .map(Some)
             .ok_or_else(|| "enum identity was not selected in the LLBC unit".into())
+    }
+
+    pub(crate) fn selected_layout(&self, nominal: l::Id) -> Option<c::EnumId> {
+        self.selected.get(&nominal).copied()
     }
 
     pub(crate) fn constructor_tag(&self, adt: &l::Adt, variant: l::Id) -> Result<u32> {

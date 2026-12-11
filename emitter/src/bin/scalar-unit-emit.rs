@@ -2,7 +2,7 @@
 use std::{env, fs, path::Path};
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let usage = "usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views]]";
+    let usage = "usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]]";
     let [frontend, input, manifest, output, options @ ..] = args.as_slice() else {
         return Err(usage.into());
     };
@@ -32,6 +32,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         {
             let (unit, targets) =
                 compilation::compile_hosted_llbc_wire(&input, &manifest, &fs::read(bindings)?)?;
+            (unit, targets, true)
+        }
+        [flag, bindings, views, external]
+            if frontend == "llbc"
+                && flag == "--host-bindings"
+                && views == "--wire-views"
+                && external == "--external-views" =>
+        {
+            let (unit, targets) =
+                compilation::compile_hosted_llbc_external(&input, &manifest, &fs::read(bindings)?)?;
             (unit, targets, true)
         }
         _ => return Err(usage.into()),
@@ -72,15 +82,29 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 exported_name: &mapping.exported_name,
             })
             .collect::<Vec<_>>();
-        backend_js::lower_unit_with_checked_host_targets(
-            &unit,
-            &imports,
-            &owned_imports,
-            Some(backend_js::CheckedWireTargets {
-                imports: &wire_imports,
-                fields: &fields,
-            }),
-        )?
+        let wire = Some(backend_js::CheckedWireTargets {
+            imports: &wire_imports,
+            fields: &fields,
+        });
+        if let Some(external) = &mappings.external {
+            let effects = external
+                .capabilities
+                .iter()
+                .map(|entry| entry.id)
+                .collect::<Vec<_>>();
+            backend_js::lower_unit_with_external_targets(
+                &unit,
+                &imports,
+                &owned_imports,
+                wire,
+                backend_js::CheckedExternalTargets {
+                    roots: &external.roots,
+                    effects: &effects,
+                },
+            )?
+        } else {
+            backend_js::lower_unit_with_checked_host_targets(&unit, &imports, &owned_imports, wire)?
+        }
     } else {
         backend_js::lower_unit_with_host_imports(&unit, &imports)?
     };
