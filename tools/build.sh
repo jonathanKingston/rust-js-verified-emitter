@@ -50,6 +50,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/CoreOwnedReturn.lean
     lean -DwarningAsError=true --root=proof proof/CoreOptionalRecord.lean
     lean -DwarningAsError=true --root=proof proof/CoreKnownEmptyOption.lean
+    lean -DwarningAsError=true --root=proof proof/CoreVacantSlots.lean
     lean -DwarningAsError=true --root=proof proof/CoreHostCall.lean
     lean -DwarningAsError=true --root=proof proof/CoreWireRecord.lean
     lean -DwarningAsError=true --root=proof proof/CoreWireLoan.lean
@@ -138,6 +139,9 @@ time (
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/known-none.llbc" \
         -- --crate-name=known_none_cleanup --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_known_none_fixture.rs
     rustc --edition=2024 -C overflow-checks=on tools/llbc_known_none_native.rs -o "$staged/known-none-native"
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/moved-slots.llbc" \
+        -- --crate-name=moved_slots_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_moved_slots_fixture.rs
+    rustc --edition=2024 -C overflow-checks=on tools/llbc_moved_slots_native.rs -o "$staged/moved-slots-native"
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/wire-view.llbc" \
         -- --crate-name=wire_loan_fixture --crate-type=lib --edition=2024 -C overflow-checks=on tools/llbc_wire_view_fixture.rs
     rustc --edition=2024 -C overflow-checks=on tools/llbc_wire_view_native.rs -o "$staged/wire-view-native"
@@ -152,6 +156,8 @@ time (
         "$staged" "$staged/vector-length-control.wasm"
     node tools/verify_llbc_known_none.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/scalar-unit-check" "$staged/known-none.llbc" "$staged/known-none-native" "$staged"
+    node tools/verify_llbc_moved_slots.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/scalar-unit-check" "$staged/moved-slots.llbc" "$staged/moved-slots-native" "$staged"
     cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" --example private-reborrow-reference
     node tools/verify_llbc_private_reborrow.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/examples/private-reborrow-reference" "$staged/private-reborrow.llbc" \
