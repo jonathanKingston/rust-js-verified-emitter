@@ -789,7 +789,8 @@ JS
     LLBC_MODEL_EDIT_LEGACY_SYMBOL='$rust_edit' \
         todo_llbc_ignored \
             scalar_core::render_header:: \
-            llbc_unit::external::apply:: llbc_unit::external::dispatch:: llbc_unit::external::event_source:: \
+            llbc_unit::external::apply:: llbc_unit::external::dispatch:: \
+            llbc_unit::external::event_source::tests:: llbc_unit::external::event_source::arms::tests:: \
             llbc_unit::external::model_append:: llbc_unit::external::render:: llbc_unit::external::render_header:: \
             llbc_unit::external::route:: llbc_unit::external::snapshot:: llbc_unit::external::submit:: \
             llbc_unit::external::change_click:: llbc_unit::external::edits:: \
