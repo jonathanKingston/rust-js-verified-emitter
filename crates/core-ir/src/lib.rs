@@ -371,6 +371,35 @@ pub enum Operation {
     },
     /// Borrow the substring with Rust's Unicode whitespace removed at both edges.
     StrTrim(ValueId),
+    /// Replace non-overlapping literal matches, including every scalar
+    /// boundary for an empty pattern. The replacement is literal text.
+    StrReplace {
+        text: ValueId,
+        pattern: ValueId,
+        replacement: ValueId,
+    },
+    /// Strip one literal string prefix. The private result distinguishes
+    /// an empty suffix from no match, borrowing only the original text.
+    StrStripPrefix {
+        text: ValueId,
+        prefix: ValueId,
+    },
+    StrStripSuffix {
+        text: ValueId,
+        suffix: ValueId,
+    },
+    /// The two substrings use private immutable content snapshots. The
+    /// source checker still tracks both as views of the original input.
+    StrSplitOnce {
+        text: ValueId,
+        delimiter: ValueId,
+        pair: RecordId,
+    },
+    /// Rust String + &str. The source consumes the left operand.
+    StringAppendStr {
+        owned: ValueId,
+        view: ValueId,
+    },
     /// Check whether the borrowed UTF-8 contents are empty.
     StrIsEmpty(ValueId),
     ByteSliceLength(ValueId),
@@ -513,6 +542,7 @@ pub enum ValidationError {
     UnknownRecord(RecordId),
     ExpectedRecord(ValueId),
     RecordArity(RecordId),
+    ExpectedStringPair(RecordId),
     UnknownField {
         record: RecordId,
         field: usize,
@@ -966,6 +996,50 @@ fn operation_type(
             expect(local, index, Type::UInt(UInt::Usize))?;
             expect(local, value, Type::UInt(element))?;
             Type::Array { element, length }
+        }
+        Operation::StrReplace {
+            text,
+            pattern,
+            replacement,
+        } => {
+            for id in [text, pattern, replacement] {
+                expect(local, id, Type::Str)?;
+            }
+            Type::String
+        }
+        Operation::StrSplitOnce {
+            text,
+            delimiter,
+            pair,
+        } => {
+            expect(local, text, Type::Str)?;
+            expect(local, delimiter, Type::Str)?;
+            let layout = records
+                .get(pair.0)
+                .ok_or(ValidationError::UnknownRecord(pair))?;
+            if !layout
+                .fields
+                .iter()
+                .map(|f| f.ty)
+                .eq([Type::String, Type::String])
+            {
+                return Err(ValidationError::ExpectedStringPair(pair));
+            }
+            Type::OptionalRecord(pair)
+        }
+        Operation::StringAppendStr { owned, view } => {
+            expect(local, owned, Type::String)?;
+            expect(local, view, Type::Str)?;
+            Type::String
+        }
+        Operation::StrStripPrefix { text, prefix }
+        | Operation::StrStripSuffix {
+            text,
+            suffix: prefix,
+        } => {
+            expect(local, text, Type::Str)?;
+            expect(local, prefix, Type::Str)?;
+            Type::Option(OptionPayload::Str)
         }
         Operation::StrTrim(view) => {
             expect(local, view, Type::Str)?;
@@ -1803,6 +1877,65 @@ fn evaluate(
                 unreachable!("validated owned string");
             };
             Value::Str(Arc::clone(contents))
+        }
+        Operation::StrReplace {
+            text,
+            pattern,
+            replacement,
+        } => {
+            let (Value::Str(text), Value::Str(pattern), Value::Str(replacement)) =
+                (&values[&text], &values[&pattern], &values[&replacement])
+            else {
+                unreachable!("validated literal replacement operands")
+            };
+            Value::String(text.replace(pattern.as_ref(), replacement).into())
+        }
+        Operation::StringAppendStr { owned, view } => {
+            let (Value::String(owned), Value::Str(view)) = (&values[&owned], &values[&view]) else {
+                unreachable!("validated string concatenation")
+            };
+            Value::String((owned.to_string() + view).into())
+        }
+        Operation::StrSplitOnce {
+            text,
+            delimiter,
+            pair,
+        } => {
+            let (Value::Str(text), Value::Str(delimiter)) = (&values[&text], &values[&delimiter])
+            else {
+                unreachable!("validated string split")
+            };
+            Value::OptionalRecord {
+                record: pair,
+                payload: text.split_once(delimiter.as_ref()).map(|(left, right)| {
+                    RecordValue::new(
+                        pair,
+                        vec![Value::String(left.into()), Value::String(right.into())],
+                    )
+                }),
+            }
+        }
+        Operation::StrStripSuffix { text, suffix } => {
+            let (Value::Str(text), Value::Str(suffix)) = (&values[&text], &values[&suffix]) else {
+                unreachable!("validated borrowed strings")
+            };
+            Value::Option {
+                payload: OptionPayload::Str,
+                value: text
+                    .strip_suffix(suffix.as_ref())
+                    .map(|prefix| Arc::new(Value::Str(prefix.into()))),
+            }
+        }
+        Operation::StrStripPrefix { text, prefix } => {
+            let (Value::Str(text), Value::Str(prefix)) = (&values[&text], &values[&prefix]) else {
+                unreachable!("validated borrowed strings")
+            };
+            Value::Option {
+                payload: OptionPayload::Str,
+                value: text
+                    .strip_prefix(prefix.as_ref())
+                    .map(|suffix| Arc::new(Value::Str(suffix.into()))),
+            }
         }
         Operation::StrTrim(view) => {
             let Value::Str(contents) = &values[&view] else {

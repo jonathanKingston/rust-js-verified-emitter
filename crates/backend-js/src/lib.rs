@@ -313,6 +313,7 @@ fn scalar_into(
     let mut vector_append_capacity = false;
 
     let mut trim = false;
+    let mut replace = false;
     let mut casts = std::collections::BTreeSet::new();
     let mut array_copies = std::collections::BTreeSet::new();
     for (index, b) in ir.blocks.iter().enumerate() {
@@ -382,8 +383,13 @@ fn scalar_into(
                 | Operation::ByteSliceGet { .. }
                 | Operation::StringFromStr(_)
                 | Operation::StringAsStr(_)
+                | Operation::StrStripSuffix { .. }
+                | Operation::StrSplitOnce { .. }
+                | Operation::StringAppendStr { .. }
+                | Operation::StrStripPrefix { .. }
                 | Operation::StrIsEmpty(_) => {}
                 Operation::StrTrim(_) => trim = true,
+                Operation::StrReplace { .. } => replace = true,
                 // Validated text equality is content equality; JS `===` on
                 // well-formed strings agrees with Rust's UTF-8 `==`.
                 Operation::Compare { ty, .. }
@@ -470,6 +476,11 @@ fn scalar_into(
             helpers.insert(subtract, f);
         }
     }
+    let replace_helper = if replace {
+        Some(text::replace_helper(m, decls)?)
+    } else {
+        None
+    };
     let trim_helper = if trim {
         Some(text::trim_helper(m, decls)?)
     } else {
@@ -902,6 +913,70 @@ fn scalar_into(
                     Expr::local(trim_helper.as_ref().expect("trim helper required")),
                     vec![Expr::local(&vars[&value])],
                 ),
+                Operation::StrReplace {
+                    text,
+                    pattern,
+                    replacement,
+                } => Expr::call(
+                    Expr::local(
+                        replace_helper
+                            .as_ref()
+                            .expect("admitted literal replacement"),
+                    ),
+                    vec![
+                        Expr::local(&vars[&text]),
+                        Expr::local(&vars[&pattern]),
+                        Expr::local(&vars[&replacement]),
+                    ],
+                ),
+                Operation::StringAppendStr { owned, view } => Expr::binary(
+                    Binary::Add,
+                    Expr::local(&vars[&owned]),
+                    Expr::local(&vars[&view]),
+                ),
+                Operation::StrSplitOnce {
+                    text, delimiter, ..
+                } => {
+                    let text = &vars[&text];
+                    let delimiter = &vars[&delimiter];
+                    let found = m.symbol("firstMatch")?;
+                    body.push(Stmt::constant(&found, Expr::text_index_of(text, delimiter)));
+                    Expr::conditional(
+                        Expr::binary(Binary::Less, Expr::local(&found), Expr::number(0)?),
+                        Expr::unit(),
+                        Expr::record(vec![
+                            Expr::text_before_match(text, &found),
+                            Expr::text_after_match(text, &found, delimiter),
+                        ]),
+                    )
+                }
+                Operation::StrStripSuffix { text, suffix } => {
+                    let text = &vars[&text];
+                    let suffix = &vars[&suffix];
+                    Expr::conditional(
+                        Expr::text_ends_with(text, suffix),
+                        Expr::object(vec![(
+                            "value".into(),
+                            Expr::text_before_suffix(text, suffix),
+                        )])?,
+                        Expr::null(),
+                    )
+                }
+                Operation::StrStripPrefix { text, prefix } => {
+                    // Both strings are admitted scalar sequences. A literal
+                    // match therefore ends on a code point boundary. Measure
+                    // and slice the matching prefix in UTF-16 units.
+                    let text = &vars[&text];
+                    let prefix = &vars[&prefix];
+                    Expr::conditional(
+                        Expr::text_starts_with(text, prefix),
+                        Expr::object(vec![(
+                            "value".into(),
+                            Expr::text_after_prefix(text, prefix),
+                        )])?,
+                        Expr::null(),
+                    )
+                }
                 Operation::StrIsEmpty(value) => {
                     Expr::binary(Binary::Equal, Expr::local(&vars[&value]), Expr::string(""))
                 }

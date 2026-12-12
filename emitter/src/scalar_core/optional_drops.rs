@@ -120,7 +120,13 @@ impl Intrinsics {
             .clone()
     }
 
-    fn check_drop(&self, function: &Value, kind: &Value, adt: &l::Adt, bound: u64) -> Result<()> {
+    pub(super) fn check_drop(
+        &self,
+        function: &Value,
+        kind: &Value,
+        adt: &l::Adt,
+        bound: u64,
+    ) -> Result<()> {
         let product = self.products.get(&adt.id);
         let id = if let Some(product) = product {
             *product.as_ref().map_err(String::clone)?
@@ -193,6 +199,8 @@ pub(super) fn check_cleanup_termination(
 
 #[derive(Default)]
 pub(crate) struct Plan {
+    pub(crate) patterns: super::owned_text::prefix::Plan,
+    pub(super) strings: super::owned_text::prefix::Owners,
     calls: BTreeSet<*const l::CallStatement>,
     drops: BTreeSet<*const l::Statement>,
     host_text_targets: BTreeMap<*const l::CallStatement, l::Id>,
@@ -218,7 +226,12 @@ impl Plan {
         records: &RecordContext<'_>,
         storage: Option<&FunctionPlan>,
     ) -> Result<Self> {
-        let mut plan = Self::default();
+        let mut plan = Self {
+            patterns: super::owned_text::prefix::Plan::build(body, raw, records)?,
+            ..Self::default()
+        };
+        plan.strings =
+            super::owned_text::prefix::Owners::build(body, raw, records, &plan.patterns)?;
         if records.option_declaration.is_some()
             || records.option_drops.result_glue.is_some()
             || !records.option_drops.products.is_empty()
@@ -240,6 +253,7 @@ impl Plan {
             super::wire_drop::Cleanup::build(body, raw, records)?.into_quiet_sites();
         plan.calls.extend(calls);
         plan.drops.extend(drops);
+        check_pattern_cleanup(&body.body, &plan)?;
         Ok(plan)
     }
 
@@ -306,11 +320,11 @@ impl Plan {
     }
 
     pub(crate) fn call_has_elidable_cleanup(&self, call: &l::CallStatement) -> bool {
-        self.calls.contains(&ptr::from_ref(call))
+        self.strings.call(call) || self.calls.contains(&ptr::from_ref(call))
     }
 
     pub(crate) fn is_elidable_drop(&self, statement: &l::Statement) -> bool {
-        self.drops.contains(&ptr::from_ref(statement))
+        self.strings.drop_site(statement) || self.drops.contains(&ptr::from_ref(statement))
     }
 
     fn walk<'a>(
@@ -1017,4 +1031,25 @@ impl<'scope, 'source> Witness<'scope, 'source> {
         }
         Ok(!dropped.is_empty())
     }
+}
+
+fn check_pattern_cleanup(block: &l::Block, plan: &Plan) -> Result<()> {
+    for statement in &block.statements {
+        match &statement.kind {
+            l::StatementKind::Call(call)
+                if plan.patterns.method(call).is_some()
+                    && !plan.call_has_elidable_cleanup(call) =>
+            {
+                super::cleanup_free_call(call)?
+            }
+            l::StatementKind::Switch(s) => {
+                for branch in &s.branches {
+                    check_pattern_cleanup(branch, plan)?
+                }
+            }
+            l::StatementKind::Loop(b) => check_pattern_cleanup(b, plan)?,
+            _ => {}
+        }
+    }
+    Ok(())
 }

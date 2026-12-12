@@ -1,4 +1,5 @@
 //! A short-lived shared String view with no escaping source loan.
+mod consumer;
 pub(crate) mod method;
 pub(crate) mod readonly_field;
 mod window;
@@ -93,22 +94,7 @@ fn owner(
     indexed: &vectors::index::Plan,
     readonly: Option<l::Id>,
 ) -> Result<l::Id> {
-    if !matches!(borrow.kind, l::BorrowKind::Shared)
-        || !records.owned_text.is_string(borrow.place.ty.get())
-    {
-        return Err("String::as_str requires an immutable String borrow".into());
-    }
-    let unit = records
-        .owned_text
-        .view_unit
-        .ok_or("missing String view unit declaration")?;
-    if borrow.ptr_metadata
-        != json!({"Const":tag(json!({
-            "kind":{"Adt":[null,[]]},"ty":adt(unit,Some("Tuple"))
-        }))})
-    {
-        return Err("String::as_str loan requires exact unit pointer metadata".into());
-    }
+    check_borrow(borrow, records)?;
     if let Some(owner) = readonly {
         return Ok(owner);
     }
@@ -336,6 +322,33 @@ impl Analyzer<'_, '_> {
                 ..Default::default()
             });
         }
+        if readonly.is_none()
+            && self.comparison.is_none()
+            && matches!(borrow.place.kind, l::PlaceKind::Local(_))
+            && self.single_consumer(statements, index + 2, owner, view, &call.dest)?
+        {
+            return Ok(());
+        }
         self.check_window(statements, index + 2, owner, receiver, view, &call.dest)
     }
+}
+
+pub(super) fn check_borrow(borrow: &l::Borrow, records: &RecordContext<'_>) -> Result<()> {
+    if !matches!(borrow.kind, l::BorrowKind::Shared)
+        || !records.owned_text.is_string(borrow.place.ty.get())
+    {
+        return Err("String::as_str requires an immutable String borrow".into());
+    }
+    let unit = records
+        .owned_text
+        .view_unit
+        .ok_or("missing String view unit declaration")?;
+    if borrow.ptr_metadata
+        != json!({"Const":tag(json!({
+            "kind":{"Adt":[null,[]]},"ty":adt(unit,Some("Tuple"))
+        }))})
+    {
+        return Err("String::as_str loan requires exact unit pointer metadata".into());
+    }
+    Ok(())
 }
