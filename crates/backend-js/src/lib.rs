@@ -382,6 +382,9 @@ fn scalar_into(
                 | Operation::ByteSliceGet { .. }
                 | Operation::StringFromStr(_)
                 | Operation::StringAsStr(_)
+                | Operation::StrStripSuffix { .. }
+                | Operation::StrSplitOnce { .. }
+                | Operation::StringAppendStr { .. }
                 | Operation::StrStripPrefix { .. }
                 | Operation::StrIsEmpty(_) => {}
                 Operation::StrTrim(_) => trim = true,
@@ -916,6 +919,39 @@ fn scalar_into(
                         Expr::local(&vars[&replacement]),
                     ],
                 ),
+                Operation::StringAppendStr { owned, view } => Expr::binary(
+                    Binary::Add,
+                    Expr::local(&vars[&owned]),
+                    Expr::local(&vars[&view]),
+                ),
+                Operation::StrSplitOnce {
+                    text, delimiter, ..
+                } => {
+                    let text = &vars[&text];
+                    let delimiter = &vars[&delimiter];
+                    let found = m.symbol("firstMatch")?;
+                    body.push(Stmt::constant(&found, Expr::text_index_of(text, delimiter)));
+                    Expr::conditional(
+                        Expr::binary(Binary::Less, Expr::local(&found), Expr::number(0)?),
+                        Expr::unit(),
+                        Expr::record(vec![
+                            Expr::text_before_match(text, &found),
+                            Expr::text_after_match(text, &found, delimiter),
+                        ]),
+                    )
+                }
+                Operation::StrStripSuffix { text, suffix } => {
+                    let text = &vars[&text];
+                    let suffix = &vars[&suffix];
+                    Expr::conditional(
+                        Expr::text_ends_with(text, suffix),
+                        Expr::object(vec![(
+                            "value".into(),
+                            Expr::text_before_suffix(text, suffix),
+                        )])?,
+                        Expr::null(),
+                    )
+                }
                 Operation::StrStripPrefix { text, prefix } => {
                     // Both strings are admitted scalar sequences. A literal
                     // match therefore ends on a code point boundary. Measure

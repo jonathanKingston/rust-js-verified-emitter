@@ -129,6 +129,8 @@ enum ExprKind {
     TextCodeUnit(Symbol, NumericIndex),
     TextStartsWith(Symbol, Symbol),
     TextAfterPrefix(Symbol, Symbol),
+    TextEndsWith(Symbol, Symbol),
+    TextBeforeSuffix(Symbol, Symbol),
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
     IsInteger(Box<Expr>),
     IsArray(Box<Expr>),
@@ -208,6 +210,14 @@ impl Expr {
     /// Slice past a previously matched prefix in the same UTF-16 units.
     pub fn text_after_prefix(text: &Symbol, prefix: &Symbol) -> Self {
         Self(ExprKind::TextAfterPrefix(text.clone(), prefix.clone()))
+    }
+    /// Test one literal suffix of a captured, well-formed string.
+    pub fn text_ends_with(text: &Symbol, suffix: &Symbol) -> Self {
+        Self(ExprKind::TextEndsWith(text.clone(), suffix.clone()))
+    }
+    /// Caller has checked this suffix on the same string.
+    pub fn text_before_suffix(text: &Symbol, suffix: &Symbol) -> Self {
+        Self(ExprKind::TextBeforeSuffix(text.clone(), suffix.clone()))
     }
     /// Only the selected expression evaluates.
     pub fn conditional(condition: Self, yes: Self, no: Self) -> Self {
@@ -1181,6 +1191,11 @@ impl Validator<'_> {
                 self.reference(text, visible)?;
                 self.reference(&index.0, visible)
             }
+            ExprKind::TextBeforeSuffix(text, suffix) => {
+                self.reference(text, visible)?;
+                self.reference(text, visible)?;
+                self.reference(suffix, visible)
+            }
             ExprKind::TextAfter(text, position, pattern) => {
                 self.reference(text, visible)?;
                 self.reference(position, visible)?;
@@ -1188,6 +1203,7 @@ impl Validator<'_> {
             }
             ExprKind::TextIndexOf(text, prefix)
             | ExprKind::TextBefore(text, prefix)
+            | ExprKind::TextEndsWith(text, prefix)
             | ExprKind::TextStartsWith(text, prefix)
             | ExprKind::TextAfterPrefix(text, prefix) => {
                 self.reference(text, visible)?;
@@ -1597,36 +1613,29 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
         ExprKind::TextCodeUnit(text, index) => {
             text_call(text, "charCodeAt", [Expr::index_value(index)], ast)
         }
-        ExprKind::TextStartsWith(text, prefix) | ExprKind::TextAfterPrefix(text, prefix) => {
-            let (method, arg) = if matches!(expr.0, ExprKind::TextStartsWith(..)) {
-                ("startsWith", lower_expr(&Expr::local(prefix), ast))
-            } else {
-                (
-                    "slice",
-                    Expression::new_static_member_expression(
-                        SPAN,
-                        lower_expr(&Expr::local(prefix), ast),
-                        IdentifierName::new(SPAN, "length", ast),
-                        false,
-                        ast,
-                    ),
-                )
-            };
-            Expression::new_call_expression(
-                SPAN,
-                Expression::new_static_member_expression(
-                    SPAN,
-                    lower_expr(&Expr::local(text), ast),
-                    IdentifierName::new(SPAN, method, ast),
-                    false,
-                    ast,
-                ),
-                None,
-                ArenaVec::from_array_in([Argument::from(arg)], ast),
-                false,
-                ast,
-            )
+        ExprKind::TextStartsWith(text, prefix) => {
+            text_call(text, "startsWith", [Expr::local(prefix)], ast)
         }
+        ExprKind::TextAfterPrefix(text, prefix) => {
+            text_call(text, "slice", [Expr::byte_slice_length(prefix)], ast)
+        }
+        ExprKind::TextEndsWith(text, suffix) => {
+            text_call(text, "endsWith", [Expr::local(suffix)], ast)
+        }
+        // slice(0,-0) is empty. Subtract lengths for the empty suffix too.
+        ExprKind::TextBeforeSuffix(text, suffix) => text_call(
+            text,
+            "slice",
+            [
+                Expr(ExprKind::Number(0)),
+                Expr::binary(
+                    Binary::Sub,
+                    Expr::byte_slice_length(text),
+                    Expr::byte_slice_length(suffix),
+                ),
+            ],
+            ast,
+        ),
         ExprKind::ByteSliceLength(slice) => Expression::new_static_member_expression(
             SPAN,
             lower_expr(&Expr::local(slice), ast),
