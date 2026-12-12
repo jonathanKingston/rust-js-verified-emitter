@@ -203,6 +203,10 @@ def store : Locals → Name → Value → Except Fault Locals
         if b.constant then .error .thrown else .ok ({ b with value := v } :: rest)
       else do return b :: (← store rest n v)
 
+/-- The lexer supplies digits only. For an arbitrary key, also check the
+canonical round trip. This fold, unlike String.toNat?, reduces in the kernel. -/
+def decimalValue (ds : List Char) : Nat := ds.foldl (fun n c => n * 10 + (c.toNat - '0'.toNat)) 0
+
 def getField (h : Heap) (v : Value) (key : Name) : Except Fault Value :=
   match v with
   | .ref a => match h[a]? with
@@ -213,11 +217,9 @@ def getField (h : Heap) (v : Value) (key : Name) : Except Fault Value :=
         if key == "length" then .ok (.num contents.length) else
         -- The parser represents a literal numeric subscript as its property
         -- name. Keep the same Uint8Array behaviour as a dynamic index.
-        match key.toNat? with
-        | some i =>
-          if toString i == key then .ok ((contents[i]?.map (fun n => Value.num n)).getD .undef)
-          else .error .stuck
-        | none => .error .stuck
+        let i := decimalValue key.toList
+        if toString i == key then .ok ((contents[i]?.map (fun n => Value.num n)).getD .undef)
+        else .error .stuck
     | _ => .error .stuck
   -- Reading a property of `undefined` or `null` throws a `TypeError`.
   | .undef | .null => .error .thrown

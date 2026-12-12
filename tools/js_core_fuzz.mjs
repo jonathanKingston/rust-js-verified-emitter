@@ -88,6 +88,7 @@ function encode(v, depth = 8) {
   if (typeof v === 'boolean') return { t: 'bool', v };
   if (typeof v === 'string') return { t: 'str', v };
   if (v instanceof Uint8Array) return { t: 'bytes', v: [...v] };
+  if (Array.isArray(v)) return { t: 'array', v: v.map(x => encode(x, depth - 1)) };
   if (v instanceof Error) return { t: 'error' };
   if (typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype) {
     return { t: 'record', v: Object.keys(v).map(k => [k, encode(v[k], depth - 1)]) };
@@ -477,6 +478,15 @@ const REJECTED = [
   ['import of an unknown export', 'import { nope as $n } from "./scalar.mjs";\nfunction $f() {\n}\nexport { $f as entry };\n'],
   ['__proto__ key', wrap('  return { __proto__: 1 };')],
   ['duplicate key', wrap('  return { a: 1, a: 2 };')],
+  ['duplicate computed key', wrap('  return { a: 1, ["a"]: 2 };')],
+  ['computed __proto__ key', wrap('  return { ["__proto__"]: 1 };')],
+  ['dynamic key', wrap('  return { [a]: 1 };')],
+  ['array hole', wrap('  return [1,,2];')],
+  ['array trailing comma', wrap('  return [1,];')],
+  ['negative subscript', wrap('  return a[-1];')],
+  ['dynamic store', wrap('  const b = [1]; b[a] = 2; return b;')],
+  ['effectful void', wrap('  return void f();')],
+  ['void precedence', wrap('  return void 0[f()];')],
   ['reserved binding', wrap('  let undefined = 1;\n  return 1;')],
   ['top-level statement', 'let x = 1;\nfunction $f() {\n}\nexport { $f as entry };\n'],
   ['trailing comma', wrap('  return { a: 1, };')],
@@ -538,6 +548,21 @@ const tally = {};
   console.log(`rejected programs: ${REJECTED.length - failures.length}/${REJECTED.length}`);
 }
 
+// The dense subset has no allowance for stuck executions. Check identities
+// through writes, the order of element evaluation, and literal byte indexing.
+const dense = [
+  'const b = [a[0], a[1]]; const c = b; c[1] = 4; return b;',
+  'const b = [1]; const c = [b[0]]; c[0] = 8; return [b, c, b === c];',
+  'const b = [1, 2]; const c = [b, b]; c[0][1] = 7; return c[1][1];',
+  'const b = [2]; return [b[0], put(b), b[0]];',
+  'let b = [3]; const r = { count: 4 }; const c = b; b[0] = r; b = r; c[0].count = 5; return b.count;',
+  'const b = { ["count"]: [9] }; return [b.count[0], void 0, typeof void 0];',
+  'return [a[0x1], a[2], a.length];',
+].map(body => ({
+  modules: [['main.mjs', 'function put(b) { b[0] = 3; return void 0; }\n' + wrap(body)]],
+  entry: 'main.mjs', export: 'entry', args: [{ t: 'bytes', v: [5, 6] }], fuel: 1000,
+}));
+
 // 2. Shipped modules on random inputs.
 const shipped = [];
 if (options.counter) {
@@ -568,7 +593,7 @@ if (options.scanner) {
 // 3. Random programs.
 const generated = Array.from({ length: cases }, generateCase);
 
-for (const [label, batch] of [['shipped', shipped], ['generated', generated]]) {
+for (const [label, batch] of [['dense', dense], ['shipped', shipped], ['generated', generated]]) {
   if (!batch.length) continue;
   const answers = runSpec(batch);
   const counts = {};
@@ -577,6 +602,7 @@ for (const [label, batch] of [['shipped', shipped], ['generated', generated]]) {
     const verdict = compare(batch[i], answers[i], node);
     counts[verdict] = (counts[verdict] ?? 0) + 1;
     if (['mismatch', 'spec-accepts-invalid', 'reject', ...(options['show-stuck'] ? ['stuck'] : [])].includes(verdict) ||
+        (label === 'dense' && verdict !== 'agree-value') ||
         (label === 'shipped' && !verdict.startsWith('agree'))) {
       if (failures.length < 5) {
         failures.push(`${label} ${verdict}: spec ${JSON.stringify(answers[i])} node ${JSON.stringify(node)}\n` +

@@ -68,7 +68,6 @@ def skipLine : List Char → List Char
   | '\n' :: rest => '\n' :: rest
   | _ :: rest => skipLine rest
 
-def decimalValue (ds : List Char) : Nat := ds.foldl (fun n c => n * 10 + (c.toNat - '0'.toNat)) 0
 def hexDigitsValue : List Char → Option Nat
   | [] => some 0
   | ds => ds.foldlM (fun n c => (n * 16 + ·) <$> hexValue c) 0
