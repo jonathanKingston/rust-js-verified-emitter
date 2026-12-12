@@ -162,6 +162,12 @@ pub enum ExternalEffect {
     EmptyDetachedVector {
         element: RecordId,
     },
+    /// Seal a staged payload as an owned Core record. The target must
+    /// validate the complete scalar contents, copy every staged row and
+    /// retain no external references. This does not observe live storage.
+    OwnDetachedRecord {
+        record: RecordId,
+    },
     /// Construct an ordered data record and pass it to an authorized checked
     /// owned-record consumer, preserving any staged observations.
     CallDetachedRecord {
@@ -647,6 +653,36 @@ impl ExternalAbi {
                         return Err(wrong);
                     }
                     (vec![], detached_vector(element))
+                }
+                ExternalEffect::OwnDetachedRecord { record } => {
+                    let layout = records.get(record.0).ok_or_else(|| wrong.clone())?;
+                    let field_matches = |(&actual, field): (&Type, &crate::RecordField)| {
+                        if let Type::Vector(VectorElement::Record(element)) = field.ty {
+                            return actual == detached_vector(element)
+                                && records.get(element.0).is_some_and(|row| {
+                                    row.fields.iter().all(|f| {
+                                        matches!(
+                                            f.ty,
+                                            Type::Bool | Type::UInt(UInt::U32) | Type::String
+                                        )
+                                    })
+                                });
+                        }
+                        data_matches(actual, field.ty, true)
+                    };
+                    if host.parameters.len() != layout.fields.len()
+                        || !host
+                            .parameters
+                            .iter()
+                            .zip(&layout.fields)
+                            .all(field_matches)
+                        || !host.parameters.iter().any(|ty| {
+                            matches!(ty, Type::External(ExternalType::DetachedVector { .. }))
+                        })
+                    {
+                        return Err(wrong);
+                    }
+                    (host.parameters.clone(), Type::Record(record))
                 }
                 ExternalEffect::CallDetachedRecord {
                     record,

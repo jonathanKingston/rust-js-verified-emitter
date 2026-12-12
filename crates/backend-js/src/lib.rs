@@ -6,6 +6,7 @@ mod byte_bounds;
 mod external;
 pub use external::CheckedExternalTargets;
 mod callbacks;
+mod detached;
 mod host_imports;
 mod host_result;
 pub use host_imports::{
@@ -863,6 +864,13 @@ fn scalar_into(
                         Expr::unit()
                     }
                     host_imports::Target::ExternalEmptyDetachedVector => Expr::record(vec![]),
+                    host_imports::Target::OwnDetachedRecord(record) => detached::own(
+                        m,
+                        &mut body,
+                        records,
+                        *record,
+                        arguments.iter().map(|id| &vars[id]),
+                    )?,
                     host_imports::Target::ExternalCheckedRecord { fields, host } => {
                         let properties = fields
                             .iter()

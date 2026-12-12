@@ -13,15 +13,18 @@ use crate::{
 use core_ir as c;
 use std::collections::BTreeMap;
 
-pub(in crate::llbc_unit) struct Registered {
+use crate::scalar_core::vectors::bounded_map::live_snapshot;
+
+pub(in crate::llbc_unit) struct Registered<'s> {
+    snapshot: live_snapshot::LiveSnapshot<'s>,
     pub(in crate::llbc_unit::external) submit: submit::Checked,
     observer: apply::Delegated,
     pub(in crate::llbc_unit) hosts: BTreeSet<l::Id>,
 }
 
-impl Registered {
+impl<'s> Registered<'s> {
     pub(in crate::llbc_unit) fn check(
-        source: &l::Source,
+        source: &'s l::Source,
         plan: &Constructor,
         records: &RecordContext<'_>,
         approved: &[ResolvedCapability],
@@ -75,7 +78,10 @@ impl Registered {
         if observer.model_field != checked.source.reservation.field || observer.editing_field != 1 {
             return Err(GRAPH.into());
         }
+        let [_, producer, _, _, _, _] = values(&calls(graph.get(observer.save)?)?)?;
+        let snapshot = live_snapshot::certify(source, graph.get(producer)?)?;
         Ok(Self {
+            snapshot,
             observer,
             submit: checked,
             hosts,
@@ -92,6 +98,11 @@ impl Registered {
         roles: &mut BTreeMap<l::Id, CallSignature>,
         unit: &mut LoweredLlbc<'_>,
     ) -> Result<()> {
+        let writer =
+            crate::llbc_unit::external::writer::append(self.writer(), model, &self.snapshot, unit)?;
+        if roles.insert(self.writer(), writer).is_some() {
+            return Err(GRAPH.into());
+        }
         let source = &self.submit.source;
         let Some(c::Type::Vector(c::VectorElement::Record(row))) = unit.records.layouts[model.0]
             .fields
@@ -103,8 +114,8 @@ impl Registered {
         let required = unit.calls.get(&source.required.function).ok_or(GRAPH)?;
         let apply = roles.get(&source.apply.function).ok_or_else(|| {
             format!(
-                "live observer {} requires private save {} and renderer {}",
-                source.apply.function, self.observer.save, self.observer.renderer
+                "live observer {} needs checked renderer {} after live storage composition",
+                source.apply.function, self.observer.renderer
             )
         })?;
         let abi = unit.targets.external.as_mut().ok_or(GRAPH)?;

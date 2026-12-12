@@ -81,6 +81,7 @@ pub(crate) enum Target {
     },
     ExternalAppendRecord(Vec<String>),
     ExternalEmptyDetachedVector,
+    OwnDetachedRecord(core_ir::RecordId),
     ExternalCheckedRecord {
         fields: Vec<String>,
         host: Symbol,
@@ -365,6 +366,7 @@ pub(crate) fn bind(
                         .collect(),
                 ),
                 ExternalEffect::EmptyDetachedVector { .. } => Target::ExternalEmptyDetachedVector,
+                ExternalEffect::OwnDetachedRecord { record } => Target::OwnDetachedRecord(record),
                 ExternalEffect::CallDetachedRecord {
                     record,
                     checked_host,

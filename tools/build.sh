@@ -159,6 +159,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/LlbcDelegatedSave.lean
     lean -DwarningAsError=true --root=proof proof/LlbcTextFold.lean
     lean -DwarningAsError=true --root=proof proof/LlbcCheckedWriter.lean
+    lean -DwarningAsError=true --root=proof proof/CoreDetachedRecord.lean
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean bindings > "$staged/dom-bindings.json"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean js > "$staged/dom-checked.mjs"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean entry > "$staged/todo-entry.mjs"
@@ -421,6 +422,7 @@ time (
             --dest-file="$staged/todo-dom.llbc" -- --locked --workspace
     )
     LLBC_REVISED_TODO="$staged/todo-dom.llbc" LLBC_REVISED_TODO_HOSTS="$staged/dom-bindings.json" \
+        LLBC_REVISED_TODO_STORAGE_FIXTURE="$app/target/browser-fixtures/live-writer" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
         --lib revised_todo_ -- --ignored
     LLBC_REVISED_TODO="$staged/todo-dom.llbc" LLBC_REVISED_TODO_HOSTS="$staged/dom-bindings.json" JSON_BUILD="$staged" \
@@ -883,6 +885,8 @@ JS
     node tools/verify_revised_load.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$staged/todo-dom.llbc" "$staged/dom-bindings.json" "$staged" \
         "$staged/revised-storage-load" "$app/node_modules/typescript/bin/tsc"
+    node tools/verify_revised_live_save.mjs "$app/target/browser-fixtures/live-writer" "$staged" \
+        "$staged/revised-live-save" "$app/node_modules/typescript/bin/tsc"
     python3 tools/test_dom_signature.py "$emitter" "$staged/todo-dom.llbc" \
         "$staged/dom-bindings.json" "$staged/dom-idl-signatures.json"
     (

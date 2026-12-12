@@ -59,7 +59,7 @@ mod route;
 
 pub(super) fn lower(
     plan: &Constructor,
-    callbacks: &external::Registered,
+    callbacks: &external::Registered<'_>,
     constructor: c::FunctionId,
     hosts: &BTreeMap<l::Id, &ResolvedCapability>,
     unit: &mut LoweredLlbc<'_>,

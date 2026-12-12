@@ -74,6 +74,7 @@ mod set_all;
 mod snapshot;
 mod submit;
 mod view;
+mod writer;
 
 pub(super) use crate::external_core::U32;
 pub(super) use event_source::arms::registered::Registered;
