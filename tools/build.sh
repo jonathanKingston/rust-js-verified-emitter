@@ -5,6 +5,7 @@ app=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 node --test "$app/tools/scanner_unit_freshness.test.mjs" "$app/tools/aeneas_byte_matches.test.mjs" "$app/tools/llbc_u8_switch_tools.test.mjs" "$app/tools/aeneas_unsigned_controls.test.mjs" "$app/tools/aeneas_vector_checks.test.mjs" "$app/tools/aeneas_enum_checks.test.mjs" "$app/tools/aeneas_return_checks.test.mjs" "$app/tools/aeneas_completion.test.mjs" "$app/tools/lean_rejection.test.mjs" "$app/tools/record_rejection_checks.test.mjs" "$app/tools/aeneas_certificate.test.mjs" "$app/tools/loop_rejection_checks.test.mjs" "$app/tools/closed_call_certificate.test.mjs" "$app/tools/aeneas_loop_rejections.test.mjs" "$app/tools/loop_certificate.test.mjs" "$app/tools/product_certificate.test.mjs" "$app/tools/product_alias_checks.test.mjs" "$app/tools/exporter_reuse.test.mjs" "$app/tools/llbc_unsigned_tools.test.mjs" "$app/tools/llbc_unsigned_outputs.test.mjs"
 node "$app/tools/scanner_slice_refusals.mjs" --self-test
 node --test "$app/tools/todo_shared_browser_fixture.test.mjs"
+node --test "$app/tools/js_core_mutant_evidence.test.mjs"
 node --test "$app/tools/aeneas_scanner_certificate.test.mjs" "$app/tools/aeneas_scanner_controls.test.mjs"
 python3 "$app/tools/test_scanner_unit_freshness.py"
 python3 "$app/tools/test_verify_refusals.py"
@@ -1025,6 +1026,7 @@ time (
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCore.olean" "$2/proof/JsCore.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreParse.olean" "$2/proof/JsCoreParse.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreRun.olean" "$2/proof/JsCoreRun.lean"
+        check lean -j1 -DwarningAsError=true --root="$2/tools/fixtures" "$2/tools/fixtures/JsCoreScopeProbe.lean"
         # The symbolic executor for emitted exports and its soundness proof.
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreMono.olean" "$2/proof/JsCoreMono.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreScalar.olean" "$2/proof/JsCoreScalar.lean"

@@ -188,11 +188,24 @@ declarations and parameters, jump targets, exports and imports).
   the model, so at most 2% may be stuck. Each exported function returns a trace
   of the statements it ran.
 
-`tools/js_core_mutants.mjs` checks that the fuzzer has teeth. It plants 21
-semantic bugs in the specification one at a time (wrong comparison, wrong jump
-target, lost field write, wrong `typeof`, and so on), and the fuzzer must fail
-on every one. It takes about a minute per mutant and is run by hand when the
-specification or generator changes.
+`tools/js_core_mutants.mjs` first checks the unchanged specification, then
+plants 21 semantic bugs one at a time. Run the complete set after changing
+the specification or generator.
+
+```sh
+node tools/js_core_mutants.mjs --cases 3000 --scalar dist/scalar.mjs \
+  --counter dist/counter.mjs --scanner dist/scanner.mjs --scalar-add dist/scalar-add.mjs
+```
+
+Each differential detection needs a completed batch and a concrete pair
+of different answers. A signal, runner failure or incomplete report fails
+the check. A run that only exceeds the stuck or fuel budget is inconclusive.
+The separate [scope check](tools/fixtures/JsCoreScopeProbe.lean) compares
+the locals visible after a block with Node. It also requires the outer write
+to survive. The report distinguishes a detection by this check from a
+difference in the ordinary function results. The normal build tests
+the accounting rules and elaborates the scope probe. The full mutation
+run is a separate serial check.
 
 ## A symbolic executor for emitted exports
 
