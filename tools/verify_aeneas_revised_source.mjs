@@ -12,7 +12,13 @@ import { normalizeLoops } from './aeneas_loop_exits.mjs';
 import { requireKernelFalseClaim, requireLeanSuccess, requireProcessSuccess } from './lean_rejection.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const [stage,bundle,lean,target,modules=join(root,'node_modules')] = process.argv.slice(2).map(p=>resolve(p));
+// Match the separately built scalar-unit-emit binary. Keep all witnesses,
+// rejection controls and exact LLBC parity checks enabled in all modes.
+const args = process.argv.slice(2);
+const feature = ['--compact-dispatch', '--compact-control'].includes(args[0])
+  ? args.shift().slice(2) : null;
+const features = feature ? ['--features', 'backend-js/' + feature] : [];
+const [stage,bundle,lean,target,modules=join(root,'node_modules')] = args.map(p=>resolve(p));
 const out = join(stage,'functional-app');
 mkdirSync(out);
 const file = name => join(out,name);
@@ -38,7 +44,7 @@ function run(label, cwd, bin, args, extra={}, negative=false) {
   return result;
 }
 const rust = (label,name,extra)=>{
-  const result = run(label,root,'cargo',['test','--locked','--manifest-path','emitter/Cargo.toml',
+  const result = run(label,root,'cargo',['test','--locked',...features,'--manifest-path','emitter/Cargo.toml',
     '--target-dir',target,'--lib',name,'--','--exact','--ignored'],{
       LLBC_REVISED_TODO_HOSTS:bindings,AENEAS_NAMED_INPUT:scoped,...extra});
   assert.match(result.stdout,/test result: ok\. 1 passed; 0 failed/);

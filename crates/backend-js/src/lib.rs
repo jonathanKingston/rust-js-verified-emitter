@@ -3,7 +3,9 @@
 //! private kernels require their caller to supply admission.
 mod arrays;
 mod byte_bounds;
+mod dispatch;
 mod external;
+mod forward;
 pub use external::CheckedExternalTargets;
 mod callbacks;
 mod detached;
@@ -15,6 +17,7 @@ pub use host_imports::{
 };
 mod numeric;
 mod record_storage;
+mod structured;
 mod text;
 mod unsigned;
 mod words;
@@ -557,15 +560,25 @@ fn scalar_into(
             Some(links) => links.entry.clone(),
             None => m.symbol("kernel")?,
         };
+        if let Some(header) = structured::header(function) {
+            decls.push(structured::lower(m, function, header, &helpers, &entry)?);
+            return Ok(entry);
+        }
         let parameters = ir
             .parameters
             .iter()
             .map(|_| m.symbol("argument"))
             .collect::<Result<Vec<_>, _>>()?;
-        Some((entry, parameters, m.symbol("state")?, m.symbol("incoming")?))
+        Some((
+            entry,
+            parameters,
+            m.symbol("state")?,
+            dispatch::Incoming::new(m, ir)?,
+        ))
     } else {
         None
     };
+    let mut plan = forward::Plan::new(m, ir, cyclic)?;
     let mut dispatch_body = vec![];
     let mut blocks = BTreeMap::new();
     let byte_bounds = byte_bounds::BoundsReuse::new(function);
@@ -580,18 +593,17 @@ fn scalar_into(
         let mut params = vec![];
         let mut body = vec![];
         for (ordinal, &(v, _)) in block.parameters.iter().enumerate() {
-            let p = m.symbol("argument")?;
-            vars.insert(v, p.clone());
-            if let Some((_, _, _, incoming)) = &dispatch {
-                body.push(Stmt::constant(
-                    &p,
-                    Expr::record_field(Expr::local(incoming), ordinal)?,
-                ));
+            let p = if let Some((_, _, _, incoming)) = &dispatch {
+                incoming.parameter(m, block, ordinal, host_symbols, &mut body)?
             } else {
-                params.push(p);
-            }
+                let p = plan.symbol(m, index, v, "argument")?;
+                params.push(p.clone());
+                p
+            };
+            vars.insert(v, p);
         }
         for (instruction_index, i) in block.instructions.iter().enumerate() {
+            let result_name = |m: &mut ModuleBuilder| plan.symbol(m, index, i.result, "value");
             let checked_index = match &i.operation {
                 Operation::VectorIndex { vector, index }
                 | Operation::WireVectorIndex { vector, index } => Some((*vector, *index)),
@@ -608,7 +620,7 @@ fn scalar_into(
                 _ => None,
             };
             if let Some((vector, index)) = checked_index {
-                let result = m.symbol("value")?;
+                let result = result_name(m)?;
                 body.push(Stmt::checked_array_read(
                     &result,
                     &vars[&vector],
@@ -631,7 +643,7 @@ fn scalar_into(
                 } else {
                     vars[&arguments[1]].clone()
                 };
-                let result = m.symbol("value")?;
+                let result = result_name(m)?;
                 body.push(Stmt::checked_wire_array_remove(
                     &result,
                     &vars[&arguments[0]],
@@ -1140,7 +1152,7 @@ fn scalar_into(
                 ),
                 _ => unreachable!("admitted scalar operation"),
             };
-            let v = m.symbol("value")?;
+            let v = result_name(m)?;
             body.push(Stmt::constant(&v, expr));
             vars.insert(i.result, v);
         }
@@ -1162,12 +1174,6 @@ fn scalar_into(
                 .chain(edge.arguments.iter().map(|value| Expr::local(&vars[value])))
                 .collect()
         };
-        let edge = |edge: &core_ir::Edge, payload| {
-            Expr::call(
-                Expr::local(&blocks[&edge.target.0]),
-                arguments(edge, payload),
-            )
-        };
         let has_payload = |option| {
             Expr::binary(
                 Binary::NotEqual,
@@ -1183,14 +1189,11 @@ fn scalar_into(
             )
         };
         if let Some((_, _, state, incoming)) = &dispatch {
-            // Snapshot all operands before replacing the incoming environment.
-            // Local block constants remain immutable throughout this transfer.
             let transfer = |edge: &core_ir::Edge, payload| -> Result<Vec<Stmt>, BuildError> {
-                Ok(vec![
-                    Stmt::assign(incoming, Expr::record(arguments(edge, payload))),
-                    Stmt::assign(state, Expr::number(edge.target.0 as u64)?),
-                    Stmt::continue_(),
-                ])
+                let mut moves = incoming.transfer(block, edge, arguments(edge, payload));
+                moves.push(Stmt::assign(state, Expr::number(edge.target.0 as u64)?));
+                moves.push(Stmt::continue_());
+                Ok(moves)
             };
             match &block.terminator {
                 Terminator::Return(value) => body.push(Stmt::return_(Expr::local(&vars[value]))),
@@ -1224,42 +1227,50 @@ fn scalar_into(
             ));
             continue;
         }
-        body.push(match &block.terminator {
-            Terminator::Return(v) => Stmt::return_(Expr::local(&vars[v])),
-            Terminator::Jump(e) => Stmt::return_(edge(e, None)),
-            Terminator::Branch { condition, yes, no } => Stmt::if_else(
+        let mut edge = |edge: &core_ir::Edge, payload: Option<ValueId>| {
+            if let Some(body) = plan.bodies.remove(&edge.target.0) {
+                debug_assert!(payload.is_none());
+                return body;
+            }
+            vec![Stmt::return_(Expr::call(
+                Expr::local(&blocks[&edge.target.0]),
+                arguments(edge, payload),
+            ))]
+        };
+        match &block.terminator {
+            Terminator::Return(v) => body.push(Stmt::return_(Expr::local(&vars[v]))),
+            Terminator::Jump(e) => body.extend(edge(e, None)),
+            Terminator::Branch { condition, yes, no } => body.push(Stmt::if_else(
                 Expr::local(&vars[condition]),
-                vec![Stmt::return_(edge(yes, None))],
-                vec![Stmt::return_(edge(no, None))],
-            ),
-            Terminator::MatchOptionalRecord { option, some, none } => Stmt::if_else(
+                edge(yes, None),
+                edge(no, None),
+            )),
+            Terminator::MatchOptionalRecord { option, some, none } => body.push(Stmt::if_else(
                 has_payload(*option),
-                vec![Stmt::return_(edge(some, Some(*option)))],
-                vec![Stmt::return_(edge(none, None))],
-            ),
-            Terminator::MatchResult { result, ok, err } => Stmt::if_else(
+                edge(some, Some(*option)),
+                edge(none, None),
+            )),
+            Terminator::MatchResult { result, ok, err } => body.push(Stmt::if_else(
                 Expr::record_field(Expr::local(&vars[result]), 0)?,
-                vec![Stmt::return_(edge(ok, Some(*result)))],
-                vec![Stmt::return_(edge(err, Some(*result)))],
-            ),
-            Terminator::Trap(core_ir::Trap::Explicit) => Stmt::rust_panic(),
+                edge(ok, Some(*result)),
+                edge(err, Some(*result)),
+            )),
+            Terminator::Trap(core_ir::Trap::Explicit) => body.push(Stmt::rust_panic()),
             _ => unreachable!("unsupported trap refused"),
-        });
+        }
+        if plan.inline(index) {
+            plan.bodies.insert(index, body);
+            continue;
+        }
         decls.push(Stmt::function(&name, params, body));
         blocks.insert(index, name);
     }
     if let Some((entry, parameters, state, incoming)) = dispatch {
         dispatch_body.push(Stmt::rust_panic());
-        let initial = Expr::record(parameters.iter().map(Expr::local).collect());
-        decls.push(Stmt::function(
-            &entry,
-            parameters,
-            vec![
-                Stmt::mutable(&state, Expr::number(0)?),
-                Stmt::mutable(&incoming, initial),
-                Stmt::while_(Expr::boolean(true), dispatch_body),
-            ],
-        ));
+        let mut body = vec![Stmt::mutable(&state, Expr::number(0)?)];
+        incoming.initialize(&parameters, &mut body);
+        body.push(Stmt::while_(Expr::boolean(true), dispatch_body));
+        decls.push(Stmt::function(&entry, parameters, body));
         Ok(entry)
     } else {
         Ok(blocks.remove(&0).expect("validated entry block"))
@@ -1449,7 +1460,15 @@ fn lower_unit_with_targets(
             return Err(LoweringError::UnsupportedSignature);
         }
     }
-    let mut m = ModuleBuilder::new();
+    let structured = unit
+        .functions()
+        .iter()
+        .any(|f| structured::header(f).is_some());
+    let mut m = if structured {
+        ModuleBuilder::with_short_names()
+    } else {
+        ModuleBuilder::new()
+    };
     let mut decls = vec![];
     let host_symbols = host_imports::bind(
         &mut m,
@@ -1468,12 +1487,21 @@ fn lower_unit_with_targets(
         vec![Stmt::check_u32(&u)],
     ));
     let check_bool = m.symbol("checkBool")?;
-    let b = m.symbol("value")?;
-    decls.push(Stmt::function(
-        &check_bool,
-        vec![b.clone()],
-        vec![Stmt::check_bool(&b)],
-    ));
+    if !structured
+        || unit.exports().iter().any(|e| {
+            unit.functions()[e.function.0]
+                .ir()
+                .parameters
+                .contains(&Type::Bool)
+        })
+    {
+        let b = m.symbol("value")?;
+        decls.push(Stmt::function(
+            &check_bool,
+            vec![b.clone()],
+            vec![Stmt::check_bool(&b)],
+        ));
+    }
     let mut check_f64 = None;
     let mut check_i32 = None;
     let mut unsigned_guards = BTreeMap::new();

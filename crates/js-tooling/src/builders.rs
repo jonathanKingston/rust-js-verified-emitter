@@ -405,6 +405,12 @@ impl Expr {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+enum IndexForm {
+    Separate,
+    Combined,
+}
+
 /// Opaque statement; nested bodies introduce lexical scopes.
 #[derive(Debug, Clone)]
 pub struct Stmt(StmtKind);
@@ -416,7 +422,7 @@ enum StmtKind {
     Assign(Symbol, Expr),
     RecordWrite(Symbol, u64, Expr),
     SchemaFieldWrite(Symbol, SchemaField, Expr),
-    CheckedIndex(NumericIndex, Expr, u32),
+    CheckedIndex(NumericIndex, Expr, u32, IndexForm),
     CheckedByteIndex(NumericIndex, Symbol, Expr),
     CheckedWireArray(Symbol, Symbol, Symbol, WireArrayOperation),
     IndexedWrite(Symbol, NumericIndex, Expr),
@@ -425,7 +431,7 @@ enum StmtKind {
     Continue,
     Function(Symbol, Vec<Symbol>, Vec<Stmt>),
     Block(Vec<Stmt>),
-    If(Expr, Vec<Stmt>, Vec<Stmt>),
+    If(Expr, Vec<Stmt>, Option<Vec<Stmt>>),
     Return(Expr),
     Throw(Expr),
     Expression(Expr),
@@ -540,7 +546,22 @@ impl Stmt {
     /// Invalid indices throw the fixed Rust panic without coercion. This binds
     /// the token in the current lexical scope; it proves no array-shape fact.
     pub fn checked_index(index: &NumericIndex, source: Expr, upper_bound: u32) -> Self {
-        Self(StmtKind::CheckedIndex(index.clone(), source, upper_bound))
+        Self(StmtKind::CheckedIndex(
+            index.clone(),
+            source,
+            upper_bound,
+            IndexForm::Separate,
+        ))
+    }
+    /// The same opaque checked binding with shared full-width range tests.
+    /// A u32 bound is exact as a Number even when compared with a BigInt.
+    pub fn compact_checked_index(index: &NumericIndex, source: Expr, upper_bound: u32) -> Self {
+        Self(StmtKind::CheckedIndex(
+            index.clone(),
+            source,
+            upper_bound,
+            IndexForm::Combined,
+        ))
     }
     /// Evaluate an index once and check its full primitive Number/BigInt value
     /// against the admitted view's ordinary length before conversion/read.
@@ -633,7 +654,12 @@ impl Stmt {
         Self(StmtKind::Block(body))
     }
     pub fn if_else(condition: Expr, yes: Vec<Self>, no: Vec<Self>) -> Self {
-        Self(StmtKind::If(condition, yes, no))
+        Self(StmtKind::If(condition, yes, Some(no)))
+    }
+    /// A lexical branch without an alternate. Existing if_else callers
+    /// retain their explicit else block even when it is empty.
+    pub fn if_then(condition: Expr, yes: Vec<Self>) -> Self {
+        Self(StmtKind::If(condition, yes, None))
     }
     pub fn return_(value: Expr) -> Self {
         Self(StmtKind::Return(value))
@@ -725,11 +751,20 @@ struct NamedImport {
 pub struct ModuleBuilder {
     owner: Arc<()>,
     next: usize,
+    short_names: bool,
     imports: Vec<NamedImport>,
 }
 impl ModuleBuilder {
     pub fn new() -> Self {
         Self::default()
+    }
+    /// Keep symbol identity and validation, but omit internal spelling hints.
+    /// The dollar prefix keeps generated names separate from all intrinsics.
+    pub fn with_short_names() -> Self {
+        Self {
+            short_names: true,
+            ..Self::default()
+        }
     }
     /// Register an already-admitted schema label as literal data. This does
     /// not validate a host schema or authorize a read; the trusted caller does.
@@ -747,7 +782,15 @@ impl ModuleBuilder {
         Ok(Symbol {
             owner: self.owner.clone(),
             id,
-            name: format!("$s{id}_{hint}"),
+            name: if self.short_names {
+                const LETTERS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+                match LETTERS.get(id) {
+                    Some(&letter) => format!("${}", char::from(letter)),
+                    None => format!("${}", id - LETTERS.len()),
+                }
+            } else {
+                format!("$s{id}_{hint}")
+            },
         })
     }
     /// Bind a named ESM export to a fresh immutable, module-owned local.
@@ -1041,9 +1084,43 @@ fn valid_name(name: &str) -> Result<(), BuildError> {
     }
 }
 
-fn checked_index_statements(index: &NumericIndex, source: Expr, upper_bound: u32) -> Vec<Stmt> {
+fn checked_index_statements(
+    index: &NumericIndex,
+    source: Expr,
+    upper_bound: u32,
+    form: IndexForm,
+) -> Vec<Stmt> {
     let value = &index.0;
     let reject = |test| Stmt::if_else(test, vec![Stmt::rust_panic()], vec![]);
+    if matches!(form, IndexForm::Combined) {
+        // Keep the type test first. No hostile value reaches the relational
+        // operators, and no BigInt is converted before both range checks.
+        let invalid_type = Expr::logical_not(Expr::logical_or(
+            Expr::is_bigint(value),
+            Expr::is_integer(Expr::local(value)),
+        ));
+        let negative = Expr::binary(
+            Binary::Less,
+            Expr::local(value),
+            Expr::number(0).expect("zero"),
+        );
+        let outside = Expr::binary(
+            Binary::GreaterEqual,
+            Expr::local(value),
+            Expr::number(upper_bound.into()).expect("exact u32 bound"),
+        );
+        return vec![
+            Stmt::mutable(value, source),
+            Stmt::if_then(
+                Expr::logical_or(Expr::logical_or(invalid_type, negative), outside),
+                vec![Stmt::rust_panic()],
+            ),
+            Stmt::if_then(
+                Expr::is_bigint(value),
+                vec![Stmt::assign(value, Expr::number_from_bigint(value))],
+            ),
+        ];
+    }
     let bounds = |bigint: bool| {
         vec![
             reject(Expr::binary(
@@ -1332,9 +1409,9 @@ impl Validator<'_> {
                         self.loop_depth = outer_depth;
                     }
                 }
-                StmtKind::CheckedIndex(index, source, upper_bound) => {
+                StmtKind::CheckedIndex(index, source, upper_bound, form) => {
                     self.statements(
-                        &checked_index_statements(index, source.clone(), *upper_bound),
+                        &checked_index_statements(index, source.clone(), *upper_bound, *form),
                         visible,
                         in_function,
                     )?;
@@ -1483,7 +1560,9 @@ impl Validator<'_> {
                 StmtKind::If(test, yes, no) => {
                     self.expr(test, visible)?;
                     self.statements(yes, &mut visible.clone(), in_function)?;
-                    self.statements(no, &mut visible.clone(), in_function)?;
+                    if let Some(no) = no {
+                        self.statements(no, &mut visible.clone(), in_function)?;
+                    }
                 }
                 StmtKind::Return(expr) => {
                     if !in_function {
@@ -1854,9 +1933,9 @@ fn lower_statements<'a>(body: &[Stmt], ast: &AstBuilder<'a>) -> ArenaVec<'a, Sta
                     statements.push(lower_statement(function, ast));
                 }
             }
-            StmtKind::CheckedIndex(index, source, upper_bound) => {
+            StmtKind::CheckedIndex(index, source, upper_bound, form) => {
                 statements.extend(lower_statements(
-                    &checked_index_statements(index, source.clone(), *upper_bound),
+                    &checked_index_statements(index, source.clone(), *upper_bound, *form),
                     ast,
                 ));
             }
@@ -2125,11 +2204,8 @@ fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
             SPAN,
             lower_expr(test, ast),
             Statement::new_block_statement(SPAN, lower_statements(yes, ast), ast),
-            Some(Statement::new_block_statement(
-                SPAN,
-                lower_statements(no, ast),
-                ast,
-            )),
+            no.as_ref()
+                .map(|no| Statement::new_block_statement(SPAN, lower_statements(no, ast), ast)),
             ast,
         ),
         StmtKind::Return(expr) => {
