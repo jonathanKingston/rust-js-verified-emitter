@@ -1,5 +1,5 @@
 //! Declaration text for an admitted shared unit. Runtime JS remains Oxc built.
-use core_ir::{Boundary, CompilationUnit, ExternalType, RecordAccess, Type, UInt};
+use core_ir::{Boundary, CompilationUnit, ExternalType, Type, UInt};
 use std::collections::BTreeSet;
 pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
     for export in unit.exports() {
@@ -49,12 +49,7 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
                 if matches!(t, Type::Array { .. }) {
                     return Err("array declarations require separate backend admission".into());
                 }
-                if external
-                    && let Type::External(ExternalType::Record {
-                        record,
-                        access: RecordAccess::ReadWrite,
-                    }) = t
-                {
+                if external && let Type::External(ExternalType::Record { record, .. }) = t {
                     return Ok(format!("p{index}: {}", ty(Type::Record(*record))?));
                 }
                 if *t == Type::Str && (external || unit.boundary() == Boundary::CheckedRustText) {

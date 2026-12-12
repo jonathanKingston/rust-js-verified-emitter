@@ -383,6 +383,9 @@ fn conditional_roots_require_one_writable_receiver_and_exact_scalar_arguments() 
     let invalid = UnitError::External(ExternalAbiError::InvalidRoot(FunctionId(0)));
     for (parameters, result) in [
         (vec![ROW_TYPE], Type::Bool),
+        (vec![ROW_TYPE, Type::Bool], Type::Record(ROOT)),
+        (vec![ROOT_TYPE], Type::Record(ROW)),
+        (vec![ROW_TYPE], Type::Str),
         (vec![ROOT_TYPE, ROOT_TYPE], Type::Bool),
         (vec![ROOT_TYPE, Type::UInt(UInt::U32)], Type::Bool),
         (vec![ROOT_TYPE, Type::Str], Type::Bool),

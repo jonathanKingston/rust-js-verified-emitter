@@ -346,20 +346,20 @@ impl ExternalAbi {
                 .get(id.0)
                 .ok_or(ExternalAbiError::InvalidRoot(id))?;
             let [
-                Type::External(ExternalType::Record {
-                    record,
-                    access: RecordAccess::ReadWrite,
-                }),
+                Type::External(ExternalType::Record { record, access }),
                 scalars @ ..,
             ] = function.parameters.as_slice()
             else {
                 return Err(ExternalAbiError::InvalidRoot(id));
             };
-            // Keep the callback/teardown ABI separate from the conditional
-            // update. Neither form can return a live identity or observation.
-            let admitted = match function.result {
-                Type::Unit => scalars.iter().all(|ty| *ty == Type::UInt(UInt::U32)),
-                Type::Bool => matches!(
+            // A shared receiver has no other parameters and can only
+            // publish an owned product. No live identity can escape.
+            let admitted = match (access, function.result) {
+                (RecordAccess::ReadOnly, Type::Record(_)) => scalars.is_empty(),
+                (RecordAccess::ReadWrite, Type::Unit) => {
+                    scalars.iter().all(|ty| *ty == Type::UInt(UInt::U32))
+                }
+                (RecordAccess::ReadWrite, Type::Bool) => matches!(
                     scalars,
                     [] | [Type::Bool] | [Type::UInt(UInt::U32), Type::Str]
                 ),
@@ -724,6 +724,16 @@ impl ExternalAbi {
                                         )
                                     })
                                 });
+                        }
+                        if let (
+                            Type::External(ExternalType::DataObservation {
+                                record,
+                                field: source,
+                            }),
+                            Type::Enum(_),
+                        ) = (actual, field.ty)
+                        {
+                            return field_type(record, source) == Some(field.ty);
                         }
                         data_matches(actual, field.ty, true)
                     };

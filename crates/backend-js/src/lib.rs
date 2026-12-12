@@ -885,6 +885,7 @@ fn scalar_into(
                         m,
                         &mut body,
                         records,
+                        enums,
                         *record,
                         arguments.iter().map(|id| &vars[id]),
                     )?,

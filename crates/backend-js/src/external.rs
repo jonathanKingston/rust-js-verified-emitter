@@ -76,7 +76,7 @@ pub(crate) fn schemas(
         .map(|id| {
             let Some((
                 [Type::External(ExternalType::Record { record, .. }), ..],
-                Type::Unit | Type::Bool,
+                Type::Unit | Type::Bool | Type::Record(_),
             )) = unit.signature(id)
             else {
                 return Err(LoweringError::InvalidExternalTargets);
