@@ -91,6 +91,30 @@ modes and the project-wide table keep their own admission rules.
 These comparisons reuse the existing checked lowering. They do not
 establish a general theorem about the selector or JavaScript observations.
 
+## Indexed collection updates
+
+A single owned module can explicitly request
+`--host-bindings EMPTY.json --wire-views --external-views` where the empty
+policy contains exactly `{"imports":{},"host_signatures":{}}`.
+For a mutable record, a u32 key and a boolean result, require the original
+checked wrapper, live reborrow, forwarded key, literal mode and unique private
+worker. Reuse the original indexed loop, including checked cursor arithmetic,
+separate captures for each operation and allocation-only cleanup. The Core
+entry rule accepts only a literal and a private call returning its result.
+Existing callers that require a particular mode still check that mode.
+
+The reference replay uses both target widths, all three roots together and
+each root separately. It checks the public declarations, repeat and direct
+bytes, duplicate IDs, row aliases, getter changes and every recorded throw
+position, including partial splice writes. A valid changed literal changes
+the operation even when the export name remains fixed. Malformed calls,
+private roots and missing authority are separate negative cases.
+
+`IndexedForward.lean` checks the abstract forwarding protocol for a live
+receiver, including the post-guard state and a worker exception. It does
+not establish equivalence of the full source loop or Oxc output. Direct
+mutations of the mode and forwarded state must fail at the named theorem.
+
 ## Optional text and ordered callbacks
 
 The packaged primitive host path accepts one reviewed policy via

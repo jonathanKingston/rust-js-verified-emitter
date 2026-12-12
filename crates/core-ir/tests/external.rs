@@ -552,6 +552,94 @@ fn external_identity_cannot_escape_the_root_as_data_or_an_internal_argument() {
     );
 }
 
+#[test]
+fn indexed_root_forwards_the_same_receiver_and_key_with_a_literal_mode() {
+    let word = Type::UInt(UInt::U32);
+    let build = |mode| {
+        let mut f = fixture();
+        f.hosts.clear();
+        f.abi.capabilities.clear();
+        let receiver = (ValueId(0), ROOT_TYPE);
+        let key = (ValueId(1), word);
+        f.functions = vec![
+            Function {
+                parameters: vec![ROOT_TYPE, word],
+                result: Type::Bool,
+                blocks: vec![Block {
+                    parameters: vec![receiver, key],
+                    instructions: vec![
+                        Instruction {
+                            result: ValueId(2),
+                            operation: Operation::Literal(Value::Bool(mode)),
+                        },
+                        Instruction {
+                            result: ValueId(3),
+                            operation: Operation::Call {
+                                function: FunctionId(1),
+                                arguments: vec![receiver.0, key.0, ValueId(2)],
+                            },
+                        },
+                    ],
+                    terminator: Terminator::Return(ValueId(3)),
+                }],
+            },
+            Function {
+                parameters: vec![ROOT_TYPE, word, Type::Bool],
+                result: Type::Bool,
+                blocks: vec![Block {
+                    parameters: vec![receiver, key, (ValueId(2), Type::Bool)],
+                    instructions: vec![],
+                    terminator: Terminator::Return(ValueId(2)),
+                }],
+            },
+        ];
+        f
+    };
+    for mode in [true, false] {
+        let unit = build(mode).validate().unwrap();
+        assert_eq!(
+            unit.execute_with_host(
+                FunctionId(0),
+                &[
+                    handle(ROOT_TYPE, 81),
+                    Value::UInt {
+                        ty: UInt::U32,
+                        value: u32::MAX.into()
+                    }
+                ],
+                100,
+                &mut unit.record_storage(),
+                &mut Script::default(),
+            ),
+            Ok(Value::Bool(mode))
+        );
+    }
+    let invalid = UnitError::External(ExternalAbiError::InvalidRoot(FunctionId(0)));
+    let mut wrong = build(true);
+    wrong.functions[0].blocks[0].terminator = Terminator::Return(ValueId(2));
+    assert_eq!(wrong.validate().unwrap_err(), invalid);
+    let mut wrong = build(false);
+    wrong.functions[0].blocks[0].instructions[0].operation = Operation::Copy(ValueId(1));
+    assert_eq!(wrong.validate().unwrap_err(), invalid);
+    let mut wrong = build(false);
+    let Operation::Call { arguments, .. } =
+        &mut wrong.functions[0].blocks[0].instructions[1].operation
+    else {
+        unreachable!()
+    };
+    arguments.swap(0, 1);
+    assert_eq!(wrong.validate().unwrap_err(), invalid);
+    let mut wrong = build(true);
+    wrong.exports.push(Export {
+        name: "worker".into(),
+        function: FunctionId(1),
+    });
+    assert_eq!(wrong.validate().unwrap_err(), invalid);
+    let mut wrong = build(true);
+    wrong.functions[1].parameters[0] = ROW_TYPE;
+    assert_eq!(wrong.validate().unwrap_err(), invalid);
+}
+
 fn delegating_fixture() -> Fixture {
     let mut fixture = fixture();
     let word = Type::UInt(UInt::U32);

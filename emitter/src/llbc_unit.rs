@@ -1504,7 +1504,7 @@ fn lower_selected<'source>(
             select_storage_scope(&mut records, *id, &wire_users, &wire_writers)?;
             if events.contains_key(id)
                 || constructors.contains_key(id)
-                || matches!(external.get(id), Some(external::WritableRoot::Text(_)))
+                || matches!(external.get(id), Some(external::WritableRoot::Update(_)))
             {
                 // The closed, witnessed handlers receive indices after the
                 // ordinary source functions have been assigned theirs.
@@ -1578,7 +1578,7 @@ fn lower_selected<'source>(
         if shared_inputs.contains(id) {
             external::shared_input::wrap(&mut lowered, ids[id])?;
         }
-        if let Some(external::WritableRoot::Text(plan)) = external.get(id) {
+        if let Some(external::WritableRoot::Update(plan)) = external.get(id) {
             let entry = ids[id];
             lowered.functions[entry.0] = plan.lower(entry, &mut lowered)?;
         }

@@ -268,6 +268,39 @@ impl fmt::Display for ExternalAbiError {
 }
 impl std::error::Error for ExternalAbiError {}
 
+/// The two-argument mutation boundary is only a checked forwarding
+/// wrapper. The private worker receives the original receiver and key,
+/// followed by a literal mode. Ordinary call, effect, SSA and escape
+/// validation is still required for both functions.
+fn forwards_indexed_update(root: &Function, functions: &[Function], exports: &[Export]) -> bool {
+    let [block] = root.blocks.as_slice() else {
+        return false;
+    };
+    let [(receiver, ty), (key, Type::UInt(UInt::U32))] = block.parameters.as_slice() else {
+        return false;
+    };
+    let [mode, call] = block.instructions.as_slice() else {
+        return false;
+    };
+    let Operation::Call {
+        function,
+        arguments,
+    } = &call.operation
+    else {
+        return false;
+    };
+    let Some(worker) = functions.get(function.0) else {
+        return false;
+    };
+    root.parameters.first() == Some(ty)
+        && matches!(mode.operation, Operation::Literal(crate::Value::Bool(_)))
+        && arguments == &[*receiver, *key, mode.result]
+        && matches!(block.terminator, crate::Terminator::Return(id) if id == call.result)
+        && !exports.iter().any(|export| export.function == *function)
+        && worker.parameters == [*ty, Type::UInt(UInt::U32), Type::Bool]
+        && worker.result == Type::Bool
+}
+
 impl ExternalAbi {
     pub fn effect(&self, id: HostCapabilityId) -> Option<ExternalEffect> {
         self.capabilities
@@ -374,6 +407,9 @@ impl ExternalAbi {
                 (RecordAccess::ReadOnly, Type::Record(_) | Type::String) => scalars.is_empty(),
                 (RecordAccess::ReadWrite, Type::Unit) => {
                     scalars.iter().all(|ty| *ty == Type::UInt(UInt::U32))
+                }
+                (RecordAccess::ReadWrite, Type::Bool) if scalars == [Type::UInt(UInt::U32)] => {
+                    forwards_indexed_update(function, functions, exports)
                 }
                 (RecordAccess::ReadWrite, Type::Bool) => matches!(
                     scalars,
