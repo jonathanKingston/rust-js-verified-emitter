@@ -177,7 +177,8 @@ def FieldsDen (lv : List Value) : SRecord → List (Name × Value) → Prop := L
 objects matching the symbolic heap. -/
 def HeapDen (lv : List Value) (sh : SHeap) (h : Heap) : Prop :=
   h.length = base + sh.length ∧
-  ∀ a r, sh[a]? = some r → ∃ fs, h[base + a]? = some (.record fs) ∧ FieldsDen ps base lv r fs
+  ∀ a r, sh[a]? = some r →
+    ∃ fs, h[base + a]? = some (r.kind.make fs) ∧ FieldsDen ps base lv r.fields fs
 
 def Corr (lv : List Value) (st : St) (ls : Locals) (h : Heap) : Prop :=
   EnvDen ps base lv st.env ls ∧ HeapDen ps base lv st.heap h ∧ lv.length = st.n
@@ -649,19 +650,27 @@ theorem fields_set {lv : List Value} {r : SRecord} {fs : List (Name × Value)} (
       exact .cons ⟨rfl, h2⟩ ih
 
 theorem getField_sound {lv : List Value} {sh : SHeap} {h : Heap} (hh : HeapDen ps base lv sh h)
-    {a : Nat} {r : SRecord} (ha : sh[a]? = some r) {k : Name} {v : SVal} (hk : r.lookup k = some v) :
+    {a : Nat} {r : SObject} (ha : sh[a]? = some r) {k : Name} {v : SVal} (hk : r.fields.lookup k = some v) :
     ∃ w, getField h (.ref (base + a)) k = .ok w ∧ SVal.Den ps base lv v w := by
   obtain ⟨fs, h1, h2⟩ := hh.2 a r ha
   obtain ⟨w, h3, h4⟩ := fields_lookup h2 hk
-  exact ⟨w, by simp [getField, h1, h3], h4⟩
+  exact ⟨w, by cases hk : r.kind <;> simp [getField, h1, hk, ObjectKind.make, h3], h4⟩
 
 theorem setField_sound {lv : List Value} {sh : SHeap} {h : Heap} (hh : HeapDen ps base lv sh h)
-    {a : Nat} {r : SRecord} (ha : sh[a]? = some r) (k : Name) {v : SVal} {w : Value}
-    (hv : SVal.Den ps base lv v w) :
+    {a : Nat} {r : SObject} (ha : sh[a]? = some r) (k : Name) {v : SVal} {w : Value}
+    (hv : SVal.Den ps base lv v w)
+    (writable : r.kind = .record ∨ (r.fields.lookup k).isSome = true) :
     ∃ h', setField h (.ref (base + a)) k w = .ok h' ∧
-      HeapDen ps base lv (sh.set a (setFieldS r k v)) h' := by
+      HeapDen ps base lv (sh.set a { r with fields := setFieldS r.fields k v }) h' := by
   obtain ⟨fs, h1, h2⟩ := hh.2 a r ha
-  refine ⟨h.set (base + a) (.record (setFieldIn fs k w)), by simp [getField, setField, h1], ?_, ?_⟩
+  refine ⟨h.set (base + a) (r.kind.make (setFieldIn fs k w)), ?_, ?_, ?_⟩
+  · cases hk : r.kind with
+    | record => simp [setField, h1, hk, ObjectKind.make]
+    | dense =>
+      have hs := writable.resolve_left (by simp [hk])
+      obtain ⟨old, ho⟩ := Option.isSome_iff_exists.mp hs
+      obtain ⟨_, hw, _⟩ := fields_lookup h2 ho
+      simp [setField, h1, hk, ObjectKind.make, hw]
   · simp [hh.1]
   · intro b r' hb
     by_cases hab : b = a
@@ -679,8 +688,8 @@ theorem setField_sound {lv : List Value} {sh : SHeap} {h : Heap} (hh : HeapDen p
       exact hh.2 b r' hb
 
 theorem alloc_sound {lv : List Value} {sh : SHeap} {h : Heap} (hh : HeapDen ps base lv sh h)
-    {r : SRecord} {fs : List (Name × Value)} (hr : FieldsDen ps base lv r fs) :
-    HeapDen ps base lv (sh ++ [r]) (h ++ [.record fs]) ∧ h.length = base + sh.length := by
+    (kind : ObjectKind) {r : SRecord} {fs : List (Name × Value)} (hr : FieldsDen ps base lv r fs) :
+    HeapDen ps base lv (sh ++ [⟨kind, r⟩]) (h ++ [kind.make fs]) ∧ h.length = base + sh.length := by
   refine ⟨⟨by simp [hh.1]; omega, ?_⟩, hh.1⟩
   intro a r' ha
   rcases Nat.lt_or_ge a sh.length with hl | hl
@@ -848,7 +857,7 @@ theorem pureE_sound {lv : List Value} {env : SEnv} {sh : SHeap} {ls : Locals} {h
             refine ⟨_, ?_, _, run _ rfl⟩; exact ⟨by simp [evalE, hx, hy, equalValues], by simp [hasTy]⟩
         · cases hv
     · cases hv
-  | .null, v, hv | .index _ _, v, hv | .record _, v, hv | .call _ _, v, hv | .isInteger _, v, hv
+  | .null, v, hv | .index _ _, v, hv | .object _ _, v, hv | .call _ _, v, hv | .isInteger _, v, hv
   | .isBytes _, v, hv | .newError _ _, v, hv | .typeOf _, v, hv | .and _ _, v, hv | .or _ _, v, hv => by
     simp [pureE] at hv
 
@@ -1068,14 +1077,14 @@ theorem rhs_good : ∀ path st e T, symRhs (k + 1) p path st e = some T → ∀ 
         refine ⟨max f1 f + 1, ?_⟩
         simp [evalExpr.eq_10, evalList_lift hf1 ok_ne_fuel (Nat.le_max_left f1 f),
           callFunction_lift hb thrown_ne_fuel (Nat.le_max_right f1 f), bind, Except.bind]
-  · rename_i fields
+  · rename_i kind fields
     cases hr : pureFields st.env st.heap fields with
     | none => simp [hr, bind, Option.bind] at hs
     | some r =>
       simp only [hr, bind, Option.bind, pure, Option.some.injEq] at hs; subst hs
       obtain ⟨fs, hfs, f1, hf1⟩ := pureFields_sound he hh p path fields r hr
-      obtain ⟨hh', hlen⟩ := alloc_sound hh hfs
-      refine ⟨f1 + 1, (.ref h.length, h ++ [.record fs]), ?_, ?_, hh', hn⟩
+      obtain ⟨hh', hlen⟩ := alloc_sound hh kind hfs
+      refine ⟨f1 + 1, (.ref h.length, h ++ [kind.make fs]), ?_, ?_, hh', hn⟩
       · simp [evalExpr.eq_9, hf1, bind, Except.bind, pure, Except.pure]
       · show Value.ref h.length = Value.ref (base + st.heap.length)
         rw [hlen]
@@ -1192,13 +1201,17 @@ theorem stmt_good : ∀ path st s T, symStmt (k + 1) p path st s = some T → �
           cases hv : pureE st.env st.heap e with
           | none => simp [ho, hr, hv] at hs
           | some v =>
-            simp only [ho, hr, hv, pure, Option.some.injEq] at hs; subst hs
-            obtain ⟨w0, hw0, f1, hf1⟩ := pureE_sound he hh p path o _ ho
-            obtain ⟨w, hw, f2, hf2⟩ := pureE_sound he hh p path e v hv
-            simp only [SVal.Den] at hw0; subst hw0
-            obtain ⟨h', h1, h2⟩ := setField_sound hh hr key hw
-            refine ⟨max f1 f2 + 1, (.next, ls, h'), ?_, rfl, he, h2, hn⟩
-            simp [execStmt.eq_4, eval_max hf1, eval_max' hf2, combine, h1, bind, Except.bind, pure, Except.pure]
+            simp only [ho, hr, hv, pure, Option.some.injEq] at hs
+            split at hs
+            · rename_i writable
+              simp only [Option.some.injEq] at hs; subst hs
+              obtain ⟨w0, hw0, f1, hf1⟩ := pureE_sound he hh p path o _ ho
+              obtain ⟨w, hw, f2, hf2⟩ := pureE_sound he hh p path e v hv
+              simp only [SVal.Den] at hw0; subst hw0
+              obtain ⟨h', h1, h2⟩ := setField_sound hh hr key hw writable
+              refine ⟨max f1 f2 + 1, (.next, ls, h'), ?_, rfl, he, h2, hn⟩
+              simp [execStmt.eq_4, eval_max hf1, eval_max' hf2, combine, h1, bind, Except.bind, pure, Except.pure]
+            · cases hs
   | eval e =>
     simp only [symStmt, bind, Option.bind] at hs
     cases ht : symRhs k p path st e with

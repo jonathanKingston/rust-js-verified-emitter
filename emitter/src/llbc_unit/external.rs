@@ -10,21 +10,70 @@ mod apply;
 mod fixed;
 use crate::{
     llbc as l,
-    scalar_core::{CallSignature, vectors::external_remove},
+    scalar_core::{
+        CallSignature,
+        vectors::{
+            bounded_map::{indexed_removal as removal, set_all as conditional},
+            external_remove,
+        },
+    },
 };
 use std::collections::BTreeMap;
 
-pub(super) enum Removal {
+pub(super) enum WritableRoot {
+    ConditionalBool(Box<conditional::Witness>),
+    RemoveIf(Box<removal::Clear>),
     Drain(Box<Witness>),
     Ordered(external_remove::fixed::Plan),
 }
 
-impl Removal {
+impl WritableRoot {
     pub(super) fn check<'s>(
         source: &'s l::Source,
         d: &'s l::Declaration,
         records: &RecordContext<'s>,
+        signature: &l::Signature,
+        bindings: Option<&[u8]>,
     ) -> Result<Self> {
+        // The signature only selects the checker. The source witness must
+        // authenticate the full traversal, assignments and cleanup before a
+        // public root can receive the existing private ordered-effect body.
+        if crate::scalar_core::ty(signature.output.get()) == Ok(c::Type::Bool) {
+            if !d.item_meta.attr_info.public {
+                return Err(
+                    "conditional vector update requires a public mutable record root".into(),
+                );
+            }
+            // Standalone operations have no imported authority. In particular
+            // callback policies cannot turn these roots into host entry points.
+            // Parse the original bytes to reject duplicate policy keys too.
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Standalone {
+                imports: serde_json::Map<String, serde_json::Value>,
+                host_signatures: serde_json::Map<String, serde_json::Value>,
+            }
+            if !bindings
+                .and_then(|raw| serde_json::from_slice::<Standalone>(raw).ok())
+                .is_some_and(|table| table.imports.is_empty() && table.host_signatures.is_empty())
+            {
+                return Err(
+                    "conditional vector update requires an empty host table without policies"
+                        .into(),
+                );
+            }
+            return match signature.inputs.as_slice() {
+                [_, arg] if crate::scalar_core::ty(arg.get()) == Ok(c::Type::Bool) => {
+                    conditional::check(source, d.def_id)
+                        .map(Box::new)
+                        .map(Self::ConditionalBool)
+                }
+                [_] => removal::clear(source, d.def_id)
+                    .map(Box::new)
+                    .map(Self::RemoveIf),
+                _ => Err("unsupported conditional vector update signature".into()),
+            };
+        }
         if external_remove::fixed::candidate(d) {
             external_remove::fixed::check(source, d, records).map(Self::Ordered)
         } else {
@@ -33,21 +82,42 @@ impl Removal {
                 .map(Self::Drain)
         }
     }
-    pub(super) fn record(&self) -> l::Id {
+    pub(super) fn receiver<'a>(&self, signature: &'a l::Signature) -> Result<&'a l::Type> {
+        let input = match (self, signature.inputs.as_slice()) {
+            (Self::ConditionalBool(_), [input, arg])
+                if crate::scalar_core::ty(arg.get()) == Ok(c::Type::Bool) =>
+            {
+                input
+            }
+            (Self::Drain(_) | Self::Ordered(_) | Self::RemoveIf(_), [input]) => input,
+            _ => return Err("external ABI root signature lost its exact arguments".into()),
+        };
+        let l::Type::Ref(_, inner, l::Mutability::Mut) = input.get() else {
+            return Err("external ABI root signature lost its mutable record".into());
+        };
+        if !matches!(inner.get(), l::Type::Adt(adt) if adt.id == self.record()) {
+            return Err("external ABI root signature changed nominal identity".into());
+        }
+        Ok(inner.get())
+    }
+    fn record(&self) -> l::Id {
         match self {
+            Self::ConditionalBool(w) => w.model,
+            Self::RemoveIf(w) => w.model,
             Self::Drain(w) => w.record,
             Self::Ordered(p) => p.record,
         }
     }
     pub(super) fn callees(&self) -> impl Iterator<Item = l::Id> + '_ {
         let plan = match self {
-            Self::Drain(_) => None,
+            Self::Drain(_) | Self::ConditionalBool(_) | Self::RemoveIf(_) => None,
             Self::Ordered(p) => Some(p),
         };
         plan.into_iter().flat_map(|p| p.callees())
     }
     pub(super) fn hosts(&self) -> Vec<l::Id> {
         match self {
+            Self::ConditionalBool(_) | Self::RemoveIf(_) => vec![],
             Self::Drain(w) => vec![w.host],
             Self::Ordered(p) => p.steps.iter().map(|step| step.host).collect(),
         }
@@ -104,7 +174,7 @@ fn params(start: usize, types: &[c::Type]) -> Vec<(c::ValueId, c::Type)> {
         .collect()
 }
 
-fn root_record(witness: &Removal, records: &RecordContext<'_>) -> Result<c::RecordId> {
+fn root_record(witness: &WritableRoot, records: &RecordContext<'_>) -> Result<c::RecordId> {
     records
         .ids
         .get(&witness.record())
@@ -112,12 +182,26 @@ fn root_record(witness: &Removal, records: &RecordContext<'_>) -> Result<c::Reco
         .ok_or_else(|| "external ABI root nominal is missing from the shared layout table".into())
 }
 
-pub(super) fn root_type(witness: &Removal, records: &RecordContext<'_>) -> Result<c::Type> {
-    root_record(witness, records).map(external_core::drain_root_type)
+pub(super) fn signature(
+    witness: &WritableRoot,
+    function: c::FunctionId,
+    records: &RecordContext<'_>,
+) -> Result<CallSignature> {
+    let root = external_core::drain_root_type(root_record(witness, records)?);
+    let (parameters, result) = match witness {
+        WritableRoot::RemoveIf(_) => (vec![root], c::Type::Bool),
+        WritableRoot::ConditionalBool(_) => (vec![root, c::Type::Bool], c::Type::Bool),
+        WritableRoot::Drain(_) | WritableRoot::Ordered(_) => (vec![root], c::Type::Unit),
+    };
+    Ok(CallSignature {
+        function,
+        parameters,
+        result,
+    })
 }
 
 pub(super) fn lower(
-    witness: &Removal,
+    witness: &WritableRoot,
     id: c::FunctionId,
     records: &RecordContext<'_>,
     calls: &BTreeMap<l::Id, CallSignature>,
@@ -125,9 +209,22 @@ pub(super) fn lower(
     abi: &mut c::ExternalAbi,
 ) -> Result<c::Function> {
     let root = root_record(witness, records)?;
+    let mut effects = Effects {
+        function: id,
+        capabilities: caps,
+        abi,
+    };
     let witness = match witness {
-        Removal::Ordered(plan) => return fixed::lower(plan, id, records, calls, caps, abi),
-        Removal::Drain(witness) => witness,
+        WritableRoot::ConditionalBool(witness) => {
+            effects.abi.roots.push(id);
+            return set_all::lower(witness, &records.ids, &mut effects);
+        }
+        WritableRoot::RemoveIf(witness) => {
+            effects.abi.roots.push(id);
+            return indexed_removal::lower_clear(witness, &records.ids, &mut effects);
+        }
+        WritableRoot::Ordered(plan) => return fixed::lower(plan, id, records, calls, caps, abi),
+        WritableRoot::Drain(witness) => witness,
     };
     let &element = records
         .ids

@@ -10,7 +10,8 @@ and produces one stdout line: `{"reject": true}` when parsing or a load-time
 check fails, `{"fault": "stuck" | "fuel"}`, `{"throw": true}`, or
 `{"value": value}`. Values are `{"t": "num", "v": n}`, `"bool"`, `"str"`,
 `"undef"`, `"null"`, `{"t": "bytes", "v": [..]}`, `{"t": "record", "v": [[key, value], ..]}`,
-`{"t": "error"}` and, past a depth of 8, `{"t": "deep"}`.
+`{"t": "array", "v": [value, ..]}` (outputs only), `{"t": "error"}` and,
+past a depth of 8, `{"t": "deep"}`.
 
 This driver is not trusted: it only feeds the specification and reports its
 answers.
@@ -47,6 +48,8 @@ def encode (h : Heap) : Nat → Value → Json
   | _ + 1, .null => tagged "null"
   | d + 1, .ref a => match h[a]? with
     | some (.bytes cs) => tagged "bytes" (toJson cs)
+    | some (.dense fields) =>
+        tagged "array" (Json.arr (fields.map fun (_, v) => encode h d v).toArray)
     | some (.record fields) =>
         tagged "record" (Json.arr (fields.map fun (k, v) => Json.arr #[toJson k, encode h d v]).toArray)
     | some (.error _) => tagged "error"

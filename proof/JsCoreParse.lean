@@ -14,7 +14,10 @@ differ from the parse:
   `2^53`. Fractions, exponents, separators, legacy octal and BigInt are rejected.
 * Strings are double-quoted without escapes or line breaks.
 * Only ASCII identifiers. Reserved words, contextual keywords and the modeled
-  globals cannot be bound. Object keys cannot be `__proto__` or repeat.
+  globals cannot be bound. Computed keys must be a literal string naming a
+  permitted identifier. Object keys cannot be `__proto__` or repeat.
+* Arrays are dense literals. Only a literal numeric subscript can be an
+  assignment target. `void` is restricted to the effect-free `void 0`.
 * Loose equality (`==`, `!=`) and every other operator fail to parse.
 * Whitespace is space, tab and line feed; comments are `//` to end of line.
 
@@ -65,7 +68,6 @@ def skipLine : List Char → List Char
   | '\n' :: rest => '\n' :: rest
   | _ :: rest => skipLine rest
 
-def decimalValue (ds : List Char) : Nat := ds.foldl (fun n c => n * 10 + (c.toNat - '0'.toNat)) 0
 def hexDigitsValue : List Char → Option Nat
   | [] => some 0
   | ds => ds.foldlM (fun n c => (n * 16 + ·) <$> hexValue c) 0
@@ -174,6 +176,19 @@ def literal : Tokens → Option (Lit × Tokens)
   | ⟨.str s, _⟩ :: rest => some (.str s, rest)
   | _ => none
 
+/-- A computed property may only spell a name we already accept as a plain key. -/
+def fieldName : Tokens → Option (Name × Tokens)
+  | ⟨.punct "[", _⟩ :: ⟨.str s, _⟩ :: ⟨.punct "]", _⟩ :: rest => do
+      let c :: cs := s.toList | none
+      if identStart c && cs.all identRest && !reserved.contains s then some (s, rest) else none
+  | ts => name ts
+
+/-- A nonnegative integer literal has a fixed, canonical property key.
+Dynamic subscripts still use the typed-array read semantics. -/
+def subscript (o : Expr) : Expr → Expr
+  | .lit (.num n) => .field o (toString n)
+  | i => .index o i
+
 def distinctKeys (fields : List (Name × Expr)) : Bool := distinct (fields.map (·.1))
 
 mutual
@@ -258,6 +273,8 @@ def addTail : Nat → Expr → Tokens → Option (Expr × Tokens)
 
 def unary : Nat → Tokens → Option (Expr × Tokens)
   | 0, _ => none
+  -- Do not run suffixes on this result: `void 0[i]` is not `(void 0)[i]`.
+  | _ + 1, ⟨.ident "void", _⟩ :: ⟨.num 0, _⟩ :: rest => some (.undef, rest)
   | f + 1, ts =>
       match punct "!" ts, word "typeof" ts with
       | some ts, _ => do let (e, ts) ← unary f ts; return (.not e, ts)
@@ -274,7 +291,7 @@ def suffixes : Nat → Expr → Tokens → Option (Expr × Tokens)
       | _, some ts => do
           let (i, ts) ← expr f ts
           let ts ← punct "]" ts
-          suffixes f (.index e i) ts
+          suffixes f (subscript e i) ts
       | none, none => some (e, ts)
 
 def primary : Nat → Tokens → Option (Expr × Tokens)
@@ -289,7 +306,11 @@ def primary : Nat → Tokens → Option (Expr × Tokens)
         return (e, rest)
     | ⟨.punct "{", _⟩ :: rest => do
         let (fields, rest) ← fieldList f rest
-        if distinctKeys fields then return (.record fields, rest) else none
+        if distinctKeys fields then return (.object .record fields, rest) else none
+    | ⟨.punct "[", _⟩ :: rest => do
+        let (es, rest) ← exprList f "]" rest
+        if es.length > 4294967295 then none else
+        return (.object .dense (es.zipIdx.map fun (e, i) => (toString i, e)), rest)
     | ⟨.ident "true", _⟩ :: rest => some (.bool true, rest)
     | ⟨.ident "false", _⟩ :: rest => some (.bool false, rest)
     | ⟨.ident "null", _⟩ :: rest => some (.null, rest)
@@ -304,31 +325,31 @@ def primary : Nat → Tokens → Option (Expr × Tokens)
     | ⟨.ident "new", _⟩ :: ⟨.ident c, _⟩ :: rest => do
         let c ← ctor c
         let rest ← punct "(" rest
-        let (args, rest) ← argList f rest
+        let (args, rest) ← exprList f ")" rest
         return (.newError c args, rest)
     | _ => do
         let (n, rest) ← name ts
         match punct "(" rest with
         | some rest => do
-            let (args, rest) ← argList f rest
+            let (args, rest) ← exprList f ")" rest
             return (.call n args, rest)
         | none => return (.var n, rest)
 
-/-- Arguments after `(`, through the closing `)`. -/
-def argList : Nat → Tokens → Option (List Expr × Tokens)
-  | 0, _ => none
-  | f + 1, ts =>
-    match punct ")" ts with
+/-- Call arguments or dense literal elements. No holes or trailing commas. -/
+def exprList : Nat → String → Tokens → Option (List Expr × Tokens)
+  | 0, _, _ => none
+  | f + 1, close, ts =>
+    match punct close ts with
     | some ts => some ([], ts)
     | none => do
         let (e, ts) ← expr f ts
         match punct "," ts with
         | some ts => do
-            if isPunct ")" ts then none else
-            let (rest, ts) ← argList f ts
+            if isPunct close ts then none else
+            let (rest, ts) ← exprList f close ts
             return (e :: rest, ts)
         | none => do
-            let ts ← punct ")" ts
+            let ts ← punct close ts
             return ([e], ts)
 
 /-- Object fields after `{`, through the closing `}`. -/
@@ -338,7 +359,7 @@ def fieldList : Nat → Tokens → Option (List (Name × Expr) × Tokens)
     match punct "}" ts with
     | some ts => some ([], ts)
     | none => do
-        let (k, ts) ← name ts
+        let (k, ts) ← fieldName ts
         let ts ← punct ":" ts
         let (e, ts) ← expr f ts
         match punct "," ts with

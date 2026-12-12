@@ -407,6 +407,54 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "requires fresh Charon source from the scoped Rust fixture"]
+    fn fresh_set_all_public_root_returns_bool_and_keeps_commits_after_failure() {
+        let input = fs::read(std::env::var_os("LLBC_SET_ALL_FIXTURE").unwrap()).unwrap();
+        let manifest = br#"{"roots":["set_all"],"exports":[{"name":"apply_to_rows","function":0}],"boundary":"checked_rust_scalars"}"#;
+        let (unit, targets) = crate::compilation::compile_hosted_llbc_external(
+            &input,
+            manifest,
+            br#"{"imports":{},"host_signatures":{}}"#,
+        )
+        .unwrap();
+        assert!(targets.imports.is_empty());
+        assert_eq!(targets.external.unwrap().roots, [ROOT]);
+        let model = c::Value::External(c::ExternalHandle::new(
+            c::ExternalType::Record {
+                record: MODEL,
+                access: RW,
+            },
+            0,
+        ));
+        let run = |host: &mut Reference, value| {
+            unit.execute_with_host(
+                ROOT,
+                &[model.clone(), c::Value::Bool(value)],
+                200,
+                &mut unit.record_storage(),
+                host,
+            )
+        };
+        let mut host = Reference {
+            values: [false, false],
+            late_failure: true,
+            trace: vec![],
+        };
+        assert!(
+            matches!(run(&mut host,true), Err(c::ExecutionError::HostFailure {error, ..}) if error.message == "late read")
+        );
+        assert_eq!(host.values, [true, false]);
+        host.late_failure = false;
+        assert_eq!(run(&mut host, true), Ok(c::Value::Bool(true)));
+        assert_eq!(host.values, [true, true]);
+        host.trace.clear();
+        assert_eq!(run(&mut host, true), Ok(c::Value::Bool(false)));
+        assert!(host.trace.iter().all(|effect| effect != "set_all_write"));
+        assert_eq!(run(&mut host, false), Ok(c::Value::Bool(true)));
+        assert_eq!(host.values, [false, false]);
+    }
+
     fn native_oracle() -> String {
         let dir = std::env::temp_dir().join(format!("llbc-set-all-native-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();

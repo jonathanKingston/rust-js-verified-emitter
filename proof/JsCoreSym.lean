@@ -14,7 +14,8 @@ understands. It follows what the emitters print:
 * calls to any function of the program, local or imported, which are
   inlined (the checked `u32` helpers and the entry guards are recognised by
   shape instead);
-* object literals, field reads and field writes, tracked in a symbolic heap.
+* object and dense array literals, field reads and field writes, tracked in
+  a symbolic heap. Dense arrays have fixed own slots indexed by literal keys.
 
 `symExport_sound` (in `JsCoreSymSound.lean`) proves once, for every program,
 that calling the export behaves exactly as the computed tree. A certificate
@@ -85,8 +86,13 @@ structure Slot where
 
 abbrev SEnv := List Slot
 abbrev SRecord := List (Name × SVal)
+structure SObject where
+  kind : ObjectKind
+  fields : SRecord
+  deriving Repr
+
 /-- The objects allocated since the call began, in order. -/
-abbrev SHeap := List SRecord
+abbrev SHeap := List SObject
 
 structure St where
   env : SEnv
@@ -139,7 +145,7 @@ def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
   | .undef => some .undef
   | .field o k => match pureE env sh o with
     | some (.ref a) => match sh[a]? with
-      | some r => r.lookup k
+      | some r => r.fields.lookup k
       | none => none
     | _ => none
   | .not a => match pureE env sh a with
@@ -205,9 +211,9 @@ def symRhs : Nat → Program → String → St → Expr → Option (STree VOut)
     | .call g args => do
       let vs ← pureList st.env st.heap args
       symCall k p path st.heap st.n g vs
-    | .record fields => do
+    | .object kind fields => do
       let r ← pureFields st.env st.heap fields
-      return .leaf (.ref st.heap.length, st.heap ++ [r], st.n)
+      return .leaf (.ref st.heap.length, st.heap ++ [⟨kind, r⟩], st.n)
     | e => do return .leaf (← pureE st.env st.heap e, st.heap, st.n)
 
 def symDecl : Nat → Program → String → Bool → St → List (Name × Option Expr) → Option (STree Out)
@@ -234,7 +240,10 @@ def symStmt : Nat → Program → String → St → Stmt → Option (STree Out)
       let .ref a ← pureE st.env st.heap o | none
       let r ← st.heap[a]?
       let v ← pureE st.env st.heap e
-      return .leaf (.next { st with heap := st.heap.set a (setFieldS r key v) })
+      if r.kind = .record ∨ (r.fields.lookup key).isSome = true then
+        let updated := { r with fields := setFieldS r.fields key v }
+        return .leaf (.next { st with heap := st.heap.set a updated })
+      else none
     | .eval e => do
       let t ← symRhs k p path st e
       t.graft fun (_, sh, n) => some (.leaf (.next ⟨st.env, sh, n⟩))

@@ -1,15 +1,17 @@
 """Mutation tests for the counter builds and their JsCore certificates.
 
 usage: test_counter_validation.py BUILD DIST DRIVER
-  BUILD   llbc (counter.mjs + scalar.mjs), core (counter-core.mjs) or aeneas (counter-aeneas.mjs)
+  BUILD   llbc (counter.mjs + scalar.mjs), core (counter-core.mjs), aeneas (counter-aeneas.mjs)
+          or shared-llbc (counter-shared-llbc.mjs)
   DIST    folder holding the shipped modules
   DRIVER  proof/ValidateCounterJsMain.lean
 
 Each mutated build must be refused: either the untrusted driver cannot parse
 it, or Lean's kernel refutes the certificate's claim that the symbolic executor
-computes the counter tree from it. Every certificate is checked against its
-own mutated bytes, so the exact-bytes theorems hold and only the executor can
-reject it. Run inside the Aeneas `lake env` with the build's oleans on LEAN_PATH.
+computes the counter tree from it. The semantic mutations are checked against
+their own mutated bytes. An additional stale-certificate control changes the
+file after generation and must fail at the exact-bytes theorem. Run inside
+the Aeneas `lake env` with the build's oleans on LEAN_PATH.
 """
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -19,7 +21,27 @@ import sys
 import tempfile
 from test_validation import require_rejection
 
+SHARED = "counter-shared-llbc.mjs"
+
 BUILDS = {
+    "shared-llbc": {
+        "namespace": "SharedLlbcCounterArtifact",
+        "modules": [(SHARED, SHARED)],
+        "changes": {
+            "lost-write": (SHARED, "$s79_argument[0] = $s85_value;", "$s79_argument[0] = $s81_value;"),
+            "wrong-slot": (SHARED, "$s79_argument[0] = $s85_value;", "$s79_argument[1] = $s85_value;"),
+            "wrong-alias": (SHARED, "$s10_kernel($s74_value, $s75_value)",
+                             "$s10_kernel($s73_value, $s75_value)"),
+            "wrong-callee": (SHARED, "$s10_kernel($s74_value, $s75_value)",
+                              "$s8_kernel($s74_value, $s75_value)"),
+            "guard-missing": (SHARED, "$s2_checkBool($s93_argument);", ""),
+            "wrong-return": (SHARED, "return $s78_value;", "return $s72_value;"),
+            "wrong-bound": (SHARED, "$s41_value = 10;", "$s41_value = 11;"),
+            "hole": (SHARED, "[$s72_value]", "[,$s72_value]"),
+            "effectful-void": (SHARED, "void 0;", "void $s8_kernel(1, true);"),
+            "reserved-key": (SHARED, '["count"]:', '["__proto__"]:'),
+        },
+    },
     "llbc": {
         "namespace": "CounterArtifact",
         "modules": [("counter.mjs", "counter.mjs"), ("./scalar.mjs", "scalar.mjs")],
@@ -107,6 +129,9 @@ def main():
     mutations["trailing"] = {**sources, entry: sources[entry] + "globalThis.bad = 1;\n"}
     mutations["duplicate"] = {**sources, entry: sources[entry] + sources[entry]}
 
+    if build == "shared-llbc":
+        mutations["stale-bytes"] = sources
+
     def check(folder, label, files):
         root = folder / label
         (root / "dist").mkdir(parents=True)
@@ -116,15 +141,28 @@ def main():
         for specifier, name in config["modules"]:
             (root / "dist" / name).write_text(files[name])
             args += [specifier, root / "dist" / name, f"../../dist/{name}"]
-        result = subprocess.run(["lean", "-DwarningAsError=true", "--run", driver, *args],
+        flags = ["-j1", "-M8192", "-DElab.async=false"] if build == "shared-llbc" else []
+        result = subprocess.run(["lean", *flags, "-DwarningAsError=true", "--run", driver, *args],
                                 capture_output=True, text=True, timeout=90)
         if result.returncode != 0:
+            if label == "stale-bytes":
+                raise AssertionError("Original shared module must parse before the bytes change")
             require_rejection(result, f"{build} mutation {label}", diagnostic=PARSE_REJECTION)
             if certificate.exists():
                 raise AssertionError(f"{label}: rejected module produced a certificate")
             return "parser"
-        result = subprocess.run(["lean", "-DwarningAsError=true", f"--root={certificate.parent}", certificate],
+        if label == "stale-bytes":
+            # A trailing newline leaves parsing and both computed trees unchanged.
+            (root / "dist" / entry).write_text(files[entry] + "\n")
+        result = subprocess.run(["lean", *flags, "-DwarningAsError=true", f"--root={certificate.parent}", certificate],
                                 capture_output=True, text=True, timeout=600)
+        if label == "stale-bytes":
+            diagnostic = require_rejection(result, f"{build} stale certificate", mode="kernel-false-claim")
+            line = next(i for i, text in enumerate(certificate.read_text().splitlines(), 1)
+                        if text.startswith("theorem bytes_match0 "))
+            if not re.search(rf":{line}:\d+: error:", diagnostic):
+                raise AssertionError(f"Stale bytes failed outside bytes_match0\n{diagnostic}")
+            return "bytes"
         require_rejection(result, f"{build} mutation {label} certificate")
         if not KERNEL_REJECTION.search(result.stdout + result.stderr):
             raise AssertionError(f"{label}: certificate failed for a reason other than the executor\n{result.stdout}")
@@ -132,11 +170,20 @@ def main():
 
     with tempfile.TemporaryDirectory() as folder:
         folder = Path(folder)
-        with ThreadPoolExecutor(max_workers=3) as pool:
+        # Larger modules cause higher peak memory during kernel evaluation.
+        with ThreadPoolExecutor(max_workers=1 if build == "shared-llbc" else 3) as pool:
             outcomes = dict(zip(mutations, pool.map(lambda item: check(folder, *item), mutations.items())))
+    if build == "shared-llbc":
+        parser_cases = {"hole", "effectful-void", "reserved-key", "trailing", "duplicate"}
+        for label, how in outcomes.items():
+            expected = "bytes" if label == "stale-bytes" else "parser" if label in parser_cases else "kernel"
+            if how != expected:
+                raise AssertionError(f"{label}: expected {expected} refusal, got {how}")
     parsed = sum(1 for how in outcomes.values() if how == "parser")
+    stale = sum(1 for how in outcomes.values() if how == "bytes")
+    extra = f", {stale} by the exact-bytes theorem" if stale else ""
     print(f"{build} counter: {len(mutations)} mutations rejected ({parsed} by the parser, "
-          f"{len(mutations) - parsed} by the kernel-checked symbolic executor).", flush=True)
+          f"{len(mutations) - parsed - stale} by the kernel-checked symbolic executor{extra}).", flush=True)
 
 
 if __name__ == "__main__":

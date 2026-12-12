@@ -5,7 +5,7 @@ Aeneas model of the Rust source from the same build. The Rust emitter is not
 trusted by these checks. They validate each shipped artifact; they are not a
 proof of the emitter in general or of an ECMAScript engine.
 
-All three counter builds are checked by one general symbolic executor whose
+All four certified counter builds are checked by one general symbolic executor whose
 soundness is proved once (see [A symbolic executor for emitted
 exports](#a-symbolic-executor-for-emitted-exports) below). The scanner still has
 its own reference AST and interpreter; it moves to the same executor once that
@@ -147,16 +147,16 @@ certificate adds:
 
 ## One JavaScript specification: JsCore
 
-The counter and scanner validators each bring their own JavaScript interpreter,
-and nothing checks either one against a real engine. `proof/JsCore.lean` is the
-first step towards a single, tested specification that a general validator can
-check every emitted module against.
+The four counter certificates use the same JavaScript semantics, checked
+against Node. The scanner still uses its own validator. Its generated module
+also runs through the differential suite.
 
 It covers the syntax the emitter, the Lean scalar runtime and the input guards
 print: imports and exports, function declarations, block-scoped `let` and
 `const`, assignment and `+=`/`-=` to locals and object fields, `if`, labelled
 `while`, `switch` with fall-through, `break`, `continue`, `return`, `throw`,
-calls, object literals, `Uint8Array` length and indexing, `+`, `-`,
+calls, object literals, fixed dense literals, `void 0`,
+`Uint8Array` length and indexing, `+`, `-`,
 comparisons, strict equality, `!`, `&&`, `||`, `typeof`, `Number.isInteger`,
 `instanceof Uint8Array` and `new Error(...)`. Unlike the existing validators,
 the guards (`$u32`, `$bool`, `$bytes`) and `scalar.mjs` are ordinary code here,
@@ -176,10 +176,11 @@ declarations and parameters, jump targets, exports and imports).
 
 `tools/js_core_fuzz.mjs` checks the specification against Node in the build:
 
-- 42 programs outside the subset must be rejected, including automatic
+- 51 programs outside the subset must be rejected, including automatic
   semicolon insertion, loose equality, fractions, legacy octal, duplicate
   declarations, invalid `break`/`continue` and `__proto__` keys.
-- 200 calls each of the shipped counter and scanner modules on random valid and
+- Seven dense-object cases must agree with Node, including aliasing and updates.
+- 200 calls each of the production counter, shared LLBC counter and scanner on valid and
   invalid inputs must agree, value for value and throw for throw.
 - 3,000 random, type-directed programs (three functions with loops, labelled
   jumps, switches, records, byte slices, guards and the real `scalar.mjs`) must
@@ -212,6 +213,11 @@ follows what the emitters print:
   spellings the emitters print;
 - object literals, field reads and field writes, tracked in a symbolic heap, so
   a record passed to a function and mutated there is followed exactly.
+- dense literal arrays with existing literal-index slots. Each allocation
+  retains its kind and address, so a write through one alias is visible through
+  another. Holes, length writes, growth and dynamic dense indexing remain
+  outside the supported fragment. Literal computed property names are checked
+  for duplicates and reserved prototype keys.
 
 Anything else makes it return `none`. Nothing in it is specific to one program.
 
@@ -249,6 +255,12 @@ certificate per build, checked entirely by Lean's kernel:
 | LLBC emitter | `CounterArtifact.lean` | `counter.mjs` and the `scalar.mjs` it imports |
 | Core/Oxc backend | `CoreCounterArtifact.lean` | `counter-core.mjs` |
 | Aeneas scalar unit | `AeneasCounterArtifact.lean` | `counter-aeneas.mjs` |
+| Shared LLBC unit | `SharedLlbcCounterArtifact.lean` | `counter-shared-llbc.mjs` |
+
+The [two-root manifest](shared-llbc-counter.json) selects `update_count` and
+`update_mut` independently. The build emits the module twice. The full gate
+compares both JavaScript and declarations with the native differential replay.
+The earlier one-root alias fixture stays separate.
 
 Each proves:
 
@@ -268,8 +280,10 @@ These replace the reference ASTs and artifact-specific interpreters of
 `ScalarCounterSyntax.lean`. `scalar.mjs` is now checked code rather than an
 assumed contract, and the guards are run, not byte-matched.
 
-`tools/test_counter_validation.py` mutates each build (14, 11 and 12 edits plus
-trailing code and a duplicated module): arithmetic, comparisons, bounds,
+`tools/test_counter_validation.py` mutates each build (14, 11, 12 and 10 edits plus
+trailing code and a duplicated module per build). The shared LLBC suite also
+changes the file after generation and requires the exact-byte theorem to fail.
+The other mutations exercise arithmetic, comparisons, bounds,
 branches, argument order, record writes and aliases, callees, guards, imports,
 the helpers in `scalar.mjs`, newline-sensitive returns and extra statements.
 Each must be refused, either by the parser or by the kernel refuting the

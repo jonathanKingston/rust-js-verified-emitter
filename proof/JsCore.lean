@@ -11,7 +11,8 @@ It covers the subset the emitter, the Lean scalar runtime and the input guards
 print: module imports and exports, function declarations, block-scoped `let`
 and `const`, assignment (`=`, `+=`, `-=`) to locals and object fields, `if`,
 labelled `while`, `switch` with JavaScript fall-through, `break`, `continue`,
-`return`, `throw`, calls, object literals, `Uint8Array` length and indexing,
+`return`, `throw`, calls, object literals, fixed dense array literals and literal-index accesses,
+`Uint8Array` length and indexing,
 `+`, `-`, comparisons, strict equality, `!`, `&&`, `||`, `typeof`,
 `Number.isInteger`, `instanceof Uint8Array` and `new Error(...)`.
 
@@ -58,6 +59,12 @@ inductive BinOp where
   | add | sub | lt | gt | le | ge | strictEq | strictNe
   deriving DecidableEq, Repr
 
+/-- A dense literal has own data properties "0", "1", ... . We only model
+access to existing slots, never holes, growth, length writes or array methods. -/
+inductive ObjectKind where
+  | record | dense
+  deriving DecidableEq, Repr
+
 inductive Expr where
   | lit (value : Lit)
   | bool (b : Bool)
@@ -66,7 +73,7 @@ inductive Expr where
   | var (name : Name)
   | field (object : Expr) (key : Name)
   | index (object : Expr) (offset : Expr)
-  | record (fields : List (Name × Expr))
+  | object (kind : ObjectKind) (fields : List (Name × Expr))
   | call (callee : Name) (args : List Expr)
   /-- `Number.isInteger(arg)` -/
   | isInteger (arg : Expr)
@@ -138,9 +145,14 @@ inductive Value where
 
 inductive Obj where
   | record (fields : List (Name × Value))
+  | dense (fields : List (Name × Value))
   | bytes (contents : List Nat)
   | error (ctor : Ctor)
   deriving Repr
+
+def ObjectKind.make : ObjectKind → List (Name × Value) → Obj
+  | .record => Obj.record
+  | .dense => Obj.dense
 
 abbrev Heap := List Obj
 
@@ -191,14 +203,23 @@ def store : Locals → Name → Value → Except Fault Locals
         if b.constant then .error .thrown else .ok ({ b with value := v } :: rest)
       else do return b :: (← store rest n v)
 
+/-- The lexer supplies digits only. For an arbitrary key, also check the
+canonical round trip. This fold, unlike String.toNat?, reduces in the kernel. -/
+def decimalValue (ds : List Char) : Nat := ds.foldl (fun n c => n * 10 + (c.toNat - '0'.toNat)) 0
+
 def getField (h : Heap) (v : Value) (key : Name) : Except Fault Value :=
   match v with
   | .ref a => match h[a]? with
-    | some (.record fields) => match fields.lookup key with
+    | some (.record fields) | some (.dense fields) => match fields.lookup key with
       | some v => .ok v
       | none => .error .stuck
     | some (.bytes contents) =>
-        if key == "length" then .ok (.num contents.length) else .error .stuck
+        if key == "length" then .ok (.num contents.length) else
+        -- The parser represents a literal numeric subscript as its property
+        -- name. Keep the same Uint8Array behaviour as a dynamic index.
+        let i := decimalValue key.toList
+        if toString i == key then .ok ((contents[i]?.map (fun n => Value.num n)).getD .undef)
+        else .error .stuck
     | _ => .error .stuck
   -- Reading a property of `undefined` or `null` throws a `TypeError`.
   | .undef | .null => .error .thrown
@@ -212,6 +233,9 @@ def setField (h : Heap) (v : Value) (key : Name) (value : Value) : Except Fault 
   match v with
   | .ref a => match h[a]? with
     | some (.record fields) => .ok (h.set a (.record (setFieldIn fields key value)))
+    | some (.dense fields) =>
+        if (fields.lookup key).isSome then .ok (h.set a (.dense (setFieldIn fields key value)))
+        else .error .stuck
     | _ => .error .stuck
   -- Strict-mode code throws a `TypeError` when it writes a property of a
   -- primitive, `undefined` or `null`.
@@ -314,9 +338,9 @@ def evalExpr : Nat → Program → String → Locals → Heap → Expr → Excep
         let (v, h) ← evalExpr f p path ls h o
         let (iv, h) ← evalExpr f p path ls h i
         return (← getIndex h v iv, h)
-    | .record fields => do
+    | .object kind fields => do
         let (vs, h) ← evalFields f p path ls h fields
-        return (.ref h.length, h ++ [.record vs])
+        return (.ref h.length, h ++ [kind.make vs])
     | .call c args => do
         let (vs, h) ← evalList f p path ls h args
         callFunction f p path c vs h
