@@ -1,0 +1,81 @@
+# Named LLBC callback targets
+
+Use the original typed LLBC source and the authorized BrowserBoundary bindings bytes.
+
+```rust
+let callbacks = crate::llbc_callback_targets::resolve(source, bindings)?;
+let targets = callbacks.sites.iter().map(|site| site.target);
+```
+
+Check `callbacks.state_export` against the selected root and `state_type`
+against the planned nominal record. Add the target declaration IDs to the
+private reachability worklist, deduplicating bodies by ID. Retain every site
+in order, including repeated targets. Each site's `transfers` records its
+context from constructor to authorized host declaration (`site.host`).
+Within `caller`, the zero-based top-level index `assignment` identifies the
+cast or copy into `temporary`. The next statement moves that local to
+`callee` at zero-based `argument` and writes `destination` on success.
+`input` is the copied formal local or `None` for the original cast. One
+helper statement may forward multiple different targets.
+
+## Scope
+
+The state constructor is nullary. Its registrations and the forwarding
+helpers must be straight-line. A temporary has one live, assignment, move
+and dead sequence. A helper copies one pointer parameter exactly once.
+The final host has one pointer parameter. Resolution checks exact source
+types across all edges, including the function item IDs, lifetime binders,
+safe Rust signatures and nominal argument types. The target must be a local
+named function with a structured body and no nested function pointers.
+
+Registration cleanup must resume. A constructor with a separate state local
+must have exactly one such local and conditionally drop it with matching
+generated glue. Helpers close their formals in reverse order. These checks
+do not establish that any drop is unobservable. The caller must still
+validate storage, every reachable body, retained effects, cleanup and
+failure paths. The witness grants no general pointer representation or
+call permission. Runtime state binding, reentrancy, host handle identity,
+Core, JS, exact-byte and browser validation remain separate obligations.
+
+## Revised extraction
+
+For LLBC SHA-256 `17b5eae6f976cbc84ea4719c5cd8fa58dd1b8b858503d07f726d2404c21d61e6`,
+`mount` is declaration 395, `App` is type 33 and `Event` is type 7.
+
+| Cast index | Temporary | Target ID | Function | First callee |
+| --- | --- | --- | --- | --- |
+| 77 | 28 | 386 | on_submit | listen |
+| 101 | 36 | 387 | on_change | listen |
+| 125 | 44 | 388 | on_click | listen |
+| 149 | 52 | 389 | on_double_click | listen |
+| 173 | 60 | 390 | on_focus_out | listen |
+| 197 | 68 | 391 | on_key_down | listen |
+| 209 | 70 | 392 | on_hash_change | event_function |
+
+`listen` (394) copies formal 4 to local 6 at index 3, then calls
+`event_function` (370). That wrapper copies formal 1 to local 2 at
+index 2 and calls `dom_event_function` (442). The IDs are specific to
+this extraction. The compiler follows source references.
+
+## Focused checks
+
+Set `LLBC_REVISED_TODO` and `LLBC_REVISED_TODO_HOSTS` to the saved LLBC
+and bindings. Use a fresh build directory in `CALLBACK_OUT` and the pinned Charon
+executable in `CHARON`.
+
+```sh
+export LLBC_HOST_CALLBACKS="$CALLBACK_OUT/host-callbacks.llbc"
+"$CHARON" rustc --preset=aeneas --sysroot=default --no-dedup-serialized-ast \
+  --dest-file="$LLBC_HOST_CALLBACKS" -- --crate-name=host_callbacks \
+  --crate-type=lib --edition=2024 --out-dir="$CALLBACK_OUT" tools/host_callbacks.rs
+cargo test --manifest-path emitter/Cargo.toml --locked --target-dir "$CALLBACK_OUT/emitter-target" \
+  --lib llbc_callback_targets:: -- --include-ignored --test-threads=1
+lean -DwarningAsError=true --root=proof proof/LlbcCallbackTargets.lean
+```
+
+Two tests run without external files. The four extraction-based tests also
+cover a different event helper, a direct timer host, source retargeting
+and in-memory refusal mutations. The Lean model proves identity and
+connectivity for normalized routes, wrong-state refusal and preservation
+of a host exception at the final call. It assumes the Rust checks supply
+the normalized types and edges.
