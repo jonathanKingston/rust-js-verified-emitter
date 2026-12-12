@@ -83,6 +83,7 @@ pub(crate) struct RecordContext<'source> {
     pub storage_plans: BTreeMap<l::Id, crate::llbc_storage_plan::FunctionPlan>,
     // None retains the legacy selected-kernel admission, not a public usize ABI.
     pub shared_profile: Option<c::PointerWidth>,
+    pub checked_options: bool,
     pub ids: BTreeMap<l::Id, c::RecordId>,
     pub layouts: Vec<c::RecordLayout>,
     pub word_source: Option<&'source l::Translated>,
@@ -484,6 +485,7 @@ pub(crate) fn lower_with_arrays(
         option_drops.bind_ignored_optional_payload(switch);
     }
     option_drops.bind_private_observations(&vector_loans.private);
+    option_drops.bind_returned(&vector_appends);
     option_drops.bind_fresh_record(&fresh_records);
     let text_views = if let Some(loan) = vector_loans.private.text_loan {
         owned_text::view::Plan::bounded_traversal(loan)
@@ -616,7 +618,9 @@ pub(crate) fn lower_with_arrays(
         )?;
     }
     wire_lifetime::validate(&body, &decl.body, records)?;
-    let moved_vectors = if vector_loans.private.append.is_some() {
+    let moved_vectors = if let Some(owner) = vector_appends.returned_owner {
+        moved_vectors::Plan::returned(owner)
+    } else if vector_loans.private.append.is_some() {
         // The closed traversal checks its terminal and row moves by operand
         // identity. The straight-line fallback must not rediscover them.
         Default::default()
@@ -917,7 +921,7 @@ impl Lower<'_> {
         if let Some(target) = host_calls::target_with_cleanup(
             call,
             self.records,
-            self.fresh_records.owner(call).is_some(),
+            self.fresh_records.owner(call).is_some() || self.vector_appends.returned_call(call),
         )? {
             return self.host_call(call, target, env, out);
         }
@@ -1392,7 +1396,8 @@ impl Lower<'_> {
             env.insert(transfer.destination, (value, ty));
             return Ok(());
         }
-        if self.take_result_option(destination, rvalue, env, out)?
+        if self.take_nested_text(destination, rvalue, env, out)?
+            || self.take_result_option(destination, rvalue, env, out)?
             || self.storage_owned_return(destination, rvalue, env, out)?
         {
             return Ok(());
@@ -2746,7 +2751,8 @@ fn scan_at(
                     && host_calls::target_with_cleanup(
                         call,
                         records,
-                        sites.fresh_records.owner(call).is_some(),
+                        sites.fresh_records.owner(call).is_some()
+                            || sites.appends.returned_call(call),
                     )?
                     .is_none()
                 {

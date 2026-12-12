@@ -71,6 +71,39 @@ or a hosted module without retrying the snapshot codec. The gate runs both
 modes on the same payload source, compares the live pair to the independent
 driver's reviewed bytes and checks cross-argument writes and exceptions.
 
+## Optional text and ordered callbacks
+
+The packaged primitive host path accepts one reviewed policy via
+`--host-bindings emitter/src/optional-text-host.json --checked-options`.
+The caller still supplies the original bindings, including both imports,
+their signatures and `owned_collections`. The independently supplied policy
+must match the checked-in bytes. LLBC resolution checks the actual foreign
+symbols and their types before lowering. Wire, external, paired, callback
+state and add-only modes cannot be combined with this flag. The existing
+scalar boundary and production emitter remain unchanged.
+
+The `checked_rust_options` manifest selects LLBC's optional value rules.
+A discriminant-only consumer of `Option<String>` checks the own text field
+once. An outer `Some` can move an owned `Option<String>` into the result.
+The JS wrapper is new and keeps the opaque host result, even when that inner
+value is null. Text release requires the canonical opaque String declaration,
+the instantiated Option destructor and the checked unwind continuation.
+
+For an initially empty, locally owned `Vec<u32>`, the checker accepts a
+straight-line sequence of two-phase pushes around scalar calls followed by
+a single move into the result. It checks reservation identity and lifetime,
+every unwind release and the vacated final drop. Calls remain in source
+order. A throw leaves earlier host effects visible and stops the sequence.
+The private vector is inaccessible to the host. The count of append sites
+bounds its length.
+
+`optional.mjs` checks both package profiles, identity, Unicode, getter
+order, throwing and reentrant calls, 25 LLBC mutations and 11 host policy
+refusals. `LlbcOptionalEffects.lean` models the owned move, single observation
+and bounded sequence of effectful steps. It assumes the private owner,
+effect-free release and validated host contracts. The correspondence of
+the executable recognizer and the JS backend with that model is open.
+
 ## Reproduce the comparison
 
 Use the [joined CLI audit prerequisites](../cli_parity/README.md), Python 3,
@@ -140,19 +173,18 @@ modeled predicates remain assumptions.
 
 The production comparison covers 149 invocations including
 repeated profiles and widths. The reference accepts 103. Of 101 valid
-successes, 97 have shared module and declaration pairs. The 46 dual refusals
+successes, 99 have shared module and declaration pairs. The 46 dual refusals
 are counted separately. The following positive cases still fail.
 
 | Requests | Blocker |
 | --- | --- |
 | `host_callbacks-false`, `host_callbacks-true` | No reviewed policy for this registration. The direct external route requires a witnessed fresh state constructor. |
-| `typed_host-false`, `typed_host-true` | No reviewed nested Option host ABI. The direct external route requires a witnessed mutable record root. |
 
 The other two legacy successes have invalid behavior. The reference silently
 drops a missing selection and emits invalid TypeScript for keyword exports.
 The new command rejects the first and emits valid aliases for the second.
 
-Emission counts do not certify source or behavioral equivalence. In 79 of
+Emission counts do not certify source or behavioral equivalence. In 85 of
 the emitted requests arithmetic is embedded where the reference imported a
 runtime. The pinned scanner and generic helper spelling checks still fail on
 shared output. Private-name probes for three numeric enum dispatchers, the

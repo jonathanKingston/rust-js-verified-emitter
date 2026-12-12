@@ -9,6 +9,7 @@ import {matrix} from './matrix.mjs';
 import {checkPackages} from './packages.mjs';
 import {verifyNative} from './native.mjs';
 import {controls} from './controls.mjs';
+import {checkOptional} from './optional.mjs';
 
 const args = process.argv.slice(2).map(p=>resolve(p));
 assert([4,5].includes(args.length),'expected RUN BUILD PACKAGE NEW_AUDIT [STRICT_AUDIT]');
@@ -43,9 +44,10 @@ for (const side of ['legacy','shared','direct']) {
     if (name==='revised') copyFileSync(join(strict,'idl/dom-idl.mjs'),join(dest,'dom-idl.mjs'));
     if (side==='legacy') copyFileSync(join(inputs,'scalar.mjs'),join(dest,'scalar.mjs'));
   }
+  copyFileSync(join(strict,'legacy/typed-host-platform.mjs'),join(dist,'typed-host-platform.mjs'));
   if (side==='legacy') {
     for (const f of ['scalar.mjs','scalar-add.mjs']) copyFileSync(join(inputs,f),join(dist,f));
-    for (const f of ['typed-host-platform.mjs','host-callbacks-platform.mjs']) {
+    for (const f of ['host-callbacks-platform.mjs']) {
       copyFileSync(join(strict,'legacy',f),join(dist,f));
     }
   }
@@ -71,13 +73,15 @@ function direct(row,before,after,table,variant) {
   const exports=[...read(pair(before)[1]).matchAll(/^export function (\w+)\(/gm)].map(m=>m[1]);
   assert(exports.length>0,row.id);
   const inverse = new Map(Object.entries(table.exports??{}).map(([rust,js])=>[js,rust]));
+  const flags=row.flags??[];
+  const options=flags.includes('--checked-options');
   const spec=save(join(dir,'requests',row.id+'-unit.json'),{
     roots:exports.map(key=>inverse.get(key)??key),
-    exports:exports.map((name,i)=>({name,function:i})),boundary:'checked_rust_scalars',
+    exports:exports.map((name,i)=>({name,function:i})),boundary:options?'checked_rust_options':'checked_rust_scalars',
   });
   const js=join(dir,'direct/dist',row.id+'.mjs');
   const bin=join(build,variant,'scalar-unit-emit');
-  invoke(bin,['llbc',row.source,spec,js,...(row.flags??[])],js,'unit '+row.id,null,'scalar unit refused: ');
+  invoke(bin,['llbc',row.source,spec,js,...flags.filter(f=>f!=='--checked-options')],js,'unit '+row.id,null,'scalar unit refused: ');
   matchPair(after,js);
 }
 
@@ -135,6 +139,7 @@ for (const row of matrix({inputs,strict,extra,dir,work})) {
 }
 const context={report,dir,inputs,strict,build,shared,files,work};
 report.controls=controls(context);
+report.optional=await checkOptional(context);
 types.check();
 report.contracts=hash(join(dir,'contracts.mts'));
 report.packages=await checkPackages(context);

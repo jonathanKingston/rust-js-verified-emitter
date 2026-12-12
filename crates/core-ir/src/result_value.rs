@@ -18,6 +18,7 @@ pub enum ResultArm {
 // from the small tags so a pair of nested enums does not widen all Core types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PayloadKind {
+    OptionalString,
     Unit,
     I32,
     Bool,
@@ -59,6 +60,7 @@ impl ResultType {
                 OptionPayload::UInt(width) => (PayloadKind::UInt(width), 0),
                 OptionPayload::Str => (PayloadKind::Str, 0),
                 OptionPayload::String => (PayloadKind::String, 0),
+                OptionPayload::OptionalString => (PayloadKind::OptionalString, 0),
                 OptionPayload::Enum(id) => (PayloadKind::Enum, id.0),
                 OptionPayload::Record(id) => (PayloadKind::Record, id.0),
             };
@@ -83,6 +85,7 @@ impl ResultType {
             PayloadKind::UInt(width) => OptionPayload::UInt(width),
             PayloadKind::Str => OptionPayload::Str,
             PayloadKind::String => OptionPayload::String,
+            PayloadKind::OptionalString => OptionPayload::OptionalString,
             PayloadKind::Enum => OptionPayload::Enum(EnumId(self.nominal[side])),
             PayloadKind::Record => OptionPayload::Record(RecordId(self.nominal[side])),
         };

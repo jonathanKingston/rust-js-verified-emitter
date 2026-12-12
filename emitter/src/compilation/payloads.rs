@@ -73,6 +73,9 @@ pub fn compile(input: &[u8], manifest: &[u8]) -> Result<Unit> {
 
 fn compile_using(input: &[u8], manifest: &[u8], views: Option<&mut live::Plan>) -> Result<Unit> {
     let manifest = checked_manifest(manifest)?;
+    if matches!(manifest.boundary, super::BoundarySpec::Options) {
+        return Err("payloads and primitive Option boundaries are separate".into());
+    }
     let (source, profile) = checked_llbc(input, &manifest)?;
     let t = &source.translated;
     if t.fun_decls

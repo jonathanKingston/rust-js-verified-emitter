@@ -15,10 +15,13 @@ struct ExportSpec {
     function: usize,
 }
 #[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
 enum BoundarySpec {
-    CheckedRustScalars,
-    CheckedRustText,
+    #[serde(rename = "checked_rust_scalars")]
+    Scalars,
+    #[serde(rename = "checked_rust_text")]
+    Text,
+    #[serde(rename = "checked_rust_options")]
+    Options,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -63,6 +66,9 @@ pub struct Program {
 }
 pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
     let manifest = checked_manifest(manifest)?;
+    if frontend != "llbc" && matches!(manifest.boundary, BoundarySpec::Options) {
+        return Err("checked Option inputs require LLBC".into());
+    }
     let (program, profile) = match frontend {
         "aeneas" => (
             aeneas_core::lower_program(input, &manifest.roots)?,
@@ -72,7 +78,11 @@ pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<Compilat
             let (source, profile) = checked_llbc(input, &manifest)?;
             let source = crate::llbc_specialization::prepare(source, input, &manifest.roots)?;
             (
-                llbc_unit::lower_unit(&source, &manifest.roots, profile)?,
+                if matches!(manifest.boundary, BoundarySpec::Options) {
+                    llbc_unit::lower_options(&source, &manifest.roots, profile, &[])?.0
+                } else {
+                    llbc_unit::lower_unit(&source, &manifest.roots, profile)?
+                },
                 profile,
             )
         }
@@ -89,6 +99,9 @@ pub fn compile_hosted_aeneas(
     authorized: &[u8],
 ) -> Result<(CompilationUnit, HostTargets), String> {
     let manifest = checked_manifest(manifest)?;
+    if matches!(manifest.boundary, BoundarySpec::Options) {
+        return Err("checked Option inputs require LLBC".into());
+    }
     let artifacts = manifest
         .source_artifacts
         .as_ref()
@@ -157,7 +170,12 @@ fn compile_hosted(
     } else {
         crate::llbc_host_capabilities::resolve(&source, authorized)?
     };
-    let (program, capabilities, targets) = if matches!(mode, HostedMode::External) {
+    let (program, capabilities, targets) = if matches!(manifest.boundary, BoundarySpec::Options) {
+        if !matches!(mode, HostedMode::Primitive) {
+            return Err("checked Option inputs require primitive host authority".into());
+        }
+        llbc_unit::lower_options(&source, &manifest.roots, profile, &resolved)?
+    } else if matches!(mode, HostedMode::External) {
         let exported = manifest.exports.iter().map(|e| e.function).collect();
         llbc_unit::lower_hosted_external(
             &source,
@@ -204,7 +222,7 @@ fn checked_llbc(
     input: &[u8],
     manifest: &Manifest,
 ) -> Result<(llbc::Source, core_ir::PointerWidth), String> {
-    if matches!(manifest.boundary, BoundarySpec::CheckedRustText) {
+    if matches!(manifest.boundary, BoundarySpec::Text) {
         return Err("borrowed text boundary requires Aeneas".into());
     }
     if manifest.source_artifacts.is_some() {
@@ -230,8 +248,9 @@ fn close_program(
     external: Option<ExternalAbi>,
 ) -> Result<CompilationUnit, String> {
     let boundary = match manifest.boundary {
-        BoundarySpec::CheckedRustScalars => Boundary::CheckedRustScalars,
-        BoundarySpec::CheckedRustText => Boundary::CheckedRustText,
+        BoundarySpec::Scalars => Boundary::CheckedRustScalars,
+        BoundarySpec::Text => Boundary::CheckedRustText,
+        BoundarySpec::Options => Boundary::CheckedRustOptions,
     };
     if manifest
         .exports

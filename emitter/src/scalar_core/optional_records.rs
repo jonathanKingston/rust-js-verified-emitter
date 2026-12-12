@@ -23,6 +23,13 @@ impl RecordContext<'_> {
         let Some(payload) = self.optional_payload(adt)? else {
             return Ok(None);
         };
+        if self.checked_options
+            && let l::Type::Adt(inner) = payload.get()
+            && let Some(leaf) = self.optional_payload(inner)?
+            && self.owned_text.is_string(leaf.get())
+        {
+            return Ok(Some(c::OptionPayload::OptionalString));
+        }
         if let l::Type::Adt(inner) = payload.get()
             && !super::unit_adt(inner)
             && !self.owned_text.is_string(payload.get())
@@ -92,6 +99,59 @@ pub(super) struct Payload {
 }
 
 impl Lower<'_> {
+    // The inner Option<String> is owned. Only its exact move into the
+    // outer Some may vacate the source for the conditional cleanup.
+    pub(super) fn take_nested_text(
+        &mut self,
+        destination: &l::Place,
+        value: &l::Rvalue,
+        env: &mut super::Env,
+        out: &mut Vec<c::Instruction>,
+    ) -> Result<bool> {
+        if !self.records.checked_options {
+            return Ok(false);
+        }
+        let l::Rvalue::Aggregate(l::Aggregate::Adt(outer, Some(SOME_TAG), None), args) = value
+        else {
+            return Ok(false);
+        };
+        if self.records.general_option(outer)? != Some(c::OptionPayload::OptionalString) {
+            return Ok(false);
+        }
+        let [l::Operand::Move(place)] = args.as_slice() else {
+            return Err("nested text requires an owned Option move".into());
+        };
+        let l::PlaceKind::Local(source) = place.kind else {
+            return Err("nested text requires a whole local".into());
+        };
+        let ty = self
+            .records
+            .optional_payload(outer)?
+            .ok_or("missing inner Option")?;
+        if !matches!((place.ty.get(), ty.get()), (l::Type::Adt(a), l::Type::Adt(b)) if a == b)
+            || !matches!(destination.ty.get(), l::Type::Adt(a) if a == outer)
+            || !matches!(destination.kind, l::PlaceKind::Local(0))
+            || (!self.type_only && env.contains_key(&0))
+        {
+            return Err("nested text requires a fresh matching result".into());
+        }
+        let (id, kind) = self.read_place(place, env, out)?;
+        if kind != c::Type::Option(c::OptionPayload::String) {
+            return Err("nested text payload type mismatch".into());
+        }
+        if !self.type_only {
+            env.remove(&source);
+        }
+        let value = self.push(c::Operation::OptionSome(id), out);
+        self.write_place(
+            destination,
+            value,
+            c::Type::Option(c::OptionPayload::OptionalString),
+            env,
+            out,
+        )?;
+        Ok(true)
+    }
     pub(super) fn optional_call_move(
         &self,
         call: &l::CallStatement,
@@ -254,7 +314,9 @@ impl Lower<'_> {
             });
         if wildcard
             || (self.option_drops.ignores_optional_payload(switch)
-                && matches!(option_type, c::Type::OptionalRecord(_)))
+                && (matches!(option_type, c::Type::OptionalRecord(_))
+                    || self.records.checked_options
+                        && option_type == c::Type::Option(c::OptionPayload::String)))
         {
             return Ok(Match {
                 option,

@@ -30,6 +30,9 @@ impl RecordContext<'_> {
             return Ok(None);
         };
         let shape = |ty: &l::Type| match self.ty(ty)? {
+            c::Type::Option(c::OptionPayload::OptionalString) => {
+                Err("nested Option is not a Result payload".to_owned())
+            }
             c::Type::Option(payload) if payload != c::OptionPayload::Str => {
                 Ok(c::ResultPayload::Optional(payload))
             }

@@ -16,6 +16,7 @@ pub use host_imports::{
     CheckedOwnedRecordImport, CheckedWireImport, CheckedWireTargets, HostImport, WireFieldTarget,
 };
 mod numeric;
+mod option_boundary;
 mod record_storage;
 mod structured;
 mod text;
@@ -1297,7 +1298,8 @@ fn option_payload(payload: OptionPayload, records: usize, enums: usize) -> bool 
         | OptionPayload::Bool
         | OptionPayload::UInt(_)
         | OptionPayload::Str
-        | OptionPayload::String => true,
+        | OptionPayload::String
+        | OptionPayload::OptionalString => true,
     }
 }
 
@@ -1432,6 +1434,7 @@ fn lower_unit_with_targets(
 ) -> Result<GeneratedModule, LoweringError> {
     let external = external::authorize(unit, external)?;
     let accepts_text = unit.boundary() == core_ir::Boundary::CheckedRustText;
+    let accepts_options = unit.boundary() == core_ir::Boundary::CheckedRustOptions;
     if unit.exports().iter().any(|export| {
         let ir = unit.functions()[export.function.0].ir();
         record_storage::is_reference(ir.result)
@@ -1548,7 +1551,7 @@ fn lower_unit_with_targets(
                 | Type::Vector(_)
         ) || matches!(ty,Type::Record(id) if id.0<unit.records().len())
             || matches!(ty,Type::Enum(id) if id.0<unit.enums().len())
-            || matches!(ty, Type::Option(payload) if !matches!(payload,OptionPayload::Str|OptionPayload::I32)
+            || matches!(ty, Type::Option(payload) if !matches!(payload,OptionPayload::Str|OptionPayload::I32|OptionPayload::OptionalString)
                 && option_payload(payload, unit.records().len(), unit.enums().len()))
     };
     if unit
@@ -1654,13 +1657,20 @@ fn lower_unit_with_targets(
     for (payload, converter) in &option_codecs {
         let input = m.symbol("option")?;
         let field = m.admit_schema_field("value");
-        let value = return_expression(
-            payload.ty(),
-            Expr::schema_field_read(&input, &field),
-            &conversions,
-            &vector_codecs,
-            &option_codecs,
-        );
+        let inner = Expr::schema_field_read(&input, &field);
+        // The outer wrapper is fresh. The checked host's inner Option is
+        // already public and must retain its identity and getter schedule.
+        let value = if *payload == OptionPayload::OptionalString {
+            inner
+        } else {
+            return_expression(
+                payload.ty(),
+                inner,
+                &conversions,
+                &vector_codecs,
+                &option_codecs,
+            )
+        };
         decls.push(Stmt::function(
             converter,
             vec![input.clone()],
@@ -1735,9 +1745,14 @@ fn lower_unit_with_targets(
             Type::ByteSlice
                 | Type::Str
                 | Type::OptionalRecord(_)
-                | Type::Option(OptionPayload::Str | OptionPayload::I32)
+                | Type::Option(OptionPayload::Str)
                 | Type::Result(_)
-        ) {
+        ) || (!accepts_options
+            && matches!(
+                ir.result,
+                Type::Option(OptionPayload::I32 | OptionPayload::OptionalString)
+            ))
+        {
             return Err(LoweringError::UnsupportedSignature);
         }
         let entry = m.symbol("entry")?;
@@ -1771,6 +1786,14 @@ fn lower_unit_with_targets(
                     // as borrowed text in the receiver's structural schema.
                     body.push(Stmt::check_rust_value(Expr::well_formed_text(&p)));
                     arguments.push(Expr::local(&p));
+                    params.push(p);
+                    continue;
+                }
+                Type::Option(OptionPayload::String) if accepts_options => {
+                    let value = m.symbol("checked")?;
+                    let checked = option_boundary::text_input(&mut m, &mut decls, &p)?;
+                    body.push(Stmt::constant(&value, checked));
+                    arguments.push(Expr::local(&value));
                     params.push(p);
                     continue;
                 }

@@ -49,6 +49,11 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
                 if matches!(t, Type::Array { .. }) {
                     return Err("array declarations require separate backend admission".into());
                 }
+                if unit.boundary() == Boundary::CheckedRustOptions
+                    && *t == Type::Option(core_ir::OptionPayload::String)
+                {
+                    return Ok(format!("p{index}: {}", ty(*t)?));
+                }
                 if external && let Type::External(ExternalType::Record { record, .. }) = t {
                     return Ok(format!("p{index}: {}", ty(Type::Record(*record))?));
                 }

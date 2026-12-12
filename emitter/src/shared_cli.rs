@@ -103,7 +103,7 @@ fn manifest(
     source: &llbc::Source,
     bindings: &mut Bindings,
     public: &mut BTreeSet<String>,
-    external: bool,
+    route: Route,
     evidence: Option<&[u8]>,
 ) -> Result<String> {
     let mut selected = bindings
@@ -139,7 +139,7 @@ fn manifest(
         }
         // A merged workspace also contains public functions from dependencies.
         // Only the explicit external selection may exclude these other paths.
-        if external
+        if route == Route::External
             && selected.as_ref().is_some_and(|set| {
                 meta.name
                     .last()
@@ -198,8 +198,12 @@ fn manifest(
     if let Some(root) = &bindings.scalar_core_root {
         profiles::scalar_root(source, root, &roots)?;
     }
-    let manifest =
-        json!({"roots":roots,"exports":exports,"boundary":"checked_rust_scalars"}).to_string();
+    let boundary = if route == Route::Options {
+        "checked_rust_options"
+    } else {
+        "checked_rust_scalars"
+    };
+    let manifest = json!({"roots":roots,"exports":exports,"boundary":boundary}).to_string();
     Ok(manifest)
 }
 
@@ -243,14 +247,14 @@ fn compile(
             .take()
             .ok_or("explicit external host authority required")?;
         profiles::external_policy(bindings, &policy, hosted)?;
-        let manifest = manifest(&source, bindings, public, true, evidence)?;
+        let manifest = manifest(&source, bindings, public, route, evidence)?;
         let (unit, targets) =
             compilation::compile_hosted_llbc_external(input, manifest.as_bytes(), &policy)?;
         // The complete, independently supplied policy has been checked above.
         bindings.imports.clear();
         return unit_output::emit(unit, targets, true).map_err(|e| e.to_string());
     }
-    let manifest = manifest(&source, bindings, public, false, evidence)?;
+    let manifest = manifest(&source, bindings, public, route, evidence)?;
     if route == Route::Live {
         if hosted || !bindings.imports.is_empty() {
             return Err("live payloads require an unhosted module".into());
@@ -269,12 +273,18 @@ fn compile(
         let policy = authority
             .take()
             .ok_or("explicit checked host authority required")?;
-        // Only the reviewed static-text resolver authorizes renamed imports.
-        // It checks the exact *original* policy bytes and source declarations.
-        let table: serde_json::Value =
-            serde_json::from_slice(&policy).map_err(|_| "invalid host policy")?;
-        if !table["static_text_crate"].is_string() || table["imports"] != json!(bindings.imports) {
-            return Err("production imports disagree with static-text authority".into());
+        if route == Route::Options {
+            profiles::option_policy(bindings, &policy)?;
+        } else {
+            // Only the reviewed static-text resolver authorizes renamed imports.
+            // It checks the exact *original* policy bytes and source declarations.
+            let table: serde_json::Value =
+                serde_json::from_slice(&policy).map_err(|_| "invalid host policy")?;
+            if !table["static_text_crate"].is_string()
+                || table["imports"] != json!(bindings.imports)
+            {
+                return Err("production imports disagree with static-text authority".into());
+            }
         }
         let checked = compilation::compile_hosted_llbc(input, manifest.as_bytes(), &policy)?;
         for capability in checked.0.host_capabilities() {
@@ -300,13 +310,20 @@ fn compile(
     };
     for export in unit.exports() {
         let ir = unit.functions()[export.function.0].ir();
-        if ir
-            .parameters
-            .iter()
-            .any(|&t| !scalar(t) && t != Type::ByteSlice)
-            || !(scalar(ir.result)
-                || ir.result == Type::Unit
-                || matches!(ir.result, Type::Record(_)))
+        if ir.parameters.iter().any(|&t| {
+            !scalar(t)
+                && t != Type::ByteSlice
+                && !(route == Route::Options && t == Type::Option(core_ir::OptionPayload::String))
+        }) || !(scalar(ir.result)
+            || ir.result == Type::Unit
+            || (route == Route::Options
+                && matches!(
+                    ir.result,
+                    Type::Option(
+                        core_ir::OptionPayload::OptionalString | core_ir::OptionPayload::String
+                    ) | Type::Vector(core_ir::VectorElement::UInt(UInt::U32))
+                ))
+            || matches!(ir.result, Type::Record(_)))
         {
             return Err("unsupported shared public signature".into());
         }
@@ -338,7 +355,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
 /// retains its original explicit mode selection and strict per-job bindings.
 pub fn run_with(args: &[OsString], packaged: Option<&[u8]>) -> Result<()> {
     let usage = if packaged.is_some() {
-        "usage: llbc-emit-js-shared INPUT.llbc OUTPUT.mjs BINDINGS.json [--with INPUT.llbc OUTPUT.mjs] [--host-bindings POLICY.json [--wire-views --external-views] | --owned-payloads | --live-payloads]"
+        "usage: llbc-emit-js-shared INPUT.llbc OUTPUT.mjs BINDINGS.json [--with INPUT.llbc OUTPUT.mjs] [--host-bindings POLICY.json [--wire-views --external-views | --checked-options] | --owned-payloads | --live-payloads]"
     } else {
         "usage: llbc-emit-js --shared INPUT.llbc OUTPUT.mjs BINDINGS.json [--canonical-output] [--with INPUT.llbc OUTPUT.mjs] [--host-bindings POLICY.json [--wire-views --external-views] | --owned-payloads]"
     };
@@ -360,6 +377,14 @@ pub fn run_with(args: &[OsString], packaged: Option<&[u8]>) -> Result<()> {
     let mut policy = match options {
         [] => None,
         [flag, path] if flag == "--host-bindings" => Some(read(Path::new(path))?),
+        [flag, path, options]
+            if packaged.is_some()
+                && flag == "--host-bindings"
+                && options == "--checked-options" =>
+        {
+            route = Route::Options;
+            Some(read(Path::new(path))?)
+        }
         [flag, path, wire, external]
             if route == Route::Extended
                 && flag == "--host-bindings"

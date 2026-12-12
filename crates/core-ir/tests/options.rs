@@ -132,6 +132,14 @@ fn wrap_if(payload: Type) -> Function {
 
 fn payloads() -> Vec<(Value, Value)> {
     vec![
+        (
+            none(OptionPayload::String),
+            some(Value::String("fallback".into())),
+        ),
+        (
+            some(Value::String("café 🦀".into())),
+            none(OptionPayload::String),
+        ),
         (Value::Unit, Value::Unit),
         (Value::Bool(true), Value::Bool(false)),
         (u32v(0), u32v(7)),
@@ -439,4 +447,32 @@ fn switch_rejects_wrong_subject_and_payload_types() {
             actual: Type::Bool,
         }
     );
+}
+
+#[test]
+fn nested_option_requires_exactly_one_inner_owned_text_option() {
+    let inner = Type::Option(OptionPayload::String);
+    let unit = unit(vec![unwrap_or(inner)]).unwrap();
+    assert_eq!(
+        OptionPayload::of(Type::Option(OptionPayload::OptionalString)),
+        None
+    );
+    assert_eq!(OptionPayload::of(Type::Option(OptionPayload::Bool)), None);
+    for malformed in [
+        Value::String("wrong layer".into()),
+        none(OptionPayload::Bool),
+        Value::Option {
+            payload: OptionPayload::String,
+            value: Some(Arc::new(Value::Bool(false))),
+        },
+    ] {
+        let arg = Value::Option {
+            payload: OptionPayload::OptionalString,
+            value: Some(Arc::new(malformed)),
+        };
+        assert_eq!(
+            unit.execute(FunctionId(0), &[arg, none(OptionPayload::String)], 10),
+            Err(ExecutionError::ArgumentShape { index: 0 })
+        );
+    }
 }

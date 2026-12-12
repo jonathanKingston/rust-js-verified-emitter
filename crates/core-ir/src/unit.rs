@@ -15,6 +15,8 @@ pub enum Boundary {
     CheckedRustScalars,
     /// Opt-in scalar boundary with shared, well-formed UTF-8 text inputs.
     CheckedRustText,
+    /// Opt-in checked Option arguments and owned return values.
+    CheckedRustOptions,
 }
 #[derive(Debug, Clone)]
 pub struct Export {

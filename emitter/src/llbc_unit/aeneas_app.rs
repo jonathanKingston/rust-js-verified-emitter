@@ -197,7 +197,7 @@ fn emit_scoped_application() {
             &["mount".into(), "unmount".into()],
             profile,
             &hosts,
-            true,
+            super::InputMode::Wire,
             Some(ExternalSelection {
                 exported: &BTreeSet::from([0, 1]),
                 bindings: Some(&bindings),

@@ -6,7 +6,7 @@ import {hash,load,root,save} from '../cli_parity/checks.mjs';
 
 import {publicRequests} from './public.mjs';
 
-const usage = 'usage: llbc-emit-js-shared INPUT.llbc OUTPUT.mjs BINDINGS.json [--with INPUT.llbc OUTPUT.mjs] [--host-bindings POLICY.json [--wire-views --external-views] | --owned-payloads | --live-payloads]';
+const usage = 'usage: llbc-emit-js-shared INPUT.llbc OUTPUT.mjs BINDINGS.json [--with INPUT.llbc OUTPUT.mjs] [--host-bindings POLICY.json [--wire-views --external-views | --checked-options] | --owned-payloads | --live-payloads]';
 const noTable = 'unapproved external host table';
 const badExport = 'invalid or duplicate JS export';
 const refused = {
@@ -55,10 +55,13 @@ export function matrix({inputs,strict,extra,dir,work}) {
       row.flags=['--owned-payloads'];
     }
     if (invalidHosts.includes(id)) row.flags=external(bindings);
-    if (/^(typed_host|host_callbacks)-/.test(id)) {
+    if (id.startsWith('typed_host-')) {
+      row.flags=['--host-bindings',join(root,'emitter/src/optional-text-host.json'),'--checked-options'];
+    }
+    if (id.startsWith('host_callbacks-')) {
       row.flags=external(bindings);
       row.reason=noTable;
-      row.gap=id.startsWith('typed')?'nested Option host ABI':'named callback registration and mutable state';
+      row.gap='named callback registration and mutable state';
     }
     if (id==='partial') {
       row.reason='missing public selection';

@@ -240,6 +240,26 @@ impl Plan {
             let bound = body_json["bound_body_regions"].as_u64().unwrap_or(0);
             let mut witness = Witness::for_body(body, records, bound);
             witness.owned_reader = storage.is_some_and(|plan| plan.owned_reader);
+            if records.checked_options {
+                plan.check_text_observer(body, &witness)?;
+                // The input check snapshots the text once. A body which
+                // projects, moves, or returns that input needs live semantics.
+                for param in body
+                    .locals
+                    .locals
+                    .iter()
+                    .filter(|p| (1..=body.locals.arg_count).contains(&p.index))
+                {
+                    if let l::Type::Adt(adt) = param.ty.get()
+                        && records.general_option(adt)? == Some(super::c::OptionPayload::String)
+                        && plan.ignored_optional_payload.is_none()
+                    {
+                        return Err(
+                            "optional text inputs require a discriminant-only observer".into()
+                        );
+                    }
+                }
+            }
             plan.walk(
                 &body.body,
                 &body_json["body"],
@@ -255,6 +275,121 @@ impl Plan {
         plan.drops.extend(drops);
         check_pattern_cleanup(&body.body, &plan)?;
         Ok(plan)
+    }
+
+    // A by-value Option<String> can be tested without extracting its field.
+    // Bind the emitted Option<String> destructor and both branch bodies.
+    // The normal drop is not evidence that this local is empty.
+    fn check_text_observer(
+        &mut self,
+        body: &l::StructuredBody,
+        witness: &Witness<'_, '_>,
+    ) -> Result<()> {
+        use l::StatementKind as S;
+        let [start, branch, drop, end, ret] = body.body.statements.as_slice() else {
+            return Ok(());
+        };
+        let (
+            S::StorageLive(0),
+            S::Switch(switch),
+            S::Drop {
+                place,
+                fn_ptr,
+                kind,
+                on_unwind,
+            },
+            S::StorageDead(1),
+            S::Return,
+        ) = (&start.kind, &branch.kind, &drop.kind, &end.kind, &ret.kind)
+        else {
+            return Ok(());
+        };
+        let l::Scrutinee::Discriminant(subject) = &switch.data.scrutinee else {
+            return Ok(());
+        };
+        let (l::Type::Adt(adt), l::Type::Adt(released)) = (subject.ty.get(), place.ty.get()) else {
+            return Ok(());
+        };
+        if body.locals.arg_count != 1
+            || body.locals.locals.len() != 2
+            || !matches!(subject.kind, l::PlaceKind::Local(1))
+            || !matches!(place.kind, l::PlaceKind::Local(1))
+            || adt != released
+            || !witness.local_type(1, adt)
+            || witness.records.general_option(adt)? != Some(super::c::OptionPayload::String)
+        {
+            return Ok(());
+        }
+        optional_records::optional_arms(switch, adt)?;
+        for arm in &switch.branches {
+            let [statement] = arm.statements.as_slice() else {
+                return Ok(());
+            };
+            let S::Assign(dest, l::Rvalue::Use(l::Operand::Const(value), mode)) = &statement.kind
+            else {
+                return Ok(());
+            };
+            if !matches!(dest.kind, l::PlaceKind::Local(0))
+                || !matches!(value.get().kind, l::ConstantKind::Bool(_))
+                || mode != "Yes"
+            {
+                return Ok(());
+            }
+        }
+        let source = witness
+            .records
+            .pattern_source
+            .ok_or("missing text source")?;
+        // Charon emits the generic Option drop here and no direct String
+        // call. Only the canonical opaque alloc String has the assumed
+        // effect-free release. Never infer this for a user-defined payload.
+        let payload = witness
+            .records
+            .optional_payload(adt)?
+            .ok_or("missing text payload")?;
+        let l::Type::Adt(inner) = payload.get() else {
+            return Err("invalid String type".into());
+        };
+        let ty = source
+            .translated
+            .type_decls
+            .get(inner.id)
+            .and_then(Option::as_ref)
+            .ok_or("missing String declaration")?;
+        if ty.def_id != inner.id
+            || ty.src != "Normal"
+            || ty.kind != "Opaque"
+            || !ty
+                .item_meta
+                .name
+                .iter()
+                .all(|p| matches!(p,l::PathPart::Ident {ident:(_,n)} if n == 0))
+            || !witness.records.owned_text.is_string(payload.get())
+        {
+            return Err("unexpected optional String declaration".into());
+        }
+        witness
+            .records
+            .option_drops
+            .check_drop(fn_ptr, kind, adt, witness.bound)?;
+        let cleanup: l::Block =
+            serde_json::from_value(on_unwind.clone()).map_err(|_| "malformed text drop unwind")?;
+        if !matches!(
+            cleanup.statements.as_slice(),
+            [
+                l::Statement {
+                    kind: S::StorageDead(1)
+                },
+                l::Statement {
+                    kind: S::UnwindResume
+                }
+            ]
+        ) {
+            return Err("unexpected text observer cleanup".into());
+        }
+        self.bind_ignored_optional_payload(switch);
+        self.drops.insert(ptr::from_ref(drop));
+        Ok(())
     }
 
     pub(super) fn bind_ignored_optional_payload(&mut self, switch: &l::Switch) {
@@ -322,6 +457,10 @@ impl Plan {
     pub(crate) fn strip_receivers(&self) -> &BTreeSet<l::Id> {
         self.strings.strip_receivers()
     }
+    pub(crate) fn bind_returned(&mut self, appends: &super::vector_appends::Sites<'_>) {
+        self.calls.extend(appends.returned_cleanup.iter().copied());
+    }
+
     pub(crate) fn call_has_elidable_cleanup(&self, call: &l::CallStatement) -> bool {
         self.strings.call(call) || self.calls.contains(&ptr::from_ref(call))
     }
@@ -712,6 +851,7 @@ impl<'scope, 'source> Witness<'scope, 'source> {
                     Some(written),
                     original,
                     retired_owner,
+                    false,
                 ));
             }
             l::Rvalue::Aggregate(l::Aggregate::Adt(option, Some(SOME_TAG), None), fields)
@@ -723,7 +863,14 @@ impl<'scope, 'source> Witness<'scope, 'source> {
                 let Some(l::Type::Adt(expected)) = payload.as_ref().map(l::Untagged::get) else {
                     return Ok(None);
                 };
-                return Ok(self.moved_product(*dest, operand, Some(expected), original, None));
+                return Ok(self.moved_product(
+                    *dest,
+                    operand,
+                    Some(expected),
+                    original,
+                    None,
+                    *dest == 0,
+                ));
             }
             l::Rvalue::Aggregate(l::Aggregate::Adt(result, Some(tag), None), fields)
                 if self.records.is_result(result)
@@ -738,7 +885,14 @@ impl<'scope, 'source> Witness<'scope, 'source> {
                 let l::Type::Adt(expected) = payloads[*tag].get() else {
                     return Ok(None);
                 };
-                return Ok(self.moved_product(*dest, operand, Some(expected), original, None));
+                return Ok(self.moved_product(
+                    *dest,
+                    operand,
+                    Some(expected),
+                    original,
+                    None,
+                    false,
+                ));
             }
             l::Rvalue::Aggregate(l::Aggregate::Adt(record, None, None), fields)
                 if record == written && record.builtin.is_none() =>
@@ -751,7 +905,7 @@ impl<'scope, 'source> Witness<'scope, 'source> {
         // A unique Move of this whole local vacates it only on the normal edge.
         let mut moves = operands
             .iter()
-            .filter_map(|operand| self.moved_product(*dest, operand, None, original, None));
+            .filter_map(|operand| self.moved_product(*dest, operand, None, original, None, false));
         let first = moves.next();
         Ok(first.filter(|_| moves.next().is_none()))
     }
@@ -763,6 +917,7 @@ impl<'scope, 'source> Witness<'scope, 'source> {
         expected: Option<&l::Adt>,
         original: &Value,
         retired_owner: Option<l::Id>,
+        nested_return: bool,
     ) -> Option<(l::Id, &'a l::Adt)> {
         let l::Operand::Move(source) = operand else {
             return None;
@@ -773,7 +928,7 @@ impl<'scope, 'source> Witness<'scope, 'source> {
         (*id != dest
             && (!self.borrowed.contains(id) || retired_owner == Some(*id))
             && (self.records.option_drops.products.contains_key(&adt.id)
-                || self.owned_reader
+                || (self.owned_reader || (nested_return && self.records.checked_options))
                     && self.records.is_optional(adt)
                     && self
                         .records

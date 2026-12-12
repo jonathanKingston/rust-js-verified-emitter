@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 pub(super) enum Route {
     Standard,
     Extended,
+    Options,
     External,
     Owned,
     Live,
@@ -18,7 +19,7 @@ pub(super) enum Route {
 
 impl Route {
     pub(super) fn check(self, bindings: &Bindings, paired: bool) -> Result<()> {
-        if self != Self::External
+        if !matches!(self, Self::External | Self::Options)
             && (bindings.callback_state.is_some() || bindings.host_signatures.is_some())
         {
             return Err("explicit external host authority required".into());
@@ -31,11 +32,13 @@ impl Route {
         {
             return Err("unsupported shared output profile".into());
         }
-        if matches!(self, Self::External | Self::Owned | Self::Live)
-            && (paired
-                || !bindings.owned_collections
-                || bindings.checked_add_only
-                || bindings.scalar_core_root.is_some())
+        if matches!(
+            self,
+            Self::External | Self::Options | Self::Owned | Self::Live
+        ) && (paired
+            || !bindings.owned_collections
+            || bindings.checked_add_only
+            || bindings.scalar_core_root.is_some())
         {
             return Err("expected a single owned module without add-only or hybrid options".into());
         }
@@ -52,6 +55,24 @@ impl Route {
         }
         Ok(())
     }
+}
+
+// Separate, opt-in host authority. Neither the bindings nor LLBC can
+// authorize an import. Check the exact reviewed table before resolving
+// every foreign declaration and checking its original Rust signature.
+pub(super) fn option_policy(bindings: &Bindings, policy: &[u8]) -> Result<()> {
+    if policy != include_bytes!("optional-text-host.json") {
+        return Err("unapproved optional text host table".into());
+    }
+    let table = super::parse(policy)?;
+    if bindings.imports != table.imports
+        || bindings.host_signatures != table.host_signatures
+        || bindings.callback_state.is_some()
+        || bindings.export_only.is_some()
+    {
+        return Err("production bindings disagree with optional text authority".into());
+    }
+    Ok(())
 }
 
 // The reviewed multi-module project map at 3769bd9c is reused across

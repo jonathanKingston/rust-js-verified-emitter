@@ -139,7 +139,7 @@ pub(crate) fn lower_hosted_external(
         roots,
         profile,
         witnesses,
-        true,
+        InputMode::Wire,
         Some(ExternalSelection {
             exported,
             bindings: Some(bindings),
@@ -269,7 +269,11 @@ fn lower_configured<'source>(
         roots,
         profile,
         witnesses,
-        wire,
+        if wire {
+            InputMode::Wire
+        } else {
+            InputMode::Primitive
+        },
         external_roots.map(|exported| ExternalSelection {
             exported,
             bindings: None,
@@ -291,12 +295,37 @@ struct ExternalSelection<'a> {
     mount: Option<&'a aeneas_app::Mount>,
 }
 
+#[derive(PartialEq, Eq)]
+enum InputMode {
+    Primitive,
+    Wire,
+    Options,
+}
+
+pub(crate) fn lower_options(
+    source: &l::Source,
+    roots: &[String],
+    profile: c::PointerWidth,
+    witnesses: &[ResolvedCapability],
+) -> Result<(Program, Vec<c::HostCapability>, HostTargets)> {
+    lower_selected(
+        source,
+        roots,
+        profile,
+        witnesses,
+        InputMode::Options,
+        None,
+        PrivateDependencies::default(),
+    )
+    .map(LoweredLlbc::into_artifacts)
+}
+
 fn lower_selected<'source>(
     source: &'source l::Source,
     roots: &[String],
     profile: c::PointerWidth,
     witnesses: &[ResolvedCapability],
-    wire: bool,
+    mode: InputMode,
     external_roots: Option<ExternalSelection<'_>>,
     private: PrivateDependencies<'_>,
 ) -> Result<LoweredLlbc<'source>> {
@@ -313,7 +342,9 @@ fn lower_selected<'source>(
         .iter()
         .map(|witness| (witness.declaration, witness))
         .collect();
+    let wire = mode == InputMode::Wire;
     let mut records = source_records(source, profile, witnesses, wire)?;
+    records.checked_options = mode == InputMode::Options;
     let mut wire_producers = BTreeSet::new();
     if wire {
         for witness in witnesses
@@ -907,6 +938,7 @@ fn lower_selected<'source>(
         literal_panic_plans.insert(declaration.def_id, records.literal_panic.clone());
         let storage = records.storage_plans.get(&declaration.def_id);
         let mut appends = vector_appends::Sites::bind(&body, &declaration.body, &records, storage)?;
+        option_drops.bind_returned(&appends);
         if let Some(site) = &private_vectors.append {
             appends.bind_direct(site)?;
         }
@@ -964,7 +996,7 @@ fn lower_selected<'source>(
                 used_hosts.insert(id);
                 continue;
             }
-            let host = if fresh_records.owner(call).is_some() {
+            let host = if fresh_records.owner(call).is_some() || appends.returned_call(call) {
                 host_calls::target_with_cleanup(call, &records, true)?
             } else {
                 host_calls::target(call, &records)?
