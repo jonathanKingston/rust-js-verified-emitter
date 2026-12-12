@@ -1278,6 +1278,21 @@ pub fn lower_unit_with_host_imports(
     lower_unit_with_checked_host_targets(unit, imports, &[], None)
 }
 
+/// As for lower_unit_with_host_imports, but validate each returned Str
+/// before its first use. Other primitive results retain the trusted host ABI.
+pub fn lower_unit_with_checked_text_imports(
+    unit: &core_ir::CompilationUnit,
+    imports: &[HostImport<'_>],
+) -> Result<GeneratedModule, LoweringError> {
+    lower_unit_with_targets(
+        unit,
+        host_imports::PrimitiveImports::CheckText(imports),
+        &[],
+        None,
+        None,
+    )
+}
+
 /// Explicit private lazy-wire target mode. Producer modules are authorized by
 /// the caller. The ABI is `null | { value: payload }`; field observations are
 /// ordinary property reads in Core HostCall order, without copying or validation.
@@ -1308,7 +1323,13 @@ pub fn lower_unit_with_checked_host_targets(
     owned_imports: &[CheckedOwnedRecordImport<'_>],
     wire: Option<CheckedWireTargets<'_>>,
 ) -> Result<GeneratedModule, LoweringError> {
-    lower_unit_with_targets(unit, imports, owned_imports, wire, None)
+    lower_unit_with_targets(
+        unit,
+        host_imports::PrimitiveImports::Trusted(imports),
+        owned_imports,
+        wire,
+        None,
+    )
 }
 
 /// Lower explicitly authorized live public external references without copying
@@ -1321,12 +1342,18 @@ pub fn lower_unit_with_external_targets(
     wire: Option<CheckedWireTargets<'_>>,
     external: CheckedExternalTargets<'_>,
 ) -> Result<GeneratedModule, LoweringError> {
-    lower_unit_with_targets(unit, imports, owned_imports, wire, Some(external))
+    lower_unit_with_targets(
+        unit,
+        host_imports::PrimitiveImports::Trusted(imports),
+        owned_imports,
+        wire,
+        Some(external),
+    )
 }
 
 fn lower_unit_with_targets(
     unit: &core_ir::CompilationUnit,
-    imports: &[HostImport<'_>],
+    imports: host_imports::PrimitiveImports<'_>,
     owned_imports: &[CheckedOwnedRecordImport<'_>],
     wire: Option<CheckedWireTargets<'_>>,
     external: Option<CheckedExternalTargets<'_>>,

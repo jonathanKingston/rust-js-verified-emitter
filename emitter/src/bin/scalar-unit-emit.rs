@@ -111,7 +111,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             backend_js::lower_unit_with_checked_host_targets(&unit, &imports, &owned_imports, wire)?
         }
     } else {
-        backend_js::lower_unit_with_host_imports(&unit, &imports)?
+        backend_js::lower_unit_with_checked_text_imports(&unit, &imports)?
     };
     let declarations = llbc_emit_js::declarations::emit(&unit)?;
     fs::write(output, module.source())?;
