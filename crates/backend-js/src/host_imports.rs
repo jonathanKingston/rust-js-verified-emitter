@@ -336,10 +336,16 @@ pub(crate) fn bind(
                 ExternalEffect::RemoveFirst { .. } => Target::ExternalRemove { first: true },
                 ExternalEffect::RemoveU32At { .. } => Target::ExternalRemove { first: false },
                 ExternalEffect::CallObservedPrimitive { checked_host } => {
-                    let Some(Target::Import(host)) = symbols.get(&checked_host.0) else {
-                        return Err(LoweringError::InvalidHostImport(checked_host));
-                    };
-                    Target::Import(host.clone())
+                    match symbols.get(&checked_host.0) {
+                        Some(Target::Import(host)) => Target::Import(host.clone()),
+                        Some(Target::CheckedResultImport { host, decode }) => {
+                            Target::CheckedResultImport {
+                                host: host.clone(),
+                                decode: decode.clone(),
+                            }
+                        }
+                        _ => return Err(LoweringError::InvalidHostImport(checked_host)),
+                    }
                 }
                 ExternalEffect::CallU32Field {
                     record,

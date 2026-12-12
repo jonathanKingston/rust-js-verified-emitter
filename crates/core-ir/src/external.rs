@@ -636,7 +636,15 @@ impl ExternalAbi {
                                 | Type::String
                         )
                     };
-                    if !primitive(checked.result)
+                    // Reuse the original checked operation's exact output, including
+                    // the error nominal. No raw observation becomes a Core scalar.
+                    let checked_unit = matches!(checked.result, Type::Result(layout)
+                        if layout.payload(crate::ResultArm::Ok) == Type::Unit
+                            && matches!(layout.payload(crate::ResultArm::Err),
+                                Type::Record(error) if records.get(error.0).is_some_and(|record|
+                                    matches!(record.fields.as_slice(), [field]
+                                        if field.name == "name" && field.ty == Type::String))));
+                    if !(primitive(checked.result) || checked_unit)
                         || checked.parameters.len() != host.parameters.len()
                         || !host
                             .parameters

@@ -755,3 +755,64 @@ fn nested_capture_refuses_scalar_fields_forged_layouts_and_readonly_upgrades() {
     fixture.records[MIDDLE.0].fields[0].ty = Type::OptionalRecord(ROW);
     assert_eq!(fixture.validate().unwrap_err(), invalid);
 }
+
+#[test]
+fn observed_host_keeps_exact_checked_unit_result_and_error_nominal() {
+    use core_ir::{OptionPayload, ResultPayload, ResultType};
+    let layout = |success, error| {
+        Type::Result(ResultType::new(
+            ResultPayload::Value(success),
+            ResultPayload::Value(OptionPayload::Record(error)),
+        ))
+    };
+    let source = || {
+        let mut unit = fixture();
+        let id = HostCapabilityId(unit.hosts.len());
+        let observed = Type::External(ExternalType::U32Observation {
+            record: ROW,
+            field: 0,
+        });
+        unit.hosts.push(HostCapability {
+            name: "read_handle".into(),
+            parameters: vec![ROW_TYPE],
+            result: observed,
+        });
+        unit.abi.capabilities.push(ExternalCapability {
+            id,
+            effect: ExternalEffect::ReadU32Field {
+                record: ROW,
+                field: 0,
+                access: RO,
+            },
+        });
+        unit.records.push(RecordLayout {
+            fields: vec![RecordField {
+                name: "name".into(),
+                ty: Type::String,
+            }],
+        });
+        let result = layout(OptionPayload::Unit, RecordId(2));
+        unit.hosts[SINK.0].result = result;
+        unit.hosts[FORWARD.0].parameters = vec![observed];
+        unit.hosts[FORWARD.0].result = result;
+        unit.abi.capabilities[FORWARD.0].effect =
+            ExternalEffect::CallObservedPrimitive { checked_host: SINK };
+        unit.functions[0].blocks[1]
+            .instructions
+            .splice(2.., [host(8, id, 5), host(6, FORWARD, 8)]);
+        unit
+    };
+    source().validate().unwrap();
+    let refusal = UnitError::External(ExternalAbiError::InvalidCapability(FORWARD));
+    let mut wrong = source();
+    wrong.hosts[FORWARD.0].result = layout(OptionPayload::Unit, ROW);
+    assert_eq!(wrong.validate().unwrap_err(), refusal);
+    let mut wrong = source();
+    wrong.records[2].fields[0].name = "other".into();
+    assert_eq!(wrong.validate().unwrap_err(), refusal);
+    let mut wrong = source();
+    for id in [SINK, FORWARD] {
+        wrong.hosts[id.0].result = layout(OptionPayload::Bool, RecordId(2));
+    }
+    assert_eq!(wrong.validate().unwrap_err(), refusal);
+}
