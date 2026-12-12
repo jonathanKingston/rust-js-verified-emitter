@@ -91,6 +91,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/CoreWireVector.lean
     lean -DwarningAsError=true --root=proof proof/LlbcOwnerLiveness.lean
     lean -DwarningAsError=true --root=proof proof/LlbcMixedStorage.lean
+    lean -j1 -DwarningAsError=true --root=proof proof/LlbcPublicCollections.lean
     lean -DwarningAsError=true --root=proof proof/LlbcClosedTextCall.lean
     lean -DwarningAsError=true --root=proof proof/LlbcLiteralPanic.lean
     lean -DwarningAsError=true --root=proof proof/LlbcOwnedStorageReturn.lean
