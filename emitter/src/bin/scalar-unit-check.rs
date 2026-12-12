@@ -41,6 +41,17 @@ fn record_json(
         }
         Value::Unit => serde_json::Value::Null,
         Value::Bool(value) => (*value).into(),
+        Value::I32(value) => (*value).into(),
+        Value::F64(bits) => {
+            let value = f64::from_bits(*bits);
+            match value {
+                v if v.is_nan() => "NaN".into(),
+                f64::INFINITY => "Infinity".into(),
+                f64::NEG_INFINITY => "-Infinity".into(),
+                v if v == 0.0 && v.is_sign_negative() => "-0".into(),
+                v => v.into(),
+            }
+        }
         Value::UInt { value, .. } => (*value).into(),
         Value::Record(value) => {
             let layout = unit
@@ -76,6 +87,8 @@ fn parse_hex(hex: &str, malformed: &'static str) -> Result<Vec<u8>, Box<dyn std:
 fn parse_argument(ty: &Type, text: &str) -> Result<Value, Box<dyn std::error::Error>> {
     Ok(match ty {
         Type::Array { .. } => return Err("arrays require a separate diagnostic ABI".into()),
+        Type::I32 => Value::I32(text.parse()?),
+        Type::F64 => Value::F64(text.parse::<f64>()?.to_bits()),
         Type::UInt(UInt::U32) => Value::UInt {
             ty: UInt::U32,
             value: text.parse::<u32>()?.into(),
@@ -143,7 +156,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Ok(Value::Bool(value)) => println!("{value}"),
             Ok(Value::Unit) => println!("unit"),
             Ok(
-                value @ (Value::Record(_)
+                value @ (Value::I32(_)
+                | Value::F64(_)
+                | Value::Record(_)
                 | Value::Option { .. }
                 | Value::Result { .. }
                 | Value::String(_)

@@ -2,6 +2,8 @@
 //! Closed units add typed calls, nominal values and explicit ordered record storage.
 #![doc = include_str!("../README.md")]
 
+mod numeric;
+pub use numeric::Numeric;
 mod result_value;
 pub use result_value::{ResultArm, ResultPayload, ResultType};
 
@@ -148,6 +150,8 @@ pub enum Type {
     Record(RecordId),
     Unit,
     UInt(UInt),
+    I32,
+    F64,
     Bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -197,6 +201,10 @@ pub enum Value {
         ty: UInt,
         value: u64,
     },
+    I32(i32),
+    /// IEEE 754 binary64 bits. Structural equality distinguishes signed zero
+    /// and NaN encodings. Rust comparisons decode the operands first.
+    F64(u64),
     Bool(bool),
 }
 impl Value {
@@ -235,6 +243,8 @@ impl Value {
             Self::OptionalWireRecord { record, .. } => Type::OptionalWireRecord(*record),
             Self::Enum { layout, .. } => Type::Enum(*layout),
             Self::UInt { ty, .. } => Type::UInt(*ty),
+            Self::I32(_) => Type::I32,
+            Self::F64(_) => Type::F64,
             Self::Bool(_) => Type::Bool,
             Self::Unit => Type::Unit,
             Self::Record(value) => Type::Record(value.record_id()),
@@ -248,7 +258,7 @@ impl Value {
     fn in_range(&self, profile: PointerWidth) -> bool {
         match self {
             Self::UInt { ty, value } => u128::from(*value) < ty.modulus(profile),
-            Self::Str(_) | Self::Bool(_) | Self::Unit => true,
+            Self::I32(_) | Self::F64(_) | Self::Str(_) | Self::Bool(_) | Self::Unit => true,
             Self::Option { value: None, .. } => true,
             Self::Option {
                 payload,
@@ -327,6 +337,7 @@ pub enum Operation {
         left: ValueId,
         right: ValueId,
     },
+    Numeric(Numeric),
     Word32 {
         op: WordOp,
         left: ValueId,
@@ -1268,6 +1279,7 @@ fn operation_type(
             expect(local, right, Type::UInt(UInt::U32))?;
             Type::Option(OptionPayload::UInt(UInt::U32))
         }
+        Operation::Numeric(op) => op.validate(local)?,
         Operation::Word32 { left, right, .. } => {
             expect(local, left, Type::UInt(UInt::U32))?;
             expect(local, right, Type::UInt(UInt::U32))?;
@@ -1615,6 +1627,17 @@ impl<'a> Frame<'a> {
     }
 }
 
+fn compare<T: PartialOrd>(op: Comparison, a: T, b: T) -> Value {
+    Value::Bool(match op {
+        Comparison::Equal => a == b,
+        Comparison::NotEqual => a != b,
+        Comparison::Less => a < b,
+        Comparison::LessEqual => a <= b,
+        Comparison::Greater => a > b,
+        Comparison::GreaterEqual => a >= b,
+    })
+}
+
 fn integer(value: &Value) -> u128 {
     match value {
         Value::UInt { value, .. } => u128::from(*value),
@@ -1632,6 +1655,8 @@ fn integer(value: &Value) -> u128 {
         | Value::External(_)
         | Value::Enum { .. }
         | Value::Bool(_)
+        | Value::I32(_)
+        | Value::F64(_)
         | Value::Unit
         | Value::Record(_)
         | Value::RecordRef(_) => {
@@ -1656,6 +1681,8 @@ fn boolean(value: &Value) -> bool {
         | Value::External(_)
         | Value::Enum { .. }
         | Value::UInt { .. }
+        | Value::I32(_)
+        | Value::F64(_)
         | Value::Unit
         | Value::Record(_)
         | Value::RecordRef(_) => {
@@ -2032,6 +2059,7 @@ fn evaluate(
                 }),
             }
         }
+        Operation::Numeric(op) => op.evaluate(values)?,
         Operation::Word32 { op, left, right } => {
             // The validator establishes the width of both operands.
             let a = integer(&values[&left]) as u32;
@@ -2098,6 +2126,18 @@ fn evaluate(
             right,
         } => {
             let (a, b) = match ty {
+                Type::I32 => {
+                    let (Value::I32(a), Value::I32(b)) = (&values[&left], &values[&right]) else {
+                        unreachable!("validated i32 comparison")
+                    };
+                    return Ok(compare(op, *a, *b));
+                }
+                Type::F64 => {
+                    let (Value::F64(a), Value::F64(b)) = (&values[&left], &values[&right]) else {
+                        unreachable!("validated f64 comparison")
+                    };
+                    return Ok(compare(op, f64::from_bits(*a), f64::from_bits(*b)));
+                }
                 Type::Unit => (0, 0),
                 Type::Str | Type::String => {
                     let text = |id: &ValueId| match &values[id] {
@@ -2132,14 +2172,7 @@ fn evaluate(
                     u128::from(boolean(&values[&right])),
                 ),
             };
-            Value::Bool(match op {
-                Comparison::Equal => a == b,
-                Comparison::NotEqual => a != b,
-                Comparison::Less => a < b,
-                Comparison::LessEqual => a <= b,
-                Comparison::Greater => a > b,
-                Comparison::GreaterEqual => a >= b,
-            })
+            compare(op, a, b)
         }
     })
 }

@@ -79,6 +79,7 @@ pub enum Binary {
     BitOr,
     BitXor,
     ShiftLeft,
+    ShiftRight,
     ShiftRightUnsigned,
     Equal,
     NotEqual,
@@ -143,6 +144,7 @@ enum ExprKind {
     Unit,
     Null,
     Number(u64),
+    FiniteMagnitude(f64),
     BigInt(u128),
     TypeofIs(Box<Expr>, Typeof),
     WellFormedText(Symbol),
@@ -153,6 +155,7 @@ enum ExprKind {
     Binary(Binary, Box<Expr>, Box<Expr>),
     Logical(LogicalOperator, Box<Expr>, Box<Expr>),
     LogicalNot(Box<Expr>),
+    Negate(Box<Expr>),
     Call(Box<Expr>, Vec<Expr>),
 }
 impl Expr {
@@ -288,6 +291,39 @@ impl Expr {
     pub fn unit() -> Self {
         Self(ExprKind::Unit)
     }
+    /// Unary minus preserves the sign of zero.
+    pub fn negate(value: Self) -> Self {
+        Self(ExprKind::Negate(Box::new(value)))
+    }
+
+    pub fn i32(value: i32) -> Self {
+        let magnitude = Self::number(value.unsigned_abs().into()).expect("exact i32 magnitude");
+        if value < 0 {
+            Self::negate(magnitude)
+        } else {
+            magnitude
+        }
+    }
+
+    /// A binary64 constant supplied as bits. Keep the integer constructor's
+    /// exactness restriction separate. Never depend on global NaN or Infinity.
+    pub fn f64_bits(bits: u64) -> Self {
+        let n = f64::from_bits(bits);
+        if n.is_nan() {
+            return Self::binary(Binary::Div, Self::i32(0), Self::i32(0));
+        }
+        let magnitude = if n.is_infinite() {
+            Self::binary(Binary::Div, Self::i32(1), Self::i32(0))
+        } else {
+            Self(ExprKind::FiniteMagnitude(n.abs()))
+        };
+        if n.is_sign_negative() {
+            Self::negate(magnitude)
+        } else {
+            magnitude
+        }
+    }
+
     /// Only exact nonnegative Number integers. Never round or switch to BigInt.
     pub fn number(value: u64) -> Result<Self, BuildError> {
         if value > MAX_SAFE_INTEGER {
@@ -398,6 +434,8 @@ enum StmtKind {
     InvalidRustValue,
     CheckUnsigned(Symbol, NumberAdmission),
     CheckUsizeBigInt(Symbol),
+    CheckI32(Symbol),
+    CheckF64(Symbol),
     CheckBool(Symbol),
     CheckByteSlice(Symbol),
     CheckBorrowedText(Symbol),
@@ -438,6 +476,12 @@ impl Stmt {
         Self(StmtKind::FunctionGroup(functions))
     }
     /// Closed noncoercing primitive scalar admission intrinsics.
+    pub fn check_f64(value: &Symbol) -> Self {
+        Self(StmtKind::CheckF64(value.clone()))
+    }
+    pub fn check_i32(value: &Symbol) -> Self {
+        Self(StmtKind::CheckI32(value.clone()))
+    }
     pub fn check_u32(value: &Symbol) -> Self {
         Self(StmtKind::CheckUnsigned(value.clone(), NumberAdmission::U32))
     }
@@ -1228,7 +1272,9 @@ impl Validator<'_> {
                 self.expr(value, visible)
             }
             ExprKind::Local(symbol) => self.reference(symbol, visible),
-            ExprKind::TypeofIs(value, _) | ExprKind::LogicalNot(value) => self.expr(value, visible),
+            ExprKind::Negate(value)
+            | ExprKind::TypeofIs(value, _)
+            | ExprKind::LogicalNot(value) => self.expr(value, visible),
             ExprKind::WellFormedText(value) => {
                 self.reference(value, visible)?;
                 self.reference(value, visible)
@@ -1250,6 +1296,7 @@ impl Validator<'_> {
             }
             ExprKind::Unit
             | ExprKind::Null
+            | ExprKind::FiniteMagnitude(_)
             | ExprKind::Number(_)
             | ExprKind::BigInt(_)
             | ExprKind::Bool(_)
@@ -1328,6 +1375,13 @@ impl Validator<'_> {
                 StmtKind::InvalidRustValue => {
                     self.globals.insert("TypeError".into());
                 }
+                StmtKind::CheckI32(value) => {
+                    for _ in 0..4 {
+                        self.reference(value, visible)?;
+                    }
+                    self.globals
+                        .extend(["Number".into(), "RangeError".into(), "Object".into()]);
+                }
                 StmtKind::CheckUnsigned(value, _) => {
                     // The intrinsic references its argument in three expressions.
                     for _ in 0..3 {
@@ -1354,7 +1408,7 @@ impl Validator<'_> {
                     self.globals
                         .extend(["TextEncoder".into(), "TypeError".into()]);
                 }
-                StmtKind::CheckBool(value) => {
+                StmtKind::CheckBool(value) | StmtKind::CheckF64(value) => {
                     self.reference(value, visible)?;
                     self.globals.insert("TypeError".into());
                 }
@@ -1679,6 +1733,7 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
             Expression::new_numeric_literal(SPAN, 0.0, None, ast),
             ast,
         ),
+        ExprKind::FiniteMagnitude(n) => Expression::new_numeric_literal(SPAN, *n, None, ast),
         ExprKind::Number(n) => Expression::new_numeric_literal(SPAN, *n as f64, None, ast),
         ExprKind::BigInt(n) => Expression::new_big_int_literal(
             SPAN,
@@ -1725,6 +1780,12 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
             ),
             ast,
         ),
+        ExprKind::Negate(value) => Expression::new_unary_expression(
+            SPAN,
+            UnaryOperator::UnaryNegation,
+            lower_expr(value, ast),
+            ast,
+        ),
         ExprKind::LogicalNot(value) => Expression::new_unary_expression(
             SPAN,
             UnaryOperator::LogicalNot,
@@ -1759,6 +1820,7 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
                 Binary::BitOr => BinaryOperator::BitwiseOR,
                 Binary::BitXor => BinaryOperator::BitwiseXOR,
                 Binary::ShiftLeft => BinaryOperator::ShiftLeft,
+                Binary::ShiftRight => BinaryOperator::ShiftRight,
                 Binary::ShiftRightUnsigned => BinaryOperator::ShiftRightZeroFill,
                 Binary::Equal => BinaryOperator::StrictEquality,
                 Binary::NotEqual => BinaryOperator::StrictInequality,
@@ -1826,7 +1888,13 @@ fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
         StmtKind::CheckUnsigned(value, admission) => lower_check_unsigned(value, *admission, ast),
         StmtKind::CheckUsizeBigInt(value) => lower_check_usize_bigint(value, ast),
         StmtKind::CheckBorrowedText(value) => lower_check_borrowed_text(value, ast),
-        StmtKind::CheckBool(value) => lower_check_bool(value, ast),
+        StmtKind::CheckI32(value) => lower_check_i32(value, ast),
+        StmtKind::CheckBool(value) => {
+            lower_check_primitive(value, "boolean", "Expected a Rust bool", ast)
+        }
+        StmtKind::CheckF64(value) => {
+            lower_check_primitive(value, "number", "Expected a Rust f64", ast)
+        }
         StmtKind::InvalidRustValue => boundary_error("TypeError", "Invalid Rust value", ast),
         StmtKind::CheckByteSlice(value) => lower_check_byte_slice(value, ast),
         StmtKind::ArrayCapacityPanic => Statement::new_expression_statement(
@@ -2235,7 +2303,63 @@ fn lower_check_borrowed_text<'a>(value: &Symbol, ast: &AstBuilder<'a>) -> Statem
         ast,
     )
 }
-fn lower_check_bool<'a>(value: &Symbol, ast: &AstBuilder<'a>) -> Statement<'a> {
+fn lower_check_i32<'a>(value: &Symbol, ast: &AstBuilder<'a>) -> Statement<'a> {
+    let local = || Expr::local(value);
+    // Short circuit before any coercing relational operation.
+    let invalid = Expr::logical_or(
+        Expr::logical_or(
+            Expr::logical_not(Expr::is_integer(local())),
+            Expr::binary(Binary::Less, local(), Expr::i32(i32::MIN)),
+        ),
+        Expr::binary(Binary::Greater, local(), Expr::i32(i32::MAX)),
+    );
+    let negative_zero = Expression::new_call_expression(
+        SPAN,
+        Expression::new_static_member_expression(
+            SPAN,
+            Expression::new_identifier(SPAN, "Object", ast),
+            IdentifierName::new(SPAN, "is", ast),
+            false,
+            ast,
+        ),
+        None,
+        ArenaVec::from_array_in(
+            [
+                Argument::from(lower_expr(&local(), ast)),
+                Argument::from(lower_expr(&Expr::negate(Expr::i32(0)), ast)),
+            ],
+            ast,
+        ),
+        false,
+        ast,
+    );
+    Statement::new_if_statement(
+        SPAN,
+        Expression::new_logical_expression(
+            SPAN,
+            lower_expr(&invalid, ast),
+            LogicalOperator::Or,
+            negative_zero,
+            ast,
+        ),
+        Statement::new_block_statement(
+            SPAN,
+            ArenaVec::from_array_in(
+                [boundary_error("RangeError", "Expected a Rust i32", ast)],
+                ast,
+            ),
+            ast,
+        ),
+        None,
+        ast,
+    )
+}
+fn lower_check_primitive<'a>(
+    value: &Symbol,
+    tag: &'static str,
+    message: &'static str,
+    ast: &AstBuilder<'a>,
+) -> Statement<'a> {
     let condition = Expression::new_binary_expression(
         SPAN,
         Expression::new_unary_expression(
@@ -2245,7 +2369,7 @@ fn lower_check_bool<'a>(value: &Symbol, ast: &AstBuilder<'a>) -> Statement<'a> {
             ast,
         ),
         BinaryOperator::StrictInequality,
-        lower_expr(&Expr::string("boolean"), ast),
+        lower_expr(&Expr::string(tag), ast),
         ast,
     );
     Statement::new_if_statement(
@@ -2253,10 +2377,7 @@ fn lower_check_bool<'a>(value: &Symbol, ast: &AstBuilder<'a>) -> Statement<'a> {
         condition,
         Statement::new_block_statement(
             SPAN,
-            ArenaVec::from_array_in(
-                [boundary_error("TypeError", "Expected a Rust bool", ast)],
-                ast,
-            ),
+            ArenaVec::from_array_in([boundary_error("TypeError", message, ast)], ast),
             ast,
         ),
         None,
