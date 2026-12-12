@@ -59,9 +59,7 @@ export function matrix({inputs,strict,extra,dir,work}) {
       row.flags=['--host-bindings',join(root,'emitter/src/optional-text-host.json'),'--checked-options'];
     }
     if (id.startsWith('host_callbacks-')) {
-      row.flags=external(bindings);
-      row.reason=noTable;
-      row.gap='named callback registration and mutable state';
+      row.flags=['--host-bindings',join(root,'emitter/NAMED-CALLBACK-HOSTS.json'),'--named-callbacks'];
     }
     if (id==='partial') {
       row.reason='missing public selection';

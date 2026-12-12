@@ -242,6 +242,23 @@ fn compile(
     let evidence =
         (packaged && !hosted && !bindings.checked_add_only && bindings.scalar_core_root.is_none())
             .then_some(input);
+    if route == Route::Named {
+        let policy = authority
+            .take()
+            .ok_or("explicit named callback authority required")?;
+        let table = parse(&policy)?;
+        if !hosted
+            || bindings.imports != table.imports
+            || bindings.host_signatures != table.host_signatures
+            || bindings.callback_state != table.callback_state
+        {
+            return Err("production bindings disagree with named callback authority".into());
+        }
+        let manifest = manifest(&source, bindings, public, route, None)?;
+        let unit = compilation::named_callbacks::compile(input, manifest.as_bytes(), &policy)?;
+        bindings.imports.clear();
+        return unit.emit();
+    }
     if route == Route::External {
         let policy = authority
             .take()
@@ -383,6 +400,12 @@ pub fn run_with(args: &[OsString], packaged: Option<&[u8]>) -> Result<()> {
                 && options == "--checked-options" =>
         {
             route = Route::Options;
+            Some(read(Path::new(path))?)
+        }
+        [flag, path, mode]
+            if packaged.is_some() && flag == "--host-bindings" && mode == "--named-callbacks" =>
+        {
+            route = Route::Named;
             Some(read(Path::new(path))?)
         }
         [flag, path, wire, external]

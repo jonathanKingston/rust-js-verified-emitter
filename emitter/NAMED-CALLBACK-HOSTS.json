@@ -1,0 +1,11 @@
+{
+  "callback_state": "mount",
+  "imports": {
+    "host_event_function": ["./host-callbacks-platform.mjs", "host_event_function"],
+    "host_timer_function": ["./host-callbacks-platform.mjs", "host_timer_function"]
+  },
+  "host_signatures": {
+    "host_event_function": [["fn(&mut state,{raw:u32})"], "{raw:u32}"],
+    "host_timer_function": [["fn(&mut state)"], "{raw:u32}"]
+  }
+}

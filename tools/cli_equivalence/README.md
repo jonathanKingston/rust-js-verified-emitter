@@ -104,6 +104,25 @@ and bounded sequence of effectful steps. It assumes the private owner,
 effect-free release and validated host contracts. The correspondence of
 the executable recognizer and the JS backend with that model is open.
 
+## Named callbacks
+
+The packaged command accepts `--host-bindings emitter/NAMED-CALLBACK-HOSTS.json
+--named-callbacks` with the original callback bindings. This authority is
+separate from the option, DOM and static-text policies. It covers a fresh
+state constructor, a handle projection and private named functions with
+checked word increments and an optional event store. The resolver consumes
+the original target, reification, forwarding and cleanup witnesses. Only the
+checked arithmetic uses the scalar Core kernel. Typed Oxc builders implement
+the surrounding callbacks, registration and state accesses.
+
+The [callback audit](callbacks/README.md) runs beside the joined comparison.
+It requires the same executable and the same two public JS and declaration
+pairs, including the reference pairs. It exercises 32-bit and 64-bit inputs
+and a different application with changed registration order. The model
+proofs cover selected schedules. Late invalid word or length observations
+can be refused more strictly than in the reference, and arbitrary callback
+bodies remain outside this route.
+
 ## Reproduce the comparison
 
 Use the [joined CLI audit prerequisites](../cli_parity/README.md), Python 3,
@@ -172,19 +191,15 @@ modeled predicates remain assumptions.
 ## Remaining decisions for integration
 
 The production comparison covers 149 invocations including
-repeated profiles and widths. The reference accepts 103. Of 101 valid
-successes, 99 have shared module and declaration pairs. The 46 dual refusals
-are counted separately. The following positive cases still fail.
-
-| Requests | Blocker |
-| --- | --- |
-| `host_callbacks-false`, `host_callbacks-true` | No reviewed policy for this registration. The direct external route requires a witnessed fresh state constructor. |
+repeated profiles and widths. The reference accepts 103. All 101 valid
+successes have shared module and declaration pairs with compatible public
+types in this inventory. The 46 dual refusals are counted separately.
 
 The other two legacy successes have invalid behavior. The reference silently
 drops a missing selection and emits invalid TypeScript for keyword exports.
 The new command rejects the first and emits valid aliases for the second.
 
-Emission counts do not certify source or behavioral equivalence. In 85 of
+Emission counts do not certify source or behavioral equivalence. In 87 of
 the emitted requests arithmetic is embedded where the reference imported a
 runtime. The pinned scanner and generic helper spelling checks still fail on
 shared output. Private-name probes for three numeric enum dispatchers, the

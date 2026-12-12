@@ -44,12 +44,11 @@ for (const side of ['legacy','shared','direct']) {
     if (name==='revised') copyFileSync(join(strict,'idl/dom-idl.mjs'),join(dest,'dom-idl.mjs'));
     if (side==='legacy') copyFileSync(join(inputs,'scalar.mjs'),join(dest,'scalar.mjs'));
   }
-  copyFileSync(join(strict,'legacy/typed-host-platform.mjs'),join(dist,'typed-host-platform.mjs'));
+  for (const f of ['typed-host-platform.mjs','host-callbacks-platform.mjs']) {
+    copyFileSync(join(strict,'legacy',f),join(dist,f));
+  }
   if (side==='legacy') {
     for (const f of ['scalar.mjs','scalar-add.mjs']) copyFileSync(join(inputs,f),join(dist,f));
-    for (const f of ['host-callbacks-platform.mjs']) {
-      copyFileSync(join(strict,'legacy',f),join(dist,f));
-    }
   }
 }
 cpSync(join(root,'node_modules/d3-format'),join(dir,'node_modules/d3-format'),{recursive:true});
@@ -154,5 +153,10 @@ report.summary.inlineRuntime=report.runtimeDifferences.length;
 assert.equal(report.summary.legacySuccess+report.summary.refusals,rows.length);
 assert.equal(report.summary.sharedPairs+report.summary.positiveGaps+report.invalidLegacy.filter(r=>report.cases[r.id].shared.refused).length,
   report.summary.legacySuccess);
+// A missing positive case must not disappear into the diagnostic inventory.
+assert.deepEqual(report.gaps,[]);
+assert.equal(report.summary.validPairs,101);
+assert.equal(report.summary.refusals,46);
+assert.deepEqual(report.invalidLegacy.map(r=>r.id).sort(),['keywords','partial']);
 save(join(dir,'report.json'),report);
 console.log(report.summary,report.gaps.map(r=>r.id),report.invalidLegacy);

@@ -13,13 +13,14 @@ pub(super) enum Route {
     Extended,
     Options,
     External,
+    Named,
     Owned,
     Live,
 }
 
 impl Route {
     pub(super) fn check(self, bindings: &Bindings, paired: bool) -> Result<()> {
-        if !matches!(self, Self::External | Self::Options)
+        if !matches!(self, Self::External | Self::Options | Self::Named)
             && (bindings.callback_state.is_some() || bindings.host_signatures.is_some())
         {
             return Err("explicit external host authority required".into());
@@ -34,7 +35,7 @@ impl Route {
         }
         if matches!(
             self,
-            Self::External | Self::Options | Self::Owned | Self::Live
+            Self::External | Self::Options | Self::Named | Self::Owned | Self::Live
         ) && (paired
             || !bindings.owned_collections
             || bindings.checked_add_only
