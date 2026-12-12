@@ -123,6 +123,9 @@ enum ExprKind {
     SpliceOne(Symbol, Symbol),
     IndexValue(NumericIndex),
     ByteSliceLength(Symbol),
+    TextStartsWith(Symbol, Symbol),
+    TextAfterPrefix(Symbol, Symbol),
+    Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
     IsInteger(Box<Expr>),
     IsArray(Box<Expr>),
     Object(Vec<(String, Expr)>),
@@ -174,7 +177,22 @@ impl Expr {
     pub fn byte_slice_length(slice: &Symbol) -> Self {
         Self(ExprKind::ByteSliceLength(slice.clone()))
     }
-    /// Trim a caller-admitted string using Rust's Unicode White_Space set.
+    /// Test one literal prefix of a captured, well-formed string.
+    pub fn text_starts_with(text: &Symbol, prefix: &Symbol) -> Self {
+        Self(ExprKind::TextStartsWith(text.clone(), prefix.clone()))
+    }
+    /// Slice past a previously matched prefix in the same UTF-16 units.
+    pub fn text_after_prefix(text: &Symbol, prefix: &Symbol) -> Self {
+        Self(ExprKind::TextAfterPrefix(text.clone(), prefix.clone()))
+    }
+    /// Only the selected expression evaluates.
+    pub fn conditional(condition: Self, yes: Self, no: Self) -> Self {
+        Self(ExprKind::Conditional(
+            Box::new(condition),
+            Box::new(yes),
+            Box::new(no),
+        ))
+    }
     /// The checked or controlled-loop Number value, without exposing its binding.
     pub fn index_value(index: &NumericIndex) -> Self {
         Self(ExprKind::IndexValue(index.clone()))
@@ -1135,6 +1153,15 @@ impl Validator<'_> {
             }
             ExprKind::IndexValue(index) => self.reference(&index.0, visible),
             ExprKind::ByteSliceLength(slice) => self.reference(slice, visible),
+            ExprKind::TextStartsWith(text, prefix) | ExprKind::TextAfterPrefix(text, prefix) => {
+                self.reference(text, visible)?;
+                self.reference(prefix, visible)
+            }
+            ExprKind::Conditional(test, yes, no) => {
+                self.expr(test, visible)?;
+                self.expr(yes, visible)?;
+                self.expr(no, visible)
+            }
             ExprKind::IsInteger(value) => {
                 self.globals.insert("Number".into());
                 self.expr(value, visible)
@@ -1483,6 +1510,43 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
             ast,
         ),
         ExprKind::IndexValue(index) => lower_expr(&Expr::local(&index.0), ast),
+        ExprKind::Conditional(test, yes, no) => Expression::new_conditional_expression(
+            SPAN,
+            lower_expr(test, ast),
+            lower_expr(yes, ast),
+            lower_expr(no, ast),
+            ast,
+        ),
+        ExprKind::TextStartsWith(text, prefix) | ExprKind::TextAfterPrefix(text, prefix) => {
+            let (method, arg) = if matches!(expr.0, ExprKind::TextStartsWith(..)) {
+                ("startsWith", lower_expr(&Expr::local(prefix), ast))
+            } else {
+                (
+                    "slice",
+                    Expression::new_static_member_expression(
+                        SPAN,
+                        lower_expr(&Expr::local(prefix), ast),
+                        IdentifierName::new(SPAN, "length", ast),
+                        false,
+                        ast,
+                    ),
+                )
+            };
+            Expression::new_call_expression(
+                SPAN,
+                Expression::new_static_member_expression(
+                    SPAN,
+                    lower_expr(&Expr::local(text), ast),
+                    IdentifierName::new(SPAN, method, ast),
+                    false,
+                    ast,
+                ),
+                None,
+                ArenaVec::from_array_in([Argument::from(arg)], ast),
+                false,
+                ast,
+            )
+        }
         ExprKind::ByteSliceLength(slice) => Expression::new_static_member_expression(
             SPAN,
             lower_expr(&Expr::local(slice), ast),

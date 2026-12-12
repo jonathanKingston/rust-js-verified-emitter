@@ -371,6 +371,12 @@ pub enum Operation {
     },
     /// Borrow the substring with Rust's Unicode whitespace removed at both edges.
     StrTrim(ValueId),
+    /// Strip one literal string prefix. The private result distinguishes
+    /// an empty suffix from no match, borrowing only the original text.
+    StrStripPrefix {
+        text: ValueId,
+        prefix: ValueId,
+    },
     /// Check whether the borrowed UTF-8 contents are empty.
     StrIsEmpty(ValueId),
     ByteSliceLength(ValueId),
@@ -966,6 +972,11 @@ fn operation_type(
             expect(local, index, Type::UInt(UInt::Usize))?;
             expect(local, value, Type::UInt(element))?;
             Type::Array { element, length }
+        }
+        Operation::StrStripPrefix { text, prefix } => {
+            expect(local, text, Type::Str)?;
+            expect(local, prefix, Type::Str)?;
+            Type::Option(OptionPayload::Str)
         }
         Operation::StrTrim(view) => {
             expect(local, view, Type::Str)?;
@@ -1803,6 +1814,17 @@ fn evaluate(
                 unreachable!("validated owned string");
             };
             Value::Str(Arc::clone(contents))
+        }
+        Operation::StrStripPrefix { text, prefix } => {
+            let (Value::Str(text), Value::Str(prefix)) = (&values[&text], &values[&prefix]) else {
+                unreachable!("validated borrowed strings")
+            };
+            Value::Option {
+                payload: OptionPayload::Str,
+                value: text
+                    .strip_prefix(prefix.as_ref())
+                    .map(|suffix| Arc::new(Value::Str(suffix.into()))),
+            }
         }
         Operation::StrTrim(view) => {
             let Value::Str(contents) = &values[&view] else {

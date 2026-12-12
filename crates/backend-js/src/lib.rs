@@ -381,6 +381,7 @@ fn scalar_into(
                 | Operation::ByteSliceGet { .. }
                 | Operation::StringFromStr(_)
                 | Operation::StringAsStr(_)
+                | Operation::StrStripPrefix { .. }
                 | Operation::StrIsEmpty(_) => {}
                 Operation::StrTrim(_) => trim = true,
                 // Validated text equality is content equality; JS `===` on
@@ -892,6 +893,21 @@ fn scalar_into(
                     Expr::local(trim_helper.as_ref().expect("trim helper required")),
                     vec![Expr::local(&vars[&value])],
                 ),
+                Operation::StrStripPrefix { text, prefix } => {
+                    // Both strings are admitted scalar sequences. A literal
+                    // match therefore ends on a code point boundary. Measure
+                    // and slice the matching prefix in UTF-16 units.
+                    let text = &vars[&text];
+                    let prefix = &vars[&prefix];
+                    Expr::conditional(
+                        Expr::text_starts_with(text, prefix),
+                        Expr::object(vec![(
+                            "value".into(),
+                            Expr::text_after_prefix(text, prefix),
+                        )])?,
+                        Expr::null(),
+                    )
+                }
                 Operation::StrIsEmpty(value) => {
                     Expr::binary(Binary::Equal, Expr::local(&vars[&value]), Expr::string(""))
                 }
