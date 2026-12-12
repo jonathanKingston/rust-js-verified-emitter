@@ -63,6 +63,7 @@ pub(crate) enum Target {
     },
     OwnedRecordImport(Symbol),
     Field(SchemaField),
+    GuardedField(SchemaField, Type),
     ExternalShareRecord,
     ObserveOwnedState(core_ir::RecordId),
     ExternalLengthPositive(SchemaField),
@@ -284,6 +285,16 @@ pub(crate) fn bind(
             symbols.insert(id.0, Target::Import(symbol));
         }
     }
+    // Standalone shared inputs have no host contract for late getter
+    // results. The imported wire protocol retains its original behavior.
+    let guarded = external.is_some_and(|abi| {
+        abi.capabilities
+            .iter()
+            .any(|entry| matches!(entry.effect, ExternalEffect::BorrowWireRecord { .. }))
+    });
+    if guarded && !wire_imports.is_empty() {
+        return Err(LoweringError::InvalidExternalTargets);
+    }
     for target in fields {
         let id = target.capability;
         let Some(capability) = declared.get(id.0) else {
@@ -311,7 +322,13 @@ pub(crate) fn bind(
             return Err(LoweringError::UnsupportedHostSignature(id));
         }
         if used.contains(&id.0) {
-            symbols.insert(id.0, Target::Field(module.admit_schema_field(&field.name)));
+            let key = module.admit_schema_field(&field.name);
+            let target = if guarded {
+                Target::GuardedField(key, observation_type)
+            } else {
+                Target::Field(key)
+            };
+            symbols.insert(id.0, target);
         }
     }
     if let Some(external) = external {

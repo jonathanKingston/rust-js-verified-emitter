@@ -774,6 +774,21 @@ fn scalar_into(
                     host_imports::Target::Field(field) => {
                         Expr::schema_field_read(&vars[&arguments[0]], field)
                     }
+                    host_imports::Target::GuardedField(field, ty) => {
+                        // Read once, then validate that local before using it as
+                        // typed data. Never reread a getter during this check.
+                        let input = m.symbol("observed")?;
+                        body.push(Stmt::constant(
+                            &input,
+                            Expr::schema_field_read(&vars[&arguments[0]], field),
+                        ));
+                        if matches!(ty, Type::WireVector(_)) {
+                            body.push(Stmt::check_rust_value(Expr::is_array(Expr::local(&input))));
+                            Expr::local(&input)
+                        } else {
+                            detached::scalar(&mut body, &input, *ty)?
+                        }
+                    }
                     host_imports::Target::ObserveOwnedState(record) => Expr::call(
                         Expr::local(&record_objects[record.0]),
                         vec![Expr::local(&vars[&arguments[0]])],

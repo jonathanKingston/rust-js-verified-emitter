@@ -5,7 +5,11 @@ use crate::LoweringError;
 use core_ir::{EnumLayout, RecordId, RecordLayout, Type, UInt, VectorElement};
 use js_tooling::{Binary, Expr, ModuleBuilder, Stmt, Symbol};
 
-fn scalar(body: &mut Vec<Stmt>, input: &Symbol, ty: Type) -> Result<Expr, LoweringError> {
+pub(crate) fn scalar(
+    body: &mut Vec<Stmt>,
+    input: &Symbol,
+    ty: Type,
+) -> Result<Expr, LoweringError> {
     body.push(match ty {
         Type::UInt(UInt::U32) => Stmt::check_u32(input),
         Type::Bool => Stmt::check_bool(input),
