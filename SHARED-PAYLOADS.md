@@ -59,6 +59,8 @@ normal free-function filter. Those diagnostics remain on the ordinary path.
   object identity are outside this owned-data contract. The legacy guard
   can reread properties. Review this distinction before enabling public
   dispatch. Tests cover frozen alias reuse and exception order on first reads.
+  The [observation replay](LLBC-OBSERVABLE-VIEWS.md) records exact differences
+  for changing getters, repeated arguments and cross-argument mutation.
 * The subset is deliberately conservative. Among other restrictions, local
   trait implementations must be checked conversions, names use a restricted
   identifier vocabulary, and selected functions, layouts and control-flow

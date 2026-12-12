@@ -31,13 +31,12 @@ and `unsupported storage-plan builtin`.
   loans. Length and index remain distinct observations. The string fold uses
   the existing move, reborrow and unwind checks. The decoder evaluates the
   private optional record once and returns the public nullable wrapper.
-* New standalone signatures guard each integer bound using its own observed
-  value. Standalone wire fields are checked after each read before use as
-  typed data. A getter that becomes ill-typed can therefore fail where the
-  legacy emitter coerced a value or leaked it in an owned result. No stable
-  getter assumption authorizes a typed value. Existing opaque late effects
-  such as the mutable append's checked increment retain their original
-  external semantics. The imported wire route remains separate.
+* Standalone integer guards check each fresh observation. Live vector
+  captures, length tests, append counters and standalone wire fields are
+  checked before use. A getter that becomes ill-typed can therefore fail
+  where the legacy emitter coerced a value or leaked it in an owned result.
+  The imported wire route remains separate. See the [observation
+  schedules](LLBC-OBSERVABLE-VIEWS.md) for the scope and differential replay.
 
 ## Focused replay
 
