@@ -247,6 +247,26 @@ fixtures cover empty vectors. The string comparison selects `make` from
 the original module. The module's conditional drop in `into_record`
 still fails closed and has its own negative check.
 
+### Fresh vectors returned from scalar arguments
+
+The additional unhosted tests in `returned_vectors.rs` cover straight-line
+pushes into a new vector. The checked path copies u32 arguments and may
+assemble a fresh scalar record from moved copies. It authenticates the
+original Copy witness, the private receiver reservation, the push and
+element types, the final move, the destructor, and the exact argument
+retirements on normal and exceptional paths. The scalar-row case requires
+the existing no-destructor witness. This scope excludes borrowed inputs,
+user destructors, arbitrary helper calls, and loop-carried vectors.
+
+The public package still requires owned collections for these results.
+The host and wasm32 extractions check push order, field order, detached
+arrays and rows, strict declaration compatibility, exact direct and repeat
+bytes and rejection without outputs. `CoreVectorAppend.lean` proves the
+order of a fitting sequence of completed pushes from the empty vector.
+The theorem assumes validated items and the capacity bound. It leaves
+source admission, allocation and JavaScript representation as separate
+obligations.
+
 ## Scalar Option arguments and results
 
 For an unhosted program with `owned_collections` and a public

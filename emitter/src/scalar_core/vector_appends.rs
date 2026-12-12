@@ -24,7 +24,13 @@ impl<'body> Sites<'body> {
     ) -> Result<Self> {
         let body = &structured.body;
         let mut sites = Self::default();
-        if records.checked_options
+        // Argument-driven fresh vectors are a closed, unhosted path. The
+        // older no-input path still needs its explicit Option policy.
+        let from_words = structured.locals.arg_count > 0
+            && records.shared_profile.is_some()
+            && records.host_regions.is_empty()
+            && !records.wire_scope;
+        if (records.checked_options && structured.locals.arg_count == 0 || from_words)
             && plan.is_none()
             && let Some(sequence) = vectors::returned::bind(structured, raw, records)?
         {
