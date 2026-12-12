@@ -32,6 +32,10 @@ const run = (bin, args, lines = []) => execFileSync(bin, args, {
 }).trimEnd();
 const load = file => import(pathToFileURL(file));
 const observations = {};
+// Optional, additive replay of the same sources and mutations. Keep the
+// owned driver, CLI comparisons and original receipt independent.
+const liveDriver = process.env.LIVE_PAYLOAD_CHECK;
+const live = {};
 let typeChecks = "";
 
 function samples(name, ref) {
@@ -179,6 +183,13 @@ function refuse(label, file, all, pattern) {
   assert.equal(direct.stdout, "");
   assert.equal(direct.stderr, expected);
   assert(!existsSync(js) && !existsSync(join(out, label + ".d.mts")));
+  if (liveDriver) {
+    const check = spawnSync(liveDriver, [file, all, js], { encoding: "utf8", timeout: 30000 });
+    requireLeanRejection(check, label + " live", "live payload check: ");
+    assert.equal(check.stdout, "");
+    assert.equal(check.stderr, "live " + result.stderr);
+    assert(!existsSync(js) && !existsSync(join(out, label + ".d.mts")));
+  }
 }
 
 for (const [name, root, pattern] of [
@@ -208,7 +219,14 @@ for (const [name, roots] of Object.entries(modules)) {
     assert.equal(run(compiler, ["llbc", file, requested, direct, "--owned-payloads"]), "");
     const bytes = [sha(js), sha(types)];
     assert.deepEqual([sha(direct), sha(join(out, label + "-cli.d.mts"))], bytes);
-    return { js, types, result, bytes };
+    let view;
+    if (liveDriver) {
+      view = join(out, label + "-live.mjs");
+      assert.equal(run(liveDriver, [file, requested, view]), "");
+      assert.equal(sha(join(out, label + "-live.d.mts")), bytes[1]);
+      assert.doesNotMatch(read(view), /\bimport\b/);
+    }
+    return { js, types, result, bytes, view };
   };
   const ref = await load(old);
   const cases = samples(name, ref);
@@ -218,20 +236,29 @@ for (const [name, roots] of Object.entries(modules)) {
   const core = unit.result.split("\n");
   assert.equal(core.length, expected.length);
   const js = await load(unit.js);
+  const targets = [ref, js];
+  if (liveDriver) targets.push(await load(unit.view));
   if (name !== "try_from_enum") {
     // Retain the original public constructor composition and hostile-input gates too.
-    for (const file of [old, unit.js]) {
+    for (const file of [old, unit.js, ...(liveDriver ? [unit.view] : [])]) {
       run(process.execPath, [fileURLToPath(new URL(name + ".mjs", import.meta.url)), binary, file]);
     }
   }
-  for (const output of [ref, js]) {
+  for (const output of targets) {
     const target = { payload_enum: "shape", result_try: "checked_sub", try_from_enum: "classify" }[name];
     for (const invalid of [NaN, Infinity, -1, 0.5, 2 ** 32, "1", 1n, { valueOf() { throw Error("coerced"); } }]) {
       assert.throws(() => output[target](invalid, 0, 0), RangeError);
     }
   }
   assert.deepEqual(Object.keys(js), [...roots].sort());
-  assert.deepEqual(emit(name + "-repeat").bytes, unit.bytes);
+  const repeat = emit(name + "-repeat");
+  assert.deepEqual(repeat.bytes, unit.bytes);
+  if (liveDriver) {
+    assert.deepEqual(Object.keys(targets[2]), [...roots].sort());
+    assert.equal(sha(repeat.view), sha(unit.view));
+    if (name !== "payload_enum") assert.equal(sha(unit.view), sha(unit.js));
+    live[name] = { js: sha(unit.view), types: unit.bytes[1], cases: cases.length };
+  }
   save(name + "-reference.d.mts", read(oldTypes));
   typeChecks += `import * as a_${name} from "./${name}.mjs";
 import * as b_${name} from "./${name}-reference.mjs";
@@ -241,12 +268,13 @@ const y_${name}: typeof b_${name} = a_${name};\n`;
     const label = name + "-" + root;
     const single = emit(label, llbc, manifest(label, [root]));
     assert.deepEqual(Object.keys(await load(single.js)), [root]);
+    if (liveDriver) assert.deepEqual(Object.keys(await load(single.view)), [root]);
   }
   for (const [i, { line, op, input }] of cases.entries()) {
     const panic = expected[i] === "panic";
     if (panic) assert.equal(core[i], "panic", line);
     else assert.deepEqual(JSON.parse(core[i]), JSON.parse(expected[i]), line);
-    for (const output of [ref, js]) {
+    for (const output of targets) {
       if (panic) assert.throws(() => output[op](...input), /^Error: Rust panic$/, line);
       else assert.deepStrictEqual(output[op](...input), JSON.parse(expected[i]), line);
     }
@@ -268,7 +296,7 @@ const y_${name}: typeof b_${name} = a_${name};\n`;
     assert.equal(conflict.stderr, "scalar unit refused: " + collision + ": File exists (os error 17)\n");
     assert.equal(read(collision), "sentinel");
     assert(!existsSync(join(out, "occupied.d.mts")));
-    for (const module of [ref, js]) {
+    for (const module of targets) {
       const same = Object.freeze({ $tag: "Circle", _0: 9 });
       assert.equal(module.pair(same, same), 18);
       assert.notEqual(module.reshape(same), same);
@@ -308,6 +336,42 @@ const y_${name}: typeof b_${name} = a_${name};\n`;
   assert.deepEqual(JSON.parse(alt.result), probe[2]);
   assert.deepEqual((await load(alt.js))[probe[0]](...probe[1]), probe[2]);
   assert.notDeepEqual(js[probe[0]](...probe[1]), probe[2]);
+  if (liveDriver) {
+    assert.notEqual(sha(alt.view), sha(unit.view));
+    assert.deepEqual((await load(alt.view))[probe[0]](...probe[1]), probe[2]);
+    live[name].changed = sha(alt.view);
+    if (name === "payload_enum") {
+      const { livePayload, reverseReads, projectionOrder, escapingIdentity } =
+        await import("./observable_views/live_payload.mjs");
+      const traces = livePayload(ref, js, targets[2]);
+      const reversed = emit("reverse-reads", save("reverse-reads.llbc", reverseReads(source)));
+      assert.notEqual(sha(reversed.view), sha(unit.view));
+      live[name].reversed = sha(reversed.view);
+      if (pinned) {
+        const saved = new URL("./observable_views/live_payload_bytes.json", import.meta.url);
+        assert.deepEqual(live[name], JSON.parse(read(saved)), "stale live payload evidence");
+      }
+      traces.original = projectionOrder(ref);
+      traces.reversed = projectionOrder(await load(reversed.view));
+      assert.deepEqual(projectionOrder(targets[2]), traces.original);
+      assert.deepEqual(traces.original, { result: 3, trace: "wwwhhhwh" });
+      assert.deepEqual(traces.reversed, { result: 19, trace: "wwwhhhhw" });
+      const escaping = save("escaping.llbc", escapingIdentity(source));
+      const output = join(out, "escaping.mjs");
+      assert.equal(run(driver, [escaping, all, output]), "");
+      const input = { $tag: "Circle", _0: 7 };
+      const copy = (await load(output)).reshape(input);
+      assert.deepEqual(copy, input);
+      assert.notEqual(copy, input);
+      const refused = join(out, "escaping-live.mjs");
+      const failure = spawnSync(liveDriver, [escaping, all, refused], { encoding: "utf8", timeout: 30000 });
+      requireLeanRejection(failure, "borrowed return", "live payload identity cannot escape");
+      assert.match(failure.stderr, /^live payload check: live payload function \d+: live payload identity cannot escape\n$/);
+      assert(!existsSync(refused) && !existsSync(join(out, "escaping-live.d.mts")));
+      save("live-observations.json", traces);
+      live[name].observations = traces.summary;
+    }
+  }
   observations[name] = {
     roots, cases: cases.length, panics: expected.filter(s => s === "panic").length,
     refusals: bad[name].length, llbc: sha(llbc), rust: sha(new URL(name + ".rs", import.meta.url)),
@@ -318,4 +382,8 @@ const y_${name}: typeof b_${name} = a_${name};\n`;
 run(tsc, ["--strict", "--noEmit", "--module", "NodeNext", "--target", "ES2022", save("equivalent.mts", typeChecks)]);
 save("receipt.json", JSON.stringify(observations, null, 2) + "\n");
 if (pinned) assert.deepEqual(observations, JSON.parse(read(pinned)), "stale payload evidence");
+if (liveDriver) {
+  save("live-receipt.json", live);
+  console.log(live);
+}
 console.log(JSON.stringify(observations, null, 2));
