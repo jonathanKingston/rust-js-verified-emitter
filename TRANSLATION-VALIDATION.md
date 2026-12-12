@@ -217,3 +217,56 @@ certificate adds:
   whole stream.
 - `ScannerArtifact.stream_counts_markers`: from phase 0 and count 0 it returns
   `markers` of the whole stream, or throws exactly when that exceeds `u32::MAX`.
+
+## One JavaScript specification: JsCore
+
+The counter and scanner validators each bring their own JavaScript interpreter,
+and nothing checks either one against a real engine. `proof/JsCore.lean` is the
+first step towards a single, tested specification that a general validator can
+check every emitted module against.
+
+It covers the syntax the emitter, the Lean scalar runtime and the input guards
+print: imports and exports, function declarations, block-scoped `let` and
+`const`, assignment and `+=`/`-=` to locals and object fields, `if`, labelled
+`while`, `switch` with fall-through, `break`, `continue`, `return`, `throw`,
+calls, object literals, `Uint8Array` length and indexing, `+`, `-`,
+comparisons, strict equality, `!`, `&&`, `||`, `typeof`, `Number.isInteger`,
+`instanceof Uint8Array` and `new Error(...)`. Unlike the existing validators,
+the guards (`$u32`, `$bool`, `$bytes`) and `scalar.mjs` are ordinary code here,
+not a byte-checked preamble and modeled helper contracts.
+
+The model is exact where it answers and **stuck** where it does not model
+JavaScript. Numbers are integers and `+`/`-` are exact up to `2^53` in
+magnitude. Operators never coerce. A missing own property is stuck, except that
+reading from `undefined` or `null` and writing to a primitive throw a
+`TypeError`, as strict-mode JavaScript does. Locals cannot shadow each other.
+`undefined`, `Number`, `Uint8Array` and the error constructors are assumed to be
+the unmodified built-ins. `proof/JsCoreParse.lean` is fail-closed: it needs
+explicit semicolons, rejects a line break after `return`, `throw`, `break` and
+`continue`, accepts only canonical integer numerals of at most `2^53` and
+escape-free strings, and enforces JavaScript's load-time errors (duplicate
+declarations and parameters, jump targets, exports and imports).
+
+`tools/js_core_fuzz.mjs` checks the specification against Node in the build:
+
+- 42 programs outside the subset must be rejected, including automatic
+  semicolon insertion, loose equality, fractions, legacy octal, duplicate
+  declarations, invalid `break`/`continue` and `__proto__` keys.
+- 200 calls each of the shipped counter and scanner modules on random valid and
+  invalid inputs must agree, value for value and throw for throw.
+- 3,000 random, type-directed programs (three functions with loops, labelled
+  jumps, switches, records, byte slices, guards and the real `scalar.mjs`) must
+  agree whenever the specification gives an answer. The generator stays inside
+  the model, so at most 2% may be stuck. Each exported function returns a trace
+  of the statements it ran.
+
+`tools/js_core_mutants.mjs` checks that the fuzzer has teeth. It plants 21
+semantic bugs in the specification one at a time (wrong comparison, wrong jump
+target, lost field write, wrong `typeof`, and so on), and the fuzzer must fail
+on every one. It takes about a minute per mutant and is run by hand when the
+specification or generator changes.
+
+The specification is not yet used by the counter and scanner proofs. That is the
+next step: a general checker that parses any emitted module with this parser and
+relates it to the Core IR and the Aeneas model, so these proofs no longer need a
+reference AST per artifact.
