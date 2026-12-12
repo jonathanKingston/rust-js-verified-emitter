@@ -893,6 +893,8 @@ def verify_all(args):
         run(["node", "tools/verify_retirement.mjs", temp, retirement,
              ROOT / "target/emitter/debug", ROOT / "node_modules/typescript/bin/tsc"])
         verify_explicit_units(temp, retirement, native_env)
+        run(["node", "tools/verify_observable_views.mjs", retirement / "comparison",
+             retirement / "observations.json"])
         with TIMINGS.stage("opt-in CLI and package comparisons"):
             run(["bash", "tools/cli_parity/run.sh", bundle, ROOT / "target/emitter",
                  retirement / "cli"])

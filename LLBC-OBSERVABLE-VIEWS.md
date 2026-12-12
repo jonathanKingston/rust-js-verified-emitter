@@ -1,12 +1,12 @@
 # Observations at the two opt-in boundaries
 
-Run the existing explicit unit comparison with fresh outputs. From the repository
+The full gate runs the Lean file and observation replay on each fresh explicit unit comparison. For a focused repeat from the repository
 root, use the same comparison directory as `verify_explicit_units` in
 `tools/verify.py`. Run the trace check after both standalone and payload pairs
 have been compared to their independent re-emissions.
 
 ```sh
-node tools/verify_observable_views.mjs "$retirement/comparison" "$retirement/observations.json"
+node tools/verify_observable_views.mjs "$retirement/comparison" "$retirement/observations-repeat.json"
 lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LlbcObservableViews.lean
 ```
 

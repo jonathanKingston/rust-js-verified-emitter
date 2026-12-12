@@ -262,7 +262,10 @@ class FocusedTests(unittest.TestCase):
         self.assertEqual(profiles.call_args.args[:2], (audit[2], audit[3]))
         [cli] = [c for c in commands if c[:2] == ["bash", "tools/cli_parity/run.sh"]]
         self.assertEqual(cli[2:], [Path("/bundle"), root / "target/emitter", audit[3] / "cli"])
-        self.assertLess(commands.index(audit), commands.index(cli))
+        [views] = [c for c in commands if c[:2] == ["node", "tools/verify_observable_views.mjs"]]
+        self.assertEqual(views[2:], [audit[3] / "comparison", audit[3] / "observations.json"])
+        self.assertLess(commands.index(audit), commands.index(views))
+        self.assertLess(commands.index(views), commands.index(cli))
         stages["verify_shared_counter_browser"].assert_called_once_with("chrome", False, audit[3])
         self.assertEqual(audit[4:], [root / "target/emitter/debug", root / "node_modules/typescript/bin/tsc"])
         for suffix in ("mjs", "d.mts"):

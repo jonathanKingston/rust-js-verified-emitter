@@ -133,6 +133,7 @@ jobs:
             ${{ runner.temp }}/validation-timings.json
             ${{ runner.temp }}/certificate-timings.jsonl
             target/retirement-*/report.json
+            target/retirement-*/observations.json
             target/retirement-*/cli/audit/report.json
             target/retirement-*/payloads/receipt.json
             target/retirement-*/compact/replay/report.json

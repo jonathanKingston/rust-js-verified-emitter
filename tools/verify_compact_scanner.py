@@ -101,11 +101,11 @@ def browser(replay, chrome, no_sandbox, revision, files):
                 thread.join()
 
 
-def verify_compact_scanner(bundle, llbc, work, chrome, no_sandbox, files, run, *, target=None):
+def verify_compact_scanner(bundle, llbc, work, chrome, no_sandbox, files, run):
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     work.mkdir()
     # Keep feature-enabled executables away from every default and legacy check.
-    target = target or ROOT / "target/compact-scanner"
+    target = ROOT / "target/compact-scanner"
     debug = target / "debug"
     emitter = debug / "scalar-unit-emit"
     run(["cargo", "build", "--locked", "--manifest-path", "emitter/Cargo.toml",
