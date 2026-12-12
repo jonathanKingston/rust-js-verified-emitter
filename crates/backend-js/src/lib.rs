@@ -766,7 +766,8 @@ fn scalar_into(
                         Expr::local(decode),
                         vec![Expr::call(Expr::local(host), vec![Expr::local(handler)])],
                     ),
-                    host_imports::Target::Import(symbol) => Expr::call(
+                    host_imports::Target::Import(symbol)
+                    | host_imports::Target::LivePayload(symbol) => Expr::call(
                         Expr::local(symbol),
                         arguments
                             .iter()

@@ -57,6 +57,8 @@ pub(crate) enum Target {
         guard_event: bool,
     },
     Import(Symbol),
+    /// Module-private checked operation on a borrowed payload identity.
+    LivePayload(Symbol),
     CheckedResultImport {
         host: Symbol,
         decode: Symbol,
