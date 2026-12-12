@@ -22,6 +22,7 @@ fn live(
 
 pub(super) fn append(
     plan: &Constructor,
+    roles: &BTreeMap<l::Id, CallSignature>,
     unit: &mut LoweredLlbc<'_>,
 ) -> Result<BTreeMap<l::Id, c::FunctionId>> {
     let mut entries = BTreeMap::new();
@@ -56,7 +57,7 @@ pub(super) fn append(
                     instructions.push(instruction(2, Op::Literal(c::Value::Bool(value))));
                     args.push(2);
                 }
-                let linked = live(&unit.calls, callee, &required)?;
+                let linked = live(roles, callee, &required)?;
                 let result = args.len();
                 instructions.push(call(result, linked, &args));
                 c::Function {
@@ -78,8 +79,8 @@ pub(super) fn append(
                 observe,
                 flag,
             } => {
-                let update = live(&unit.calls, update, &[record(model, RW)])?;
-                let observe = live(&unit.calls, observe, &[record(app, RO), Type::Bool])?;
+                let update = live(roles, update, &[record(model, RW)])?;
+                let observe = live(roles, observe, &[record(app, RO), Type::Bool])?;
                 let mut effects = Effects {
                     function: entry,
                     capabilities: &mut unit.capabilities,

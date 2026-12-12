@@ -279,6 +279,25 @@ pub(super) fn checked_comparison(
     Ok(role.host)
 }
 
+/// Result-returning producer, including its original nullary forwarding
+/// wrapper. The Result must carry the canonical owned String in its Ok arm.
+pub(super) fn checked_text(
+    source: &l::Source,
+    records: &RecordContext<'_>,
+    id: l::Id,
+    result: &l::Adt,
+) -> Result<l::Id> {
+    let [ok, _] = records
+        .result_payloads(result)?
+        .ok_or("expected a checked text Result")?;
+    if !records.owned_text.is_string(ok.get()) {
+        return Err("expected the original String payload".into());
+    }
+    let role = authorized_role(source, records, id)?;
+    verify_role(source, records, &role, Mode::CheckedText(result))?;
+    Ok(role.host)
+}
+
 fn authorized_role(source: &l::Source, records: &RecordContext<'_>, id: l::Id) -> Result<Role> {
     let host = if records.host_regions.contains_key(&id) {
         id
@@ -309,21 +328,23 @@ fn authorized_role(source: &l::Source, records: &RecordContext<'_>, id: l::Id) -
 }
 
 #[derive(Clone, Copy)]
-enum Mode {
+enum Mode<'a> {
     Produce,
+    CheckedText(&'a l::Adt),
     Compare,
 }
 
-impl Mode {
+impl Mode<'_> {
     fn inputs(self) -> usize {
         match self {
-            Self::Produce => 0,
+            Self::Produce | Self::CheckedText(_) => 0,
             Self::Compare => 2,
         }
     }
     fn result(self, ty: &l::Type, string: &Intrinsics) -> bool {
         match self {
             Self::Produce => string.is_string(ty),
+            Self::CheckedText(expected) => matches!(ty, l::Type::Adt(ty) if ty == expected),
             Self::Compare => matches!(ty, l::Type::Scalar(l::Scalar::Bool)),
         }
     }
@@ -345,7 +366,7 @@ fn declaration(source: &l::Source, id: l::Id) -> Result<&l::Declaration> {
     Ok(result)
 }
 
-fn signature(decl: &l::Declaration, mode: Mode, string: &Intrinsics) -> Result<()> {
+fn signature(decl: &l::Declaration, mode: Mode<'_>, string: &Intrinsics) -> Result<()> {
     let sig: l::Signature = serde_json::from_value(decl.signature.clone())
         .map_err(|_| "malformed text role signature")?;
     let arity = mode.inputs();
@@ -382,7 +403,7 @@ fn verify_role(
     source: &l::Source,
     records: &RecordContext<'_>,
     role: &Role,
-    mode: Mode,
+    mode: Mode<'_>,
 ) -> Result<()> {
     let host = declaration(source, role.host)?;
     let string = &records.owned_text;
@@ -417,7 +438,7 @@ fn verify_forwarding(
     raw: &Value,
     records: &RecordContext<'_>,
     host: l::Id,
-    mode: Mode,
+    mode: Mode<'_>,
 ) -> Result<()> {
     let wrong = || "text role requires an exact single host forwarding call".to_owned();
     let arity = mode.inputs();

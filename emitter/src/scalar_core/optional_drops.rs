@@ -551,6 +551,32 @@ struct Witness<'a, 'source> {
     owned_reader: bool,
 }
 
+/// A normal Result release with an unwind tail checked by its caller.
+pub(super) fn check_result_release(
+    body: &l::StructuredBody,
+    records: &RecordContext<'_>,
+    bound: u64,
+    raw: &Value,
+) -> Result<()> {
+    let l::StatementKind::Drop {
+        place,
+        fn_ptr,
+        kind,
+        ..
+    } = serde_json::from_value(raw.clone()).map_err(|_| "invalid Result release")?
+    else {
+        return Err("expected Result release".into());
+    };
+    if !matches!(place.ty.get(), l::Type::Adt(adt) if records.is_result(adt))
+        || Witness::for_body(body, records, bound)
+            .check_local_drop(&place, &fn_ptr, &kind, &BTreeMap::new())?
+            .is_none()
+    {
+        return Err("expected the original conditional Result release".into());
+    }
+    Ok(())
+}
+
 /// Validate a single result slot before a separately witnessed owned
 /// product release. The caller checks the complete cleanup sequence.
 pub(super) fn check_result_cleanup_slot(

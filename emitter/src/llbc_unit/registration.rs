@@ -55,6 +55,7 @@ impl Body {
 }
 
 mod handlers;
+mod route;
 
 pub(super) fn lower(
     plan: &Constructor,
@@ -62,7 +63,25 @@ pub(super) fn lower(
     hosts: &BTreeMap<l::Id, &ResolvedCapability>,
     unit: &mut LoweredLlbc<'_>,
 ) -> Result<c::Function> {
-    let registered = handlers::append(plan, unit)?;
+    use crate::scalar_core::vectors::external_remove::fixed::registration::Handler;
+    let state = *unit
+        .records
+        .ids
+        .get(&plan.state)
+        .ok_or("missing callback state")?;
+    let Type::Record(model) = unit.records.layouts[state.0].fields[0].ty else {
+        return Err("missing constructor model".into());
+    };
+    let init = &plan.initial;
+    let uses_live = plan.registrations.iter().any(
+        |site| matches!(site.body,Handler::ClearAndObserve {update,..} if update==init.update),
+    );
+    let (owned, live) = route::append(&plan.update, model, uses_live, unit)?;
+    let mut live_roles = BTreeMap::new();
+    if let Some(role) = live {
+        live_roles.insert(init.update, role);
+    }
+    let registered = handlers::append(plan, &live_roles, unit)?;
     let layout = |id| {
         unit.records
             .ids
@@ -76,8 +95,6 @@ pub(super) fn lower(
             .map(|s| s.function)
             .ok_or_else(|| format!("unlinked constructor dependency {id}"))
     };
-    let state = layout(plan.state)?;
-    let init = &plan.initial;
     let element = layout(
         plan.registrations
             .first()
@@ -98,7 +115,7 @@ pub(super) fn lower(
         record: owner,
         field: 0,
     });
-    b.call(private(init.update)?, &[field]);
+    b.call(owned.function, &[field]);
     b.call(private(init.install)?, &[]);
     let read = b.push(Op::RecordShare(owner));
     let flag = b.push(Op::Literal(c::Value::Bool(init.flag)));

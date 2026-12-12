@@ -642,11 +642,12 @@ fn lower_selected<'source>(
         .iter()
         .copied()
         .chain(events.values().flat_map(|event| event.hosts()))
-        .chain(
-            constructors
-                .values()
-                .flat_map(|plan| plan.registrations.iter().map(|r| r.attach.host)),
-        )
+        .chain(constructors.values().flat_map(|plan| {
+            plan.registrations
+                .iter()
+                .map(|r| r.attach.host)
+                .chain(plan.update.hosts())
+        }))
     {
         if !hosts.contains_key(&id) {
             return Err("checked private closure requires its original authorized host".into());

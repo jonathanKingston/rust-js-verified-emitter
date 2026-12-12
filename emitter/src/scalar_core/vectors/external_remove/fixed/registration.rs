@@ -2,6 +2,7 @@
 //! of checked event registrations. Reuse the same application record,
 //! method projection and Result-consumer checks as ordered removal.
 use super::*;
+use crate::scalar_core::owned_text::projected_mut::hash_change::checked;
 use l::callback_routes::{Callbacks, Site, Transfer};
 mod prefix;
 mod target;
@@ -13,6 +14,7 @@ const SITE: &str = "expected checked callback, attachment and append in order";
 pub(crate) struct Constructor {
     pub(crate) state: Id,
     pub(crate) initial: prefix::Initial,
+    pub(crate) update: checked::Update,
     pub(crate) lookup: Id,
     pub(crate) selector: String,
     pub(crate) registrations: Vec<Registration>,
@@ -276,7 +278,9 @@ pub(crate) fn check<'s>(
     f.release_moved(state)?;
     f.dead(&[state])?;
     f.finish()?;
+    let update = checked::check(source, initial.update, &model["ty"], records)?;
     Ok(Constructor {
+        update,
         state: ty.def_id,
         initial,
         lookup,
