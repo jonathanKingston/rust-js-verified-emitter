@@ -59,7 +59,11 @@ impl<'body> Sites<'body> {
         if records.wire_scope || records.owned_traversal.is_some() {
             let cleanup = wire_drop::Cleanup::build(structured, raw, records)?;
             sites.bind_wire(body, &cleanup, plan)?;
-            if records.owned_traversal.is_some() && sites.checked_capacity.len() != 1 {
+            if records.text_fold(structured) {
+                if !sites.calls.is_empty() {
+                    return Err("text traversal refuses any vector writes".into());
+                }
+            } else if records.owned_traversal.is_some() && sites.checked_capacity.len() != 1 {
                 return Err("owned traversal requires one witnessed accumulator append".into());
             }
         }

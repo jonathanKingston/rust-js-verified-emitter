@@ -13,6 +13,7 @@ pub(super) fn check(
     records: &RecordContext<'_>,
     source: &l::Source,
 ) -> Result<()> {
+    let text = matches!(scope.locals.get(&0), Some(Shape::String));
     let mut proof = Receiver {
         scope,
         layouts,
@@ -22,6 +23,9 @@ pub(super) fn check(
         uses: 0,
         field: None,
         reads: 0,
+        bool_copy: text
+            .then(|| readonly_host_leaf::copy_bool(source))
+            .transpose()?,
     };
     proof.walk(scope.statements, &decl.body["Structured"]["body"])?;
     if proof.uses != local_place_occurrences(&decl.body, 1) || proof.reads != 2 {
@@ -40,6 +44,7 @@ struct Receiver<'a, 's> {
     copies: Value,
     uses: usize,
     reads: usize,
+    bool_copy: Option<Value>,
     field: Option<usize>,
 }
 impl Receiver<'_, '_> {
@@ -74,6 +79,22 @@ impl Receiver<'_, '_> {
                     }
                     self.uses += 1;
                 }
+                l::StatementKind::Assign(dest, l::Rvalue::Use(l::Operand::Copy(p, _), mode))
+                    if self.bool_copy.is_some()
+                        && matches!(p.kind, l::PlaceKind::Projection(..)) =>
+                {
+                    let copy = match self.scope.shape(p.ty.get())? {
+                        Shape::U32 => &self.copies,
+                        Shape::Bool => self.bool_copy.as_ref().ok_or(ERR)?,
+                        _ => return Err(ERR.into()),
+                    };
+                    if mode != "Yes"
+                        || !matches!(dest.kind, l::PlaceKind::Local(_))
+                        || kind["Assign"][1]["Use"][0]["Copy"][1] != *copy
+                    {
+                        return Err(ERR.into());
+                    }
+                }
                 l::StatementKind::Assign(_, l::Rvalue::Ref(borrow))
                     if reservation::root(&borrow.place) == 1 =>
                 {
@@ -98,6 +119,21 @@ impl Receiver<'_, '_> {
                     let l::Function::Regular(target) = &call.call.func;
                     let l::FunctionKind::Fun(id) = target.kind;
                     let decl = self.decls.get(&id).ok_or(ERR)?;
+                    if self.bool_copy.is_some()
+                        && decl.item_meta.is_local
+                        && !decl.item_meta.is_extern
+                        && decl.src == "Normal"
+                    {
+                        // The source index/field checker and scoped string
+                        // consumer validate the arguments. No record or loan
+                        // is allowed across this private value-only edge.
+                        let (inputs, output) = signature_with(decl, self.scope.field_types)?;
+                        if matches!(inputs.as_slice(), [Shape::U32 | Shape::Str])
+                            && output == Shape::String
+                        {
+                            continue;
+                        }
+                    }
                     if decl.item_meta.is_local
                         && (decl.item_meta.is_extern
                             || decl.src != "Normal"

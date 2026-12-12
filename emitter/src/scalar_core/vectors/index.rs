@@ -631,7 +631,7 @@ fn check_element_use(
         element,
         records,
     }
-    .validate(&statements[position + 5..], raw)?;
+    .validate(&statements[position + 5..], raw, records.text_fold(body))?;
     Ok((result, alias, record.id))
 }
 

@@ -259,11 +259,30 @@ impl Scope<'_, '_> {
                     if slots.iter().any(|s| s.id == *id) {
                         return Err(MOVE.into());
                     }
-                    slots.push(Slot {
+                    let slot = Slot {
                         id: *id,
                         assigned: false,
                         live: false,
-                    });
+                    };
+                    if self.records.owned_traversal.is_some() && self.string(0) {
+                        // A moved left operand can retire before a borrowed
+                        // RHS temporary even though its lifetime began first.
+                        // For this private text fold require explicit storage
+                        // ends in this block. Enclosing slots outlive the block.
+                        let end = |local| {
+                            statements[offset + 1..].iter().position(
+                                |s| matches!(s.kind,l::StatementKind::StorageDead(k) if k==local),
+                            )
+                        };
+                        let retire = end(*id).ok_or(DROP)?;
+                        let pos = slots
+                            .iter()
+                            .position(|s| end(s.id).is_some_and(|n| n < retire))
+                            .unwrap_or(slots.len());
+                        slots.insert(pos, slot);
+                    } else {
+                        slots.push(slot);
+                    }
                     continue;
                 }
                 l::StatementKind::StorageDead(id) if *id > self.args && self.tracked(*id) => {

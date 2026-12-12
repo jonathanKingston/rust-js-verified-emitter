@@ -34,8 +34,18 @@ pub(super) struct Observation<'a, 'source> {
 }
 
 impl Observation<'_, '_> {
-    pub(super) fn validate(&self, statements: &[l::Statement], raw: &Value) -> Result<()> {
+    pub(super) fn validate(
+        &self,
+        statements: &[l::Statement],
+        raw: &Value,
+        text_fold: bool,
+    ) -> Result<()> {
         let alias = local(self.reference).expect("checked wire element alias");
+        if text_fold && !statements.windows(2).any(|pair|matches!(
+            (&pair[0].kind,&pair[1].kind),
+            (l::StatementKind::StorageDead(a),l::StatementKind::StorageDead(b)) if *a==self.result && *b==alias)) {
+            return Err(REFUSAL.into());
+        }
         // Retain the older direct scalar observation path for callers that use
         // no text borrow or conditional element lifetime.
         if let [
@@ -64,7 +74,11 @@ impl Observation<'_, '_> {
         let first = statements
             .iter()
             .find(|statement| !matches!(statement.kind, l::StatementKind::StorageLive(_)));
-        if !matches!(first, Some(l::Statement {
+        // The private fold may observe scalar fields before the text
+        // projection. Every use and the lifetime of the element loan
+        // are still checked by the walk and the raw occurrence count.
+        if !text_fold
+            && !matches!(first, Some(l::Statement {
             kind: l::StatementKind::Assign(_, l::Rvalue::Ref(borrow))
         }) if self.string_borrow(borrow))
         {

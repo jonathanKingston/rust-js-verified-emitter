@@ -61,6 +61,7 @@ fn node(unit: &c::CompilationUnit, cases: Vec<Value>) {
     assert!(child.wait().unwrap().success());
 }
 
+mod codec;
 mod native;
 mod parser;
 mod source;

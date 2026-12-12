@@ -837,7 +837,7 @@ fn analyze_impl(
                     ..
                 },
             ] = plan.parameters.as_slice()
-            && matches!(plan.result, Shape::Record(_))
+            && matches!(plan.result, Shape::Record(_) | Shape::String)
             && let Some(records) = field_types.context
             && !records.wire_records.contains(record)
             && locals.values().any(|s| {
@@ -857,11 +857,11 @@ fn analyze_impl(
                         ..
                     }
                 )
-            })
+            }) == matches!(plan.result, Shape::Record(_))
         {
             owned_traversal::check(&scope, &layouts, &decls, d, records, source)?;
             plan.owned_traversal = Some(*record);
-            plan.record_value_result = true;
+            plan.record_value_result = matches!(plan.result, Shape::Record(_));
             plan.readonly_frame = true;
             plans.push(plan);
             continue;

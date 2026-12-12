@@ -110,6 +110,14 @@ pub(crate) struct RecordContext<'source> {
     pub promoted_globals: BTreeMap<l::Id, &'source l::GlobalDeclaration>,
 }
 impl RecordContext<'_> {
+    pub(crate) fn text_fold(&self, body: &l::StructuredBody) -> bool {
+        self.owned_traversal.is_some()
+            && body
+                .locals
+                .locals
+                .first()
+                .is_some_and(|l| l.index == 0 && self.owned_text.is_string(l.ty.get()))
+    }
     pub(crate) fn bounded_vector_producer(&self, id: l::Id) -> bool {
         self.private_vec_observations.contains_key(&id)
             || self.conditional_vec_producers.contains_key(&id)

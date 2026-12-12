@@ -319,10 +319,42 @@ impl Analyzer<'_, '_> {
             readonly.map(|r| r.owner.parameter),
         )?;
         let receiver = self.fresh_ref(dest, &statements[..index])?;
+        // A nested value call may produce the owned String immediately
+        // before the borrow. fresh_ref checks the receiver is already live.
+        // Its two occurrences still have to be this assignment and the
+        // adjacent as_str call. The ownership pass checks the producer.
+        let previous = index
+            .checked_sub(1)
+            .and_then(|i| statements.get(i))
+            .map(|s| &s.kind);
+        let computed = match previous {
+            Some(l::StatementKind::Call(c))
+                if self.records.text_fold(self.body)
+                    && matches!(borrow.place.kind, l::PlaceKind::Local(_))
+                    && matches!(c.dest.kind,l::PlaceKind::Local(id) if id==owner)
+                    && self.records.owned_text.is_string(c.dest.ty.get()) =>
+            {
+                let [l::Operand::Move(p)] = c.call.args.as_slice() else {
+                    return Err("nested String producer requires one value".into());
+                };
+                let l::PlaceKind::Local(id) = p.kind else {
+                    return Err("nested String producer requires a local input".into());
+                };
+                if id <= self.body.locals.arg_count
+                    || [owner, receiver].contains(&id)
+                    || !matches!(statements.get(index+1).map(|s|&s.kind),Some(l::StatementKind::StorageDead(n)) if *n==id)
+                {
+                    return Err("nested String producer must retire its own input".into());
+                }
+                true
+            }
+            _ => false,
+        };
+        let consume = index + 1 + usize::from(computed);
         if owner == receiver
             || !matches!(shared_ref(dest.ty.get()), Some((_, adt)) if matches!(borrow.place.ty.get(), l::Type::Adt(source) if adt == source))
-            || !matches!(index.checked_sub(1).and_then(|i| statements.get(i)).map(|s| &s.kind),
-                Some(l::StatementKind::StorageLive(id)) if *id == receiver)
+            || (!computed
+                && !matches!(previous,Some(l::StatementKind::StorageLive(id)) if *id == receiver))
             || local_place_occurrences(self.raw, receiver) != 2
             || !self.plan.loans.insert(receiver)
         {
@@ -330,7 +362,7 @@ impl Analyzer<'_, '_> {
         }
         let Some(l::Statement {
             kind: l::StatementKind::Call(call),
-        }) = statements.get(index + 1)
+        }) = statements.get(consume)
         else {
             return Err("String loan must be immediately consumed by String::as_str".into());
         };
@@ -345,7 +377,7 @@ impl Analyzer<'_, '_> {
         if !wire_views::body_region(&target.generics["regions"][0], self.bound) {
             return Err("String::as_str region out of scope".into());
         }
-        let view = self.fresh_ref(&call.dest, &statements[..index])?;
+        let view = self.fresh_ref(&call.dest, &statements[..consume])?;
         if view == receiver || view == owner {
             return Err("String::as_str result must be a distinct local".into());
         }
@@ -362,12 +394,13 @@ impl Analyzer<'_, '_> {
         }
         if readonly.is_none()
             && self.comparison.is_none()
-            && matches!(borrow.place.kind, l::PlaceKind::Local(_))
-            && self.single_consumer(statements, index + 2, owner, view, &call.dest)?
+            && (matches!(borrow.place.kind, l::PlaceKind::Local(_))
+                || self.records.text_fold(self.body) && self.indexed.element_type(owner).is_some())
+            && self.single_consumer(statements, consume + 1, owner, view, &call.dest)?
         {
             return Ok(());
         }
-        self.check_window(statements, index + 2, owner, receiver, view, &call.dest)
+        self.check_window(statements, consume + 1, owner, receiver, view, &call.dest)
     }
 }
 

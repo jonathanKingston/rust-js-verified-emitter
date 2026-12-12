@@ -209,7 +209,7 @@ pub(crate) fn copy_u32(source: &l::Source) -> Result<Value> {
     primitive_copy(source, raw_u32(), "u32")
 }
 
-pub(super) fn copy_bool(source: &l::Source) -> Result<Value> {
+pub(crate) fn copy_bool(source: &l::Source) -> Result<Value> {
     primitive_copy(source, json!({"Untagged":{"Scalar":"Bool"}}), "bool")
 }
 
