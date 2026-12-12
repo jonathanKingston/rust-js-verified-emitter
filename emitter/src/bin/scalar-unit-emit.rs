@@ -2,13 +2,29 @@
 use std::{env, fs, path::Path};
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let usage = "usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]]";
+    let usage = "usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads";
     let [frontend, input, manifest, output, options @ ..] = args.as_slice() else {
         return Err(usage.into());
     };
     let input = fs::read(input)?;
     let manifest = fs::read(manifest)?;
     use llbc_emit_js::compilation::{self, HostTargets};
+    // An owned public sum is not the private Core sum layout. Keep the
+    // selected codecs with their unit, outside every hosted/live-view mode.
+    if frontend == "llbc" && matches!(options, [flag] if flag == "--owned-payloads") {
+        let path = Path::new(output);
+        if path.extension().is_none_or(|ext| ext != "mjs") {
+            return Err("expected .mjs output".into());
+        }
+        let owned = compilation::payloads::compile(&input, &manifest)?;
+        let js = owned.emit()?;
+        let types = owned.declarations()?;
+        llbc_emit_js::publication::write_new(&[
+            (path.with_extension("d.mts"), types),
+            (path.to_owned(), js),
+        ])?;
+        return Ok(());
+    }
     let (unit, mappings, wire) = match options {
         [] => (
             compilation::compile(frontend, &input, &manifest)?,

@@ -5,12 +5,20 @@ import {roots} from './cases.mjs';
 export async function checkInvalid({counter,host,combined,projected,policy,prod,unit,config,old,direct,bridge,
   invoke,path,types,unknown,unused,report}) {
   const usage = 'usage: llbc-emit-js --shared INPUT.llbc OUTPUT.mjs BINDINGS.json [--with INPUT.llbc OUTPUT.mjs] [--host-bindings POLICY.json]';
-  const unitUsage = 'usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]]';
+  const unitUsage = 'usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads';
   const invalid = path('bridge/invalid.mjs');
   invoke('invalid-default',prod,[counter,invalid,projected,'--wire-views'],[invalid],
     'usage: llbc-emit-js INPUT.llbc OUTPUT.mjs BINDINGS.json');
   bridge('no-external',counter,projected,usage,['--external-views']);
   direct('misordered',host,roots.host,{flags:['--external-views','--wire-views'],reason:unitUsage});
+  for (const [id,flags] of [
+    ['mixed-owned-host',['--owned-payloads','--host-bindings',policy]],
+    ['mixed-host-owned',['--host-bindings',policy,'--wire-views','--external-views','--owned-payloads']],
+    ['repeated-owned',['--owned-payloads','--owned-payloads']],
+  ]) direct(id,host,roots.host,{flags,reason:unitUsage});
+  const owned = path('direct/owned-wrong-frontend.mjs');
+  invoke('direct/owned-wrong-frontend',unit,['aeneas',host,policy,owned,'--owned-payloads'],[owned],unitUsage);
+  bridge('no-implicit-owned',counter,projected,usage,['--owned-payloads']);
   direct('no-authority',host,roots.host,{reason:'scalar Core refuses generic calls'});
   direct('untyped',host,roots.host,{flags:['--host-bindings',combined],reason:'missing authorized host signatures'});
   direct('wire',host,roots.host,{flags:['--host-bindings',policy,'--wire-views'],

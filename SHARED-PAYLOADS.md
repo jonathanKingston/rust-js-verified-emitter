@@ -3,8 +3,12 @@
 The opt-in Rust entry is `llbc_emit_js::compilation::payloads::compile(input, manifest)`.
 It uses the normal LLBC envelope and root/export manifest with
 `checked_rust_scalars`. Selecting this API explicitly authorizes its owned value
-ABI. There is no host table, external view, CLI route, legacy fallback or change
-to existing scalar admission. Keep the returned unit together with its codecs.
+ABI. The matching experimental unit command is
+`scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads`.
+It only selects public crate-level roots, requires fresh output paths
+and cannot be combined with host bindings, external views or Aeneas.
+Neither command tries this path after another admission fails. The
+production printer and the ordinary scalar admission stay unchanged. Keep the returned unit together with its codecs.
 Use `emit()` and `declarations()` before writing either output. The example
 `payload_check` also accepts newline-delimited JSON pairs of export name and
 argument array on stdin for Core observations.
@@ -77,7 +81,7 @@ scratch=$(mktemp -d)
 export RUSTUP_TOOLCHAIN=nightly-2026-11-25
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
 cargo build -j 1 --locked --offline --manifest-path emitter/Cargo.toml \
-  --target-dir "$BUILD" --example payload_check
+  --target-dir "$BUILD" --example payload_check --bin scalar-unit-emit
 for name in payload_enum result_try try_from_enum; do
   rustc --edition=2024 -C overflow-checks=on "tools/${name}_native.rs" \
     -o "$scratch/$name-native"
@@ -91,7 +95,7 @@ for name in payload_enum result_try try_from_enum result_unwrap owned_drop; do
     "$repo/tools/$name.rs")
 done
 node tools/verify_shared_payloads.mjs "$BUILD/debug/examples/payload_check" \
-  "$scratch" "$scratch" "$LEGACY" "$scratch/fresh" "$TSC"
+  "$scratch" "$scratch" "$LEGACY" "$scratch/fresh" "$TSC" "$BUILD/debug/scalar-unit-emit"
 lean -j1 -M2048 -DElab.async=false -DwarningAsError=true proof/SharedPayloads.lean
 ```
 
@@ -114,7 +118,10 @@ The focused run compares native Rust, Core, legacy JS and Oxc, repeats emission,
 checks individual roots, runs the original public guards, compares declarations
 in both directions under strict TypeScript and requires three well-typed
 mutations to change behavior and bytes. The original unwrap and explicit
-destructor controls are two additional refusals. A timeout, signal, missing
+destructor controls and a nested root with unknown ancestor visibility are
+three additional refusals. The unit CLI must match every successful pair and
+every diagnostic. An independent collision control checks cleanup without
+overwriting a pre-existing file. A timeout, signal, missing
 binary or resource failure fails the check.
 
 [The Lean model](proof/SharedPayloads.lean) proves selection of the constructed

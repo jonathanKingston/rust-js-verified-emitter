@@ -1,13 +1,15 @@
 // Usage and trust boundary in SHARED-PAYLOADS.md. Each invocation owns a new directory.
 import assert from "node:assert/strict";
+import {requireLeanRejection} from "./lean_rejection.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const [driver, inputs, native, legacy, out, tsc, pinned] = process.argv.slice(2).map(p => resolve(p));
-assert(tsc, "expected DRIVER LLBC_DIR NATIVE_DIR LEGACY_DIR NEW_OUTPUT TSC [PINNED_RECEIPT]");
+const [driver, inputs, native, legacy, out, tsc, compiler, pinned] = process.argv.slice(2).map(p => resolve(p));
+assert(compiler, "missing scalar-unit-emit CLI");
+assert(tsc, "expected DRIVER LLBC_DIR NATIVE_DIR LEGACY_DIR NEW_OUTPUT TSC SCALAR_UNIT_EMIT [PINNED_RECEIPT]");
 mkdirSync(out);
 const read = path => readFileSync(path, "utf8");
 const sha = path => createHash("sha256").update(readFileSync(path)).digest("hex");
@@ -165,9 +167,17 @@ function refuse(label, file, all, pattern) {
   assert.equal(result.signal, null);
   assert.equal(result.status, 1, label + " " + result.stderr);
   assert.equal(result.stdout, "");
+  requireLeanRejection(result, label, "payload check: ");
   assert.match(result.stderr, /^payload check: /);
   assert.doesNotMatch(result.stderr, /panicked|overflowed|out of memory|allocate|os error|permission denied|timed out/i);
   assert.match(result.stderr, pattern, label + " " + result.stderr);
+  assert(!existsSync(js) && !existsSync(join(out, label + ".d.mts")));
+  const direct = spawnSync(compiler, ["llbc", file, all, js, "--owned-payloads"],
+    { encoding: "utf8", timeout: 30000 });
+  const expected = result.stderr.replace(/^payload check: /, "scalar unit refused: ");
+  requireLeanRejection(direct, label + " CLI", expected.trimEnd());
+  assert.equal(direct.stdout, "");
+  assert.equal(direct.stderr, expected);
   assert(!existsSync(js) && !existsSync(join(out, label + ".d.mts")));
 }
 
@@ -194,7 +204,11 @@ for (const [name, roots] of Object.entries(modules)) {
     const js = join(out, label + ".mjs");
     const types = join(out, label + ".d.mts");
     const result = run(driver, [file, requested, js], lines);
-    return { js, types, result, bytes: [sha(js), sha(types)] };
+    const direct = join(out, label + "-cli.mjs");
+    assert.equal(run(compiler, ["llbc", file, requested, direct, "--owned-payloads"]), "");
+    const bytes = [sha(js), sha(types)];
+    assert.deepEqual([sha(direct), sha(join(out, label + "-cli.d.mts"))], bytes);
+    return { js, types, result, bytes };
   };
   const ref = await load(old);
   const cases = samples(name, ref);
@@ -238,6 +252,22 @@ const y_${name}: typeof b_${name} = a_${name};\n`;
     }
   }
   if (name === "payload_enum") {
+    // Public within a module cannot establish visibility outside the crate.
+    const nested = structuredClone(source);
+    decl(nested.translated, "shape").item_meta.name.splice(1, 0, { Ident: ["private_module", 0] });
+    refuse("nested-root", save("nested-root.llbc", nested), all, /unique public monomorphic/);
+    // Force a filesystem failure after staging the declaration. This is
+    // solely a no-overwrite check and cannot satisfy semantic rejection.
+    const collision = save("occupied.mjs", "sentinel");
+    const conflict = spawnSync(compiler, ["llbc", llbc, all, collision, "--owned-payloads"],
+      {encoding: "utf8", timeout: 30000});
+    assert.ifError(conflict.error);
+    assert.equal(conflict.signal, null);
+    assert.equal(conflict.status, 1);
+    assert.equal(conflict.stdout, "");
+    assert.equal(conflict.stderr, "scalar unit refused: " + collision + ": File exists (os error 17)\n");
+    assert.equal(read(collision), "sentinel");
+    assert(!existsSync(join(out, "occupied.d.mts")));
     for (const module of [ref, js]) {
       const same = Object.freeze({ $tag: "Circle", _0: 9 });
       assert.equal(module.pair(same, same), 18);

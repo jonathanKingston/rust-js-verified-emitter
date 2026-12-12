@@ -91,7 +91,17 @@ async function verify(fixtures, inputs, bin, tsc) {
     return join(root,name==='scanner'?'scanner-bindings.json':'bindings.json');
   };
 
-  async function check(name,source,selected,tag,status) {
+  // This is a test plan, never compiler dispatch. Every ordinary refusal is
+  // still required. A caller must independently select the appropriate ABI.
+  const empty = file('no-hosts.json');
+  write(empty,{imports:{},host_signatures:{}});
+  const owned = ['--owned-payloads'];
+  const live = ['--host-bindings',empty,'--wire-views','--external-views'];
+  const profiles = new Map([
+    ['payload_enum',owned],['result_try',owned],['try_from_enum',owned],
+    ['todo',live],['todo_json_fixture',live],
+  ]);
+  async function check(name,source,selected,tag,status,policy=[]) {
     const label = name+'.'+tag;
     const [js,decl] = paths(label);
     const manifest = file(label+'.json');
@@ -105,7 +115,7 @@ async function verify(fixtures, inputs, bin, tsc) {
       const untyped = run(shared,['llbc',source,manifest,out,'--host-bindings',bindings(name)]);
       expectRejection(untyped,label,'missing authorized host signatures',out,types);
     }
-    const options = callsHost ? ['--host-bindings',hostPolicy] : [];
+    const options = callsHost ? ['--host-bindings',hostPolicy] : policy;
     const result = run(shared,['llbc',source,manifest,js,...options]);
     if (status!=='emit') {
       expectRejection(result,label,status,js,decl);
@@ -142,6 +152,18 @@ async function verify(fixtures, inputs, bin, tsc) {
       if (result.js) admitted++;
       count++;
     }
+    const policy = profiles.get(name);
+    if (policy) {
+      const extra = {mode:policy===live?'external-views':'owned-payloads',roots:{}};
+      extra.whole = await check(name,source,names,'explicit','emit',policy);
+      for (const key of names) {
+        // A pure constructor on its own has no live receiver to authorize.
+        const expected = policy===live && key==='new_model'
+          ? 'external ABI requires an exported witnessed mutable record root' : 'emit';
+        extra.roots[key] = await check(name,source,[key],'explicit-'+key,expected,policy);
+      }
+      row.explicit = extra;
+    }
     report.modules[name] = row;
   }
   // verify.py separately required the corresponding production refusals.
@@ -165,7 +187,18 @@ async function verify(fixtures, inputs, bin, tsc) {
   requireProcessSuccess(guard,'guard order reference');
   await checkGuardOrder(file('guard_order.whole.mjs'),guard.stdout.trim().split('\n'));
   report.summary = {complete,modules:Object.keys(inventory).length,admitted,count,negative:negatives.length};
+  const rows = Object.values(report.modules);
+  const extra = rows.filter(row=>row.explicit);
+  assert.equal(extra.length,profiles.size);
+  const allModules = rows.filter(row=>row.whole.js || row.explicit?.whole.js).length;
+  const allRoots = rows.reduce((sum,row)=>sum+Object.entries(row.roots)
+    .filter(([key,result])=>result.js || row.explicit?.roots[key]?.js).length,0);
+  assert.equal(allModules,rows.length);
+  assert.equal(allRoots,count);
+  report.withExplicitProfiles = {complete:allModules,admitted:allRoots};
   write(join(inputs,'report.json'),report);
+  console.log('Across separately selected unit profiles, modules '+allModules+'/'+rows.length+
+    ', individual exports '+allRoots+'/'+count);
   console.log('Shared LLBC compatibility, emitted modules '+complete+'/'+report.summary.modules+
     ', individual exports '+admitted+'/'+count+', negative controls '+negatives.length);
 }

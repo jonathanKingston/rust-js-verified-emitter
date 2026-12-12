@@ -7,8 +7,7 @@ use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
-    fs::{self, File},
-    io::Write,
+    fs,
     path::{Path, PathBuf},
 };
 
@@ -206,28 +205,6 @@ fn compile(
     Ok((module.source().to_owned(), declarations::emit(&unit)?))
 }
 
-// Never truncate a caller's file. Roll back our own files on ordinary I/O
-// errors. This is not crash-atomic publication across directories.
-fn write_new(files: &[(PathBuf, String)]) -> Result<()> {
-    let mut created = vec![];
-    for (path, contents) in files {
-        let written = File::create_new(path).and_then(|mut file| {
-            created.push(path);
-            file.write_all(contents.as_bytes())
-        });
-        if let Err(err) = written {
-            let mut error = format!("{}: {err}", path.display());
-            for file in created {
-                if let Err(err) = fs::remove_file(file) {
-                    error.push_str(&format!("; cleanup {}: {err}", file.display()));
-                }
-            }
-            return Err(error);
-        }
-    }
-    Ok(())
-}
-
 pub fn run(args: &[OsString]) -> Result<()> {
     let usage = "usage: llbc-emit-js --shared INPUT.llbc OUTPUT.mjs BINDINGS.json [--with INPUT.llbc OUTPUT.mjs] [--host-bindings POLICY.json]";
     let [input, output, config, options @ ..] = args else {
@@ -278,5 +255,5 @@ pub fn run(args: &[OsString]) -> Result<()> {
     if !bindings.exports.is_empty() || !bindings.imports.is_empty() || policy.is_some() {
         return Err("unused shared rename, import or host authority".into());
     }
-    write_new(&files)
+    llbc_emit_js::publication::write_new(&files)
 }

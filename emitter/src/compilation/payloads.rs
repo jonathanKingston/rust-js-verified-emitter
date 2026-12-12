@@ -146,6 +146,9 @@ pub fn compile(input: &[u8], manifest: &[u8]) -> Result<Unit> {
         let d = found.next().ok_or("missing payload root")?;
         if found.next().is_some()
             || !d.item_meta.attr_info.public
+            // Visibility of ancestors is not reconstructed for nested items.
+            || d.item_meta.name.len() != 2
+            || local_name(&source, &d.item_meta)? != root
             || !d.generics.values().all(Vec::is_empty)
         {
             return Err("expected a unique public monomorphic payload root".into());
