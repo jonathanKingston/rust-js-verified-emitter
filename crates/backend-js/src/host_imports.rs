@@ -48,26 +48,47 @@ pub struct CheckedWireTargets<'a> {
 }
 
 pub(crate) enum Target {
+    RegisterEvent {
+        host: Symbol,
+        handler: Symbol,
+        decode: Symbol,
+        target: core_ir::FunctionId,
+        event: core_ir::RecordId,
+    },
     Import(Symbol),
-    CheckedResultImport { host: Symbol, decode: Symbol },
+    CheckedResultImport {
+        host: Symbol,
+        decode: Symbol,
+    },
     OwnedRecordImport(Symbol),
     Field(SchemaField),
     ExternalShareRecord,
     ExternalLengthPositive(SchemaField),
     ExternalIndexBelowLength(SchemaField),
     ExternalIndexRecord,
-    ExternalRemove { first: bool },
+    ExternalRemove {
+        first: bool,
+    },
     ExternalStrictEqual,
     ExternalCompareObserved(Comparison),
     ExternalTruthy,
     ExternalOptionalIsNull,
     ExternalU32CheckedAdd,
     ExternalU32Write(SchemaField),
-    ExternalDataWrite { field: SchemaField, optional: bool },
+    ExternalDataWrite {
+        field: SchemaField,
+        optional: bool,
+    },
     ExternalAppendRecord(Vec<String>),
     ExternalEmptyDetachedVector,
-    ExternalCheckedRecord { fields: Vec<String>, host: Symbol },
-    ExternalCheckedField { field: SchemaField, host: Symbol },
+    ExternalCheckedRecord {
+        fields: Vec<String>,
+        host: Symbol,
+    },
+    ExternalCheckedField {
+        field: SchemaField,
+        host: Symbol,
+    },
 }
 
 pub(crate) struct Targets {
@@ -162,10 +183,19 @@ pub(crate) fn bind(
         }
     }
     let mut symbols = BTreeMap::new();
+    let mut callbacks = crate::callbacks::Bindings::default();
     for &index in &used {
         let Some(import) = mappings.get(&index) else {
             continue;
         };
+        // Registration imports require both an explicit target mapping and
+        // the matching external effect. Bind them together below.
+        if matches!(
+            external.and_then(|abi| abi.effect(import.capability)),
+            Some(ExternalEffect::RegisterEvent { .. })
+        ) {
+            continue;
+        }
         let capability = &declared[index];
         if capability.parameters.iter().any(|&ty| !primitive(ty)) {
             return Err(LoweringError::UnsupportedHostSignature(import.capability));
@@ -262,6 +292,32 @@ pub(crate) fn bind(
     if let Some(external) = external {
         for entry in &external.capabilities {
             let id = entry.id;
+            if let ExternalEffect::RegisterEvent {
+                target,
+                event,
+                handle,
+                ..
+            } = entry.effect
+            {
+                let import = mappings
+                    .get(&id.0)
+                    .ok_or(LoweringError::InvalidHostImport(id))?;
+                let host =
+                    module.import_named(import.specifier, import.exported_name, "eventHost")?;
+                let (handler, decode) =
+                    callbacks.bind(module, declarations, unit, target, handle)?;
+                symbols.insert(
+                    id.0,
+                    Target::RegisterEvent {
+                        host,
+                        handler,
+                        decode,
+                        target,
+                        event,
+                    },
+                );
+                continue;
+            }
             if !assigned.insert(id.0) {
                 return Err(LoweringError::InvalidHostImport(id));
             }
@@ -269,6 +325,9 @@ pub(crate) fn bind(
                 continue;
             }
             let target = match entry.effect {
+                ExternalEffect::RegisterEvent { .. } => {
+                    return Err(LoweringError::InvalidHostImport(id));
+                }
                 ExternalEffect::CaptureVector { record, field, .. }
                 | ExternalEffect::CaptureRecord { record, field, .. }
                 | ExternalEffect::ReadU32Field { record, field, .. }

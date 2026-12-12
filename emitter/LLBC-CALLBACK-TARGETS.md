@@ -79,3 +79,26 @@ and in-memory refusal mutations. The Lean model proves identity and
 connectivity for normalized routes, wrong-state refusal and preservation
 of a host exception at the final call. It assumes the Rust checks supply
 the normalized types and edges.
+
+## Opt-in runtime contract
+
+The Core effect `RegisterEvent` names a nullary state constructor, a
+private handler, and the state, event and function-handle records. The
+handler takes the live writable state and one owned event. A public
+handler, wrong nominal, direct call to either endpoint, or registration
+outside this constructor fails validation. Registration requires an
+authorized effect and checked import. The reference host must explicitly
+implement registration. No function pointers are Core data.
+
+The Oxc backend generates one private adapter per target and checks
+the single u32 field of the incoming event and returned handle. The
+checked browser host supplies the current state when dispatching. It
+owns queueing, handle allocation and cleanup. No state is captured when
+binding a function.
+
+The Chromium test uses a constructed Core unit against the generated
+browser host. It covers repeated targets, nested dispatch, original
+state identity, normal stop and a throwing mount. The Lean registration
+model assumes injective symbols and corresponding host steps. Neither
+check proves the LLBC constructor or its callback bodies. Connecting the
+source witnesses to validated functions remains separate work.

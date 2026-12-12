@@ -228,6 +228,7 @@ impl CompilationUnit {
         host: &mut dyn Host,
     ) -> Result<Value, ExecutionError> {
         let context = host::HostContext {
+            external: self.external.as_ref(),
             capabilities: &self.capabilities,
             host,
         };

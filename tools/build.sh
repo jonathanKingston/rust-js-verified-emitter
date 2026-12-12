@@ -151,6 +151,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/CoreOrderedRemoval.lean
     lean -DwarningAsError=true --root=proof proof/LlbcOwnedRead.lean
     lean -DwarningAsError=true --root=proof proof/LlbcCallbackTargets.lean
+    lean -DwarningAsError=true --root=proof proof/CoreEventRegistration.lean
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean bindings > "$staged/dom-bindings.json"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean js > "$staged/dom-checked.mjs"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean entry > "$staged/todo-entry.mjs"
@@ -378,6 +379,9 @@ time (
     node tools/verify_llbc_owned_fieldless_enum.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/scalar-unit-check" "$staged/fieldless-enum.llbc" "$staged/fieldless-enum-native" "$staged" "$app/node_modules/typescript/bin/tsc"
     mkdir -p "$app/target/browser-fixtures"
+    CORE_EVENT_MODULE="$app/target/browser-fixtures/core-events.mjs" \
+        cargo test --locked --manifest-path crates/backend-js/Cargo.toml --target-dir "$app/target/lint" \
+        --test event_registration chrome_event_module -- --ignored
     cargo run --quiet --locked --manifest-path crates/backend-js/Cargo.toml \
         --target-dir "$app/target/lint" --example cycles > "$app/target/browser-fixtures/core-cycles.mjs"
     for unsigned_profile in 32 64; do

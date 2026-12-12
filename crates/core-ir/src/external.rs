@@ -64,6 +64,16 @@ impl ExternalHandle {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExternalEffect {
+    /// A checked host receives one stable private function identity. The
+    /// host supplies the live state on dispatch, never at registration.
+    /// There is no first-class function value or indirect Core call.
+    RegisterEvent {
+        constructor: FunctionId,
+        target: FunctionId,
+        state: RecordId,
+        event: RecordId,
+        handle: RecordId,
+    },
     /// Capture the current property value from the writable external root.
     CaptureVector {
         record: RecordId,
@@ -257,6 +267,13 @@ impl ExternalAbi {
         let public: BTreeSet<_> = exports.iter().map(|export| export.function.0).collect();
         let mut private = BTreeSet::new();
         let mut pending: Vec<_> = self.roots.iter().map(|root| root.0).collect();
+        for capability in &self.capabilities {
+            if let ExternalEffect::RegisterEvent { target, .. } = capability.effect
+                && private.insert(target.0)
+            {
+                pending.push(target.0);
+            }
+        }
         while let Some(index) = pending.pop() {
             for operation in functions[index].blocks.iter().flat_map(|block| {
                 block
@@ -290,7 +307,12 @@ impl ExternalAbi {
         records: &[RecordLayout],
         hosts: &[HostCapability],
     ) -> Result<(), ExternalAbiError> {
-        if self.roots.is_empty() {
+        if self.roots.is_empty()
+            && !self
+                .capabilities
+                .iter()
+                .any(|c| matches!(c.effect, ExternalEffect::RegisterEvent { .. }))
+        {
             return Err(ExternalAbiError::NoRoots);
         }
         let mut roots = BTreeSet::new();
@@ -378,6 +400,64 @@ impl ExternalAbi {
                 _ => false,
             };
             let (parameters, result) = match entry.effect {
+                ExternalEffect::RegisterEvent {
+                    constructor,
+                    target,
+                    state,
+                    event,
+                    handle,
+                } => {
+                    let raw =
+                        |id: RecordId| {
+                            records.get(id.0).is_some_and(|r| matches!(
+                        r.fields.as_slice(), [field] if field.ty == Type::UInt(UInt::U32)
+                    ))
+                        };
+                    if !raw(event)
+                        || !raw(handle)
+                        || records.get(state.0).is_none()
+                        || !exports.iter().any(|e| e.function == constructor)
+                        || exports.iter().any(|e| e.function == target)
+                        || functions.get(constructor.0).is_none_or(|f| {
+                            !f.parameters.is_empty() || f.result != Type::Record(state)
+                        })
+                        || functions.get(target.0).is_none_or(|f| {
+                            f.parameters != [record(state, writable), Type::Record(event)]
+                                || f.result != Type::Unit
+                        })
+                    {
+                        return Err(wrong);
+                    }
+                    // Only the selected constructor may register this target.
+                    // Neither endpoint can be entered by an ordinary Core call.
+                    let mut used = false;
+                    for (index, function) in functions.iter().enumerate() {
+                        for instruction in
+                            function.blocks.iter().flat_map(|block| &block.instructions)
+                        {
+                            match instruction.operation {
+                                Operation::HostCall { capability, .. }
+                                    if capability == entry.id =>
+                                {
+                                    if index != constructor.0 {
+                                        return Err(wrong);
+                                    }
+                                    used = true;
+                                }
+                                Operation::Call { function, .. }
+                                    if function == target || function == constructor =>
+                                {
+                                    return Err(wrong);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    if !used {
+                        return Err(wrong);
+                    }
+                    (vec![], Type::Record(handle))
+                }
                 ExternalEffect::CaptureVector {
                     record: root,
                     field,

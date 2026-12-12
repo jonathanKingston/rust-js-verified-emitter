@@ -5,6 +5,7 @@ mod arrays;
 mod byte_bounds;
 mod external;
 pub use external::CheckedExternalTargets;
+mod callbacks;
 mod host_imports;
 mod host_result;
 pub use host_imports::{
@@ -703,6 +704,15 @@ fn scalar_into(
                     capability,
                     ref arguments,
                 } => match &host_symbols.entries[&capability.0] {
+                    host_imports::Target::RegisterEvent {
+                        host,
+                        handler,
+                        decode,
+                        ..
+                    } => Expr::call(
+                        Expr::local(decode),
+                        vec![Expr::call(Expr::local(host), vec![Expr::local(handler)])],
+                    ),
                     host_imports::Target::Import(symbol) => Expr::call(
                         Expr::local(symbol),
                         arguments
@@ -1470,6 +1480,7 @@ fn lower_unit_with_targets(
         }
         entries
     };
+    callbacks::link(&mut m, &mut decls, unit, &host_symbols, &entries)?;
     let external_schemas = external::schemas(&mut m, unit, external, &mut decls)?;
     let mut exports = vec![];
     for export in unit.exports() {

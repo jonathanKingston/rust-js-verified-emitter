@@ -20,7 +20,7 @@ fn equal(left: Expr, right: Expr) -> Expr {
 
 /// Match the single own enumerable property. Capture Object.keys exactly once
 /// and read the chosen property separately, so accessor throws escape unchanged.
-fn one_key(
+pub(crate) fn one_key(
     module: &mut ModuleBuilder,
     object: &Symbol,
     body: &mut Vec<Stmt>,
