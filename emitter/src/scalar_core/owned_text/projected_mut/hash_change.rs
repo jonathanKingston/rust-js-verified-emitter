@@ -530,7 +530,7 @@ fn check_route_cleanup(
     ends(&drop["on_unwind"], &[1], "UnwindResume")
 }
 
-fn check_setter(
+pub(super) fn check_setter(
     source: &l::Source,
     setter: &l::Declaration,
     ty: &Value,
