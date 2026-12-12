@@ -57,7 +57,7 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
                 {
                     return Ok(format!("p{index}: {}", ty(Type::Record(*record))?));
                 }
-                if *t == Type::Str && unit.boundary() == Boundary::CheckedRustText {
+                if *t == Type::Str && (external || unit.boundary() == Boundary::CheckedRustText) {
                     return Ok(format!("p{index}: string"));
                 }
                 if !matches!(t, Type::UInt(_) | Type::Bool | Type::ByteSlice) {

@@ -1654,6 +1654,14 @@ fn lower_unit_with_targets(
                 core_ir::Type::Vector(_) | core_ir::Type::Enum(_) => {
                     return Err(LoweringError::UnsupportedSignature);
                 }
+                Type::Str if external.is_some_and(|abi| abi.roots.contains(&export.function)) => {
+                    // An external text argument uses the same guard and diagnostic
+                    // as borrowed text in the receiver's structural schema.
+                    body.push(Stmt::check_rust_value(Expr::well_formed_text(&p)));
+                    arguments.push(Expr::local(&p));
+                    params.push(p);
+                    continue;
+                }
                 Type::Str if accepts_text => {
                     body.push(Stmt::check_borrowed_text(&p));
                     arguments.push(Expr::local(&p));

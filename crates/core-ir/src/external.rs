@@ -359,7 +359,10 @@ impl ExternalAbi {
             // update. Neither form can return a live identity or observation.
             let admitted = match function.result {
                 Type::Unit => scalars.iter().all(|ty| *ty == Type::UInt(UInt::U32)),
-                Type::Bool => matches!(scalars, [] | [Type::Bool]),
+                Type::Bool => matches!(
+                    scalars,
+                    [] | [Type::Bool] | [Type::UInt(UInt::U32), Type::Str]
+                ),
                 _ => false,
             };
             if !roots.insert(id.0)
