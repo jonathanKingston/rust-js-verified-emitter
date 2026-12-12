@@ -7,6 +7,7 @@ pub(crate) mod fresh_host_records;
 pub(crate) mod host_calls;
 pub(crate) mod literal_panic;
 mod moved_vectors;
+mod numeric;
 pub(crate) mod optional_drops;
 pub(crate) mod optional_records;
 pub(crate) mod owned_text;
@@ -41,6 +42,9 @@ pub(crate) fn ty(t: &l::Type) -> Result<c::Type> {
     match t {
         l::Type::Adt(adt) if unit_adt(adt) => Ok(c::Type::Unit),
         l::Type::Scalar(l::Scalar::Bool) => Ok(c::Type::Bool),
+        l::Type::Scalar(l::Scalar::Integer(l::IntegerType::Signed(w))) if w == "I32" => {
+            Ok(c::Type::I32)
+        }
         t if byte_slices::slice(t) => Ok(c::Type::ByteSlice),
         t if promoted_str::shared_ref(t) => Ok(c::Type::Str),
         l::Type::Scalar(l::Scalar::Integer(l::IntegerType::Unsigned(w))) => {
@@ -232,7 +236,10 @@ impl RecordContext<'_> {
         if self.shared_profile.is_none()
             && matches!(
                 ty,
-                c::Type::UInt(c::UInt::U8 | c::UInt::Usize) | c::Type::ByteSlice | c::Type::Str
+                c::Type::I32
+                    | c::Type::UInt(c::UInt::U8 | c::UInt::Usize)
+                    | c::Type::ByteSlice
+                    | c::Type::Str
             )
         {
             return Err("legacy scalar Core supports only u32/bool/unit".into());
@@ -242,6 +249,7 @@ impl RecordContext<'_> {
     fn constant(&self, value: &l::Constant) -> Result<c::Value> {
         let ty = self.ty(value.ty.get())?;
         match &value.kind {
+            _ if ty == c::Type::I32 => numeric::signed(value).map(c::Value::I32),
             l::ConstantKind::Bool(b) if ty == c::Type::Bool => Ok(c::Value::Bool(*b)),
             l::ConstantKind::Integer(l::IntegerConstant::Unsigned(width, text)) => {
                 let kind = unsigned(width)?;
@@ -775,11 +783,11 @@ impl Lower<'_> {
         if let Some(sites) = self.private_enum_sites(switch) {
             let mut cases = sites.cases.clone();
             let (_, fallback) = cases.pop().ok_or("private enum has no checked cases")?;
-            return Ok(Some(switch_plan::SwitchPlan::Unsigned {
-                kind: c::UInt::U32,
+            return Ok(Some(switch_plan::SwitchPlan::unsigned(
+                c::UInt::U32,
                 cases,
                 fallback,
-            }));
+            )));
         }
         switch_plan::fieldless(switch, &self.records.enums)
     }
@@ -1874,7 +1882,12 @@ impl Lower<'_> {
                 if self.records.shared_profile.is_some() =>
             {
                 let (value, source) = self.operand(o, env, out)?;
-                let c::Type::UInt(target) = self.records.ty(target)? else {
+                let target = self.records.ty(target)?;
+                if c::Numeric::accepts_cast(source, target) {
+                    let op = c::Numeric::Cast { value, target };
+                    return Ok((self.push(c::Operation::Numeric(op), out), target));
+                }
+                let c::Type::UInt(target) = target else {
                     return Err("unsigned cast requires an unsigned target".into());
                 };
                 if !matches!(source, c::Type::UInt(_)) {
@@ -1885,8 +1898,32 @@ impl Lower<'_> {
                     c::Type::UInt(target),
                 ))
             }
+            l::Rvalue::UnaryOp(l::UnaryOp::Neg(l::Overflow::Panic), o)
+                if self.records.shared_profile.is_some() =>
+            {
+                let (right, ty) = self.operand(o, env, out)?;
+                if ty != c::Type::I32 {
+                    return Err("checked negation requires i32".into());
+                }
+                let left = self.push(c::Operation::Literal(c::Value::I32(0)), out);
+                let op = c::Numeric::CheckedI32 {
+                    op: c::Arithmetic::Sub,
+                    left,
+                    right,
+                };
+                Ok((self.push(c::Operation::Numeric(op), out), ty))
+            }
             l::Rvalue::UnaryOp(l::UnaryOp::Not, o) => {
                 let (v, t) = self.operand(o, env, out)?;
+                if t == c::Type::I32 {
+                    let right = self.push(c::Operation::Literal(c::Value::I32(-1)), out);
+                    let op = c::Numeric::SignedWord {
+                        op: c::WordOp::Xor,
+                        left: v,
+                        right,
+                    };
+                    return Ok((self.push(c::Operation::Numeric(op), out), t));
+                }
                 if t == c::Type::UInt(c::UInt::U32) && self.records.shared_profile.is_some() {
                     let mask = self.push(c::Operation::Literal(words::constant(u32::MAX)), out);
                     return Ok((
@@ -1910,6 +1947,15 @@ impl Lower<'_> {
                 if self.records.shared_profile.is_some() && words::accepts(op, a, b) =>
             {
                 self.word_operation(op, a, b, env, out)
+            }
+            l::Rvalue::BinaryOp(op, a, b)
+                if self.records.shared_profile.is_some()
+                    && let Some(kind) = numeric::binary(op, a, b) =>
+            {
+                let (left, ty) = self.operand(a, env, out)?;
+                let (right, _) = self.operand(b, env, out)?;
+                let operation = c::Operation::Numeric(kind.operation(left, right));
+                Ok((self.push(operation, out), ty))
             }
             l::Rvalue::BinaryOp(op, a, b) => {
                 let (a, at) = self.operand(a, env, out)?;
@@ -1942,8 +1988,8 @@ impl Lower<'_> {
                     | l::BinaryOp::Gt
                     | l::BinaryOp::Le
                     | l::BinaryOp::Ge => {
-                        if !matches!(at, c::Type::Bool | c::Type::UInt(_)) {
-                            return Err("scalar comparison requires unsigned or bool".into());
+                        if !matches!(at, c::Type::Bool | c::Type::UInt(_) | c::Type::I32) {
+                            return Err("scalar comparison requires numbers or bool".into());
                         }
                         if self.records.shared_profile.is_none()
                             && matches!(op, l::BinaryOp::Le | l::BinaryOp::Ge)
@@ -2028,15 +2074,14 @@ impl Lower<'_> {
         suffix: &[&l::Statement],
         first: DispatchState,
     ) -> Result<()> {
-        let switch_plan::SwitchPlan::Unsigned {
-            kind,
+        let switch_plan::SwitchPlan::Integer {
+            ty,
             cases,
             fallback,
         } = plan
         else {
-            unreachable!("integer lowering requires a validated unsigned switch plan")
+            unreachable!("integer lowering requires a validated integer switch plan")
         };
-        let unsigned = c::Type::UInt(kind);
         let initial_env = first.env.clone();
         let mut tests = vec![first];
         for _ in 1..cases.len() {
@@ -2053,7 +2098,7 @@ impl Lower<'_> {
                 parameters.push((value, ty));
             }
             let subject = self.fresh();
-            parameters.push((subject, unsigned));
+            parameters.push((subject, ty));
             tests.push(DispatchState {
                 index,
                 env,
@@ -2078,17 +2123,11 @@ impl Lower<'_> {
                 target: arms[arm],
                 arguments: arguments.clone(),
             };
-            let terminator = if let Some(&(tag, arm)) = cases.get(i) {
-                let literal = self.push(
-                    c::Operation::Literal(c::Value::UInt {
-                        ty: kind,
-                        value: tag.into(),
-                    }),
-                    &mut test.instructions,
-                );
+            let terminator = if let Some((tag, arm)) = cases.get(i) {
+                let literal = self.push(c::Operation::Literal(tag.clone()), &mut test.instructions);
                 let condition = self.push(
                     c::Operation::Compare {
-                        ty: unsigned,
+                        ty,
                         op: c::Comparison::Equal,
                         left: test.subject,
                         right: literal,
@@ -2107,7 +2146,7 @@ impl Lower<'_> {
                 };
                 c::Terminator::Branch {
                     condition,
-                    yes: target(arm),
+                    yes: target(*arm),
                     no,
                 }
             } else {
@@ -2362,7 +2401,7 @@ impl Lower<'_> {
                         None => switch_plan::validate(switch, ty)?,
                     };
                     let arms = match dispatch {
-                        plan @ switch_plan::SwitchPlan::Unsigned { .. } => {
+                        plan @ switch_plan::SwitchPlan::Integer { .. } => {
                             return self.integer_switch(
                                 switch,
                                 plan,
@@ -2521,7 +2560,12 @@ fn scan_at(
                 l::Rvalue::Aggregate(l::Aggregate::Adt(_, None, None), _),
             ) => {}
             l::StatementKind::Assign(_, l::Rvalue::BinaryOp(op, a, b))
-                if records.shared_profile.is_some() && words::accepts(op, a, b) => {}
+                if records.shared_profile.is_some()
+                    && (words::accepts(op, a, b) || numeric::binary(op, a, b).is_some()) => {}
+            l::StatementKind::Assign(
+                _,
+                l::Rvalue::UnaryOp(l::UnaryOp::Neg(l::Overflow::Panic), _),
+            ) if records.shared_profile.is_some() => {}
             l::StatementKind::Assign(
                 _,
                 l::Rvalue::Use(_, _)
