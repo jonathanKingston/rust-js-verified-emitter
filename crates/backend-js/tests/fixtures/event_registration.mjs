@@ -29,7 +29,30 @@ try {
   const error = new Error("live");
   const throws = () => {throw error;};
   const identical = e => e === error;
-  assert.throws(()=>handlers[0]({set last(x){throws();}}, {raw:1}), identical);
+  const trace = [];
+  const event = {get raw(){trace.push("event");return 8;}};
+  const state = {get last(){trace.push("state");return 4;},
+    set last(value){assert.equal(this,state);trace.push(value);}};
+  handlers[0](state,event);
+  handlers[2](state,event);
+  assert.deepEqual(trace,Array(2).fill(["state","state","state","event",8]).flat());
+  trace.length=0;
+  for(const invalid of [null, [], {}, Object.create({last:1}), {last:"1"}, {last:-1},
+      {last:2**32}, {last:0.5}, {set last(x){throws();}}]) {
+    assert.throws(()=>handlers[0](invalid,event), TypeError);
+  }
+  for (const [bad, count] of [[["a"],1],[[2,-1],2],[[2,3,2**32],3]]) {
+    let i=0;
+    assert.throws(()=>handlers[0]({get last(){return bad[i++];}},event), TypeError);
+    assert.equal(i,count);
+  }
+  for(const fail of [1,2,3]){
+    let reads=0;
+    assert.throws(()=>handlers[0]({get last(){if(++reads===fail) throws();return 5;}},event), identical);
+    assert.equal(reads,fail);
+  }
+  assert.deepEqual(trace,[]);
+  assert.throws(()=>handlers[0]({get last(){return 0;}, set last(x){throws();}}, {raw:1}), identical);
   assert.throws(()=>handlers[0](a, {get raw(){throws();}}), identical);
   for (const bad of [null, [], {}, {raw:1, other:0}, {raw:"1"}, {raw:-1}, {raw:2**32}, {raw:1.5}]) {
     const expected = bad && Object.hasOwn(bad, 'raw') && Object.keys(bad).length === 1 ? RangeError : TypeError;

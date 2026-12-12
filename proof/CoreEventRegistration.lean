@@ -50,3 +50,57 @@ end CoreEventRegistration
 #print axioms CoreEventRegistration.same_identity
 #print axioms CoreEventRegistration.agree
 #print axioms CoreEventRegistration.stop_on_throw
+
+/- Recheck the live state at every dispatch. Each test may observe a
+   different value, update host state, reject, or throw. This lemma assumes
+   the schema supplies the same ordered tests as the source guard. -/
+namespace CoreEventRegistration.Entry
+
+variable {S E : Type}
+abbrev Check (S E : Type) := S → S × Except E Bool
+
+def guard (invalid : E) : List (Check S E) → S → S × Except E Unit
+  | [], s => (s, .ok ())
+  | test :: rest, s =>
+    match test s with
+    | (t, .ok true) => guard invalid rest t
+    | (t, .ok false) => (t, .error invalid)
+    | (t, .error e) => (t, .error e)
+
+def dispatch (invalid : E) (readEventThenRun : S → S × Except E Unit) :
+    List (Check S E) → S → S × Except E Unit
+  | [], s => readEventThenRun s
+  | test :: rest, s =>
+    match test s with
+    | (t, .ok true) => dispatch invalid readEventThenRun rest t
+    | (t, .ok false) => (t, .error invalid)
+    | (t, .error e) => (t, .error e)
+
+theorem guard_first (invalid : E) (event : S → S × Except E Unit)
+    (checks : List (Check S E)) (s : S) :
+    dispatch invalid event checks s =
+      match guard invalid checks s with
+      | (t, .ok _) => event t
+      | (t, .error e) => (t, .error e) := by
+  induction checks generalizing s with
+  | nil => rfl
+  | cons test rest ih =>
+    simp only [guard, dispatch]
+    cases test s with
+    | mk t result =>
+      cases result with
+      | error => rfl
+      | ok accepted => cases accepted
+                       · rfl
+                       · exact ih t
+
+theorem skip_event (invalid : E) (event : S → S × Except E Unit)
+    (checks : List (Check S E)) (s t : S) (e : E)
+    (failed : guard invalid checks s = (t, .error e)) :
+    dispatch invalid event checks s = (t, .error e) := by
+  rw [guard_first, failed]
+
+end CoreEventRegistration.Entry
+
+#print axioms CoreEventRegistration.Entry.guard_first
+#print axioms CoreEventRegistration.Entry.skip_event

@@ -1555,8 +1555,15 @@ fn lower_unit_with_targets(
         }
         entries
     };
-    callbacks::link(&mut m, &mut decls, unit, &host_symbols, &entries)?;
     let external_schemas = external::schemas(&mut m, unit, external, &mut decls)?;
+    callbacks::link(
+        &mut m,
+        &mut decls,
+        unit,
+        &host_symbols,
+        &entries,
+        &external_schemas,
+    )?;
     let mut exports = vec![];
     for export in unit.exports() {
         let ir = unit.functions()[export.function.0].ir();

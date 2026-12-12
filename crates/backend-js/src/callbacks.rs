@@ -72,7 +72,8 @@ pub(crate) fn link(
     unit: &CompilationUnit,
     targets: &Targets,
     entries: &[Symbol],
-) -> Result<(), BuildError> {
+    schemas: &BTreeMap<usize, js_tooling::RecordSchema>,
+) -> Result<(), crate::LoweringError> {
     let mut linked = BTreeSet::new();
     for binding in targets.entries.values() {
         let Target::RegisterEvent {
@@ -87,7 +88,12 @@ pub(crate) fn link(
         if linked.insert(target.0) {
             let state = m.symbol("liveState")?;
             let arg = m.symbol("event")?;
-            let mut body = vec![];
+            // Guard before touching the event. Keep the live identity and
+            // re-read its fields later as required by the checked body.
+            let state_guard = schemas
+                .get(&target.0)
+                .ok_or(crate::LoweringError::InvalidExternalTargets)?;
+            let mut body = vec![Stmt::check_rust_value(state_guard.predicate(&state))];
             let row = decode_row(m, unit, &mut body, &arg, *event)?;
             body.push(Stmt::return_(Expr::call(
                 Expr::local(&entries[target.0]),

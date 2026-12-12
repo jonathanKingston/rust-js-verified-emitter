@@ -23,14 +23,18 @@ window.removeEventListener = function(type, fn, options) {
 };
 try {
   const history = [];
-  let state, depth = 0;
+  let state, depth = 0, observations = 0;
   const stop = start(() => {
     state = create();
     // Three host registrations, where the first two name one private item.
     check(state.last === 2, "stable handler identity");
     const handle = state.last;
-    Object.defineProperty(state, "last", { set(id) {
+    Object.defineProperty(state, "last", { get() {
+      observations++;
+      return handle;
+    }, set(id) {
       check(this === state && depth === 0, "live state and serialized dispatch");
+      check(observations === 3 * (history.length + 1), "guard current state before dispatch");
       history.push(id);
       if (history.length === 1) {
         depth++;
@@ -51,7 +55,7 @@ try {
   stop();
   check(attached.size === 0, "normal detach");
   send();
-  check(history.length === 3, "stopped listener");
+  check(history.length === 3 && observations === 9, "stopped listener");
   const exception = new Error("mount failed");
   let caught, abandonedWrites = 0;
   try {
