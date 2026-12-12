@@ -302,6 +302,13 @@ def emit_fixture(name, bundle, rust_env, temp):
     return output
 
 
+def verify_shared_numeric(output, native, temp):
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["node", "tools/verify_shared_signed_float.mjs", ROOT / "target/emitter/debug",
+         output.with_suffix(".llbc"), native, output, temp / f"shared-numeric-{output.stem}",
+         ROOT / "node_modules/typescript/bin/tsc"])
+
+
 @timed("signed and float scalars")
 def verify_signed_float(bundle, rust_env, temp):
     output = emit_fixture("signed_float", bundle, rust_env, temp)
@@ -310,6 +317,7 @@ def verify_signed_float(bundle, rust_env, temp):
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
          "tools/signed_float_native.rs", "-o", native], env=rust_env)
     run(["node", "tools/signed_float.mjs", native, output])
+    verify_shared_numeric(output, native, temp)
 
 
 @timed("remainder, bitwise and shift scalars")
@@ -320,6 +328,7 @@ def verify_bit_ops(bundle, rust_env, temp):
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
          "tools/bit_ops_native.rs", "-o", native], env=rust_env)
     run(["node", "tools/bit_ops.mjs", native, output])
+    verify_shared_numeric(output, native, temp)
     run(["node", "tools/verify_shared_words.mjs", ROOT / "target/emitter/debug",
          temp / "bit_ops.llbc", native, output, temp / "shared-words"])
 
@@ -364,6 +373,7 @@ def verify_generics(bundle, rust_env, temp):
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
          "tools/generics_native.rs", "-o", native], env=rust_env)
     run(["node", "tools/generics.mjs", native, output])
+    verify_shared_numeric(output, native, temp)
     run(["node", "tools/verify_shared_generics.mjs", ROOT / "target/emitter/debug/scalar-unit-emit",
          ROOT / "target/emitter/debug/scalar-unit-check", temp / "generics.llbc", native, output])
     for name, diagnostic in [

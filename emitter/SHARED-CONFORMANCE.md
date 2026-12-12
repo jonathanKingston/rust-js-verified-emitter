@@ -15,7 +15,7 @@ group with its semantic checks. A successful import alone establishes no
 behavioral equivalence. The full gate saves hashes and diagnostics in
 `target/retirement-*/report.json`.
 
-The current selections yield 62 of 148 individual interfaces and eight of 18
+The current selections yield 113 of 148 individual interfaces and 12 of 18
 whole modules. These counts measure emission and declaration compatibility.
 The standalone live Todo checks use separate external authority and stay out
 of the ordinary root count.
@@ -32,16 +32,19 @@ of the ordinary root count.
   exports, including checked multiply, division, remainder and shifts. The
   [integer lemmas](../proof/LlbcWords.lean) assume the stated rounding
   properties.
-* [Unsigned method checks](../tools/verify_shared_methods.mjs) cover the six
-  wrapping and five checked u32 exports. Checked operations produce private
+* [Signed and float operations](LLBC-SIGNED-FLOAT.md) include all 30
+  signed/float exports, seven signed word exports and both signed generic
+  selections. Their [differential](../tools/verify_shared_signed_float.mjs)
+  uses the full module in each case.
+* [Integer method checks](../tools/verify_shared_methods.mjs) cover all 23
+  wrapping and checked u32 and i32 exports. Checked operations produce private
   Option values. A separate sentinel consumer distinguishes zero from absence.
   The [arithmetic models](../proof/LlbcMethods.lean) do not verify the printer
-  or the identity of Charon's standard library declarations. Signed methods
-  remain separate.
+  or the identity of Charon's standard library declarations.
 * [Generic calls](../tools/verify_shared_generics.mjs) cover twelve exports
   together, including bounded specialization, local trait dispatch and private
   immutable receivers. The [source equations](../proof/SharedGenerics.lean)
-  assume silent repeated reads. Signed roots and the full module still fail.
+  assume silent repeated reads. The signed checks cover the other two roots.
 * [Live record updates](LLBC-PUBLIC-COLLECTIONS.md) exercise two conditional
   updates under explicit external admission. Standalone dispatch, edits and
   readonly snapshots remain separate gaps.

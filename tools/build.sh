@@ -98,6 +98,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/LlbcLiteralPanic.lean
     lean -j1 -DwarningAsError=true --root=proof proof/LlbcWords.lean
     lean -j1 -DwarningAsError=true --root=proof proof/LlbcMethods.lean
+    lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LlbcSignedFloat.lean
     lean -DwarningAsError=true --root=proof proof/LlbcOwnedStorageReturn.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreByteSlices.olean" proof/CoreByteSlices.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
