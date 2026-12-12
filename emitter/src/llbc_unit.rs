@@ -8,6 +8,7 @@ pub(crate) mod aeneas_change_apply;
 mod aeneas_ordered;
 pub(crate) mod aeneas_restore;
 mod external;
+mod fixed_array;
 #[cfg(test)]
 mod revised_todo_leaves_fixture;
 #[cfg(test)]
@@ -726,6 +727,7 @@ fn lower_selected<'source>(
     }
     let mut wire_users = BTreeSet::new();
     let mut literal_panic_plans = BTreeMap::new();
+    let mut array_lookups = BTreeMap::new();
     let mut pattern_locals = BTreeMap::new();
     let mut strip_receivers = BTreeMap::new();
     let mut needs_pair = false;
@@ -778,6 +780,12 @@ fn lower_selected<'source>(
         else {
             return Err("scalar Core requires structured body".into());
         };
+        if fixed_array::candidate(&body) {
+            let lookup = fixed_array::check(source, declaration, &records.byte_intrinsics)?;
+            array_lookups.insert(declaration.def_id, lookup);
+            index += 1;
+            continue;
+        }
         if calls_wire_producer(&body.body, &wire_producers) {
             wire_users.insert(declaration.def_id);
         }
@@ -1030,7 +1038,7 @@ fn lower_selected<'source>(
         {
             collect_type(t.get(), &types, &mut records, &mut pending)?;
         }
-        if records.readonly_host_leaves.contains_key(id) {
+        if records.readonly_host_leaves.contains_key(id) || array_lookups.contains_key(id) {
             // The exact leaf witness already checked every local and original effect.
             continue;
         }
@@ -1379,6 +1387,9 @@ fn lower_selected<'source>(
                     &mut capabilities,
                     targets.external.as_mut().expect("planned external ABI"),
                 );
+            }
+            if let Some(lookup) = array_lookups.remove(id) {
+                return Ok(lookup.lower());
             }
             if let Some(leaf) = records.readonly_host_leaves.get(id) {
                 return crate::scalar_core::readonly_host_leaf::lower(

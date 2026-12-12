@@ -105,6 +105,8 @@ pub fn compile_hosted_aeneas(
 
 /// Compile against the caller's authorized, generated host boundary table.
 /// Target import identities accompany the validated Core unit as separate data.
+/// For the reviewed static-text policy use a target checking returned Str
+/// values, e.g. backend_js::lower_unit_with_checked_text_imports.
 pub fn compile_hosted_llbc(
     input: &[u8],
     manifest: &[u8],
@@ -149,7 +151,11 @@ fn compile_hosted(
 ) -> Result<(CompilationUnit, HostTargets), String> {
     let manifest = checked_manifest(manifest)?;
     let (source, profile) = checked_llbc(input, &manifest)?;
-    let resolved = crate::llbc_host_capabilities::resolve(&source, authorized)?;
+    let resolved = if matches!(mode, HostedMode::Primitive) {
+        crate::llbc_host_capabilities::resolve_primitive(&source, authorized)?
+    } else {
+        crate::llbc_host_capabilities::resolve(&source, authorized)?
+    };
     let (program, capabilities, targets) = if matches!(mode, HostedMode::External) {
         let exported = manifest.exports.iter().map(|e| e.function).collect();
         llbc_unit::lower_hosted_external(

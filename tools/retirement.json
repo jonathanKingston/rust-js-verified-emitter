@@ -3,9 +3,7 @@
     "emit": ["$module", "update", "update_mut"]
   },
   "host": {
-    "missing authorized host signatures": ["$module", "render"],
-    "emit": ["panic_if_requested"],
-    "scalar Core refuses statement/effect": ["indexed_value"]
+    "emit": ["$module", "render", "panic_if_requested", "indexed_value"]
   },
   "scanner": {
     "emit": ["$module", "scan"]

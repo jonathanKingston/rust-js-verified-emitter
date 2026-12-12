@@ -147,15 +147,24 @@ fn checked_owned_signature(unit: &CompilationUnit, capability: &HostCapability) 
     true
 }
 
+pub(crate) enum PrimitiveImports<'a> {
+    Trusted(&'a [HostImport<'a>]),
+    CheckText(&'a [HostImport<'a>]),
+}
+
 pub(crate) fn bind(
     module: &mut ModuleBuilder,
     declarations: &mut Vec<Stmt>,
     unit: &CompilationUnit,
-    imports: &[HostImport<'_>],
+    imports: PrimitiveImports<'_>,
     owned_imports: &[CheckedOwnedRecordImport<'_>],
     wire: Option<CheckedWireTargets<'_>>,
     external: Option<&ExternalAbi>,
 ) -> Result<Targets, LoweringError> {
+    let (imports, check_text) = match imports {
+        PrimitiveImports::Trusted(imports) => (imports, false),
+        PrimitiveImports::CheckText(imports) => (imports, true),
+    };
     let declared = unit.host_capabilities();
     let mut mappings = BTreeMap::new();
     for import in imports {
@@ -205,6 +214,19 @@ pub(crate) fn bind(
         }
         let host = module.import_named(import.specifier, import.exported_name, "host")?;
         let target = match capability.result {
+            Type::Str if check_text => {
+                let decode = module.symbol("checkedHostText")?;
+                let text = module.symbol("text")?;
+                declarations.push(Stmt::function(
+                    &decode,
+                    vec![text.clone()],
+                    vec![
+                        Stmt::check_borrowed_text(&text),
+                        Stmt::return_(js_tooling::Expr::local(&text)),
+                    ],
+                ));
+                Target::CheckedResultImport { host, decode }
+            }
             ty if primitive(ty) => Target::Import(host),
             Type::Result(layout) if host_result::supports(layout, unit.records()) => {
                 let decode = module.symbol("checkedResult")?;

@@ -15,11 +15,19 @@ group with its semantic checks. A successful import alone establishes no
 behavioral equivalence. The full gate saves hashes and diagnostics in
 `target/retirement-*/report.json`.
 
-The current selections yield 49 of 148 individual interfaces and seven of 18
+The current selections yield 51 of 148 individual interfaces and eight of 18
 whole modules. These counts measure emission and declaration compatibility.
 The standalone live Todo checks use separate external authority and stay out
 of the ordinary root count.
 
+* The [browser counter replay](../tools/verify_shared_counter.py) serves
+  the original browser files and pinned npm formatter. Only the two
+  shared modules and their declarations enter its dist directory. The
+  [counter certificate](../proof/generated/SharedLlbcCounterArtifact.lean)
+  covers the emitted update functions. The host has separate typed import,
+  native, bounds, error and browser checks. Its reviewed
+  [import policy](../counter-host-bindings.json) must agree with the
+  production binding names. Untyped bindings remain insufficient.
 * [Unsigned word operations](../tools/verify_shared_words.mjs) cover twelve
   exports, including checked multiply, division, remainder and shifts. The
   [integer lemmas](../proof/LlbcWords.lean) assume the stated rounding

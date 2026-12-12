@@ -132,6 +132,8 @@ jobs:
             ${{ runner.temp }}/validation-timings.json
             ${{ runner.temp }}/certificate-timings.jsonl
             target/retirement-*/report.json
+            target/retirement-*/counter-browser.json
+            target/retirement-*/counter-browser/result.json
             target/browser-fixtures/todo-shared-llbc/revised-*/build.json
             target/browser-fixtures/todo-shared-llbc/revised-*/chromium/*/result.json
             target/browser-fixtures/todo-shared-aeneas/revised-*/build.json
