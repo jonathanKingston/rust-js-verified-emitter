@@ -833,6 +833,9 @@ def verify_all(args):
     run(["python3", "tools/todo_size.py"])
     toolchain = re.search(r'^channel = "([^"]+)"$', (ROOT / "rust-toolchain.toml").read_text(), re.M)[1]
     native_env = dict(os.environ, RUSTUP_TOOLCHAIN=toolchain)
+    run(["node", "tools/verify_llbc_local_arrays.mjs", ROOT / "target/emitter/debug",
+         args.aeneas_dir.resolve() / "charon", ROOT / "dist", ROOT / "node_modules/typescript/bin/tsc",
+         retirement], env=native_env)
     verify_llbc_unsigned(args.aeneas_dir.resolve(), native_env)
     verify_llbc_u8_switches(args.aeneas_dir.resolve(), native_env)
     run(["node", "node_modules/typescript/bin/tsc", "--noEmit", "--strict",

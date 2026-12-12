@@ -11,6 +11,7 @@ mod numeric;
 pub(crate) mod optional_drops;
 pub(crate) mod optional_records;
 pub(crate) mod owned_text;
+pub(crate) mod private_arrays;
 pub(crate) mod promoted_str;
 pub(crate) mod readonly_host_leaf;
 pub(crate) mod readonly_option;
@@ -395,6 +396,15 @@ pub(crate) fn lower_raw(
     calls: &BTreeMap<l::Id, CallSignature>,
     records: &RecordContext,
 ) -> Result<c::Function> {
+    lower_with_arrays(decl, calls, records, None)
+}
+
+pub(crate) fn lower_with_arrays(
+    decl: &l::Declaration,
+    calls: &BTreeMap<l::Id, CallSignature>,
+    records: &RecordContext,
+    array_source: Option<&l::Source>,
+) -> Result<c::Function> {
     let storage_plan = records.storage_plans.get(&decl.def_id);
     if records.wire_scope
         && let Some(wire_callee) = records.wire_callees.get(&decl.def_id)
@@ -416,6 +426,19 @@ pub(crate) fn lower_raw(
         serde_json::from_value(decl.body.clone()).map_err(|e| e.to_string())?
     else {
         return Err("scalar Core requires structured body".into());
+    };
+    let arrays = if let Some(source) = array_source {
+        if storage_plan.is_some() || records.shared_profile.is_none() {
+            return Err("local array requires private scalar storage".into());
+        }
+        private_arrays::check(
+            source,
+            &records.byte_intrinsics,
+            &body,
+            &decl.body["Structured"],
+        )?
+    } else {
+        Default::default()
     };
     let slice_plan = byte_slices::Plan::build(&body, &decl.body, &records.byte_intrinsics)?;
     let mut vector_appends = vector_appends::Sites::bind(&body, &decl.body, records, storage_plan)?;
@@ -497,7 +520,11 @@ pub(crate) fn lower_raw(
         if locals
             .insert(
                 local.index,
-                if let Some(ty) = option_drops.patterns.ty(local.index, records.split_pair)? {
+                if let Some(&ty) = arrays.locals.get(&local.index) {
+                    ty
+                } else if let Some(ty) =
+                    option_drops.patterns.ty(local.index, records.split_pair)?
+                {
                     ty
                 } else if optional_parameters.contains(&local.index) {
                     c::Type::Option(c::OptionPayload::UInt(c::UInt::U32))
@@ -580,6 +607,7 @@ pub(crate) fn lower_raw(
             &option_drops,
             storage_plan.is_some(),
             SourceSites {
+                arrays: &arrays,
                 appends: &vector_appends,
                 option_captures: &option_captures,
                 fresh_records: &fresh_records,
@@ -598,6 +626,7 @@ pub(crate) fn lower_raw(
     let mut lower = Lower {
         storage_plan,
         type_only: true,
+        arrays,
         slice_plan,
         moved_vectors,
         vector_loans,
@@ -672,6 +701,7 @@ struct Lower<'a> {
     body_regions: u64,
     storage_plan: Option<&'a crate::llbc_storage_plan::FunctionPlan>,
     type_only: bool,
+    arrays: private_arrays::Plan<'a>,
     slice_plan: byte_slices::Plan,
     moved_vectors: moved_vectors::Plan,
     vector_loans: vectors::length::Plan<'a>,
@@ -708,6 +738,9 @@ impl Lower<'_> {
             .map(|&id| (id, (c::ValueId(id), self.local_value_type(id))))
             .collect();
         for (position, &statement) in statements.iter().enumerate() {
+            if self.array_effect(statement, &mut environment, &mut vec![])? {
+                continue;
+            }
             match &statement.kind {
                 l::StatementKind::Assign(..)
                     if self.vector_appends.is_reservation(statement)
@@ -2261,6 +2294,9 @@ impl Lower<'_> {
         env: &mut Env,
         out: &mut Vec<c::Instruction>,
     ) -> Result<()> {
+        if self.array_effect(s, env, out)? {
+            return Ok(());
+        }
         match &s.kind {
             l::StatementKind::PlaceMention(_)
                 if self.option_captures.erases(s) || self.option_drops.traversal_mention(s) => {}
@@ -2520,6 +2556,7 @@ pub(crate) fn scan_with(
         option_drops,
         storage,
         SourceSites {
+            arrays: &Default::default(),
             appends: &Default::default(),
             option_captures: &Default::default(),
             fresh_records: &Default::default(),
@@ -2530,6 +2567,7 @@ pub(crate) fn scan_with(
 
 #[derive(Clone, Copy)]
 pub(crate) struct SourceSites<'plan, 'body> {
+    pub(crate) arrays: &'plan private_arrays::Plan<'body>,
     pub(crate) appends: &'plan vector_appends::Sites<'body>,
     pub(crate) option_captures: &'plan readonly_option::Captures<'body>,
     pub(crate) fresh_records: &'plan fresh_host_records::Bound<'body>,
@@ -2564,6 +2602,9 @@ fn scan_at(
             )
         {
             return Err("statement after LLBC return".into());
+        }
+        if sites.arrays.contains(statement) {
+            continue;
         }
         match &statement.kind {
             l::StatementKind::StorageLive(_)
@@ -2794,6 +2835,7 @@ mod dispatch_tests {
             body_regions: 0,
             storage_plan: None,
             type_only: false,
+            arrays: Default::default(),
             slice_plan: byte_slices::Plan::default(),
             vector_loans: Default::default(),
             vector_appends: Default::default(),

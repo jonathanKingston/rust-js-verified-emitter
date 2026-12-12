@@ -667,6 +667,7 @@ mod tests {
             body_regions: 0,
             storage_plan: None,
             type_only: false,
+            arrays: Default::default(),
             slice_plan: byte_slices::Plan::default(),
             vector_loans: Default::default(),
             vector_appends: Default::default(),

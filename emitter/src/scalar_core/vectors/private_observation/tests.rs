@@ -336,6 +336,7 @@ fn check_lowered_fragment(
             .unwrap(),
         storage_plan: None,
         type_only: false,
+        arrays: Default::default(),
         slice_plan: Default::default(),
         moved_vectors: Default::default(),
         vector_loans: plan,

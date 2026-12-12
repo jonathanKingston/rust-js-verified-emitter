@@ -944,6 +944,7 @@ fn lower_selected<'source>(
             &option_drops,
             planned,
             SourceSites {
+                arrays: &Default::default(),
                 appends: &appends,
                 option_captures: &option_captures,
                 fresh_records: &fresh_records,
@@ -1505,7 +1506,18 @@ fn lower_selected<'source>(
                 );
             }
             if let Some(lookup) = array_lookups.remove(id) {
-                return Ok(lookup.lower());
+                return match lookup {
+                    fixed_array::Lookup::Inline(values) => Ok(fixed_array::lower(values)),
+                    fixed_array::Lookup::Bound => {
+                        records.literal_panic = Default::default();
+                        crate::scalar_core::lower_with_arrays(
+                            declarations[id],
+                            &calls,
+                            &records,
+                            Some(source),
+                        )
+                    }
+                };
             }
             if let Some(leaf) = records.readonly_host_leaves.get(id) {
                 return crate::scalar_core::readonly_host_leaf::lower(
