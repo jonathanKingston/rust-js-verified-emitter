@@ -40,7 +40,12 @@ pub enum Shape {
     U32,
     Usize,
     OptionalU32,
+    OptionalString,
     OptionalRecord(l::Id),
+    Result {
+        ok: Box<Shape>,
+        err: Box<Shape>,
+    },
     SharedOptionalU32(RegionIdentity),
     SharedString(RegionIdentity),
     Vector(Box<Shape>),
@@ -254,12 +259,45 @@ fn shape(t: &l::Type) -> Result<Shape> {
 }
 
 fn shaped(t: &l::Type, types: FieldTypes<'_>) -> Result<Shape> {
+    if let (l::Type::Adt(adt), Some(records)) = (t, types.context)
+        && let Some([ok, err]) = records.result_payloads(adt)?
+    {
+        let payload = |ty: &l::Type| {
+            let shape = value_shape(ty, types)?;
+            if matches!(
+                shape,
+                Shape::Unit
+                    | Shape::Bool
+                    | Shape::U32
+                    | Shape::Usize
+                    | Shape::String
+                    | Shape::OptionalU32
+                    | Shape::OptionalString
+                    | Shape::OptionalRecord(_)
+                    | Shape::Enum(_)
+                    | Shape::Record(_)
+            ) {
+                Ok(Box::new(shape))
+            } else {
+                Err("storage Result requires owned value payloads".to_owned())
+            }
+        };
+        return Ok(Shape::Result {
+            ok: payload(ok.get())?,
+            err: payload(err.get())?,
+        });
+    }
+    value_shape(t, types)
+}
+
+fn value_shape(t: &l::Type, types: FieldTypes<'_>) -> Result<Shape> {
     if let (l::Type::Adt(adt), Some(option)) = (t, types.option)
         && adt.id == option.def_id
         && let Some(payload) = l::option_schema::payload(option, adt)?
     {
-        return match shaped(payload.get(), types)? {
+        return match value_shape(payload.get(), types)? {
             Shape::U32 => Ok(Shape::OptionalU32),
+            Shape::String if types.context.is_some() => Ok(Shape::OptionalString),
             Shape::Record(id)
                 if types
                     .context
@@ -267,7 +305,10 @@ fn shaped(t: &l::Type, types: FieldTypes<'_>) -> Result<Shape> {
             {
                 Ok(Shape::OptionalRecord(id))
             }
-            _ => Err("storage Option requires a checked u32 or owned nominal record shape".into()),
+            _ => Err(
+                "storage Option requires a checked u32, owned String or nominal record shape"
+                    .into(),
+            ),
         };
     }
     if types.hosted && crate::scalar_core::promoted_str::shared_ref(t) {

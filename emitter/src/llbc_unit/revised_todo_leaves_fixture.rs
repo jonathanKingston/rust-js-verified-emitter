@@ -347,3 +347,267 @@ fn revised_todo_result_leaf_targets() {
         "alias or opaque nominal trait argument requires separate admission",
     );
 }
+
+#[test]
+#[ignore = "requires revised TodoMVC LLBC and generated host witnesses"]
+fn revised_todo_checked_receiver_leaves() {
+    let source: l::Source = serde_json::from_slice(&read("LLBC_REVISED_TODO")).unwrap();
+    let hosts =
+        crate::llbc_host_capabilities::resolve(&source, &read("LLBC_REVISED_TODO_HOSTS")).unwrap();
+    let callee = |name: &str| {
+        let matches = source
+            .translated
+            .fun_decls
+            .iter()
+            .flatten()
+            .filter(|decl| {
+                decl.item_meta.name.last().and_then(l::PathPart::ident) == Some(name)
+                    && decl.src.get("InherentImpl").is_some()
+            })
+            .map(|decl| decl.def_id)
+            .collect::<Vec<_>>();
+        assert_eq!(matches.len(), 1, "{name}");
+        matches[0]
+    };
+    let ids = [callee("get_item"), callee("focus")];
+    let lowered = lower_configured(
+        &source,
+        &[],
+        source.translated.pointer_width().unwrap(),
+        &hosts,
+        true,
+        None,
+        PrivateDependencies {
+            callees: &ids,
+            hosts: &[],
+        },
+    )
+    .unwrap();
+    assert_eq!(lowered.functions.len(), 2);
+    for (idx, expected) in ["dom_storage_get_item", "dom_focus"].iter().enumerate() {
+        let leaf = &lowered.records.readonly_host_leaves[&ids[idx]];
+        assert_eq!(
+            leaf.result,
+            crate::scalar_core::readonly_host_leaf::Output::CheckedResult
+        );
+        assert!(matches!(lowered.functions[idx].result, Type::Result(_)));
+        assert!(
+            lowered
+                .targets
+                .imports
+                .iter()
+                .any(|import| import.exported_name == *expected)
+        );
+    }
+    // A typed test caller observes both Result lanes and the nested Option.
+    // No checked Result or receiver reference becomes a public JS argument.
+    let profile = source.translated.pointer_width().unwrap();
+    let (mut program, capabilities, targets) = lowered.into_artifacts();
+    let mut exports = vec![];
+    for (index, name) in ["lookup", "action"].into_iter().enumerate() {
+        let method = &program.functions[index];
+        let Type::RecordRef {
+            record,
+            access: c::RecordAccess::ReadOnly,
+        } = method.parameters[0]
+        else {
+            panic!()
+        };
+        let Type::Result(layout) = method.result else {
+            panic!()
+        };
+        let mut instructions = vec![
+            inst(
+                0,
+                Operation::Literal(Value::UInt {
+                    ty: c::UInt::U32,
+                    value: 37,
+                }),
+            ),
+            inst(
+                1,
+                Operation::Record {
+                    record,
+                    fields: vec![ValueId(0)],
+                },
+            ),
+            inst(
+                2,
+                Operation::RecordAllocate {
+                    value: ValueId(1),
+                    access: c::RecordAccess::ReadOnly,
+                },
+            ),
+        ];
+        let mut arguments = vec![ValueId(2)];
+        if index == 0 {
+            arguments.push(ValueId(3));
+            instructions.push(inst(3, Operation::Literal(Value::Str(SELECTOR.into()))));
+        }
+        instructions.push(inst(
+            4,
+            Operation::Call {
+                function: c::FunctionId(index),
+                arguments,
+            },
+        ));
+        let outcome = |parameters, value| Block {
+            parameters,
+            instructions: vec![inst(
+                8 + value as usize,
+                Operation::Literal(Value::UInt {
+                    ty: c::UInt::U32,
+                    value,
+                }),
+            )],
+            terminator: Terminator::Return(ValueId(8 + value as usize)),
+        };
+        let ok = vec![(ValueId(5), layout.payload(c::ResultArm::Ok))];
+        let err = vec![(ValueId(6), layout.payload(c::ResultArm::Err))];
+        let mut blocks = vec![
+            Block {
+                parameters: vec![],
+                instructions,
+                terminator: Terminator::MatchResult {
+                    result: ValueId(4),
+                    ok: edge(1),
+                    err: edge(2),
+                },
+            },
+            if index == 0 {
+                Block {
+                    parameters: ok,
+                    instructions: vec![],
+                    terminator: Terminator::MatchOptionalRecord {
+                        option: ValueId(5),
+                        some: edge(3),
+                        none: edge(4),
+                    },
+                }
+            } else {
+                outcome(ok, 1)
+            },
+            outcome(err, 0),
+        ];
+        if index == 0 {
+            blocks.extend([
+                outcome(vec![(ValueId(7), Type::String)], 2),
+                outcome(vec![], 1),
+            ]);
+        }
+        exports.push(Export {
+            name: name.into(),
+            function: c::FunctionId(program.functions.len()),
+        });
+        program.functions.push(Function {
+            parameters: vec![],
+            result: COUNT,
+            blocks,
+        });
+    }
+    let unit = c::CompilationUnit::validate_with_hosts(
+        program.functions,
+        exports,
+        c::Boundary::CheckedRustScalars,
+        profile,
+        program.records,
+        program.enums,
+        capabilities,
+    )
+    .unwrap();
+    let host = data_url(
+        r#"
+        export function dom_storage_get_item(...args) {return incoming(args)}
+        export function dom_focus(...args) {return incoming(args)}
+    "#,
+    );
+    let imports = targets
+        .imports
+        .iter()
+        .map(|target| backend_js::HostImport {
+            capability: target.capability,
+            specifier: &host,
+            exported_name: &target.exported_name,
+        })
+        .collect::<Vec<_>>();
+    let generate = || backend_js::lower_unit_with_host_imports(&unit, &imports).unwrap();
+    let first = generate();
+    assert_eq!(first.source(), generate().source());
+    let script = r#"
+        import assert from 'node:assert/strict';
+        const {lookup, action} = await import(process.argv[1]);
+        for (const [invoke, args, payload] of [[lookup, [37,process.argv[2]], null], [action,[37],undefined]]) {
+            const calls = [];
+            let value = {ok:payload};
+            globalThis.incoming = a => { calls.push(a); return value; };
+            assert.equal(invoke(),1);
+            value = {err:{name:'InvalidStateError'}};
+            assert.equal(invoke(),0);
+            assert.deepEqual(calls,[args,args]);
+            for (value of [{ok:1},{err:{name:1}},{ok:payload,err:{name:'bad'}}]) assert.throws(invoke);
+            const original = {};
+            incoming = () => {throw original};
+            assert.throws(invoke, e=>e===original);
+        }
+        for (const value of ['', '💡', 'a\0b']) {
+            incoming = () => ({ok:{value}});
+            assert.equal(lookup(), 2);
+        }
+        for (const value of [false, 0, '\ud800']) {
+            incoming = () => ({ok:{value}});
+            assert.throws(lookup);
+        }
+        const original = {};
+        incoming = () => ({ok:{get value() {throw original}}});
+        assert.throws(lookup,e=>e===original);
+    "#;
+    let output = Command::new("node")
+        .args(["--input-type=module", "-e", script])
+        .args([data_url(first.source()), SELECTOR.into()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .filter(|line| !line.contains("data:text/javascript,"))
+            .take(18)
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+
+    let records = source_records(&source, profile, &hosts, true).unwrap();
+    let original = source
+        .translated
+        .fun_decls
+        .iter()
+        .flatten()
+        .find(|d| d.def_id == ids[0])
+        .unwrap();
+    let mut document: Json = serde_json::from_slice(&read("LLBC_REVISED_TODO")).unwrap();
+    let method = document["translated"]["fun_decls"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|d| d["def_id"] == ids[0])
+        .unwrap();
+    let check = |changed: Json| {
+        let decl = serde_json::from_value(changed).unwrap();
+        crate::scalar_core::readonly_host_leaf::check(&source, &decl, &records).unwrap_err()
+    };
+    let mut changed = method.clone();
+    changed["signature"]["inputs"][1]["Untagged"]["Ref"][0] = json!({"Var":{"Free":0}});
+    assert!(check(changed).contains("optional String lookup"));
+    let mut changed = method.clone();
+    let steps = &mut changed["body"]["Structured"]["body"]["statements"];
+    steps[5]["kind"]["Call"]["call"]["args"]
+        .as_array_mut()
+        .unwrap()
+        .swap(0, 1);
+    assert_eq!(check(changed), "readonly leaf place identity/type mismatch");
+    let mut changed = method.clone();
+    changed["body"]["Structured"]["body"]["statements"][5]["kind"]["Call"]["dest"]["ty"] =
+        original.signature["inputs"][1].clone();
+    assert!(check(changed).contains("exact host Result type"));
+}

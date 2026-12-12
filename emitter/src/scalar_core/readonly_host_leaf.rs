@@ -37,6 +37,8 @@ pub(crate) enum Output {
     ScalarU32,
     ScalarBool,
     OwnedString,
+    /// Return the approved host Result directly, without unwrapping or converting it.
+    CheckedResult,
     /// A closed one-field record built with the returned host u32.
     Record(l::Id),
     /// One closed nominal optional result computed by its approved local helper.
@@ -66,6 +68,7 @@ enum Base {
     Unit(l::Id),
     Str(l::Id),
     OwnedString(l::Id),
+    CheckedResult,
     Record(l::Id),
     OptionalRecord(l::Id),
 }
@@ -284,6 +287,7 @@ struct Locals<'a> {
     forward_handles: bool,
     optional_return: Option<OptionalOutput<'a>>,
     string_return: Option<&'a l::Adt>,
+    result_return: Option<&'a l::Adt>,
 }
 
 impl Locals<'_> {
@@ -303,6 +307,14 @@ impl Locals<'_> {
                 return Ok(Type::Value(Base::OwnedString(string.id)));
             }
             return Err("readonly leaf owned String return place type mismatch".into());
+        }
+        if id == 0
+            && let Some(expected) = self.result_return
+        {
+            if matches!(ty, l::Type::Adt(adt) if adt == expected) {
+                return Ok(Type::Value(Base::CheckedResult));
+            }
+            return Err("readonly leaf must forward its exact host Result type".into());
         }
         shape(ty)
     }
@@ -517,6 +529,26 @@ pub(crate) fn check(
         l::Type::Adt(adt) if records.owned_text.is_string(head.output.get()) => Some(adt),
         _ => None,
     };
+    let result_return = match head.output.get() {
+        l::Type::Adt(adt) if let Some([ok, _]) = records.result_payloads(adt)? => {
+            // A unit action or a fallible lookup by one borrowed key. The
+            // complete error and success types must also match the host below.
+            let unit = matches!(ok.get(), l::Type::Adt(ty) if super::unit_adt(ty));
+            let lookup = matches!(ok.get(), l::Type::Adt(ty)
+                if records.optional_payload(ty)?.is_some_and(|inner| records.owned_text.is_string(inner.get())));
+            if !(unit && head.inputs.len() == 1
+                || lookup
+                    && matches!(head.inputs.as_slice(), [_, key]
+                    if matches!(shape(key.get()), Ok(Type::Shared(Base::Str(_), Region::Free(1))))))
+            {
+                return Err(
+                    "readonly leaf requires a unit action or an optional String lookup".into(),
+                );
+            }
+            Some(adt)
+        }
+        _ => None,
+    };
     let boolean_return = shape(head.output.get()) == Ok(BOOL);
     let mut locals = Locals {
         types: BTreeMap::new(),
@@ -527,6 +559,7 @@ pub(crate) fn check(
         forward_handles,
         optional_return,
         string_return,
+        result_return,
     };
     for local in &body.locals.locals {
         let ty = locals.type_of(local.ty.get(), local.index)?;
@@ -566,11 +599,14 @@ pub(crate) fn check(
             (BOOL, Some(BOOL)) if boolean_input => true,
             (
                 Type::Shared(base, Region::Free(region)),
-                Some(Type::Shared(actual, Region::Body(_))),
+                Some(Type::Shared(actual, Region::Body(body_region))),
             ) => {
                 let ordered = region == next_region;
                 next_region += 1;
-                ordered && base == actual && (index == 0 || matches!(base, Base::Str(_)))
+                ordered
+                    && base == actual
+                    && (index == 0 || matches!(base, Base::Str(_)))
+                    && (result_return.is_none() || handle_regions.insert(body_region))
             }
             (
                 Type::Shared(Base::Str(expected), Region::Static),
@@ -604,11 +640,16 @@ pub(crate) fn check(
     }
     let direct_result = matches!(
         result,
-        Type::Value(Base::U32 | Base::Bool | Base::OwnedString(_))
+        Type::Value(Base::U32 | Base::Bool | Base::OwnedString(_) | Base::CheckedResult)
     );
     match result {
         Type::Value(
-            Base::Unit(_) | Base::U32 | Base::Bool | Base::OwnedString(_) | Base::OptionalRecord(_),
+            Base::Unit(_)
+            | Base::U32
+            | Base::Bool
+            | Base::OwnedString(_)
+            | Base::OptionalRecord(_)
+            | Base::CheckedResult,
         ) => {}
         Type::Value(Base::Record(id)) if closed_scalar_product(source, id)? == 1 => {}
         _ => return Err("readonly leaf result type is unsupported".into()),
@@ -628,7 +669,7 @@ pub(crate) fn check(
         return Err(wrong_body());
     };
     let (host_out, body_tail) = if direct_result {
-        if locals.arguments != 1 {
+        if locals.arguments != 1 && result_return.is_none() {
             return Err("readonly leaf direct result requires only its receiver".into());
         }
         (&0, remaining)
@@ -694,7 +735,7 @@ pub(crate) fn check(
         || preparation.len() != call.call.args.len() * 2
         || host_signature.inputs.len() != call.call.args.len()
         || (forward_handles && call.call.args.len() != locals.arguments)
-        || (*host_out == 0 && call.call.args.len() != 1)
+        || (*host_out == 0 && call.call.args.len() != locals.arguments)
     {
         return Err("readonly leaf host argument or result inventory mismatch".into());
     }
@@ -797,6 +838,15 @@ pub(crate) fn check(
         return Err("readonly leaf must forward its receiver field before the bool input".into());
     }
     let (tail, result_witness) = match (result, host_result, result_tail) {
+        (Type::Value(Base::CheckedResult), Type::Value(Base::CheckedResult), tail)
+            if *host_out == 0
+                && matches!(
+                    arguments.as_slice(),
+                    [Input::ReceiverField(_)] | [Input::ReceiverField(_), Input::Argument(1)]
+                ) =>
+        {
+            (tail, Output::CheckedResult)
+        }
         (U32, U32, tail) if *host_out == 0 => (tail, Output::ScalarU32),
         (BOOL, BOOL, tail) if *host_out == 0 => (tail, Output::ScalarBool),
         (Type::Value(Base::OwnedString(owner)), Type::Value(Base::OwnedString(host)), tail)
@@ -979,6 +1029,11 @@ pub(crate) fn lower(
     });
     let result = match leaf.result {
         Output::Unit if signature.result == c::Type::Unit => value,
+        Output::CheckedResult
+            if matches!(host.result, c::Type::Result(_)) && signature.result == host.result =>
+        {
+            value
+        }
         Output::ScalarU32
             if host.result == c::Type::UInt(c::UInt::U32) && signature.result == host.result =>
         {
