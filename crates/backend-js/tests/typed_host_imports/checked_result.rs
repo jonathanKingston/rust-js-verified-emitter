@@ -346,3 +346,158 @@ assert.equal(run(false), 7);
         String::from_utf8_lossy(&checked.stderr)
     );
 }
+
+#[test]
+fn private_result_keeps_zero_handle_distinct_from_absence() {
+    const HANDLE: RecordId = RecordId(0);
+    let optional = Type::OptionalRecord(HANDLE);
+    let layout = ResultType::new(
+        ResultPayload::OptionalRecord(HANDLE),
+        ResultPayload::Value(OptionPayload::Bool),
+    );
+    let edge = |target| Edge {
+        target: BlockId(target),
+        arguments: vec![],
+    };
+    let op = |id, operation| Instruction {
+        result: ValueId(id),
+        operation,
+    };
+    let make_result = |id, input, arm| {
+        op(
+            id,
+            Operation::Result {
+                layout,
+                arm,
+                payload: ValueId(input),
+            },
+        )
+    };
+    let matched = |input| Terminator::MatchResult {
+        result: ValueId(input),
+        ok: edge(3),
+        err: edge(6),
+    };
+    let unit = build(
+        Function {
+            parameters: vec![Type::Bool, Type::Bool],
+            result: COUNT,
+            blocks: vec![
+                Block {
+                    parameters: vec![(ValueId(0), Type::Bool), (ValueId(1), Type::Bool)],
+                    instructions: vec![],
+                    terminator: Terminator::Branch {
+                        condition: ValueId(0),
+                        yes: Edge {
+                            target: BlockId(1),
+                            arguments: vec![ValueId(1)],
+                        },
+                        no: edge(2),
+                    },
+                },
+                Block {
+                    parameters: vec![(ValueId(2), Type::Bool)],
+                    instructions: vec![],
+                    terminator: Terminator::Branch {
+                        condition: ValueId(2),
+                        yes: edge(7),
+                        no: edge(8),
+                    },
+                },
+                Block {
+                    parameters: vec![],
+                    instructions: vec![
+                        op(3, Operation::Literal(Value::Bool(false))),
+                        make_result(4, 3, ResultArm::Err),
+                    ],
+                    terminator: matched(4),
+                },
+                Block {
+                    parameters: vec![(ValueId(5), optional)],
+                    instructions: vec![],
+                    terminator: Terminator::MatchOptionalRecord {
+                        option: ValueId(5),
+                        some: edge(4),
+                        none: edge(5),
+                    },
+                },
+                Block {
+                    parameters: vec![(ValueId(6), Type::Record(HANDLE))],
+                    instructions: vec![op(
+                        7,
+                        Operation::RecordField {
+                            record: ValueId(6),
+                            field: 0,
+                        },
+                    )],
+                    terminator: Terminator::Return(ValueId(7)),
+                },
+                Block {
+                    parameters: vec![],
+                    instructions: vec![op(8, Operation::Literal(number(1)))],
+                    terminator: Terminator::Return(ValueId(8)),
+                },
+                Block {
+                    parameters: vec![(ValueId(9), Type::Bool)],
+                    instructions: vec![op(10, Operation::Literal(number(2)))],
+                    terminator: Terminator::Return(ValueId(10)),
+                },
+                Block {
+                    parameters: vec![],
+                    instructions: vec![
+                        op(11, Operation::Literal(number(0))),
+                        op(
+                            12,
+                            Operation::Record {
+                                record: HANDLE,
+                                fields: vec![ValueId(11)],
+                            },
+                        ),
+                        op(13, Operation::OptionalRecordSome(ValueId(12))),
+                        make_result(14, 13, ResultArm::Ok),
+                    ],
+                    terminator: matched(14),
+                },
+                Block {
+                    parameters: vec![],
+                    instructions: vec![
+                        op(15, Operation::OptionalRecordNone(HANDLE)),
+                        make_result(16, 15, ResultArm::Ok),
+                    ],
+                    terminator: matched(16),
+                },
+            ],
+        },
+        vec![],
+        vec![RecordLayout {
+            fields: vec![RecordField {
+                name: "raw".into(),
+                ty: COUNT,
+            }],
+        }],
+    );
+    for (ok, some, expected) in [(true, true, 0), (true, false, 1), (false, true, 2)] {
+        assert_eq!(
+            unit.execute(FunctionId(0), &[Value::Bool(ok), Value::Bool(some)], 50),
+            Ok(number(expected))
+        );
+    }
+    let generated = backend_js::lower_unit(&unit).unwrap();
+    let url = data_module(generated.source());
+    let script = r#"
+import assert from 'node:assert/strict';
+const {run} = await import(process.argv[1]);
+assert.equal(run(true, true), 0);
+assert.equal(run(true, false), 1);
+assert.equal(run(false, true), 2);
+"#;
+    let checked = Command::new("node")
+        .args(["--input-type=module", "-e", script, &url])
+        .output()
+        .unwrap();
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+}

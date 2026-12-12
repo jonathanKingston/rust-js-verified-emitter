@@ -46,6 +46,46 @@ theorem optional_text_is_success (value : String) :
     enter .optionalText (.returned (.object [("ok", .object [("value", .text value)])])) =
       .ok (some value) := rfl
 
+/- Observable drop effects in the admitted model. Allocation bookkeeping is
+   outside this observation. The LLBC checker separately checks the standard
+   glue and both payloads, including each generated nominal field drop. -/
+inductive DropEffect where
+  | quiet
+  | threw (exception : Nat)
+  deriving DecidableEq
+
+def dropResult (ok err : DropEffect) : Option (Except Unit Unit) → DropEffect
+  | none => .quiet
+  | some (.ok _) => ok
+  | some (.error _) => err
+
+theorem checked_result_drop_is_quiet (slot : Option (Except Unit Unit)) :
+    dropResult .quiet .quiet slot = .quiet := by
+  cases slot with
+  | none => rfl
+  | some result => cases result <;> rfl
+
+def resume : List DropEffect → Nat → Option Nat
+  | [], exception => some exception
+  | .quiet :: remaining, exception => resume remaining exception
+  | .threw _ :: _, _ => none
+
+theorem checked_cleanup_resumes_original (effects : List DropEffect) (exception : Nat)
+    (checked : ∀ effect ∈ effects, effect = .quiet) :
+    resume effects exception = some exception := by
+  induction effects with
+  | nil => rfl
+  | cons effect remaining ih =>
+    rw [checked effect (by simp)]
+    exact ih (fun next member => checked next (by simp [member]))
+
+theorem throwing_cleanup_cannot_be_erased (original cleanup : Nat) :
+    resume [.threw cleanup] original ≠ some original := by simp [resume]
+
+#print axioms checked_result_drop_is_quiet
+#print axioms checked_cleanup_resumes_original
+#print axioms throwing_cleanup_cannot_be_erased
+
 #print axioms host_throw_preserves_identity
 #print axioms zero_query_handle_is_success
 #print axioms ordinary_dom_error_enters_error_lane

@@ -177,6 +177,7 @@ fn source_records<'source>(
         .iter()
         .flatten()
         .find(|declaration| Some(declaration.def_id) == option);
+    let result_declaration = l::result_schema::identify(source)?;
     let mut records = RecordContext {
         host_regions: witnesses
             .iter()
@@ -189,7 +190,8 @@ fn source_records<'source>(
         enums: fieldless_enums::Enums::identify(source),
         promoted_globals,
         option_declaration,
-        result_declaration: l::result_schema::identify(source)?,
+        result_declaration,
+        result_drop_source: result_declaration.map(|_| source),
         option_drops: optional_drops::Intrinsics::identify(source, option)?,
         ..RecordContext::default()
     };

@@ -5,6 +5,7 @@ use crate::{EnumId, OptionPayload, RecordId, Type, UInt};
 pub enum ResultPayload {
     Value(OptionPayload),
     Optional(OptionPayload),
+    OptionalRecord(RecordId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,34 +28,43 @@ enum PayloadKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PayloadMode {
+    Value,
+    Option,
+    OptionalRecord,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResultType {
     kinds: [PayloadKind; 2],
-    optional: [bool; 2],
+    modes: [PayloadMode; 2],
     nominal: [usize; 2],
 }
 
 impl ResultType {
     pub fn new(success: ResultPayload, failure: ResultPayload) -> Self {
-        let [(ok, ok_optional, ok_id), (err, err_optional, err_id)] =
-            [success, failure].map(|branch| {
-                let (payload, optional) = match branch {
-                    ResultPayload::Value(payload) => (payload, false),
-                    ResultPayload::Optional(payload) => (payload, true),
-                };
-                let (kind, nominal) = match payload {
-                    OptionPayload::Unit => (PayloadKind::Unit, 0),
-                    OptionPayload::Bool => (PayloadKind::Bool, 0),
-                    OptionPayload::UInt(width) => (PayloadKind::UInt(width), 0),
-                    OptionPayload::Str => (PayloadKind::Str, 0),
-                    OptionPayload::String => (PayloadKind::String, 0),
-                    OptionPayload::Enum(id) => (PayloadKind::Enum, id.0),
-                    OptionPayload::Record(id) => (PayloadKind::Record, id.0),
-                };
-                (kind, optional, nominal)
-            });
+        let [(ok, ok_mode, ok_id), (err, err_mode, err_id)] = [success, failure].map(|branch| {
+            let (payload, mode) = match branch {
+                ResultPayload::Value(payload) => (payload, PayloadMode::Value),
+                ResultPayload::Optional(payload) => (payload, PayloadMode::Option),
+                ResultPayload::OptionalRecord(record) => {
+                    (OptionPayload::Record(record), PayloadMode::OptionalRecord)
+                }
+            };
+            let (kind, nominal) = match payload {
+                OptionPayload::Unit => (PayloadKind::Unit, 0),
+                OptionPayload::Bool => (PayloadKind::Bool, 0),
+                OptionPayload::UInt(width) => (PayloadKind::UInt(width), 0),
+                OptionPayload::Str => (PayloadKind::Str, 0),
+                OptionPayload::String => (PayloadKind::String, 0),
+                OptionPayload::Enum(id) => (PayloadKind::Enum, id.0),
+                OptionPayload::Record(id) => (PayloadKind::Record, id.0),
+            };
+            (kind, mode, nominal)
+        });
         Self {
             kinds: [ok, err],
-            optional: [ok_optional, err_optional],
+            modes: [ok_mode, err_mode],
             nominal: [ok_id, err_id],
         }
     }
@@ -73,10 +83,10 @@ impl ResultType {
             PayloadKind::Enum => OptionPayload::Enum(EnumId(self.nominal[side])),
             PayloadKind::Record => OptionPayload::Record(RecordId(self.nominal[side])),
         };
-        if self.optional[side] {
-            Type::Option(payload)
-        } else {
-            payload.ty()
+        match self.modes[side] {
+            PayloadMode::Value => payload.ty(),
+            PayloadMode::Option => Type::Option(payload),
+            PayloadMode::OptionalRecord => Type::OptionalRecord(RecordId(self.nominal[side])),
         }
     }
 }

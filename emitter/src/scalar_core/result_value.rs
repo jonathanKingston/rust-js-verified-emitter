@@ -33,6 +33,7 @@ impl RecordContext<'_> {
             c::Type::Option(payload) if payload != c::OptionPayload::Str => {
                 Ok(c::ResultPayload::Optional(payload))
             }
+            c::Type::OptionalRecord(record) => Ok(c::ResultPayload::OptionalRecord(record)),
             c::Type::Str => Err("Result refuses borrowed payloads".to_owned()),
             ty => c::OptionPayload::of(ty)
                 .map(c::ResultPayload::Value)

@@ -408,7 +408,7 @@ time (
     )
     LLBC_REVISED_TODO="$staged/todo-dom.llbc" LLBC_REVISED_TODO_HOSTS="$staged/dom-bindings.json" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
-        --lib llbc_host_capabilities::tests::revised_todo_host_ -- --ignored
+        --lib revised_todo_ -- --ignored
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/checked-result.llbc" \
         -- --crate-name=checked_result_control --crate-type=lib --edition=2024 tools/fixtures/llbc-result.rs
     rustc --edition=2024 --cfg native_oracle tools/fixtures/llbc-result.rs -o "$staged/checked-result-native"

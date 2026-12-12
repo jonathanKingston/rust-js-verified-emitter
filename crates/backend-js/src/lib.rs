@@ -293,6 +293,7 @@ fn scalar_into(
             || matches!(t, Type::Result(layout) if [core_ir::ResultArm::Ok, core_ir::ResultArm::Err].into_iter().all(|arm| {
                 let payload = match layout.payload(arm) {
                     Type::Option(payload) => payload,
+                    Type::OptionalRecord(id) => OptionPayload::Record(id),
                     ty => OptionPayload::of(ty).expect("private Result payload type"),
                 };
                 option_payload(payload, records.len(), enums.len())

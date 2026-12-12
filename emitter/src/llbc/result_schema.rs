@@ -7,7 +7,7 @@ use serde_json::json;
 
 type Result<T> = std::result::Result<T, String>;
 
-fn is_result(decl: &TypeDeclaration) -> bool {
+pub(super) fn is_result(decl: &TypeDeclaration) -> bool {
     let name = &decl.item_meta.name;
     name.len() == 3
         && name

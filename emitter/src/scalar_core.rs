@@ -89,6 +89,7 @@ pub(crate) struct RecordContext<'source> {
     pub enums: fieldless_enums::Enums,
     pub option_declaration: Option<&'source l::TypeDeclaration>,
     pub result_declaration: Option<&'source l::TypeDeclaration>,
+    pub result_drop_source: Option<&'source l::Source>,
     pub option_drops: optional_drops::Intrinsics,
     pub wire_scope: bool,
     pub wire_records: BTreeSet<l::Id>,

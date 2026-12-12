@@ -10,9 +10,13 @@ use std::{
     ptr,
 };
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Default)]
 pub(crate) struct Intrinsics {
     glue: Option<l::Id>,
+    result_glue: Option<l::Id>,
     products: BTreeMap<l::Id, Result<l::Id>>,
     panic_in_cleanup: Option<l::Id>,
 }
@@ -24,6 +28,12 @@ impl Intrinsics {
             json!({"Untagged":{"Adt":{"id":option,"builtin":null,"generics":{
                 "regions":[],"const_generics":[],"trait_refs":[],
                 "types":[{"Untagged":{"TypeVar":{"Free":0}}}]
+            }}}})
+        });
+        let result_type = l::result_schema::identify(source)?.map(|result| {
+            json!({"Untagged":{"Adt":{"id":result.def_id,"builtin":null,"generics":{
+                "regions":[],"const_generics":[],"trait_refs":[],
+                "types":[{"Untagged":{"TypeVar":{"Free":0}}},{"Untagged":{"TypeVar":{"Free":1}}}]
             }}}})
         });
         let kind = source
@@ -44,6 +54,7 @@ impl Intrinsics {
             .map(|decl| decl.def_id)
             .collect();
         let mut glue = None;
+        let mut result_glue = None;
         let mut products = BTreeMap::new();
         for entry in source.translated.trait_impls.iter().flatten() {
             if entry["src"] != "Builtin" {
@@ -59,6 +70,11 @@ impl Intrinsics {
                 let id = l::generated_destruct::check(source, entry)?;
                 if glue.replace(id).is_some() {
                     return Err("duplicate generated Option destructor".into());
+                }
+            } else if Some(self_type) == result_type.as_ref() {
+                let id = l::generated_destruct::check(source, entry)?;
+                if result_glue.replace(id).is_some() {
+                    return Err("duplicate generated Result destructor".into());
                 }
             } else if kind.is_some()
                 && entry["impl_trait"]["id"]
@@ -77,13 +93,15 @@ impl Intrinsics {
                 }
             }
         }
-        let panic_in_cleanup = if option.is_some() || !products.is_empty() {
+        let panic_in_cleanup = if option.is_some() || result_glue.is_some() || !products.is_empty()
+        {
             l::generated_destruct::panic_in_cleanup(source)?
         } else {
             None
         };
         Ok(Self {
             glue,
+            result_glue,
             products,
             panic_in_cleanup,
         })
@@ -200,7 +218,10 @@ impl Plan {
         storage: Option<&FunctionPlan>,
     ) -> Result<Self> {
         let mut plan = Self::default();
-        if records.option_declaration.is_some() || !records.option_drops.products.is_empty() {
+        if records.option_declaration.is_some()
+            || records.option_drops.result_glue.is_some()
+            || !records.option_drops.products.is_empty()
+        {
             let body_json = &raw["Structured"];
             let bound = body_json["bound_body_regions"].as_u64().unwrap_or(0);
             let locals = body
@@ -589,6 +610,21 @@ impl Witness<'_, '_> {
                 };
                 return Ok(self.moved_product(*dest, operand, Some(expected), original, None));
             }
+            l::Rvalue::Aggregate(l::Aggregate::Adt(result, Some(tag), None), fields)
+                if self.records.is_result(result)
+                    && result == written
+                    && let [operand] = fields.as_slice() =>
+            {
+                super::result_value::arm(*tag)?;
+                let payloads = self
+                    .records
+                    .result_payloads(result)?
+                    .ok_or("missing Result payloads")?;
+                let l::Type::Adt(expected) = payloads[*tag].get() else {
+                    return Ok(None);
+                };
+                return Ok(self.moved_product(*dest, operand, Some(expected), original, None));
+            }
             l::Rvalue::Aggregate(l::Aggregate::Adt(record, None, None), fields)
                 if record == written && record.builtin.is_none() =>
             {
@@ -650,6 +686,16 @@ impl Witness<'_, '_> {
             return Ok(Some(id));
         }
         if let (l::PlaceKind::Local(id), l::Type::Adt(adt)) = (&place.kind, place.ty.get())
+            && self.records.is_result(adt)
+            && self.local_type(*id, adt)
+        {
+            if self.borrowed.contains(id) {
+                return Err("Result cleanup requires an unborrowed local".into());
+            }
+            self.check_result_drop(adt, glue, kind)?;
+            return Ok(Some(*id));
+        }
+        if let (l::PlaceKind::Local(id), l::Type::Adt(adt)) = (&place.kind, place.ty.get())
             && self.records.is_wire(place.ty.get())
             && self.local_type(*id, adt)
             && self
@@ -660,6 +706,53 @@ impl Witness<'_, '_> {
             return Ok(Some(*id));
         }
         Ok(None)
+    }
+
+    fn check_result_drop(&self, result: &l::Adt, pointer: &Value, kind: &Value) -> Result<()> {
+        let source = self
+            .records
+            .result_drop_source
+            .ok_or("unwitnessed Result source")?;
+        let glue = self
+            .records
+            .option_drops
+            .result_glue
+            .ok_or("missing generated Result destructor")?;
+        let payloads = self
+            .records
+            .result_payloads(result)?
+            .ok_or("missing Result payloads")?;
+        for payload in &payloads {
+            let ty = payload.get();
+            let option = match ty {
+                l::Type::Adt(adt) if self.records.is_optional(adt) => {
+                    self.records.optional_payload(adt)?
+                }
+                _ => None,
+            };
+            let leaf = option.as_ref().map_or(ty, l::Untagged::get);
+            if matches!(
+                super::ty(leaf),
+                Ok(core_ir::Type::Unit | core_ir::Type::Bool | core_ir::Type::UInt(_))
+            ) {
+                continue;
+            }
+            if self.records.owned_text.is_string(leaf) {
+                self.records.owned_text.standard_destructor(source)?;
+            } else if let l::Type::Adt(product) = leaf {
+                super::wire_drop::Releases::check_closed_product(source, self.records, product)?;
+            } else {
+                return Err("Result drop requires allocation-only payloads".into());
+            }
+        }
+        super::wire_drop::check_pointer(
+            pointer,
+            kind,
+            "Conditional",
+            glue,
+            json!(result.generics["types"]),
+            self.bound,
+        )
     }
 
     fn check_owner_release(
