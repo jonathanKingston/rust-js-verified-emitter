@@ -336,10 +336,7 @@ fn lower_selected<'source>(
             wire_producers.insert(witness.declaration);
         }
     }
-    if !records.wire_records.is_empty() {
-        records.wire_callees = wire_views::callees(&declarations, &records);
-        records.wire_releases = crate::scalar_core::wire_drop::Releases::identify(source, &records);
-    }
+    let mut shared_inputs = BTreeSet::new();
     let mut order = vec![];
     for root in roots {
         let matches: Vec<_> = declarations
@@ -413,6 +410,13 @@ fn lower_selected<'source>(
             if matches!(signature.inputs.as_slice(), [input] if matches!(input.get(),
                 l::Type::Ref(_, inner, l::Mutability::Shared) if matches!(inner.get(),l::Type::Adt(adt) if adt.builtin.is_none())))
             {
+                if let Some(record) =
+                    external::shared_input::candidate(declaration, &signature, &records, bindings)?
+                {
+                    shared_inputs.insert(*id);
+                    records.wire_records.insert(record);
+                    continue;
+                }
                 projections.insert(
                     *id,
                     external::Projection::check(source, declaration, bindings)?,
@@ -458,13 +462,26 @@ fn lower_selected<'source>(
         if pending.is_some() {
             return Err("missing functional removal root".into());
         }
-        if projections.is_empty()
+        if shared_inputs.is_empty()
+            && projections.is_empty()
             && external.is_empty()
             && events.is_empty()
             && constructors.is_empty()
         {
             return Err("external ABI requires an exported witnessed mutable record root".into());
         }
+    }
+    if !records.wire_records.is_empty() {
+        records.wire_callees = wire_views::callees(&declarations, &records);
+        records.wire_releases = crate::scalar_core::wire_drop::Releases::identify(source, &records);
+    }
+    for id in &shared_inputs {
+        records
+            .wire_callees
+            .get(id)
+            .ok_or("unrecognized shared receiver")?
+            .as_ref()
+            .map_err(Clone::clone)?;
     }
     // A source plan may need ordinary checked helpers that its custom Core
     // bodies call directly. Their indices follow the selected public roots,
@@ -595,7 +612,8 @@ fn lower_selected<'source>(
     let mut checked_lookup = false;
     let mut mixed = BTreeMap::new();
     for &id in &order {
-        if constructors.contains_key(&id)
+        if shared_inputs.contains(&id)
+            || constructors.contains_key(&id)
             || projections.contains_key(&id)
             || external.contains_key(&id)
             || events.contains_key(&id)
@@ -743,7 +761,7 @@ fn lower_selected<'source>(
         }
         used_hosts.insert(id);
     }
-    let mut wire_users = BTreeSet::new();
+    let mut wire_users = shared_inputs.clone();
     let mut literal_panic_plans = BTreeMap::new();
     let mut array_lookups = BTreeMap::new();
     let mut pattern_locals = BTreeMap::new();
@@ -1389,7 +1407,8 @@ fn lower_selected<'source>(
         &mut capabilities,
         &mut targets,
     )?;
-    if !projections.is_empty()
+    if !shared_inputs.is_empty()
+        || !projections.is_empty()
         || !external.is_empty()
         || !events.is_empty()
         || !constructors.is_empty()
@@ -1462,6 +1481,9 @@ fn lower_selected<'source>(
         targets,
     };
     for id in &order {
+        if shared_inputs.contains(id) {
+            external::shared_input::wrap(&mut lowered, ids[id])?;
+        }
         if let Some(external::WritableRoot::Text(plan)) = external.get(id) {
             let entry = ids[id];
             lowered.functions[entry.0] = plan.lower(entry, &mut lowered)?;

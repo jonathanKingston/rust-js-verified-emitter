@@ -140,6 +140,7 @@ mod revised_todo_callbacks;
 pub(super) mod route;
 mod row_update;
 mod set_all;
+pub(super) mod shared_input;
 mod snapshot;
 mod standalone;
 pub(super) use projection::Projection;

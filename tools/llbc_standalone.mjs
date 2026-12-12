@@ -42,7 +42,7 @@ function emit(label, roots, { flags = external, llbc = input, refusal, names = r
   return { js, types };
 }
 
-const roots = ["new_model", "edit", "set_all", "clear_completed", "view", "snapshot"];
+const roots = ["new_model", "edit", "set_all", "clear_completed", "view", "snapshot", "restore"];
 const candidate = emit("live", roots);
 const repeated = emit("repeat", roots);
 for (const part of ["js", "types"])
@@ -113,6 +113,31 @@ for (const root of ["view", "snapshot"]) {
     return reads++ === 0 ? [] : [{ id: 1, done: false, title: {} }];
   } }), TypeError);
 }
+
+function replayRestore(restore, mode) {
+  const trace = [], fault = {};
+  let captures = 0, result, error;
+  const watch = value => new Proxy(value, { get(object, key) {
+    trace.push(key);
+    return object[key];
+  } });
+  const first = watch({ id: 1, completed: true, title: "  🦀  " });
+  const later = watch({ id: mode === "duplicate" ? 1 : 2, completed: false,
+    get title() { if (mode === "late" && captures > 1) throw fault; return "👾"; } });
+  const data = watch({ version: mode === "old" ? 0 : 1, next_id: 3, get tasks() {
+    if (++captures === 3 && mode === "short") return watch([]);
+    return watch([first, later]);
+  } });
+  try { result = restore(data); } catch (caught) { error = caught; }
+  if (mode === "late") assert.equal(error, fault);
+  else if (mode === "short") assert.equal(error?.message, "Rust panic");
+  else assert.equal(error, undefined);
+  first.title = "changed";
+  if (mode === "ok") assert.equal(result.tasks[0].title, "🦀");
+  return { result, trace };
+}
+for (const mode of ["ok", "old", "duplicate", "short", "late"])
+  assert.deepEqual(replayRestore(api.restore, mode), replayRestore(legacy.restore, mode));
 
 const edit = [legacy.edit, api.edit, single.replace];
 let histories = 0;
