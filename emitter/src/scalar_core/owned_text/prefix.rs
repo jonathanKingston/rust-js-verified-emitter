@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 mod lower;
 mod method;
+mod owners;
+pub(crate) use owners::Owners;
 mod plan;
 pub(crate) use plan::Plan;
 
@@ -25,7 +27,7 @@ pub(crate) enum Method {
 }
 #[derive(Debug)]
 pub(crate) struct Target {
-    method: Method,
+    pub(super) method: Method,
     string: l::Id,
     pattern: l::Id,
     implementation: l::Id,

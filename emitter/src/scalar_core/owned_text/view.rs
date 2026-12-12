@@ -1,4 +1,5 @@
 //! A short-lived shared String view with no escaping source loan.
+mod consumer;
 pub(crate) mod method;
 pub(crate) mod readonly_field;
 mod window;
@@ -335,6 +336,13 @@ impl Analyzer<'_, '_> {
                 carrier: view,
                 ..Default::default()
             });
+        }
+        if readonly.is_none()
+            && self.comparison.is_none()
+            && matches!(borrow.place.kind, l::PlaceKind::Local(_))
+            && self.single_consumer(statements, index + 2, owner, view, &call.dest)?
+        {
+            return Ok(());
         }
         self.check_window(statements, index + 2, owner, receiver, view, &call.dest)
     }

@@ -1619,6 +1619,7 @@ impl Lower<'_> {
                     return Err("copies of records are outside the admitted source subset".into());
                 }
                 if self.records.owned_text.is_string(p.ty.get())
+                    && !self.option_drops.strings.consumes(o)
                     && !self.vector_loans.private.transfers(o)
                 {
                     // The constructor can produce a return value. Source moves
@@ -2105,7 +2106,9 @@ impl Lower<'_> {
 
     fn consume_traversal_moves(&self, operands: &[l::Operand], env: &mut Env) -> Result<()> {
         for operand in operands {
-            if self.vector_loans.private.transfers(operand) {
+            if self.vector_loans.private.transfers(operand)
+                || self.option_drops.strings.consumes(operand)
+            {
                 let l::Operand::Move(l::Place {
                     kind: l::PlaceKind::Local(id),
                     ..
@@ -2196,6 +2199,14 @@ impl Lower<'_> {
                         .ok_or("private clone requires a live row loan")?;
                     self.write_place(&call.dest, value, result, env, out)?;
                     return Ok(());
+                }
+                if let Some(transfer) = self.option_drops.strings.transfer(s) {
+                    for source in &transfer.sources {
+                        env.remove(source).ok_or("missing String operand")?;
+                    }
+                    if transfer.destination.is_some_and(|id| env.contains_key(&id)) {
+                        return Err("String call requires a fresh destination".into());
+                    }
                 }
                 self.consume_enum_moves(&call.call.args, env)?;
                 if let Some(transfer) = self.option_call_moves.get(&std::ptr::from_ref(call)) {

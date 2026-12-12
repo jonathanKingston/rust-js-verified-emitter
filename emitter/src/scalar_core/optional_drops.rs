@@ -194,6 +194,7 @@ pub(super) fn check_cleanup_termination(
 #[derive(Default)]
 pub(crate) struct Plan {
     pub(crate) patterns: super::owned_text::prefix::Plan,
+    pub(super) strings: super::owned_text::prefix::Owners,
     calls: BTreeSet<*const l::CallStatement>,
     drops: BTreeSet<*const l::Statement>,
     host_text_targets: BTreeMap<*const l::CallStatement, l::Id>,
@@ -223,6 +224,8 @@ impl Plan {
             patterns: super::owned_text::prefix::Plan::build(body, raw, records)?,
             ..Self::default()
         };
+        plan.strings =
+            super::owned_text::prefix::Owners::build(body, raw, records, &plan.patterns)?;
         if records.option_declaration.is_some()
             || records.option_drops.result_glue.is_some()
             || !records.option_drops.products.is_empty()
@@ -311,11 +314,11 @@ impl Plan {
     }
 
     pub(crate) fn call_has_elidable_cleanup(&self, call: &l::CallStatement) -> bool {
-        self.calls.contains(&ptr::from_ref(call))
+        self.strings.call(call) || self.calls.contains(&ptr::from_ref(call))
     }
 
     pub(crate) fn is_elidable_drop(&self, statement: &l::Statement) -> bool {
-        self.drops.contains(&ptr::from_ref(statement))
+        self.strings.drop_site(statement) || self.drops.contains(&ptr::from_ref(statement))
     }
 
     fn walk<'a>(

@@ -61,6 +61,9 @@ impl Plan {
     pub(crate) fn locals(&self) -> BTreeSet<l::Id> {
         self.subjects.keys().copied().collect()
     }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.calls.is_empty()
+    }
     pub(crate) fn split(&self) -> bool {
         self.subjects.values().any(|s| s.split)
     }

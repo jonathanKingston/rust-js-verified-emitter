@@ -301,7 +301,9 @@ pub(super) fn lower(
     let mut moves = LocalMoves::new();
     for &id in &order {
         for &statement in &graph.nodes[id].actions {
-            if let l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id) =
+            if let Some(transfer) = lower.option_drops.strings.transfer(statement) {
+                moves.insert(ptr::from_ref(statement), transfer.clone());
+            } else if let l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id) =
                 statement.kind
                 && let Some(payload) = lower.option_drops.patterns.payload(id)
             {

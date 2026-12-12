@@ -11,6 +11,7 @@ pub(crate) mod view;
 #[derive(Default)]
 pub(crate) struct Intrinsics {
     string: Option<l::Id>,
+    string_glue: Option<l::Id>,
     from_str: BTreeMap<l::Id, Result<()>>,
     as_str: BTreeMap<l::Id, Result<()>>,
     str_methods: BTreeMap<l::Id, (view::method::Method, Result<()>)>,
@@ -178,6 +179,9 @@ impl Intrinsics {
             }
         }
         owned.patterns = prefix::identify(source, view.def_id, string, owned.view_unit);
+        if !owned.patterns.is_empty() {
+            owned.string_glue = owned.standard_destructor(source).ok();
+        }
         Ok(owned)
     }
 
