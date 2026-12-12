@@ -131,6 +131,8 @@ jobs:
             ${{ runner.temp }}/compiler-verification.log
             ${{ runner.temp }}/validation-timings.json
             ${{ runner.temp }}/certificate-timings.jsonl
+            target/browser-fixtures/todo-shared-llbc/revised-*/build.json
+            target/browser-fixtures/todo-shared-llbc/revised-*/chromium/*/result.json
             target/browser-fixtures/todo-shared-aeneas/run-*/proof/report.json
             target/browser-fixtures/todo-shared-aeneas/run-*/proof/*.stdout
             target/browser-fixtures/todo-shared-aeneas/run-*/proof/*.stderr

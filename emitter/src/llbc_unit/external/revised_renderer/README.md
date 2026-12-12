@@ -1,10 +1,9 @@
 # Live renderer integration
 
-This branch starts at `0f9ba45056f8642131a98522ce4ac20f3f08f9be` (#204).
-It compiles the unchanged revised renderer and dependencies for the live
-apply continuation. It does not select a new entry point in production.
-Use the entire branch, including the test separation in `818627f2` and
-the release checks in `53783e06`.
+The opt-in LLBC integration uses this renderer for both initial and later
+draws. The initial caller supplies an owned snapshot before publication.
+Each later callback borrows the current App. Production stays on its existing
+emitter. The isolated renderer tests below use a separate private fixture.
 
 ## Assemble inside `llbc_unit`
 
@@ -50,17 +49,13 @@ the release checks in `53783e06`.
    optional u32 observation of the original parent field. An assembly error
    restores the input function and capability lengths.
 
-4. The integrating branch owns the writer, handler reachability, initial
-   apply and live caller. At #204, `registration::lower` passes a shared
-   Core-owned parent into the initial observer. Its `RecordRef` cannot be
-   passed to this live signature. That transition requires the enclosing
-   storage contract. Do not register this function as an ordinary
-   `init.observe` helper. The test root supplies an external App, shares
-   it, captures the model and editing fields and calls the live renderer.
-   It exercises neither the owned-to-live transition nor registration
-   dispatch. It includes the original view as an ordinary dependency to
-   enroll layouts without a mount root. The live body uses the checked
-   external view and cursor schedule.
+4. `registration::lower` snapshots the constructor-owned state and uses
+   `ObserveOwnedState` to materialize a read-only view for the initial call.
+   The constructor keeps the owned state for listener installation and return.
+   Callbacks instead pass the original external object through the checked
+   wrapper. The isolated fixture captures the model and editing fields from
+   an external App and calls the renderer. Only the full two-root test
+   exercises the constructor transition and registered dispatch.
 
 ## Focused reproduction
 

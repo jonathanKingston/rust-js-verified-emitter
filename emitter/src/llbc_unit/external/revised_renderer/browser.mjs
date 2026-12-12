@@ -5,7 +5,7 @@ import {createServer} from "node:http";
 import {join,resolve} from "node:path";
 import {once} from "node:events";
 
-const [dist, modulePath, chrome, profile] = process.argv.slice(2).map(p => resolve(p));
+const [dist, modulePath, chrome, profile] = process.argv.slice(2,6).map(p => resolve(p));
 mkdirSync(profile);
 const files = new Map([
     ["/", '<!doctype html><meta charset=utf-8><div id=app></div><script type=module src="/page.mjs"></script>'],
@@ -25,7 +25,7 @@ const server = createServer((req,res) => {
 server.listen(0,"127.0.0.1");
 await once(server,"listening");
 try {
-    const child = spawn(chrome,["--headless","--disable-gpu","--no-first-run",
+    const child = spawn(chrome,[...(process.argv[6] === "--no-sandbox" ? ["--no-sandbox"] : []),"--headless","--disable-gpu","--no-first-run",
         "--disable-background-networking","--user-data-dir="+profile,"--dump-dom",
         "http://127.0.0.1:"+server.address().port+"/"],{timeout:30000});
     let html="",stderr="";

@@ -147,7 +147,8 @@ time (
     lean -DwarningAsError=true --root=proof -o "$staged/BrowserWire.olean" proof/BrowserWire.lean
     lean -DwarningAsError=true --root=proof -o "$staged/TodoSnapshot.olean" proof/TodoSnapshot.lean
     lean -DwarningAsError=true --root=proof -o "$staged/BrowserBoundary.olean" proof/BrowserBoundary.lean
-    lean -DwarningAsError=true --root=proof proof/CoreHostResult.lean
+    lean -DwarningAsError=true --root=proof -o "$staged/CoreHostResult.olean" proof/CoreHostResult.lean
+    lean -DwarningAsError=true --root=proof proof/CoreRenderer.lean
     lean -DwarningAsError=true --root=proof proof/CoreOrderedRemoval.lean
     lean -DwarningAsError=true --root=proof proof/LlbcOwnedRead.lean
     lean -DwarningAsError=true --root=proof proof/LlbcCallbackTargets.lean
@@ -156,7 +157,8 @@ time (
     lean -DwarningAsError=true --root=proof proof/LlbcCheckedSelection.lean
     lean -DwarningAsError=true --root=proof proof/CoreStringPatterns.lean
     lean -DwarningAsError=true --root=proof proof/LlbcPrivateAccumulator.lean
-    lean -DwarningAsError=true --root=proof proof/LlbcDelegatedSave.lean
+    lean -DwarningAsError=true --root=proof -o "$staged/LlbcDelegatedSave.olean" proof/LlbcDelegatedSave.lean
+    lean -DwarningAsError=true --root=proof proof/CoreInitialObservation.lean
     lean -DwarningAsError=true --root=proof proof/LlbcTextFold.lean
     lean -DwarningAsError=true --root=proof proof/LlbcCheckedWriter.lean
     lean -DwarningAsError=true --root=proof proof/CoreDetachedRecord.lean
@@ -424,7 +426,7 @@ time (
             --dest-file="$staged/todo-dom.llbc" -- --locked --workspace
     )
     LLBC_REVISED_TODO="$staged/todo-dom.llbc" LLBC_REVISED_TODO_HOSTS="$staged/dom-bindings.json" \
-        LLBC_REVISED_TODO_STORAGE_FIXTURE="$app/target/browser-fixtures/live-writer" \
+        RENDER_BUILD="$staged" LLBC_REVISED_TODO_STORAGE_FIXTURE="$app/target/browser-fixtures/live-writer" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
         --lib revised_todo_ -- --ignored
     LLBC_REVISED_TODO="$staged/todo-dom.llbc" LLBC_REVISED_TODO_HOSTS="$staged/dom-bindings.json" JSON_BUILD="$staged" \
@@ -881,6 +883,11 @@ JS
             actual_removal_at_a_live_cursor_binds_all_three_captures_and_both_cursor_paths \
             original_change_and_click_preserve_selector_priority_and_live_capture_order
     "$emitter" "$staged/todo-dom.llbc" "$staged/todo-dom.mjs" "$staged/dom-bindings.json"
+    node emitter/src/llbc_unit/external/revised_renderer/oracle.mjs \
+        "$staged" "$staged/render.mjs" "$staged/revised-renderer"
+    node tools/verify_revised_app.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$staged/todo-dom.llbc" "$staged/dom-bindings.json" "$staged" \
+        "${LLBC_REVISED_BROWSER_OUTPUT:-$staged/revised-app}" "$app/node_modules" "$staged/render.mjs"
     node tools/verify_revised_removal.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$staged/todo-dom.llbc" "$staged/dom-bindings.json" "$staged" \
         "$staged/revised-ordered-removal" "$app/node_modules/typescript/bin/tsc"

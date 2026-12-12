@@ -77,6 +77,12 @@ repeatable verification recipe, not a hermetic or bit-reproducible OS image.
 - Chromium TodoMVC editing, routing, reload/persistence recovery, single and bulk
   actions (including empty filtered views), later event-loop callbacks and DOM
   listener cleanup.
+- An opt-in LLBC build uses the current browser workspace extraction and both
+  public exports. Two fresh emissions must agree byte for byte and typecheck
+  against production. Chromium runs the unchanged page and compares all seven
+  private callbacks, nested dispatch, storage, DOM errors and listener cleanup.
+  A separate renderer check injects failures. The build manifest and Chromium
+  receipts are under `target/browser-fixtures/todo-shared-llbc/revised-*`.
 - A separate opt-in LLBC check builds the original browser TodoMVC from the
   Git revision in `tools/fixtures/original-todo-revision`. The same archived
   inputs feed both emitters. CI requires repeatable shared JavaScript and

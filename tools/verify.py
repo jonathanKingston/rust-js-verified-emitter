@@ -153,6 +153,54 @@ def verify_shared_todo_browser(chrome, no_sandbox, fixture, frontend="llbc"):
           f"against the existing emitter. CDP evidence at {evidence}", flush=True)
 
 
+@timed("revised LLBC TodoMVC browser")
+def verify_revised_todo_browser(chrome, no_sandbox, fixture):
+    fixture = fixture.resolve()
+    report = json.loads((fixture / "build.json").read_text())
+    files = report["files"]
+    required = {"dist/todo-dom.mjs", "dist/todo-dom.d.mts", "dist/todo-entry.mjs",
+                "dist/todo-app.mjs", "dist/dom-checked.mjs", "dist/dom-idl.mjs",
+                "browser/todo/test.html", "browser/todo/index.html", "abi/test.html",
+                "abi/checks.mjs", "abi/dom-checked.mjs", "abi/production.mjs", "abi/consumer.mts",
+                "isolated/render.mjs", "isolated/todo-dom.mjs"}
+    if (report.get("complete") is not True or report.get("frontend") != "llbc"
+            or not required <= files.keys()):
+        raise SystemExit(f"Incomplete revised LLBC TodoMVC build at {fixture}")
+    for name, expected in files.items():
+        path = (fixture / name).resolve()
+        if not path.is_relative_to(fixture) or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+            raise SystemExit(f"Revised browser fixture changed at {path}")
+    for ext in ("mjs", "d.mts"):
+        if not (files[f"dist/todo-dom.{ext}"] == files[f"repeat/todo-dom.{ext}"]
+                == files[f"abi/shared.{ext}"]):
+            raise SystemExit(f"Revised browser modules disagree for {ext}")
+    for name in ("browser/todo/test.html", "browser/todo/index.html", "tools/dom_listener_lifetime_checks.mjs"):
+        if (fixture / name).read_bytes() != (ROOT / name).read_bytes():
+            raise SystemExit(f"Revised application fixture changed at {name}")
+    print(f"Revised LLBC TodoMVC input {report['source']} bindings {report['bindings']} "
+          f"JS {files['dist/todo-dom.mjs']} declarations {files['dist/todo-dom.d.mts']}", flush=True)
+    evidence = fixture / "chromium"
+    flags = ["--no-sandbox"] if no_sandbox else []
+    with ThreadingHTTPServer(("127.0.0.1", 0), partial(QuietHandler, directory=fixture)) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            for path, expected, directory in [
+                    ("browser/todo/test.html", "TODO BROWSER PASS", "ordinary"),
+                    ("abi/test.html", "REVISED APP ABI PASS", "differential")]:
+                url = f"http://127.0.0.1:{server.server_port}/{path}"
+                subprocess.run(["node", ROOT / "tools/browser_completion.mjs", chrome, url,
+                                expected, "WAITING", evidence / directory, "--activate-page", *flags],
+                               check=True, timeout=45, stdout=subprocess.DEVNULL)
+        finally:
+            server.shutdown()
+            thread.join()
+    subprocess.run(["node", ROOT / "emitter/src/llbc_unit/external/revised_renderer/browser.mjs",
+                    fixture / "isolated", fixture / "isolated/render.mjs", chrome,
+                    evidence / "renderer", *flags], check=True, timeout=45)
+    print(f"Revised LLBC browser and callback comparison passed at {evidence}", flush=True)
+
+
 def run_llbc_source_stage(bundle, native_env, script, directory, extra=(), inputs=()):
     output = ROOT / directory
     report = output / "report.json"
@@ -679,7 +727,9 @@ def verify_all(args):
     shared_todo_runs = ROOT / "target/browser-fixtures/todo-shared-llbc"
     shared_todo_runs.mkdir(parents=True, exist_ok=True)
     shared_todo = Path(tempfile.mkdtemp(prefix="run-", dir=shared_todo_runs))
-    build_env = {**os.environ, "LLBC_TODO_SHARED_BROWSER_OUTPUT": str(shared_todo)}
+    revised_todo = Path(tempfile.mkdtemp(prefix="revised-", dir=shared_todo_runs))
+    build_env = {**os.environ, "LLBC_TODO_SHARED_BROWSER_OUTPUT": str(shared_todo),
+                 "LLBC_REVISED_BROWSER_OUTPUT": str(revised_todo)}
     if args.aeneas_todo:
         aeneas_runs = ROOT / "target/browser-fixtures/todo-shared-aeneas"
         aeneas_runs.mkdir(parents=True, exist_ok=True)
@@ -753,6 +803,7 @@ def verify_all(args):
         verify_records(bundle, native_env, temp)
         verify_browser(args.chrome, args.chrome_no_sandbox, temp / "profile")
         verify_shared_todo_browser(args.chrome, args.chrome_no_sandbox, shared_todo)
+        verify_revised_todo_browser(args.chrome, args.chrome_no_sandbox, revised_todo)
         if args.aeneas_todo:
             verify_shared_todo_browser(args.chrome, args.chrome_no_sandbox, aeneas_todo / "browser", "aeneas")
 
