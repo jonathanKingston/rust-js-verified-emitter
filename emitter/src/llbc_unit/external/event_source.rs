@@ -613,4 +613,4 @@ mod double_click_test;
 mod change_set_all_test;
 
 #[cfg(test)]
-mod replay_test;
+pub(super) mod replay_test;

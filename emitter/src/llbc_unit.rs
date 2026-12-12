@@ -1,5 +1,7 @@
 //! Closed LLBC dependency discovery; the legacy single-function CLI stays separate.
 pub(crate) mod aeneas_change_apply;
+#[cfg(test)]
+mod aeneas_ordered;
 pub(crate) mod aeneas_restore;
 mod external;
 #[cfg(test)]
@@ -136,6 +138,8 @@ pub(crate) fn lower_hosted_external(
         Some(ExternalSelection {
             exported,
             bindings: Some(bindings),
+            #[cfg(test)]
+            ordered: None,
         }),
         PrivateDependencies::default(),
     )
@@ -259,6 +263,8 @@ fn lower_configured<'source>(
         external_roots.map(|exported| ExternalSelection {
             exported,
             bindings: None,
+            #[cfg(test)]
+            ordered: None,
         }),
         private,
     )
@@ -267,6 +273,8 @@ fn lower_configured<'source>(
 struct ExternalSelection<'a> {
     exported: &'a BTreeSet<usize>,
     bindings: Option<&'a [u8]>,
+    #[cfg(test)]
+    ordered: Option<&'a aeneas_ordered::Schedule>,
 }
 
 fn lower_selected<'source>(
@@ -341,7 +349,15 @@ fn lower_selected<'source>(
     let mut events = BTreeMap::new();
     let mut constructors = BTreeMap::new();
     let mut registered = BTreeMap::new();
-    if let Some(ExternalSelection { exported, bindings }) = external_roots {
+    if let Some(ExternalSelection {
+        exported,
+        bindings,
+        #[cfg(test)]
+        ordered,
+    }) = external_roots
+    {
+        #[cfg(test)]
+        let mut pending = ordered;
         let table = bindings
             .map(serde_json::from_slice::<serde_json::Value>)
             .transpose()
@@ -387,9 +403,19 @@ fn lower_selected<'source>(
                     }
                 } else {
                     let witness = external::Removal::check(source, declaration, &records)?;
+                    #[cfg(test)]
+                    let witness = if let Some(checked) = pending.take() {
+                        checked.join(source, declaration, witness)?
+                    } else {
+                        witness
+                    };
                     external.insert(*id, witness);
                 }
             }
+        }
+        #[cfg(test)]
+        if pending.is_some() {
+            return Err("missing functional removal root".into());
         }
         if external.is_empty() && events.is_empty() && constructors.is_empty() {
             return Err("external ABI requires an exported witnessed mutable record root".into());

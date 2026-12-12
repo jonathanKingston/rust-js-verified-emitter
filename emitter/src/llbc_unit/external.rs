@@ -58,6 +58,8 @@ mod dispatch;
 mod edits;
 mod event_source;
 use crate::external_core::indexed_removal;
+#[cfg(test)]
+pub(super) use event_source::replay_test::emit as emit_replay;
 mod model_append;
 use crate::external_core::model_edit;
 mod owned_args;

@@ -8,7 +8,7 @@ use core_ir as c;
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
 
-fn emit(unit: &c::CompilationUnit, targets: &HostTargets) -> String {
+pub(in crate::llbc_unit) fn emit(unit: &c::CompilationUnit, targets: &HostTargets) -> String {
     let imports: Vec<_> = targets
         .imports
         .iter()
