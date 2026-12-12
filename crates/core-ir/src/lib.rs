@@ -307,8 +307,24 @@ pub enum Trap {
     Explicit,
 }
 
+/// Bitwise operations on two u32 values. Rust checked shifts trap at 32;
+/// the count is never masked to fit the machine instruction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WordOp {
+    And,
+    Or,
+    Xor,
+    Shl,
+    Shr,
+}
+
 #[derive(Debug, Clone)]
 pub enum Operation {
+    Word32 {
+        op: WordOp,
+        left: ValueId,
+        right: ValueId,
+    },
     EnumConstruct {
         layout: EnumId,
         discriminant: u32,
@@ -1240,6 +1256,11 @@ fn operation_type(
             expect(local, id, Type::Bool)?;
             Type::Bool
         }
+        Operation::Word32 { left, right, .. } => {
+            expect(local, left, Type::UInt(UInt::U32))?;
+            expect(local, right, Type::UInt(UInt::U32))?;
+            Type::UInt(UInt::U32)
+        }
         Operation::Binary {
             ty, left, right, ..
         } => {
@@ -1979,6 +2000,22 @@ fn evaluate(
             ty: target,
             value: (integer(&values[&value]) % target.modulus(profile)) as u64,
         },
+        Operation::Word32 { op, left, right } => {
+            // The validator establishes the width of both operands.
+            let a = integer(&values[&left]) as u32;
+            let b = integer(&values[&right]) as u32;
+            let word = match op {
+                WordOp::And => a & b,
+                WordOp::Or => a | b,
+                WordOp::Xor => a ^ b,
+                WordOp::Shl => a.checked_shl(b).ok_or(Trap::Overflow)?,
+                WordOp::Shr => a.checked_shr(b).ok_or(Trap::Overflow)?,
+            };
+            Value::UInt {
+                ty: UInt::U32,
+                value: u64::from(word),
+            }
+        }
         Operation::Binary {
             ty,
             op,

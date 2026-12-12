@@ -319,6 +319,8 @@ def verify_bit_ops(bundle, rust_env, temp):
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
          "tools/bit_ops_native.rs", "-o", native], env=rust_env)
     run(["node", "tools/bit_ops.mjs", native, output])
+    run(["node", "tools/verify_shared_words.mjs", ROOT / "target/emitter/debug",
+         temp / "bit_ops.llbc", native, output, temp / "shared-words"])
 
 
 @timed("wrapping and checked scalar methods")
@@ -359,6 +361,8 @@ def verify_generics(bundle, rust_env, temp):
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
          "tools/generics_native.rs", "-o", native], env=rust_env)
     run(["node", "tools/generics.mjs", native, output])
+    run(["node", "tools/verify_shared_generics.mjs", ROOT / "target/emitter/debug/scalar-unit-emit",
+         ROOT / "target/emitter/debug/scalar-unit-check", temp / "generics.llbc", native, output])
     for name, diagnostic in [
         ("generic_export", "generic_export::identity: public generic functions cannot be exported"),
         ("const_generic", "const_generic::head: const generics are outside the subset"),
@@ -600,6 +604,9 @@ def verify_todo(bundle, rust_env, temp):
          "tools/todo_native.rs", "-o", native], env=rust_env)
     llbc = extract_fixture("todo", bundle, rust_env, temp, ROOT / "src/todo.rs")
     json_llbc = extract_fixture("todo_json_fixture", bundle, rust_env, temp)
+    for source in (llbc, json_llbc):
+        run(["node", "tools/llbc_public_collections.mjs", ROOT / "target/emitter/debug/scalar-unit-emit",
+             source, ROOT / "dist/todo.mjs", native, ROOT / "node_modules/.bin/tsc"])
     # All currently supported local-output modes, plus the actual shipped module.
     # New output modes should extend this matrix when they land.
     modules = [("shipped", ROOT / "dist/todo.mjs")]
@@ -743,7 +750,9 @@ def verify_all(args):
     shared_todo_runs.mkdir(parents=True, exist_ok=True)
     shared_todo = Path(tempfile.mkdtemp(prefix="run-", dir=shared_todo_runs))
     revised_todo = Path(tempfile.mkdtemp(prefix="revised-", dir=shared_todo_runs))
+    retirement = Path(tempfile.mkdtemp(prefix="retirement-", dir=ROOT / "target"))
     build_env = {**os.environ, "LLBC_TODO_SHARED_BROWSER_OUTPUT": str(shared_todo),
+                 "LLBC_RETIREMENT_INPUTS": str(retirement),
                  "LLBC_REVISED_BROWSER_OUTPUT": str(revised_todo)}
     if args.aeneas_todo:
         aeneas_runs = ROOT / "target/browser-fixtures/todo-shared-aeneas"
@@ -818,6 +827,9 @@ def verify_all(args):
             with (call_fixtures / f"calls-{case}.mjs").open("w") as output:
                 run(["cargo", "run", "--quiet", "--locked", "--manifest-path", "crates/backend-js/Cargo.toml", "--target-dir", ROOT / "target/lint", "--example", "call-fixtures", "--", case], stdout=output)
         verify_records(bundle, native_env, temp)
+        # Reuse the same LLBC files, native references and runtime already checked above.
+        run(["node", "tools/verify_retirement.mjs", temp, retirement,
+             ROOT / "target/emitter/debug", ROOT / "node_modules/typescript/bin/tsc"])
         verify_browser(args.chrome, args.chrome_no_sandbox, temp / "profile")
         verify_shared_todo_browser(args.chrome, args.chrome_no_sandbox, shared_todo)
         verify_revised_todo_browser(args.chrome, args.chrome_no_sandbox, revised_todo)

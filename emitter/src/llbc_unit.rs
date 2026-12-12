@@ -422,7 +422,13 @@ fn lower_selected<'source>(
                         return Err("duplicate external dispatch root".into());
                     }
                 } else {
-                    let witness = external::Removal::check(source, declaration, &records)?;
+                    let witness = external::WritableRoot::check(
+                        source,
+                        declaration,
+                        &records,
+                        &signature,
+                        bindings,
+                    )?;
                     #[cfg(test)]
                     let witness = if let Some(checked) = pending.take() {
                         checked.join(source, declaration, witness)?
@@ -454,7 +460,7 @@ fn lower_selected<'source>(
         .iter()
         .copied()
         .chain(events.values().flat_map(|event| event.callees()))
-        .chain(external.values().flat_map(external::Removal::callees))
+        .chain(external.values().flat_map(external::WritableRoot::callees))
         .chain(constructors.values().flat_map(registration::callees))
         .chain(registered.values().flat_map(external::Registered::callees))
     {
@@ -1009,16 +1015,12 @@ fn lower_selected<'source>(
             continue;
         }
         if let Some(witness) = external.get(id) {
-            let [input] = signature.inputs.as_slice() else {
-                return Err("external ABI root signature lost its exact argument".into());
-            };
-            let l::Type::Ref(_, inner, l::Mutability::Mut) = input.get() else {
-                return Err("external ABI root signature lost its mutable record".into());
-            };
-            if !matches!(inner.get(), l::Type::Adt(adt) if adt.id == witness.record()) {
-                return Err("external ABI root signature changed nominal identity".into());
-            }
-            collect_type(inner.get(), &types, &mut records, &mut pending)?;
+            collect_type(
+                witness.receiver(&signature)?,
+                &types,
+                &mut records,
+                &mut pending,
+            )?;
             continue;
         }
         for t in signature
@@ -1251,14 +1253,7 @@ fn lower_selected<'source>(
                 ));
             }
             if let Some(witness) = external.get(id) {
-                return Ok((
-                    *id,
-                    CallSignature {
-                        function: ids[id],
-                        parameters: vec![external::root_type(witness, &records)?],
-                        result: c::Type::Unit,
-                    },
-                ));
+                return Ok((*id, external::signature(witness, ids[id], &records)?));
             }
             let declaration = declarations.get(id).ok_or("unknown LLBC callee")?;
             let signature: l::Signature =

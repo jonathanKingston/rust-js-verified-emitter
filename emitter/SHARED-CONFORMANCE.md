@@ -4,11 +4,39 @@ Production continues to use the existing emitter. Shared paths are opt-in.
 Workload success, complete admission/boundary conformance, Python-tooling removal,
 and general formal preservation are separate milestones.
 
+The [shared LLBC compatibility inventory](../tools/retirement.json) records
+whole modules and individually selected exports for 18 existing positive
+fixtures. Its [driver](../tools/verify_retirement.mjs) requires the production
+export list, a matching JS and TypeScript interface on each admitted selection,
+and an exact, ordinary failure with no artifacts for each documented gap.
+The five additional negative fixtures must stay rejected. Keep those separate
+from supported programs awaiting implementation. Move an item to the emit
+group with its semantic checks. A successful import alone establishes no
+behavioral equivalence. The full gate saves hashes and diagnostics in
+`target/retirement-*/report.json`.
+
+The current selections yield 49 of 148 individual interfaces and seven of 18
+whole modules. These counts measure emission and declaration compatibility.
+The standalone live Todo checks use separate external authority and stay out
+of the ordinary root count.
+
+* [Unsigned word operations](../tools/verify_shared_words.mjs) cover twelve
+  exports, including checked multiply, division, remainder and shifts. The
+  [integer lemmas](../proof/LlbcWords.lean) assume the stated rounding
+  properties. Signed and wrapping operations still need their own semantics.
+* [Generic calls](../tools/verify_shared_generics.mjs) cover twelve exports
+  together, including bounded specialization, local trait dispatch and private
+  immutable receivers. The [source equations](../proof/SharedGenerics.lean)
+  assume silent repeated reads. Signed roots and the full module still fail.
+* [Live record updates](LLBC-PUBLIC-COLLECTIONS.md) exercise two conditional
+  updates under explicit external admission. Standalone dispatch, edits and
+  readonly snapshots remain separate gaps.
+
 | Workload | Observed status | Next actual blocker / acceptance |
 | --- | --- | --- |
 | Unchanged `src/scanner.rs`, LLBC/Core/Oxc | Compiles; separate 300-case and 4,247-history cohorts pass, including native/Core/legacy/JS comparisons, TS and one fresh browser document | The observed changing-own-length gap is fixed by conservative dominating-bound reuse; eight Node/browser controls and a separate fresh 4,247-history cohort pass. Complete combined gate/publication remain required, with broader boundary/edge coverage still distinct. |
 | Same scanner, Aeneas/Core/Oxc | The unchanged scanner exports and lowers through Core/Oxc on its explicit 64-bit source target. Its source and byte certificate checked in one cohort. A separate runtime cohort passed all 4,247 histories, 6,526 Core transitions, eight getter cases, strict TypeScript and Chromium. | Run the combined source, provenance, behavior and browser gates on the integration tree before merging. The Rust-to-extraction and Core-to-JavaScript proof bridges remain open. |
-| Unchanged `src/todo.rs`, LLBC/Core/Oxc | Exact retained source artifact probed; all eight roots strictly refuse | Aggregate/new_model first needs `Vec::<Task>::new` at line90. Other first refusals involve mutable Model/Vec and string/field borrows. Prepared flat private record storage does not cover these. |
+| Unchanged `src/todo.rs`, LLBC/Core/Oxc | The plain shared CLI emits `new_model`. Seven other individual roots and the whole eight-export module still refuse. | Plain public reference admission and storage operations remain open. Track external-view tests separately. |
 | Original browser TodoMVC, LLBC/Core/Oxc | The three original Rust exports compile together from the revision in [the fixture pin](../tools/fixtures/original-todo-revision). The [pinned gate](../CI.md) compares freshly emitted output with the existing emitter in Chromium and checks the declarations. | The revised production app remains on its separate existing path. |
 | Revised browser TodoMVC, LLBC/Core/Oxc | The [two-export fixture](../tools/verify_revised_app.mjs) compiles unchanged mount and unmount with seven private callback targets. It checks repeat JS and declarations, strict TypeScript, the real browser replay, the renderer and seven [callback histories](../tools/revised-app/checks.mjs) against production. | The registered constructor observes a fresh read-only snapshot before publication. Callbacks retain the mutable App identity. The normalized Lean models assume validated source schedules and codecs. Full translation preservation and performance review are open. |
 | Revised browser TodoMVC, Aeneas/Core/Oxc | The [private integration check](../tools/verify_aeneas_revised_source.mjs) regenerates both roots, seven named handlers and the JSON loops. Kernel-checked application roles and teardown drive assembly alongside the original Charon closure. Repeat builds and the separate LLBC build must match byte for byte. The full gate checks strict TypeScript and both revised Chromium histories. | Charon remains necessary for live storage, helper bodies, failing effects and host authority. Standard-library and DOM imports remain assumptions. The private test driver does not expand ordinary Aeneas admission or prove general translation preservation. |

@@ -69,6 +69,7 @@ pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<Compilat
         ),
         "llbc" => {
             let (source, profile) = checked_llbc(input, &manifest)?;
+            let source = crate::llbc_specialization::prepare(source, input, &manifest.roots)?;
             (
                 llbc_unit::lower_unit(&source, &manifest.roots, profile)?,
                 profile,

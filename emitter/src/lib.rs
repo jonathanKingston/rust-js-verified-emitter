@@ -27,6 +27,7 @@ pub mod option_bindings;
 pub mod scalar_core;
 
 mod external_core;
+mod llbc_specialization;
 mod llbc_unit;
 mod wire_targets;
 
