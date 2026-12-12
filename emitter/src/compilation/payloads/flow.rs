@@ -192,6 +192,14 @@ impl Builder<'_, '_> {
                         p.push(Step::Deref);
                         v.ty = Ty::Owned(t);
                     }
+                    Proj::Field(Some(k), 0) if matches!(v.ty.core(), Type::Result(_)) => {
+                        p.push(Step::Arm(*k));
+                        v = *b
+                            .env
+                            .values
+                            .get(&p)
+                            .ok_or("Result projection outside selected arm")?;
+                    }
                     Proj::Field(variant, i) => {
                         let Type::Record(id) = v.ty.owned()? else {
                             return Err("expected product for payload field".into());
@@ -294,6 +302,45 @@ impl Builder<'_, '_> {
         args: &[Arg],
     ) -> Result<ValueRef> {
         let ty = self.ctx.adt(a, 0)?;
+        if let Type::Result(layout) = ty {
+            let [arg] = args else {
+                return Err("Result constructor requires one field".into());
+            };
+            let arm = match k {
+                Some(0) => c::ResultArm::Ok,
+                Some(1) => c::ResultArm::Err,
+                _ => return Err("invalid Result tag".into()),
+            };
+            let v = self.operand(b, arg)?;
+            let payload = match v.ty.owned()? {
+                Type::Result(inner) => {
+                    let (function, record) = self.ctx.packed(inner)?;
+                    if layout.payload(arm) != Type::Record(record) {
+                        return Err("mismatched nested Result".into());
+                    }
+                    self.push(
+                        b,
+                        Op::Call {
+                            function,
+                            arguments: vec![v.id],
+                        },
+                    )
+                }
+                t if t == layout.payload(arm) => v.id,
+                _ => return Err("Result payload type mismatch".into()),
+            };
+            return Ok(ValueRef {
+                id: self.push(
+                    b,
+                    Op::Result {
+                        layout,
+                        arm,
+                        payload,
+                    },
+                ),
+                ty: Ty::Owned(ty),
+            });
+        }
         if ty == Type::Unit && k.is_none() && args.is_empty() {
             return Ok(ValueRef {
                 id: self.push(b, Op::Literal(c::Value::Unit)),
@@ -556,6 +603,27 @@ impl Builder<'_, '_> {
                 let (path, v) = self.read(b, p)?;
                 if b.env.moved.iter().any(|old| old.starts_with(&path)) {
                     return Err("match after partial payload move".into());
+                }
+                if let Type::Result(layout) = v.ty.core() {
+                    let arms = arms(sw, p, 2)?;
+                    let mut success = path.clone();
+                    success.push(Step::Arm(0));
+                    let mut failure = path;
+                    failure.push(Step::Arm(1));
+                    let (ok, y) = self.edge(
+                        b,
+                        Some((success, Ty::Owned(layout.payload(c::ResultArm::Ok)))),
+                    )?;
+                    let (err, n) = self.edge(
+                        b,
+                        Some((failure, Ty::Owned(layout.payload(c::ResultArm::Err)))),
+                    )?;
+                    self.blocks[b.index.0].terminator = End::MatchResult {
+                        result: v.id,
+                        ok,
+                        err,
+                    };
+                    return Ok(vec![(arms[0], y), (arms[1], n)]);
                 }
                 let Type::Record(record) = v.ty.owned()? else {
                     return Err("expected payload enum".into());

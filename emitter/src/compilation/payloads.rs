@@ -1,7 +1,10 @@
 //! Explicit, host-free LLBC value subset. The normal scalar, hosted and legacy
 //! paths do not call this entry. No fallback after a failed admission.
-mod boundary;
+mod conversion;
 mod flow;
+mod results;
+use results::Work;
+mod boundary;
 mod schema;
 use super::{checked_llbc, checked_manifest};
 use crate::{llbc as l, scalar_core};
@@ -26,7 +29,9 @@ struct Context<'s> {
     sums: BTreeMap<c::RecordId, Sum>,
     nominal: BTreeMap<usize, c::RecordId>,
     tuples: Vec<c::RecordId>,
-    queue: Vec<usize>,
+    queue: Vec<Work>,
+    conversions: BTreeSet<usize>,
+    result: Option<&'s l::TypeDeclaration>,
 }
 
 fn empty_params() -> Value {
@@ -86,6 +91,7 @@ pub fn compile(input: &[u8], manifest: &[u8]) -> Result<Unit> {
     }
     // This subset cannot discard user cleanup. Refuse any local trait
     // implementation until its precise role has been discharged.
+    let mut conversions = BTreeSet::new();
     for entry in t
         .trait_impls
         .as_ref()
@@ -94,10 +100,12 @@ pub fn compile(input: &[u8], manifest: &[u8]) -> Result<Unit> {
         .filter(|d| !d.is_null())
     {
         if entry["item_meta"]["is_local"] != false {
-            return Err("payload refuses unclassified trait implementation or drop".into());
+            conversions.insert(conversion::local(&source, entry)?);
         }
     }
     let mut ctx = Context {
+        conversions,
+        result: l::result_schema::identify(&source)?,
         source: &source,
         records: vec![],
         sums: BTreeMap::new(),
@@ -121,10 +129,24 @@ pub fn compile(input: &[u8], manifest: &[u8]) -> Result<Unit> {
         ctx.register(d.def_id)?;
     }
     let mut functions = vec![];
-    while let Some(&id) = ctx.queue.get(functions.len()) {
-        let decl = ctx.function(id)?;
-        let function =
-            flow::lower(&mut ctx, decl).map_err(|e| format!("payload function {id}: {e}"))?;
+    while let Some(&work) = ctx.queue.get(functions.len()) {
+        let function = match work {
+            Work::Source(id) => {
+                let decl = ctx.function(id)?;
+                let f = flow::lower(&mut ctx, decl)
+                    .map_err(|e| format!("payload function {id}: {e}"))?;
+                if manifest
+                    .exports
+                    .iter()
+                    .any(|e| e.function == functions.len())
+                    && let Type::Result(layout) = f.result
+                {
+                    ctx.packed(layout)?;
+                }
+                f
+            }
+            Work::Pack(layout, id) => results::pack(layout, id)?,
+        };
         functions.push(function);
     }
     let mut exports = vec![];
@@ -135,7 +157,7 @@ pub fn compile(input: &[u8], manifest: &[u8]) -> Result<Unit> {
         backend_js::validate_export_name(&e.name).map_err(|e| e.to_string())?;
         exports.push(c::Export {
             name: e.name,
-            function: c::FunctionId(e.function),
+            function: results::export(&mut functions, &mut ctx, e.function)?,
         });
     }
     let core = c::CompilationUnit::validate_with_records(
@@ -165,18 +187,20 @@ impl<'s> Context<'s> {
     }
 
     fn register(&mut self, id: usize) -> Result<c::FunctionId> {
-        if let Some(i) = self.queue.iter().position(|d| *d == id) {
+        if let Some(i) = self.queue.iter().position(|d| *d == Work::Source(id)) {
             return Ok(c::FunctionId(i));
         }
         if self.queue.len() >= 128 {
             return Err("payload function budget".into());
         }
-        self.queue.push(id);
+        self.queue.push(Work::Source(id));
         Ok(c::FunctionId(self.queue.len() - 1))
     }
 
     fn signature(&mut self, d: &l::Declaration) -> Result<(Vec<Ty>, Ty)> {
-        local_name(self.source, &d.item_meta)?;
+        if !self.conversions.contains(&d.def_id) {
+            local_name(self.source, &d.item_meta)?;
+        }
         let sig: l::Signature =
             serde_json::from_value(d.signature.clone()).map_err(|e| e.to_string())?;
         let mut params = empty_params();
@@ -194,7 +218,7 @@ impl<'s> Context<'s> {
         if sig.is_variadic
             || sig.is_unsafe != false
             || sig.abi != "Rust"
-            || d.src != "Normal"
+            || (d.src != "Normal" && !self.conversions.contains(&d.def_id))
             || serde_json::to_value(&d.generics).ok() != Some(params)
             || !matches!(result, Ty::Owned(_))
         {

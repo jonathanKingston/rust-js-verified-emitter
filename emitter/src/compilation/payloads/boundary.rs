@@ -49,6 +49,17 @@ impl Unit {
         for (i, r) in self.core.records().iter().enumerate() {
             let id = c::RecordId(i);
             let text = match self.sums.get(&id) {
+                Some(Sum::Result) => r
+                    .fields
+                    .iter()
+                    .map(|f| {
+                        let Type::Option(payload) = f.ty else {
+                            return Err("invalid Result slot".into());
+                        };
+                        Ok(format!("{{ {}: {} }}", f.name, self.text(payload.ty())?))
+                    })
+                    .collect::<Result<Vec<_>>>()?
+                    .join(" | "),
                 Some(Sum::Tagged) => r
                     .fields
                     .iter()
@@ -153,6 +164,7 @@ impl Unit {
                     let mut data = self.encode(v)?;
                     match sum {
                         Sum::Tagged => data["$tag"] = json!(f.name),
+                        Sum::Result => data = json!({(f.name.clone()):data}),
                     }
                     data
                 } else {

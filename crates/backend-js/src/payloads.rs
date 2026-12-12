@@ -8,6 +8,7 @@ use js_tooling::Typeof;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sum {
     Tagged,
+    Result,
 }
 
 type Result<T> = std::result::Result<T, LoweringError>;
@@ -65,6 +66,9 @@ impl Codecs<'_> {
             ))),
             Type::Bool => body.push(Stmt::check_bool(v)),
             Type::Record(id) => {
+                if self.sums.get(&id) == Some(&Sum::Result) {
+                    return Err(REFUSE);
+                }
                 let data = m.symbol("owned")?;
                 body.push(Stmt::constant(
                     &data,
@@ -127,6 +131,7 @@ impl Codecs<'_> {
                 }
                 body.push(check(Expr::boolean(false)));
             }
+            Some(Sum::Result) => return Err(REFUSE),
             None => {
                 let fields = self.fields(m, &mut body, &v, id, false)?;
                 body.push(Stmt::return_(fields));
@@ -172,6 +177,9 @@ impl Codecs<'_> {
                 ));
                 let value = Expr::schema_field_read(&slot, &field);
                 let object = match (sum, f.ty) {
+                    (Sum::Result, Type::Option(payload)) => {
+                        Expr::object(vec![(f.name.clone(), self.output(payload.ty(), value)?)])?
+                    }
                     (Sum::Tagged, Type::Option(OptionPayload::Record(payload))) => {
                         self.object(payload, value, Some(&f.name))?
                     }
@@ -215,7 +223,9 @@ pub fn lower(unit: &CompilationUnit, sums: &BTreeMap<RecordId, Sum>) -> Result<G
     };
     let entries = symbols(unit.functions().len(), "kernel")?;
     for i in 0..unit.records().len() {
-        decls.push(codecs.decode(&mut m, RecordId(i))?);
+        if sums.get(&RecordId(i)) != Some(&Sum::Result) {
+            decls.push(codecs.decode(&mut m, RecordId(i))?);
+        }
         decls.push(codecs.encode(&mut m, RecordId(i))?);
     }
     let hosts = host_imports::Targets {

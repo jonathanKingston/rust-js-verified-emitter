@@ -23,7 +23,7 @@ impl Context<'_> {
         self.value(t, 0).map(Ty::Owned)
     }
 
-    fn value(&mut self, t: &l::Type, depth: usize) -> Result<Type> {
+    pub(super) fn value(&mut self, t: &l::Type, depth: usize) -> Result<Type> {
         match t {
             l::Type::Adt(a) => self.adt(a, depth),
             l::Type::Scalar(l::Scalar::Bool) => Ok(Type::Bool),
@@ -70,6 +70,9 @@ impl Context<'_> {
             .and_then(Option::as_ref)
             .ok_or("unknown payload identity")?;
         let actual = serde_json::to_value(&a.generics).map_err(|e| e.to_string())?;
+        if self.result.is_some_and(|r| r.def_id == a.id) {
+            return Ok(Type::Result(self.result_type(a, depth)?));
+        }
         if a.builtin.as_deref() == Some("Tuple") {
             let items = actual["types"]
                 .as_array()
