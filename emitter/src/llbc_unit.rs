@@ -241,10 +241,11 @@ fn select_storage_scope(
     records: &mut RecordContext<'_>,
     id: l::Id,
     wire_users: &BTreeSet<l::Id>,
+    wire_writers: &BTreeSet<l::Id>,
 ) -> Result<()> {
     let plan = records.storage_plans.get(&id);
     records.wire_scope = wire_users.contains(&id);
-    records.wire_writer = records.wire_scope && records.wire_writers.contains(&id);
+    records.wire_writer = records.wire_scope && wire_writers.contains(&id);
     records.owned_traversal = plan.and_then(|p| p.owned_traversal);
     records.owned_reader = plan.is_some_and(|p| p.owned_reader);
     if records.wire_scope && (records.owned_traversal.is_some() || records.owned_reader) {
@@ -338,6 +339,7 @@ fn lower_selected<'source>(
         }
     }
     let mut shared_inputs = BTreeSet::new();
+    let mut wire_writers = BTreeSet::new();
     let mut text_inputs = BTreeSet::new();
     let mut order = vec![];
     for root in roots {
@@ -420,7 +422,7 @@ fn lower_selected<'source>(
                     external::shared_input::candidate(declaration, &signature, &records, bindings)?
                 {
                     if records.owned_text.is_string(signature.output.get()) {
-                        records.wire_writers.insert(*id);
+                        wire_writers.insert(*id);
                     }
                     shared_inputs.insert(*id);
                     records.wire_records.insert(record);
@@ -744,7 +746,7 @@ fn lower_selected<'source>(
         || !private_dependencies.is_empty()
         || hosted_results
         || !text_inputs.is_empty()
-        || !records.wire_writers.is_empty()
+        || !wire_writers.is_empty()
     {
         records.text_callees = crate::scalar_core::text_calls::identify(source);
     }
@@ -841,9 +843,9 @@ fn lower_selected<'source>(
         if calls_wire_producer(&body.body, &wire_producers) {
             wire_users.insert(declaration.def_id);
         }
-        select_storage_scope(&mut records, declaration.def_id, &wire_users)?;
+        select_storage_scope(&mut records, declaration.def_id, &wire_users, &wire_writers)?;
         if shared_inputs.contains(&declaration.def_id) {
-            crate::llbc_storage_plan::check_guarded(
+            crate::llbc_storage_plan::owned_traversal::check_guarded(
                 source,
                 &declarations,
                 declaration,
@@ -1052,7 +1054,7 @@ fn lower_selected<'source>(
     }
     let mut pending = vec![];
     for id in &order {
-        select_storage_scope(&mut records, *id, &wire_users)?;
+        select_storage_scope(&mut records, *id, &wire_users, &wire_writers)?;
         let declaration = declarations[id];
         let signature: l::Signature =
             serde_json::from_value(declaration.signature.clone()).map_err(|e| e.to_string())?;
@@ -1318,7 +1320,7 @@ fn lower_selected<'source>(
     let calls = order
         .iter()
         .map(|id| {
-            select_storage_scope(&mut records, *id, &wire_users)?;
+            select_storage_scope(&mut records, *id, &wire_users, &wire_writers)?;
             if let Some(event) = events.get(id) {
                 return Ok((
                     *id,
@@ -1447,7 +1449,7 @@ fn lower_selected<'source>(
     let functions = order
         .iter()
         .map(|id| {
-            select_storage_scope(&mut records, *id, &wire_users)?;
+            select_storage_scope(&mut records, *id, &wire_users, &wire_writers)?;
             if events.contains_key(id)
                 || constructors.contains_key(id)
                 || matches!(external.get(id), Some(external::WritableRoot::Text(_)))

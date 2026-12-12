@@ -95,8 +95,7 @@ pub(crate) struct RecordContext<'source> {
     pub result_drop_source: Option<&'source l::Source>,
     pub option_drops: optional_drops::Intrinsics,
     pub wire_scope: bool,
-    /// Public guarded wire roots returning an owned string.
-    pub wire_writers: BTreeSet<l::Id>,
+    /// Selected public guarded wire root returning an owned string.
     pub wire_writer: bool,
     /// Private shared parameter for the current owned traversal only.
     pub owned_traversal: Option<l::Id>,
