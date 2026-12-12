@@ -69,3 +69,78 @@ fn signed_order_and_ieee_comparisons_use_values_instead_of_bits() {
         }
     }
 }
+
+#[test]
+fn checked_i32_preserves_trap_causes_and_refuses_wrong_widths() {
+    use Arithmetic::*;
+    let (left, right) = (ValueId(0), ValueId(1));
+    let signed = Type::I32;
+    let binary = |op| Operation::Numeric(Numeric::CheckedI32 { op, left, right });
+    for profile in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        for (op, a, b, expected) in [
+            (Add, i32::MAX, 1, Err(Trap::Overflow)),
+            (Sub, i32::MIN, 1, Err(Trap::Overflow)),
+            (Sub, 0, i32::MIN, Err(Trap::Overflow)),
+            (Mul, i32::MAX, i32::MAX, Err(Trap::Overflow)),
+            (Mul, -65536, 32768, Ok(i32::MIN)),
+            (Mul, 65536, 32768, Err(Trap::Overflow)),
+            (Div, i32::MIN, -1, Err(Trap::Overflow)),
+            (Rem, i32::MIN, -1, Err(Trap::Overflow)),
+            (Div, i32::MIN, 0, Err(Trap::DivisionByZero)),
+            (Rem, i32::MIN, 0, Err(Trap::DivisionByZero)),
+            (Rem, -7, 3, Ok(-1)),
+            (Div, -7, 3, Ok(-2)),
+        ] {
+            let f = expr(&[signed, signed], signed, binary(op))
+                .validate(profile)
+                .unwrap();
+            assert_eq!(
+                f.execute(&[Value::I32(a), Value::I32(b)]),
+                expected.map(Value::I32).map_err(ExecutionError::Trap)
+            );
+            for ty in [
+                Type::UInt(UInt::U32),
+                Type::UInt(UInt::Usize),
+                Type::F64,
+                Type::Bool,
+            ] {
+                assert!(matches!(
+                    expr(&[signed, ty], signed, binary(op)).validate(profile),
+                    Err(ValidationError::TypeMismatch { .. })
+                ));
+            }
+        }
+        for (source, target) in [
+            (Type::UInt(UInt::Usize), signed),
+            (signed, Type::UInt(UInt::U8)),
+            (signed, Type::Bool),
+        ] {
+            let cast = Operation::Numeric(Numeric::Cast {
+                value: left,
+                target,
+            });
+            assert!(matches!(
+                expr(&[source], target, cast).validate(profile),
+                Err(ValidationError::InvalidCast)
+            ));
+        }
+        let shift = Operation::Numeric(Numeric::SignedWord {
+            op: WordOp::Shr,
+            left,
+            right,
+        });
+        let f = expr(&[signed, signed], signed, shift)
+            .validate(profile)
+            .unwrap();
+        for n in [-1, 32, i32::MIN] {
+            assert_eq!(
+                f.execute(&[Value::I32(-10), Value::I32(n)]),
+                Err(ExecutionError::Trap(Trap::Overflow))
+            );
+        }
+        assert_eq!(
+            f.execute(&[Value::I32(-10), Value::I32(31)]),
+            Ok(Value::I32(-1))
+        );
+    }
+}

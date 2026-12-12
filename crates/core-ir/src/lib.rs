@@ -2,6 +2,8 @@
 //! Closed units add typed calls, nominal values and explicit ordered record storage.
 #![doc = include_str!("../README.md")]
 
+mod numeric;
+pub use numeric::Numeric;
 mod result_value;
 pub use result_value::{ResultArm, ResultPayload, ResultType};
 
@@ -328,6 +330,7 @@ pub enum WordOp {
 
 #[derive(Debug, Clone)]
 pub enum Operation {
+    Numeric(Numeric),
     Word32 {
         op: WordOp,
         left: ValueId,
@@ -1264,6 +1267,7 @@ fn operation_type(
             expect(local, id, Type::Bool)?;
             Type::Bool
         }
+        Operation::Numeric(op) => op.validate(local)?,
         Operation::Word32 { left, right, .. } => {
             expect(local, left, Type::UInt(UInt::U32))?;
             expect(local, right, Type::UInt(UInt::U32))?;
@@ -2023,6 +2027,7 @@ fn evaluate(
             ty: target,
             value: (integer(&values[&value]) % target.modulus(profile)) as u64,
         },
+        Operation::Numeric(op) => op.evaluate(values)?,
         Operation::Word32 { op, left, right } => {
             // The validator establishes the width of both operands.
             let a = integer(&values[&left]) as u32;
