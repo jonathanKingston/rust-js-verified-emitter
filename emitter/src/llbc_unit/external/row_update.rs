@@ -1,5 +1,5 @@
 //! Checked target scheduling for a live readonly row consumed by DOM hosts.
-use super::render::revised::Abi;
+use super::revised_renderer::Abi;
 use super::{Effects, RO, U32, call, edge, host, instruction, params, text};
 use crate::scalar_core::render_header::{row::Producers, tail::Tail};
 use core_ir as c;
