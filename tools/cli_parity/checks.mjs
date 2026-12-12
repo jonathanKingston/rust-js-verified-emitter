@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {lstatSync, readFileSync, writeFileSync} from 'node:fs';
-import {join, relative} from 'node:path';
+import {join, parse, relative} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {requireLeanRejection, requireProcessSuccess} from '../lean_rejection.mjs';
 
@@ -14,7 +14,10 @@ export const save = (path, data) => {
   writeFileSync(path, typeof data === 'string' ? data : JSON.stringify(data, null, 2)+'\n', {flag:'wx'});
   return path;
 };
-export const pair = js => [js, js.replace(/\.mjs$/, '.d.mts')];
+export const pair = js => {
+  const {dir,name} = parse(js);
+  return [js,join(dir,name+'.d.mts')];
+};
 export const moduleAt = js => import(pathToFileURL(js));
 export const run = (bin, args, env={}) => spawnSync(bin, args, {cwd:root, env:{...process.env,...env}, encoding:'utf8', timeout:120000});
 export function success(result, label) {

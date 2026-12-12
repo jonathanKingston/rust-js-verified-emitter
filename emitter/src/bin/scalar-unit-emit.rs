@@ -1,4 +1,6 @@
 //! Compile either scalar frontend into a complete AST-built ES module.
+#[path = "../unit_output.rs"]
+mod unit_output;
 use std::{env, fs, path::Path};
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
@@ -67,70 +69,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         _ => return Err(usage.into()),
     };
-    let imports = mappings
-        .imports
-        .iter()
-        .map(|mapping| backend_js::HostImport {
-            capability: mapping.capability,
-            specifier: &mapping.specifier,
-            exported_name: &mapping.exported_name,
-        })
-        .collect::<Vec<_>>();
-    let module = if wire {
-        let wire_imports = mappings
-            .wire_imports
-            .iter()
-            .map(|mapping| backend_js::CheckedWireImport {
-                capability: mapping.capability,
-                specifier: &mapping.specifier,
-                exported_name: &mapping.exported_name,
-            })
-            .collect::<Vec<_>>();
-        let fields = mappings
-            .wire_fields
-            .iter()
-            .map(|field| backend_js::WireFieldTarget {
-                capability: field.capability,
-                field: field.field,
-            })
-            .collect::<Vec<_>>();
-        let owned_imports = mappings
-            .owned_imports
-            .iter()
-            .map(|mapping| backend_js::CheckedOwnedRecordImport {
-                capability: mapping.capability,
-                specifier: &mapping.specifier,
-                exported_name: &mapping.exported_name,
-            })
-            .collect::<Vec<_>>();
-        let wire = Some(backend_js::CheckedWireTargets {
-            imports: &wire_imports,
-            fields: &fields,
-        });
-        if let Some(external) = &mappings.external {
-            let effects = external
-                .capabilities
-                .iter()
-                .map(|entry| entry.id)
-                .collect::<Vec<_>>();
-            backend_js::lower_unit_with_external_targets(
-                &unit,
-                &imports,
-                &owned_imports,
-                wire,
-                backend_js::CheckedExternalTargets {
-                    roots: &external.roots,
-                    effects: &effects,
-                },
-            )?
-        } else {
-            backend_js::lower_unit_with_checked_host_targets(&unit, &imports, &owned_imports, wire)?
-        }
-    } else {
-        backend_js::lower_unit_with_checked_text_imports(&unit, &imports)?
-    };
-    let declarations = llbc_emit_js::declarations::emit(&unit)?;
-    fs::write(output, module.source())?;
+    let (js, declarations) = unit_output::emit(unit, mappings, wire)?;
+    fs::write(output, js)?;
     fs::write(Path::new(&output).with_extension("d.mts"), declarations)?;
     Ok(())
 }

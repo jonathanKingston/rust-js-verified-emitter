@@ -1,13 +1,14 @@
 // Separate, non-default companion to verify_retirement.mjs.
 import assert from 'node:assert/strict';
 import {copyFileSync, cpSync, mkdirSync, readdirSync} from 'node:fs';
-import {join, resolve} from 'node:path';
+import {extname, join, resolve} from 'node:path';
 import ts from 'typescript';
 import {names as aliasesForOneRoot, checkExports} from '../export_name_checks.mjs';
 import {checkGuardOrder} from '../guard_order_cases.mjs';
 import {checkLlbcUnsigned} from '../llbc_unsigned_assertions.mjs';
 import {absent, artifacts, Contracts, hash, load, matchPair, moduleAt, pair, read, refusal, root, run, save, success} from './checks.mjs';
 import {callbacks, callbackErrors, profiles, reviewed, roots, typed} from './cases.mjs';
+import {checkProfiles} from './profiles.mjs';
 import {checkDom} from './dom.mjs';
 import {checkPackage} from './package.mjs';
 import {checkInvalid} from './invalid.mjs';
@@ -54,7 +55,7 @@ function invoke(label, executable, argv, outputs, reason) {
   // Replay every opt-in operation in a separate crate that has no legacy
   // printer or CLI dispatch. A different rejection is a regression too.
   if (executable===prod && argv[0]==='--shared') {
-    const copies = outputs.map((_,i)=>path('isolated/'+label.replace('/','-')+'-'+i+'.mjs'));
+    const copies = outputs.map((file,i)=>path('isolated/'+label.replace('/','-')+'-'+i+extname(file)));
     absent(copies.flatMap(pair));
     const replay = run(isolated,argv.map(a=>outputs.includes(a)?copies[outputs.indexOf(a)]:a),{PATH:''});
     if (reason) {
@@ -91,8 +92,7 @@ function direct(id, source, selected, {rename={},flags=[],reason,output,manifest
   const js = output ?? path('direct/'+id+'.mjs');
   return invoke('direct/'+id,unit,['llbc',source,manifest,js,...flags],[js],reason);
 }
-function bridge(id, source, bindings, reason, flags=[]) {
-  const js = path('bridge/'+id+'.mjs');
+function bridge(id, source, bindings, reason, flags=[], js=path('bridge/'+id+'.mjs')) {
   return invoke('bridge/'+id,prod,['--shared',source,js,bindings,...flags],[js],reason);
 }
 const identity = names => Object.fromEntries(names.map(n=>[n,n]));
@@ -104,7 +104,7 @@ async function compare(a,b,names) {
 const command = (script,...args) => console.log(success(run(process.execPath,[join(root,'tools',script),...args]),script).trim());
 const profileGap = 'unsupported shared output profile';
 const unknown = (key, line, column) => 'shared bindings JSON: unknown field `'+key+
-  '`, expected one of `exports`, `imports`, `export_only`, `owned_collections`, `checked_add_only`, `readable_locals`, `compact_locals` at line '+line+' column '+column;
+  '`, expected one of `exports`, `imports`, `export_only`, `owned_collections`, `checked_add_only`, `readable_locals`, `compact_locals`, `scalar_core_root`, `host_signatures`, `callback_state` at line '+line+' column '+column;
 const unused = 'unused shared rename, import or host authority';
 const storage = 'storage plan refuses public or returned references';
 const combined = cli('bindings');
@@ -140,8 +140,8 @@ command('verify_counter_host.mjs',path('legacy'));
 command('scalar_core_parity.mjs',before,counterJs,join(inputs,'counter-native'));
 const hybrid = old('core',counter,cli('core-counter-bindings'));
 await compare(hybrid,counterJs,['update','update_mut']);
-bridge('core',counter,cli('core-counter-bindings'),unknown('scalar_core_root',2,20));
-report.gaps.push('scalar_core_root requests hybrid emission');
+bridge('core',counter,cli('core-counter-bindings'),profileGap);
+report.gaps.push('canonical counter-core uses two shared roots, without hybrid emission');
 
 // Keyword export names are valid JS aliases. The legacy declaration printer
 // produces TS1359. Compare each alias to the valid original declaration.
@@ -235,7 +235,7 @@ for (const profile of ['host','wasm32']) {
     assert.throws(()=>scan(Uint8Array.of(35,32),0,0xffffffff),/^Error: Rust panic$/);
   }
 }
-report.gaps.push('legacy unsigned public ABI','scanner local naming and add-only runtime');
+report.gaps.push('legacy unsigned public ABI','canonical scanner retains the shared source size and spelling');
 
 const guard = input('guard_order');
 const remap = {other_slice:'for',comparison_order:'saved'};
@@ -290,15 +290,16 @@ for (const [i,profile] of profiles.entries()) {
 }
 old('subtraction',counter,config('subtraction',{checked_add_only:true}),'update_count: '+nonAdd);
 bridge('subtraction',counter,path('manifests/subtraction.json'),profileGap);
-report.gaps.push('readable, compact and checked_add_only profiles','standalone Todo and JSON roots');
+report.gaps.push('canonical output has no legacy runtime or local spelling','nested JSON roots require a direct unit manifest');
 
 // Legacy authority is passed unchanged to the unit CLI. A refusal in one
 // mode must not cover the result of an independently requested mode.
 const cb = input('host_callbacks');
 const query = input('typed_host');
-for (const [name,source,table,field,blocked,external] of [
-  ['host_callbacks',cb,callbacks,'callback_state',storage,'registration requires the original fresh state constructor'],
-  ['typed_host',query,typed,'host_signatures','scalar Core refuses statement/effect','external ABI requires an exported witnessed mutable record root'],
+const authorityGap = 'explicit external host authority required';
+for (const [name,source,table,blocked,external] of [
+  ['host_callbacks',cb,callbacks,storage,'registration requires the original fresh state constructor'],
+  ['typed_host',query,typed,'scalar Core refuses statement/effect','external ABI requires an exported witnessed mutable record root'],
 ]) {
   for (const compact of [false,true]) {
     const id = name+'-'+compact;
@@ -331,7 +332,9 @@ for (const [name,source,table,field,blocked,external] of [
     const flags = ['--host-bindings',bindings];
     direct(id,source,roots[name],{flags,reason:blocked});
     direct(id+'-external',source,roots[name],{flags:[...flags,'--wire-views','--external-views'],reason:external});
-    bridge(id,source,bindings,unknown(field,field==='callback_state'?3:13,field==='callback_state'?18:19));
+    bridge(id,source,bindings,authorityGap);
+    bridge(id+'-self-authorized',source,bindings,'unapproved external host table',
+      ['--canonical-output',...flags,'--wire-views','--external-views']);
   }
 }
 for (const [id,change,legacy,reason] of callbackErrors) {
@@ -354,8 +357,9 @@ report.gaps.push('legacy named callback and typed Option host fixtures');
 
 await checkInvalid({counter,host,combined,projected,policy,prod,unit,config,old,direct,bridge,invoke,
   path,types,unknown,unused,report});
-report.todoPackages = await checkDom({inputs,bin,path,old,direct,bridge,compare,unknown,storage});
-report.gaps.push('the DOM profiles still require explicit unit manifests and external authority');
+report.profiles = await checkProfiles({inputs,input,path,cli,config,old,direct,bridge,compare,command,
+  prod,isolated,invoke,types,storage,unused,authorityGap});
+report.todoPackages = await checkDom({inputs,bin,path,config,old,direct,bridge,compare,authorityGap,storage});
 types.check();
 report.package = await checkPackage(dir);
 // Reproduce #217's input layout and regenerate the complete source certificate.
@@ -381,7 +385,7 @@ report.manifests = Object.fromEntries(readdirSync(path('manifests')).map(f=>[f,h
 report.binaries = {production:hash(prod),unit:hash(unit),isolated:hash(isolated)};
 report.contracts = hash(path('contracts.mts'));
 report.controls = Object.fromEntries(readdirSync(dir).filter(f=>f.endsWith('.llbc')).map(f=>[f,hash(path(f))]));
-report.runtime = Object.fromEntries(['scalar.mjs','scalar-add.mjs','counter-native','guard-order-native']
+report.runtime = Object.fromEntries(['scalar.mjs','scalar-add.mjs','counter-native','guard-order-native','scanner-native','todo-native']
   .map(f=>[f,hash(join(inputs,f))]));
 const runs = Object.values(report.runs);
 report.summary = {emitted:runs.filter(r=>r.outputs).length,refused:runs.filter(r=>r.refused).length};

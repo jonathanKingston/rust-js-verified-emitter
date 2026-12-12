@@ -56,3 +56,5 @@ export const reviewed = {
   host:['45f91dee28345a35aabc9277205848ee503f0451b9af7b865a0f06b3f15127aa',
     '81bf2e02e6db2599b0afe4ab7ad31b14d7b555f1c34553b111df0a6430719422'],
 };
+
+export const usage = 'usage: llbc-emit-js --shared INPUT.llbc OUTPUT.mjs BINDINGS.json [--canonical-output] [--with INPUT.llbc OUTPUT.mjs] [--host-bindings POLICY.json [--wire-views --external-views] | --owned-payloads]';
