@@ -2,6 +2,7 @@
 //! paths do not call this entry. No fallback after a failed admission.
 mod conversion;
 mod flow;
+mod question;
 mod results;
 use results::Work;
 mod boundary;
@@ -215,7 +216,11 @@ impl<'s> Context<'s> {
                 }
                 params["regions"] = json!([{"index":0,"name":null,"variance":"Covariant","mutability":"Unknown","late_bound":true}]);
             }
-            types.push(self.ty(input.get())?);
+            let ty = self.ty(input.get())?;
+            if !matches!(ty, Ty::Owned(_) | Ty::Shared(_)) {
+                return Err("residual cannot escape into ordinary parameters".into());
+            }
+            types.push(ty);
         }
         let result = self.ty(sig.output.get())?;
         if sig.is_variadic
@@ -235,6 +240,8 @@ impl<'s> Context<'s> {
 enum Ty {
     Owned(Type),
     Shared(Type),
+    Flow(c::ResultType),
+    Residual(Type),
     PanicTemporary,
 }
 impl Ty {
@@ -242,6 +249,8 @@ impl Ty {
         match self {
             Self::Owned(t) | Self::Shared(t) => t,
             Self::PanicTemporary => Type::Unit,
+            Self::Flow(layout) => Type::Result(layout),
+            Self::Residual(t) => t,
         }
     }
     fn owned(self) -> Result<Type> {

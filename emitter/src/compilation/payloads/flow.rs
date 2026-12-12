@@ -320,7 +320,10 @@ impl Builder<'_, '_> {
                 return Err("move through shared payload".into());
             }
             b.env.moved.push(path);
-        } else if !matches!(v.ty, Ty::Owned(WORD | Type::Bool | Type::Unit)) {
+        } else if !matches!(
+            v.ty,
+            Ty::Owned(WORD | Type::Bool | Type::Unit) | Ty::Residual(WORD | Type::Bool)
+        ) {
             return Err("copy of non-Copy payload".into());
         }
         Ok(v)
@@ -546,6 +549,56 @@ impl Builder<'_, '_> {
         let l::Function::Regular(f) = &call.call.func;
         let l::FunctionKind::Fun(id) = f.kind;
         let d = self.ctx.function(id)?;
+        if !d.item_meta.is_local {
+            if call.call.safety != "Inherit" {
+                return Err("unsafe Try call".into());
+            }
+            let [arg] = call.call.args.as_slice() else {
+                return Err("Try call requires one operand".into());
+            };
+            let value = self.operand(b, arg)?;
+            let result = match self.ctx.intrinsic(d, f)? {
+                conversion::Intrinsic::Branch(layout)
+                    if value.ty == Ty::Owned(Type::Result(layout)) =>
+                {
+                    ValueRef {
+                        id: value.id,
+                        ty: Ty::Flow(layout),
+                    }
+                }
+                conversion::Intrinsic::Residual {
+                    source,
+                    result,
+                    convert,
+                } if value.ty == Ty::Residual(source) => {
+                    let payload = if let Some(function) = convert {
+                        self.push(
+                            b,
+                            Op::Call {
+                                function,
+                                arguments: vec![value.id],
+                            },
+                        )
+                    } else {
+                        value.id
+                    };
+                    let id = self.push(
+                        b,
+                        Op::Result {
+                            layout: result,
+                            arm: c::ResultArm::Err,
+                            payload,
+                        },
+                    );
+                    ValueRef {
+                        id,
+                        ty: Ty::Owned(Type::Result(result)),
+                    }
+                }
+                _ => return Err("mismatched Try operand".into()),
+            };
+            return self.write(b, &call.dest, result);
+        }
         let (inputs, result) = self.ctx.signature(d)?;
         let regions = f.generics.get("regions").ok_or("missing call regions")?;
         if call.call.safety != "Inherit"
@@ -707,10 +760,13 @@ impl Builder<'_, '_> {
                         b,
                         Some((success, Ty::Owned(layout.payload(c::ResultArm::Ok)))),
                     )?;
-                    let (err, n) = self.edge(
-                        b,
-                        Some((failure, Ty::Owned(layout.payload(c::ResultArm::Err)))),
-                    )?;
+                    let error = layout.payload(c::ResultArm::Err);
+                    let ty = match v.ty {
+                        Ty::Flow(_) => Ty::Residual(error),
+                        Ty::Owned(_) => Ty::Owned(error),
+                        _ => return Err("invalid Result subject".into()),
+                    };
+                    let (err, n) = self.edge(b, Some((failure, ty)))?;
                     self.blocks[b.index.0].terminator = End::MatchResult {
                         result: v.id,
                         ok,

@@ -17,6 +17,11 @@ fn label(v: &Value) -> Result<String> {
 
 impl Context<'_> {
     pub(super) fn ty(&mut self, t: &l::Type) -> Result<Ty> {
+        if let l::Type::Adt(a) = t
+            && let Some(ty) = self.special(a)?
+        {
+            return Ok(ty);
+        }
         if let l::Type::Ref(_, inner, l::Mutability::Shared) = t {
             return Ok(Ty::Shared(self.value(inner.get(), 0)?));
         }
