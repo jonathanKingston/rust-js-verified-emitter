@@ -103,6 +103,18 @@ impl Context<'_> {
             self.tuples.push(id);
             return Ok(Type::Record(id));
         }
+        if self.enums.select(a)? {
+            local_name(self.source, &d.item_meta)?;
+            if d.kind["Enum"]
+                .as_array()
+                .is_none_or(|variants| variants.iter().enumerate().any(|(i, v)| v["id"] != i))
+            {
+                return Err("noncanonical numeric variant identity".into());
+            }
+            return Ok(Type::Enum(
+                self.enums.layout(a)?.ok_or("unselected numeric enum")?,
+            ));
+        }
         if a.builtin.is_some() || actual != args(json!([])) {
             return Err("payload type arguments or builtin mismatch".into());
         }

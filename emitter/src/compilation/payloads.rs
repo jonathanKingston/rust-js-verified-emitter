@@ -31,6 +31,7 @@ struct Context<'s> {
     tuples: Vec<c::RecordId>,
     queue: Vec<Work>,
     conversions: BTreeSet<usize>,
+    enums: scalar_core::fieldless_enums::Enums,
     result: Option<&'s l::TypeDeclaration>,
 }
 
@@ -105,6 +106,7 @@ pub fn compile(input: &[u8], manifest: &[u8]) -> Result<Unit> {
     }
     let mut ctx = Context {
         conversions,
+        enums: scalar_core::fieldless_enums::Enums::identify(&source),
         result: l::result_schema::identify(&source)?,
         source: &source,
         records: vec![],
@@ -160,12 +162,13 @@ pub fn compile(input: &[u8], manifest: &[u8]) -> Result<Unit> {
             function: results::export(&mut functions, &mut ctx, e.function)?,
         });
     }
-    let core = c::CompilationUnit::validate_with_records(
+    let core = c::CompilationUnit::validate_with_layouts(
         functions,
         exports,
         c::Boundary::CheckedRustScalars,
         profile,
         ctx.records,
+        ctx.enums.layouts,
     )
     .map_err(|e| e.to_string())?;
     let unit = Unit {
@@ -232,11 +235,13 @@ impl<'s> Context<'s> {
 enum Ty {
     Owned(Type),
     Shared(Type),
+    PanicTemporary,
 }
 impl Ty {
     fn core(self) -> Type {
         match self {
             Self::Owned(t) | Self::Shared(t) => t,
+            Self::PanicTemporary => Type::Unit,
         }
     }
     fn owned(self) -> Result<Type> {

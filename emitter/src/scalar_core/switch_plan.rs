@@ -97,7 +97,7 @@ pub(crate) fn validate(switch: &l::Switch, subject: c::Type) -> Result<SwitchPla
 }
 
 /// Switch on a checked nominal enum's Rust discriminant, not its variant index.
-pub(super) fn fieldless(
+pub(crate) fn fieldless(
     switch: &l::Switch,
     enums: &super::fieldless_enums::Enums,
 ) -> Result<Option<SwitchPlan>> {

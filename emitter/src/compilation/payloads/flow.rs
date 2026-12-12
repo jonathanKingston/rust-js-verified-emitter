@@ -38,6 +38,7 @@ struct Builder<'a, 's> {
     ctx: &'a mut Context<'s>,
     locals: Vec<Ty>,
     regions: u64,
+    panic: scalar_core::literal_panic::Plan,
     blocks: Vec<c::Block>,
     next: usize,
 }
@@ -56,6 +57,32 @@ pub(super) fn lower(ctx: &mut Context, decl: &l::Declaration) -> Result<c::Funct
     {
         return Err("payload local count".into());
     }
+    let records = scalar_core::RecordContext {
+        promoted_globals: ctx
+            .source
+            .translated
+            .global_decls
+            .iter()
+            .flatten()
+            .map(|g| (g.def_id, g))
+            .collect(),
+        ..Default::default()
+    };
+    let declarations = ctx
+        .source
+        .translated
+        .fun_decls
+        .iter()
+        .flatten()
+        .map(|d| (d.def_id, d))
+        .collect();
+    let panic = scalar_core::literal_panic::Plan::build(
+        &body,
+        ctx.source,
+        &decl.body,
+        &declarations,
+        &records,
+    )?;
     let mut locals = vec![];
     for (i, v) in body.locals.locals.iter().enumerate() {
         if v.index != i
@@ -69,7 +96,11 @@ pub(super) fn lower(ctx: &mut Context, decl: &l::Declaration) -> Result<c::Funct
         {
             return Err("invalid shared body region".into());
         }
-        locals.push(ctx.ty(v.ty.get())?);
+        if panic.erased_local(i) || scalar_core::promoted_str::shared_ref(v.ty.get()) {
+            locals.push(Ty::PanicTemporary);
+        } else {
+            locals.push(ctx.ty(v.ty.get())?);
+        }
     }
     if locals[0] != result || locals[1..=params.len()] != params {
         return Err("payload body signature mismatch".into());
@@ -78,6 +109,7 @@ pub(super) fn lower(ctx: &mut Context, decl: &l::Declaration) -> Result<c::Funct
         ctx,
         locals,
         regions,
+        panic,
         blocks: vec![],
         next: 0,
     };
@@ -302,6 +334,25 @@ impl Builder<'_, '_> {
         args: &[Arg],
     ) -> Result<ValueRef> {
         let ty = self.ctx.adt(a, 0)?;
+        if let Type::Enum(layout) = ty {
+            if !args.is_empty() {
+                return Err("unexpected numeric enum payload".into());
+            }
+            let discriminant = self
+                .ctx
+                .enums
+                .constructor_tag(a, k.ok_or("missing numeric tag")?)?;
+            return Ok(ValueRef {
+                id: self.push(
+                    b,
+                    Op::EnumConstruct {
+                        layout,
+                        discriminant,
+                    },
+                ),
+                ty: Ty::Owned(ty),
+            });
+        }
         if let Type::Result(layout) = ty {
             let [arg] = args else {
                 return Err("Result constructor requires one field".into());
@@ -534,7 +585,13 @@ impl Builder<'_, '_> {
         for (pos, s) in steps.iter().enumerate() {
             match &s.kind {
                 S::StorageLive(i) if *i < self.locals.len() && b.env.live.insert(*i) => {}
-                S::StorageDead(i) if *i != 0 && b.env.live.remove(i) => {
+                // Normal return can retire the two uninitialized, witnessed
+                // formatting temporaries of the sibling panic path.
+                S::StorageDead(i)
+                    if *i != 0
+                        && (b.env.live.remove(i)
+                            || self.locals.get(*i) == Some(&Ty::PanicTemporary)) =>
+                {
                     let local = root(*i);
                     b.env.values.retain(|p, _| !p.starts_with(&local));
                     b.env.moved.retain(|p| !p.starts_with(&local));
@@ -543,6 +600,24 @@ impl Builder<'_, '_> {
                     self.read(&b, p)?;
                 }
                 S::PlaceMention(_) => {}
+                S::Assign(p, R::Ref(borrow))
+                    if scalar_core::promoted_str::is_str(borrow.place.ty.get()) =>
+                {
+                    // Only the exact adjacent literal formatting pair can consume this.
+                    let P::Local(i) = p.kind else {
+                        return Err("bad panic temporary".into());
+                    };
+                    if self.locals.get(i) != Some(&Ty::PanicTemporary)
+                        || !matches!(steps.get(pos+1).map(|s|&s.kind),Some(S::Call(c)) if self.panic.constructor(c))
+                    {
+                        return Err("unwitnessed panic literal".into());
+                    }
+                }
+                S::Call(call) if self.panic.constructor(call) => {}
+                S::Panic(panic) if self.panic.panic(panic) => {
+                    self.blocks[b.index.0].terminator = End::Trap(c::Trap::Explicit);
+                    return Ok(());
+                }
                 S::Assign(p, r) => {
                     let value = self.eval(&mut b, r)?;
                     self.write(&mut b, p, value)?;
@@ -603,6 +678,24 @@ impl Builder<'_, '_> {
                 let (path, v) = self.read(b, p)?;
                 if b.env.moved.iter().any(|old| old.starts_with(&path)) {
                     return Err("match after partial payload move".into());
+                }
+                if let Type::Enum(_) = v.ty.core() {
+                    let Some(SwitchPlan::Unsigned {
+                        cases, fallback, ..
+                    }) = switch_plan::fieldless(sw, &self.ctx.enums)?
+                    else {
+                        return Err("invalid numeric enum switch".into());
+                    };
+                    let id = self.push(b, Op::EnumDiscriminant(v.id));
+                    return self.cases(
+                        b,
+                        ValueRef {
+                            id,
+                            ty: Ty::Owned(WORD),
+                        },
+                        cases,
+                        fallback,
+                    );
                 }
                 if let Type::Result(layout) = v.ty.core() {
                     let arms = arms(sw, p, 2)?;
