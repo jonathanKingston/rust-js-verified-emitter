@@ -177,9 +177,10 @@ impl CompilationUnit {
             .into_iter()
             .enumerate()
             .map(|(index, f)| {
-                let external_root = external
-                    .as_ref()
-                    .is_some_and(|abi| abi.roots.contains(&FunctionId(index)));
+                let external_root = external.as_ref().is_some_and(|abi| {
+                    abi.roots.contains(&FunctionId(index))
+                        || abi.observes_owned_state(FunctionId(index))
+                });
                 f.validate_in(
                     profile,
                     &signatures,

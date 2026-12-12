@@ -119,9 +119,41 @@ pub(super) fn lower(
     });
     b.call(owned.function, &[field]);
     b.call(private(init.install)?, &[]);
-    let read = b.push(Op::RecordShare(owner));
+    // This state is private until the constructor returns. Reuse the checked
+    // consumer on a fresh read-only snapshot, never on a copy of a callback's
+    // already published state. Later callbacks reborrow the live object.
+    let observer = live_roles
+        .get(&init.observe)
+        .ok_or("missing initial observer")?;
+    let view = Type::External(c::ExternalType::Record {
+        record: state,
+        access: RO,
+    });
+    if observer.parameters != [view, Type::Bool] || observer.result != Type::Unit {
+        return Err("wrong initial observation signature".into());
+    }
+    let observe = Effects {
+        function: constructor,
+        capabilities: &mut unit.capabilities,
+        abi: unit
+            .targets
+            .external
+            .as_mut()
+            .ok_or("missing observation authority")?,
+    }
+    .add(
+        "observe_owned",
+        c::ExternalEffect::ObserveOwnedState { constructor, state },
+        &[Type::Record(state)],
+        view,
+    );
+    let value = b.push(Op::RecordSnapshot(owner));
+    let read = b.push(Op::HostCall {
+        capability: observe,
+        arguments: vec![value],
+    });
     let flag = b.push(Op::Literal(c::Value::Bool(init.flag)));
-    b.call(private(init.observe)?, &[read, flag]);
+    b.call(observer.function, &[read, flag]);
     let first = b.lookup(private(init.lookup)?, &init.selector);
     let argument = b.push(Op::RecordAllocate {
         value: first,

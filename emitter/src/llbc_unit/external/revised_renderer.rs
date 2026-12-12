@@ -1,5 +1,4 @@
 //! Source-checked, fallible renderer for a delegated live apply site.
-#![cfg_attr(not(test), allow(dead_code))] // Linked by the enclosing live apply assembler.
 use super::{
     CallSignature, RecordContext, Result,
     event_source::{Graph, body, direct_calls},

@@ -761,6 +761,10 @@ fn scalar_into(
                     host_imports::Target::Field(field) => {
                         Expr::schema_field_read(&vars[&arguments[0]], field)
                     }
+                    host_imports::Target::ObserveOwnedState(record) => Expr::call(
+                        Expr::local(&record_objects[record.0]),
+                        vec![Expr::local(&vars[&arguments[0]])],
+                    ),
                     host_imports::Target::ExternalShareRecord => Expr::local(&vars[&arguments[0]]),
                     host_imports::Target::ExternalLengthPositive(length) => Expr::binary(
                         Binary::Less,

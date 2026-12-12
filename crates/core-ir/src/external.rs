@@ -74,6 +74,12 @@ pub enum ExternalEffect {
         event: RecordId,
         handle: RecordId,
     },
+    /// Materialize a fresh, read-only view of an owned state value before
+    /// it is published. Restricted to the matched callback constructor.
+    ObserveOwnedState {
+        constructor: FunctionId,
+        state: RecordId,
+    },
     /// Capture the current property value from the writable external root.
     CaptureVector {
         record: RecordId,
@@ -274,6 +280,9 @@ impl ExternalAbi {
         let mut private = BTreeSet::new();
         let mut pending: Vec<_> = self.roots.iter().map(|root| root.0).collect();
         for capability in &self.capabilities {
+            if let ExternalEffect::ObserveOwnedState { constructor, .. } = capability.effect {
+                pending.push(constructor.0);
+            }
             if let ExternalEffect::RegisterEvent { target, .. } = capability.effect
                 && private.insert(target.0)
             {
@@ -304,6 +313,13 @@ impl ExternalAbi {
             }
         }
         private
+    }
+
+    pub(crate) fn observes_owned_state(&self, function: FunctionId) -> bool {
+        self.capabilities.iter().any(|entry| {
+            matches!(entry.effect,
+            ExternalEffect::ObserveOwnedState{constructor,..} if constructor==function)
+        })
     }
 
     pub(crate) fn validate(
@@ -463,6 +479,30 @@ impl ExternalAbi {
                         return Err(wrong);
                     }
                     (vec![], Type::Record(handle))
+                }
+                ExternalEffect::ObserveOwnedState { constructor, state } => {
+                    // Registration checks authenticate the nullary constructor,
+                    // its result layout and the matching private event targets.
+                    if !self.capabilities.iter().any(|e|matches!(e.effect,
+                        ExternalEffect::RegisterEvent{constructor:c,state:s,..} if c==constructor && s==state)) {
+                        return Err(wrong);
+                    }
+                    let mut seen = false;
+                    for (i, f) in functions.iter().enumerate() {
+                        for step in f.blocks.iter().flat_map(|b| &b.instructions) {
+                            if matches!(&step.operation,Operation::HostCall{capability,..} if *capability==entry.id)
+                            {
+                                if i != constructor.0 || seen {
+                                    return Err(wrong);
+                                }
+                                seen = true;
+                            }
+                        }
+                    }
+                    if !seen {
+                        return Err(wrong);
+                    }
+                    (vec![Type::Record(state)], record(state, readonly))
                 }
                 ExternalEffect::CaptureVector {
                     record: root,

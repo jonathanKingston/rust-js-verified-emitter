@@ -21,6 +21,7 @@ pub(in crate::llbc_unit) struct Registered<'s> {
     snapshot: live_snapshot::LiveSnapshot<'s>,
     pub(in crate::llbc_unit::external) arms: Arms,
     observer: apply::Delegated,
+    renderer: crate::llbc_unit::external::Renderer<'s>,
     pub(in crate::llbc_unit) hosts: BTreeSet<l::Id>,
 }
 
@@ -28,7 +29,7 @@ impl<'s> Registered<'s> {
     pub(in crate::llbc_unit) fn check(
         source: &'s l::Source,
         plan: &Constructor,
-        records: &RecordContext<'_>,
+        records: &RecordContext<'s>,
         approved: &[ResolvedCapability],
     ) -> Result<Self> {
         let graph = Graph::new(source)?;
@@ -71,13 +72,25 @@ impl<'s> Registered<'s> {
         )?;
         let [_, producer, _, _, _, _] = values(&calls(graph.get(observer.save)?)?)?;
         let snapshot = live_snapshot::certify(source, graph.get(producer)?)?;
-        let hosts = arms.ordinary_hosts.clone();
+        let renderer = crate::llbc_unit::external::Renderer::check(
+            source,
+            plan.initial.observe,
+            plan.state,
+            records,
+            approved,
+        )?;
+        if renderer.declaration() != observer.renderer {
+            return Err(GRAPH.into());
+        }
+        let mut hosts = arms.ordinary_hosts.clone();
+        hosts.extend(renderer.hosts());
         Ok(Self {
             app: plan.state,
             event,
             arms,
             snapshot,
             observer,
+            renderer,
             hosts,
         })
     }
@@ -99,6 +112,7 @@ impl<'s> Registered<'s> {
                 .iter()
                 .map(|cast| cast.function),
         )
+        .chain(self.renderer.callees())
     }
 
     fn writer(&self) -> l::Id {
@@ -113,6 +127,7 @@ impl<'s> Registered<'s> {
     ) -> Result<()> {
         let writer =
             crate::llbc_unit::external::writer::append(self.writer(), model, &self.snapshot, unit)?;
+        let save = writer.function;
         if roles.insert(self.writer(), writer).is_some() {
             return Err(GRAPH.into());
         }
@@ -124,12 +139,41 @@ impl<'s> Registered<'s> {
         else {
             return Err(GRAPH.into());
         };
-        let apply = roles.get(&source.apply.function).ok_or_else(|| {
-            format!(
-                "live observer {} needs checked renderer {} after live storage composition",
-                source.apply.function, self.observer.renderer
-            )
-        })?;
+        let renderer = self.renderer.append(unit)?;
+        let app = *unit.records.ids.get(&self.app).ok_or(GRAPH)?;
+        let layout = crate::external_core::ApplyLayout {
+            app,
+            model,
+            model_field: self.observer.model_field,
+            editing_field: self.observer.editing_field,
+        };
+        if renderer.parameters != [layout.model_type(), layout.editing_type()]
+            || renderer.result != c::Type::Unit
+        {
+            return Err(GRAPH.into());
+        }
+        let apply = c::FunctionId(unit.functions.len());
+        let body = crate::external_core::lower_live_apply(
+            &layout,
+            save,
+            renderer.function,
+            &mut crate::external_core::Effects {
+                function: apply,
+                capabilities: &mut unit.capabilities,
+                abi: unit.targets.external.as_mut().ok_or(GRAPH)?,
+            },
+        );
+        let signature = CallSignature {
+            function: apply,
+            parameters: body.parameters.clone(),
+            result: body.result,
+        };
+        if roles.insert(self.observer.renderer, renderer).is_some()
+            || roles.insert(source.apply.function, signature).is_some()
+        {
+            return Err(GRAPH.into());
+        }
+        unit.functions.push(body);
         let layout = target::Layout {
             app: *unit.records.ids.get(&self.app).ok_or(GRAPH)?,
             event: *unit.records.ids.get(&self.event).ok_or(GRAPH)?,
@@ -137,7 +181,7 @@ impl<'s> Registered<'s> {
             model,
             row,
         };
-        let ids = target::bodies(&self.arms, layout, apply.function, unit)?;
+        let ids = target::bodies(&self.arms, layout, apply, unit)?;
         let a = &self.arms;
         let declarations = [
             a.submit.declaration,
