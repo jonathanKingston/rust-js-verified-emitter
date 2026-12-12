@@ -15,7 +15,7 @@ group with its semantic checks. A successful import alone establishes no
 behavioral equivalence. The full gate saves hashes and diagnostics in
 `target/retirement-*/report.json`.
 
-The current selections yield 51 of 148 individual interfaces and eight of 18
+The current selections yield 62 of 148 individual interfaces and eight of 18
 whole modules. These counts measure emission and declaration compatibility.
 The standalone live Todo checks use separate external authority and stay out
 of the ordinary root count.
@@ -31,7 +31,13 @@ of the ordinary root count.
 * [Unsigned word operations](../tools/verify_shared_words.mjs) cover twelve
   exports, including checked multiply, division, remainder and shifts. The
   [integer lemmas](../proof/LlbcWords.lean) assume the stated rounding
-  properties. Signed and wrapping operations still need their own semantics.
+  properties.
+* [Unsigned method checks](../tools/verify_shared_methods.mjs) cover the six
+  wrapping and five checked u32 exports. Checked operations produce private
+  Option values. A separate sentinel consumer distinguishes zero from absence.
+  The [arithmetic models](../proof/LlbcMethods.lean) do not verify the printer
+  or the identity of Charon's standard library declarations. Signed methods
+  remain separate.
 * [Generic calls](../tools/verify_shared_generics.mjs) cover twelve exports
   together, including bounded specialization, local trait dispatch and private
   immutable receivers. The [source equations](../proof/SharedGenerics.lean)

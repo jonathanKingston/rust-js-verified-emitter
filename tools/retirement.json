@@ -26,7 +26,8 @@
     "record/scalar frontend refuses reference or unsupported type": ["not_i32"]
   },
   "wrapping_checked": {
-    "scalar Core requires local normal callees": ["$module", "wrapping_add_u32", "wrapping_sub_u32", "wrapping_mul_u32", "wrapping_neg_u32", "wrapping_shl_u32", "wrapping_shr_u32", "wrapping_add_i32", "wrapping_sub_i32", "wrapping_mul_i32", "wrapping_neg_i32", "wrapping_shl_i32", "wrapping_shr_i32", "checked_add_u32", "checked_sub_u32", "checked_mul_u32", "checked_div_u32", "checked_rem_u32", "checked_add_i32", "checked_sub_i32", "checked_mul_i32", "checked_div_i32", "checked_rem_i32", "checked_neg_i32"]
+    "emit": ["wrapping_add_u32", "wrapping_sub_u32", "wrapping_mul_u32", "wrapping_neg_u32", "wrapping_shl_u32", "wrapping_shr_u32", "checked_add_u32", "checked_sub_u32", "checked_mul_u32", "checked_div_u32", "checked_rem_u32"],
+    "scalar Core requires local normal callees": ["$module", "wrapping_add_i32", "wrapping_sub_i32", "wrapping_mul_i32", "wrapping_neg_i32", "wrapping_shl_i32", "wrapping_shr_i32", "checked_add_i32", "checked_sub_i32", "checked_mul_i32", "checked_div_i32", "checked_rem_i32", "checked_neg_i32"]
   },
   "payload_enum": {
     "scalar Core refuses statement/effect": ["$module", "shape", "event", "perimeter", "score", "tag", "tagged_size", "reshape"],

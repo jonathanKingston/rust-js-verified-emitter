@@ -332,6 +332,8 @@ def verify_wrapping_checked(bundle, rust_env, temp):
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
          "tools/wrapping_checked_native.rs", "-o", native], env=rust_env)
     run(["node", "tools/wrapping_checked.mjs", native, output])
+    run(["node", "tools/verify_shared_methods.mjs", ROOT / "target/emitter/debug",
+         temp / "wrapping_checked.llbc", native, output, temp / "shared-methods"])
 
 
 @timed("payload enums")
