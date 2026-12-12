@@ -101,6 +101,11 @@ pub enum ExternalEffect {
     ShareRecord {
         record: RecordId,
     },
+    /// Borrow the same validated readonly root for the checked wire field
+    /// and vector operations. No dereference or copy occurs at this step.
+    BorrowWireRecord {
+        record: RecordId,
+    },
     ReadU32Field {
         record: RecordId,
         field: usize,
@@ -555,6 +560,12 @@ impl ExternalAbi {
                         return Err(wrong);
                     }
                     (vec![record(parent, parent_access)], record(child, access))
+                }
+                ExternalEffect::BorrowWireRecord { record: id } => {
+                    if records.get(id.0).is_none() {
+                        return Err(wrong);
+                    }
+                    (vec![record(id, readonly)], Type::WireRecord(id))
                 }
                 ExternalEffect::ShareRecord { record: id } => {
                     (vec![record(id, writable)], record(id, readonly))

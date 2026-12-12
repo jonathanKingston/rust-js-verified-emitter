@@ -363,6 +363,12 @@ pub(crate) fn bind(
                     module.admit_schema_field(&unit.records()[record.0].fields[field].name),
                 ),
                 ExternalEffect::ObserveOwnedState { state, .. } => Target::ObserveOwnedState(state),
+                ExternalEffect::BorrowWireRecord { .. } => {
+                    if !wire_enabled {
+                        return Err(LoweringError::UnsupportedHostSignature(id));
+                    }
+                    Target::ExternalShareRecord
+                }
                 ExternalEffect::ShareRecord { .. } => Target::ExternalShareRecord,
                 ExternalEffect::IsNullOptionalU32 { .. } => Target::ExternalOptionalIsNull,
                 ExternalEffect::ReadOptionalU32Payload { .. } => {
