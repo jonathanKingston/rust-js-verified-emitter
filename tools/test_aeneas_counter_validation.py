@@ -1,4 +1,11 @@
-"""Mutation tests for the actual Core/Oxc counter artifact and certificate."""
+"""Mutation tests for the Aeneas counter module and its JsCore certificate.
+
+Each mutated module must be refused: either the untrusted driver cannot parse
+it, or Lean's kernel refutes the certificate's claim that the general checker
+accepts it. Each certificate is checked against its own mutated bytes, so the
+exact-bytes theorem holds and only the checker can reject it.
+"""
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import subprocess
 import sys
@@ -15,39 +22,55 @@ changes = {
     "transfer": ("$s33_block($s39_argument, $s40_argument)", "$s33_block($s40_argument, $s39_argument)"),
     "helper-bound": ("$s7_sum > 0xffffffff", "$s7_sum > 10"),
     "helper-error": ('Error("Rust panic")', 'Error("wrong")'),
-    "export": ("$s44_entry as update_mut", "$s41_entry as update_mut"),
     "guard-definition": ("$s1_value > 0xffffffff", "$s1_value > 10"),
     "guard-call": ("$s0_checkU32($s42_argument);", "$s2_checkBool($s42_argument);"),
+    "guard-missing": ("$s2_checkBool($s46_argument);\n", ""),
     "return-newline": ("return $s13_argument;", "return\n$s13_argument;"),
     "legacy-name-alias": ("return $s13_argument;", "return v13;"),
     "function-name-alias": ("return $s12_block(", "return $f12("),
     "old-helper-alias": ("$s4_checkedAddU32($s29_argument", "$add($s29_argument"),
     "extra-statement": ("const $s36_value = 10;", "const $s36_value = 10; globalThis.bad = 1;"),
+    "unused-binding": ("const $s36_value = 10;", "const $s36_value = 10; const $s99_value = $s35_argument < 1;"),
 }
+# Exporting `update_mut` from the `update` entry is not a mutation here: both
+# exports implement the same Aeneas tree, so the checker rightly accepts it.
 mutations = {}
 for name, (old, new) in changes.items():
     assert old in text, name
     mutations[name] = text.replace(old, new, 1)
 mutations["trailing"] = text + "globalThis.bad = 1;\n"
 mutations["duplicate"] = text + text
+
+PARSE_REJECTION = "translation validation rejected"
+KERNEL_REJECTION = "Tactic `decide` proved that the proposition"
+
+
+def check(folder, name, changed):
+    root = folder / name
+    (root / "dist").mkdir(parents=True)
+    (root / "proof" / "generated").mkdir(parents=True)
+    module = root / "dist" / "counter-aeneas.mjs"
+    certificate = root / "proof" / "generated" / "AeneasCounterArtifact.lean"
+    module.write_text(changed)
+    result = subprocess.run(["lean", "-DwarningAsError=true", "--run", driver, module, certificate],
+                            capture_output=True, text=True, timeout=90)
+    if result.returncode != 0:
+        require_rejection(result, f"Aeneas module mutation {name}", diagnostic=PARSE_REJECTION)
+        if certificate.exists():
+            raise AssertionError(f"{name}: rejected module produced a certificate")
+        return "parser"
+    result = subprocess.run(["lean", "-DwarningAsError=true", f"--root={certificate.parent}", certificate],
+                            capture_output=True, text=True, timeout=600)
+    require_rejection(result, f"Aeneas module mutation {name} certificate")
+    if KERNEL_REJECTION not in result.stdout + result.stderr:
+        raise AssertionError(f"{name}: certificate failed for a reason other than the checker\n{result.stdout}")
+    return "kernel"
+
+
 with tempfile.TemporaryDirectory() as folder:
     folder = Path(folder)
-    for name, changed in mutations.items():
-        inp, out = folder / f"{name}.mjs", folder / f"{name}.lean"
-        inp.write_text(changed)
-        if out.exists():
-            raise AssertionError(f"{name}: certificate output already exists")
-        result = subprocess.run(["lean", "-DwarningAsError=true", "--run", driver, inp, out], capture_output=True, text=True, timeout=90)
-        require_rejection(result, f"Aeneas module mutation {name}",
-                          diagnostic="translation validation rejected")
-        if out.exists():
-            raise AssertionError(f"{name}: rejected module produced a certificate")
-    forged = folder / "Forged.lean"
-    # Check the bypass attempt in the kernel too, without trusting driver rejection.
-    chars = ", ".join(repr(c) for c in mutations["helper-bound"])
-    forged.write_text('import AeneasCounterValidation\nset_option maxRecDepth 65536\nset_option maxHeartbeats 16000000\n'
-                      f'def chars : List Char := [{chars}]\n'
-                      'example : AeneasCounterValidation.parseChars chars = some AeneasCounterValidation.expected := by rfl\n')
-    result = subprocess.run(["lean", forged], capture_output=True, text=True, timeout=240)
-    require_rejection(result, "forged Aeneas module certificate", mode="kernel-false-claim")
-print(f"Aeneas unit validator rejected {len(mutations)} mutations; kernel rejected forged certificate.", flush=True)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        outcomes = dict(zip(mutations, pool.map(lambda item: check(folder, *item), mutations.items())))
+parsed = sum(1 for how in outcomes.values() if how == "parser")
+print(f"Aeneas counter: {len(mutations)} mutations rejected ({parsed} by the parser, "
+      f"{len(mutations) - parsed} by the kernel-checked general checker).", flush=True)

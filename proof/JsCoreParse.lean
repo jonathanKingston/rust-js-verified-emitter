@@ -117,9 +117,10 @@ def lex : Nat → List Char → Bool → Array Token → Option (Array Token)
       else if puncts1.contains c then lex fuel rest false (out.push ⟨.punct (String.singleton c), nl⟩)
       else none
 
-def tokenize (text : String) : Option (List Token) :=
-  let cs := text.toList
+def tokenizeChars (cs : List Char) : Option (List Token) :=
   (·.toList) <$> lex (cs.length + 1) cs true #[]
+
+def tokenize (text : String) : Option (List Token) := tokenizeChars text.toList
 
 /-! ## Parsing -/
 
@@ -562,14 +563,21 @@ def items : Nat → Nat → Module → Tokens → Option Module
         let (fn, ts) ← function f ts
         items g f { m with functions := fn :: m.functions } ts
 
-def parseModule (text : String) : Option Module := do
-  let ts ← tokenize text
+/-- Parse a module given as its characters. The kernel can evaluate this
+directly, without decoding a `String`. -/
+def parseModuleChars (cs : List Char) : Option Module := do
+  let ts ← tokenizeChars cs
   let fuel := 16 * ts.length + 64
   items (ts.length + 1) fuel ⟨[], [], []⟩ ts
 
+def parseModule (text : String) : Option Module := parseModuleChars text.toList
+
 /-- Parse every module and check JavaScript's load-time errors. -/
-def parseProgram (modules : List (String × String)) : Option Program := do
-  let p ← modules.mapM fun (path, text) => do return (path, ← parseModule text)
+def parseProgramChars (modules : List (String × List Char)) : Option Program := do
+  let p ← modules.mapM fun (path, cs) => do return (path, ← parseModuleChars cs)
   if Program.wellFormed p then some p else none
+
+def parseProgram (modules : List (String × String)) : Option Program :=
+  parseProgramChars (modules.map fun (path, text) => (path, text.toList))
 
 end JsCore.Parse
