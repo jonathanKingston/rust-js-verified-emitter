@@ -76,7 +76,7 @@ fn method(source: &l::Source, id: usize, slot: usize, name: &str, signature: &Va
     Ok(())
 }
 
-fn implementation<'s>(source: &'s l::Source, id: usize) -> Result<&'s Value> {
+fn implementation(source: &l::Source, id: usize) -> Result<&Value> {
     source
         .translated
         .trait_impls

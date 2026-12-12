@@ -99,6 +99,13 @@ const bad = {
       const args = first(t, "shape", "Aggregate")[1];
       args[1] = structuredClone(args[0]);
     }],
+    ["copy-provenance", /Copy witness/, t => first(t, "reshape", "Copy")[1].Untagged.kind.TraitImpl.id++],
+    ["owner-lifetime", /outlives its owner/, t => {
+      const steps = body(t, "perimeter");
+      steps.splice(steps.findIndex(s => s.kind.Call), 0, {kind: {StorageDead: 1}});
+    }],
+    ["late-effect", /unreachable payload statements/, t => body(t, "shape").push({ kind: "Return" })],
+    ["wrong-borrow-region", /local annotation/, t => first(t, "perimeter", "Call").call.args[0].Move.ty.Untagged.Ref[0].Body++],
     ["mutable-loan", /unsupported payload assignment/, t => search(body(t, "perimeter"), "Ref").find(r => r.place).kind = "Mut"],
     ["cleanup", /unwind/, t => first(t, "perimeter", "Call").on_unwind.statements.at(-1).kind = "Return"],
     ["unsafe", /invalid payload call/, t => first(t, "event", "Call").call.safety = "Unsafe"],
@@ -113,6 +120,10 @@ const bad = {
     ["wrong-result-arm", /Result projection outside/, t => first(t, "recover", "Field")[0] = 0],
     ["swapped-flow", /ControlFlow variant/, t => type(t, "ControlFlow").kind.Enum[0].fields[0].ty.Untagged.TypeVar.Free = 0],
     ["try-argument", /branch arity/, t => search(body(t, "chain"), "Regular")[1].generics.types.pop()],
+    ["residual-copy", /Copy witness/, t => {
+      const copy = search(body(t, "chain"), "Copy").find(([v]) => v.ty.Untagged.Adt);
+      copy[1].Untagged.kind.TraitImpl.generics.trait_refs.reverse();
+    }],
     ["wrong-trait", /residual From witness/, t => residual(t).generics.trait_refs[0].skip_binder.Untagged.trait_decl_ref.id++],
     ["wrong-conversion", /nonidentity residual/, t => {
       residual(t).generics.trait_refs = search(body(t, "chain"), "Regular").find(f => f.generics.trait_refs.length).generics.trait_refs;
@@ -137,6 +148,8 @@ for (const [name, roots] of Object.entries(modules)) {
   const oldTypes = join(legacy, name + ".old.d.mts");
   const binary = join(native, name + "-native");
   const source = JSON.parse(read(llbc));
+  assert.equal(source.translated.files[0].contents, read(new URL(name + ".rs", import.meta.url)),
+    name + " source does not match Charon input");
   const all = manifest(name, roots);
   const emit = (label, file = llbc, requested = all, lines = []) => {
     const js = join(out, label + ".mjs");

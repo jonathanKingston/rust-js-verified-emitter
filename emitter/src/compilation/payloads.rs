@@ -1,5 +1,6 @@
 //! Explicit, host-free LLBC value subset. The normal scalar, hosted and legacy
 //! paths do not call this entry. No fallback after a failed admission.
+mod admission;
 mod conversion;
 mod flow;
 mod question;
@@ -101,8 +102,27 @@ pub fn compile(input: &[u8], manifest: &[u8]) -> Result<Unit> {
         .iter()
         .filter(|d| !d.is_null())
     {
+        let tr = entry["impl_trait"]["id"]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .and_then(|i| t.trait_decls.get(i))
+            .and_then(Option::as_ref)
+            .ok_or("unknown payload trait")?;
+        if tr.item_meta.lang_item.as_deref() == Some("Drop")
+            || conversion::path(&tr.item_meta, &["core", "ops", "drop", "Drop"])
+        {
+            return Err("payload refuses explicit drop".into());
+        }
         if entry["item_meta"]["is_local"] != false {
             conversions.insert(conversion::local(&source, entry)?);
+        }
+    }
+    for d in t.trait_decls.iter().flatten() {
+        if !["src", "is_auto", "is_unsafe"]
+            .iter()
+            .all(|key| d.details.contains_key(*key))
+        {
+            return Err("malformed payload trait metadata".into());
         }
     }
     let mut ctx = Context {
@@ -163,6 +183,7 @@ pub fn compile(input: &[u8], manifest: &[u8]) -> Result<Unit> {
             function: results::export(&mut functions, &mut ctx, e.function)?,
         });
     }
+    admission::acyclic(&functions)?;
     let core = c::CompilationUnit::validate_with_layouts(
         functions,
         exports,

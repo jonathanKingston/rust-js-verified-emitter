@@ -25,6 +25,9 @@ struct State {
     live: BTreeSet<usize>,
     values: BTreeMap<Path, ValueRef>,
     moved: Vec<Path>,
+    // Only shared, nonescaping, immutable loans are admitted. A reborrow
+    // retains its immediate lender until it is consumed or retired.
+    loans: BTreeMap<usize, usize>,
 }
 fn root(id: usize) -> Path {
     vec![Step::Local(id)]
@@ -57,6 +60,7 @@ pub(super) fn lower(ctx: &mut Context, decl: &l::Declaration) -> Result<c::Funct
     {
         return Err("payload local count".into());
     }
+    admission::check(ctx.source, &decl.body["Structured"]["body"], raw)?;
     let records = scalar_core::RecordContext {
         promoted_globals: ctx
             .source
@@ -319,6 +323,13 @@ impl Builder<'_, '_> {
             if path.contains(&Step::Deref) {
                 return Err("move through shared payload".into());
             }
+            let Step::Local(i) = path[0] else {
+                unreachable!()
+            };
+            if b.env.loans.values().any(|x| *x == i) {
+                return Err("move of borrowed payload".into());
+            }
+            b.env.loans.remove(&i);
             b.env.moved.push(path);
         } else if !matches!(
             v.ty,
@@ -645,6 +656,10 @@ impl Builder<'_, '_> {
                         && (b.env.live.remove(i)
                             || self.locals.get(*i) == Some(&Ty::PanicTemporary)) =>
                 {
+                    if b.env.loans.values().any(|x| x == i) {
+                        return Err("shared payload outlives its owner".into());
+                    }
+                    b.env.loans.remove(i);
                     let local = root(*i);
                     b.env.values.retain(|p, _| !p.starts_with(&local));
                     b.env.moved.retain(|p| !p.starts_with(&local));
@@ -674,6 +689,19 @@ impl Builder<'_, '_> {
                 S::Assign(p, r) => {
                     let value = self.eval(&mut b, r)?;
                     self.write(&mut b, p, value)?;
+                    if let Ty::Shared(_) = value.ty {
+                        let (P::Local(target), R::Ref(borrow)) = (&p.kind, r) else {
+                            return Err("shared payload escape".into());
+                        };
+                        let mut base = &borrow.place;
+                        while let P::Projection(next, _) = &base.kind {
+                            base = next;
+                        }
+                        let P::Local(owner) = base.kind else {
+                            return Err("nonlocal payload loan".into());
+                        };
+                        b.env.loans.insert(*target, owner);
+                    }
                 }
                 S::Call(call) => self.call(&mut b, call)?,
                 S::Switch(sw) => {
@@ -732,6 +760,11 @@ impl Builder<'_, '_> {
                 if b.env.moved.iter().any(|old| old.starts_with(&path)) {
                     return Err("match after partial payload move".into());
                 }
+                // Re-matching replaces any earlier downcast of the same
+                // place, including nested bindings of that downcast.
+                b.env
+                    .values
+                    .retain(|key, _| key.len() <= path.len() || !key.starts_with(&path));
                 if let Type::Enum(_) = v.ty.core() {
                     let Some(SwitchPlan::Unsigned {
                         cases, fallback, ..
