@@ -977,7 +977,7 @@ time (
         # Every counter build is checked against the tree Aeneas exported for the
         # Rust source: CounterSpec proves the tree computes the model, and each
         # certificate kernel-checks that the symbolic executor computes that tree
-        # from the build's exact bytes.
+        # from the exact bytes of the build.
         check lean -DwarningAsError=true --root="$1/proof/generated" -o "$1/AeneasScalarArtifact.olean" \
             "$1/proof/generated/AeneasScalarArtifact.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/CounterSpec.olean" "$2/proof/CounterSpec.lean"
