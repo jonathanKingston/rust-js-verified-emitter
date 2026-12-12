@@ -10,7 +10,9 @@ pub mod aeneas_live;
 pub mod named_callbacks;
 pub mod payloads;
 mod returned_text;
+mod string_arguments;
 pub use returned_text::compile_returned_text;
+pub use string_arguments::compile_string_arguments;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ExportSpec {
@@ -281,6 +283,17 @@ fn close_program(
         BoundarySpec::Text => Boundary::CheckedRustText,
         BoundarySpec::Options => Boundary::CheckedRustOptions,
     };
+    close_at_boundary(program, profile, manifest, capabilities, external, boundary)
+}
+
+fn close_at_boundary(
+    program: Program,
+    profile: core_ir::PointerWidth,
+    manifest: Manifest,
+    capabilities: Vec<HostCapability>,
+    external: Option<ExternalAbi>,
+    boundary: Boundary,
+) -> Result<CompilationUnit, String> {
     if manifest
         .exports
         .iter()

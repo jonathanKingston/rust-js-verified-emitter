@@ -37,6 +37,14 @@ for width in host wasm32; do
         | tee "$work/live-products/$width-core.log"
     grep -Fx "test $product_case ... ok" "$work/live-products/$width-core.log"
 done
+node tools/cli_equivalence/string_arguments.mjs "$bundle" "$work" "$work/build" "$work/text-arguments"
+text_case=compilation::string_arguments::tests::unary_text_calls_and_move
+for width in host wasm32; do
+    LLBC_TEXT_ARGUMENTS="$work/text-arguments/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$text_case" -- --exact --ignored \
+        | tee "$work/text-arguments/$width-core.log"
+    grep -Fx "test $text_case ... ok" "$work/text-arguments/$width-core.log"
+done
 node tools/cli_equivalence/stage.mjs "$work/equivalence" "$work/site"
 for ext in mjs d.mts; do
     cmp "$compact/scanner-llbc.$ext" "$work/site/dist/scanner.$ext"

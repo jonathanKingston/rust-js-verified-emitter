@@ -457,6 +457,25 @@ model relates a field path to repeated stateful reads and the point where
 a throw stops execution. Source parsing, layout recovery and printing
 remain separate obligations.
 
+## Standalone string arguments
+
+With `owned_collections`, the unhosted standalone package can accept
+a shared string slice for `str::is_empty` or `String::from`, and a String
+moved directly into the result. All selected roots must have one of these
+bodies. Each loan uses the pinned Charon schedule for its receiver, pointer
+metadata or Copy witness, call and unwind. The owned move must precede the
+standard conditional drop of the vacated slot. Arbitrary destructors,
+borrowed results and mixed modules remain outside this path.
+
+The opt-in boundary checks a primitive string with `isWellFormed()` before
+the call. It preserves the production TypeError and any exception from that
+method. The [fixture](string_arguments.rs) and [comparison](string_arguments.mjs)
+also check the borrowed-only extraction without an alloc::String declaration,
+native Unicode and empty values, invalid UTF-16, strict TypeScript, repeated
+module bytes and the original profile refusals. The CoreOwnedText model tracks
+content and cleanup of the moved slot. It assumes a valid source witness and
+does not establish correct lowering, allocation behavior or JavaScript output.
+
 ## Remaining decisions for integration
 
 The production comparison covers 149 invocations including

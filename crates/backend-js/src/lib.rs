@@ -1880,6 +1880,16 @@ fn lower_unit_with_targets(
                     params.push(p);
                     continue;
                 }
+                Type::Str | Type::String
+                    if unit.boundary() == core_ir::Boundary::CheckedRustStrings
+                        && external.is_none()
+                        && unit.host_capabilities().is_empty() =>
+                {
+                    body.push(Stmt::check_rust_value(Expr::well_formed_text(&p)));
+                    arguments.push(Expr::local(&p));
+                    params.push(p);
+                    continue;
+                }
                 Type::Str if accepts_text => {
                     body.push(Stmt::check_borrowed_text(&p));
                     arguments.push(Expr::local(&p));

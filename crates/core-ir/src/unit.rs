@@ -17,6 +17,8 @@ pub enum Boundary {
     CheckedRustText,
     /// Opt-in checked Option arguments and owned return values.
     CheckedRustOptions,
+    /// Unhosted text values with the production collection diagnostic.
+    CheckedRustStrings,
 }
 #[derive(Debug, Clone)]
 pub struct Export {

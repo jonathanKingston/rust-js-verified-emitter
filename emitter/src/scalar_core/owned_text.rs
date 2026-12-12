@@ -167,22 +167,64 @@ impl Intrinsics {
                     return Err("duplicate String view unit declaration".into());
                 }
             }
-            if view.src != json!({"Builtin":"Str"})
-                || serde_json::to_value(&view.generics).ok() != Some(parameters(json!([])))
-                || !matches!(view.kind["Struct"].as_array().map(Vec::as_slice), Some([field])
-                    if field["name"] == "_0" && field["is_positional"] == true
-                        && field["ty"] == tag(json!({"Slice":[tag(json!({"Scalar":{"Integer":{"Unsigned":"U8"}}})),null]})))
-            {
-                return Err(
-                    "String::as_str requires the builtin Str byte-slice declaration".into(),
-                );
-            }
+            Self::check_builtin_view(view)?;
         }
         owned.patterns = prefix::identify(source, view.def_id, string, owned.view_unit);
         if !owned.patterns.is_empty() {
             owned.string_glue = owned.standard_destructor(source).ok();
         }
         Ok(owned)
+    }
+
+    fn check_builtin_view(view: &l::TypeDeclaration) -> Result<()> {
+        if view.src != json!({"Builtin":"Str"})
+            || serde_json::to_value(&view.generics).ok() != Some(parameters(json!([])))
+            || !matches!(view.kind["Struct"].as_array().map(Vec::as_slice), Some([field])
+                    if field["name"] == "_0" && field["is_positional"] == true
+                        && field["ty"] == tag(json!({"Slice":[tag(json!({"Scalar":{"Integer":{"Unsigned":"U8"}}})),null]})))
+        {
+            return Err("String::as_str requires the builtin Str byte-slice declaration".into());
+        }
+        Ok(())
+    }
+
+    /// A borrowed-only crate need not mention alloc::String. Reuse the same
+    /// Str declaration and method checks without enrolling it in other modes.
+    pub(crate) fn standalone_text(&mut self, source: &l::Source, id: l::Id) -> Result<()> {
+        let view = source
+            .translated
+            .type_decls
+            .get(id)
+            .and_then(Option::as_ref)
+            .ok_or("missing standalone Str declaration")?;
+        if view.def_id != id
+            || view.item_meta.is_local
+            || view.item_meta.is_extern
+            || !matches!(view.item_meta.name.as_slice(), [l::PathPart::Builtin { builtin: (name, _) }] if name=="Str")
+            || source
+                .translated
+                .type_decls
+                .iter()
+                .flatten()
+                .filter(|d| d.def_id == id || d.src == json!({"Builtin":"Str"}))
+                .count()
+                != 1
+            || self.str_view.is_some_and(|other| other != id)
+        {
+            return Err("ambiguous standalone Str declaration".into());
+        }
+        Self::check_builtin_view(view)?;
+        if self.str_view.is_none() {
+            self.str_view = Some(id);
+            let ty = adt(id, Some("Str"));
+            for d in source.translated.fun_decls.iter().flatten() {
+                if let Some(method) = view::method::Method::classify(d) {
+                    self.str_methods
+                        .insert(d.def_id, (method, method.check_declaration(d, &ty)));
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn validate_from_str_call(
