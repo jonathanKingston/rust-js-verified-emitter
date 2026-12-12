@@ -2463,6 +2463,33 @@ impl Lower<'_> {
                         }
                         let some_sequence =
                             plan.some.iter().chain(suffix.iter().copied()).collect();
+                        // The live scalar ABI must distinguish an ignored
+                        // payload from a binding whose value is later unused.
+                        if self.records.checked_options
+                            && plan.payload.local.is_none()
+                            && matches!(
+                                option_type,
+                                c::Type::Option(
+                                    c::OptionPayload::I32
+                                        | c::OptionPayload::UInt(c::UInt::U32)
+                                        | c::OptionPayload::Bool
+                                )
+                            )
+                        {
+                            let condition =
+                                self.push(c::Operation::ScalarOptionIsSome(option), &mut out);
+                            let yes = self.child(some_sequence, &env)?;
+                            self.blocks[index] = Some(c::Block {
+                                parameters,
+                                instructions: out,
+                                terminator: c::Terminator::Branch {
+                                    condition,
+                                    yes,
+                                    no: none,
+                                },
+                            });
+                            return Ok(());
+                        }
                         let some =
                             self.child_with_payload(some_sequence, &env, Some(plan.payload))?;
                         self.blocks[index] = Some(c::Block {

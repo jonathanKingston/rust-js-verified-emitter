@@ -241,6 +241,7 @@ pub fn lower_scalar_private(
             copies: None,
             complete_unit: false,
             byte_reads: ByteReads::ReuseGuard,
+            live_checks: &[],
         },
     )?;
     let entry_name = entry.generated_name().to_owned();
@@ -254,6 +255,7 @@ struct FunctionLinks<'a> {
 }
 #[derive(Clone, Copy)]
 struct ScalarTables<'a> {
+    live_checks: &'a [(OptionPayload, Symbol)],
     byte_reads: ByteReads,
     complete_unit: bool,
     records: &'a [RecordLayout],
@@ -282,6 +284,7 @@ fn scalar_into(
     tables: ScalarTables<'_>,
 ) -> Result<js_tooling::Symbol, LoweringError> {
     let ScalarTables {
+        live_checks,
         byte_reads,
         records,
         enums,
@@ -389,7 +392,9 @@ fn scalar_into(
                 }
                 Operation::OptionalRecordSome(_) => {}
                 Operation::OptionNone(payload) if accepted(Type::Option(payload)) => {}
-                Operation::OptionSome(_) | Operation::Result { .. } => {}
+                Operation::ScalarOptionIsSome(_)
+                | Operation::OptionSome(_)
+                | Operation::Result { .. } => {}
                 Operation::WireVectorLength(_) | Operation::WireVectorIndex { .. }
                     if host_symbols.wire => {}
                 Operation::VectorAppend { .. } => vector_append = true,
@@ -993,6 +998,7 @@ fn scalar_into(
                 ]),
                 // The default emitter's Option layout: exact null, or a fresh
                 // wrapper whose own `value` is the payload.
+                Operation::ScalarOptionIsSome(id) => Expr::logical_not(Expr::is_null(&vars[&id])),
                 Operation::OptionNone(_) => Expr::null(),
                 Operation::OptionSome(value) => {
                     Expr::object(vec![("value".into(), Expr::local(&vars[&value]))])?
@@ -1193,9 +1199,13 @@ fn scalar_into(
                 .map(|value| {
                     let local = &vars[&value];
                     match function.value_type(BlockId(index), value) {
-                        Some(Type::OptionalWireRecord(_) | Type::Option(_)) => {
+                        Some(ty @ (Type::OptionalWireRecord(_) | Type::Option(_))) => {
                             let field = m.admit_schema_field("value");
-                            Expr::schema_field_read(local, &field)
+                            let read = Expr::schema_field_read(local, &field);
+                            match live_checks.iter().find(|(p, _)| ty == Type::Option(*p)) {
+                                Some((_, check)) => Expr::call(Expr::local(check), vec![read]),
+                                None => read,
+                            }
                         }
                         Some(Type::Result(_)) => Expr::record_field(Expr::local(local), 1)
                             .expect("fixed Result payload index"),
@@ -1748,7 +1758,13 @@ fn lower_unit_with_targets(
     } else {
         None
     };
+    let live_checks = if accepts_options {
+        option_boundary::live_checks(&mut m, &mut decls, unit)?
+    } else {
+        vec![]
+    };
     let tables = ScalarTables {
+        live_checks: &live_checks,
         records: unit.records(),
         enums: unit.enums(),
         host_symbols: &host_symbols,
@@ -1841,6 +1857,17 @@ fn lower_unit_with_targets(
                     // An external text argument uses the same guard and diagnostic
                     // as borrowed text in the receiver's structural schema.
                     body.push(Stmt::check_rust_value(Expr::well_formed_text(&p)));
+                    arguments.push(Expr::local(&p));
+                    params.push(p);
+                    continue;
+                }
+                Type::Option(payload) if accepts_options && option_boundary::scalar(*payload) => {
+                    body.push(option_boundary::validate_live(
+                        &mut m,
+                        &p,
+                        *payload,
+                        &live_checks,
+                    )?);
                     arguments.push(Expr::local(&p));
                     params.push(p);
                     continue;

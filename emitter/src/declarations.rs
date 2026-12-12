@@ -50,7 +50,15 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
                     return Err("array declarations require separate backend admission".into());
                 }
                 if unit.boundary() == Boundary::CheckedRustOptions
-                    && *t == Type::Option(core_ir::OptionPayload::String)
+                    && matches!(
+                        *t,
+                        Type::Option(
+                            core_ir::OptionPayload::String
+                                | core_ir::OptionPayload::Bool
+                                | core_ir::OptionPayload::I32
+                                | core_ir::OptionPayload::UInt(UInt::U32)
+                        )
+                    )
                 {
                     return Ok(format!("p{index}: {}", ty(*t)?));
                 }

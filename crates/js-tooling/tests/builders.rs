@@ -1140,3 +1140,36 @@ fn binary64_literals_round_trip_without_nonfinite_globals() {
         "true\n"
     );
 }
+
+#[test]
+fn negative_zero_observes_once_without_coercion() {
+    let mut m = ModuleBuilder::new();
+    let function = m.symbol("check").unwrap();
+    let object = m.symbol("Object").unwrap();
+    let field = m.admit_schema_field("value");
+    let expr = Expr::is_negative_zero(Expr::schema_field_read(&object, &field));
+    let output = m
+        .finish(
+            vec![Stmt::function(
+                &function,
+                vec![object],
+                vec![Stmt::return_(expr)],
+            )],
+            vec![("check".into(), function)],
+        )
+        .unwrap();
+    assert_eq!(output.scopes().unresolved, ["Object"]);
+    assert_eq!(
+        run_module(
+            output.source(),
+            r#"
+        let n=0;
+        for(const x of [-0,0,0n,NaN,{valueOf(){throw 1}}]){
+            if(m.check({get value(){n++; return x}})!==Object.is(x,-0)) throw 2;
+        }
+        console.log(n);
+    "#
+        ),
+        "5\n"
+    );
+}

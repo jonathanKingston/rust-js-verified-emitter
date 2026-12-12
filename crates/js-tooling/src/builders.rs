@@ -141,6 +141,7 @@ enum ExprKind {
     TextBeforeSuffix(Symbol, Symbol),
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
     IsInteger(Box<Expr>),
+    IsNegativeZero(Box<Expr>),
     IsArray(Box<Expr>),
     Object(Vec<(String, Expr)>),
     Unit,
@@ -354,6 +355,10 @@ impl Expr {
     /// A fixed `Number.isInteger` call with one evaluation of its argument.
     pub fn is_integer(value: Self) -> Self {
         Self(ExprKind::IsInteger(Box::new(value)))
+    }
+    /// A fixed Object.is comparison that evaluates its argument once.
+    pub fn is_negative_zero(value: Self) -> Self {
+        Self(ExprKind::IsNegativeZero(Box::new(value)))
     }
     /// A fixed `Array.isArray` call with one evaluation of its argument.
     pub fn is_array(value: Self) -> Self {
@@ -1329,6 +1334,10 @@ impl Validator<'_> {
                 self.expr(yes, visible)?;
                 self.expr(no, visible)
             }
+            ExprKind::IsNegativeZero(value) => {
+                self.globals.insert("Object".into());
+                self.expr(value, visible)
+            }
             ExprKind::IsInteger(value) => {
                 self.globals.insert("Number".into());
                 self.expr(value, visible)
@@ -1773,6 +1782,26 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
             SPAN,
             lower_expr(&Expr::local(slice), ast),
             IdentifierName::new(SPAN, "length", ast),
+            false,
+            ast,
+        ),
+        ExprKind::IsNegativeZero(value) => Expression::new_call_expression(
+            SPAN,
+            Expression::new_static_member_expression(
+                SPAN,
+                Expression::new_identifier(SPAN, "Object", ast),
+                IdentifierName::new(SPAN, "is", ast),
+                false,
+                ast,
+            ),
+            None,
+            ArenaVec::from_array_in(
+                [
+                    Argument::from(lower_expr(value, ast)),
+                    Argument::from(lower_expr(&Expr::negate(Expr::i32(0)), ast)),
+                ],
+                ast,
+            ),
             false,
             ast,
         ),
@@ -2380,26 +2409,7 @@ fn lower_check_i32<'a>(value: &Symbol, ast: &AstBuilder<'a>) -> Statement<'a> {
         ),
         Expr::binary(Binary::Greater, local(), Expr::i32(i32::MAX)),
     );
-    let negative_zero = Expression::new_call_expression(
-        SPAN,
-        Expression::new_static_member_expression(
-            SPAN,
-            Expression::new_identifier(SPAN, "Object", ast),
-            IdentifierName::new(SPAN, "is", ast),
-            false,
-            ast,
-        ),
-        None,
-        ArenaVec::from_array_in(
-            [
-                Argument::from(lower_expr(&local(), ast)),
-                Argument::from(lower_expr(&Expr::negate(Expr::i32(0)), ast)),
-            ],
-            ast,
-        ),
-        false,
-        ast,
-    );
+    let negative_zero = lower_expr(&Expr::is_negative_zero(local()), ast);
     Statement::new_if_statement(
         SPAN,
         Expression::new_logical_expression(
