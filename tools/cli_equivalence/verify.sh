@@ -21,6 +21,7 @@ bash tools/cli_equivalence/callbacks/run.sh "$bundle" "$target" "$work/callbacks
 node tools/cli_equivalence/callbacks/join.mjs "$work/equivalence" "$work/callbacks/audit"
 bash tools/cli_equivalence/scalar_options/run.sh "$bundle" "$target" "$work" "$work/build" "$work/scalar-options"
 bash tools/cli_equivalence/owned_outputs/run.sh "$bundle" "$work" "$work/build" "$work/owned-outputs"
+node tools/cli_equivalence/plain_values.mjs "$bundle" "$work" "$work/build" "$work/plain-values"
 node tools/cli_equivalence/stage.mjs "$work/equivalence" "$work/site"
 for ext in mjs d.mts; do
     cmp "$compact/scanner-llbc.$ext" "$work/site/dist/scanner.$ext"

@@ -71,6 +71,26 @@ or a hosted module without retrying the snapshot codec. The gate runs both
 modes on the same payload source, compares the live pair to the independent
 driver's reviewed bytes and checks cross-argument writes and exceptions.
 
+## Plain value modules
+
+A single standalone command with no imports, host policy, project map,
+owned collections, add-only or hybrid request can also select the checked
+live path directly. Selection inspects the selected roots' local types
+for a nonempty tuple, local enum with fields or standard Result. The
+hint grants no authority. The same inputs must pass full value admission
+including nominal types, control flow, cleanup, callees and the public
+boundary. Scalar and tagged inputs only are allowed. An escaping identity
+or malformed tuple fails the command without a second compilation attempt.
+
+The plain-value gate checks 23 unflagged module and individual-root pairs
+against the reference, strict declaration compatibility, separate fresh
+builds, exact agreement with explicit live output, native cases, changing
+getter and alias traces and 13 exact refusals. A late invalid payload still
+fails closed even where the reference would coerce it. The earlier explicit
+modes and the project-wide table keep their own admission rules.
+These comparisons reuse the existing checked lowering. They do not
+establish a general theorem about the selector or JavaScript observations.
+
 ## Optional text and ordered callbacks
 
 The packaged primitive host path accepts one reviewed policy via

@@ -1,5 +1,5 @@
-//! Explicit, host-free LLBC value subset. The normal scalar, hosted and legacy
-//! paths do not call this entry. No fallback after a failed admission.
+//! Host-free LLBC value subset. The standalone package may select live
+//! values before lowering. No fallback after a failed admission.
 mod admission;
 mod boundary;
 mod conversion;
@@ -65,6 +65,56 @@ fn local_name<'a>(source: &l::Source, meta: &'a l::ItemMeta) -> Result<&'a str> 
         .last()
         .and_then(l::PathPart::ident)
         .ok_or_else(|| "missing payload name".into())
+}
+
+/// Dispatch hint only. The same source and selection must subsequently
+/// pass the complete payload admission, including callee and layout checks.
+/// An unrelated type declaration or unselected body cannot select this path.
+pub fn uses_value_layout(source: &l::Source, manifest: &[u8]) -> Result<bool> {
+    let manifest = checked_manifest(manifest)?;
+    let t = &source.translated;
+    for d in t.fun_decls.iter().flatten() {
+        if !d.item_meta.is_local
+            || d.src != "Normal"
+            || !d.item_meta.attr_info.public
+            || d.item_meta
+                .name
+                .last()
+                .and_then(l::PathPart::ident)
+                .is_none_or(|name| !manifest.roots.iter().any(|root| root == name))
+        {
+            continue;
+        }
+        let Ok(locals) =
+            serde_json::from_value::<l::Locals>(d.body["Structured"]["locals"].clone())
+        else {
+            // A non-structured body still faces the ordinary LLBC validator.
+            continue;
+        };
+        for local in locals.locals {
+            let l::Type::Adt(a) = local.ty.get() else {
+                continue;
+            };
+            let Some(decl) = t.type_decls.get(a.id).and_then(Option::as_ref) else {
+                continue;
+            };
+            if (a.builtin.as_deref() == Some("Tuple")
+                && a.generics.get("types").is_some_and(|args| !args.is_empty()))
+                || conversion::path(&decl.item_meta, &["core", "result", "Result"])
+                || (decl.item_meta.is_local
+                    && decl.kind["Enum"].as_array().is_some_and(|arms| {
+                        arms.iter().any(|arm| {
+                            arm["fields"]
+                                .as_array()
+                                .is_some_and(|fields| !fields.is_empty())
+                        })
+                    }))
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 pub fn compile(input: &[u8], manifest: &[u8]) -> Result<Unit> {

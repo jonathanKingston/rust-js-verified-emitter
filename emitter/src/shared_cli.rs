@@ -217,14 +217,21 @@ fn manifest(
     Ok(manifest)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Adapter,
+    Single,
+    Project,
+    Paired,
+}
+
 fn compile(
     input: &[u8],
     bindings: &mut Bindings,
     authority: &mut Option<Vec<u8>>,
     public: &mut BTreeSet<String>,
     route: Route,
-    project: bool,
-    packaged: bool,
+    scope: Scope,
 ) -> Result<(String, String)> {
     let source: llbc::Source =
         serde_json::from_slice(input).map_err(|err| format!("LLBC JSON: {err}"))?;
@@ -234,7 +241,8 @@ fn compile(
         .iter()
         .flatten()
         .any(|d| d.item_meta.is_extern);
-    if project {
+    let packaged = scope != Scope::Adapter;
+    if scope == Scope::Project {
         // The reviewed project map spans several independent CLI commands.
         // Foreign declarations still require the original complete import
         // table and explicit policy. Never discard a present but private name.
@@ -282,7 +290,16 @@ fn compile(
         return unit_output::emit(unit, targets, true).map_err(|e| e.to_string());
     }
     let manifest = manifest(&source, bindings, public, route, evidence)?;
-    if route == Route::Live {
+    // Automatic live reads only apply to plain, unhosted value modules.
+    // Choose once based on the selected roots. An admission error is final.
+    let plain_values = scope == Scope::Single
+        && route == Route::Extended
+        && evidence.is_some()
+        && authority.is_none()
+        && bindings.imports.is_empty()
+        && !bindings.owned_collections
+        && compilation::payloads::uses_value_layout(&source, manifest.as_bytes())?;
+    if route == Route::Live || plain_values {
         if hosted || !bindings.imports.is_empty() {
             return Err("live payloads require an unhosted module".into());
         }
@@ -493,6 +510,15 @@ pub fn run_with(args: &[OsString], packaged: Option<&[u8]>) -> Result<()> {
     if jobs.len() > 1 && bindings.export_only.is_some() {
         return Err("export_only requires a single module".into());
     }
+    let scope = if packaged.is_none() {
+        Scope::Adapter
+    } else if project {
+        Scope::Project
+    } else if jobs.len() == 1 {
+        Scope::Single
+    } else {
+        Scope::Paired
+    };
     let mut files = vec![];
     let mut public = BTreeSet::new();
     for (input, output) in jobs {
@@ -506,8 +532,7 @@ pub fn run_with(args: &[OsString], packaged: Option<&[u8]>) -> Result<()> {
             &mut policy,
             &mut public,
             route,
-            project,
-            packaged.is_some(),
+            scope,
         )?;
         files.push((output.with_extension("d.mts"), types));
         files.push((output, js));
