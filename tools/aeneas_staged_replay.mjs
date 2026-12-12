@@ -119,6 +119,15 @@ function requireLedger(result, label, claim) {
   assert.equal(ledgers.length, 1, label + ': missing or duplicate ' + claim + ' ledger');
 }
 
+// A whole positive or forged equality checks all of the original bytes
+// in one Lean process. Allow the same wall time as a mount closure step.
+// All Lean options, the enclosing job limit and failure checks stay fixed.
+export function replayTimeout(kind) {
+  if (kind === 'ordinary') return 300_000;
+  assert(kind === 'whole' || kind === 'forged', 'Unknown replay stage');
+  return 600_000;
+}
+
 export function replayClosedCertificate(leanPath, certificatePath, documentPath) {
   const lean = realpathSync(leanPath);
   const certificateBytes = read(certificatePath);
@@ -162,10 +171,11 @@ export function replayClosedCertificate(leanPath, certificatePath, documentPath)
     // stack. Pass all paths as arguments rather than interpolating shell text.
     const command = whole ? '/bin/sh' : lean;
     const argv = whole ? ['-c', 'ulimit -S -s 65520 && exec "$@"', 'aeneas-whole', lean, ...args] : args;
+    const timeout = replayTimeout(kind);
     const started = performance.now();
-    const result = spawnSync(command, argv, {cwd: dir, env, encoding: 'utf8', timeout: 300_000,
+    const result = spawnSync(command, argv, {cwd: dir, env, encoding: 'utf8', timeout,
       maxBuffer: 16 * 1024 * 1024});
-    Object.assign(row, {command, argv, status: result.status, signal: result.signal,
+    Object.assign(row, {command, argv, timeoutMs: timeout, status: result.status, signal: result.signal,
       processError: result.error?.message, elapsedSeconds: (performance.now() - started) / 1000});
     write(join(dir, name + '.stdout'), result.stdout ?? '');
     write(join(dir, name + '.stderr'), result.stderr ?? '');
