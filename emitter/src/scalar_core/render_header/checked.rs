@@ -20,7 +20,7 @@ pub(super) fn cleanup(
     result: &Value,
     slots: &[l::Id],
 ) -> Result<()> {
-    let (drop, tail) = rows(edge)?.split_first().ok_or(SHAPE)?;
+    let drop = rows(edge)?.first().ok_or(SHAPE)?;
     let kind = &drop["kind"];
     require(&kind["Drop"]["place"] == result)?;
     let body: l::StructuredBody = serde_json::from_value(frame.raw.clone()).map_err(|_| SHAPE)?;
@@ -30,12 +30,24 @@ pub(super) fn cleanup(
         frame.bound,
         kind,
     )?)?;
-    let nested = &kind["Drop"]["on_unwind"];
-    let terminate = &rows(nested)?.last().ok_or(SHAPE)?["kind"];
-    frame.end_storage(nested, slots, terminate)?;
+    unwind(frame, edge, &[result], slots)
+}
+
+// The drop plan certifies each glue and the nested termination target. Bind
+// those checks to the actual slots and unwind order of this source site.
+fn unwind(frame: &Frame<'_>, edge: &Value, drops: &[&Value], slots: &[l::Id]) -> Result<()> {
+    let statements = rows(edge)?;
+    require(statements.len() == drops.len() + slots.len() + 1)?;
+    for (stmt, slot) in statements.iter().zip(drops) {
+        let drop = &stmt["kind"]["Drop"];
+        require(&drop["place"] == *slot)?;
+        let nested = &drop["on_unwind"];
+        let terminate = &rows(nested)?.last().ok_or(SHAPE)?["kind"];
+        frame.end_storage(nested, slots, terminate)?;
+    }
+    let tail = &statements[drops.len()..];
     require(
-        tail.len() == slots.len() + 1
-            && tail.last().ok_or(SHAPE)?["kind"] == "UnwindResume"
+        tail.last().ok_or(SHAPE)?["kind"] == "UnwindResume"
             && tail
                 .iter()
                 .zip(slots)
@@ -54,14 +66,9 @@ pub(super) fn consume<'s>(
     let consumer = frame.call(steps.next()?, &[move_(producer.out)], 0)?;
     let callee = Frame::new(cx.decl(target)?, 1, 0)?;
     let result = &producer.out["ty"];
-    let adt: l::Untagged<l::Type> = serde_json::from_value(result.clone()).map_err(|_| SHAPE)?;
-    let l::Type::Adt(adt) = adt.get() else {
-        return Err(SHAPE.into());
-    };
+    mapping::payload(cx, result, ty)?;
     require(
-        cx.records.result_payloads(adt)?.is_some()
-            && result["Untagged"]["Adt"]["generics"]["types"][0] == *ty
-            && consumer.target == target
+        consumer.target == target
             && &consumer.out["ty"] == ty
             && callee.ty(0)? == ty
             && callee.ty(1)? == result

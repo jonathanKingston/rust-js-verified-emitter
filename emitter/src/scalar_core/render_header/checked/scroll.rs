@@ -175,10 +175,25 @@ pub(in crate::scalar_core::render_header) fn check<'s>(
         .iter()
         .position(|s| s["id"] == set.site)
         .ok_or(SHAPE)?;
+    let end_loan = local(loan)?;
     require(frame.root.get(start + 1..end).is_some_and(|rows| {
         rows.iter()
-            .any(|s| s["kind"] == json!({"StorageDead":local(loan).ok()}))
+            .any(|s| s["kind"] == json!({"StorageDead":end_loan}))
     }))?;
+    // Both shared borrows end before the options record is released.
+    let final_call = frame
+        .root
+        .iter()
+        .position(|s| s["id"] == scroll.site)
+        .ok_or(SHAPE)?;
+    let tail = frame.root.get(final_call + 1..).ok_or(SHAPE)?;
+    let close = |place: &Value| -> Result<usize> {
+        let slot = local(place)?;
+        tail.iter()
+            .position(|s| s["kind"] == json!({"StorageDead":slot}))
+            .ok_or_else(|| SHAPE.into())
+    };
+    require(close(again)? < close(options)? && close(options)? < close(fresh.out)?)?;
     Ok((
         Effect {
             site: (&scroll).into(),

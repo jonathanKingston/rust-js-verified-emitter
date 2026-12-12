@@ -92,8 +92,13 @@ fn revised_renderer() {
 // Keep declaration discovery by name confined to the extraction fixture.
 fn refuses(target: &str, mutate: impl FnOnce(&mut Vec<serde_json::Value>)) {
     use crate::llbc_unit::revised_todo_leaves_fixture::function_body;
+    reject(target, |input| {
+        mutate(function_body(input, &["todomvc", "view", target]))
+    });
+}
+fn reject(target: &str, mutate: impl FnOnce(&mut serde_json::Value)) {
     let mut input = serde_json::from_slice(&read("LLBC_REVISED_TODO")).unwrap();
-    mutate(function_body(&mut input, &["todomvc", "view", target]));
+    mutate(&mut input);
     let source: l::Source = serde_json::from_value(input).unwrap();
     let approved =
         crate::llbc_host_capabilities::resolve(&source, &read("LLBC_REVISED_TODO_HOSTS")).unwrap();
@@ -150,6 +155,8 @@ fn rejects_broken_row_effects() {
     });
     refuses("reconcile_row", |s| s.swap(19, 32));
     refuses("update_row", |s| s.swap(119, 125));
+    refuses("update_row", |s| s.swap(134, 146));
+    refuses("update_row", |s| s.swap(146, 149));
     refuses("update_row", |s| {
         s[129]["kind"]["Assign"][1]["Ref"]["kind"] = json!("Shared")
     });
@@ -159,4 +166,63 @@ fn rejects_broken_row_effects() {
     refuses("update_row", |s| {
         s[138]["kind"]["Assign"][1]["Ref"]["place"]["kind"]["Local"] = json!(34)
     });
+}
+
+// Exercise the method bodies whose argument packing and cleanup would
+// otherwise disappear into the renderer's primitive calls.
+#[test]
+#[ignore = "requires unchanged revised TodoMVC LLBC and bindings"]
+fn refuses_wrong_method_provenance_and_cleanup() {
+    use serde_json::json;
+    let change = |method: &str, position: usize, path: &str, value: serde_json::Value| {
+        reject(method, |input| {
+            let mut decls = input["translated"]["fun_decls"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .filter(|d| {
+                    d["src"].get("InherentImpl").is_some()
+                        && d["item_meta"]["name"]
+                            .as_array()
+                            .and_then(|n| n.last())
+                            .is_some_and(|n| n["Ident"][0] == method)
+                });
+            let d = decls.next().unwrap();
+            assert!(decls.next().is_none());
+            let row = &mut d["body"]["Structured"]["body"]["statements"][position]["kind"];
+            let target = row.pointer_mut(path).unwrap();
+            assert_ne!(*target, value);
+            *target = value;
+        });
+    };
+    change(
+        "query_selector",
+        9,
+        "/Switch/branches/1/statements/5/kind/Drop/on_unwind/statements/0/kind/Drop/place/kind/Local",
+        json!(10),
+    );
+    change(
+        "query_selector",
+        9,
+        "/Switch/branches/0/statements/7/kind/Assign/1/Aggregate/0/Adt/1",
+        json!(1),
+    );
+    change(
+        "insert_before",
+        7,
+        "/Call/call/args/2/Move/kind/Local",
+        json!(5),
+    );
+    change(
+        "set_block",
+        5,
+        "/Assign/1/UnaryOp/0/Cast/Scalar/Integer/Unsigned",
+        json!("U8"),
+    );
+    change(
+        "scroll_into_view_with_scroll_into_view_options",
+        12,
+        "/Call/call/args/2/Move/kind/Local",
+        json!(5),
+    );
 }
