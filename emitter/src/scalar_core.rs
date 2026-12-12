@@ -84,6 +84,7 @@ pub(crate) struct RecordContext<'source> {
     // None retains the legacy selected-kernel admission, not a public usize ABI.
     pub shared_profile: Option<c::PointerWidth>,
     pub checked_options: bool,
+    pub returned_text_fields: bool,
     pub ids: BTreeMap<l::Id, c::RecordId>,
     pub layouts: Vec<c::RecordLayout>,
     pub word_source: Option<&'source l::Translated>,
@@ -2252,7 +2253,9 @@ impl Lower<'_> {
         }
         if !self.type_only
             && (self.vector_loans.private.vacated_drop(statement)
-                || self.vector_appends.vacated_drop(statement))
+                || self.vector_appends.vacated_drop(statement)
+                || self.records.returned_text_fields
+                    && self.option_drops.strings.drop_site(statement))
             && env.contains_key(&id)
         {
             return Err("bounded traversal drop still owns its source value".into());

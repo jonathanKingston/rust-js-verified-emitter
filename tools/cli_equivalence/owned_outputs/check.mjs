@@ -124,7 +124,78 @@ for (const [name,roots] of Object.entries(units)) {
     report.modules[id]={input:digest,legacy,shared};
   }
 }
+// The ordinary package and the direct scalar-unit refusal above stay
+// independent of the explicitly owned payload. Use the same input bytes.
+const fields={native:hash(file('field_native')),pairs:{},refusals:[]};
+assert.equal(native('field_native'),refs.make);
+for(const width of ['host','wasm32']) {
+  const source=file('owned_text-'+width+'.llbc');
+  const digest=hash(source);
+  for(const all of [true,false]) {
+    const id='field-'+width+'-'+(all?'module':'single'),out=side=>file(id+'-'+side+'.mjs');
+    const roots=all?['make','into_record']:['into_record'];
+    const config=save(file(id+'.json'),{owned_collections:true,...(all?{}:{export_only:roots})});
+    const legacy=emit(old,[source,out('old'),config],out('old'));
+    const shared=emit(fresh,[source,out('shared'),config,'--owned-payloads'],out('shared'));
+    emit(fresh,[source,out('again'),config,'--owned-payloads'],out('again'));
+    matchPair(out('shared'),out('again'));
+    contracts.compare(await contracts.surface(out('old'),roots),await contracts.surface(out('shared'),roots),
+      Object.fromEntries(roots.map(n=>[n,n])));
+    for(const side of ['old','shared']) {
+      const api=await moduleAt(out(side));
+      const a=api.into_record(),b=api.into_record();
+      assert.deepEqual(a,{title:refs.make});
+      assert.notEqual(a,b);
+      a.title='changed';
+      assert.deepEqual(b,{title:refs.make});
+      assert.deepEqual(api.into_record(),b);
+      if(all) assert.equal(api.make(),b.title);
+    }
+    fields.pairs[id]={digest,legacy,shared};
+  }
+  const shape='returned text requires one local String transfer into its field';
+  const cleanup='string expression requires exact ordered conditional cleanup';
+  for(const [label,why,change] of [
+    ['second-use',shape,s=>{s[6].Assign[1].Aggregate[1][0]=s[5].Assign[1].Use[0];}],
+    ['stale-slot',shape,s=>{s[5].Assign[0].kind.Local=1;}],
+    ['fake-read',shape,s=>{s[3].Borrowck.FakeRead.kind.Local=2;}],
+    ['copy-mode',shape,s=>{s[5].Assign[1].Use[1]='No';}],
+    ['bad-nominal',shape,s=>{s[6].Assign[1].Aggregate[0].Adt[0].id=700;}],
+    ['bad-destination',shape,s=>{s[2].Call.dest.kind.Local=2;}],
+    ['new-unwind',shape,s=>{s[2].Call.on_unwind.statements=[];}],
+    ['retire-owner',shape,s=>{s[10].StorageDead=2;}],
+    ['wrong-drop',shape,s=>{s[7].Drop.place.kind.Local=1;}],
+    ['lost-owner',shape,s=>{s[7].Drop.on_unwind.statements.shift();}],
+    ['wrong-glue',cleanup,s=>{s[7].Drop.fn_ptr.kind.Fun=999;}],
+    ['unbounded-region',cleanup,s=>{s[9].Drop.fn_ptr.generics.regions[0].Body=999;}],
+    ['precise-drop',cleanup,s=>{s[9].Drop.kind='Precise';}],
+    ['nested-glue',cleanup+' (after release of local 2)',
+      s=>{s[7].Drop.on_unwind.statements[0].kind.Drop.fn_ptr.kind.Fun=999;}],
+  ]) {
+    const doc=load(source);
+    const fn=doc.translated.fun_decls.find(f=>f?.item_meta.name.at(-1).Ident?.[0]==='into_record');
+    const steps=fn.body.Structured.body.statements.map(s=>s.kind);
+    assert.equal(steps.length,12);
+    change(steps);
+    const id='field-'+width+'-'+label,path=file(id+'.mjs');
+    const mutated=save(file(id+'.llbc'),doc);
+    absent(pair(path));
+    refusal(run(fresh,[mutated,path,file('field-'+width+'-module.json'),'--owned-payloads'],{PATH:''}),
+      id,'LLBC emission failed: '+why,pair(path));
+    fields.refusals.push(id);
+  }
+  assert.equal(hash(source),digest);
+}
+assert.equal(Object.keys(fields.pairs).length,4);
+const userDrop=file('user-drop.mjs');
+absent(pair(userDrop));
+refusal(run(fresh,[file('user-drop.llbc'),userDrop,file('field-host-module.json'),'--owned-payloads'],{PATH:''}),
+  'user-drop','LLBC emission failed: wire release lacks a closed scalar element and no-custom-drop witness',pair(userDrop));
+fields.refusals.push('user-drop');
+assert.equal(fields.refusals.length,29);
 contracts.check();
+save(file('fields.json'),fields);
+console.log('Returned text fields verified across four pairs and 29 exact refusals');
 assert.equal(Object.keys(report.modules).length,12);
 assert.equal(report.refusals.length,16);
 save(file('report.json'),report);

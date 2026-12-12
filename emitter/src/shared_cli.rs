@@ -310,6 +310,11 @@ fn compile(
         if hosted || !bindings.imports.is_empty() {
             return Err("owned payloads require an unhosted module".into());
         }
+        // Select the checked text-field path by public result type
+        // before compiling. Never retry a rejected owned payload.
+        if let Some(unit) = compilation::compile_returned_text(input, manifest.as_bytes())? {
+            return unit_output::emit_indexed(&unit, false).map_err(|e| e.to_string());
+        }
         let owned = compilation::payloads::compile(input, manifest.as_bytes())?;
         return Ok((owned.emit()?, owned.declarations()?));
     }

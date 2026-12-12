@@ -247,6 +247,25 @@ fixtures cover empty vectors. The string comparison selects `make` from
 the original module. The module's conditional drop in `into_record`
 still fails closed and has its own negative check.
 
+### Returned String fields under explicit ownership
+
+For a standalone unhosted request with `owned_collections` and
+`--owned-payloads`, a selected record result containing a String selects
+a separate checked LLBC path. It accepts zero-input String producers
+and products containing a single owned String returned through a local
+and a temporary. Both transfers must be moves. The ordinary ownership
+walk checks the conditional destructor identities and unwind order.
+This preserves the original scalar and unflagged refusal checks. A
+rejected program is never retried through the other payload compiler.
+
+`owned_outputs` compares the original module and selected function on
+host and wasm32, including a native field read, fresh object identity,
+embedded NUL and Unicode, strict TypeScript, matching repeat bytes and
+malformed source and user destructor refusals. The move model in
+`CoreMovedVector.lean` checks payload and cleanup flags through two
+transfers. It assumes the source slots and does not prove Rust drop
+reconstruction or JavaScript object identity.
+
 ### Fresh vectors returned from scalar arguments
 
 The additional unhosted tests in `returned_vectors.rs` cover straight-line

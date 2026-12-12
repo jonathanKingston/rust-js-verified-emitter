@@ -30,5 +30,9 @@ for name in known_none moved_slots moved_vector vec_ctor_owned vector_new owned_
         rustc --edition=2024 -C overflow-checks=on "$native" -o "$out/$name"
     fi
 done
+"$bundle/charon" rustc --preset=aeneas --sysroot=default --no-dedup-serialized-ast \
+    --dest-file="$out/user-drop.llbc" -- --crate-type=lib --edition=2024 \
+    --out-dir="$out" -C overflow-checks=on tools/cli_equivalence/owned_outputs/field_drop.rs
+rustc --edition=2024 -C overflow-checks=on tools/cli_equivalence/owned_outputs/field_native.rs -o "$out/field_native"
 cp "$work/inputs/scalar.mjs" "$out/scalar.mjs"
 node tools/cli_equivalence/owned_outputs/check.mjs "$work" "$build" "$out"

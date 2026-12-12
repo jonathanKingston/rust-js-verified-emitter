@@ -9,6 +9,8 @@ use std::collections::BTreeSet;
 pub mod aeneas_live;
 pub mod named_callbacks;
 pub mod payloads;
+mod returned_text;
+pub use returned_text::compile_returned_text;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ExportSpec {

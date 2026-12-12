@@ -393,6 +393,9 @@ time (
         "$staged/moved-vector-native" "$staged" "$app/node_modules/typescript/bin/tsc"
     node tools/verify_llbc_promoted_str.mjs "$app/target/emitter/debug/scalar-unit-emit" "$staged/promoted-str.llbc" "$staged"
     node tools/verify_llbc_owned_text.mjs "$app/target/emitter/debug/scalar-unit-emit" "$staged/owned-text.llbc" "$staged/owned-text-native" "$staged"
+    LLBC_RETURNED_TEXT="$staged/owned-text.llbc" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib returned_string_requires_explicit_ownership -- --ignored
     cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" --example string-view-reference
     for profile in host wasm; do
         node tools/verify_llbc_string_view.mjs "$app/target/emitter/debug/scalar-unit-emit" \

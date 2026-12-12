@@ -300,6 +300,28 @@ enum InputMode {
     Primitive,
     Wire,
     Options,
+    ReturnedText,
+}
+
+pub(crate) fn lower_returned_text(
+    source: &l::Source,
+    roots: &[String],
+    profile: c::PointerWidth,
+) -> Result<Program> {
+    let lowered = lower_selected(
+        source,
+        roots,
+        profile,
+        &[],
+        InputMode::ReturnedText,
+        None,
+        PrivateDependencies::default(),
+    )?;
+    let (program, capabilities, _) = lowered.into_artifacts();
+    if !capabilities.is_empty() {
+        return Err("returned text requires an unhosted unit".into());
+    }
+    Ok(program)
 }
 
 pub(crate) fn lower_options(
@@ -345,6 +367,7 @@ fn lower_selected<'source>(
     let wire = mode == InputMode::Wire;
     let mut records = source_records(source, profile, witnesses, wire)?;
     records.checked_options = mode == InputMode::Options;
+    records.returned_text_fields = mode == InputMode::ReturnedText;
     let mut wire_producers = BTreeSet::new();
     if wire {
         for witness in witnesses
