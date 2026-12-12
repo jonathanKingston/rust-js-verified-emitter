@@ -30,6 +30,13 @@ extract() {
         -C overflow-checks=on "$2"
 }
 extract record_keyword "$dir/record-keyword.rs"
+extract public_roots tools/cli_equivalence/public_roots.rs
+# Independent negative Rust extractions. Keep the same two definitions.
+sed '/^pub use operations::twice;$/d' tools/cli_equivalence/public_roots.rs > "$dir/roots_hidden.rs"
+sed 's/^pub use operations::twice;$/pub use operations::twice as renamed;/' \
+    tools/cli_equivalence/public_roots.rs > "$dir/roots_renamed.rs"
+extract roots_hidden "$dir/roots_hidden.rs"
+extract roots_renamed "$dir/roots_renamed.rs"
 for name in unsupported unsupported_match owned_drop result_unwrap; do
     extract "$name" "$reference/tools/$name.rs"
 done

@@ -117,16 +117,34 @@ commands using identical LLBC. The production compiler is always built from
 the locked Git archive. Shallow CI fetches the pinned commit separately and
 checks its tree before building.
 
+## Public names in unhosted modules
+
+The packaged CLI can select a function one module below the crate root. It
+requires an unambiguous definition name, Charon's public and exported flags,
+the separate item index, and the original Rust file, span and function text.
+A public module or an explicit same-name re-export in the retained crate
+source must justify that name. The parser reads only the files inside LLBC.
+An alias alone, conditional use, glob, private parent without a re-export,
+or missing or conflicting evidence fails closed. The older adapter, checked
+hosted policies, scalar-root and add-only profiles keep their existing scope.
+
+The five successful JSON profiles use the unchanged ten-root extraction.
+Each runs the original JSON oracle on both emitters. The shared modules
+also run the native Todo histories. Independent Rust visibility fixtures
+and changed LLBC documents exercise rejection with no new files.
+`LlbcPublicRoots.lean` checks uniqueness, visibility and refusal in the
+selection model. Rust parsing, extraction and their agreement with the
+modeled predicates remain assumptions.
+
 ## Remaining decisions for integration
 
 The production comparison covers 149 invocations including
 repeated profiles and widths. The reference accepts 103. Of 101 valid
-successes, 92 have shared module and declaration pairs. The 46 dual refusals
+successes, 97 have shared module and declaration pairs. The 46 dual refusals
 are counted separately. The following positive cases still fail.
 
 | Requests | Blocker |
 | --- | --- |
-| `todo_json_fixture` and variants 0–3 | LLBC lacks public ancestry or re-export evidence. The independent ten-root unit test remains explicit. |
 | `host_callbacks-false`, `host_callbacks-true` | No reviewed policy for this registration. The direct external route requires a witnessed fresh state constructor. |
 | `typed_host-false`, `typed_host-true` | No reviewed nested Option host ABI. The direct external route requires a witnessed mutable record root. |
 

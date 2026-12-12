@@ -3,6 +3,7 @@ import {loopRequests, checkAeneasLoops, normalizeLoopRow} from '../aeneas_loop_c
 import {spawnSync} from 'node:child_process';
 import {copyFileSync,cpSync,mkdirSync,readdirSync,statSync} from 'node:fs';
 import {basename,dirname,join} from 'node:path';
+import {publicRoots} from './public_roots.mjs';
 import {livePayload} from '../observable_views/live_payload.mjs';
 import {absent,artifacts,hash,load,matchPair,moduleAt,pair,read,root,run,save,success} from '../cli_parity/checks.mjs';
 import {checkOrder} from '../compact_scanner_controls.mjs';
@@ -138,6 +139,7 @@ export async function checkPackages(context) {
   const {inputs,files,dir,strict,report,work}=context;
   const prior=load(join(strict,'report.json'));
   const receipts={scanner:await scanner(context),livePayload:await liveCodec(context)};
+  receipts.publicRoots=await publicRoots(context);
   const requests = loopRequests();
   assert.equal(requests.length,400);
   const nativeLoops = spawnSync(join(work,'public/native-loops'),[],
@@ -174,7 +176,7 @@ export async function checkPackages(context) {
   assert.equal(guards.length,27);
   for (const [name,{after}] of Object.entries(files)) {
     if (/^guard-(?:\d|default|compact|readable)$/.test(name)) await checkGuardOrder(after,guards);
-    if (/^todo(?:-\d)?$/.test(name)) {
+    if (/^todo(?:_json_fixture)?(?:-\d)?$/.test(name)) {
       for (const program of ['todo.mjs','todo_sequences.mjs']) command(program,join(inputs,'todo-native'),after);
     }
   }

@@ -54,10 +54,6 @@ export function matrix({inputs,strict,extra,dir,work}) {
     if (['payload_enum','result_try','try_from_enum','try_from_enum_compact'].includes(id)) {
       row.flags=['--owned-payloads'];
     }
-    if (id.startsWith('todo_json_fixture')&&!entry.refused) {
-      row.reason='expected crate-level public root';
-      row.gap='no public ancestry witness for nested or re-exported roots';
-    }
     if (invalidHosts.includes(id)) row.flags=external(bindings);
     if (/^(typed_host|host_callbacks)-/.test(id)) {
       row.flags=external(bindings);

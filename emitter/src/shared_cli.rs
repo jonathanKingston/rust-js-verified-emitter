@@ -104,6 +104,7 @@ fn manifest(
     bindings: &mut Bindings,
     public: &mut BTreeSet<String>,
     external: bool,
+    evidence: Option<&[u8]>,
 ) -> Result<String> {
     let mut selected = bindings
         .export_only
@@ -116,6 +117,7 @@ fn manifest(
             Ok(set)
         })
         .transpose()?;
+    let mut nested = vec![];
     let mut roots = vec![];
     let mut exports = vec![];
     let mut names = BTreeSet::new();
@@ -147,12 +149,18 @@ fn manifest(
         {
             continue;
         }
-        let [
-            llbc::PathPart::Ident { ident: (owner, x) },
-            llbc::PathPart::Ident { ident: (name, y) },
-        ] = meta.name.as_slice()
-        else {
-            return Err("expected crate-level public root".into());
+        use llbc::PathPart::Ident;
+        let (owner, x, name, y) = match meta.name.as_slice() {
+            [Ident { ident: (owner, x) }, Ident { ident: (name, y) }] => (owner, x, name, y),
+            [
+                Ident { ident: (owner, x) },
+                Ident { ident: (module, z) },
+                Ident { ident: (name, y) },
+            ] if evidence.is_some() && z == 0 && identifier(module) => {
+                nested.push((index, module.as_str(), name.as_str()));
+                (owner, x, name, y)
+            }
+            _ => return Err("expected crate-level public root".into()),
         };
         if owner != &source.translated.crate_name || x != 0 || y != 0 || !identifier(name) {
             return Err("invalid public root identity".into());
@@ -180,6 +188,13 @@ fn manifest(
     if roots.is_empty() || selected.is_some_and(|set| !set.is_empty()) {
         return Err("missing public selection".into());
     }
+    if !nested.is_empty() {
+        llbc_emit_js::public_roots::verify(
+            evidence.ok_or("missing nested root evidence")?,
+            &source.translated.crate_name,
+            &nested,
+        )?;
+    }
     if let Some(root) = &bindings.scalar_core_root {
         profiles::scalar_root(source, root, &roots)?;
     }
@@ -195,6 +210,7 @@ fn compile(
     public: &mut BTreeSet<String>,
     route: Route,
     project: bool,
+    packaged: bool,
 ) -> Result<(String, String)> {
     let source: llbc::Source =
         serde_json::from_slice(input).map_err(|err| format!("LLBC JSON: {err}"))?;
@@ -217,19 +233,24 @@ fn compile(
             })
         });
     }
+    // Keep hosted, special arithmetic profiles and the older adapter under
+    // their original crate-level selection rules.
+    let evidence =
+        (packaged && !hosted && !bindings.checked_add_only && bindings.scalar_core_root.is_none())
+            .then_some(input);
     if route == Route::External {
         let policy = authority
             .take()
             .ok_or("explicit external host authority required")?;
         profiles::external_policy(bindings, &policy, hosted)?;
-        let manifest = manifest(&source, bindings, public, true)?;
+        let manifest = manifest(&source, bindings, public, true, evidence)?;
         let (unit, targets) =
             compilation::compile_hosted_llbc_external(input, manifest.as_bytes(), &policy)?;
         // The complete, independently supplied policy has been checked above.
         bindings.imports.clear();
         return unit_output::emit(unit, targets, true).map_err(|e| e.to_string());
     }
-    let manifest = manifest(&source, bindings, public, false)?;
+    let manifest = manifest(&source, bindings, public, false, evidence)?;
     if route == Route::Live {
         if hosted || !bindings.imports.is_empty() {
             return Err("live payloads require an unhosted module".into());
@@ -385,6 +406,7 @@ pub fn run_with(args: &[OsString], packaged: Option<&[u8]>) -> Result<()> {
             &mut public,
             route,
             project,
+            packaged.is_some(),
         )?;
         files.push((output.with_extension("d.mts"), types));
         files.push((output, js));
