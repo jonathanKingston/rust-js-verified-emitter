@@ -2,11 +2,14 @@
 //! deserialization. No source function or record receives a borrowed ABI.
 use super::*;
 mod additional;
+mod origin;
 use crate::scalar_core::{RecordContext, c, local_place_occurrences, optional_records};
+pub(crate) use origin::Origin;
 use std::{collections::BTreeSet, ptr};
 
 #[derive(Default)]
 pub(crate) struct Plan {
+    origins: BTreeMap<*const l::CallStatement, Origin>,
     calls: BTreeMap<*const l::CallStatement, Method>,
     subjects: BTreeMap<l::Id, Subject>,
     copies: BTreeMap<*const l::Operand, (l::Id, Option<usize>)>,

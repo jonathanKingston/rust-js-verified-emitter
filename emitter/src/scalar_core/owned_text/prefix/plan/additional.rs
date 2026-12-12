@@ -40,6 +40,7 @@ impl Sites<'_, '_> {
                     self.copy_proof(&copy[1], identity)?;
                 }
                 l::StatementKind::Call(call) => {
+                    self.origin(block, raw, i, call, plan)?;
                     let l::Type::Adt(a) = call.dest.ty.get() else {
                         continue;
                     };

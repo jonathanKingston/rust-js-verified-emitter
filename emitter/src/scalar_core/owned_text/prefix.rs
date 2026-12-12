@@ -1,6 +1,17 @@
-//! Rust's literal &str Pattern only. Identify the upstream method, trait,
-//! implementation and associated StrSearcher before trusting a call site.
-//! The source binder check and ownership of the suffix are separate.
+//! Checked, content-only string expressions for the shared LLBC frontend.
+//!
+//! Build `Plan` from the same structured body and raw declaration used
+//! for lowering. `method(call)` checks exact Pattern/StrSearcher identities,
+//! instantiation and payload access. `origin(call)` identifies the owner,
+//! optional field and temporaries of an adjacent literal strip. Neither
+//! lookup alone authorizes erasing a borrow or a cleanup.
+//!
+//! The local String path combines this with `Owners` and `view::Plan`.
+//! For projected owners the enclosing storage plan must establish that
+//! the selected field remains initialized, disjoint from other moves and
+//! unchanged until the last derived view use. It must account for both
+//! normal and unwind drops of partially moved products. No projected move
+//! or vector mutation is authorized here.
 use super::{Result, adt, arguments, l, named, parameters, tag};
 use crate::scalar_core::wire_views;
 use serde_json::{Value, json};
