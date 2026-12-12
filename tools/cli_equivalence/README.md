@@ -1,0 +1,132 @@
+# Opt-in production CLI and package comparison
+
+The standalone `llbc-emit-js-shared` accepts the same three positional paths as
+the production emitter. Selecting this executable opts into shared lowering
+and printing. The default executable, its existing `--shared` adapter, and
+its `--canonical-output` mode keep their previous behavior.
+
+## Build and use
+
+Use the pinned native Rust toolchain, locked Cargo caches and Node. Run from
+the repository root with an isolated Cargo target and a new build directory.
+
+```sh
+bash tools/cli_equivalence/build.sh "$TARGET" "$BUILD"
+emit="$BUILD/package/llbc-emit-js-shared"
+mkdir "$DIST"
+"$emit" "$INPUTS/counter.llbc" "$DIST/counter.mjs" bindings.json
+"$emit" "$INPUTS/counter.llbc" "$DIST/counter-core.mjs" core-counter-bindings.json
+"$emit" "$INPUTS/host.llbc" "$DIST/host.mjs" bindings.json \
+  --host-bindings counter-host-bindings.json
+"$emit" "$INPUTS/scanner-host.llbc" "$DIST/scanner.mjs" scanner-bindings.json
+printf '%s\n' '{"imports":{},"host_signatures":{}}' > "$BUILD/no-hosts.json"
+"$emit" "$INPUTS/todo.llbc" "$DIST/todo.mjs" todo-bindings.json \
+  --host-bindings "$BUILD/no-hosts.json" --wire-views --external-views
+dom="$INPUTS/revised/dom-bindings.json"
+"$emit" "$INPUTS/revised/todo-dom.llbc" "$DIST/todo-dom.mjs" "$dom" \
+  --host-bindings "$dom" --wire-views --external-views
+```
+
+The input names above follow the comparison runner. The original DOM app
+uses its own extracted LLBC and reviewed table in `$INPUTS/original`.
+The CLI writes a new sibling `.d.mts` for each `.mjs`. A paired command can
+still place `--with INPUT.llbc OUTPUT.mjs` before host options. All requested
+modules are checked before opening outputs. Ordinary write failures roll back
+new files. A crash can still interrupt multi-file publication.
+
+The build uses one Cargo job and links three configurations of the same
+adapter and locked shared libraries into one native executable. Each build
+reads Cargo artifact messages and records the library hashes and features in
+`package/package.json`. Only the executable is needed at invocation time.
+The command reads one binding snapshot, selects one implementation, and
+propagates its first error. It never runs another emitter.
+
+| Binding request | Selected shared implementation |
+| --- | --- |
+| Neither local flag | Ordinary backend |
+| `readable_locals` only | `compact-dispatch` with descriptive locals |
+| `compact_locals` with either readable setting | `compact-control` including compact dispatch |
+| `checked_add_only` | Check the closed operation subset before emitting with the selected backend |
+| `scalar_core_root` | Independently validate the selected scalar root and emit all selected roots as one shared unit |
+
+The two counter bindings produce identical two-root shared modules. The old
+hybrid printer is absent. Embedded arithmetic replaces the old scalar imports.
+The published `scalar.mjs` and `scalar-add.mjs` sidecars retain their paths
+and exact bytes. The scanner budget includes the add-only sidecar even though
+the frozen scanner has no imports. Host paths and aliases must still match.
+
+Only the exact reviewed contents of the project-wide `bindings.json` at
+`3769bd9c` may span separate single-module invocations. This permits absent
+names on other inputs while preserving errors on present private symbols,
+partial selections and unused user-supplied mappings. No filename selects a
+scope or policy. The map cannot authorize a host. The existing checked static
+text policy and the two reviewed DOM table hashes remain mandatory. Live
+views require explicit wire and external flags. Owned payloads require
+`--owned-payloads`, including when using the project-wide table.
+
+## Reproduce the comparison
+
+Use the [joined CLI audit prerequisites](../cli_parity/README.md), Python 3,
+the pinned Rust wasm32 target and local commit
+`3769bd9cf01e5d05ab036a0cef144ded7c1ea92b`. Supply absolute paths with
+new run and proof directories. The Aeneas input below is the independent
+`scanner-aeneas.mjs` from the existing compact scanner gate.
+
+```sh
+bash tools/cli_equivalence/run.sh "$AENEAS_DIR" "$TARGET" "$RUN"
+node tools/cli_equivalence/proof.mjs "$RUN/audit" "$AENEAS_SCANNER" "$PROOF"
+```
+
+The runner builds the reference from a local Git archive and uses
+`build.sh --audit` to include independent comparison binaries. It regenerates
+the LLBC inputs, checked runtimes and native controls. The pinned reference
+is run on the same bytes as each candidate. Both commands run with an empty
+executable search path. The joined strict audit remains a separate gate.
+
+* `strict-audit/report.json` records the original adapter and refusal suite.
+* `audit/report.json` includes paired arguments, hashes, exports, imports,
+  diagnostics, positive gaps, invalid legacy successes and source mismatches.
+  Every emitted pair is also compared byte for byte to the independently
+  invoked shared unit command for that profile. Strict TypeScript checks keys
+  and both assignment directions. Invalid keyword declarations have their
+  exact legacy diagnostics checked and a separate valid renamed contract.
+* `site` stages the counter and revised Todo pages with 18 public CLI and
+  runtime files in `dist`. The five independently generated unit and Aeneas
+  counter files stay with their existing gates. `audit/original/site` holds
+  the separate original Todo page. Both application bundles are verified
+  against real assets. Browser execution remains a separate gate.
+* The proof runner stages the packaged scanner and the supplied Aeneas bytes.
+  It rechecks the two fixed renderings in Lean, the loop and bounded result
+  claims, raw-byte preflight, stale equalities and the coherent forgery
+  counterexample. It assumes the existing modeled byte views and fuel bounds.
+  It does not prove arbitrary ECMAScript, dynamic getters, CLI authority,
+  packaging, or source extraction. It does not regenerate the Aeneas input.
+
+## Remaining decisions for integration
+
+On the frozen #222 base the comparison covers 149 invocations including
+repeated profiles and widths. The reference accepts 103. Of 101 valid
+successes, 91 have shared module and declaration pairs. The 46 dual refusals
+are counted separately. The following positive cases still fail.
+
+| Requests | Blocker |
+| --- | --- |
+| `todo_json_fixture` and variants 0–3 | LLBC lacks public ancestry or re-export evidence. The independent ten-root unit test remains explicit. |
+| `host_callbacks-false`, `host_callbacks-true` | No reviewed policy for this registration. The direct external route requires a witnessed fresh state constructor. |
+| `typed_host-false`, `typed_host-true` | No reviewed nested Option host ABI. The direct external route requires a witnessed mutable record root. |
+| `loop-proof` | Shared LLBC lowering rejects a literal panic in a loop-bearing function. |
+
+The other two legacy successes have invalid behavior. The reference silently
+drops a missing selection and emits invalid TypeScript for keyword exports.
+The new command rejects the first and emits valid aliases for the second.
+
+Emission counts do not certify source or behavioral equivalence. In 79 of
+the emitted requests arithmetic is embedded where the reference imported a
+runtime. The pinned scanner and generic helper spelling checks still fail on
+shared output. Private-name probes for three numeric enum dispatchers, the
+TryFrom dispatcher and Todo's `select_filters` also differ. The default,
+readable-only and compact-only diagnostic scanners observe a shrinking
+length getter differently from their legacy counterparts. Both widths of
+the shipped add-only profile agree with the shipped reference on those
+probes. Keep the original source, browser, proof and mutation gates in place.
+This audit publishes nothing and does not select a new default.
