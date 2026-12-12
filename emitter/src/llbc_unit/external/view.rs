@@ -107,7 +107,12 @@ pub(super) fn lower(
     ) {
         return Err("live View requires the original optional editing observation".into());
     }
-    traverse(layout, [editing], Finish::Render(render), effects)
+    traverse(
+        layout,
+        [model_type(layout), editing],
+        Finish::Render(render),
+        effects,
+    )
 }
 
 pub(super) fn owned(
@@ -115,7 +120,14 @@ pub(super) fn owned(
     record: c::RecordId,
     effects: &mut Effects<'_>,
 ) -> Result<c::Function> {
-    traverse(layout, [], Finish::Own(record), effects)
+    traverse(layout, [model_type(layout)], Finish::Own(record), effects)
+}
+
+fn model_type(layout: &Layout) -> c::Type {
+    c::Type::External(c::ExternalType::Record {
+        record: layout.model,
+        access: RO,
+    })
 }
 
 enum Finish {
@@ -125,17 +137,14 @@ enum Finish {
 
 fn traverse<const N: usize>(
     layout: &Layout,
-    extra: [c::Type; N],
+    parameters: [c::Type; N],
     completion: Finish,
     effects: &mut Effects<'_>,
 ) -> Result<c::Function> {
     let model = layout.model;
     let task = layout.task;
     let [id_field, done_field, title_field] = layout.clone_fields;
-    let model_ref = c::Type::External(c::ExternalType::Record {
-        record: model,
-        access: RO,
-    });
+    let model_ref = model_type(layout);
     let row_ref = c::Type::External(c::ExternalType::Record {
         record: task,
         access: RO,
@@ -239,8 +248,7 @@ fn traverse<const N: usize>(
     );
 
     let mut graph = Graph::default();
-    let editing = extra.first().copied().unwrap_or(c::Type::Unit);
-    let parameters = std::iter::once(model_ref).chain(extra).collect::<Vec<_>>();
+    let editing = parameters.get(1).copied().unwrap_or(c::Type::Unit);
     let loop_state = [model_ref, editing, rows, U32, U32, c::Type::Bool];
     let row_state = [model_ref, editing, rows, U32, U32, c::Type::Bool, row_ref];
     let test_state = [
@@ -254,7 +262,15 @@ fn traverse<const N: usize>(
         filter,
     ];
     let selected_state = [model_ref, editing, rows, U32, U32, row_ref];
-    let mut entry = graph.block([model_ref, editing]);
+    let mut entry = graph.block(parameters);
+    // Owned projections carry unit in the rendering continuation slot.
+    let model_arg = entry.inputs[0];
+    let editing_arg = match entry.inputs.get(1) {
+        Some(&id) => id,
+        None => graph.emit(&mut entry, |id| {
+            instruction(id, c::Operation::Literal(c::Value::Unit))
+        }),
+    };
     let mut loop_head = graph.block(loop_state);
     let mut loop_item = graph.block(loop_state);
     let mut bump_active = graph.block(row_state);
@@ -264,7 +280,7 @@ fn traverse<const N: usize>(
     let mut step = graph.block(loop_state);
     let mut finish = graph.block([model_ref, editing, rows, U32, U32]);
 
-    let [model, editing] = entry.inputs;
+    let (model, editing) = (model_arg, editing_arg);
     let rows = graph.emit(&mut entry, |id| host(id, empty, &[]));
     let zero = graph.emit(&mut entry, |id| word(id, 0));
     let show = graph.emit(&mut entry, |id| bool_literal(id, false));
@@ -447,20 +463,10 @@ fn traverse<const N: usize>(
         }
     };
     graph.define(finish, c::Terminator::Return(c::ValueId(value)));
-    let mut blocks = graph.finish();
-    if N == 0 {
-        // There is no rendering continuation in an owned projection.
-        // Carry unit through its slot so all loop edges stay identical.
-        let (slot, _) = blocks[0].parameters.pop().ok_or("missing traversal slot")?;
-        blocks[0].instructions.insert(
-            0,
-            instruction(slot.0, c::Operation::Literal(c::Value::Unit)),
-        );
-    }
     Ok(c::Function {
-        parameters,
+        parameters: parameters.to_vec(),
         result,
-        blocks,
+        blocks: graph.finish(),
     })
 }
 
