@@ -15,6 +15,31 @@ pub(crate) fn lower(
     (remove_source, remove): (l::Id, c::FunctionId),
     effects: &mut Effects<'_>,
 ) -> Result<c::Function> {
+    build(
+        witness,
+        layouts,
+        Some((app, editing_field)),
+        (remove_source, remove),
+        effects,
+    )
+}
+
+pub(crate) fn checked_id(
+    witness: &Witness,
+    layouts: &BTreeMap<l::Id, c::RecordId>,
+    remove: (l::Id, c::FunctionId),
+    effects: &mut Effects<'_>,
+) -> Result<c::Function> {
+    build(witness, layouts, None, remove, effects)
+}
+
+fn build(
+    witness: &Witness,
+    layouts: &BTreeMap<l::Id, c::RecordId>,
+    observed: Option<(c::RecordId, usize)>,
+    (remove_source, remove): (l::Id, c::FunctionId),
+    effects: &mut Effects<'_>,
+) -> Result<c::Function> {
     if witness.remove != remove_source || effects.function == remove {
         return Err("Model edit requires the checked private remove dependency".into());
     }
@@ -26,12 +51,12 @@ pub(crate) fn lower(
     };
     let model = nominal(witness.model)?;
     let task = nominal(witness.task)?;
-    if model == task || app == model || app == task {
+    if model == task || observed.is_some_and(|(app, _)| app == model || app == task) {
         return Err("Model edit requires distinct App, Model, and Task layouts".into());
     }
     let model_ref = record(model);
     let task_ref = record(task);
-    let seen_id = observation(app, editing_field);
+    let seen_id = observed.map_or(U32, |(app, field)| observation(app, field));
     let row_id = observation(task, witness.id_field);
     let vector = |access| {
         c::Type::External(c::ExternalType::Vector {

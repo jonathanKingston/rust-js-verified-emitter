@@ -11,7 +11,7 @@ use crate::{
 mod conditional;
 mod fresh_arm;
 mod hosted_text_suffix;
-mod owned_traversal;
+pub(crate) mod owned_traversal;
 mod owner_liveness;
 mod readonly_flow;
 mod readonly_frame;

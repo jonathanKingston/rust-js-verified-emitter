@@ -106,6 +106,8 @@ pub(crate) struct RecordContext<'source> {
     pub result_drop_source: Option<&'source l::Source>,
     pub option_drops: optional_drops::Intrinsics,
     pub wire_scope: bool,
+    /// Selected public guarded wire root returning an owned string.
+    pub wire_writer: bool,
     /// Private shared parameter for the current owned traversal only.
     pub owned_traversal: Option<l::Id>,
     pub owned_reader: bool,
@@ -123,7 +125,7 @@ pub(crate) struct RecordContext<'source> {
 }
 impl RecordContext<'_> {
     pub(crate) fn text_fold(&self, body: &l::StructuredBody) -> bool {
-        self.owned_traversal.is_some()
+        (self.owned_traversal.is_some() || self.wire_writer)
             && body
                 .locals
                 .locals

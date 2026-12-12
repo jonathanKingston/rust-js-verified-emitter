@@ -101,6 +101,11 @@ pub enum ExternalEffect {
     ShareRecord {
         record: RecordId,
     },
+    /// Borrow the same validated readonly root for the checked wire field
+    /// and vector operations. No dereference or copy occurs at this step.
+    BorrowWireRecord {
+        record: RecordId,
+    },
     ReadU32Field {
         record: RecordId,
         field: usize,
@@ -345,21 +350,37 @@ impl ExternalAbi {
             let function = functions
                 .get(id.0)
                 .ok_or(ExternalAbiError::InvalidRoot(id))?;
+            if let ([Type::Str], Type::Option(OptionPayload::Record(output))) =
+                (function.parameters.as_slice(), function.result)
+            {
+                if records.get(output.0).is_none()
+                    || !roots.insert(id.0)
+                    || !exports.iter().any(|export| export.function == id)
+                {
+                    return Err(ExternalAbiError::InvalidRoot(id));
+                }
+                continue;
+            }
             let [
-                Type::External(ExternalType::Record {
-                    record,
-                    access: RecordAccess::ReadWrite,
-                }),
+                Type::External(ExternalType::Record { record, access }),
                 scalars @ ..,
             ] = function.parameters.as_slice()
             else {
                 return Err(ExternalAbiError::InvalidRoot(id));
             };
-            // Keep the callback/teardown ABI separate from the conditional
-            // update. Neither form can return a live identity or observation.
-            let admitted = match function.result {
-                Type::Unit => scalars.iter().all(|ty| *ty == Type::UInt(UInt::U32)),
-                Type::Bool => matches!(scalars, [] | [Type::Bool]),
+            // A shared receiver has no other parameters and can only
+            // publish an owned product or text. No live identity can escape.
+            let admitted = match (access, function.result) {
+                (RecordAccess::ReadOnly, Type::Record(_) | Type::String) => scalars.is_empty(),
+                (RecordAccess::ReadWrite, Type::Unit) => {
+                    scalars.iter().all(|ty| *ty == Type::UInt(UInt::U32))
+                }
+                (RecordAccess::ReadWrite, Type::Bool) => matches!(
+                    scalars,
+                    [] | [Type::Bool]
+                        | [Type::UInt(UInt::U32), Type::Str]
+                        | [Type::UInt(UInt::U32), Type::UInt(UInt::U32), Type::Str]
+                ),
                 _ => false,
             };
             if !roots.insert(id.0)
@@ -553,6 +574,39 @@ impl ExternalAbi {
                     }
                     (vec![record(parent, parent_access)], record(child, access))
                 }
+                ExternalEffect::BorrowWireRecord { record: id } => {
+                    // Only the guarded public argument can become a wire view.
+                    // Captured children and handles passed to helpers are live
+                    // observations and have no independent boundary check.
+                    let receiver = record(id, readonly);
+                    let mut used = false;
+                    for (i, f) in functions.iter().enumerate() {
+                        for (j, step) in f.blocks.iter().flat_map(|b| &b.instructions).enumerate() {
+                            if let Operation::HostCall {
+                                capability,
+                                arguments,
+                            } = &step.operation
+                                && *capability == entry.id
+                            {
+                                if used
+                                    || !roots.contains(&i)
+                                    || j != 0
+                                    || f.parameters != [receiver]
+                                    || !matches!(f.blocks.as_slice(), [b] if matches!(
+                                        b.parameters.as_slice(), [(arg, ty)] if *ty == receiver && arguments == &[*arg]
+                                    ))
+                                {
+                                    return Err(wrong);
+                                }
+                                used = true;
+                            }
+                        }
+                    }
+                    if !used {
+                        return Err(wrong);
+                    }
+                    (vec![receiver], Type::WireRecord(id))
+                }
                 ExternalEffect::ShareRecord { record: id } => {
                     (vec![record(id, writable)], record(id, readonly))
                 }
@@ -721,6 +775,16 @@ impl ExternalAbi {
                                         )
                                     })
                                 });
+                        }
+                        if let (
+                            Type::External(ExternalType::DataObservation {
+                                record,
+                                field: source,
+                            }),
+                            Type::Enum(_),
+                        ) = (actual, field.ty)
+                        {
+                            return field_type(record, source) == Some(field.ty);
                         }
                         data_matches(actual, field.ty, true)
                     };

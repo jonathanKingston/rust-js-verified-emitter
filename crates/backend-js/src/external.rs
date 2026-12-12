@@ -55,6 +55,8 @@ pub(crate) fn schemas(
         unit,
         helpers,
         text: None,
+        bounds: None,
+        live: false,
         vectors: BTreeMap::new(),
     };
     // The host supplies the state afresh on each dispatch. A registration
@@ -71,16 +73,30 @@ pub(crate) fn schemas(
     abi.roots
         .iter()
         .copied()
+        // Text-only decoders have a direct borrowed-text guard.
+        .filter(|id| {
+            !matches!(
+                unit.signature(*id),
+                Some(([Type::Str], Type::Option(core_ir::OptionPayload::Record(_))))
+            )
+        })
         .chain(handlers)
         .filter(|id| seen.insert(id.0))
         .map(|id| {
             let Some((
-                [Type::External(ExternalType::Record { record, .. }), ..],
-                Type::Unit | Type::Bool,
+                [
+                    Type::External(ExternalType::Record { record, .. }),
+                    rest @ ..,
+                ],
+                result @ (Type::Unit | Type::Bool | Type::Record(_) | Type::String),
             )) = unit.signature(id)
             else {
                 return Err(LoweringError::InvalidExternalTargets);
             };
+            // Only the standalone text updates and shared projections use
+            // checked bounds for each fresh getter observation.
+            builder.live =
+                rest.last() == Some(&Type::Str) || matches!(result, Type::Record(_) | Type::String);
             Ok((id.0, builder.record(*record)?))
         })
         .collect()
@@ -91,7 +107,9 @@ struct GuardBuilder<'a> {
     unit: &'a CompilationUnit,
     helpers: &'a mut Vec<Stmt>,
     text: Option<SchemaType>,
-    vectors: BTreeMap<RecordId, SchemaType>,
+    live: bool,
+    bounds: Option<SchemaType>,
+    vectors: BTreeMap<(RecordId, bool), SchemaType>,
 }
 
 impl GuardBuilder<'_> {
@@ -113,6 +131,15 @@ impl GuardBuilder<'_> {
     fn field(&mut self, ty: Type) -> Result<SchemaType, LoweringError> {
         Ok(match ty {
             Type::Bool => SchemaType::Bool,
+            Type::UInt(UInt::U32) if self.live => {
+                if let Some(guard) = &self.bounds {
+                    return Ok(guard.clone());
+                }
+                let (bound, helper) = SchemaType::live_u32(self.module)?;
+                self.helpers.push(helper);
+                self.bounds = Some(bound.clone());
+                bound
+            }
             Type::UInt(UInt::U32) => SchemaType::U32,
             Type::Option(core_ir::OptionPayload::UInt(core_ir::UInt::U32)) => {
                 SchemaType::optional(self.module, SchemaType::U32)
@@ -131,13 +158,13 @@ impl GuardBuilder<'_> {
                 text
             }
             Type::Vector(VectorElement::Record(record)) => {
-                if let Some(vector) = self.vectors.get(&record) {
+                if let Some(vector) = self.vectors.get(&(record, self.live)) {
                     return Ok(vector.clone());
                 }
                 let item = SchemaType::Record(self.record(record)?);
                 let (vector, helper) = SchemaType::vector(self.module, &item)?;
                 self.helpers.push(helper);
-                self.vectors.insert(record, vector.clone());
+                self.vectors.insert((record, self.live), vector.clone());
                 vector
             }
             _ => return Err(LoweringError::UnsupportedSignature),

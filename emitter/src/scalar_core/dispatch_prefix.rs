@@ -4,6 +4,20 @@
 pub(crate) mod direct_arms;
 mod nominals;
 
+/// The same declaration, trait, constructor and identity-conversion proof
+/// is needed for each checked selector in a text update.
+pub(crate) fn checked_tags(
+    source: &l::Source,
+    callee: l::Id,
+    unit: &Value,
+    result: &Value,
+    action: &Value,
+    copy: &Value,
+) -> Result<(l::Id, BTreeMap<l::Id, u32>)> {
+    nominals::unit(source, unit)?;
+    nominals::conversion(source, callee, unit, result, action, copy)
+}
+
 use super::{Result, l, readonly_host_leaf, wire_views};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
