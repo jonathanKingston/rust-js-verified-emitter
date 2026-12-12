@@ -71,12 +71,19 @@ pub(crate) fn schemas(
     abi.roots
         .iter()
         .copied()
+        // Text-only decoders have a direct borrowed-text guard.
+        .filter(|id| {
+            !matches!(
+                unit.signature(*id),
+                Some(([Type::Str], Type::Option(core_ir::OptionPayload::Record(_))))
+            )
+        })
         .chain(handlers)
         .filter(|id| seen.insert(id.0))
         .map(|id| {
             let Some((
                 [Type::External(ExternalType::Record { record, .. }), ..],
-                Type::Unit | Type::Bool | Type::Record(_),
+                Type::Unit | Type::Bool | Type::Record(_) | Type::String,
             )) = unit.signature(id)
             else {
                 return Err(LoweringError::InvalidExternalTargets);

@@ -350,6 +350,17 @@ impl ExternalAbi {
             let function = functions
                 .get(id.0)
                 .ok_or(ExternalAbiError::InvalidRoot(id))?;
+            if let ([Type::Str], Type::Option(OptionPayload::Record(output))) =
+                (function.parameters.as_slice(), function.result)
+            {
+                if records.get(output.0).is_none()
+                    || !roots.insert(id.0)
+                    || !exports.iter().any(|export| export.function == id)
+                {
+                    return Err(ExternalAbiError::InvalidRoot(id));
+                }
+                continue;
+            }
             let [
                 Type::External(ExternalType::Record { record, access }),
                 scalars @ ..,
@@ -358,9 +369,9 @@ impl ExternalAbi {
                 return Err(ExternalAbiError::InvalidRoot(id));
             };
             // A shared receiver has no other parameters and can only
-            // publish an owned product. No live identity can escape.
+            // publish an owned product or text. No live identity can escape.
             let admitted = match (access, function.result) {
-                (RecordAccess::ReadOnly, Type::Record(_)) => scalars.is_empty(),
+                (RecordAccess::ReadOnly, Type::Record(_) | Type::String) => scalars.is_empty(),
                 (RecordAccess::ReadWrite, Type::Unit) => {
                     scalars.iter().all(|ty| *ty == Type::UInt(UInt::U32))
                 }
@@ -564,10 +575,37 @@ impl ExternalAbi {
                     (vec![record(parent, parent_access)], record(child, access))
                 }
                 ExternalEffect::BorrowWireRecord { record: id } => {
-                    if records.get(id.0).is_none() {
+                    // Only the guarded public argument can become a wire view.
+                    // Captured children and handles passed to helpers are live
+                    // observations and have no independent boundary check.
+                    let receiver = record(id, readonly);
+                    let mut used = false;
+                    for (i, f) in functions.iter().enumerate() {
+                        for (j, step) in f.blocks.iter().flat_map(|b| &b.instructions).enumerate() {
+                            if let Operation::HostCall {
+                                capability,
+                                arguments,
+                            } = &step.operation
+                                && *capability == entry.id
+                            {
+                                if used
+                                    || !roots.contains(&i)
+                                    || j != 0
+                                    || f.parameters != [receiver]
+                                    || !matches!(f.blocks.as_slice(), [b] if matches!(
+                                        b.parameters.as_slice(), [(arg, ty)] if *ty == receiver && arguments == &[*arg]
+                                    ))
+                                {
+                                    return Err(wrong);
+                                }
+                                used = true;
+                            }
+                        }
+                    }
+                    if !used {
                         return Err(wrong);
                     }
-                    (vec![record(id, readonly)], Type::WireRecord(id))
+                    (vec![receiver], Type::WireRecord(id))
                 }
                 ExternalEffect::ShareRecord { record: id } => {
                     (vec![record(id, writable)], record(id, readonly))

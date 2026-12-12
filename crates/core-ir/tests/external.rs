@@ -386,6 +386,16 @@ fn conditional_roots_require_one_writable_receiver_and_exact_scalar_arguments() 
         (vec![ROW_TYPE, Type::Bool], Type::Record(ROOT)),
         (vec![ROOT_TYPE], Type::Record(ROW)),
         (vec![ROW_TYPE], Type::Str),
+        (vec![ROOT_TYPE], Type::String),
+        (vec![Type::Str], Type::OptionalRecord(ROOT)),
+        (
+            vec![Type::Str],
+            Type::Option(core_ir::OptionPayload::Record(RecordId(80))),
+        ),
+        (
+            vec![Type::String],
+            Type::Option(core_ir::OptionPayload::Record(ROOT)),
+        ),
         (vec![ROOT_TYPE, ROOT_TYPE], Type::Bool),
         (vec![ROOT_TYPE, Type::UInt(UInt::U32)], Type::Bool),
         (vec![ROOT_TYPE, Type::Str], Type::Bool),
@@ -406,6 +416,58 @@ fn conditional_roots_require_one_writable_receiver_and_exact_scalar_arguments() 
         wrong.functions[0].result = result;
         assert_eq!(wrong.validate().unwrap_err(), invalid);
     }
+}
+
+#[test]
+fn wire_borrow_requires_the_guarded_readonly_parameter_and_original_nominal() {
+    let source = || {
+        let mut f = fixture();
+        f.hosts = vec![HostCapability {
+            name: "borrow".into(),
+            parameters: vec![ROW_TYPE],
+            result: Type::WireRecord(ROW),
+        }];
+        f.abi.capabilities = vec![ExternalCapability {
+            id: READ,
+            effect: ExternalEffect::BorrowWireRecord { record: ROW },
+        }];
+        f.functions[0] = Function {
+            parameters: vec![ROW_TYPE],
+            result: Type::String,
+            blocks: vec![Block {
+                parameters: vec![(ValueId(0), ROW_TYPE)],
+                instructions: vec![
+                    host(1, READ, 0),
+                    Instruction {
+                        result: ValueId(2),
+                        operation: Operation::Literal(Value::Str("".into())),
+                    },
+                    Instruction {
+                        result: ValueId(3),
+                        operation: Operation::StringFromStr(ValueId(2)),
+                    },
+                ],
+                terminator: Terminator::Return(ValueId(3)),
+            }],
+        };
+        f
+    };
+    source().validate().unwrap();
+    let invalid = UnitError::External(ExternalAbiError::InvalidCapability(READ));
+    let mut wrong = source();
+    wrong.hosts[0].result = Type::WireRecord(ROOT);
+    assert_eq!(wrong.validate().unwrap_err(), invalid);
+    let mut wrong = source();
+    wrong.functions[0].blocks[0].instructions.swap(0, 1);
+    assert_eq!(wrong.validate().unwrap_err(), invalid);
+    let mut wrong = source();
+    wrong.functions[0].blocks[0]
+        .instructions
+        .push(host(4, READ, 0));
+    assert_eq!(wrong.validate().unwrap_err(), invalid);
+    let mut wrong = source();
+    wrong.functions[0].blocks[0].instructions[0] = host(1, READ, 2);
+    assert_eq!(wrong.validate().unwrap_err(), invalid);
 }
 
 #[test]
