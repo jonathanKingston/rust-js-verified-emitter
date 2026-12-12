@@ -17,13 +17,10 @@
     "emit": ["$module", "checked_add"]
   },
   "signed_float": {
-    "scalar Core refuses statement/effect": ["$module", "mul_i32", "div_i32", "rem_i32", "neg_i32", "add_f64", "sub_f64", "mul_f64", "div_f64", "rem_f64", "neg_f64", "scale", "midpoint", "make_point"],
-    "record/scalar frontend refuses reference or unsupported type": ["add_i32", "sub_i32", "less_i32", "at_most_i32", "equal_i32", "offset", "sign", "less_f64", "at_least_f64", "equal_f64", "different_f64", "i32_to_f64", "u32_to_f64", "f64_to_i32", "f64_to_u32", "i32_to_u32", "u32_to_i32"]
+    "emit": ["$module", "add_i32", "sub_i32", "mul_i32", "div_i32", "rem_i32", "neg_i32", "less_i32", "at_most_i32", "equal_i32", "offset", "sign", "add_f64", "sub_f64", "mul_f64", "div_f64", "rem_f64", "neg_f64", "less_f64", "at_least_f64", "equal_f64", "different_f64", "scale", "i32_to_f64", "u32_to_f64", "f64_to_i32", "f64_to_u32", "i32_to_u32", "u32_to_i32", "midpoint", "make_point"]
   },
   "bit_ops": {
-    "emit": ["mul_u32", "div_u32", "rem_u32", "and_u32", "or_u32", "xor_u32", "not_u32", "shl_u32", "shr_u32", "low_byte", "pack", "even"],
-    "scalar Core refuses statement/effect": ["$module", "and_i32", "or_i32", "xor_i32", "shl_i32", "shr_i32", "shr_by_i32"],
-    "record/scalar frontend refuses reference or unsupported type": ["not_i32"]
+    "emit": ["$module", "mul_u32", "div_u32", "rem_u32", "and_u32", "or_u32", "xor_u32", "not_u32", "shl_u32", "shr_u32", "and_i32", "or_i32", "xor_i32", "not_i32", "shl_i32", "shr_i32", "shr_by_i32", "low_byte", "pack", "even"]
   },
   "wrapping_checked": {
     "emit": ["wrapping_add_u32", "wrapping_sub_u32", "wrapping_mul_u32", "wrapping_neg_u32", "wrapping_shl_u32", "wrapping_shr_u32", "checked_add_u32", "checked_sub_u32", "checked_mul_u32", "checked_div_u32", "checked_rem_u32"],
@@ -39,8 +36,7 @@
     "record frontend refuses references or unsupported projections": ["recover"]
   },
   "generics": {
-    "emit": ["pick_u32", "pick_bool", "square_total", "rect_total", "mixed", "scores", "sides_total", "repeated", "chosen_total", "swapped_left", "swapped_flag", "tiles"],
-    "record/scalar frontend refuses reference or unsupported type": ["$module", "pick_i32", "make_pair"]
+    "emit": ["$module", "pick_u32", "pick_bool", "pick_i32", "square_total", "rect_total", "mixed", "scores", "sides_total", "repeated", "chosen_total", "swapped_left", "swapped_flag", "make_pair", "tiles"]
   },
   "branching": {
     "storage plan requires u32/bool/unit or flat records": ["$module", "classify"],
