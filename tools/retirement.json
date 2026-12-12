@@ -1,0 +1,72 @@
+{
+  "counter": {
+    "emit": ["$module", "update", "update_mut"]
+  },
+  "host": {
+    "missing authorized host signatures": ["$module", "render"],
+    "emit": ["panic_if_requested"],
+    "scalar Core refuses statement/effect": ["indexed_value"]
+  },
+  "scanner": {
+    "emit": ["$module", "scan"]
+  },
+  "todo": {
+    "storage plan refuses public or returned references": ["$module", "set_all", "clear_completed", "view", "snapshot", "restore"],
+    "emit": ["new_model"],
+    "unsupported storage-plan builtin": ["dispatch", "edit"]
+  },
+  "checked_add": {
+    "emit": ["$module", "checked_add"]
+  },
+  "signed_float": {
+    "scalar Core refuses statement/effect": ["$module", "mul_i32", "div_i32", "rem_i32", "neg_i32", "add_f64", "sub_f64", "mul_f64", "div_f64", "rem_f64", "neg_f64", "scale", "midpoint", "make_point"],
+    "record/scalar frontend refuses reference or unsupported type": ["add_i32", "sub_i32", "less_i32", "at_most_i32", "equal_i32", "offset", "sign", "less_f64", "at_least_f64", "equal_f64", "different_f64", "i32_to_f64", "u32_to_f64", "f64_to_i32", "f64_to_u32", "i32_to_u32", "u32_to_i32"]
+  },
+  "bit_ops": {
+    "scalar Core refuses statement/effect": ["$module", "mul_u32", "div_u32", "rem_u32", "and_u32", "or_u32", "xor_u32", "shl_u32", "shr_u32", "and_i32", "or_i32", "xor_i32", "shl_i32", "shr_i32", "shr_by_i32", "low_byte", "pack", "even"],
+    "not requires bool": ["not_u32"],
+    "record/scalar frontend refuses reference or unsupported type": ["not_i32"]
+  },
+  "wrapping_checked": {
+    "scalar Core requires local normal callees": ["$module", "wrapping_add_u32", "wrapping_sub_u32", "wrapping_mul_u32", "wrapping_neg_u32", "wrapping_shl_u32", "wrapping_shr_u32", "wrapping_add_i32", "wrapping_sub_i32", "wrapping_mul_i32", "wrapping_neg_i32", "wrapping_shl_i32", "wrapping_shr_i32", "checked_add_u32", "checked_sub_u32", "checked_mul_u32", "checked_div_u32", "checked_rem_u32", "checked_add_i32", "checked_sub_i32", "checked_mul_i32", "checked_div_i32", "checked_rem_i32", "checked_neg_i32"]
+  },
+  "payload_enum": {
+    "scalar Core refuses statement/effect": ["$module", "shape", "event", "perimeter", "score", "tag", "tagged_size", "reshape"],
+    "unsupported generic or builtin record": ["pair"]
+  },
+  "result_try": {
+    "scalar Core refuses generic calls": ["$module", "span", "chain", "guarded", "describe", "nested", "widen"],
+    "ResultExport(FunctionId(0))": ["checked_sub"],
+    "record frontend refuses references or unsupported projections": ["recover"]
+  },
+  "generics": {
+    "storage plan requires u32/bool/unit or flat records": ["$module", "swapped_left", "swapped_flag", "make_pair", "tiles"],
+    "scalar Core refuses generic calls": ["pick_u32", "pick_bool", "pick_i32", "sides_total"],
+    "storage plan refuses non-region generics": ["square_total", "rect_total", "mixed", "scores", "repeated", "chosen_total"]
+  },
+  "branching": {
+    "storage plan requires u32/bool/unit or flat records": ["$module", "classify"],
+    "emit": ["equal_u32", "different_u32", "equal_bool", "different_bool", "both", "either"]
+  },
+  "byte_index": {
+    "emit": ["$module", "read_byte"]
+  },
+  "guard_order": {
+    "emit": ["$module", "guard_order", "other_slice", "comparison_order", "false_only"]
+  },
+  "numeric_enum": {
+    "emit": ["$module", "register", "respond", "respond_remapped", "respond_checked"]
+  },
+  "try_from_enum": {
+    "scalar Core requires local normal callees": ["$module", "classify", "remapped"]
+  },
+  "todo_json_fixture": {
+    "unsupported storage-plan builtin": ["$module", "dispatch", "edit"],
+    "emit": ["new_model"],
+    "storage plan refuses public or returned references": ["set_all", "clear_completed", "view", "snapshot", "restore", "encode"],
+    "borrowed strip requires one scoped content use before owner release": ["decode"]
+  },
+  "record_value_fixture": {
+    "emit": ["$module", "snapshot", "empty", "rewrite"]
+  }
+}

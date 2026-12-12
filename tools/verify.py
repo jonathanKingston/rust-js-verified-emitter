@@ -743,7 +743,9 @@ def verify_all(args):
     shared_todo_runs.mkdir(parents=True, exist_ok=True)
     shared_todo = Path(tempfile.mkdtemp(prefix="run-", dir=shared_todo_runs))
     revised_todo = Path(tempfile.mkdtemp(prefix="revised-", dir=shared_todo_runs))
+    retirement = Path(tempfile.mkdtemp(prefix="retirement-", dir=ROOT / "target"))
     build_env = {**os.environ, "LLBC_TODO_SHARED_BROWSER_OUTPUT": str(shared_todo),
+                 "LLBC_RETIREMENT_INPUTS": str(retirement),
                  "LLBC_REVISED_BROWSER_OUTPUT": str(revised_todo)}
     if args.aeneas_todo:
         aeneas_runs = ROOT / "target/browser-fixtures/todo-shared-aeneas"
@@ -818,6 +820,9 @@ def verify_all(args):
             with (call_fixtures / f"calls-{case}.mjs").open("w") as output:
                 run(["cargo", "run", "--quiet", "--locked", "--manifest-path", "crates/backend-js/Cargo.toml", "--target-dir", ROOT / "target/lint", "--example", "call-fixtures", "--", case], stdout=output)
         verify_records(bundle, native_env, temp)
+        # Reuse the same LLBC files, native references and runtime already checked above.
+        run(["node", "tools/verify_retirement.mjs", temp, retirement,
+             ROOT / "target/emitter/debug", ROOT / "node_modules/typescript/bin/tsc"])
         verify_browser(args.chrome, args.chrome_no_sandbox, temp / "profile")
         verify_shared_todo_browser(args.chrome, args.chrome_no_sandbox, shared_todo)
         verify_revised_todo_browser(args.chrome, args.chrome_no_sandbox, revised_todo)
