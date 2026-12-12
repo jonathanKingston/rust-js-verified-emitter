@@ -1,5 +1,7 @@
 //! Closed LLBC dependency discovery; the legacy single-function CLI stays separate.
 #[cfg(test)]
+mod aeneas_app;
+#[cfg(test)]
 mod aeneas_callbacks;
 pub(crate) mod aeneas_change_apply;
 #[cfg(test)]
@@ -142,6 +144,8 @@ pub(crate) fn lower_hosted_external(
             bindings: Some(bindings),
             #[cfg(test)]
             ordered: None,
+            #[cfg(test)]
+            mount: None,
         }),
         PrivateDependencies::default(),
     )
@@ -267,6 +271,8 @@ fn lower_configured<'source>(
             bindings: None,
             #[cfg(test)]
             ordered: None,
+            #[cfg(test)]
+            mount: None,
         }),
         private,
     )
@@ -277,6 +283,8 @@ struct ExternalSelection<'a> {
     bindings: Option<&'a [u8]>,
     #[cfg(test)]
     ordered: Option<&'a aeneas_ordered::Schedule>,
+    #[cfg(test)]
+    mount: Option<&'a aeneas_app::Mount>,
 }
 
 fn lower_selected<'source>(
@@ -356,10 +364,14 @@ fn lower_selected<'source>(
         bindings,
         #[cfg(test)]
         ordered,
+        #[cfg(test)]
+        mount,
     }) = external_roots
     {
         #[cfg(test)]
         let mut pending = ordered;
+        #[cfg(test)]
+        let mut constructor = mount;
         let table = bindings
             .map(serde_json::from_slice::<serde_json::Value>)
             .transpose()
@@ -379,6 +391,12 @@ fn lower_selected<'source>(
                     &records,
                     bindings.ok_or("missing callback bindings")?,
                 )?;
+                #[cfg(test)]
+                let plan = if let Some(checked) = constructor.take() {
+                    checked.bind(source, declaration, plan)?
+                } else {
+                    plan
+                };
                 registered.insert(
                     *id,
                     external::Registered::check(source, &plan, &records, witnesses)?,
@@ -414,6 +432,10 @@ fn lower_selected<'source>(
                     external.insert(*id, witness);
                 }
             }
+        }
+        #[cfg(test)]
+        if constructor.is_some() {
+            return Err("missing functional constructor".into());
         }
         #[cfg(test)]
         if pending.is_some() {

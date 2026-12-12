@@ -17,7 +17,7 @@ pub(super) struct Schedule {
 
 const REFUSE: &str = "ordered functional schedule differs from the live witness";
 
-fn path(item: &l::ItemMeta, expected: &[&str]) -> bool {
+pub(super) fn path(item: &l::ItemMeta, expected: &[&str]) -> bool {
     item.name.len() == expected.len()
         && item.name.iter().zip(expected).all(|(part, name)| {
             matches!(part, l::PathPart::Ident { ident: (text, tag) } if text == name && tag == 0)
@@ -128,6 +128,7 @@ fn functional_teardown_from_checked_schedule() {
                 exported: &BTreeSet::from([0]),
                 bindings: Some(&bindings),
                 ordered: Some(schedule),
+                mount: None,
             }),
             PrivateDependencies::default(),
         )

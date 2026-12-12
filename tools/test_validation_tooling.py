@@ -175,14 +175,20 @@ class FocusedTests(unittest.TestCase):
             self.assertEqual(build_env["AENEAS_TODO_PROOF_OUTPUT"], str(aeneas_browser.parent / "proof"))
             revised = stages["verify_revised_todo_browser"]
             revised_fixture = Path(build_env["LLBC_REVISED_BROWSER_OUTPUT"])
-            revised.assert_called_once_with("chrome", False, revised_fixture)
+            revised_llbc, revised_functional = revised.call_args_list
+            self.assertEqual(revised_llbc.args, ("chrome", False, revised_fixture))
+            revised_aeneas = Path(build_env["AENEAS_REVISED_BROWSER_OUTPUT"])
+            self.assertEqual(revised_functional.args, ("chrome", False, revised_aeneas, "aeneas"))
+            self.assertTrue(revised_aeneas.is_dir())
+            self.assertEqual(revised_aeneas.parent, aeneas_browser.parent.parent)
+            self.assertNotEqual(revised_aeneas, aeneas_browser.parent)
             self.assertTrue(revised_fixture.is_dir())
             self.assertEqual(revised_fixture.parent, fixture.parent)
             self.assertNotEqual(revised_fixture, fixture)
             self.assertTrue(fixture.is_dir())
             self.assertEqual(fixture.parent, root / "target/browser-fixtures/todo-shared-llbc")
             self.assertEqual(run.call_args_list[4].kwargs["env"]["LLBC_TODO_SHARED_BROWSER_OUTPUT"], str(fixture))
-        self.assertEqual(events, helpers + ["verify_shared_todo_browser"])
+        self.assertEqual(events, helpers + ["verify_shared_todo_browser", "verify_revised_todo_browser"])
         commands = [call.args[0] for call in run.call_args_list]
         self.assertEqual([c[4] for c in commands[:4]], list(validate.CRATES.values()))
         self.assertEqual(commands[4][:2], ["bash", "tools/build.sh"])

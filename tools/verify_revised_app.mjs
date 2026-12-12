@@ -1,4 +1,4 @@
-// Fresh two-root CLI compilation, separate from the original three-root app.
+// Two-root LLBC CLI or private proof-driver outputs for the revised app.
 // No edits to either backend's JavaScript or declarations are permitted.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -8,7 +8,12 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { requireProcessSuccess } from "./lean_rejection.mjs";
 
-const [emitter, source, bindings, staged, output, modules, renderer] = process.argv.slice(2).map(x => resolve(x));
+const args = process.argv.slice(2);
+const functional = args[0] === "--checked-functional";
+if (functional) args.shift();
+assert.equal(args.length, functional ? 6 : 7);
+const frontend = functional ? "aeneas" : "llbc";
+const [producer, source, bindings, staged, output, modules, renderer] = args.map(x => resolve(x));
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const file = name => join(output, name);
 const read = name => readFileSync(file(name));
@@ -31,8 +36,13 @@ write("roots.json", JSON.stringify({ roots, exports: roots.map((name, i) => ({ n
   boundary: "checked_rust_scalars" }));
 for (const dir of ["dist", "repeat"]) {
   mkdirSync(file(dir));
-  run("revised shared LLBC " + dir, emitter, ["llbc", source, file("roots.json"),
-    file(dir + "/todo-dom.mjs"), "--host-bindings", bindings, "--wire-views", "--external-views"]);
+  if (functional) {
+    const runDir = dir === "dist" ? "first-app" : "repeat-app";
+    for (const name of ["todo-dom.mjs", "todo-dom.d.mts"]) copy(join(producer, runDir, name), dir + "/" + name);
+  } else {
+    run("revised shared LLBC " + dir, producer, ["llbc", source, file("roots.json"),
+      file(dir + "/todo-dom.mjs"), "--host-bindings", bindings, "--wire-views", "--external-views"]);
+  }
 }
 for (const ext of ["mjs", "d.mts"]) {
   const name = "todo-dom." + ext;
@@ -44,9 +54,13 @@ for (const name of ["dom-checked.mjs", "dom-idl.mjs", "scalar.mjs", "todo-entry.
   copy(join(staged, name), "dist/" + name);
 }
 copy(join(staged, "scalar.mjs"), "abi/scalar.mjs");
-copy(renderer, "isolated/render.mjs");
-for (const name of ["dom-checked.mjs", "dom-idl.mjs", "scalar.mjs", "todo-dom.mjs"]) {
-  copy(join(staged, name), "isolated/" + name);
+if (functional) {
+  for (const name of ["roles.json", "schedule.json"]) copy(join(producer, name), "checked/" + name);
+} else {
+  copy(renderer, "isolated/render.mjs");
+  for (const name of ["dom-checked.mjs", "dom-idl.mjs", "scalar.mjs", "todo-dom.mjs"]) {
+    copy(join(staged, name), "isolated/" + name);
+  }
 }
 for (const name of ["dom-checked.mjs", "checks.mjs", "test.html", "consumer.mts"]) {
   copy(join(repo, "tools/revised-app", name), "abi/" + name);
@@ -65,6 +79,6 @@ const files = Object.fromEntries(readdirSync(output, { recursive: true, withFile
     const name = join(f.parentPath, f.name).slice(output.length + 1);
     return [name, sha(read(name))];
   }));
-write("build.json", JSON.stringify({ complete: true, frontend: "llbc", files,
+write("build.json", JSON.stringify({ complete: true, frontend, files,
   source: sha(readFileSync(source)), bindings: sha(readFileSync(bindings)) }, null, 2));
-console.log("Revised two-root LLBC passed repeat bytes and strict TS", output, files["dist/todo-dom.mjs"]);
+console.log("Revised two-root", frontend, "passed repeat bytes and strict TS", output, files["dist/todo-dom.mjs"]);

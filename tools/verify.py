@@ -153,8 +153,10 @@ def verify_shared_todo_browser(chrome, no_sandbox, fixture, frontend="llbc"):
           f"against the existing emitter. CDP evidence at {evidence}", flush=True)
 
 
-@timed("revised LLBC TodoMVC browser")
-def verify_revised_todo_browser(chrome, no_sandbox, fixture):
+@timed("revised TodoMVC browser")
+def verify_revised_todo_browser(chrome, no_sandbox, fixture, frontend="llbc"):
+    if frontend not in {"aeneas", "llbc"}:
+        raise SystemExit("Unknown revised TodoMVC frontend")
     fixture = fixture.resolve()
     report = json.loads((fixture / "build.json").read_text())
     files = report["files"]
@@ -162,14 +164,26 @@ def verify_revised_todo_browser(chrome, no_sandbox, fixture):
                 "dist/todo-app.mjs", "dist/dom-checked.mjs", "dist/dom-idl.mjs",
                 "browser/todo/test.html", "browser/todo/index.html", "abi/test.html",
                 "abi/checks.mjs", "abi/dom-checked.mjs", "abi/production.mjs", "abi/consumer.mts",
-                "isolated/render.mjs", "isolated/todo-dom.mjs"}
-    if (report.get("complete") is not True or report.get("frontend") != "llbc"
+                "abi/shared.mjs", "abi/shared.d.mts", "abi/production.d.mts"}
+    if frontend == "llbc":
+        required.update({"isolated/render.mjs", "isolated/todo-dom.mjs"})
+    else:
+        required.update({"checked/roles.json", "checked/schedule.json"})
+    if (report.get("complete") is not True or report.get("frontend") != frontend
             or not required <= files.keys()):
-        raise SystemExit(f"Incomplete revised LLBC TodoMVC build at {fixture}")
+        raise SystemExit(f"Incomplete revised {frontend} TodoMVC build at {fixture}")
     for name, expected in files.items():
         path = (fixture / name).resolve()
         if not path.is_relative_to(fixture) or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
             raise SystemExit(f"Revised browser fixture changed at {path}")
+    if frontend == "aeneas":
+        receipt = json.loads((fixture / "receipt.json").read_text())
+        if (receipt["source"] != report["source"] or receipt["bindings"] != report["bindings"]
+                or receipt["roles"] != files["checked/roles.json"]
+                or receipt["teardown"] != files["checked/schedule.json"]
+                or any(receipt["hashes"][name] != files[f"dist/{name}"]
+                       for name in ("todo-dom.mjs", "todo-dom.d.mts"))):
+            raise SystemExit("Revised browser inputs differ from the checked Aeneas assembly")
     for ext in ("mjs", "d.mts"):
         if not (files[f"dist/todo-dom.{ext}"] == files[f"repeat/todo-dom.{ext}"]
                 == files[f"abi/shared.{ext}"]):
@@ -177,7 +191,7 @@ def verify_revised_todo_browser(chrome, no_sandbox, fixture):
     for name in ("browser/todo/test.html", "browser/todo/index.html", "tools/dom_listener_lifetime_checks.mjs"):
         if (fixture / name).read_bytes() != (ROOT / name).read_bytes():
             raise SystemExit(f"Revised application fixture changed at {name}")
-    print(f"Revised LLBC TodoMVC input {report['source']} bindings {report['bindings']} "
+    print(f"Revised {frontend} TodoMVC input {report['source']} bindings {report['bindings']} "
           f"JS {files['dist/todo-dom.mjs']} declarations {files['dist/todo-dom.d.mts']}", flush=True)
     evidence = fixture / "chromium"
     flags = ["--no-sandbox"] if no_sandbox else []
@@ -195,10 +209,11 @@ def verify_revised_todo_browser(chrome, no_sandbox, fixture):
         finally:
             server.shutdown()
             thread.join()
-    subprocess.run(["node", ROOT / "emitter/src/llbc_unit/external/revised_renderer/browser.mjs",
-                    fixture / "isolated", fixture / "isolated/render.mjs", chrome,
-                    evidence / "renderer", *flags], check=True, timeout=45)
-    print(f"Revised LLBC browser and callback comparison passed at {evidence}", flush=True)
+    if frontend == "llbc":
+        subprocess.run(["node", ROOT / "emitter/src/llbc_unit/external/revised_renderer/browser.mjs",
+                        fixture / "isolated", fixture / "isolated/render.mjs", chrome,
+                        evidence / "renderer", *flags], check=True, timeout=45)
+    print(f"Revised {frontend} browser and callback comparison passed at {evidence}", flush=True)
 
 
 def run_llbc_source_stage(bundle, native_env, script, directory, extra=(), inputs=()):
@@ -734,7 +749,9 @@ def verify_all(args):
         aeneas_runs = ROOT / "target/browser-fixtures/todo-shared-aeneas"
         aeneas_runs.mkdir(parents=True, exist_ok=True)
         aeneas_todo = Path(tempfile.mkdtemp(prefix="run-", dir=aeneas_runs))
+        revised_aeneas = Path(tempfile.mkdtemp(prefix="revised-", dir=aeneas_runs))
         build_env.update(AENEAS_TODO_SHARED_BROWSER_OUTPUT=str(aeneas_todo / "browser"),
+                         AENEAS_REVISED_BROWSER_OUTPUT=str(revised_aeneas),
                          AENEAS_TODO_PROOF_OUTPUT=str(aeneas_todo / "proof"))
     run(["bash", "tools/build.sh", args.aeneas_dir.resolve()], env=build_env)
     print("Lean checked scalar emission, LLBC checked addition, scalar branching, Rust model proofs, "
@@ -806,6 +823,7 @@ def verify_all(args):
         verify_revised_todo_browser(args.chrome, args.chrome_no_sandbox, revised_todo)
         if args.aeneas_todo:
             verify_shared_todo_browser(args.chrome, args.chrome_no_sandbox, aeneas_todo / "browser", "aeneas")
+            verify_revised_todo_browser(args.chrome, args.chrome_no_sandbox, revised_aeneas, "aeneas")
 
 
 if __name__ == "__main__":
