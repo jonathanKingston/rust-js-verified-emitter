@@ -1,0 +1,11 @@
+{
+  "static_text_crate": "counter_host",
+  "imports": {
+    "format_count": ["../browser/host.mjs", "formatCount"],
+    "set_element_text": ["../browser/host.mjs", "setElementText"]
+  },
+  "host_signatures": {
+    "format_count": [["u32"], "&'static str"],
+    "set_element_text": [["&str", "&str"], "unit"]
+  }
+}
