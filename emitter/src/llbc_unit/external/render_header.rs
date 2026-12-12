@@ -98,7 +98,7 @@ pub(super) fn lower_with_results(
     source: &Header<'_>,
     parameters: [c::Type; 5],
     rows_function: c::FunctionId,
-    results: Option<super::render::revised::Abi>,
+    results: Option<super::revised_renderer::Abi>,
     calls: &BTreeMap<l::Id, CallSignature>,
     records: &RecordContext<'_>,
     effects: &mut Effects<'_>,

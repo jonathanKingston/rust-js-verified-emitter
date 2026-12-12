@@ -99,7 +99,7 @@ fn generate(source: &l::Source, bindings: &[u8]) -> String {
     emit(lowered, root, profile)
 }
 
-pub(super) fn emit(
+pub(in crate::llbc_unit::external) fn emit(
     lowered: LoweredLlbc<'_>,
     root: c::FunctionId,
     profile: c::PointerWidth,

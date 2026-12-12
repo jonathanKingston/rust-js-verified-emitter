@@ -112,7 +112,7 @@ fn refuses(target: &str, mutate: impl FnOnce(&mut Vec<serde_json::Value>)) {
         .find(|d| d.item_meta.name.last().and_then(l::PathPart::ident) == Some("render"))
         .unwrap();
     assert!(
-        super::prefix(&source, d, &records, &approved).is_err(),
+        super::check_graph(&source, d, &records, &approved).is_err(),
         "accepted mutated {target}"
     );
 }

@@ -17,7 +17,7 @@ use core_ir as c;
 use std::collections::BTreeMap;
 
 pub(crate) mod aeneas;
-pub(crate) mod revised;
+use super::revised_renderer as revised;
 
 pub(super) struct Witness<'s> {
     pub(super) view: LiveView<'s>,
@@ -74,7 +74,7 @@ pub(super) fn lower(
     lower_with_results(source, editing, target, None)
 }
 
-fn lower_with_results(
+pub(super) fn lower_with_results(
     source: Source<'_, '_>,
     editing: c::Type,
     target: Target<'_, '_>,
@@ -210,4 +210,4 @@ fn lower_with_results(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

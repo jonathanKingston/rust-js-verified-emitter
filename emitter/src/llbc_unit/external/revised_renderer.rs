@@ -1,26 +1,30 @@
 //! Source-checked, fallible renderer for a delegated live apply site.
-#![allow(dead_code)] // Linked by the enclosing live apply assembler.
-use super::super::event_source::{Graph, body, direct_calls};
-use super::{CallSignature, LoweredLlbc, RecordContext, Result};
-use crate::scalar_core::owned_text::projected_mut::hash_change::apply;
-use core_ir as c;
-mod abi;
+#![cfg_attr(not(test), allow(dead_code))] // Linked by the enclosing live apply assembler.
+use super::{
+    CallSignature, RecordContext, Result,
+    event_source::{Graph, body, direct_calls},
+    render::{self, Source, Target, Witness},
+};
 use crate::{
     llbc as l,
     llbc_host_capabilities::ResolvedCapability,
+    llbc_unit::LoweredLlbc,
     scalar_core::{
+        owned_text::projected_mut::hash_change::apply,
         render_header::{self, checked::Consumers, row, tail},
         vectors::bounded_map::live_view,
     },
 };
-pub(in crate::llbc_unit::external) use abi::Abi;
+use core_ir as c;
+mod abi;
+pub(super) use abi::Abi;
 
-fn prefix<'s>(
+fn check_graph<'s>(
     source: &'s l::Source,
     render: &'s l::Declaration,
     records: &RecordContext<'s>,
     approved: &[ResolvedCapability],
-) -> Result<(super::Witness<'s>, Consumers)> {
+) -> Result<(Witness<'s>, Consumers)> {
     let graph = Graph::new(source)?;
     let host = |role: &str| {
         let mut matches = approved.iter().filter(|cap| cap.symbol == role);
@@ -105,7 +109,7 @@ fn prefix<'s>(
     )?;
 
     Ok((
-        super::Witness {
+        Witness {
             view,
             header,
             tail,
@@ -123,7 +127,7 @@ pub(in crate::llbc_unit) struct Renderer<'s> {
     original: &'s l::Source,
     receiver: l::Id,
     site: apply::Delegated,
-    source: super::Witness<'s>,
+    source: Witness<'s>,
     consumers: Consumers,
 }
 
@@ -137,7 +141,7 @@ impl<'s> Renderer<'s> {
     ) -> Result<Self> {
         let site = apply::delegated(source, caller, receiver)?;
         let declaration = Graph::new(source)?.get(site.renderer)?;
-        let (spec, consumers) = prefix(source, declaration, records, approved)?;
+        let (spec, consumers) = check_graph(source, declaration, records, approved)?;
         Ok(Self {
             original: source,
             receiver,
@@ -245,8 +249,8 @@ impl Renderer<'_> {
         }
         let contract = Abi::bind(self, unit)?;
         let s = &self.source;
-        let function = super::lower_with_results(
-            super::Source {
+        let function = render::lower_with_results(
+            Source {
                 view: &s.view,
                 header: &s.header,
                 tail: &s.tail,
@@ -254,7 +258,7 @@ impl Renderer<'_> {
                 reconcile: &s.reconcile,
             },
             layout.editing_type(),
-            super::Target {
+            Target {
                 records: &unit.records,
                 calls: &unit.calls,
                 functions: &mut unit.functions,
@@ -282,4 +286,4 @@ impl Renderer<'_> {
 #[cfg(test)]
 mod fixture;
 #[cfg(test)]
-mod tests;
+mod revised_todo_renderer;
