@@ -99,6 +99,7 @@ pub(crate) struct Targets {
     pub entries: BTreeMap<usize, Target>,
     pub wire: bool,
     pub external: bool,
+    pub lengths: js_tooling::ArrayLength,
 }
 
 /// The checked export enforces its own contract. A `?T` contract has the
@@ -331,7 +332,39 @@ pub(crate) fn bind(
             symbols.insert(id.0, target);
         }
     }
+    let mut lengths = js_tooling::ArrayLength::default();
     if let Some(external) = external {
+        let standalone = imports.is_empty()
+            && wire_imports.is_empty()
+            && owned_imports.is_empty()
+            && !external.roots.is_empty()
+            && external.roots.iter().all(|&id| {
+                matches!(
+                    unit.signature(id),
+                    Some((
+                        _,
+                        Type::Bool | Type::String | Type::Record(_) | Type::Option(_)
+                    ))
+                )
+            });
+        let counters = if standalone {
+            if !fields.is_empty()
+                || external.capabilities.iter().any(|entry| {
+                    used.contains(&entry.id.0)
+                        && matches!(entry.effect, ExternalEffect::CaptureVector { .. })
+                })
+            {
+                let (checked, helper) = match unit.profile() {
+                    core_ir::PointerWidth::Bits32 => js_tooling::ArrayLength::checked32(module)?,
+                    core_ir::PointerWidth::Bits64 => js_tooling::ArrayLength::checked(module)?,
+                };
+                lengths = checked;
+                declarations.push(helper);
+            }
+            crate::external::standalone_counters(unit, external, &used)
+        } else {
+            BTreeSet::new()
+        };
         for entry in &external.capabilities {
             let id = entry.id;
             if let ExternalEffect::RegisterEvent {
@@ -371,6 +404,22 @@ pub(crate) fn bind(
             let target = match entry.effect {
                 ExternalEffect::RegisterEvent { .. } => {
                     return Err(LoweringError::InvalidHostImport(id));
+                }
+                ExternalEffect::ReadU32Field {
+                    record,
+                    field,
+                    access: core_ir::RecordAccess::ReadWrite,
+                } if counters.contains(&(record, field)) => Target::GuardedField(
+                    module.admit_schema_field(&unit.records()[record.0].fields[field].name),
+                    Type::UInt(UInt::U32),
+                ),
+                ExternalEffect::CaptureVector { record, field, .. } if standalone => {
+                    // A later capture can return a different identity, even
+                    // an array-like object with user-defined push or splice.
+                    Target::GuardedField(
+                        module.admit_schema_field(&unit.records()[record.0].fields[field].name),
+                        declared[id.0].result,
+                    )
                 }
                 ExternalEffect::CaptureVector { record, field, .. }
                 | ExternalEffect::CaptureRecord { record, field, .. }
@@ -480,5 +529,6 @@ pub(crate) fn bind(
         entries: symbols,
         wire: wire_enabled,
         external: external.is_some(),
+        lengths,
     })
 }

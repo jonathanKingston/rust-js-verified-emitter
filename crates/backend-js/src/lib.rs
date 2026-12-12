@@ -230,6 +230,7 @@ pub fn lower_scalar_private(
                 entries: BTreeMap::new(),
                 wire: false,
                 external: false,
+                lengths: Default::default(),
             },
             record_objects: &[],
             copies: None,
@@ -609,11 +610,13 @@ fn scalar_into(
             };
             if let Some((vector, index)) = checked_index {
                 let result = m.symbol("value")?;
-                body.push(Stmt::checked_array_read(
-                    &result,
-                    &vars[&vector],
-                    &vars[&index],
-                ));
+                body.push(if matches!(i.operation, Operation::VectorIndex { .. }) {
+                    Stmt::checked_array_read(&result, &vars[&vector], &vars[&index])
+                } else {
+                    host_symbols
+                        .lengths
+                        .index(&result, &vars[&vector], &vars[&index])
+                });
                 vars.insert(i.result, result);
                 continue;
             }
@@ -632,11 +635,11 @@ fn scalar_into(
                     vars[&arguments[1]].clone()
                 };
                 let result = m.symbol("value")?;
-                body.push(Stmt::checked_wire_array_remove(
-                    &result,
-                    &vars[&arguments[0]],
-                    &index,
-                ));
+                body.push(
+                    host_symbols
+                        .lengths
+                        .remove(&result, &vars[&arguments[0]], &index),
+                );
                 vars.insert(i.result, result);
                 continue;
             }
@@ -795,7 +798,10 @@ fn scalar_into(
                             &input,
                             Expr::schema_field_read(&vars[&arguments[0]], field),
                         ));
-                        if matches!(ty, Type::WireVector(_)) {
+                        if matches!(
+                            ty,
+                            Type::WireVector(_) | Type::External(ExternalType::Vector { .. })
+                        ) {
                             body.push(Stmt::check_rust_value(Expr::is_array(Expr::local(&input))));
                             Expr::local(&input)
                         } else {
@@ -810,12 +816,16 @@ fn scalar_into(
                     host_imports::Target::ExternalLengthPositive(length) => Expr::binary(
                         Binary::Less,
                         Expr::number(0)?,
-                        Expr::schema_field_read(&vars[&arguments[0]], length),
+                        host_symbols
+                            .lengths
+                            .check(Expr::schema_field_read(&vars[&arguments[0]], length)),
                     ),
                     host_imports::Target::ExternalIndexBelowLength(length) => Expr::binary(
                         Binary::Less,
                         Expr::local(&vars[&arguments[1]]),
-                        Expr::schema_field_read(&vars[&arguments[0]], length),
+                        host_symbols
+                            .lengths
+                            .check(Expr::schema_field_read(&vars[&arguments[0]], length)),
                     ),
                     host_imports::Target::ExternalCheckedField { field, host } => Expr::call(
                         Expr::local(host),
@@ -1045,9 +1055,8 @@ fn scalar_into(
                 Operation::StrIsEmpty(value) => {
                     Expr::binary(Binary::Equal, Expr::local(&vars[&value]), Expr::string(""))
                 }
-                Operation::VectorLength(vector) | Operation::WireVectorLength(vector) => {
-                    Expr::byte_slice_length(&vars[&vector])
-                }
+                Operation::VectorLength(vector) => Expr::byte_slice_length(&vars[&vector]),
+                Operation::WireVectorLength(vector) => host_symbols.lengths.read(&vars[&vector]),
                 Operation::VectorAppend { vector, value } => Expr::call(
                     Expr::local(vector_append.as_ref().expect("admitted vector append")),
                     vec![Expr::local(&vars[&vector]), Expr::local(&vars[&value])],
@@ -1679,7 +1688,8 @@ fn lower_unit_with_targets(
         }
         entries
     };
-    let external_schemas = external::schemas(&mut m, unit, external, &mut decls)?;
+    let external_schemas =
+        external::schemas(&mut m, unit, external, &mut decls, &host_symbols.lengths)?;
     callbacks::link(
         &mut m,
         &mut decls,

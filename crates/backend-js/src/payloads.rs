@@ -232,6 +232,7 @@ pub fn lower(unit: &CompilationUnit, sums: &BTreeMap<RecordId, Sum>) -> Result<G
         entries: BTreeMap::new(),
         wire: false,
         external: false,
+        lengths: Default::default(),
     };
     let tables = ScalarTables {
         records: unit.records(),
