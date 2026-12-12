@@ -36,6 +36,11 @@ repeatable verification recipe, not a hermetic or bit-reproducible OS image.
 - `tools/js_core_fuzz.mjs` compares the shared JavaScript specification
   (`proof/JsCore.lean`) with Node on 3,000 random programs, the shipped counter
   and scanner modules and 42 programs it must reject.
+- The general checker for scalar exports (`proof/JsCoreScalar.lean`) is proved
+  sound once (`proof/JsCoreScalarSound.lean`). The kernel parses the shipped
+  `counter-aeneas.mjs` bytes, checks both exports against the tree Aeneas
+  exported and derives the model theorems; 18 mutations of the module must be
+  refused.
 - The pinned `rustfmt` and Clippy check the counter crate, emitter, both browser
   crates, the isolated Oxc/Core IR/JS backend crates, and the standalone host and
   scanner. Clippy treats warnings as errors
