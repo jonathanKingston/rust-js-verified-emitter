@@ -193,6 +193,7 @@ pub(super) fn check_cleanup_termination(
 
 #[derive(Default)]
 pub(crate) struct Plan {
+    pub(crate) patterns: super::owned_text::prefix::Plan,
     calls: BTreeSet<*const l::CallStatement>,
     drops: BTreeSet<*const l::Statement>,
     host_text_targets: BTreeMap<*const l::CallStatement, l::Id>,
@@ -218,7 +219,10 @@ impl Plan {
         records: &RecordContext<'_>,
         storage: Option<&FunctionPlan>,
     ) -> Result<Self> {
-        let mut plan = Self::default();
+        let mut plan = Self {
+            patterns: super::owned_text::prefix::Plan::build(body, raw, records)?,
+            ..Self::default()
+        };
         if records.option_declaration.is_some()
             || records.option_drops.result_glue.is_some()
             || !records.option_drops.products.is_empty()
@@ -240,6 +244,7 @@ impl Plan {
             super::wire_drop::Cleanup::build(body, raw, records)?.into_quiet_sites();
         plan.calls.extend(calls);
         plan.drops.extend(drops);
+        check_pattern_cleanup(&body.body, &plan)?;
         Ok(plan)
     }
 
@@ -962,4 +967,25 @@ impl<'scope, 'source> Witness<'scope, 'source> {
         }
         Ok(!dropped.is_empty())
     }
+}
+
+fn check_pattern_cleanup(block: &l::Block, plan: &Plan) -> Result<()> {
+    for statement in &block.statements {
+        match &statement.kind {
+            l::StatementKind::Call(call)
+                if plan.patterns.method(call).is_some()
+                    && !plan.call_has_elidable_cleanup(call) =>
+            {
+                super::cleanup_free_call(call)?
+            }
+            l::StatementKind::Switch(s) => {
+                for branch in &s.branches {
+                    check_pattern_cleanup(branch, plan)?
+                }
+            }
+            l::StatementKind::Loop(b) => check_pattern_cleanup(b, plan)?,
+            _ => {}
+        }
+    }
+    Ok(())
 }

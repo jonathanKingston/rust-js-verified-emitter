@@ -226,6 +226,18 @@ impl Lower<'_> {
             _ => return Err("optional record match type mismatch".into()),
         };
         let (none, some) = optional_arms(switch, adt)?;
+        if let Some(payload) = self.option_drops.patterns.payload(option_local) {
+            return Ok(Match {
+                option,
+                option_local,
+                none: &switch.branches[none],
+                some: &switch.branches[some].statements,
+                payload: Payload {
+                    local: Some(payload),
+                    ty: payload_type,
+                },
+            });
+        }
         if self.option_drops.ignores_optional_payload(switch)
             && matches!(option_type, c::Type::OptionalRecord(_))
         {

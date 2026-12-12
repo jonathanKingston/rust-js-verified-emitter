@@ -4,6 +4,7 @@ use super::{Result, l};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 pub(crate) mod host_window;
+pub(crate) mod prefix;
 pub(crate) mod projected_mut;
 pub(crate) mod view;
 
@@ -13,6 +14,7 @@ pub(crate) struct Intrinsics {
     from_str: BTreeMap<l::Id, Result<()>>,
     as_str: BTreeMap<l::Id, Result<()>>,
     str_methods: BTreeMap<l::Id, (view::method::Method, Result<()>)>,
+    pub(crate) patterns: BTreeMap<l::Id, Result<prefix::Target>>,
     str_view: Option<l::Id>,
     view_unit: Option<l::Id>,
 }
@@ -175,6 +177,7 @@ impl Intrinsics {
                 );
             }
         }
+        owned.patterns = prefix::identify(source, view.def_id, string, owned.view_unit);
         Ok(owned)
     }
 

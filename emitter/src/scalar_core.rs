@@ -75,6 +75,7 @@ pub(crate) struct RecordContext<'source> {
     pub layouts: Vec<c::RecordLayout>,
     pub byte_intrinsics: byte_slices::Intrinsics,
     pub owned_text: owned_text::Intrinsics,
+    pub split_pair: Option<c::RecordId>,
     pub hosted_text: BTreeMap<l::Id, owned_text::host_window::Contract>,
     pub readonly_field_text: BTreeMap<l::Id, owned_text::view::readonly_field::Contract<'source>>,
     pub literal_panic: literal_panic::Plan,
@@ -461,7 +462,9 @@ pub(crate) fn lower_raw(
         if locals
             .insert(
                 local.index,
-                if optional_parameters.contains(&local.index) {
+                if let Some(ty) = option_drops.patterns.ty(local.index, records.split_pair)? {
+                    ty
+                } else if optional_parameters.contains(&local.index) {
                     c::Type::Option(c::OptionPayload::UInt(c::UInt::U32))
                 } else if option_captures.needs_marker(local.index)
                     || vector_appends.is_loan_local(local.index)
@@ -513,6 +516,7 @@ pub(crate) fn lower_raw(
             return Err("duplicate LLBC local".into());
         }
     }
+    option_drops.patterns.bind(&mut locals)?;
     if records.owned_traversal.is_some() {
         for (&id, ty) in &locals {
             if matches!(ty, c::Type::RecordRef { .. }) && id != 1 {
@@ -925,6 +929,9 @@ impl Lower<'_> {
             let result = self.push(c::Operation::VectorEmpty(element), out);
             return Ok((result, c::Type::Vector(element)));
         }
+        if let Some(method) = self.option_drops.patterns.method(call) {
+            return self.pattern_call(method, call, env, out);
+        }
         let checked_cleanup = self.option_drops.call_has_elidable_cleanup(call);
         if self
             .records
@@ -1097,6 +1104,11 @@ impl Lower<'_> {
         v
     }
     fn locate(&self, p: &l::Place) -> Result<(l::Id, Vec<usize>, c::Type)> {
+        if let l::PlaceKind::Local(id) = p.kind
+            && let Some(ty) = self.option_drops.patterns.ty(id, self.records.split_pair)?
+        {
+            return Ok((id, vec![], ty));
+        }
         // Only a prevalidated index producer's destination/reference read has
         // this virtual U8 representation. No general scalar reference type.
         if let l::PlaceKind::Local(id) = p.kind
@@ -1573,6 +1585,9 @@ impl Lower<'_> {
         env: &Env,
         out: &mut Vec<c::Instruction>,
     ) -> Result<(c::ValueId, c::Type)> {
+        if let Some((payload, field)) = self.option_drops.patterns.projection(o) {
+            return self.pattern_copy(payload, field, env, out);
+        }
         match o {
             l::Operand::Copy(p, _) | l::Operand::Move(p) => {
                 if let l::Type::Adt(adt) = p.ty.get()
@@ -2137,6 +2152,9 @@ impl Lower<'_> {
                     return Err("unknown storage local".into());
                 }
                 env.remove(id);
+                if let Some(payload) = self.option_drops.patterns.payload(*id) {
+                    env.remove(&payload);
+                }
             }
             l::StatementKind::Borrowck(l::Borrowck::FakeRead(place)) => {
                 if !self.storage_fake_read(place, env)? {
@@ -2528,7 +2546,9 @@ fn scan_at(
                     .vectors
                     .validate_drop_metadata(place, fn_ptr, kind)? => {}
             l::StatementKind::Call(call)
-                if sites.appends.field(call).is_some() || option_drops.traversal_clone(call) => {}
+                if sites.appends.field(call).is_some()
+                    || option_drops.traversal_clone(call)
+                    || option_drops.patterns.method(call).is_some() => {}
             l::StatementKind::Call(call) if records.literal_panic.constructor(call) => {}
             l::StatementKind::Call(call) if option_drops.host_text_target(call).is_some() => {}
             l::StatementKind::Call(call) => {

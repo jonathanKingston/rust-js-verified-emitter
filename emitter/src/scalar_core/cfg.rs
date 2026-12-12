@@ -104,6 +104,12 @@ impl<'a> Graph<'a> {
                     let retired = match payload_type {
                         c::Type::UInt(c::UInt::U32) => None,
                         c::Type::Record(_) => Some(plan.option_local),
+                        c::Type::Str
+                            if lower.option_drops.patterns.payload(plan.option_local)
+                                == Some(payload) =>
+                        {
+                            Some(plan.option_local)
+                        }
                         _ => return Err("scalar Core refuses discriminant switch".into()),
                     };
                     let none = self.sequence(&plan.none.statements, next, loops, lower)?;
@@ -295,7 +301,18 @@ pub(super) fn lower(
     let mut moves = LocalMoves::new();
     for &id in &order {
         for &statement in &graph.nodes[id].actions {
-            if let l::StatementKind::Assign(destination, value) = &statement.kind
+            if let l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id) =
+                statement.kind
+                && let Some(payload) = lower.option_drops.patterns.payload(id)
+            {
+                moves.insert(
+                    ptr::from_ref(statement),
+                    optional_records::OwnershipMove {
+                        sources: BTreeSet::from([payload]),
+                        destination: None,
+                    },
+                );
+            } else if let l::StatementKind::Assign(destination, value) = &statement.kind
                 && let Some(transfer) = lower.optional_local_move(destination, value)?
             {
                 moves.insert(
@@ -440,6 +457,7 @@ pub(super) fn lower(
                 let none = edge(*none, EdgeTransfer::default())?;
                 match (ty, transfer.retired) {
                     (c::Type::Option(c::OptionPayload::UInt(c::UInt::U32)), None)
+                    | (c::Type::Option(c::OptionPayload::Str), Some(_))
                     | (c::Type::OptionalRecord(_), Some(_)) => {
                         c::Terminator::MatchOptionalRecord { option, some, none }
                     }

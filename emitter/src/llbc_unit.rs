@@ -6,6 +6,8 @@ mod external;
 mod revised_todo_leaves_fixture;
 #[cfg(test)]
 mod revised_todo_read_fixture;
+#[cfg(test)]
+mod string_patterns_fixture;
 pub(crate) use external::{
     ChangeSetAllSite, LiveClickSite, append_change, append_double_click, append_finish_keyboard,
     append_submit, check_change_set_all_site, check_click_site,
@@ -591,6 +593,8 @@ fn lower_configured<'source>(
     }
     let mut wire_users = BTreeSet::new();
     let mut literal_panic_plans = BTreeMap::new();
+    let mut pattern_locals = BTreeMap::new();
+    let mut needs_pair = false;
     let mut index = 0;
     while index < order.len() {
         if order.len() > 256 {
@@ -663,6 +667,8 @@ fn lower_configured<'source>(
                 records.storage_plans.get(&declaration.def_id),
             )?
         };
+        needs_pair |= option_drops.patterns.split();
+        pattern_locals.insert(declaration.def_id, option_drops.patterns.locals());
         option_drops.bind_private_observations(&private_vectors);
         option_drops.bind_fresh_record(&fresh_records);
         records.literal_panic = crate::scalar_core::literal_panic::Plan::build(
@@ -721,7 +727,10 @@ fn lower_configured<'source>(
         let mut sites = vec![];
         call_sites(&body.body, &mut sites);
         for call in sites {
-            if records.literal_panic.constructor(call) || option_drops.traversal_clone(call) {
+            if records.literal_panic.constructor(call)
+                || option_drops.traversal_clone(call)
+                || option_drops.patterns.method(call).is_some()
+            {
                 continue;
             }
             if let Some(id) = option_drops.host_text_target(call) {
@@ -920,6 +929,12 @@ fn lower_configured<'source>(
             owned_text::view::Plan::build(&body, &declaration.body, &records, &vector_loans.index)?
         };
         for local in &body.locals.locals {
+            if pattern_locals
+                .get(id)
+                .is_some_and(|locals| locals.contains(&local.index))
+            {
+                continue;
+            }
             if text_views.loans.contains(&local.index) {
                 // The view plan checks this ephemeral reference against its
                 // originally declared owned String, without ABI admission.
@@ -1004,6 +1019,17 @@ fn lower_configured<'source>(
         }
         records.layouts.push(c::RecordLayout { fields: layout });
         index += 1;
+    }
+    if needs_pair {
+        records.split_pair = Some(c::RecordId(records.layouts.len()));
+        records.layouts.push(c::RecordLayout {
+            fields: ["left", "right"]
+                .map(|name| c::RecordField {
+                    name: name.into(),
+                    ty: c::Type::String,
+                })
+                .into(),
+        });
     }
     // A record destructor/trait implementation is not a plain product value.
     // Retain the existing record subset's trait refusal even if its method body

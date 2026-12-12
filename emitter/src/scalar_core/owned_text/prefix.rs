@@ -2,22 +2,35 @@
 //! implementation and associated StrSearcher before trusting a call site.
 //! The source binder check and ownership of the suffix are separate.
 use super::{Result, adt, arguments, l, named, parameters, tag};
-use crate::scalar_core::{
-    RecordContext, cleanup_free_call, local_place_occurrences, optional_records, promoted_str,
-    wire_views,
-};
+use crate::scalar_core::wire_views;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+mod lower;
+mod method;
+mod plan;
+pub(crate) use plan::Plan;
 
-const DECL: &str = "strip_prefix requires the standard str method and &str Pattern implementation";
-const CALL: &str = "strip_prefix requires its exact borrowed string instantiation";
-const FLOW: &str = "strip_prefix requires a scoped, immediately matched optional text view";
+const DECL: &str = "expected the standard str method and &str Pattern implementation";
+const CALL: &str = "expected the exact literal str pattern instantiation";
+const FLOW: &str = "expected a scoped, immediately matched optional text view";
 
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub(crate) enum Method {
+    Prefix,
+    Suffix,
+    Split,
+    Replace,
+    Add,
+    New,
+}
 #[derive(Debug)]
 pub(crate) struct Target {
+    method: Method,
     string: l::Id,
     pattern: l::Id,
     implementation: l::Id,
+    searcher: l::Id,
+    reverse: Option<(l::Id, l::Id)>,
     copy_trait: l::Id,
     copy_impl: l::Id,
 }
@@ -54,33 +67,42 @@ fn unique<T>(mut iter: impl Iterator<Item = T>) -> Result<T> {
 
 pub(crate) fn identify(
     source: &l::Source,
-    string: Option<l::Id>,
-    option: Option<l::Id>,
+    string: l::Id,
+    owned: l::Id,
+    unit: Option<l::Id>,
 ) -> BTreeMap<l::Id, Result<Target>> {
-    let candidates=source.translated.fun_decls.iter().flatten().filter(|d|
-        matches!(d.item_meta.name.as_slice(),[a,b,_,m] if a.ident()==Some("core")&&b.ident()==Some("str")&&m.ident()==Some("strip_prefix")))
-        .collect::<Vec<_>>();
-    candidates
-        .iter()
-        .map(|d| {
-            (
-                d.def_id,
-                if candidates.len() == 1 {
-                    check(source, d, string, option)
-                } else {
-                    Err(DECL.into())
-                },
-            )
-        })
-        .collect()
+    let mut methods = BTreeMap::new();
+    for (package, module, name, kind) in [
+        ("core", "str", "strip_prefix", Method::Prefix),
+        ("core", "str", "strip_suffix", Method::Suffix),
+        ("core", "str", "split_once", Method::Split),
+        ("alloc", "str", "replace", Method::Replace),
+        ("alloc", "string", "add", Method::Add),
+        ("alloc", "string", "new", Method::New),
+    ] {
+        let candidates:Vec<_>=source.translated.fun_decls.iter().flatten()
+            .filter(|d|matches!(d.item_meta.name.as_slice(),[a,b,_,m] if a.ident()==Some(package)&&b.ident()==Some(module)&&m.ident()==Some(name)))
+            .collect();
+        for &d in &candidates {
+            let result = if candidates.len() == 1 {
+                check(source, d, kind, string, owned, unit)
+            } else {
+                Err(DECL.into())
+            };
+            methods.insert(d.def_id, result);
+        }
+    }
+    methods
 }
+
 fn check(
     source: &l::Source,
     d: &l::Declaration,
-    string: Option<l::Id>,
-    option: Option<l::Id>,
+    kind: Method,
+    string: l::Id,
+    owned: l::Id,
+    unit: Option<l::Id>,
 ) -> Result<Target> {
-    let string = string.ok_or(DECL)?;
     let view = adt(string, Some("Str"));
     let input = shared(&free(0), &view);
     let generic = tag(json!({"TypeVar":{"Free":0}}));
@@ -89,42 +111,18 @@ fn check(
         unique(traits().filter(|t| named(&t.item_meta, &["core", "str", "pattern", "Pattern"])))?;
     let mut trait_params = parameters(json!([]));
     trait_params["types"] = json!([{"index":0,"name":"Self","variance":"Unknown"}]);
-    if pattern.details["src"] != "Normal"
-        || pattern.details["is_auto"] != false
-        || pattern.details["is_unsafe"] != true
-        || pattern.details["generics"] != trait_params
+    let details = json!(pattern.details);
+    if details["src"] != "Normal"
+        || details["is_auto"] != false
+        || details["is_unsafe"] != true
+        || details["generics"] != trait_params
         || pattern.item_meta.opacity != "Foreign"
-        || pattern.details["impl_restriction"] != "Unrestricted"
+        || details["impl_restriction"] != "Unrestricted"
         || traits().filter(|t| t.def_id == pattern.def_id).count() != 1
     {
         return Err(DECL.into());
     }
     let pattern = pattern.def_id;
-    let mut scope = late();
-    scope["types"] = json!([{"index":0,"name":"P","variance":"Contravariant"}]);
-    let clauses = d.generics.get("trait_clauses").ok_or(DECL)?;
-    let [clause] = clauses.as_slice() else {
-        return Err(DECL.into());
-    };
-    scope["trait_clauses"] = json!([{"clause_id":0,"span":clause["span"],"origin":"WhereClauseOnFn",
-        "trait_":{"regions":[],"outlives":[],"skip_binder":reference(pattern,&generic)}}]);
-    let mut result = adt(option.ok_or(DECL)?, None);
-    result["Untagged"]["Adt"]["generics"]["types"] = json!([input]);
-    let inherent = json!({"Impl":{"Ty":{"params":parameters(json!([])),"skip_binder":view,"kind":"InherentImplBlock"}}});
-    if d.item_meta.is_local
-        || d.item_meta.is_extern
-        || d.item_meta.opacity != "Foreign"
-        || d.body != "Opaque"
-        || !d.item_meta.diagnostic_item.is_null()
-        || !matches!(&d.item_meta.name[2],l::PathPart::Other(block) if *block==inherent)
-        || d.src != json!({"InherentImpl":{"self_ty":view}})
-        || serde_json::to_value(&d.generics).ok() != Some(scope)
-        || d.signature
-            != json!({"is_unsafe":false,"abi":"Rust","is_variadic":false,"inputs":[input,generic],"output":result})
-    {
-        return Err(DECL.into());
-    }
-
     let implementations = source.translated.trait_impls.as_deref().ok_or(DECL)?;
     let implementation = |expected: &Value, is_unsafe: bool| -> Result<(l::Id, &Value)> {
         let entry = unique(
@@ -171,6 +169,17 @@ fn check(
             .flatten()
             .filter(|t| named(&t.item_meta, &["core", "str", "pattern", "StrSearcher"])),
     )?;
+    let lifetimes = ["'a","'b"].into_iter().enumerate().map(|(index,name)|json!({
+        "index":index,"name":name,"variance":"Covariant","mutability":"Shared","late_bound":false
+    })).collect::<Vec<_>>();
+    if searcher.kind != "Opaque"
+        || searcher.src != "Normal"
+        || searcher.item_meta.opacity != "Foreign"
+        || json!(searcher.generics) != parameters(json!(lifetimes))
+        || searcher.ptr_metadata != "None"
+    {
+        return Err(DECL.into());
+    }
     let mut output = adt(searcher.def_id, None);
     output["Untagged"]["Adt"]["generics"]["regions"] = json!([free(1), free(0)]);
     let mut associated = output.clone();
@@ -204,9 +213,9 @@ fn check(
     let copy = unique(traits().filter(|t| {
         named(&t.item_meta, &["core", "marker", "Copy"])
             && t.item_meta.lang_item.as_deref() == Some("Copy")
-            && t.details["src"] == "Normal"
-            && t.details["is_auto"] == false
-            && t.details["is_unsafe"] == false
+            && t.details.get("src") == Some(&json!("Normal"))
+            && t.details.get("is_auto") == Some(&json!(false))
+            && t.details.get("is_unsafe") == Some(&json!(false))
     }))?;
     let (copy_impl, copy_entry) =
         implementation(&reference(copy.def_id, &shared(&free(0), &generic)), false)?;
@@ -220,11 +229,17 @@ fn check(
     {
         return Err(DECL.into());
     }
-    Ok(Target {
+
+    let mut witness = Target {
+        method: kind,
         string,
         pattern,
         implementation: id,
+        searcher: searcher.def_id,
+        reverse: None,
         copy_trait: copy.def_id,
         copy_impl,
-    })
+    };
+    witness.check_declaration(source, d, owned, unit)?;
+    Ok(witness)
 }
