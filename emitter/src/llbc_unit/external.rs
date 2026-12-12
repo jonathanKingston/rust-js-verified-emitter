@@ -64,6 +64,8 @@ mod owned_args;
 mod reconcile;
 mod render;
 pub(crate) use render::aeneas::append as append_aeneas_renderer;
+#[allow(unused_imports)]
+pub(super) use render::revised::Renderer;
 mod render_header;
 mod render_rows;
 #[cfg(test)]

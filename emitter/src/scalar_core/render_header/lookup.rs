@@ -14,10 +14,21 @@ pub(super) fn check<'s>(
     let mut steps = Steps::new(frame.root);
     let selector = frame.text_loan(steps.next()?, &frame.place(1)?)?;
     let query = frame.call(steps.next()?, &[move_(selector)], 1)?;
-    require(&query.out["ty"] == option)?;
-    query_wrapper(cx, query.target, optional_helper, option)?;
+    if cx.consumers.is_none() {
+        require(&query.out["ty"] == option)?;
+        query_wrapper(cx, query.target, optional_helper, option)?;
+    } else {
+        checked::mapping::check(
+            cx,
+            &query,
+            cx.hosts.query,
+            option,
+            Some(optional_helper),
+            None,
+        )?;
+    }
 
-    let missing_message = finish(cx, required, &frame, &mut steps, &query, 1)?;
+    let missing_message = finish(cx, required, &frame, &mut steps, &query, option, 1)?;
     Ok(Required {
         declaration,
         query_wrapper: query.target,
@@ -45,19 +56,30 @@ pub(super) fn child<'s>(
     )?;
     let selector = frame.text_loan(steps.next()?, &frame.place(2)?)?;
     let query = frame.call(steps.next()?, &[move_(handle), move_(selector)], 2)?;
-    require(&query.out["ty"] == option)?;
-    let record = nominal(element)?;
-    cx.leaf(
-        &query,
-        cx.hosts.query,
-        2,
-        &Output::OptionalRecord {
+    if cx.consumers.is_some() {
+        checked::mapping::check(
+            cx,
+            &query,
+            cx.hosts.query,
+            option,
+            Some(optional_helper),
+            Some(element),
+        )?;
+    } else {
+        require(&query.out["ty"] == option)?;
+        let record = nominal(element)?;
+        cx.leaf(
+            &query,
+            cx.hosts.query,
+            2,
+            &Output::OptionalRecord {
+                record,
+                helper: optional_helper,
+            },
             record,
-            helper: optional_helper,
-        },
-        record,
-    )?;
-    let missing_message = finish(cx, child, &frame, &mut steps, &query, 2)?;
+        )?;
+    }
+    let missing_message = finish(cx, child, &frame, &mut steps, &query, option, 2)?;
     Ok(Required {
         declaration,
         query_wrapper: query.target,
@@ -73,14 +95,20 @@ fn finish<'s>(
     frame: &Frame<'s>,
     steps: &mut Steps<'s>,
     query: &Call<'s>,
+    option: &Value,
     arguments: usize,
 ) -> Result<&'s str> {
     let element = frame.ty(0)?;
-    let [mut none, mut some] = option_arms(steps.next()?, query.out)?;
+    let found = cx
+        .consumers
+        .map(|c| checked::consume(cx, frame, steps, query, c.found, option))
+        .transpose()?;
+    let output = found.as_ref().map_or(query.out, |call| call.out);
+    let [mut none, mut some] = option_arms(steps.next()?, output)?;
     none.done()?;
     let payload = frame.use_(
         some.next()?,
-        move_(&project(query.out, json!({"Field":[1,0]}), element)),
+        move_(&project(output, json!({"Field":[1,0]}), element)),
         element,
     )?;
     require(
@@ -123,6 +151,9 @@ fn finish<'s>(
     let mut slots = vec![local(constructor.out)?];
     slots.extend((1..=arguments).rev());
     slots.push(local(message)?);
+    if let Some(found) = found {
+        checked::cleanup(cx, frame, found.unwind, query.out, &slots)?;
+    }
     for edge in [query.unwind, constructor.unwind, &panic["on_unwind"]] {
         frame.end_storage(edge, &slots, &json!("UnwindResume"))?;
     }

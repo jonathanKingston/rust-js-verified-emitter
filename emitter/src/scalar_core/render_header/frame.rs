@@ -92,6 +92,31 @@ impl<'s> Frame<'s> {
         inputs: usize,
         regions: usize,
     ) -> Result<Self> {
+        require(declaration.src == "Normal")?;
+        Self::build(declaration, inputs, regions, false)
+    }
+
+    pub(super) fn method(
+        declaration: &'s l::Declaration,
+        inputs: usize,
+        regions: usize,
+        owner: &Value,
+        mutable: bool,
+    ) -> Result<Self> {
+        let binder = json!({"Impl":{"Ty":{"params":{"regions":[],"types":[],"const_generics":[],"trait_clauses":[],"outlives":[],"trait_type_constraints":[]},"skip_binder":owner,"kind":"InherentImplBlock"}}});
+        require(
+            declaration.src == json!({"InherentImpl":{"self_ty":owner}})
+                && matches!(declaration.item_meta.name.as_slice(),[..,l::PathPart::Other(block),_] if *block==binder),
+        )?;
+        Self::build(declaration, inputs, regions, mutable)
+    }
+
+    fn build(
+        declaration: &'s l::Declaration,
+        inputs: usize,
+        regions: usize,
+        mutable: bool,
+    ) -> Result<Self> {
         let raw = shape(declaration.body.get("Structured"))?;
         let bound = shape(raw["bound_body_regions"].as_u64())?;
         let root = rows(&raw["body"])?;
@@ -116,8 +141,7 @@ impl<'s> Frame<'s> {
             locals,
         };
         require(
-            declaration.src == "Normal"
-                && declaration.item_meta.is_local
+            declaration.item_meta.is_local
                 && !declaration.item_meta.is_extern
                 && declaration.item_meta.opacity == "Transparent"
                 && raw["locals"]["arg_count"] == inputs
@@ -138,8 +162,17 @@ impl<'s> Frame<'s> {
                 .and_then(Value::as_array)
                 .map(Vec::as_slice)
             {
-                require(*region == json!({"Var":{"Free":free}}) && access == "Shared")?;
-                frame.ref_type(local, inner)?;
+                let mode = if mutable && index == 0 {
+                    "Mut"
+                } else {
+                    "Shared"
+                };
+                require(*region == json!({"Var":{"Free":free}}) && access == mode)?;
+                let local_region = &local["Untagged"]["Ref"][0];
+                require(
+                    body_region(local_region, bound)
+                        && *local == json!({"Untagged":{"Ref":[local_region,inner,mode]}}),
+                )?;
                 free += 1;
             } else {
                 require(ty == local)?;
@@ -445,6 +478,9 @@ impl<'s> Frame<'s> {
                     }
                 }
                 self.initialize(&mut scope, &call["dest"], overwrite)?;
+            } else if let Some(drop) = kind.get("Drop") {
+                // Steps never skips Drop. Its consumer must certify the release.
+                self.check_reads(&drop["place"], &scope)?;
             } else if let Some(switch) = kind.get("Switch") {
                 self.check_reads(&switch["data"], &scope)?;
                 let mut joined = None;

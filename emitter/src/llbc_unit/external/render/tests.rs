@@ -96,6 +96,14 @@ fn generate(source: &l::Source, bindings: &[u8]) -> String {
         terminator: c::Terminator::Return(c::ValueId(5)),
     });
     lowered.functions[root.0] = entry;
+    emit(lowered, root, profile)
+}
+
+pub(super) fn emit(
+    lowered: LoweredLlbc<'_>,
+    root: c::FunctionId,
+    profile: c::PointerWidth,
+) -> String {
     let (program, caps, targets) = lowered.into_artifacts();
     let external = targets.external.as_ref().unwrap();
     let unit = c::CompilationUnit::validate_with_external_hosts(
