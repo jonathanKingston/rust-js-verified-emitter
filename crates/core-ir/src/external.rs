@@ -366,7 +366,9 @@ impl ExternalAbi {
                 }
                 (RecordAccess::ReadWrite, Type::Bool) => matches!(
                     scalars,
-                    [] | [Type::Bool] | [Type::UInt(UInt::U32), Type::Str]
+                    [] | [Type::Bool]
+                        | [Type::UInt(UInt::U32), Type::Str]
+                        | [Type::UInt(UInt::U32), Type::UInt(UInt::U32), Type::Str]
                 ),
                 _ => false,
             };

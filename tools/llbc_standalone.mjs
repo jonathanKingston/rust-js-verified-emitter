@@ -42,7 +42,8 @@ function emit(label, roots, { flags = external, llbc = input, refusal, names = r
   return { js, types };
 }
 
-const roots = ["new_model", "edit", "set_all", "clear_completed", "view", "snapshot", "restore"];
+const roots = ["new_model", "dispatch", "edit", "set_all", "clear_completed", "view", "snapshot", "restore"];
+emit("ordinary", roots, { flags: [], refusal: "storage plan refuses public or returned references" });
 const candidate = emit("live", roots);
 const repeated = emit("repeat", roots);
 for (const part of ["js", "types"])
@@ -138,6 +139,52 @@ function replayRestore(restore, mode) {
 }
 for (const mode of ["ok", "old", "duplicate", "short", "late"])
   assert.deepEqual(replayRestore(api.restore, mode), replayRestore(legacy.restore, mode));
+
+for (const program of ["tools/todo.mjs", "tools/todo_sequences.mjs"])
+  execFileSync(process.execPath, [program, native, candidate.js], { stdio: "inherit" });
+
+function actionTrace(dispatch, mode) {
+  let next = 1, reads = 0, captures = 0, flag = false, selected = 0;
+  const log = [], fault = {}, tasks = [];
+  let error, result;
+  const row = { get id() { log.push("id"); return 1; },
+    get done() { log.push("get"); return false; } };
+  const target = { set done(v) { log.push("set"); flag = v; throw fault; } };
+  const model = {
+    get tasks() {
+      log.push("capture");
+      if (mode === "toggle") return ++captures === 1 ? [] : [captures === 5 ? target : row];
+      return tasks;
+    },
+    get next_id() {
+      log.push("next");
+      if (++reads === 6 && mode === "overflow") return 0xffffffff;
+      return next;
+    },
+    set next_id(value) { log.push("write"); next = value; throw fault; },
+    get filter() { log.push("filter"); return 0; },
+    set filter(value) { log.push("select"); selected = value; throw fault; },
+  };
+  const action = { toggle: 1, filter: 3, unknown: 0xffffffff }[mode] ?? 0;
+  try { result = dispatch(model, action, 1, " 🦀 "); } catch (e) { error = e; }
+  if (mode === "overflow") assert.equal(error?.message, "Rust panic");
+  else if (mode === "unknown") assert.equal(result, false);
+  else assert.equal(error, fault);
+  if (action === 0) assert.equal(tasks.length, 1);
+  if (mode === "toggle") assert(flag);
+  if (mode === "filter") assert.equal(selected, 1);
+  return { result, tasks, log, flag, selected, next };
+}
+for (const mode of ["toggle", "overflow", "write", "filter", "unknown"])
+  assert.deepEqual(actionTrace(api.dispatch, mode), actionTrace(legacy.dispatch, mode));
+for (const dispatch of [legacy.dispatch, api.dispatch]) {
+  const trap = { valueOf() { assert.fail("coercion"); }, toString() { assert.fail("coercion"); } };
+  for (const args of [[trap, 1, ""], [0, trap, ""], [0, 1, trap], [99, 0, "\ud800"]]) {
+    const model = api.new_model();
+    assert.throws(() => dispatch(model, ...args), args[0] === trap || args[1] === trap ? RangeError : TypeError);
+    assert.equal(model.tasks.length, 0);
+  }
+}
 
 const edit = [legacy.edit, api.edit, single.replace];
 let histories = 0;
@@ -240,6 +287,23 @@ for (const [label, mutate, refusal] of [
   const kinds = b => b.statements.map(s => s.kind);
   const loop = kinds(kinds(kinds(fn.body.Structured.body)[12].Switch.branches[1])[5].Loop);
   mutate(loop, ...loop[35].Switch.branches.map(kinds), fn);
+  emit(label, roots, { llbc: json(label + ".llbc", doc), refusal });
+}
+const dispatchFlow = "text dispatch requires exact selector, argument, write and cleanup order";
+for (const [label, mutate, refusal] of [
+  ["code", x => { x[3].Assign[1].Use[0].Copy[0].kind.Local = 3; }, dispatchFlow],
+  ["duplicate", x => { x[10].Switch.data.branches[0][1] = 1; }, dispatchFlow],
+  ["inner-tag", (x, arms) => { arms[3][2].Assign[1].Use[0].Copy[0].kind.Local = 2; }, dispatchFlow],
+  ["callee", (x, arms) => { arms[1][4].Call.call.func = arms[0][4].Call.call.func; }, flow],
+  ["bad-conversion", x => { x[4].Call.call.func.Regular.kind.Fun =
+    x[10].Switch.branches[3].statements[3].kind.Call.call.func.Regular.kind.Fun; },
+    "dispatch prefix requires the exact pure u32 TryFrom conversion"],
+]) {
+  const doc = JSON.parse(source);
+  const d = doc.translated.fun_decls.find(f => f?.item_meta.name.at(-1)?.Ident?.[0] === "dispatch");
+  const kinds = b => b.statements.map(s => s.kind);
+  const steps = kinds(d.body.Structured.body);
+  mutate(steps, steps[10].Switch.branches.map(kinds));
   emit(label, roots, { llbc: json(label + ".llbc", doc), refusal });
 }
 console.log({ histories, refusals, source: sha(source), js: sha(readFileSync(candidate.js)),

@@ -47,6 +47,15 @@ impl WritableRoot {
             }
             empty_policy(bindings)?;
             return match signature.inputs.as_slice() {
+                [_, code, id, text]
+                    if crate::scalar_core::ty(code.get()) == Ok(U32)
+                        && crate::scalar_core::ty(id.get()) == Ok(U32)
+                        && standalone::borrowed_text(records, text.get()) =>
+                {
+                    standalone::Text::dispatch(source, d, records)
+                        .map(Box::new)
+                        .map(Self::Text)
+                }
                 [_, id, text]
                     if crate::scalar_core::ty(id.get()) == Ok(U32)
                         && standalone::borrowed_text(records, text.get()) =>

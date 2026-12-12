@@ -48,7 +48,14 @@ fn private_callee<'a>(graph: &Graph<'a>, caller: &l::Declaration) -> Result<&'a 
     one(local.into_iter())
 }
 
-pub(in crate::llbc_unit) struct Text {
+mod dispatch;
+
+pub(in crate::llbc_unit) enum Text {
+    Edit(Box<Edit>),
+    Dispatch(dispatch::Plan),
+}
+
+pub(in crate::llbc_unit) struct Edit {
     change: change::Change,
     remove: change::Wrapper,
     edit: model_title::Witness,
@@ -89,19 +96,33 @@ impl Text {
             },
         )?;
         let remove = change::wrapper(source, remove.def_id, &change, true)?;
-        Ok(Self {
+        Ok(Self::Edit(Box::new(Edit {
             change,
             remove,
             edit,
-        })
+        })))
+    }
+
+    pub(super) fn dispatch(
+        source: &l::Source,
+        root: &l::Declaration,
+        records: &RecordContext<'_>,
+    ) -> Result<Self> {
+        dispatch::Plan::check(source, root, records).map(Self::Dispatch)
     }
 
     pub(super) fn model(&self) -> l::Id {
-        self.change.model
+        match self {
+            Self::Edit(w) => w.change.model,
+            Self::Dispatch(w) => w.model,
+        }
     }
 
     pub(super) fn parameters(&self, receiver: c::Type) -> Vec<c::Type> {
-        vec![receiver, U32, c::Type::Str]
+        match self {
+            Self::Edit(_) => vec![receiver, U32, c::Type::Str],
+            Self::Dispatch(_) => vec![receiver, U32, U32, c::Type::Str],
+        }
     }
 
     pub(in crate::llbc_unit) fn lower(
@@ -109,9 +130,18 @@ impl Text {
         entry: c::FunctionId,
         unit: &mut LoweredLlbc<'_>,
     ) -> Result<c::Function> {
+        match self {
+            Self::Edit(w) => w.lower(entry, unit),
+            Self::Dispatch(w) => w.lower(entry, unit),
+        }
+    }
+}
+
+impl Edit {
+    fn lower(&self, entry: c::FunctionId, unit: &mut LoweredLlbc<'_>) -> Result<c::Function> {
         let layouts = &unit.records.ids;
         let model = *layouts
-            .get(&self.model())
+            .get(&self.change.model)
             .ok_or("missing collection layout")?;
         let worker = c::FunctionId(unit.functions.len());
         let mut effects = Effects {
