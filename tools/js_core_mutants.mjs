@@ -7,7 +7,7 @@
 //     --scanner dist/scanner.mjs --scalar-add dist/scalar-add.mjs [--cases 3000]
 // `lean` must be on PATH.
 import { spawnSync } from 'node:child_process';
-import { checkComparison, checkLean } from './js_core_mutant_evidence.mjs';
+import { checkComparison, checkLean, checkScope } from './js_core_mutant_evidence.mjs';
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -53,7 +53,11 @@ const flags = ['-j1', '-DElab.async=false', '-DwarningAsError=true'];
 const fuzzArgs = ['--cases', String(cases), '--seed', '11', '--scalar', option('scalar'), '--mutation-report', '1'];
 for (const name of ['counter', 'scanner', 'scalar-add']) if (option(name)) fuzzArgs.push(`--${name}`, option(name));
 
-let killed = 0;
+// The ordinary evaluator cannot observe an unbound name via typeof. Inspect
+// the final Lean environment separately, after the identical source prefix.
+const scopeBody = 'let outer = 0; { const $inner = 7; outer = $inner; }';
+const nodeScope = new Function('"use strict"; ' + scopeBody + ' return [outer, typeof $inner];')();
+let differential = 0, scopeOnly = 0;
 const selected = MUTANTS.slice(Number(option('from') ?? 0), Number(option('to') ?? MUTANTS.length));
 if (!selected.length) throw new Error('no mutants selected');
 for (const [label, before, after] of [['control'], ...selected]) {
@@ -75,14 +79,19 @@ for (const [label, before, after] of [['control'], ...selected]) {
     }
     const run = spawnSync(process.execPath, [join(app, 'tools/js_core_fuzz.mjs'), ...fuzzArgs, '--', 'lean', ...flags, '--run', join(dir, 'JsCoreRun.lean')],
       { env, encoding: 'utf8', maxBuffer: 1 << 28 });
-    const result = checkComparison(run, cases, shipped);
-    if (!before && run.status !== 0) throw new Error('unmutated control failed: ' + run.stdout);
-    if (result.mismatches) killed++;
-    const outcome = !before ? 'control' : result.mismatches ? 'killed' : result.inconclusive ? 'inconclusive' : 'survived';
-    console.log(JSON.stringify({ label, outcome, ...result }));
+    const fuzz = checkComparison(run, cases, shipped);
+    const scope = checkScope(spawnSync('lean', [...flags, '--run',
+      join(app, 'tools/fixtures/JsCoreScopeProbe.lean'), scopeBody], { env, encoding: 'utf8' }), nodeScope);
+    if (!before && (run.status !== 0 || scope.mismatch)) throw new Error('unmutated control failed: ' + run.stdout);
+    let outcome = before ? 'survived' : 'control';
+    if (fuzz.mismatches) { outcome = 'differential'; differential++; }
+    else if (scope.mismatch) { outcome = 'scope-only'; scopeOnly++; }
+    else if (fuzz.inconclusive) outcome = 'inconclusive';
+    console.log(JSON.stringify({ label, outcome, fuzz, scope }));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
-console.log(`${killed}/${selected.length} mutants killed`);
+const killed = differential + scopeOnly;
+console.log(`${killed}/${selected.length} mutants killed (${differential} differential, ${scopeOnly} scope-only)`);
 process.exitCode = killed === selected.length ? 0 : 1;

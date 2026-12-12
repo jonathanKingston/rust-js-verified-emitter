@@ -75,3 +75,13 @@ export function checkComparison(run, cases, shipped) {
   }
   return { mismatches, tally, first, inconclusive: !mismatches && run.status !== 0 };
 }
+
+// Compare what survived the same lexical block, independently of the
+// generator's ordinary call results. An interpreter fault is never visibility.
+export function checkScope(run, nodeScope) {
+  checkLean(run, 'block-scope probe');
+  assert.deepEqual(nodeScope, [7, 'undefined'], 'unexpected Node scope or outer write');
+  assert.ok(['undefined\n', 'number\n'].includes(run.stdout), 'invalid scope observation');
+  const spec = run.stdout.trim();
+  return { node: nodeScope[1], spec, mismatch: spec !== nodeScope[1] };
+}

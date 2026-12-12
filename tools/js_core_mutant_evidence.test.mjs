@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { checkAnswer, checkComparison, checkLean } from './js_core_mutant_evidence.mjs';
+import { checkAnswer, checkComparison, checkLean, checkScope } from './js_core_mutant_evidence.mjs';
 
 const answer = n => ({ value: { t: 'num', v: n } });
 const completed = (status, stdout = '') => ({ status, stdout, stderr: '', signal: null });
@@ -72,4 +72,16 @@ test('a runner diagnostic or unrecognised fault must never become a comparison',
   for (const row of [{ error: 'failed to parse' }, { fault: 'mismatch' }, {}, { throw: false },
     { value: { t: 'record', v: [['a', { t: 'num', v: 'wrong' }]] } },
     { value: { t: 'num', v: 1 }, fault: 'stuck' }]) assert.throws(() => checkAnswer(row));
+});
+
+test('the separate block observation needs two successful outer writes and concrete visibility', () => {
+  const node = [7, 'undefined'];
+  assert.equal(checkScope(completed(0, 'undefined\n'), node).mismatch, false);
+  assert.equal(checkScope(completed(0, 'number\n'), node).mismatch, true);
+  assert.throws(() => checkScope(completed(0, 'number\n'), [0, 'undefined']));
+  for (const bad of [
+    completed(0, 'stuck\n'), completed(0, 'fuel\n'), completed(1, 'number\n'),
+    { ...completed(0, 'number\n'), signal: 'SIGKILL' },
+    { ...completed(0, 'number\n'), stderr: 'out of memory' },
+  ]) assert.throws(() => checkScope(bad, node));
 });
