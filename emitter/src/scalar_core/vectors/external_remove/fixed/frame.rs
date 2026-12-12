@@ -217,6 +217,36 @@ impl<'s> Frame<'s> {
         let kind = self.next()?;
         owner.check(self, kind, false)
     }
+    // Immediately after a Vec::new has moved into a freshly constructed
+    // product there was no prior owned local to unwind. Keep this distinct
+    // from the two-row cleanup required by the DOM constructor.
+    pub(super) fn drop_initial_vector(
+        &mut self,
+        local: Id,
+        records: &RecordContext<'_>,
+    ) -> Result<()> {
+        let kind = self.next()?;
+        let place = self.place(local)?;
+        let drop = &kind["Drop"];
+        let pointer = &drop["fn_ptr"];
+        let unwind = &drop["on_unwind"];
+        require(
+            self.owner.is_none()
+                && *kind
+                    == json!({"Drop":{"place":place,"kind":"Conditional","fn_ptr":pointer,"on_unwind":unwind}})
+                && wire_views::body_region(
+                    &pointer["generics"]["regions"][0],
+                    self.scope.region_count,
+                )
+                && records.vectors.validate_drop_metadata(
+                    &serde_json::from_value(place).map_err(|_| CLEANUP)?,
+                    pointer,
+                    &drop["kind"],
+                )?
+                && matches!(statements(unwind)?,[last] if last["kind"]=="UnwindResume"),
+            CLEANUP,
+        )
+    }
     pub(super) fn drop_moved_vector(
         &mut self,
         local: Id,
