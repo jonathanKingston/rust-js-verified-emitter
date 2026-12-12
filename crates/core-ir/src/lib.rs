@@ -62,6 +62,7 @@ impl VectorElement {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OptionPayload {
     Unit,
+    I32,
     Bool,
     UInt(UInt),
     Str,
@@ -72,6 +73,7 @@ pub enum OptionPayload {
 impl OptionPayload {
     pub fn ty(self) -> Type {
         match self {
+            Self::I32 => Type::I32,
             Self::Unit => Type::Unit,
             Self::Bool => Type::Bool,
             Self::UInt(width) => Type::UInt(width),
@@ -84,6 +86,7 @@ impl OptionPayload {
     /// The payload descriptor for a value type, if `Option<ty>` is admitted.
     pub fn of(ty: Type) -> Option<Self> {
         Some(match ty {
+            Type::I32 => Self::I32,
             Type::Unit => Self::Unit,
             Type::Bool => Self::Bool,
             Type::UInt(width) => Self::UInt(width),

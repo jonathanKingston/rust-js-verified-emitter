@@ -20,6 +20,13 @@ pub enum Numeric {
         value: ValueId,
         target: Type,
     },
+    /// Inherent checked_* methods return None for either arithmetic
+    /// error. Ordinary checked binary operators keep their trap behavior.
+    TryI32 {
+        op: Arithmetic,
+        left: ValueId,
+        right: ValueId,
+    },
     CheckedI32 {
         op: Arithmetic,
         left: ValueId,
@@ -68,6 +75,11 @@ impl Numeric {
                 matches!(target, U32 | Type::I32)
                     .then_some(target)
                     .ok_or(ValidationError::InvalidCast)
+            }
+            Self::TryI32 { left, right, .. } => {
+                expect(local, left, Type::I32)?;
+                expect(local, right, Type::I32)?;
+                Ok(Type::Option(super::OptionPayload::I32))
             }
             Self::CheckedI32 { left, right, .. } => {
                 expect(local, left, Type::I32)?;
@@ -126,19 +138,25 @@ impl Numeric {
                 U32 => word(float(value) as u32),
                 _ => unreachable!("validated saturation target"),
             },
-            Self::CheckedI32 { op, left, right } => {
+            Self::TryI32 { op, left, right } | Self::CheckedI32 { op, left, right } => {
                 let (x, y) = (signed(left), signed(right));
                 let result = match op {
                     Arithmetic::Add => x.checked_add(y),
                     Arithmetic::Sub => x.checked_sub(y),
                     Arithmetic::Mul => x.checked_mul(y),
-                    Arithmetic::Div | Arithmetic::Rem if y == 0 => {
-                        return Err(Trap::DivisionByZero);
-                    }
                     Arithmetic::Div => x.checked_div(y),
                     Arithmetic::Rem => x.checked_rem(y),
                 };
-                Value::I32(result.ok_or(Trap::Overflow)?)
+                if matches!(self, Self::TryI32 { .. }) {
+                    Value::Option {
+                        payload: super::OptionPayload::I32,
+                        value: result.map(|v| std::sync::Arc::new(Value::I32(v))),
+                    }
+                } else if matches!(op, Arithmetic::Div | Arithmetic::Rem) && y == 0 {
+                    return Err(Trap::DivisionByZero);
+                } else {
+                    Value::I32(result.ok_or(Trap::Overflow)?)
+                }
             }
             Self::SignedWord { op, left, right } => {
                 let amount = || match values[&right] {

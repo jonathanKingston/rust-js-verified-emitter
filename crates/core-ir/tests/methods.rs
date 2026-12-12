@@ -75,3 +75,48 @@ fn checked_methods_require_u32_and_preserve_presence_on_both_profiles() {
         }
     }
 }
+
+#[test]
+fn signed_methods_return_none_without_traps_and_require_signed_operands() {
+    use Arithmetic::*;
+    let checked = |op, a, b| {
+        let mut f = binary(op, a, b);
+        f.result = Type::Option(OptionPayload::I32);
+        f.blocks[0].instructions[0].operation = Operation::Numeric(Numeric::TryI32 {
+            op,
+            left: ValueId(0),
+            right: ValueId(1),
+        });
+        f
+    };
+    for profile in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        for (op, a, b, expected) in [
+            (Add, i32::MAX, 1, None),
+            (Sub, 0, i32::MIN, None),
+            (Sub, i32::MIN, 1, None),
+            (Mul, 65536, 32768, None),
+            (Mul, -65536, 32768, Some(i32::MIN)),
+            (Div, i32::MIN, -1, None),
+            (Rem, i32::MIN, -1, None),
+            (Rem, 3, 0, None),
+            (Div, 1, 0, None),
+            (Rem, -6, 3, Some(0)),
+            (Div, -7, 3, Some(-2)),
+        ] {
+            let f = checked(op, Type::I32, Type::I32).validate(profile).unwrap();
+            assert_eq!(
+                f.execute(&[Value::I32(a), Value::I32(b)]),
+                Ok(Value::Option {
+                    payload: OptionPayload::I32,
+                    value: expected.map(|v| Arc::new(Value::I32(v)))
+                })
+            );
+            for (x, y) in [(U32, Type::I32), (Type::I32, Type::F64), (Type::I32, U32)] {
+                assert!(matches!(
+                    checked(op, x, y).validate(profile),
+                    Err(ValidationError::TypeMismatch { .. })
+                ));
+            }
+        }
+    }
+}

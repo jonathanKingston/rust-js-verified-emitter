@@ -9,15 +9,18 @@ const U32: c::Type = c::Type::UInt(c::UInt::U32);
 pub(crate) enum Method {
     Wrap(Arithmetic),
     Neg,
+    CheckedNeg,
     Shift(WordOp),
     Checked(Arithmetic),
 }
 
 impl Method {
-    fn result(self) -> c::Type {
+    fn result(self, ty: c::Type) -> c::Type {
         match self {
-            Self::Checked(_) => c::Type::Option(c::OptionPayload::UInt(c::UInt::U32)),
-            _ => U32,
+            Self::Checked(_) | Self::CheckedNeg => {
+                c::Type::Option(c::OptionPayload::of(ty).expect("checked word"))
+            }
+            _ => ty,
         }
     }
 
@@ -29,6 +32,7 @@ impl Method {
             "wrapping_neg" => Self::Neg,
             "wrapping_shl" => Self::Shift(WordOp::Shl),
             "wrapping_shr" => Self::Shift(WordOp::Shr),
+            "checked_neg" => Self::CheckedNeg,
             "checked_add" => Self::Checked(Arithmetic::Add),
             "checked_sub" => Self::Checked(Arithmetic::Sub),
             "checked_mul" => Self::Checked(Arithmetic::Mul),
@@ -40,7 +44,7 @@ impl Method {
 }
 
 impl RecordContext<'_> {
-    pub(crate) fn word_method(&self, call: &l::CallStatement) -> Result<Option<Method>> {
+    pub(crate) fn word_method(&self, call: &l::CallStatement) -> Result<Option<(Method, c::Type)>> {
         let Some(source) = self.word_source else {
             return Ok(None);
         };
@@ -59,10 +63,16 @@ impl RecordContext<'_> {
         let Some(method) = name.ident().and_then(Method::name) else {
             return Ok(None);
         };
-        let ty = json!({"Untagged":{"Scalar":{"Integer":{"Unsigned":"U32"}}}});
-        if binder["Impl"]["Ty"]["skip_binder"] != ty {
+        let unsigned = json!({"Untagged":{"Scalar":{"Integer":{"Unsigned":"U32"}}}});
+        let signed = json!({"Untagged":{"Scalar":{"Integer":{"Signed":"I32"}}}});
+        let ty = &binder["Impl"]["Ty"]["skip_binder"];
+        let word = if ty == &unsigned && !matches!(method, Method::CheckedNeg) {
+            U32
+        } else if ty == &signed {
+            c::Type::I32
+        } else {
             return Ok(None);
-        }
+        };
         let params = json!({"regions":[],"types":[],"const_generics":[],"trait_clauses":[],"outlives":[],"trait_type_constraints":[]});
         let args = json!({"regions":[],"types":[],"const_generics":[],"trait_refs":[]});
         let empty_impl =
@@ -96,12 +106,12 @@ impl RecordContext<'_> {
         {
             return Err("invalid inherent integer method identity".into());
         }
-        let inputs = if matches!(method, Method::Neg) {
-            vec![&ty]
-        } else {
-            vec![&ty, &ty]
+        let (inputs, expected) = match method {
+            Method::Neg | Method::CheckedNeg => (vec![ty], vec![word]),
+            Method::Shift(_) => (vec![ty, &unsigned], vec![word, U32]),
+            _ => (vec![ty, ty], vec![word, word]),
         };
-        let output = if matches!(method, Method::Checked(_)) {
+        let output = if matches!(method, Method::Checked(_) | Method::CheckedNeg) {
             let option = self
                 .option_declaration
                 .ok_or("checked method requires standard Option")?;
@@ -120,74 +130,107 @@ impl RecordContext<'_> {
                 .call
                 .args
                 .iter()
-                .any(|arg| super::ty(arg.ty()) != Ok(U32))
-            || self.ty(call.dest.ty.get())? != method.result()
+                .zip(expected)
+                .any(|(arg, want)| super::ty(arg.ty()) != Ok(want))
+            || self.ty(call.dest.ty.get())? != method.result(word)
         {
             return Err("invalid inherent integer method signature or call".into());
         }
         super::cleanup_free_call(call)?;
-        Ok(Some(method))
+        Ok(Some((method, word)))
     }
 }
 
 impl Lower<'_> {
     pub(super) fn lower_word_method(
         &mut self,
-        method: Method,
+        (method, word): (Method, c::Type),
         call: &l::CallStatement,
         env: &Env,
         out: &mut Vec<c::Instruction>,
     ) -> Result<(c::ValueId, c::Type)> {
         self.check_unwind_storage(call)?;
-        if self.locate(&call.dest)?.2 != method.result() {
+        let result = method.result(word);
+        if self.locate(&call.dest)?.2 != result {
             return Err("integer method destination type mismatch".into());
         }
-        let mut read = |arg| {
+        let mut read = |arg, want| {
             let (v, ty) = self.operand(arg, env, out)?;
-            if ty != U32 {
+            if ty != want {
                 return Err("integer method operand type mismatch".to_string());
             }
             Ok(v)
         };
-        let first = read(&call.call.args[0])?;
-        let wrap = |op, left, right| c::Operation::Binary {
-            ty: c::UInt::U32,
-            op,
-            left,
-            right,
-            overflow: c::Overflow::Wrapping,
-        };
-        let op = if matches!(method, Method::Neg) {
-            let zero = self.push(c::Operation::Literal(words::constant(0)), out);
-            wrap(Arithmetic::Sub, zero, first)
-        } else {
-            let second = read(&call.call.args[1])?;
-            match method {
-                Method::Neg => unreachable!(),
-                Method::Wrap(op) => wrap(op, first, second),
-                Method::Checked(op) => c::Operation::CheckedU32 {
-                    op,
-                    left: first,
-                    right: second,
-                },
-                Method::Shift(op) => {
-                    let mask = self.push(c::Operation::Literal(words::constant(31)), out);
-                    let right = self.push(
-                        c::Operation::Word32 {
-                            op: WordOp::And,
-                            left: second,
-                            right: mask,
-                        },
-                        out,
-                    );
+        let first = read(&call.call.args[0], word)?;
+        let signed = word == c::Type::I32;
+        let (operation, left, right) = match method {
+            Method::Neg | Method::CheckedNeg => {
+                let zero = if signed {
+                    c::Value::I32(0)
+                } else {
+                    words::constant(0)
+                };
+                let zero = self.push(c::Operation::Literal(zero), out);
+                let sub = if matches!(method, Method::Neg) {
+                    Method::Wrap(Arithmetic::Sub)
+                } else {
+                    Method::Checked(Arithmetic::Sub)
+                };
+                (sub, zero, first)
+            }
+            Method::Shift(_) => {
+                let count = read(&call.call.args[1], U32)?;
+                let mask = self.push(c::Operation::Literal(words::constant(31)), out);
+                let right = self.push(
                     c::Operation::Word32 {
-                        op,
-                        left: first,
-                        right,
-                    }
+                        op: WordOp::And,
+                        left: count,
+                        right: mask,
+                    },
+                    out,
+                );
+                (method, first, right)
+            }
+            _ => (method, first, read(&call.call.args[1], word)?),
+        };
+        let cast = |value, target| c::Operation::Numeric(c::Numeric::Cast { value, target });
+        let op = match operation {
+            Method::Neg | Method::CheckedNeg => {
+                unreachable!("negation becomes subtraction from zero")
+            }
+            Method::Shift(op) if signed => {
+                c::Operation::Numeric(c::Numeric::SignedWord { op, left, right })
+            }
+            Method::Shift(op) => c::Operation::Word32 { op, left, right },
+            Method::Checked(op) if signed => {
+                c::Operation::Numeric(c::Numeric::TryI32 { op, left, right })
+            }
+            Method::Checked(op) => c::Operation::CheckedU32 { op, left, right },
+            Method::Wrap(op) => {
+                // Signed and unsigned wrapping arithmetic have the same low
+                // 32 bits. Only signed right shift needs its own operation.
+                let (left, right) = if signed {
+                    (
+                        self.push(cast(left, U32), out),
+                        self.push(cast(right, U32), out),
+                    )
+                } else {
+                    (left, right)
+                };
+                let bits = c::Operation::Binary {
+                    ty: c::UInt::U32,
+                    op,
+                    left,
+                    right,
+                    overflow: c::Overflow::Wrapping,
+                };
+                if signed {
+                    cast(self.push(bits, out), word)
+                } else {
+                    bits
                 }
             }
         };
-        Ok((self.push(op, out), method.result()))
+        Ok((self.push(op, out), result))
     }
 }

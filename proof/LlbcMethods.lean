@@ -49,4 +49,28 @@ theorem checked_rem (a b : Nat) :
 #print axioms checked_add
 #print axioms checked_sub
 #print axioms checked_rem
+
+-- Casting both operands to u32 and interpreting the final result as i32
+-- preserves low bits for all three wrapping operations (negation uses 0-x).
+theorem signed_low_bits (x y : Int) :
+    ((x % 4294967296) + (y % 4294967296)) % 4294967296 = (x+y) % 4294967296 ∧
+    ((x % 4294967296) - (y % 4294967296)) % 4294967296 = (x-y) % 4294967296 ∧
+    ((x % 4294967296) * (y % 4294967296)) % 4294967296 = (x*y) % 4294967296 := by
+  exact ⟨(Int.add_emod ..).symm, (Int.sub_emod ..).symm, (Int.mul_emod ..).symm⟩
+
+theorem signed_in_range (value : Int) :
+    (if value < -2147483648 ∨ value > 2147483647 then none else some value) =
+    (if -(2^31) ≤ value ∧ value < 2^31 then some value else none) := by
+  split <;> split <;> first | rfl | omega
+
+-- Both signed division and remainder refuse MIN/-1, including its
+-- mathematically representable remainder. A Rust method returns None.
+theorem signed_partial (op : Int → Int → Int) (a b : Int) :
+    (if b = 0 ∨ a = -2147483648 ∧ b = -1 then none else some (op a b)) =
+    (if b = 0 then none else if a = -(2^31) ∧ b = -1 then none else some (op a b)) := by
+  split <;> split <;> first | rfl | (split <;> first | rfl | omega) | omega
+
+#print axioms signed_low_bits
+#print axioms signed_in_range
+#print axioms signed_partial
 end LlbcMethods

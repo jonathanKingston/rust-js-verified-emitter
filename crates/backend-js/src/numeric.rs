@@ -82,24 +82,21 @@ pub(super) fn lower(
                 _ => unreachable!("validated saturation target"),
             }
         }
-        Numeric::CheckedI32 { op, left, right } => {
+        Numeric::TryI32 { op, left, right } | Numeric::CheckedI32 { op, left, right } => {
             let a = || local(left);
             let b = || local(right);
-            if matches!(op, Arithmetic::Div | Arithmetic::Rem) {
-                trap(
-                    body,
-                    Expr::logical_or(
-                        Expr::binary(Binary::Equal, b(), Expr::i32(0)),
-                        Expr::logical_and(
-                            Expr::binary(Binary::Equal, a(), min()),
-                            Expr::binary(Binary::Equal, b(), Expr::i32(-1)),
-                        ),
+            let (invalid, value) = if matches!(op, Arithmetic::Div | Arithmetic::Rem) {
+                let invalid = Expr::logical_or(
+                    Expr::binary(Binary::Equal, b(), Expr::i32(0)),
+                    Expr::logical_and(
+                        Expr::binary(Binary::Equal, a(), min()),
+                        Expr::binary(Binary::Equal, b(), Expr::i32(-1)),
                     ),
                 );
                 let rem = Expr::binary(Binary::Rem, a(), b());
                 // Exact integer numerator and quotient, even for negative inputs.
                 // Normalize the sign of zero for both integer operations.
-                if op == Arithmetic::Rem {
+                let value = if op == Arithmetic::Rem {
                     int32(rem)
                 } else {
                     int32(Expr::binary(
@@ -107,20 +104,28 @@ pub(super) fn lower(
                         Expr::binary(Binary::Sub, a(), rem),
                         b(),
                     ))
-                }
+                };
+                (invalid, value)
             } else {
                 // Every in-range product and the first overflowing integers are
                 // exact binary64. Larger magnitudes cannot round into range.
                 let n = m.symbol("checked")?;
                 body.push(Stmt::constant(&n, Expr::binary(arithmetic(op), a(), b())));
-                trap(
-                    body,
-                    Expr::logical_or(
-                        Expr::binary(Binary::Less, Expr::local(&n), min()),
-                        Expr::binary(Binary::Greater, Expr::local(&n), max()),
-                    ),
+                let invalid = Expr::logical_or(
+                    Expr::binary(Binary::Less, Expr::local(&n), min()),
+                    Expr::binary(Binary::Greater, Expr::local(&n), max()),
                 );
-                int32(Expr::local(&n))
+                (invalid, int32(Expr::local(&n)))
+            };
+            if matches!(result, Type::Option(core_ir::OptionPayload::I32)) {
+                Expr::conditional(
+                    invalid,
+                    Expr::null(),
+                    Expr::object(vec![("value".into(), value)])?,
+                )
+            } else {
+                trap(body, invalid);
+                value
             }
         }
         Numeric::SignedWord { op, left, right } => {

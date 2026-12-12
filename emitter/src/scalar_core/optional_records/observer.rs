@@ -159,7 +159,7 @@ fn returns_empty_id(statements: &[l::Statement], records: &RecordContext<'_>) ->
             .all(|statement| matches!(statement.kind, l::StatementKind::StorageDead(_))))
 }
 
-fn boolean_return(statements: &[l::Statement], truth: bool) -> Option<Vec<l::Id>> {
+pub(super) fn boolean_return(statements: &[l::Statement], truth: bool) -> Option<Vec<l::Id>> {
     let (last, statements) = statements.split_last()?;
     let (first, endings) = statements.split_first()?;
     let l::StatementKind::Assign(destination, l::Rvalue::Use(l::Operand::Const(value), mode)) =

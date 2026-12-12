@@ -341,7 +341,16 @@ fn option_parameters_and_borrowed_option_results_stay_private() {
             Terminator::Return(v(0)),
         )],
     };
-    for function in [parameter, borrowed] {
+    let private_signed = Function {
+        parameters: vec![],
+        result: Type::Option(OptionPayload::I32),
+        blocks: vec![block(
+            &[],
+            vec![ins(0, Operation::OptionNone(OptionPayload::I32))],
+            Terminator::Return(v(0)),
+        )],
+    };
+    for function in [parameter, borrowed, private_signed] {
         let unit = CompilationUnit::validate(
             vec![function],
             vec![Export {

@@ -19,8 +19,9 @@ function run(cmd,args,input) {
   return r.stdout.trim().split('\n');
 }
 const legacy = await import(pathToFileURL(reference));
-const roots = Object.keys(legacy).filter(k=>k.endsWith('_u32'));
-assert.equal(roots.length,11);
+const roots = Object.keys(legacy);
+assert.equal(roots.length,23);
+const signedSlot = (name,i)=>name.endsWith('_i32') && (i===0 || !name.includes('_sh'));
 const manifest = file('methods.json');
 write(manifest,{roots,exports:roots.map((name,i)=>({name,function:i})),boundary:'checked_rust_scalars'});
 const emit = join(bin,'scalar-unit-emit');
@@ -34,19 +35,22 @@ for (const suffix of ['mjs','d.mts']) {
 const live = await import(pathToFileURL(file('actual.mjs')));
 assert.deepEqual(Object.keys(live),roots);
 
-const edges = [0,1,2,3,15,16,31,32,33,63,64,255,65535,65536,65537,
+const unsigned = [0,1,2,3,15,16,31,32,33,63,64,255,65535,65536,65537,
   0x7fffffff,0x80000000,0x80000001,0xfffffffe,0xffffffff];
+const signed = [-0x80000000,-0x7fffffff,-65536,-46341,-46340,-33,-2,-1,0,1,2,31,32,46340,46341,65535,65536,0x7ffffffe,0x7fffffff];
 let seed = 0xdbbe9237;
 const next = ()=>seed=(Math.imul(seed,1664525)+1013904223)>>>0;
 const rows = [];
 for (const name of roots) {
   const n = name.includes('_neg_') ? 1 : 2;
   assert.equal(live[name].length,n);
-  for (const a of edges) {
+  const edges = i=>signedSlot(name,i)?signed:unsigned;
+  const random = i=>signedSlot(name,i)?next()|0:next();
+  for (const a of edges(0)) {
     if (n===1) rows.push([name,a]);
-    else for (const b of edges) rows.push([name,a,b]);
+    else for (const b of edges(1)) rows.push([name,a,b]);
   }
-  for (let i=0;i<256;i++) rows.push(n===1 ? [name,next()] : [name,next(),next()]);
+  for (let i=0;i<256;i++) rows.push(n===1 ? [name,random(0)] : [name,random(0),random(1)]);
 }
 const batch = rows=>rows.map(row=>row.join(' ')).join('\n')+'\n';
 const rust = run(native,[],batch(rows));
@@ -62,10 +66,12 @@ let touches=0,guards=0;
 const poison = {[Symbol.toPrimitive](){touches++;return 1;}};
 for (const name of roots) {
   for (const args of [[-0,-0],[-0,0],[0,-0],[-0,1],[1,-0],[-0,0xffffffff]]) {
+    if (args.some((v,i)=>signedSlot(name,i) && (Object.is(v,-0) || v>0x7fffffff))) continue;
     assert.equal(live[name](...args),legacy[name](...args),name+' signed zero');
   }
-  for (const bad of [poison,undefined,null,true,'1',1n,NaN,Infinity,-1,0.5,0x100000000]) {
-    for (let index=0;index<live[name].length;index++) {
+  for (let index=0;index<live[name].length;index++) {
+    const outOfRange=signedSlot(name,index)?[-0,-0x80000001,0x80000000]:[-1,0x100000000];
+    for (const bad of [poison,undefined,null,true,'1',1n,NaN,Infinity,0.5,...outOfRange]) {
       const args=[1,1]; args[index]=bad;
       for (const api of [legacy,live]) assert.throws(()=>api[name](...args),RangeError);
       guards++;
@@ -105,9 +111,9 @@ for (const [i,[name,...args]] of probes.entries()) assert.equal(other[name](...a
 const identity='invalid inherent integer method identity';
 const signature='invalid inherent integer method signature or call';
 let refusals=0;
-function refuse(label,diagnostic,mutate) {
+function refuse(label,diagnostic,mutate,root='checked_add_u32') {
   const input=structuredClone(raw);
-  const owner=find(input,'checked_add_u32');
+  const owner=find(input,root);
   const call=owner.body.Structured.body.statements.find(s=>s.kind.Call).kind.Call;
   const id=call.call.func.Regular.kind.Fun;
   const decl=input.translated.fun_decls[id];
@@ -140,5 +146,14 @@ refuse('generic',signature,({call})=>{call.call.func.Regular.generics.types.push
 refuse('arity',signature,({call})=>{call.call.args.pop();});
 refuse('wrong-operand',signature,({call})=>{call.call.args[0].Move.ty.Untagged.Scalar.Integer.Unsigned='U8';});
 refuse('unwind','scalar Core refuses call unwind effects',({call})=>{call.on_unwind.statements.at(-1).kind='Return';});
+refuse('signed-result',signature,({decl})=>{
+  decl.signature.output.Untagged.Adt.generics.types[0].Untagged.Scalar.Integer={Unsigned:'U32'};
+},'checked_neg_i32');
+refuse('signed-amount',signature,({decl})=>{
+  decl.signature.inputs[1]=decl.signature.inputs[0];
+},'wrapping_shr_i32');
+refuse('signed-index',identity,({item})=>{
+  item.value[2].Impl.Ty.skip_binder.Untagged.Scalar.Integer={Unsigned:'U32'};
+},'wrapping_mul_i32');
 console.log('Shared integer methods',roots.length,'exports,',rows.length,'native/Core/production/Oxc rows,',
   guards,'invalid arguments,',probes.length,'Option observations,',refusals,'source refusals');

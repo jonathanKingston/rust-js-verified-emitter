@@ -43,6 +43,7 @@ impl RecordContext<'_> {
             self.general_option(adt)?,
             Some(
                 c::OptionPayload::Unit
+                    | c::OptionPayload::I32
                     | c::OptionPayload::Bool
                     | c::OptionPayload::UInt(_)
                     | c::OptionPayload::Enum(_)
@@ -238,8 +239,22 @@ impl Lower<'_> {
                 },
             });
         }
-        if self.option_drops.ignores_optional_payload(switch)
-            && matches!(option_type, c::Type::OptionalRecord(_))
+        // Some(_) may return a literal bool without projecting a private
+        // Copy integer. Still lower every statement and the entire None path.
+        // Never apply this rule to a live wire, record, or owned drop.
+        let wildcard = self.records.shared_profile.is_some()
+            && captured.is_none()
+            && matches!(
+                option_type,
+                c::Type::Option(c::OptionPayload::I32 | c::OptionPayload::UInt(c::UInt::U32))
+            )
+            && [false, true].into_iter().any(|truth| {
+                observer::boolean_return(&switch.branches[some].statements, truth)
+                    .is_some_and(|ends| ends == [option_local])
+            });
+        if wildcard
+            || (self.option_drops.ignores_optional_payload(switch)
+                && matches!(option_type, c::Type::OptionalRecord(_)))
         {
             return Ok(Match {
                 option,
