@@ -17,6 +17,7 @@ fn main() {
         let result = std::panic::catch_unwind(|| match *call {
             "check" => fixture::check(flag, value),
             "ordered" => fixture::ordered(flag, value),
+            "delayed" => fixture::delayed(flag, value),
             _ => unreachable!("invalid fixture root"),
         });
         match result {
@@ -24,7 +25,9 @@ fn main() {
             Err(error) => {
                 let message = error.downcast_ref::<&str>().unwrap();
                 match *message {
-                    "literal fixture π" | "check after addition" => println!("explicit"),
+                    "literal fixture π" | "check after addition" | "second trip" => {
+                        println!("explicit")
+                    }
                     "attempt to add with overflow" => println!("overflow"),
                     _ => std::panic::resume_unwind(error),
                 }

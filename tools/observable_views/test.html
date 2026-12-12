@@ -1,0 +1,45 @@
+<!doctype html><meta charset="utf-8"><title>Live payload observation order</title>
+<p id="result">Checking live payloads</p>
+<script type="module">
+import * as original from './comparison/payload_enum.old.mjs';
+import * as live from './payloads/payload_enum-live.mjs';
+import * as owned from './payloads/payload_enum.mjs';
+import * as single from './forward/single.live.mjs';
+import * as both from './forward/both.live.mjs';
+
+function equal(actual, expected) {
+    if (!Object.is(actual, expected)) throw Error(`Payload mismatch: ${String(actual)} vs ${String(expected)}`);
+}
+for (const api of [original, live, owned]) {
+    const snapshot = api === owned;
+    let reads = 0;
+    const changing = { $tag: 'Circle', get _0() { return ++reads; } };
+    equal(api.perimeter(changing), snapshot ? 2 : 8);
+    equal(reads, snapshot ? 1 : 4);
+    reads = 0;
+    equal(api.pair(changing, changing), snapshot ? 3 : 15);
+    const first = { $tag: 'Circle', _0: 7 };
+    const second = { $tag: 'Circle', get _0() { first._0 = 10; return 2; } };
+    equal(api.pair(first, second), snapshot ? 9 : 12);
+    equal(first._0, 10);
+    if (snapshot) continue;
+    for (const token of [undefined, -0, NaN, new Error('Rust panic')]) {
+        let writes = 0, cleanups = 0, caught = false;
+        try {
+            api.perimeter({ $tag: 'Circle', get _0() {
+                try { if (++writes === 4) throw token; return 1; }
+                finally { cleanups++; }
+            } });
+        } catch (error) { caught = true; equal(error, token); }
+        equal(caught, true);
+        equal(writes, 4);
+        equal(cleanups, 4);
+    }
+}
+for (const [api, count] of [[single, 4], [both, 7]]) {
+    let reads = 0;
+    equal(api.forward({ $tag: 'Value', get _0() { return ++reads; } }), count);
+    equal(reads, count);
+}
+document.querySelector('#result').textContent = 'LIVE PAYLOAD PASS';
+</script>

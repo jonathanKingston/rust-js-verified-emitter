@@ -1,4 +1,6 @@
 import hashlib
+import verify_live_payloads
+import verify_cli_package
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from itertools import product
@@ -15,6 +17,7 @@ import uuid
 
 from test_validation import require_rejection
 from verify_shared_counter import verify_shared_counter_browser
+from verify_compact_scanner import verify_compact_scanner
 from validation_timing import TIMINGS, timed
 from test_typed_host import verify_typed_host
 from test_host_callbacks import verify_host_callbacks
@@ -30,7 +33,7 @@ class QuietHandler(SimpleHTTPRequestHandler):
 
 
 @timed("browser")
-def verify_browser(chrome, no_sandbox, profile):
+def verify_browser(chrome, no_sandbox, profile, retirement):
     handler = partial(QuietHandler, directory=ROOT)
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -38,6 +41,9 @@ def verify_browser(chrome, no_sandbox, profile):
         try:
             flags = ["--no-sandbox"] if no_sandbox else []
             root = f"http://127.0.0.1:{server.server_port}"
+            verify_live_payloads.browser(chrome, flags, root, retirement)
+            verify_cli_package.browser(chrome, flags, retirement / "cli",
+                                       retirement / "cli/equivalence")
             checks = [
                 ("browser/core-storage-test.html", "CORE STORAGE PASS", "Chromium passed handbuilt Core private storage, snapshots, read-only aliases and unsigned representation lanes."),
                 ("browser/core-arrays-test.html", "CORE ARRAYS PASS", "Chromium passed handbuilt Core private immutable arrays across four scalar lanes, full-width bounds and snapshot isolation."),
@@ -656,7 +662,7 @@ def verify_todo(bundle, rust_env, temp):
 
 
 @timed("explicit unit profiles")
-def verify_explicit_units(temp, retirement, native_env):
+def verify_explicit_units(temp, retirement, native_env, bundle):
     """Join the focused comparisons to the exact artifacts in the admission audit."""
     run = partial(subprocess.run, cwd=ROOT, check=True, env=native_env)
     comparison = retirement / "comparison"
@@ -678,7 +684,6 @@ def verify_explicit_units(temp, retirement, native_env):
                    env={**native_env, "LLBC_STANDALONE": str(temp / "todo.llbc"),
                         "LLBC_STANDALONE_JSON": str(temp / "todo_json_fixture.llbc")})
 
-    run(["cargo", "build", *cargo, "--example", "payload_check"])
     refs = retirement / "native"
     refs.mkdir()
     for name in ("payload_enum", "result_try"):
@@ -688,8 +693,7 @@ def verify_explicit_units(temp, retirement, native_env):
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
          "tools/try_from_enum_native.rs", "-o", refs / "try_from_enum-native"])
     out = retirement / "payloads"
-    run(["node", "tools/verify_shared_payloads.mjs", target / "debug/examples/payload_check",
-         temp, refs, comparison, out, tsc, compiler])
+    verify_live_payloads.replay(temp, retirement, bundle, target, native_env)
     for name in ("payload_enum", "result_try", "try_from_enum"):
         for suffix in ("mjs", "d.mts"):
             run(["cmp", out / f"{name}.{suffix}", comparison / f"{name}.explicit.{suffix}"])
@@ -801,6 +805,9 @@ def verify_all(args):
     run(["cargo", "test", "--locked", "--manifest-path", "crates/backend-js/Cargo.toml",
          "--target-dir", ROOT / "target/lint"])
     run(["cargo", "test", "--locked", "--manifest-path", "emitter/Cargo.toml", "--target-dir", ROOT / "target/lint"])
+    for profile in ("compact-dispatch", "compact-control"):
+        run(["cargo", "test", "--locked", "--manifest-path", "crates/backend-js/Cargo.toml",
+             "--target-dir", ROOT / "target/lint", "--features", profile])
     shared_todo_runs = ROOT / "target/browser-fixtures/todo-shared-llbc"
     shared_todo_runs.mkdir(parents=True, exist_ok=True)
     shared_todo = Path(tempfile.mkdtemp(prefix="run-", dir=shared_todo_runs))
@@ -820,6 +827,8 @@ def verify_all(args):
     run(["bash", "tools/build.sh", args.aeneas_dir.resolve()], env=build_env)
     print("Lean checked scalar emission, LLBC checked addition, scalar branching, Rust model proofs, "
           "the counter JavaScript translation certificate, and the DOM boundary model.", flush=True)
+    run(["node", "tools/verify_llbc_loop_panic.mjs", ROOT / "target/emitter/debug",
+         ROOT / "target", ROOT / "node_modules/typescript/bin/tsc", retirement])
     run(["node", "tools/verify_core_arrays.mjs"])
     run(["node", "tools/scalars.mjs"])
     run(["node", "tools/verify_core_storage.mjs"])
@@ -827,6 +836,9 @@ def verify_all(args):
     run(["python3", "tools/todo_size.py"])
     toolchain = re.search(r'^channel = "([^"]+)"$', (ROOT / "rust-toolchain.toml").read_text(), re.M)[1]
     native_env = dict(os.environ, RUSTUP_TOOLCHAIN=toolchain)
+    run(["node", "tools/verify_llbc_local_arrays.mjs", ROOT / "target/emitter/debug",
+         args.aeneas_dir.resolve() / "charon", ROOT / "dist", ROOT / "node_modules/typescript/bin/tsc",
+         retirement], env=native_env)
     verify_llbc_unsigned(args.aeneas_dir.resolve(), native_env)
     verify_llbc_u8_switches(args.aeneas_dir.resolve(), native_env)
     run(["node", "node_modules/typescript/bin/tsc", "--noEmit", "--strict",
@@ -854,6 +866,9 @@ def verify_all(args):
         verify_result_try(bundle, native_env, temp)
         verify_generics(bundle, native_env, temp)
         verify_scanner(bundle, native_env, temp)
+        with TIMINGS.stage("compact scanners, exact bytes and browser replays"):
+            verify_compact_scanner(bundle, temp / "scanner.llbc", retirement / "compact",
+                                   args.chrome, args.chrome_no_sandbox, SCANNER_PUBLISHED, run)
         typed_host = extract_fixture("typed_host", bundle, native_env, temp)
         with TIMINGS.stage("typed host integration"):
             verify_typed_host(ROOT / "target/emitter/debug/llbc-emit-js", typed_host, temp)
@@ -885,16 +900,21 @@ def verify_all(args):
         # Reuse the same LLBC files, native references and runtime already checked above.
         run(["node", "tools/verify_retirement.mjs", temp, retirement,
              ROOT / "target/emitter/debug", ROOT / "node_modules/typescript/bin/tsc"])
-        verify_explicit_units(temp, retirement, native_env)
+        verify_explicit_units(temp, retirement, native_env, bundle)
+        run(["node", "tools/verify_observable_views.mjs", retirement / "comparison",
+             retirement / "observations.json"])
         with TIMINGS.stage("opt-in CLI and package comparisons"):
             run(["bash", "tools/cli_parity/run.sh", bundle, ROOT / "target/emitter",
                  retirement / "cli"])
+        with TIMINGS.stage("packaged CLI, production reference and scanner certificates"):
+            run(["bash", "tools/cli_equivalence/verify.sh", bundle, ROOT / "target/cli-package",
+                 retirement / "cli", retirement / "compact/replay"])
         # The certified artifact must be the one exercised by the differential inventory.
         for suffix in ("mjs", "d.mts"):
             checked = ROOT / "dist" / f"counter-shared-llbc.{suffix}"
             replayed = retirement / "comparison" / f"counter.whole.{suffix}"
             run(["cmp", checked, replayed])
-        verify_browser(args.chrome, args.chrome_no_sandbox, temp / "profile")
+        verify_browser(args.chrome, args.chrome_no_sandbox, temp / "profile", retirement)
         with TIMINGS.stage("shared LLBC counter demo"):
             verify_shared_counter_browser(args.chrome, args.chrome_no_sandbox, retirement)
         verify_shared_todo_browser(args.chrome, args.chrome_no_sandbox, shared_todo)

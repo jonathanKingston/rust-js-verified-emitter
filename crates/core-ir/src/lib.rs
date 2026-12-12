@@ -57,10 +57,12 @@ impl VectorElement {
     }
 }
 
-/// Payload of a general `Option<T>`. Nested options and references are not
-/// payloads; nominal record and enum identities are checked against the unit.
+/// Payload of a general `Option<T>`. Only owned text may be nested once.
+/// Nominal record and enum identities are checked against the unit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OptionPayload {
+    /// An inner `Option<String>`, distinct from the outer absence.
+    OptionalString,
     Unit,
     I32,
     Bool,
@@ -73,6 +75,7 @@ pub enum OptionPayload {
 impl OptionPayload {
     pub fn ty(self) -> Type {
         match self {
+            Self::OptionalString => Type::Option(Self::String),
             Self::I32 => Type::I32,
             Self::Unit => Type::Unit,
             Self::Bool => Type::Bool,
@@ -86,6 +89,7 @@ impl OptionPayload {
     /// The payload descriptor for a value type, if `Option<ty>` is admitted.
     pub fn of(ty: Type) -> Option<Self> {
         Some(match ty {
+            Type::Option(Self::String) => Self::OptionalString,
             Type::I32 => Self::I32,
             Type::Unit => Self::Unit,
             Type::Bool => Self::Bool,

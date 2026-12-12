@@ -35,6 +35,52 @@ theorem outside_stops_before_read (values : List α) (modulus input : Nat)
   rw [lookup_agrees values _ input word width, get_out_of_bounds _ _ outside]
   rfl
 
+/- An index expression may fail before the read. The remaining scalar code
+   (including another read) only runs after a successful checked copy. -/
+inductive Failure where
+  | arithmetic (cause : CoreScalar.Trap)
+  | bounds
+
+def evaluate (compute : CoreScalar.Outcome) (read : Nat → Except Error α)
+    (later : α → Except Failure β) : Except Failure β :=
+  match compute with
+  | .error e => .error (.arithmetic e)
+  | .ok index =>
+    match read index with
+    | .error _ => .error .bounds
+    | .ok value => later value
+
+theorem composed_read (values : List α) (modulus : Nat) (compute : CoreScalar.Outcome)
+    (later : α → Except Failure β) (width : 4294967296 ≤ modulus)
+    (word : ∀ i, compute = .ok i → i < 4294967296) :
+    evaluate compute (lookup values modulus) later =
+      evaluate compute (get values) later := by
+  cases compute with
+  | error _ => rfl
+  | ok i =>
+    simp only [evaluate, lookup_agrees _ _ _ (word i rfl) width]
+
+theorem offset_overflow_first (values : List α) (modulus : Nat)
+    (later : α → Except Failure β) :
+    evaluate (CoreScalar.add 4294967296 4294967295 1) (lookup values modulus) later =
+      .error (.arithmetic .overflow) := by
+  rw [CoreScalar.add_overflow (by decide)]
+  rfl
+
+theorem two_reads (xs ys : List α) (i j modulus : Nat)
+    (wi : i < 4294967296) (wj : j < 4294967296) (width : 4294967296 ≤ modulus)
+    (combine : α → α → Except Failure β) :
+    evaluate (.ok i) (lookup xs modulus) (fun x =>
+        evaluate (.ok j) (lookup ys modulus) (combine x)) =
+    evaluate (.ok i) (get xs) (fun x =>
+        evaluate (.ok j) (get ys) (combine x)) := by
+  unfold evaluate
+  simp only [lookup_agrees _ _ _ wi width, lookup_agrees _ _ _ wj width]
+
+#print axioms composed_read
+#print axioms offset_overflow_first
+#print axioms two_reads
+
 #print axioms lookup_agrees
 #print axioms both_profiles
 #print axioms outside_stops_before_read

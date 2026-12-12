@@ -1,7 +1,15 @@
 //! Opt-in production bindings adapter. This module uses the shared library
 //! only. The default printer and its declaration generator live in main.rs.
+#[path = "shared_profiles.rs"]
+mod profiles;
+#[path = "unit_output.rs"]
+mod unit_output;
 use core_ir::{Type, UInt};
-use llbc_emit_js::{compilation, declarations, llbc};
+use llbc_emit_js::{
+    compilation::{self, HostTargets},
+    llbc,
+};
+use profiles::Route;
 use serde::{Deserialize, Deserializer, de};
 use serde_json::json;
 use std::{
@@ -12,6 +20,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, String>;
+type Signatures = BTreeMap<String, (Vec<String>, String)>;
 type Imports = BTreeMap<String, (String, String)>;
 
 // A repeated symbol must not replace the first binding during JSON decoding.
@@ -40,27 +49,45 @@ fn unique<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     deserializer.deserialize_map(Symbols(std::marker::PhantomData))
 }
 
-fn selection<'de, D: Deserializer<'de>>(
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
-) -> std::result::Result<Option<Vec<String>>, D::Error> {
-    Vec::deserialize(d).map(Some)
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
-// Unimplemented options (including callback_state, host_signatures and
-// scalar_core_root) are errors even when the selected functions seem trivial.
+fn signatures<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<Signatures>, D::Error> {
+    unique(d).map(Some)
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct Bindings {
+pub struct Bindings {
     #[serde(deserialize_with = "unique")]
     exports: BTreeMap<String, String>,
     #[serde(deserialize_with = "unique")]
     imports: Imports,
-    #[serde(deserialize_with = "selection")]
+    #[serde(deserialize_with = "present")]
     export_only: Option<Vec<String>>,
     owned_collections: bool,
     checked_add_only: bool,
-    readable_locals: bool,
-    compact_locals: bool,
+    pub readable_locals: bool,
+    pub compact_locals: bool,
+    #[serde(deserialize_with = "present")]
+    scalar_core_root: Option<String>,
+    #[serde(deserialize_with = "signatures")]
+    host_signatures: Option<Signatures>,
+    #[serde(deserialize_with = "present")]
+    callback_state: Option<String>,
+}
+
+pub fn parse(bytes: &[u8]) -> Result<Bindings> {
+    // Serde's derived struct deserializer would also accept positional arrays.
+    if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return Err("expected bindings object".into());
+    }
+    serde_json::from_slice(bytes).map_err(|err| format!("shared bindings JSON: {err}"))
 }
 
 fn read(path: &Path) -> Result<Vec<u8>> {
@@ -76,7 +103,9 @@ fn manifest(
     source: &llbc::Source,
     bindings: &mut Bindings,
     public: &mut BTreeSet<String>,
-) -> Result<(String, bool)> {
+    route: Route,
+    evidence: Option<&[u8]>,
+) -> Result<String> {
     let mut selected = bindings
         .export_only
         .take()
@@ -88,26 +117,50 @@ fn manifest(
             Ok(set)
         })
         .transpose()?;
+    let mut nested = vec![];
     let mut roots = vec![];
     let mut exports = vec![];
     let mut names = BTreeSet::new();
-    let mut hosted = false;
     for (index, item) in source.translated.fun_decls.iter().enumerate() {
         let Some(decl) = item else { continue };
         let meta = &decl.item_meta;
         if decl.def_id != index {
             return Err("inconsistent LLBC function identity".into());
         }
-        hosted |= meta.is_extern;
+        if bindings.checked_add_only
+            && meta.is_local
+            && decl.src == "Normal"
+            && (meta.is_extern || !meta.attr_info.public)
+        {
+            return Err("add-only requires a complete unhosted module".into());
+        }
         if !meta.is_local || meta.is_extern || !meta.attr_info.public || decl.src != "Normal" {
             continue;
         }
-        let [
-            llbc::PathPart::Ident { ident: (owner, x) },
-            llbc::PathPart::Ident { ident: (name, y) },
-        ] = meta.name.as_slice()
-        else {
-            return Err("expected crate-level public root".into());
+        // A merged workspace also contains public functions from dependencies.
+        // Only the explicit external selection may exclude these other paths.
+        if route == Route::External
+            && selected.as_ref().is_some_and(|set| {
+                meta.name
+                    .last()
+                    .and_then(llbc::PathPart::ident)
+                    .is_none_or(|n| !set.contains(n))
+            })
+        {
+            continue;
+        }
+        use llbc::PathPart::Ident;
+        let (owner, x, name, y) = match meta.name.as_slice() {
+            [Ident { ident: (owner, x) }, Ident { ident: (name, y) }] => (owner, x, name, y),
+            [
+                Ident { ident: (owner, x) },
+                Ident { ident: (module, z) },
+                Ident { ident: (name, y) },
+            ] if evidence.is_some() && z == 0 && identifier(module) => {
+                nested.push((index, module.as_str(), name.as_str()));
+                (owner, x, name, y)
+            }
+            _ => return Err("expected crate-level public root".into()),
         };
         if owner != &source.translated.crate_name || x != 0 || y != 0 || !identifier(name) {
             return Err("invalid public root identity".into());
@@ -122,18 +175,36 @@ fn manifest(
             .exports
             .remove(name)
             .unwrap_or_else(|| name.clone());
+        // Dynamic import resolves a callable "then" as a thenable.
+        if export == "then" {
+            return Err("unsafe then export for dynamic import".into());
+        }
         if !identifier(&export) || !names.insert(export.clone()) {
             return Err("invalid or duplicate JS export".into());
         }
         exports.push(json!({"name":export,"function":roots.len()}));
-        roots.push(name);
+        roots.push(name.as_str());
     }
     if roots.is_empty() || selected.is_some_and(|set| !set.is_empty()) {
         return Err("missing public selection".into());
     }
-    let manifest =
-        json!({"roots":roots,"exports":exports,"boundary":"checked_rust_scalars"}).to_string();
-    Ok((manifest, hosted))
+    if !nested.is_empty() {
+        llbc_emit_js::public_roots::verify(
+            evidence.ok_or("missing nested root evidence")?,
+            &source.translated.crate_name,
+            &nested,
+        )?;
+    }
+    if let Some(root) = &bindings.scalar_core_root {
+        profiles::scalar_root(source, root, &roots)?;
+    }
+    let boundary = if route == Route::Options {
+        "checked_rust_options"
+    } else {
+        "checked_rust_scalars"
+    };
+    let manifest = json!({"roots":roots,"exports":exports,"boundary":boundary}).to_string();
+    Ok(manifest)
 }
 
 fn compile(
@@ -141,20 +212,96 @@ fn compile(
     bindings: &mut Bindings,
     authority: &mut Option<Vec<u8>>,
     public: &mut BTreeSet<String>,
+    route: Route,
+    project: bool,
+    packaged: bool,
 ) -> Result<(String, String)> {
     let source: llbc::Source =
         serde_json::from_slice(input).map_err(|err| format!("LLBC JSON: {err}"))?;
-    let (manifest, hosted) = manifest(&source, bindings, public)?;
+    let hosted = source
+        .translated
+        .fun_decls
+        .iter()
+        .flatten()
+        .any(|d| d.item_meta.is_extern);
+    if project {
+        // The reviewed project map spans several independent CLI commands.
+        // Foreign declarations still require the original complete import
+        // table and explicit policy. Never discard a present but private name.
+        if !hosted {
+            bindings.imports.clear();
+        }
+        bindings.exports.retain(|symbol, _| {
+            source.translated.fun_decls.iter().flatten().any(|decl| {
+                decl.item_meta.name.last().and_then(llbc::PathPart::ident) == Some(symbol.as_str())
+            })
+        });
+    }
+    // Keep hosted, special arithmetic profiles and the older adapter under
+    // their original crate-level selection rules.
+    let evidence =
+        (packaged && !hosted && !bindings.checked_add_only && bindings.scalar_core_root.is_none())
+            .then_some(input);
+    if route == Route::Named {
+        let policy = authority
+            .take()
+            .ok_or("explicit named callback authority required")?;
+        let table = parse(&policy)?;
+        if !hosted
+            || bindings.imports != table.imports
+            || bindings.host_signatures != table.host_signatures
+            || bindings.callback_state != table.callback_state
+        {
+            return Err("production bindings disagree with named callback authority".into());
+        }
+        let manifest = manifest(&source, bindings, public, route, None)?;
+        let unit = compilation::named_callbacks::compile(input, manifest.as_bytes(), &policy)?;
+        bindings.imports.clear();
+        return unit.emit();
+    }
+    if route == Route::External {
+        let policy = authority
+            .take()
+            .ok_or("explicit external host authority required")?;
+        profiles::external_policy(bindings, &policy, hosted)?;
+        let manifest = manifest(&source, bindings, public, route, evidence)?;
+        let (unit, targets) =
+            compilation::compile_hosted_llbc_external(input, manifest.as_bytes(), &policy)?;
+        // The complete, independently supplied policy has been checked above.
+        bindings.imports.clear();
+        return unit_output::emit(unit, targets, true).map_err(|e| e.to_string());
+    }
+    let manifest = manifest(&source, bindings, public, route, evidence)?;
+    if route == Route::Live {
+        if hosted || !bindings.imports.is_empty() {
+            return Err("live payloads require an unhosted module".into());
+        }
+        let live = compilation::payloads::compile_live(input, manifest.as_bytes())?;
+        return Ok((live.emit()?, live.declarations()?));
+    }
+    if route == Route::Owned {
+        if hosted || !bindings.imports.is_empty() {
+            return Err("owned payloads require an unhosted module".into());
+        }
+        let owned = compilation::payloads::compile(input, manifest.as_bytes())?;
+        return Ok((owned.emit()?, owned.declarations()?));
+    }
     let (unit, mappings) = if hosted {
         let policy = authority
             .take()
             .ok_or("explicit checked host authority required")?;
-        // Only the reviewed static-text resolver authorizes renamed imports.
-        // It checks the exact *original* policy bytes and source declarations.
-        let table: serde_json::Value =
-            serde_json::from_slice(&policy).map_err(|_| "invalid host policy")?;
-        if !table["static_text_crate"].is_string() || table["imports"] != json!(bindings.imports) {
-            return Err("production imports disagree with static-text authority".into());
+        if route == Route::Options {
+            profiles::option_policy(bindings, &policy)?;
+        } else {
+            // Only the reviewed static-text resolver authorizes renamed imports.
+            // It checks the exact *original* policy bytes and source declarations.
+            let table: serde_json::Value =
+                serde_json::from_slice(&policy).map_err(|_| "invalid host policy")?;
+            if !table["static_text_crate"].is_string()
+                || table["imports"] != json!(bindings.imports)
+            {
+                return Err("production imports disagree with static-text authority".into());
+            }
         }
         let checked = compilation::compile_hosted_llbc(input, manifest.as_bytes(), &policy)?;
         for capability in checked.0.host_capabilities() {
@@ -170,17 +317,30 @@ fn compile(
             vec![],
         )
     };
+    if bindings.checked_add_only {
+        profiles::add_only(&unit)?;
+    }
     // Keep the opt-in surface inside the existing declaration intersection.
-    let scalar = |ty| matches!(ty, Type::UInt(UInt::U32) | Type::Bool);
+    let scalar = |ty| {
+        matches!(ty, Type::UInt(UInt::U32) | Type::Bool)
+            || (route == Route::Extended && matches!(ty, Type::I32 | Type::F64))
+    };
     for export in unit.exports() {
         let ir = unit.functions()[export.function.0].ir();
-        if ir
-            .parameters
-            .iter()
-            .any(|&t| !scalar(t) && t != Type::ByteSlice)
-            || !(scalar(ir.result)
-                || ir.result == Type::Unit
-                || matches!(ir.result, Type::Record(_)))
+        if ir.parameters.iter().any(|&t| {
+            !scalar(t)
+                && t != Type::ByteSlice
+                && !(route == Route::Options && t == Type::Option(core_ir::OptionPayload::String))
+        }) || !(scalar(ir.result)
+            || ir.result == Type::Unit
+            || (route == Route::Options
+                && matches!(
+                    ir.result,
+                    Type::Option(
+                        core_ir::OptionPayload::OptionalString | core_ir::OptionPayload::String
+                    ) | Type::Vector(core_ir::VectorElement::UInt(UInt::U32))
+                ))
+            || matches!(ir.result, Type::Record(_)))
         {
             return Err("unsupported shared public signature".into());
         }
@@ -192,26 +352,46 @@ fn compile(
     }) {
         return Err("unsupported shared record layout".into());
     }
-    let imports = mappings
-        .iter()
-        .map(|m| backend_js::HostImport {
-            capability: m.capability,
-            specifier: &m.specifier,
-            exported_name: &m.exported_name,
-        })
-        .collect::<Vec<_>>();
-    let module = backend_js::lower_unit_with_checked_text_imports(&unit, &imports)
-        .map_err(|err| err.to_string())?;
-    Ok((module.source().to_owned(), declarations::emit(&unit)?))
+    // The legacy loop recognizer only folds a byte index under both
+    // local flags. Preserve the ordinary index check in every other
+    // standalone unhosted profile, even when its bound is provable.
+    if packaged && route == Route::Extended && !hosted {
+        let compact = bindings.readable_locals && bindings.compact_locals;
+        return unit_output::emit_indexed(&unit, compact).map_err(|e| e.to_string());
+    }
+    unit_output::emit(
+        unit,
+        HostTargets {
+            imports: mappings,
+            ..HostTargets::default()
+        },
+        false,
+    )
+    .map_err(|e| e.to_string())
 }
 
 pub fn run(args: &[OsString]) -> Result<()> {
-    let usage = "usage: llbc-emit-js --shared INPUT.llbc OUTPUT.mjs BINDINGS.json [--with INPUT.llbc OUTPUT.mjs] [--host-bindings POLICY.json]";
+    run_with(args, None)
+}
+
+/// The packaged CLI reads the configuration once, selects exactly one linked
+/// shared profile and passes those same bytes here. The ordinary adapter
+/// retains its original explicit mode selection and strict per-job bindings.
+pub fn run_with(args: &[OsString], packaged: Option<&[u8]>) -> Result<()> {
+    let usage = if packaged.is_some() {
+        "usage: llbc-emit-js-shared INPUT.llbc OUTPUT.mjs BINDINGS.json [--with INPUT.llbc OUTPUT.mjs] [--host-bindings POLICY.json [--wire-views --external-views | --checked-options] | --owned-payloads | --live-payloads]"
+    } else {
+        "usage: llbc-emit-js --shared INPUT.llbc OUTPUT.mjs BINDINGS.json [--canonical-output] [--with INPUT.llbc OUTPUT.mjs] [--host-bindings POLICY.json [--wire-views --external-views] | --owned-payloads]"
+    };
     let [input, output, config, options @ ..] = args else {
         return Err(usage.into());
     };
     let mut jobs = vec![(input, output)];
-    let mut options = options;
+    let (mut route, mut options) = match options {
+        _ if packaged.is_some() => (Route::Extended, options),
+        [flag, rest @ ..] if flag == "--canonical-output" => (Route::Extended, rest),
+        _ => (Route::Standard, options),
+    };
     if let [flag, input, output, rest @ ..] = options
         && flag == "--with"
     {
@@ -221,18 +401,49 @@ pub fn run(args: &[OsString]) -> Result<()> {
     let mut policy = match options {
         [] => None,
         [flag, path] if flag == "--host-bindings" => Some(read(Path::new(path))?),
+        [flag, path, options]
+            if packaged.is_some()
+                && flag == "--host-bindings"
+                && options == "--checked-options" =>
+        {
+            route = Route::Options;
+            Some(read(Path::new(path))?)
+        }
+        [flag, path, mode]
+            if packaged.is_some() && flag == "--host-bindings" && mode == "--named-callbacks" =>
+        {
+            route = Route::Named;
+            Some(read(Path::new(path))?)
+        }
+        [flag, path, wire, external]
+            if route == Route::Extended
+                && flag == "--host-bindings"
+                && wire == "--wire-views"
+                && external == "--external-views" =>
+        {
+            route = Route::External;
+            Some(read(Path::new(path))?)
+        }
+        [flag] if packaged.is_some() && flag == "--live-payloads" => {
+            route = Route::Live;
+            None
+        }
+        [flag] if route == Route::Extended && flag == "--owned-payloads" => {
+            route = Route::Owned;
+            None
+        }
         _ => return Err(usage.into()),
     };
-    let bytes = read(Path::new(config))?;
-    // Serde's derived struct deserializer would also accept positional arrays.
-    if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
-        return Err("expected bindings object".into());
+    let project = jobs.len() == 1 && packaged.is_some_and(profiles::project_map);
+    let mut bindings = match packaged {
+        Some(bytes) => parse(bytes)?,
+        None => parse(&read(Path::new(config))?)?,
+    };
+    if project && matches!(route, Route::Owned | Route::Live) {
+        // The project table is shared. Only the explicit flag selects a codec.
+        bindings.owned_collections = true;
     }
-    let mut bindings: Bindings =
-        serde_json::from_slice(&bytes).map_err(|err| format!("shared bindings JSON: {err}"))?;
-    if bindings.checked_add_only || bindings.readable_locals || bindings.compact_locals {
-        return Err("unsupported shared output profile".into());
-    }
+    route.check(&bindings, jobs.len() > 1)?;
     if jobs.len() > 1 && bindings.export_only.is_some() {
         return Err("export_only requires a single module".into());
     }
@@ -248,6 +459,9 @@ pub fn run(args: &[OsString]) -> Result<()> {
             &mut bindings,
             &mut policy,
             &mut public,
+            route,
+            project,
+            packaged.is_some(),
         )?;
         files.push((output.with_extension("d.mts"), types));
         files.push((output, js));

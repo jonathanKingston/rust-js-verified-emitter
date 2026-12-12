@@ -18,6 +18,12 @@ for manifest in Cargo.toml emitter/Cargo.toml browser-rust/Cargo.toml crates/js-
         --target-dir "$PWD/target/lint" -- "${clippy_flags[@]}"
 done
 
+# Each optional control-flow policy must also pass the strict backend lints.
+for profile in compact-dispatch compact-control; do
+    cargo clippy --manifest-path crates/backend-js/Cargo.toml --locked --all-targets \
+        --features "$profile" --target-dir "$PWD/target/lint" -- "${clippy_flags[@]}"
+done
+
 # These entry points are compiled separately by Charon.
 standalone=(src/host.rs src/scanner.rs)
 rustfmt --edition 2024 --check "${standalone[@]}"

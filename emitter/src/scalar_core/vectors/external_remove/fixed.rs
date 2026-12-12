@@ -5,6 +5,7 @@ use super::*;
 use crate::scalar_core::{optional_drops, promoted_str};
 use l::Id;
 mod frame;
+pub(crate) mod named;
 use frame::*;
 
 const FIXED: &str = "ordered removal requires the original straight-line loans and calls";

@@ -5,6 +5,8 @@ use super::*;
 use core_ir::{CompilationUnit, RecordId};
 use js_tooling::Typeof;
 
+pub mod live;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sum {
     Tagged,
@@ -64,7 +66,10 @@ impl Codecs<'_> {
                 ),
                 Expr::binary(Binary::LessEqual, x.clone(), Expr::number(u32::MAX.into())?),
             ))),
-            Type::Bool => body.push(Stmt::check_bool(v)),
+            Type::Bool if top => body.push(Stmt::check_bool(v)),
+            // A malformed field invalidates its enclosing payload. Check
+            // the captured local, never the getter again.
+            Type::Bool => body.push(check(Expr::typeof_is(x.clone(), Typeof::Boolean))),
             Type::Record(id) => {
                 if self.sums.get(&id) == Some(&Sum::Result) {
                     return Err(REFUSE);
@@ -201,9 +206,26 @@ impl Codecs<'_> {
 
 /// Only use with the explicit layouts produced by checked source admission.
 pub fn lower(unit: &CompilationUnit, sums: &BTreeMap<RecordId, Sum>) -> Result<GeneratedModule> {
+    lower_with_views(unit, sums, None)
+}
+
+/// A separate opt-in call. Export names and result codecs stay unchanged.
+pub fn lower_live(
+    unit: &CompilationUnit,
+    sums: &BTreeMap<RecordId, Sum>,
+    views: live::Views<'_>,
+) -> Result<GeneratedModule> {
+    lower_with_views(unit, sums, Some(views))
+}
+
+fn lower_with_views(
+    unit: &CompilationUnit,
+    sums: &BTreeMap<RecordId, Sum>,
+    views: Option<live::Views<'_>>,
+) -> Result<GeneratedModule> {
     if unit.boundary() != core_ir::Boundary::CheckedRustScalars
         || unit.external_abi().is_some()
-        || !unit.host_capabilities().is_empty()
+        || (views.is_none() && !unit.host_capabilities().is_empty())
         || sums.keys().any(|id| id.0 >= unit.records().len())
     {
         return Err(REFUSE);
@@ -224,15 +246,23 @@ pub fn lower(unit: &CompilationUnit, sums: &BTreeMap<RecordId, Sum>) -> Result<G
     let entries = symbols(unit.functions().len(), "kernel")?;
     for i in 0..unit.records().len() {
         if sums.get(&RecordId(i)) != Some(&Sum::Result) {
-            decls.push(codecs.decode(&mut m, RecordId(i))?);
+            decls.push(if views.as_ref().is_some_and(|v| !v.roots.is_empty()) {
+                codecs.guard_view(&mut m, RecordId(i))?
+            } else {
+                codecs.decode(&mut m, RecordId(i))?
+            });
         }
         decls.push(codecs.encode(&mut m, RecordId(i))?);
     }
-    let hosts = host_imports::Targets {
+    let mut hosts = host_imports::Targets {
         entries: BTreeMap::new(),
         wire: false,
         external: false,
+        lengths: Default::default(),
     };
+    if let Some(views) = &views {
+        codecs.bind_views(views, &mut m, &mut decls, &mut hosts)?;
+    }
     let tables = ScalarTables {
         records: unit.records(),
         enums: unit.enums(),
@@ -240,8 +270,14 @@ pub fn lower(unit: &CompilationUnit, sums: &BTreeMap<RecordId, Sum>) -> Result<G
         record_objects: &[],
         copies: None,
         complete_unit: true,
+        byte_reads: super::ByteReads::ReuseGuard,
     };
+    let reachable = views
+        .as_ref()
+        .filter(|v| !v.roots.is_empty())
+        .map(|v| v.reachable(unit));
     for (i, f) in unit.functions().iter().enumerate() {
+        let start = decls.len();
         scalar_into(
             &mut m,
             f,
@@ -252,6 +288,11 @@ pub fn lower(unit: &CompilationUnit, sums: &BTreeMap<RecordId, Sum>) -> Result<G
             }),
             tables,
         )?;
+        // Keep backend admission for every function before omitting the
+        // disconnected owned implementation from the emitted group.
+        if reachable.as_ref().is_some_and(|ids| !ids.contains(&i)) {
+            decls.truncate(start);
+        }
     }
     let mut exports = vec![];
     for export in unit.exports() {
@@ -265,7 +306,12 @@ pub fn lower(unit: &CompilationUnit, sums: &BTreeMap<RecordId, Sum>) -> Result<G
             args.push(codecs.input(&mut m, &mut body, ty, &p, true)?);
             params.push(p);
         }
-        let value = Expr::call(Expr::local(&entries[export.function.0]), args);
+        let target = views
+            .as_ref()
+            .and_then(|v| v.roots.get(&export.function.0))
+            .copied()
+            .unwrap_or(export.function);
+        let value = Expr::call(Expr::local(&entries[target.0]), args);
         body.push(Stmt::return_(codecs.output(ir.result, value)?));
         decls.push(Stmt::function(&entry, params, body));
         exports.push((export.name.clone(), entry));

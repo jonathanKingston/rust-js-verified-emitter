@@ -4,6 +4,8 @@ mod admission;
 mod boundary;
 mod conversion;
 mod flow;
+mod live;
+pub use live::{LiveUnit, compile_live};
 mod question;
 mod results;
 mod schema;
@@ -66,7 +68,14 @@ fn local_name<'a>(source: &l::Source, meta: &'a l::ItemMeta) -> Result<&'a str> 
 }
 
 pub fn compile(input: &[u8], manifest: &[u8]) -> Result<Unit> {
+    compile_using(input, manifest, None)
+}
+
+fn compile_using(input: &[u8], manifest: &[u8], views: Option<&mut live::Plan>) -> Result<Unit> {
     let manifest = checked_manifest(manifest)?;
+    if matches!(manifest.boundary, super::BoundarySpec::Options) {
+        return Err("payloads and primitive Option boundaries are separate".into());
+    }
     let (source, profile) = checked_llbc(input, &manifest)?;
     let t = &source.translated;
     if t.fun_decls
@@ -160,7 +169,7 @@ pub fn compile(input: &[u8], manifest: &[u8]) -> Result<Unit> {
         let function = match work {
             Work::Source(id) => {
                 let decl = ctx.function(id)?;
-                let f = flow::lower(&mut ctx, decl)
+                let f = flow::lower(&mut ctx, decl, None)
                     .map_err(|e| format!("payload function {id}: {e}"))?;
                 if manifest
                     .exports
@@ -187,14 +196,19 @@ pub fn compile(input: &[u8], manifest: &[u8]) -> Result<Unit> {
             function: results::export(&mut functions, &mut ctx, e.function)?,
         });
     }
+    let capabilities = match views {
+        Some(plan) => plan.extend(&mut ctx, &mut functions, &exports)?,
+        None => vec![],
+    };
     admission::acyclic(&functions)?;
-    let core = c::CompilationUnit::validate_with_layouts(
+    let core = c::CompilationUnit::validate_with_hosts(
         functions,
         exports,
         c::Boundary::CheckedRustScalars,
         profile,
         ctx.records,
         ctx.enums.layouts,
+        capabilities,
     )
     .map_err(|e| e.to_string())?;
     let unit = Unit {

@@ -123,7 +123,7 @@ fn functional_teardown_from_checked_schedule() {
             &["unmount".into()],
             profile,
             &hosts,
-            true,
+            super::InputMode::Wire,
             Some(ExternalSelection {
                 exported: &BTreeSet::from([0]),
                 bindings: Some(&bindings),

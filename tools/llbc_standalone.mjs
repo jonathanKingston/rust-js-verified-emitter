@@ -78,11 +78,11 @@ if (pinned) {
     : "a83d49685bd20ddb567337e292b2cfb7463cef5b099d83d4f4536c9e203b173f");
 }
 const eight = checkBytes(hasJson ? "model" : "live", model, [
-  "0d9beb5e7fc94068e0795479476e6e2bd29454937d481ae4cfe7542eed9ee02c",
+  "e734d8e4118088b7c1aed29207de01d1ab867a8b4c8aa90879f13407de7fe59a",
   "32b9db5a1f78a42b07319dde89d234d07cd93c22d20d3b9e971aa53382626246",
 ]);
 const candidate = hasJson ? checkBytes("live", roots, [
-  "d273630e80c5337e32a8fd721520e2bdd2618ac0ec482ced3649c0126c63b429",
+  "c14bd5558ad829be9ce4e092e79d121edbecc36ee23ebfdae099fe6b273587d2",
   "0c1bc4daeb3d6a3cfea568f181108f709b83e36cfacbaa94237b300c25179446",
 ]) : eight;
 if (compared) {

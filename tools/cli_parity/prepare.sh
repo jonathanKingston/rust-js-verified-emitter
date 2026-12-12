@@ -23,10 +23,12 @@ extract() {
         --crate-type=lib --crate-name="$crate" --edition=2024 --out-dir="$inputs" "$@" "$file"
 }
 extract host counter_host src/host.rs
-for name in typed_host host_callbacks closure_callback guard_order record_value_fixture todo_json_fixture checked_add; do
+for name in typed_host host_callbacks closure_callback guard_order record_value_fixture todo_json_fixture checked_add \
+    signed_float bit_ops wrapping_checked generics branching numeric_enum payload_enum result_try try_from_enum; do
     extract "$name" "$name" "tools/$name.rs" -C overflow-checks=on
 done
 extract todo todo src/todo.rs -C overflow-checks=on
+extract scalar-fixture scalar_core_fixture emitter/tests/scalar_core_fixture.rs -C overflow-checks=on
 for profile in host wasm32; do
     target=()
     if [[ $profile == wasm32 ]]; then target=(--target=wasm32-unknown-unknown); fi
@@ -37,6 +39,8 @@ done
 
 rustc --edition=2021 tools/native.rs -o "$inputs/counter-native"
 rustc --edition=2024 -C overflow-checks=on tools/guard_order_native.rs -o "$inputs/guard-order-native"
+rustc --edition=2024 -C overflow-checks=on tools/scanner_native.rs -o "$inputs/scanner-native"
+rustc --edition=2024 -C overflow-checks=on tools/todo_native.rs -o "$inputs/todo-native"
 export LEAN_PATH="$inputs${LEAN_PATH:+:$LEAN_PATH}"
 for name in ScalarEmitter LlbcCheckedAdd ScalarBranching JsCore JsCoreParse; do
     lean -j1 -DwarningAsError=true --root=proof -o "$inputs/$name.olean" "proof/$name.lean"

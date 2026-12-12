@@ -1,0 +1,186 @@
+//! Explicit production-profile admission. Canonical output always means the
+//! shared backend's spelling and self-contained arithmetic. No printer retry.
+use super::{Bindings, Result};
+use core_ir::{
+    Arithmetic, Comparison, CompilationUnit, Operation, Overflow, PointerWidth, Type, UInt,
+};
+use llbc_emit_js::{llbc, scalar_core};
+use sha2::{Digest, Sha256};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Route {
+    Standard,
+    Extended,
+    Options,
+    External,
+    Named,
+    Owned,
+    Live,
+}
+
+impl Route {
+    pub(super) fn check(self, bindings: &Bindings, paired: bool) -> Result<()> {
+        if !matches!(self, Self::External | Self::Options | Self::Named)
+            && (bindings.callback_state.is_some() || bindings.host_signatures.is_some())
+        {
+            return Err("explicit external host authority required".into());
+        }
+        if self == Self::Standard
+            && (bindings.scalar_core_root.is_some()
+                || bindings.checked_add_only
+                || bindings.readable_locals
+                || bindings.compact_locals)
+        {
+            return Err("unsupported shared output profile".into());
+        }
+        if matches!(
+            self,
+            Self::External | Self::Options | Self::Named | Self::Owned | Self::Live
+        ) && (paired
+            || !bindings.owned_collections
+            || bindings.checked_add_only
+            || bindings.scalar_core_root.is_some())
+        {
+            return Err("expected a single owned module without add-only or hybrid options".into());
+        }
+        if bindings.checked_add_only
+            && (paired
+                || bindings.scalar_core_root.is_some()
+                || bindings.export_only.is_some()
+                || !bindings.imports.is_empty())
+        {
+            return Err("add-only requires a complete unhosted module".into());
+        }
+        if bindings.scalar_core_root.is_some() && (paired || !bindings.imports.is_empty()) {
+            return Err("scalar Core root requires one unhosted module".into());
+        }
+        Ok(())
+    }
+}
+
+// Separate, opt-in host authority. Neither the bindings nor LLBC can
+// authorize an import. Check the exact reviewed table before resolving
+// every foreign declaration and checking its original Rust signature.
+pub(super) fn option_policy(bindings: &Bindings, policy: &[u8]) -> Result<()> {
+    if policy != include_bytes!("optional-text-host.json") {
+        return Err("unapproved optional text host table".into());
+    }
+    let table = super::parse(policy)?;
+    if bindings.imports != table.imports
+        || bindings.host_signatures != table.host_signatures
+        || bindings.callback_state.is_some()
+        || bindings.export_only.is_some()
+    {
+        return Err("production bindings disagree with optional text authority".into());
+    }
+    Ok(())
+}
+
+// The reviewed multi-module project map at 3769bd9c is reused across
+// independent build commands. Only its exact contents have this scope.
+// It never authorizes imports. Altered or unrelated tables are per-job.
+pub(super) fn project_map(bytes: &[u8]) -> bool {
+    format!("{:x}", Sha256::digest(bytes))
+        == "defd1a68ba4f2d0c1714edd131fc16cdb91fb2f3c4790422da3e0de5e8e391b6"
+}
+
+// The legacy scalar-root check operates at 64 bits. Validate that request
+// independently, then compile every selected root together through Core.
+pub(super) fn scalar_root(source: &llbc::Source, root: &str, names: &[&str]) -> Result<()> {
+    if source.translated.pointer_width()? != PointerWidth::Bits64 {
+        return Err("scalar Core root requires a 64-bit target".into());
+    }
+    if !names.contains(&root) {
+        return Err("scalar Core root must be a selected public function".into());
+    }
+    let mut declarations = source.translated.fun_decls.iter().flatten().filter(|d| {
+        d.item_meta.is_local
+            && !d.item_meta.is_extern
+            && d.src == "Normal"
+            && d.item_meta.name.last().and_then(llbc::PathPart::ident) == Some(root)
+    });
+    let decl = declarations.next().ok_or("missing scalar Core root")?;
+    if declarations.next().is_some() {
+        return Err("scalar Core root must resolve uniquely".into());
+    }
+    scalar_core::lower(decl)?;
+    Ok(())
+}
+
+// Reject operations outside this closed subset, including unfamiliar new
+// arithmetic, before lowering. Length tests and byte reads need no runtime.
+pub(super) fn add_only(unit: &CompilationUnit) -> Result<()> {
+    for instruction in unit
+        .functions()
+        .iter()
+        .flat_map(|f| &f.ir().blocks)
+        .flat_map(|b| &b.instructions)
+    {
+        match &instruction.operation {
+            Operation::Literal(_)
+            | Operation::Copy(_)
+            | Operation::Not(_)
+            | Operation::ByteSliceLength(_)
+            | Operation::ByteSliceGet { .. }
+            | Operation::Record { .. }
+            | Operation::Cast {
+                target: UInt::Usize,
+                ..
+            }
+            | Operation::Compare {
+                op: Comparison::Equal | Comparison::NotEqual,
+                ..
+            }
+            | Operation::Compare {
+                ty: Type::UInt(UInt::Usize),
+                op: Comparison::Less,
+                ..
+            }
+            | Operation::Binary {
+                ty: UInt::U32,
+                op: Arithmetic::Add,
+                overflow: Overflow::Checked,
+                ..
+            } => {}
+            _ => return Err("add-only profile refuses non-add operation".into()),
+        }
+    }
+    Ok(())
+}
+
+// These are digests of the two reviewed Lean-generated host *policies*.
+// The caller must supply the original bytes independently. Never select a
+// policy by looking at a source, a filename, or the requested output flags.
+const CHECKED_HOST_TABLES: &[&str] = &[
+    "0b11bf025daa850cbf928ebf8d43b38c524baf68173f7abefed1f49fa9c620c3",
+    "d23d9aa223ea662a62df26df81cc5b9e67f4eb58aaf215c0adb317bad8714bf5",
+];
+
+pub(super) fn external_policy(bindings: &Bindings, bytes: &[u8], hosted: bool) -> Result<()> {
+    // Deserialize with duplicate checks even for the empty (unhosted) table.
+    let table = super::parse(bytes)?;
+    if !hosted {
+        if !bindings.imports.is_empty()
+            || bindings.callback_state.is_some()
+            || bindings.host_signatures.is_some()
+            || serde_json::from_slice::<serde_json::Value>(bytes).ok()
+                != Some(serde_json::json!({"imports":{}, "host_signatures":{}}))
+        {
+            return Err("unhosted external views require an empty host table".into());
+        }
+    } else {
+        let digest = format!("{:x}", Sha256::digest(bytes));
+        if !CHECKED_HOST_TABLES.contains(&digest.as_str()) {
+            return Err("unapproved external host table".into());
+        }
+        if bindings.imports != table.imports
+            || bindings.host_signatures != table.host_signatures
+            || bindings.callback_state != table.callback_state
+            || bindings.export_only != table.export_only
+            || bindings.exports != table.exports
+        {
+            return Err("production bindings disagree with external authority".into());
+        }
+    }
+    Ok(())
+}

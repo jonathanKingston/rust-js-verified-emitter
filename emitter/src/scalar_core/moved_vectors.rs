@@ -19,6 +19,12 @@ pub(super) struct Plan {
 }
 
 impl Plan {
+    pub(super) fn returned(owner: l::Id) -> Self {
+        Self {
+            moved: BTreeSet::from([owner]),
+        }
+    }
+
     pub(super) fn contains(&self, local: l::Id) -> bool {
         self.moved.contains(&local)
     }

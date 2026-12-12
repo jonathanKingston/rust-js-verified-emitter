@@ -13,6 +13,10 @@ Use `emit()` and `declarations()` before writing either output. The example
 `payload_check` also accepts newline-delimited JSON pairs of export name and
 argument array on stdin for Core observations.
 
+For callers that observe repeated reads of tagged inputs, see the separate
+[checked live entry and its differential tests](LLBC-LIVE-PAYLOADS.md).
+The owned contract and command below remain unchanged.
+
 ## What failed on the base
 
 At `7354248f`, the ordinary unit driver stopped while scanning the statements
@@ -59,6 +63,8 @@ normal free-function filter. Those diagnostics remain on the ordinary path.
   object identity are outside this owned-data contract. The legacy guard
   can reread properties. Review this distinction before enabling public
   dispatch. Tests cover frozen alias reuse and exception order on first reads.
+  The [observation replay](LLBC-OBSERVABLE-VIEWS.md) records exact differences
+  for changing getters, repeated arguments and cross-argument mutation.
 * The subset is deliberately conservative. Among other restrictions, local
   trait implementations must be checked conversions, names use a restricted
   identifier vocabulary, and selected functions, layouts and control-flow

@@ -12,6 +12,7 @@ pub(crate) mod length;
 pub(crate) mod private_observation;
 pub(crate) mod projected_push;
 mod push_intrinsic;
+pub(super) mod returned;
 
 #[derive(Default)]
 pub(crate) struct Intrinsics {

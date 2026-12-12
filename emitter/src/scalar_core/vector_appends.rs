@@ -10,6 +10,8 @@ pub(crate) struct Sites<'body> {
     calls: BTreeMap<*const l::CallStatement, &'body l::Place>,
     locals: BTreeSet<l::Id>,
     direct: Option<*const l::CallStatement>,
+    pub(crate) returned_owner: Option<l::Id>,
+    pub(crate) returned_cleanup: BTreeSet<*const l::CallStatement>,
     checked_capacity: BTreeSet<*const l::CallStatement>,
 }
 
@@ -22,6 +24,26 @@ impl<'body> Sites<'body> {
     ) -> Result<Self> {
         let body = &structured.body;
         let mut sites = Self::default();
+        if records.checked_options
+            && plan.is_none()
+            && let Some(sequence) = vectors::returned::bind(structured, raw, records)?
+        {
+            sites.returned_owner = Some(sequence.owner);
+            sites
+                .returned_cleanup
+                .extend(sequence.calls.into_iter().map(ptr::from_ref));
+            for site in sequence.appends {
+                let call = ptr::from_ref(site.call);
+                if !sites.reservations.insert(ptr::from_ref(site.reservation))
+                    || !sites.locals.insert(site.loan)
+                    || sites.calls.insert(call, &site.receiver.place).is_some()
+                    || !sites.checked_capacity.insert(call)
+                {
+                    return Err("duplicate fresh Vec append site".into());
+                }
+            }
+            return Ok(sites);
+        }
         for site in plan.into_iter().flat_map(|plan| &plan.vector_appends) {
             if !site
                 .max_len_before
@@ -140,6 +162,10 @@ impl<'body> Sites<'body> {
         }
         self.direct = Some(ptr::from_ref(site.call));
         Ok(())
+    }
+
+    pub(crate) fn returned_call(&self, call: &l::CallStatement) -> bool {
+        self.returned_cleanup.contains(&ptr::from_ref(call))
     }
 
     pub(crate) fn is_reservation(&self, statement: &l::Statement) -> bool {

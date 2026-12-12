@@ -12,6 +12,7 @@ struct Incoming<'a> {
 pub(crate) struct BoundsReuse<'a> {
     function: &'a ValidatedFunction,
     incoming: Vec<Vec<Incoming<'a>>>,
+    prefix_only: bool,
 }
 impl<'a> BoundsReuse<'a> {
     pub(crate) fn new(function: &'a ValidatedFunction) -> Self {
@@ -45,7 +46,75 @@ impl<'a> BoundsReuse<'a> {
                 _ => {}
             }
         }
-        Self { function, incoming }
+        Self {
+            function,
+            incoming,
+            prefix_only: false,
+        }
+    }
+
+    pub(crate) fn loop_prefix(function: &'a ValidatedFunction) -> Self {
+        Self {
+            prefix_only: true,
+            ..Self::new(function)
+        }
+    }
+
+    // This additional restriction is about *observations*, not range safety.
+    // The ordinary proof below still checks the source and both operands.
+    // The bindings profile folds only a leading length test followed by a
+    // byte read and a checked increment of that same u32 offset.
+    fn initial_read(&self, block: usize, pos: usize, index: ValueId) -> bool {
+        use core_ir::{Arithmetic, Overflow};
+        let ins = &self.function.ir().blocks[block].instructions;
+        let [offset, cast, view, _, read, one, add, update, ..] = ins.as_slice() else {
+            return false;
+        };
+        pos == 3
+            && matches!(offset.operation, Operation::Copy(_))
+            && matches!(cast.operation,Operation::Cast{value,target: UInt::Usize} if value==offset.result && cast.result==index)
+            && matches!(view.operation, Operation::Copy(_))
+            && matches!(read.operation,Operation::Copy(v) if v == ins[pos].result)
+            && matches!(
+                one.operation,
+                Operation::Literal(Value::UInt {
+                    ty: UInt::U32,
+                    value: 1
+                })
+            )
+            && matches!(add.operation,Operation::Binary{ty:UInt::U32,op:Arithmetic::Add,overflow:Overflow::Checked,left,right}
+                if self.canonical(block,index)==left && right==one.result)
+            && matches!(update.operation,Operation::Copy(v) if v == add.result)
+    }
+
+    fn initial_test(&self, block: usize) -> bool {
+        let blocks = &self.function.ir().blocks;
+        let [offset, cast, view, length, compare] = blocks[block].instructions.as_slice() else {
+            return false;
+        };
+        if !matches!(offset.operation, Operation::Copy(_))
+            || !matches!(cast.operation,Operation::Cast{value,target:UInt::Usize} if value==offset.result)
+            || !matches!(view.operation, Operation::Copy(_))
+            || !matches!(length.operation,Operation::ByteSliceLength(v) if v==view.result)
+            || !matches!(compare.operation,Operation::Compare{left,right,..} if left==cast.result && right==length.result)
+        {
+            return false;
+        }
+        // LLBC can introduce an empty header carrying simultaneous moves.
+        // Do not classify an arbitrary forward comparison as a loop guard.
+        let mut header = block;
+        while let [source] = self.incoming[header].as_slice() {
+            if source.block >= header
+                || !blocks[source.block].instructions.is_empty()
+                || !matches!(blocks[source.block].terminator, Terminator::Jump(_))
+            {
+                break;
+            }
+            header = source.block;
+        }
+        self.incoming[header]
+            .iter()
+            .any(|source| source.block >= block)
     }
     // Only exact identity aliases. In both supported profiles U32 -> usize is
     // lossless and its native representation remains a Number, including -0.
@@ -181,6 +250,9 @@ impl<'a> BoundsReuse<'a> {
         mut slice: ValueId,
         mut index: ValueId,
     ) -> bool {
+        if self.prefix_only && !self.initial_read(block, end, index) {
+            return false;
+        }
         let mut visited = vec![false; self.incoming.len()];
         loop {
             if visited[block] {
@@ -203,6 +275,13 @@ impl<'a> BoundsReuse<'a> {
             }
             let incoming = &self.incoming[block][0];
             let previous = &self.function.ir().blocks[incoming.block];
+            if self.prefix_only
+                && !incoming.is_true
+                && (!previous.instructions.is_empty()
+                    || !matches!(previous.terminator, Terminator::Jump(_)))
+            {
+                return false;
+            }
             // Match edges can carry an implicit payload. Keep them in the
             // predecessor inventory without substituting explicit operands.
             if visited[incoming.block]
@@ -243,7 +322,7 @@ impl<'a> BoundsReuse<'a> {
                 }) = compare.map(|i| &i.operation)
                     && self.guard_provenance(block, slice, index, *left, *right, &visited)
                 {
-                    return true;
+                    return !self.prefix_only || self.initial_test(block);
                 }
             }
             end = previous.instructions.len();

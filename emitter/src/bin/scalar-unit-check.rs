@@ -118,11 +118,12 @@ fn parse_borrowed_text(text: &str) -> Result<Value, Box<dyn std::error::Error>> 
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let [frontend, input, manifest]: [String; 3] = env::args()
-        .skip(1)
+    let mut args = env::args().skip(1).peekable();
+    let trap_kind = args.next_if(|arg| arg == "--trap-kind").is_some();
+    let [frontend, input, manifest]: [String; 3] = args
         .collect::<Vec<_>>()
         .try_into()
-        .map_err(|_| "usage: scalar-unit-check FRONTEND INPUT MANIFEST")?;
+        .map_err(|_| "usage: scalar-unit-check [--trap-kind] FRONTEND INPUT MANIFEST")?;
     let unit =
         llbc_emit_js::compilation::compile(&frontend, &fs::read(input)?, &fs::read(manifest)?)?;
     for line in io::stdin().lock().lines() {
@@ -184,6 +185,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Ok(Value::RecordRef(_) | Value::External(_)) => {
                 return Err("storage references require a separate diagnostic ABI".into());
             }
+            Err(ExecutionError::Trap(kind)) if trap_kind => println!("trap:{kind:?}"),
             Err(ExecutionError::Trap(_)) => println!("panic"),
             Err(error) => return Err(format!("reference execution: {error:?}").into()),
         }

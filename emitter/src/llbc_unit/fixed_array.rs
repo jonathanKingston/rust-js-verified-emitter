@@ -10,7 +10,10 @@ const LITERAL: &str = "fixed array lookup requires 1 to 256 canonical u32 litera
 const SCHEDULE: &str =
     "fixed array lookup requires the original checked index and immediate shared read";
 
-pub(super) struct Lookup(Vec<u32>);
+pub(super) enum Lookup {
+    Inline(Vec<u32>),
+    Bound,
+}
 
 pub(super) fn candidate(body: &l::StructuredBody) -> bool {
     body.body.statements.iter().any(|s| {
@@ -64,12 +67,34 @@ pub(super) fn check(
                 "regions":[], "types":[], "const_generics":[], "trait_clauses":[],
                 "outlives":[], "trait_type_constraints":[]
             })
-        || decl.signature
-            != json!({"is_unsafe":false,"abi":"Rust","is_variadic":false,
-            "inputs":[word],"output":word})
         || body["bound_body_regions"] != 0
-        || body["locals"]["arg_count"] != 1
     {
+        return Err(SHAPE.into());
+    }
+    let inputs = decl.signature["inputs"].as_array().ok_or(SHAPE)?;
+    if decl.signature
+        != json!({"is_unsafe":false,"abi":"Rust","is_variadic":false,
+            "inputs":inputs,"output":word})
+        || body["locals"]["arg_count"] != inputs.len()
+    {
+        return Err(SHAPE.into());
+    }
+    let locals = body["locals"]["locals"].as_array().ok_or(SHAPE)?;
+    if locals
+        .iter()
+        .any(|v| v["mutable"] == false && v["ty"]["Untagged"]["Array"].is_array())
+    {
+        if inputs.iter().enumerate().any(|(i, t)| {
+            (*t != word && *t != json!({"Untagged":{"Scalar":"Bool"}}))
+                || locals.get(i + 1).is_none_or(|v| v["mutable"] != false)
+        }) {
+            return Err(SHAPE.into());
+        }
+        // This selects the full scalar pass. It must still authenticate every
+        // binding, reference and call before any operation can be emitted.
+        return Ok(Lookup::Bound);
+    }
+    if inputs.as_slice() != [word.clone()] {
         return Err(SHAPE.into());
     }
     let steps = body["body"]["statements"].as_array().ok_or(SCHEDULE)?;
@@ -98,7 +123,6 @@ pub(super) fn check(
         borrow(array),
         borrow(word.clone()),
     ];
-    let locals = body["locals"]["locals"].as_array().ok_or(SHAPE)?;
     if locals.len() != types.len()
         || locals.iter().enumerate().any(|(i, local)| {
             local["index"] != i
@@ -173,46 +197,43 @@ pub(super) fn check(
     if !steps.iter().map(|s| &s["kind"]).eq(expected.iter()) {
         return Err(SCHEDULE.into());
     }
-    Ok(Lookup(values))
+    Ok(Lookup::Inline(values))
 }
 
-impl Lookup {
-    pub(super) fn lower(self) -> c::Function {
-        let word = c::Type::UInt(c::UInt::U32);
-        let input = c::ValueId(0);
-        let mut instructions = vec![];
-        let mut emit = |operation| {
-            let result = c::ValueId(instructions.len() + 1);
-            instructions.push(c::Instruction { result, operation });
-            result
-        };
-        let values = self
-            .0
-            .into_iter()
-            .map(|n| {
-                emit(c::Operation::Literal(c::Value::UInt {
-                    ty: c::UInt::U32,
-                    value: u64::from(n),
-                }))
-            })
-            .collect();
-        let array = emit(c::Operation::Array {
-            element: c::UInt::U32,
-            values,
-        });
-        let index = emit(c::Operation::Cast {
-            value: input,
-            target: c::UInt::Usize,
-        });
-        let item = emit(c::Operation::ArrayGet { array, index });
-        c::Function {
-            parameters: vec![word],
-            result: word,
-            blocks: vec![c::Block {
-                parameters: vec![(input, word)],
-                instructions,
-                terminator: c::Terminator::Return(item),
-            }],
-        }
+pub(super) fn lower(values: Vec<u32>) -> c::Function {
+    let word = c::Type::UInt(c::UInt::U32);
+    let input = c::ValueId(0);
+    let mut instructions = vec![];
+    let mut emit = |operation| {
+        let result = c::ValueId(instructions.len() + 1);
+        instructions.push(c::Instruction { result, operation });
+        result
+    };
+    let values = values
+        .into_iter()
+        .map(|n| {
+            emit(c::Operation::Literal(c::Value::UInt {
+                ty: c::UInt::U32,
+                value: u64::from(n),
+            }))
+        })
+        .collect();
+    let array = emit(c::Operation::Array {
+        element: c::UInt::U32,
+        values,
+    });
+    let index = emit(c::Operation::Cast {
+        value: input,
+        target: c::UInt::Usize,
+    });
+    let item = emit(c::Operation::ArrayGet { array, index });
+    c::Function {
+        parameters: vec![word],
+        result: word,
+        blocks: vec![c::Block {
+            parameters: vec![(input, word)],
+            instructions,
+            terminator: c::Terminator::Return(item),
+        }],
     }
 }

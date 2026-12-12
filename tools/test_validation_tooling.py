@@ -15,7 +15,60 @@ from unittest.mock import patch
 import validate
 import verify
 import verify_shared_counter
+import verify_compact_scanner
 from validation_timing import Timings
+
+
+class CompactScannerTests(unittest.TestCase):
+    def test_only_current_certified_browser_pairs_are_staged(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            out = folder / "proof"
+            out.mkdir()
+            sha = lambda raw: hashlib.sha256(raw).hexdigest()
+            report = {"complete": True, "compilerRevision": "head", "proofRevision": "head",
+                      "runtime": {"sha256": sha(bytes(182))}, "routes": {}, "artifacts": {}}
+            pins = {}
+            for route in ("llbc", "aeneas"):
+                directory, count, _ = verify_compact_scanner.ROUTES[route]
+                pins[route] = (directory, count, sha(route.encode()))
+                parity = out / ("parity-" + route)
+                parity.mkdir()
+                receipt = {"complete": True, "frontend": route, "publishedFiles": {}}
+                for name in verify.SCANNER_PUBLISHED:
+                    data = bytes(182) if name == "scalar-add.mjs" else route.encode()
+                    (parity / name).write_bytes(data)
+                    receipt["publishedFiles"][name] = sha(data)
+                    if name in ("scanner.mjs", "scanner.d.mts"):
+                        key = name.replace("scanner.", f"scanner-{route}.")
+                        (out / key).write_bytes(data)
+                        report["artifacts"][key] = {"sha256": sha(data)}
+                raw = json.dumps(receipt).encode()
+                (parity / "report.json").write_bytes(raw)
+                report["artifacts"][f"parity-{route}/report.json"] = {"sha256": sha(raw)}
+                report["routes"][route] = {"mutations": list(range(count)), "parity": receipt}
+
+            def stage(revision="head"):
+                (out / "report.json").write_text(json.dumps(report))
+                target = Path(tempfile.mkdtemp(dir=folder))
+                with patch.object(verify_compact_scanner, "ROUTES", pins):
+                    return verify_compact_scanner.stage_browser(out, target, revision, verify.SCANNER_PUBLISHED)
+
+            self.assertEqual(stage(), "browser/scanner-unit-llbc-test.html")
+            with self.assertRaisesRegex(ValueError, "wrong revision"):
+                stage("old")
+            edits = report["routes"]["aeneas"]["mutations"]
+            lost = edits.pop()
+            with self.assertRaisesRegex(ValueError, "mutations"):
+                stage()
+            edits.append(lost)
+            (out / "scanner-llbc.mjs").write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "uncertified"):
+                stage()
+            (out / "scanner-llbc.mjs").write_bytes(b"llbc")
+            (out / "parity-aeneas/scanner.mjs").write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "changed aeneas"):
+                stage()
 
 
 class TimingTests(unittest.TestCase):
@@ -145,7 +198,7 @@ class FocusedTests(unittest.TestCase):
 
     def test_full_gate_keeps_all_integration_checks(self):
         events = []
-        helpers = ["verify_llbc_unsigned", "verify_llbc_u8_switches", "verify_generated_scalars", "verify_scalar_core", "verify_calls", "verify_branching", "verify_signed_float", "verify_bit_ops", "verify_wrapping_checked", "verify_payload_enum", "verify_result_try", "verify_generics", "verify_scanner",
+        helpers = ["verify_llbc_unsigned", "verify_llbc_u8_switches", "verify_generated_scalars", "verify_scalar_core", "verify_calls", "verify_branching", "verify_signed_float", "verify_bit_ops", "verify_wrapping_checked", "verify_payload_enum", "verify_result_try", "verify_generics", "verify_scanner", "verify_compact_scanner",
                    "verify_typed_host", "verify_host_callbacks", "verify_numeric_enum", "verify_try_from_enum",
                    "verify_dom_rust_types", "verify_todo", "verify_records", "verify_explicit_units", "verify_browser", "verify_shared_counter_browser",
                    "verify_shared_todo_browser",
@@ -169,7 +222,8 @@ class FocusedTests(unittest.TestCase):
                                                       aeneas_todo=True))
             llbc_call, aeneas_call = stages["verify_shared_todo_browser"].call_args_list
             fixture = llbc_call.args[2]
-            build_env = run.call_args_list[4].kwargs["env"]
+            [build] = [call for call in run.call_args_list if call.args[0][:2] == ["bash", "tools/build.sh"]]
+            build_env = build.kwargs["env"]
             aeneas_browser = aeneas_call.args[2]
             self.assertEqual(aeneas_call.args[3], "aeneas")
             self.assertEqual(aeneas_browser.parent.parent, root / "target/browser-fixtures/todo-shared-aeneas")
@@ -189,20 +243,35 @@ class FocusedTests(unittest.TestCase):
             self.assertNotEqual(revised_fixture, fixture)
             self.assertTrue(fixture.is_dir())
             self.assertEqual(fixture.parent, root / "target/browser-fixtures/todo-shared-llbc")
-            self.assertEqual(run.call_args_list[4].kwargs["env"]["LLBC_TODO_SHARED_BROWSER_OUTPUT"], str(fixture))
+            self.assertEqual(build_env["LLBC_TODO_SHARED_BROWSER_OUTPUT"], str(fixture))
         self.assertEqual(events, helpers + ["verify_shared_todo_browser", "verify_revised_todo_browser"])
         commands = [call.args[0] for call in run.call_args_list]
         self.assertEqual([c[4] for c in commands[:4]], list(validate.CRATES.values()))
-        self.assertEqual(commands[4][:2], ["bash", "tools/build.sh"])
+        self.assertEqual(commands[6][:2], ["bash", "tools/build.sh"])
+        self.assertEqual([c[-1] for c in commands if c[:2] == ["cargo", "test"] and "--features" in c
+                          and "crates/backend-js/Cargo.toml" in c], ["compact-dispatch", "compact-control"])
         [audit] = [c for c in commands if c[:2] == ["node", "tools/verify_retirement.mjs"]]
         self.assertEqual(str(audit[3]), build_env["LLBC_RETIREMENT_INPUTS"])
+        compact = stages["verify_compact_scanner"]
+        compact.assert_called_once()
+        self.assertEqual(compact.call_args.args[:6], (Path("/bundle"), audit[2] / "scanner.llbc",
+                         audit[3] / "compact", "chrome", False, verify.SCANNER_PUBLISHED))
         self.assertEqual(audit[3].parent, root / "target")
         profiles = stages["verify_explicit_units"]
         profiles.assert_called_once()
         self.assertEqual(profiles.call_args.args[:2], (audit[2], audit[3]))
+        self.assertEqual(profiles.call_args.args[3], Path("/bundle"))
+        self.assertEqual(stages["verify_browser"].call_args.args[3], audit[3])
         [cli] = [c for c in commands if c[:2] == ["bash", "tools/cli_parity/run.sh"]]
         self.assertEqual(cli[2:], [Path("/bundle"), root / "target/emitter", audit[3] / "cli"])
-        self.assertLess(commands.index(audit), commands.index(cli))
+        [views] = [c for c in commands if c[:2] == ["node", "tools/verify_observable_views.mjs"]]
+        self.assertEqual(views[2:], [audit[3] / "comparison", audit[3] / "observations.json"])
+        self.assertLess(commands.index(audit), commands.index(views))
+        self.assertLess(commands.index(views), commands.index(cli))
+        [package] = [c for c in commands if c[:2] == ["bash", "tools/cli_equivalence/verify.sh"]]
+        self.assertEqual(package[2:], [Path("/bundle"), root / "target/cli-package",
+                                       audit[3] / "cli", audit[3] / "compact/replay"])
+        self.assertLess(commands.index(cli), commands.index(package))
         stages["verify_shared_counter_browser"].assert_called_once_with("chrome", False, audit[3])
         self.assertEqual(audit[4:], [root / "target/emitter/debug", root / "node_modules/typescript/bin/tsc"])
         for suffix in ("mjs", "d.mts"):
@@ -222,7 +291,7 @@ class FocusedTests(unittest.TestCase):
             (base / "scanner-unit-llbc.mjs").write_bytes(b"checked")
             (comparison / "scanner.whole.mjs").write_bytes(b"altered")
             with redirect_stdout(io.StringIO()), self.assertRaises(subprocess.CalledProcessError) as error:
-                verify.verify_explicit_units(base, base, os.environ)
+                verify.verify_explicit_units(base, base, os.environ, Path("/bundle"))
             self.assertEqual(error.exception.returncode, 1)
             self.assertEqual(error.exception.cmd, ["cmp", base / "scanner-unit-llbc.mjs",
                                                    comparison / "scanner.whole.mjs"])

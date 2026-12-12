@@ -1,0 +1,233 @@
+# Opt-in production CLI and package comparison
+
+The standalone `llbc-emit-js-shared` accepts the same three positional paths as
+the production emitter. Selecting this executable opts into shared lowering
+and printing. The default executable, its existing `--shared` adapter, and
+its `--canonical-output` mode keep their previous behavior.
+
+## Build and use
+
+Use the pinned native Rust toolchain, locked Cargo caches and Node. Run from
+the repository root with an isolated Cargo target and a new build directory.
+
+```sh
+bash tools/cli_equivalence/build.sh "$TARGET" "$BUILD"
+emit="$BUILD/package/llbc-emit-js-shared"
+mkdir "$DIST"
+"$emit" "$INPUTS/counter.llbc" "$DIST/counter.mjs" bindings.json
+"$emit" "$INPUTS/counter.llbc" "$DIST/counter-core.mjs" core-counter-bindings.json
+"$emit" "$INPUTS/host.llbc" "$DIST/host.mjs" bindings.json \
+  --host-bindings counter-host-bindings.json
+"$emit" "$INPUTS/scanner-host.llbc" "$DIST/scanner.mjs" scanner-bindings.json
+printf '%s\n' '{"imports":{},"host_signatures":{}}' > "$BUILD/no-hosts.json"
+"$emit" "$INPUTS/todo.llbc" "$DIST/todo.mjs" todo-bindings.json \
+  --host-bindings "$BUILD/no-hosts.json" --wire-views --external-views
+dom="$INPUTS/revised/dom-bindings.json"
+"$emit" "$INPUTS/revised/todo-dom.llbc" "$DIST/todo-dom.mjs" "$dom" \
+  --host-bindings "$dom" --wire-views --external-views
+```
+
+The input names above follow the comparison runner. The original DOM app
+uses its own extracted LLBC and reviewed table in `$INPUTS/original`.
+The CLI writes a new sibling `.d.mts` for each `.mjs`. A paired command can
+still place `--with INPUT.llbc OUTPUT.mjs` before host options. All requested
+modules are checked before opening outputs. Ordinary write failures roll back
+new files. A crash can still interrupt multi-file publication.
+
+The build uses one Cargo job and links three configurations of the same
+adapter and locked shared libraries into one native executable. Each build
+reads Cargo artifact messages and records the library hashes and features in
+`package/package.json`. Only the executable is needed at invocation time.
+The command reads one binding snapshot, selects one implementation, and
+propagates its first error. It never runs another emitter.
+
+| Binding request | Selected shared implementation |
+| --- | --- |
+| Neither local flag | Ordinary backend |
+| `readable_locals` only | `compact-dispatch` with descriptive locals |
+| `compact_locals` with either readable setting | `compact-control` including compact dispatch |
+| `checked_add_only` | Check the closed operation subset before emitting with the selected backend |
+| `scalar_core_root` | Independently validate the selected scalar root and emit all selected roots as one shared unit |
+
+The two counter bindings produce identical two-root shared modules. The old
+hybrid printer is absent. Embedded arithmetic replaces the old scalar imports.
+The published `scalar.mjs` and `scalar-add.mjs` sidecars retain their paths
+and exact bytes. The scanner budget includes the add-only sidecar even though
+the frozen scanner has no imports. Host paths and aliases must still match.
+
+Only the exact reviewed contents of the project-wide `bindings.json` at
+`3769bd9c` may span separate single-module invocations. This permits absent
+names on other inputs while preserving errors on present private symbols,
+partial selections and unused user-supplied mappings. No filename selects a
+scope or policy. The map cannot authorize a host. The existing checked static
+text policy and the two reviewed DOM table hashes remain mandatory. External
+views require explicit wire and external flags. Use `--owned-payloads` for a
+snapshot or `--live-payloads` for checked reads of the original payload
+argument. The latter is available only on this packaged executable. Both
+require a single unhosted module and the project table or a custom binding
+with `owned_collections`. Live reads preserve observable accesses between
+validation and use. The compiler rejects a borrowed return, an unbound import,
+or a hosted module without retrying the snapshot codec. The gate runs both
+modes on the same payload source, compares the live pair to the independent
+driver's reviewed bytes and checks cross-argument writes and exceptions.
+
+## Optional text and ordered callbacks
+
+The packaged primitive host path accepts one reviewed policy via
+`--host-bindings emitter/src/optional-text-host.json --checked-options`.
+The caller still supplies the original bindings, including both imports,
+their signatures and `owned_collections`. The independently supplied policy
+must match the checked-in bytes. LLBC resolution checks the actual foreign
+symbols and their types before lowering. Wire, external, paired, callback
+state and add-only modes cannot be combined with this flag. The existing
+scalar boundary and production emitter remain unchanged.
+
+The `checked_rust_options` manifest selects LLBC's optional value rules.
+A discriminant-only consumer of `Option<String>` checks the own text field
+once. An outer `Some` can move an owned `Option<String>` into the result.
+The JS wrapper is new and keeps the opaque host result, even when that inner
+value is null. Text release requires the canonical opaque String declaration,
+the instantiated Option destructor and the checked unwind continuation.
+
+For an initially empty, locally owned `Vec<u32>`, the checker accepts a
+straight-line sequence of two-phase pushes around scalar calls followed by
+a single move into the result. It checks reservation identity and lifetime,
+every unwind release and the vacated final drop. Calls remain in source
+order. A throw leaves earlier host effects visible and stops the sequence.
+The private vector is inaccessible to the host. The count of append sites
+bounds its length.
+
+`optional.mjs` checks both package profiles, identity, Unicode, getter
+order, throwing and reentrant calls, 25 LLBC mutations and 11 host policy
+refusals. `LlbcOptionalEffects.lean` models the owned move, single observation
+and bounded sequence of effectful steps. It assumes the private owner,
+effect-free release and validated host contracts. The correspondence of
+the executable recognizer and the JS backend with that model is open.
+
+## Named callbacks
+
+The packaged command accepts `--host-bindings emitter/NAMED-CALLBACK-HOSTS.json
+--named-callbacks` with the original callback bindings. This authority is
+separate from the option, DOM and static-text policies. It covers a fresh
+state constructor, a handle projection and private named functions with
+checked word increments and an optional event store. The resolver consumes
+the original target, reification, forwarding and cleanup witnesses. Only the
+checked arithmetic uses the scalar Core kernel. Typed Oxc builders implement
+the surrounding callbacks, registration and state accesses.
+
+The [callback audit](callbacks/README.md) runs beside the joined comparison.
+It requires the same executable and the same two public JS and declaration
+pairs, including the reference pairs. It exercises 32-bit and 64-bit inputs
+and a different application with changed registration order. The model
+proofs cover selected schedules. Late invalid word or length observations
+can be refused more strictly than in the reference, and arbitrary callback
+bodies remain outside this route.
+
+## Reproduce the comparison
+
+Use the [joined CLI audit prerequisites](../cli_parity/README.md), Python 3,
+the pinned Rust wasm32 target and local commit
+`3769bd9cf01e5d05ab036a0cef144ded7c1ea92b`. Supply absolute paths with
+new run and proof directories. The Aeneas input below is the independent
+`scanner-aeneas.mjs` from the existing compact scanner gate.
+
+```sh
+bash tools/cli_equivalence/run.sh "$AENEAS_DIR" "$TARGET" "$RUN"
+node tools/cli_equivalence/proof.mjs "$RUN/audit" "$AENEAS_SCANNER" "$PROOF"
+```
+
+The runner builds the reference from a local Git archive and uses
+`build.sh --audit` to include independent comparison binaries. It regenerates
+the LLBC inputs, checked runtimes and native controls. The pinned reference
+is run on the same bytes as each candidate. Both commands run with an empty
+executable search path. The joined strict audit remains a separate gate.
+
+* `strict-audit/report.json` records the original adapter and refusal suite.
+* `audit/report.json` includes paired arguments, hashes, exports, imports,
+  diagnostics, positive gaps, invalid legacy successes and source mismatches.
+  Every emitted pair is also compared byte for byte to the independently
+  invoked shared unit command for that profile. Strict TypeScript checks keys
+  and both assignment directions. Invalid keyword declarations have their
+  exact legacy diagnostics checked and a separate valid renamed contract.
+* `site` stages the counter and revised Todo pages with 18 public CLI and
+  runtime files in `dist`. The five independently generated unit and Aeneas
+  counter files stay with their existing gates. `audit/original/site` holds
+  the separate original Todo page. Both application bundles are verified
+  against real assets. The full gate runs the original counter, original
+  TodoMVC and revised TodoMVC Chromium tests on these packaged files. It
+  checks the packaged scanner JS and declarations against the compact
+  replay, then runs both byte certificates and the negative controls again.
+* The proof runner stages the packaged scanner and the supplied Aeneas bytes.
+  It rechecks the two fixed renderings in Lean, the loop and bounded result
+  claims, raw-byte preflight, stale equalities and the coherent forgery
+  counterexample. It assumes the existing modeled byte views and fuel bounds.
+  It does not prove arbitrary ECMAScript, dynamic getters, CLI authority,
+  packaging, or source extraction. It does not regenerate the Aeneas input.
+
+The loop corpus now compares 400 native observations with both public
+commands using identical LLBC. The production compiler is always built from
+the locked Git archive. Shallow CI fetches the pinned commit separately and
+checks its tree before building.
+
+## Public names in unhosted modules
+
+The packaged CLI can select a function one module below the crate root. It
+requires an unambiguous definition name, Charon's public and exported flags,
+the separate item index, and the original Rust file, span and function text.
+A public module or an explicit same-name re-export in the retained crate
+source must justify that name. The parser reads only the files inside LLBC.
+An alias alone, conditional use, glob, private parent without a re-export,
+or missing or conflicting evidence fails closed. The older adapter, checked
+hosted policies, scalar-root and add-only profiles keep their existing scope.
+
+The five successful JSON profiles use the unchanged ten-root extraction.
+Each runs the original JSON oracle on both emitters. The shared modules
+also run the native Todo histories. Independent Rust visibility fixtures
+and changed LLBC documents exercise rejection with no new files.
+`LlbcPublicRoots.lean` checks uniqueness, visibility and refusal in the
+selection model. Rust parsing, extraction and their agreement with the
+modeled predicates remain assumptions.
+
+## Byte reads in packaged unhosted scalar modules
+
+In the reference an ordinary byte index observes the length again, even
+when the surrounding loop just tested it. For example, if lengths observed
+at entry, the first guard and the first index are 2, 2 and 0, the index
+panics before reading byte 0. The shipped scanner omits this third length
+read and observes byte 0. The packaged compiler uses both local flags and
+a restricted loop prefix to select guard reuse. The existing bounds proof
+still has to establish the receiver and index. Other reads check the index
+at full width against a fresh length. The direct LLBC unit switches
+`--checked-byte-reads` and `--compact-byte-reads` exercise those two policies
+on unhosted scalar units. The default unit command and production compiler
+keep their earlier behavior.
+
+Nine scanner profiles run 4,247 histories each, plus 307 differential
+observations across them. Fourteen additional guard cases run 358
+comparisons including aliases, changing getters and injected exceptions.
+The original guarded bytes and their controls remain separately pinned.
+`IndexedByteRead.lean` checks the local indexing schedule with effectful
+getters and natural lengths. The loop recognizer, JavaScript coercions
+and emitted bytes are outside that model. The Core prefix check uses
+instruction shape and proven aliases. Matching every source-level local
+use and loop transformation in the reference remains an open question.
+
+## Remaining decisions for integration
+
+The production comparison covers 149 invocations including
+repeated profiles and widths. The reference accepts 103. All 101 valid
+successes have shared module and declaration pairs with compatible public
+types in this inventory. The 46 dual refusals are counted separately.
+
+The other two legacy successes have invalid behavior. The reference silently
+drops a missing selection and emits invalid TypeScript for keyword exports.
+The new command rejects the first and emits valid aliases for the second.
+
+Emission counts do not certify source or behavioral equivalence. In 87 of
+the emitted requests arithmetic is embedded where the reference imported a
+runtime. The pinned scanner and generic helper spelling checks still fail on
+shared output. Private-name probes for three numeric enum dispatchers, the
+TryFrom dispatcher and Todo's `select_filters` also differ. All nine
+scanner profiles now agree with the corresponding reference getter probes.
+Keep the original source, browser, proof and mutation gates in place.
+This audit publishes nothing and does not select a new default.
