@@ -143,13 +143,14 @@ nested dispatch and fallback bindings. A further source certificate covers an in
 export is rejected. The LLBC panic gap is tested as a refusal. Negative tests
 alter JSON and a matching source witness, and reject unsupported operations/widths.
 
-The full counter module receives a second exact-byte certificate using the
-existing abstract counter interpreter. `ScalarCounterSyntax.lean` shares the
-fail-closed parser with PR 5; fixed profiles retain reviewed helper bytes, complete
-symbol spellings and reference ASTs. This artifact-specific layer intentionally
-mentions the counter. It checks both exports and their bounds corollary, with
-17 mutations and an independent forged-certificate rejection. PR 5's certificate
-and mutation tests remain in the gate.
+The full Aeneas counter module receives a second exact-byte certificate from
+the general JsCore checker (`JsCoreScalar.lean`, see TRANSLATION-VALIDATION.md):
+the kernel parses the shipped bytes with the shared parser, checks both exports
+against the exported tree, and derives both model theorems and the bounds
+corollary from one soundness proof, with 18 mutations. The LLBC counter still uses
+`ScalarCounterSyntax.lean`, whose fixed profile retains reviewed helper bytes,
+complete symbol spellings and a reference AST. PR 5's certificate and mutation
+tests remain in the gate.
 
 No custom axioms or sorry are introduced. These checks do not prove the Rust
 functional-to-Core adapter, unit validator, value/symbol mapping, Oxc printer, or

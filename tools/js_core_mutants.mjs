@@ -1,0 +1,73 @@
+#!/usr/bin/env node
+// Checks that tools/js_core_fuzz.mjs has teeth: each mutant below plants one
+// semantic bug in proof/JsCore.lean, and the fuzzer must fail on every one.
+//
+// Usage (about a minute per mutant; not part of the regular build):
+//   node tools/js_core_mutants.mjs --scalar dist/scalar.mjs --counter dist/counter.mjs \
+//     --scanner dist/scanner.mjs --scalar-add dist/scalar-add.mjs [--cases 3000]
+// `lean` must be on PATH.
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const app = join(dirname(fileURLToPath(import.meta.url)), '..');
+const args = process.argv.slice(2);
+const option = name => { const i = args.indexOf(`--${name}`); return i < 0 ? undefined : args[i + 1]; };
+
+const MUTANTS = [
+  ['<= behaves as <', '| .le, .num x, .num y => .ok (.bool (decide (x ≤ y)))', '| .le, .num x, .num y => .ok (.bool (decide (x < y)))'],
+  ['!== behaves as ===', '| .strictNe, x, y => .ok (.bool (decide (x ≠ y)))', '| .strictNe, x, y => .ok (.bool (decide (x = y)))'],
+  ['- swaps operands', '| .sub, .num x, .num y => exact (x - y)', '| .sub, .num x, .num y => exact (y - x)'],
+  ['&& evaluates its right operand after false', '| .bool false => return (x, h)', '| .bool false => evalExpr f p path ls h r'],
+  ['continue leaves the loop', '| .cont none => execStmt f p path ls h s', '| .cont none => return (.next, ls, h)'],
+  ['labelled continue stops at the innermost loop',
+    'if label == some l then execStmt f p path ls h s else return (flow, ls, h)', 'execStmt f p path ls h s'],
+  ['labelled break stops at the innermost loop',
+    'if label == some l then return (.next, ls, h) else return (flow, ls, h)', 'return (.next, ls, h)'],
+  ['break escapes a switch', '| .brk none => return (.next, inner.take ls.length, h)', '| .brk none => return (.brk none, inner.take ls.length, h)'],
+  ['an if without else breaks', '| .bool false, none => return (.next, ls, h)', '| .bool false, none => return (.brk none, ls, h)'],
+  ['switch ignores its cases', 'match clauses.findIdx? (fun c => c.1.map Lit.value == some subject) with',
+    'match clauses.findIdx? (fun c => c.1.map Lit.value == some subject && false) with'],
+  ['blocks keep their declarations', 'execList f p path ls h body\n        return (flow, inner.take ls.length, h)',
+    'execList f p path ls h body\n        return (flow, inner, h)'],
+  ['const can be assigned', 'if b.constant then .error .thrown else', 'if false then .error .thrown else'],
+  ['typeof null is "null"', '| .null => "object"', '| .null => "null"'],
+  ['typeof a number is "string"', '| .num _ => "number"', '| .num _ => "string"'],
+  ['Number.isInteger rejects negatives', 'return (.bool (match v with | .num _ => true | _ => false), h)',
+    'return (.bool (match v with | .num n => n ≥ 0 | _ => false), h)'],
+  ['an index past the end reads 0', 'else .ok .undef', 'else .ok (.num 0)'],
+  ['missing arguments are 0', '| p :: ps, [] => ⟨p, false, .undef⟩ :: bindParams ps []', '| p :: ps, [] => ⟨p, false, .num 0⟩ :: bindParams ps []'],
+  ['falling off a function returns null', '| .next => return (.undef, h)', '| .next => return (.null, h)'],
+  ['+= ignores the old value', '| .add, old, v => binary .add old v', '| .add, old, v => binary .add v v'],
+  ['field writes are lost', '| some (.record fields) => .ok (h.set a (.record (setFieldIn fields key value)))', '| some (.record fields) => .ok h'],
+  ['reading a property of undefined returns undefined', '| .undef | .null => .error .thrown', '| .undef | .null => .ok .undef'],
+];
+
+const fuzzArgs = ['--cases', option('cases') ?? '3000', '--seed', '11', '--scalar', option('scalar')];
+for (const name of ['counter', 'scanner', 'scalar-add']) if (option(name)) fuzzArgs.push(`--${name}`, option(name));
+
+let survived = 0;
+const selected = MUTANTS.slice(Number(option('from') ?? 0), Number(option('to') ?? MUTANTS.length));
+for (const [label, before, after] of selected) {
+  const dir = mkdtempSync(join(tmpdir(), 'js-core-mutant-'));
+  try {
+    for (const f of ['JsCore.lean', 'JsCoreParse.lean', 'JsCoreRun.lean']) copyFileSync(join(app, 'proof', f), join(dir, f));
+    const spec = readFileSync(join(dir, 'JsCore.lean'), 'utf8');
+    if (spec.split(before).length !== 2) throw new Error(`mutant "${label}" does not match exactly once`);
+    writeFileSync(join(dir, 'JsCore.lean'), spec.replace(before, after));
+    const env = { ...process.env, LEAN_PATH: dir };
+    for (const f of ['JsCore', 'JsCoreParse']) {
+      const built = spawnSync('lean', [`--root=${dir}`, '-o', join(dir, `${f}.olean`), join(dir, `${f}.lean`)], { env, encoding: 'utf8' });
+      if (built.status !== 0) throw new Error(`mutant "${label}" does not compile:\n${built.stdout}${built.stderr}`);
+    }
+    const run = spawnSync('node', [join(app, 'tools/js_core_fuzz.mjs'), ...fuzzArgs, '--', 'lean', '--run', join(dir, 'JsCoreRun.lean')],
+      { env, encoding: 'utf8', maxBuffer: 1 << 28 });
+    if (run.status === 0) { survived++; console.log(`SURVIVED: ${label}`); } else console.log(`killed: ${label}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+console.log(`${selected.length - survived}/${selected.length} mutants killed`);
+process.exit(survived ? 1 : 0);
