@@ -1065,3 +1065,37 @@ fn ordinal_write_evaluates_rhs_once_and_retains_prior_write_on_throw() {
         "9 2 true\n"
     );
 }
+
+#[test]
+fn signed_number_guard_round_trips_and_preserves_scope() {
+    let mut m = ModuleBuilder::new();
+    let value = m.symbol("value").unwrap();
+    let check = m.symbol("check").unwrap();
+    let body = vec![
+        Stmt::check_i32(&value),
+        Stmt::return_(Expr::binary(
+            Binary::ShiftRight,
+            Expr::local(&value),
+            Expr::i32(31),
+        )),
+    ];
+    let module = m
+        .finish(
+            vec![Stmt::function(&check, vec![value.clone()], body)],
+            vec![("check".into(), check)],
+        )
+        .unwrap();
+    assert_eq!(
+        module.scopes().unresolved,
+        ["Number", "Object", "RangeError"]
+    );
+    assert_eq!(
+        run_module(
+            module.source(),
+            "console.log(m.check(-2147483648), m.check(2147483647))"
+        ),
+        "-1 0\n"
+    );
+    let other = ModuleBuilder::new();
+    assert!(other.finish(vec![Stmt::check_i32(&value)], vec![]).is_err());
+}

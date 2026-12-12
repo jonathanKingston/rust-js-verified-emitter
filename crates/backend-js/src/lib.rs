@@ -12,6 +12,7 @@ mod host_result;
 pub use host_imports::{
     CheckedOwnedRecordImport, CheckedWireImport, CheckedWireTargets, HostImport, WireFieldTarget,
 };
+mod numeric;
 mod record_storage;
 mod text;
 mod unsigned;
@@ -292,7 +293,8 @@ fn scalar_into(
                 | Type::Vector(
                     VectorElement::Bool | VectorElement::UInt(_) | VectorElement::String
                 )
-        ) || matches!(t, Type::Record(id) | Type::OptionalRecord(id) | Type::Vector(VectorElement::Record(id)) if id.0 < records.len())
+        ) || (complete_unit && matches!(t, Type::I32))
+            || matches!(t, Type::Record(id) | Type::OptionalRecord(id) | Type::Vector(VectorElement::Record(id)) if id.0 < records.len())
             || matches!(t, Type::RecordRef {record,..} if copies.is_some() && record.0 < records.len())
             || matches!(t, Type::Enum(id) if id.0 < enums.len())
             || matches!(t, Type::Option(payload) if option_payload(payload, records.len(), enums.len()))
@@ -438,6 +440,8 @@ fn scalar_into(
                     overflow: Overflow::Checked,
                     ..
                 }
+                | Operation::Literal(Value::I32(_))
+                | Operation::Numeric(_)
                 | Operation::Word32 { .. }
                     if complete_unit => {}
                 _ => return Err(LoweringError::UnsupportedOperation(i.result)),
@@ -929,6 +933,16 @@ fn scalar_into(
                 }
                 Operation::Literal(Value::Unit) => Expr::unit(),
                 Operation::Literal(Value::UInt { value, .. }) => unsigned::literal(value)?,
+                Operation::Literal(Value::I32(n)) => Expr::i32(n),
+                Operation::Numeric(op) => numeric::lower(
+                    m,
+                    op,
+                    function
+                        .value_type(BlockId(index), i.result)
+                        .expect("validated numeric result"),
+                    &vars,
+                    &mut body,
+                )?,
                 Operation::Literal(Value::Bool(b)) => Expr::boolean(b),
                 Operation::Literal(Value::Str(ref value)) => Expr::string(value.as_ref()),
                 Operation::Copy(v) | Operation::StringFromStr(v) | Operation::StringAsStr(v) => {
@@ -1423,6 +1437,7 @@ fn lower_unit_with_targets(
         vec![b.clone()],
         vec![Stmt::check_bool(&b)],
     ));
+    let mut check_i32 = None;
     let mut unsigned_guards = BTreeMap::new();
     for export in unit.exports() {
         let function = &unit.functions()[export.function.0];
@@ -1448,7 +1463,7 @@ fn lower_unit_with_targets(
     let accepted = |ty: Type| {
         matches!(
             ty,
-            Type::Unit | Type::Bool | Type::UInt(_) | Type::String | Type::Vector(_)
+            Type::Unit | Type::Bool | Type::UInt(_) | Type::I32 | Type::String | Type::Vector(_)
         ) || matches!(ty,Type::Record(id) if id.0<unit.records().len())
             || matches!(ty,Type::Enum(id) if id.0<unit.enums().len())
             || matches!(ty, Type::Option(payload) if payload != OptionPayload::Str
@@ -1651,6 +1666,13 @@ fn lower_unit_with_targets(
             let guard = match ty {
                 core_ir::Type::UInt(UInt::U32) => &check_u32,
                 core_ir::Type::Bool => &check_bool,
+                Type::I32 => numeric::guard(
+                    &mut m,
+                    &mut decls,
+                    &mut check_i32,
+                    "checkI32",
+                    Stmt::check_i32,
+                )?,
                 core_ir::Type::Vector(_) | core_ir::Type::Enum(_) => {
                     return Err(LoweringError::UnsupportedSignature);
                 }
