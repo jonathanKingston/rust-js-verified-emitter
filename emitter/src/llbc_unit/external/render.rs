@@ -17,6 +17,7 @@ use core_ir as c;
 use std::collections::BTreeMap;
 
 pub(crate) mod aeneas;
+pub(crate) mod revised;
 
 pub(super) struct Witness<'s> {
     pub(super) view: LiveView<'s>,

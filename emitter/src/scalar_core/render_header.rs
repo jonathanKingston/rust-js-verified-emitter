@@ -13,6 +13,7 @@ use frame::*;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) mod checked;
 mod filter;
 mod frame;
 mod lookup;
@@ -113,6 +114,7 @@ struct Context<'a, 's> {
     hosts: &'a Hosts,
     u32_copy: Value,
     bool_copy: Value,
+    consumers: Option<checked::Consumers>,
 }
 
 fn require(condition: bool) -> Result<()> {
@@ -169,6 +171,7 @@ impl<'a, 's> Context<'a, 's> {
             records,
             hosts,
             u32_copy: readonly_host_leaf::copy_u32(source)?,
+            consumers: None,
             bool_copy: readonly_host_leaf::copy_bool(source)?,
         })
     }
@@ -270,7 +273,19 @@ pub(crate) fn check<'s>(
     records: &RecordContext<'s>,
     hosts: &Hosts,
 ) -> Result<Header<'s>> {
-    let cx = Context::new(source, records, hosts)?;
+    check_with_results(source, declaration, view, records, hosts, None)
+}
+
+pub(crate) fn check_with_results<'s>(
+    source: &'s l::Source,
+    declaration: &'s l::Declaration,
+    view: &LiveView<'s>,
+    records: &RecordContext<'s>,
+    hosts: &Hosts,
+    consumers: Option<checked::Consumers>,
+) -> Result<Header<'s>> {
+    let mut cx = Context::new(source, records, hosts)?;
+    cx.consumers = consumers;
     require(
         std::ptr::eq(cx.decl(declaration.def_id)?, declaration)
             && std::ptr::eq(cx.decl(view.declaration().def_id)?, view.declaration()),

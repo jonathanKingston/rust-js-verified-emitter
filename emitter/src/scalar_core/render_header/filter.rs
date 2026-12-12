@@ -121,9 +121,15 @@ fn select_link<'s>(
         let (value, value_text) = frame.literal(steps.next()?, cx.records)?;
         let value = frame.text_loan(steps.next()?, value)?;
         let call = frame.call(steps.next()?, &[move_(handle), move_(key), move_(value)], 3)?;
-        require(&call.out["ty"] == frame.ty(0)?)?;
+        cx.done(&frame, steps, &call, &[2, 1])?;
         frame.end_storage(call.unwind, &[2, 1], &json!("UnwindResume"))?;
-        cx.leaf(&call, cx.hosts.set_attribute, 3, &Output::Unit, element)?;
+        cx.leaf(
+            &call,
+            cx.hosts.set_attribute,
+            3,
+            &cx.effect_output(),
+            element,
+        )?;
         Ok((key_text, value_text))
     };
     let unselected = [pair(&mut no)?, pair(&mut no)?];
