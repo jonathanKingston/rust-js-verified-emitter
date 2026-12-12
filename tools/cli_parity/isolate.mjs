@@ -12,7 +12,7 @@ const rows = read(messages).trim().split('\n').map(JSON.parse);
 assert.deepEqual(rows.at(-1),{reason:'build-finished',success:true});
 const artifacts = rows.filter(r=>r.reason==='compiler-artifact');
 const dependencyPaths = new Set();
-const links = ['llbc_emit_js','core_ir','backend_js','serde','serde_json'];
+const links = ['llbc_emit_js','core_ir','backend_js','serde','serde_json','sha2'];
 const flags = [];
 for (const artifact of artifacts) {
   for (const file of artifact.filenames) dependencyPaths.add(dirname(file));
@@ -36,4 +36,6 @@ success(run('rustc',['--edition=2024','-Dwarnings','tools/cli_parity/isolated.rs
   ...[...dependencyPaths].map(d=>'-Ldependency='+d),...flags,
   '--emit=link,dep-info='+dep,'-o',join(dir,'isolated')]),'standalone adapter build');
 assert.match(read(dep),/shared_cli\.rs/);
+assert.match(read(dep),/shared_profiles\.rs/);
+assert.match(read(dep),/unit_output\.rs/);
 assert.doesNotMatch(read(dep),/\/(main|emitter)\.rs/);
