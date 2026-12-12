@@ -267,6 +267,24 @@ The theorem assumes validated items and the capacity bound. It leaves
 source admission, allocation and JavaScript representation as separate
 obligations.
 
+### Private vectors returned inside a product
+
+The unhosted LLBC route recognizes a private zero-argument producer only
+at the fresh owner of a checked read-only traversal. Each activation
+reserves the same local vector, builds a row from scalar literals and one
+owned string from promoted text, and pushes the row once. The source check
+binds the element and field identities, typed moves, retirement order,
+conditional drops and unwind edges. The vector is moved through a local
+into the result. No input record, host import or wire view participates.
+
+`private_rows.mjs` checks the original private-vector observation fixture
+on host and wasm32, both selections, strict declarations, direct and repeat
+bytes, a changed last item and exact refusals. The existing pinned
+observation test also executes the complete Core unit for both inputs.
+`CoreVectorAppend.lean` proves ordered observation and short-circuit failure
+for a bounded sequence in a list model. Source recognition, cleanup
+metadata, heap behavior and target generation remain separate obligations.
+
 ## Scalar Option arguments and results
 
 For an unhosted program with `owned_collections` and a public

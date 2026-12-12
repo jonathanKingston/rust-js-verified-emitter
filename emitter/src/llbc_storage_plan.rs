@@ -1726,6 +1726,34 @@ fn inspect(
                     return Err("reserved borrow not consumed by immediate call".into());
                 }
                 let destination = place(&call.dest, scope, layouts)?;
+                // A zero-input product producer cannot borrow anything
+                // from this frame. Admit its result only into the fresh
+                // owner of an already witnessed private traversal. Its body,
+                // result type and complete call graph still undergo normal
+                // source checking and the private-vector domain check.
+                let private_owner = pending.is_none()
+                    && references.is_empty()
+                    && d.item_meta.is_local
+                    && !d.item_meta.is_extern
+                    && !d.item_meta.attr_info.public
+                    && d.src == "Normal"
+                    && call.call.args.is_empty()
+                    && scope
+                        .field_types
+                        .context
+                        .filter(|records| {
+                            records
+                                .private_row_producers
+                                .contains_key(&std::ptr::from_ref(&d.body))
+                        })
+                        .and_then(|records| {
+                            records.private_field_observations.get(&plan.declaration)
+                        })
+                        .is_some_and(|witness| {
+                            position < witness.field.traversal
+                                && destination.local == witness.field.owner
+                                && result == Shape::Record(witness.owner_type)
+                        });
                 let string_getter = destination.shape == Shape::String
                     && leaf.is_some_and(|leaf| {
                         leaf.result == crate::scalar_core::readonly_host_leaf::Output::OwnedString
@@ -1747,12 +1775,15 @@ fn inspect(
                         return Err("owned String getter requires a vacant live local".into());
                     }
                 }
-                let owned_result =
-                    ((text_only || readonly_host || fresh_producer || readonly_product)
-                        && matches!(destination.shape, Shape::Record(_)))
-                        || ((readonly_host || optional_call)
-                            && matches!(destination.shape, Shape::OptionalRecord(_)))
-                        || string_getter;
+                let owned_result = ((text_only
+                    || readonly_host
+                    || fresh_producer
+                    || readonly_product
+                    || private_owner)
+                    && matches!(destination.shape, Shape::Record(_)))
+                    || ((readonly_host || optional_call)
+                        && matches!(destination.shape, Shape::OptionalRecord(_)))
+                    || string_getter;
                 if destination.dereference
                     || !destination.fields.is_empty()
                     || !(matches!(destination.shape, Shape::U32 | Shape::Bool | Shape::Unit)
@@ -1799,7 +1830,7 @@ fn inspect(
                 // unit still discovers and validates their source bodies.
                 if text_only || enum_only {
                     plan.value_calls.insert(id);
-                } else if !readonly_host {
+                } else if !readonly_host && !private_owner {
                     plan.callees.insert(id);
                 }
             }

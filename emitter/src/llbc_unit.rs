@@ -692,6 +692,31 @@ fn lower_selected<'source>(
         }) {
             continue;
         }
+        if mode == InputMode::Primitive
+            && hosts.is_empty()
+            && let Some(witness) =
+                private_vector_domain::discover(source, declaration, &body, &records)?
+            && let Some(target) = private_vector_domain::producer(&body, &witness)
+            && let Some(d) = declarations.get(&target)
+            && d.item_meta.is_local
+            && !d.item_meta.is_extern
+            && !d.item_meta.attr_info.public
+            && d.src == "Normal"
+        {
+            let shape = (
+                witness.owner_type,
+                witness.field.field,
+                witness.consumer.element,
+            );
+            if records
+                .private_row_producers
+                .insert(std::ptr::from_ref(&d.body), shape)
+                .is_some_and(|other| other != shape)
+            {
+                return Err("ambiguous private vector producer".into());
+            }
+            records.private_field_observations.insert(id, witness);
+        }
         if calls_wire_producer(&body.body, &wire_producers) {
             let Some(offset) = crate::llbc_storage_plan::split::start(&body, &local_records)?
             else {
