@@ -11,7 +11,7 @@ This candidate still exceeds the 2,048 raw byte limit.
 
 The same LLBC produced the Aeneas `MarkdownModel.scan` used by the
 [original proof](TRANSLATION-VALIDATION.md#scanner-javascript-translation-validation).
-The original `ValidateScannerMain.lean` accepts the shipped scanner and
+The original `ValidateScannerMain.lean` (since replaced by the JsCore executor) accepted the shipped scanner and
 rejects the standalone unit before writing a certificate. The very first
 line differs from `ScannerJs.preamble`. The new module has local helpers
 and a dispatch loop with incoming arrays instead of the imported add helper

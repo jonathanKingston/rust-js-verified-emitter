@@ -45,6 +45,11 @@ repeatable verification recipe, not a hermetic or bit-reproducible OS image.
   requires 16, 13, 14 and 13 mutations respectively to be refused. The last
   group runs serially. It distinguishes parser, computation and stale-byte
   failures and treats resource limits as errors.
+- The scanner (`scanner.mjs` with `scalar-add.mjs`) goes through the same
+  executor: `proof/ScannerCheck.lean` proves its loop tree implements the Aeneas
+  scanner model, the kernel checks that the executor computes that tree from
+  the bytes, and `tools/test_counter_validation.py scanner` requires 23
+  mutations to be refused.
 - The pinned `rustfmt` and Clippy check the counter crate, emitter, both browser
   crates, the isolated Oxc/Core IR/JS backend crates, and the standalone host and
   scanner. Clippy treats warnings as errors

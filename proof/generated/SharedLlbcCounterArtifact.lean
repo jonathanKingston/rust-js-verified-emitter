@@ -209,12 +209,12 @@ theorem update_mut_implements_model (count : U32) (increment : Bool) :
 
 /-- Any other arguments (wrong types, out of range, missing) are refused with a thrown error. -/
 theorem update_rejects (inputs : List Input)
-    (bad : allOk (pad 2 (allocateAll [] inputs).1) [.u32, .bool] = false) :
+    (bad : allOk (allocateAll [] inputs).2 (pad 2 (allocateAll [] inputs).1) [.u32, .bool] = false) :
     ∃ fuel, callExport fuel program "counter-shared-llbc.mjs" "update" inputs = .error .thrown :=
   rejects update_computes inputs bad
 
 theorem update_mut_rejects (inputs : List Input)
-    (bad : allOk (pad 2 (allocateAll [] inputs).1) [.u32, .bool] = false) :
+    (bad : allOk (allocateAll [] inputs).2 (pad 2 (allocateAll [] inputs).1) [.u32, .bool] = false) :
     ∃ fuel, callExport fuel program "counter-shared-llbc.mjs" "update_mut" inputs = .error .thrown :=
   rejects update_mut_computes inputs bad
 

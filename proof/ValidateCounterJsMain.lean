@@ -33,11 +33,11 @@ def certificateBody (entry : String) : String :=
   "  update_mut_implements update_mut_computes count increment\n\n" ++
   "/-- Any other arguments (wrong types, out of range, missing) are refused with a thrown error. -/\n" ++
   "theorem update_rejects (inputs : List Input)\n" ++
-  "    (bad : allOk (pad 2 (allocateAll [] inputs).1) [.u32, .bool] = false) :\n" ++
+  "    (bad : allOk (allocateAll [] inputs).2 (pad 2 (allocateAll [] inputs).1) [.u32, .bool] = false) :\n" ++
   s!"    ∃ fuel, callExport fuel program {e} \"update\" inputs = .error .thrown :=\n" ++
   "  rejects update_computes inputs bad\n\n" ++
   "theorem update_mut_rejects (inputs : List Input)\n" ++
-  "    (bad : allOk (pad 2 (allocateAll [] inputs).1) [.u32, .bool] = false) :\n" ++
+  "    (bad : allOk (allocateAll [] inputs).2 (pad 2 (allocateAll [] inputs).1) [.u32, .bool] = false) :\n" ++
   s!"    ∃ fuel, callExport fuel program {e} \"update_mut\" inputs = .error .thrown :=\n" ++
   "  rejects update_mut_computes inputs bad\n\n" ++
   "/-- The bound proved of the model, for the shipped bytes. -/\n" ++
