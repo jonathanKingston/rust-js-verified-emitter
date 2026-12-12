@@ -1,4 +1,6 @@
 //! Closed LLBC dependency discovery; the legacy single-function CLI stays separate.
+#[cfg(test)]
+mod aeneas_callbacks;
 pub(crate) mod aeneas_change_apply;
 #[cfg(test)]
 mod aeneas_ordered;
