@@ -1,0 +1,75 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { checkAnswer, checkComparison, checkLean } from './js_core_mutant_evidence.mjs';
+
+const answer = n => ({ value: { t: 'num', v: n } });
+const completed = (status, stdout = '') => ({ status, stdout, stderr: '', signal: null });
+const comparison = (edit = () => {}, status = 1) => {
+  const report = {
+    seed: 11, rejected: 51,
+    tally: { dense: { 'agree-value': 7 }, shipped: { 'agree-throw': 400 },
+      generated: { 'agree-value': 2979, stuck: 20, mismatch: 1 } },
+    first: { batch: 'generated', index: 12, spec: answer(3), node: answer(4) },
+  };
+  edit(report);
+  return completed(status, JSON.stringify(report));
+};
+const read = run => checkComparison(run, 3000, 400);
+
+test('completed value and throw discrepancies carry a concrete witness', () => {
+  assert.equal(read(comparison()).mismatches, 1);
+  assert.equal(read(comparison(r => { r.first.node = { throw: true }; })).mismatches, 1);
+});
+
+test('agreement, stuck and fuel alone cannot detect a semantic mutation', () => {
+  for (const [verdict, status] of [['agree-value', 0], ['stuck', 1], ['fuel', 1]]) {
+    const row = read(comparison(r => {
+      r.first = null;
+      r.tally.generated = { [verdict]: 3000 };
+    }, status));
+    assert.equal(row.mismatches, 0);
+    assert.equal(row.inconclusive, status !== 0);
+  }
+});
+
+test('compiler and evaluator failures must stop the run', () => {
+  checkLean(completed(0), 'compile');
+  for (const bad of [
+    completed(1, 'error: type mismatch'), completed(137), completed(0, 'JsCore.lean:1:2: error: type mismatch'),
+    { ...completed(0), error: new Error('spawn ENOENT') },
+    { ...completed(0), signal: 'SIGINT' },
+    { ...completed(0), stderr: 'uncaught exception' },
+    completed(0, 'stack overflow'), completed(0, 'maximum number of heartbeats'),
+    completed(0, 'excessive memory consumption'),
+  ]) assert.throws(() => checkLean(bad, 'compile'));
+});
+
+test('exit alone, spawn errors, signals or resource failures invalidate a mismatch', () => {
+  for (const bad of [
+    completed(1), completed(1, '1 failure(s): generated mismatch'),
+    { ...comparison(), status: 0 }, { ...comparison(), status: 125 },
+    { ...comparison(), status: null, signal: 'SIGKILL' },
+    { ...comparison(), signal: 'SIGABRT' },
+    { ...comparison(), error: new Error('ETIMEDOUT') },
+    { ...comparison(), stderr: 'out of memory' },
+    { ...comparison(), stdout: comparison().stdout + '\nstack overflow' },
+  ]) assert.throws(() => read(bad));
+});
+
+test('incomplete, malformed, identical and non-semantic witnesses cannot be counted', () => {
+  for (const edit of [
+    r => { r.seed = 1; }, r => { r.rejected--; }, r => { delete r.tally.dense; },
+    r => { r.tally.shipped['agree-throw']--; }, r => { r.tally.generated.stuck++; },
+    r => { r.tally.generated.reject = 1; }, r => { r.tally.generated.mismatch = -1; },
+    r => { r.first = null; }, r => { r.first.batch = 'dense'; }, r => { r.first.index = 3000; },
+    r => { r.first.spec = r.first.node; }, r => { r.first.node = { load: 'failed' }; },
+    r => { r.first.spec = { fault: 'fuel' }; }, r => { r.first.spec = { fault: 'stuck' }; },
+    r => { r.first.spec = { reject: true }; }, r => { r.first.spec = { value: {} }; },
+  ]) assert.throws(() => read(comparison(edit)));
+});
+
+test('a runner diagnostic or unrecognised fault must never become a comparison', () => {
+  for (const row of [{ error: 'failed to parse' }, { fault: 'mismatch' }, {}, { throw: false },
+    { value: { t: 'record', v: [['a', { t: 'num', v: 'wrong' }]] } },
+    { value: { t: 'num', v: 1 }, fault: 'stuck' }]) assert.throws(() => checkAnswer(row));
+});

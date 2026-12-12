@@ -7,6 +7,7 @@
 //     --scanner dist/scanner.mjs --scalar-add dist/scalar-add.mjs [--cases 3000]
 // `lean` must be on PATH.
 import { spawnSync } from 'node:child_process';
+import { checkComparison, checkLean } from './js_core_mutant_evidence.mjs';
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -45,29 +46,43 @@ const MUTANTS = [
   ['reading a property of undefined returns undefined', '| .undef | .null => .error .thrown', '| .undef | .null => .ok .undef'],
 ];
 
-const fuzzArgs = ['--cases', option('cases') ?? '3000', '--seed', '11', '--scalar', option('scalar')];
+const cases = Number(option('cases') ?? 3000);
+if (!Number.isSafeInteger(cases) || cases < 1) throw new Error('positive --cases required');
+const shipped = 200 * ['counter', 'scanner'].filter(name => option(name)).length;
+const flags = ['-j1', '-DElab.async=false', '-DwarningAsError=true'];
+const fuzzArgs = ['--cases', String(cases), '--seed', '11', '--scalar', option('scalar'), '--mutation-report', '1'];
 for (const name of ['counter', 'scanner', 'scalar-add']) if (option(name)) fuzzArgs.push(`--${name}`, option(name));
 
-let survived = 0;
+let killed = 0;
 const selected = MUTANTS.slice(Number(option('from') ?? 0), Number(option('to') ?? MUTANTS.length));
-for (const [label, before, after] of selected) {
+if (!selected.length) throw new Error('no mutants selected');
+for (const [label, before, after] of [['control'], ...selected]) {
   const dir = mkdtempSync(join(tmpdir(), 'js-core-mutant-'));
   try {
     for (const f of ['JsCore.lean', 'JsCoreParse.lean', 'JsCoreRun.lean']) copyFileSync(join(app, 'proof', f), join(dir, f));
     const spec = readFileSync(join(dir, 'JsCore.lean'), 'utf8');
-    if (spec.split(before).length !== 2) throw new Error(`mutant "${label}" does not match exactly once`);
-    writeFileSync(join(dir, 'JsCore.lean'), spec.replace(before, after));
+    if (before) {
+      if (spec.split(before).length !== 2) throw new Error(`mutant "${label}" does not match exactly once`);
+      writeFileSync(join(dir, 'JsCore.lean'), spec.replace(before, after));
+    }
     const env = { ...process.env, LEAN_PATH: dir };
     for (const f of ['JsCore', 'JsCoreParse']) {
-      const built = spawnSync('lean', [`--root=${dir}`, '-o', join(dir, `${f}.olean`), join(dir, `${f}.lean`)], { env, encoding: 'utf8' });
-      if (built.status !== 0) throw new Error(`mutant "${label}" does not compile:\n${built.stdout}${built.stderr}`);
+      // Planted jumps can leave the original label unused. Keep the original
+      // compiler warning policy for the mutated file only, with every error fatal.
+      const compile = before && f === 'JsCore' ? ['-j1', '-DElab.async=false'] : flags;
+      const built = spawnSync('lean', [...compile, `--root=${dir}`, '-o', join(dir, `${f}.olean`), join(dir, `${f}.lean`)], { env, encoding: 'utf8' });
+      checkLean(built, `${label} compile ${f}: ${built.stdout ?? ''}${built.stderr ?? ''}`);
     }
-    const run = spawnSync('node', [join(app, 'tools/js_core_fuzz.mjs'), ...fuzzArgs, '--', 'lean', '--run', join(dir, 'JsCoreRun.lean')],
+    const run = spawnSync(process.execPath, [join(app, 'tools/js_core_fuzz.mjs'), ...fuzzArgs, '--', 'lean', ...flags, '--run', join(dir, 'JsCoreRun.lean')],
       { env, encoding: 'utf8', maxBuffer: 1 << 28 });
-    if (run.status === 0) { survived++; console.log(`SURVIVED: ${label}`); } else console.log(`killed: ${label}`);
+    const result = checkComparison(run, cases, shipped);
+    if (!before && run.status !== 0) throw new Error('unmutated control failed: ' + run.stdout);
+    if (result.mismatches) killed++;
+    const outcome = !before ? 'control' : result.mismatches ? 'killed' : result.inconclusive ? 'inconclusive' : 'survived';
+    console.log(JSON.stringify({ label, outcome, ...result }));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
-console.log(`${selected.length - survived}/${selected.length} mutants killed`);
-process.exit(survived ? 1 : 0);
+console.log(`${killed}/${selected.length} mutants killed`);
+process.exitCode = killed === selected.length ? 0 : 1;
