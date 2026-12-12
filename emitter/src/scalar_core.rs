@@ -32,6 +32,10 @@ use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, String>;
 type Env = BTreeMap<l::Id, (c::ValueId, c::Type)>;
 
+pub(crate) fn validate_storage_switch(switch: &l::Switch, ty: c::Type) -> Result<()> {
+    switch_plan::validate(switch, ty).map(|_| ())
+}
+
 pub(crate) fn validate_bool_switch(switch: &l::Switch) -> Result<()> {
     switch_plan::validate(switch, c::Type::Bool).map(|_| ())
 }

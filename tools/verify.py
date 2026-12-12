@@ -392,6 +392,8 @@ def verify_branching(bundle, rust_env, temp):
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
          "tools/branching_native.rs", "-o", native], env=rust_env)
     run(["node", "tools/branching.mjs", native, output])
+    run(["node", "tools/verify_shared_branching.mjs", ROOT / "target/emitter/debug",
+         temp / "branching.llbc", native, output, temp / "shared-branching"])
 
 
 SCANNER_PUBLISHED = ("scanner.mjs", "scanner.d.mts", "expected.json", "scanner-cases.mjs", "scanner-types.mts", "legacy-scalar.mjs", "legacy.mjs", "scalar.mjs", "scalar-add.mjs")

@@ -38,8 +38,7 @@
     "emit": ["$module", "pick_u32", "pick_bool", "pick_i32", "square_total", "rect_total", "mixed", "scores", "sides_total", "repeated", "chosen_total", "swapped_left", "swapped_flag", "make_pair", "tiles"]
   },
   "branching": {
-    "storage plan requires u32/bool/unit or flat records": ["$module", "classify"],
-    "emit": ["equal_u32", "different_u32", "equal_bool", "different_bool", "both", "either"]
+    "emit": ["$module", "classify", "equal_u32", "different_u32", "equal_bool", "different_bool", "both", "either"]
   },
   "byte_index": {
     "emit": ["$module", "read_byte"]

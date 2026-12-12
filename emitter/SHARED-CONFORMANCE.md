@@ -15,7 +15,7 @@ group with its semantic checks. A successful import alone establishes no
 behavioral equivalence. The full gate saves hashes and diagnostics in
 `target/retirement-*/report.json`.
 
-The current selections yield 113 of 148 individual interfaces and 12 of 18
+The current selections yield 114 of 148 individual interfaces and 13 of 18
 whole modules. These counts measure emission and declaration compatibility.
 The standalone live Todo checks use separate external authority and stay out
 of the ordinary root count.
@@ -41,6 +41,10 @@ of the ordinary root count.
   Option values. A separate sentinel consumer distinguishes zero from absence.
   The [arithmetic models](../proof/LlbcMethods.lean) do not verify the printer
   or the identity of Charon's standard library declarations.
+* [Private record branches](../tools/verify_shared_branching.mjs) exercise
+  the effectful match subject, returning and panicking arms, and short-circuit
+  calls. The [join model](../proof/PrivateScalarExits.lean) intersects only
+  paths that continue. It assumes the storage and loan checks succeed.
 * [Generic calls](../tools/verify_shared_generics.mjs) cover twelve exports
   together, including bounded specialization, local trait dispatch and private
   immutable receivers. The [source equations](../proof/SharedGenerics.lean)

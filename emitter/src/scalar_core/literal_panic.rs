@@ -3,13 +3,14 @@ use super::{RecordContext, Result, l, local_place_occurrences, promoted_str};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Targets {
+    text: l::Id,
     constructor: l::Id,
     panic: l::Id,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub(crate) struct Plan(BTreeMap<l::Id, Targets>);
 
 fn target(call: &l::Call) -> &l::FunctionRef {
@@ -304,6 +305,7 @@ impl Witness<'_, '_> {
         Ok((
             *args_live,
             Targets {
+                text: *text_live,
                 constructor: constructor.def_id,
                 panic: panic_target.def_id,
             },
@@ -384,6 +386,10 @@ impl Plan {
             );
         }
         Ok(plan)
+    }
+
+    pub(crate) fn text_local(&self, local: l::Id) -> bool {
+        self.0.values().any(|targets| targets.text == local)
     }
 
     pub(crate) fn erased_local(&self, local: l::Id) -> bool {

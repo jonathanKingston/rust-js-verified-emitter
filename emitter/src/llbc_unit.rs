@@ -578,6 +578,7 @@ fn lower_selected<'source>(
                 if adt.builtin.is_none() && local_records.contains(&adt.id)))
     };
     let mut storage_roots = Vec::new();
+    let mut scalar_roots = BTreeSet::new();
     let mut checked_lookup = false;
     let mut mixed = BTreeMap::new();
     for &id in &order {
@@ -591,6 +592,17 @@ fn lower_selected<'source>(
         else {
             continue;
         };
+        // A scalar-only sibling may call a private scalar helper. Its
+        // closed call graph belongs to the unit, not the single-body storage
+        // preflight. Keep all non-scalar roots and every storage dependency.
+        if body.locals.locals.iter().all(|local| {
+            matches!(
+                ty(local.ty.get()),
+                Ok(c::Type::Bool | c::Type::UInt(c::UInt::U32) | c::Type::Unit)
+            )
+        }) {
+            scalar_roots.insert(id);
+        }
         if !body.locals.locals.iter().any(|local| {
             record_reference(local.ty.get())
                 && !records.fresh_host_records.get(&id).is_some_and(|sites| {
@@ -630,7 +642,12 @@ fn lower_selected<'source>(
                     &private_dependencies,
                 )?
             } else {
-                crate::llbc_storage_plan::analyze_for_lowering(source, planner_roots)?
+                let planned: Vec<_> = planner_roots
+                    .iter()
+                    .copied()
+                    .filter(|id| !scalar_roots.contains(id))
+                    .collect();
+                crate::llbc_storage_plan::analyze_for_lowering(source, &planned, &records)?
             }
         } else {
             crate::llbc_storage_plan::analyze_for_lowering_with_suffixes(
