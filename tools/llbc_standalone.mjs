@@ -4,11 +4,11 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const [compiler, input, reference, native, tsc] = process.argv.slice(2);
-assert(tsc, "usage: node tools/llbc_standalone.mjs EMITTER LLBC LEGACY_MJS NATIVE TSC");
+const [compiler, input, legacyPath, native, tsc, pinned] = process.argv.slice(2);
+assert(tsc, "usage: node tools/llbc_standalone.mjs EMITTER LLBC LEGACY_MJS NATIVE TSC [--saved]");
 const dir = mkdtempSync(join(tmpdir(), "llbc-standalone-"));
 const file = name => join(dir, name);
 function json(name, value) {
@@ -19,6 +19,7 @@ function json(name, value) {
 const policy = json("empty.json", { imports: {}, host_signatures: {} });
 const external = ["--host-bindings", policy, "--wire-views", "--external-views"];
 const source = readFileSync(input);
+const reference = resolve(legacyPath);
 const legacy = await import(pathToFileURL(reference));
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 let refusals = 0;
@@ -42,12 +43,46 @@ function emit(label, roots, { flags = external, llbc = input, refusal, names = r
   return { js, types };
 }
 
-const roots = ["new_model", "dispatch", "edit", "set_all", "clear_completed", "view", "snapshot", "restore"];
-emit("ordinary", roots, { flags: [], refusal: "storage plan refuses public or returned references" });
-const candidate = emit("live", roots);
-const repeated = emit("repeat", roots);
-for (const part of ["js", "types"])
-  assert.deepEqual(readFileSync(candidate[part]), readFileSync(repeated[part]));
+const model = ["new_model", "dispatch", "edit", "set_all", "clear_completed", "view", "snapshot", "restore"];
+const hasJson = JSON.parse(source).translated.fun_decls.some(fn =>
+  fn?.item_meta.is_local && fn.item_meta.attr_info.public && fn.item_meta.name.at(-1)?.Ident?.[0] === "encode");
+const roots = hasJson ? [...model, "encode", "decode"] : model;
+assert.deepEqual(Object.keys(legacy).sort(), [...roots].sort());
+emit("ordinary", model, { flags: [], refusal: "storage plan refuses public or returned references" });
+if (hasJson) emit("ordinary-json", roots, { flags: [], refusal: "unsupported storage-plan builtin" });
+
+function checkBytes(label, names, expected) {
+  const output = emit(label, names), repeat = emit(label + "-repeat", names);
+  const bytes = ["js", "types"].map(part => {
+    const data = readFileSync(output[part]);
+    assert.deepEqual(data, readFileSync(repeat[part]));
+    return sha(data);
+  });
+  if (pinned) assert.deepEqual(bytes, expected, label + " changed bytes");
+  return output;
+}
+if (pinned) {
+  assert.equal(pinned, "--saved");
+  assert.equal(sha(readFileSync("src/todo.rs")),
+    "2d19979a4006aa0f070fd0b2521515ab1b3c6706b1bb365819f5a4d7123752ab");
+  if (hasJson) {
+    assert.equal(sha(readFileSync("tools/todo_json_fixture.rs")),
+      "8f32f5c5a399f237d3d126127d067909a36f462ff7f147218ba3370f140ad8fa");
+    assert.equal(sha(readFileSync("browser-rust/todomvc/src/json.rs")),
+      "cbfb2a8be02c762c45e1992a5f6b2479c7233d922508f6648a128ba55434beab");
+  }
+  assert.equal(sha(source), hasJson
+    ? "29203111a4ea95c2b7cf5242d2e592fde92f92b9faf00208294813440f2688ab"
+    : "a83d49685bd20ddb567337e292b2cfb7463cef5b099d83d4f4536c9e203b173f");
+}
+const eight = checkBytes(hasJson ? "model" : "live", model, [
+  "0d9beb5e7fc94068e0795479476e6e2bd29454937d481ae4cfe7542eed9ee02c",
+  "32b9db5a1f78a42b07319dde89d234d07cd93c22d20d3b9e971aa53382626246",
+]);
+const candidate = hasJson ? checkBytes("live", roots, [
+  "d273630e80c5337e32a8fd721520e2bdd2618ac0ec482ced3649c0126c63b429",
+  "0c1bc4daeb3d6a3cfea568f181108f709b83e36cfacbaa94237b300c25179446",
+]) : eight;
 const api = await import(pathToFileURL(candidate.js));
 assert.deepEqual(Object.keys(api).sort(), [...roots].sort());
 const single = await import(pathToFileURL(emit("renamed", ["edit"], { names: ["replace"] }).js));
@@ -61,6 +96,10 @@ for (const root of roots) {
 consumer.push('import { edit, new_model } from "./live.mjs";',
   '// @ts-expect-error numeric text', 'edit(new_model(), 1, 42);',
   '// @ts-expect-error boxed input', 'edit(new_model(), 1, new String("x"));');
+if (hasJson) consumer.push('import { encode, decode } from "./live.mjs";',
+  '// @ts-expect-error boxed text', 'decode(new String("x"));',
+  '// @ts-expect-error wrong row shape', 'encode(new_model());',
+  '// @ts-expect-error nullable result', 'decode("").value;');
 writeFileSync(file("consumer.mts"), consumer.join("\n"));
 execFileSync(tsc, ["--strict", "--noEmit", "--target", "ES2022", "--module", "NodeNext",
   file("consumer.mts")], { stdio: "inherit" });
@@ -115,7 +154,7 @@ for (const root of ["view", "snapshot"]) {
   } }), TypeError);
 }
 
-function replayRestore(restore, mode) {
+function replayRestore(restore, mode, writer = false) {
   const trace = [], fault = {};
   let captures = 0, result, error;
   const watch = value => new Proxy(value, { get(object, key) {
@@ -134,7 +173,7 @@ function replayRestore(restore, mode) {
   else if (mode === "short") assert.equal(error?.message, "Rust panic");
   else assert.equal(error, undefined);
   first.title = "changed";
-  if (mode === "ok") assert.equal(result.tasks[0].title, "🦀");
+  if (mode === "ok" && !writer) assert.equal(result.tasks[0].title, "🦀");
   return { result, trace };
 }
 for (const mode of ["ok", "old", "duplicate", "short", "late"])
@@ -142,6 +181,82 @@ for (const mode of ["ok", "old", "duplicate", "short", "late"])
 
 for (const program of ["tools/todo.mjs", "tools/todo_sequences.mjs"])
   execFileSync(process.execPath, [program, native, candidate.js], { stdio: "inherit" });
+
+// At entry each u32 bound is a separate read. Never rely on the first
+// typeof/integer result to compare an object returned by a later getter.
+const noCoercion = {
+  valueOf() { assert.fail("coercion"); },
+  toString() { assert.fail("coercion"); },
+};
+for (const root of ["edit", "dispatch", "snapshot", "view", "restore", ...(hasJson ? ["encode"] : [])]) {
+  for (const badRead of [1, 2, 3]) {
+    let reads = 0;
+    const input = { version: 1, tasks: [], filter: 0,
+      get next_id() { return ++reads === badRead ? noCoercion : 2; } };
+    assert.throws(() => api[root](input), { name: "TypeError", message: "Invalid Rust value" });
+    assert.equal(reads, badRead);
+  }
+}
+// A checked entry does not certify a different vector observed later.
+for (const read of hasJson ? [api.restore, api.encode] : [api.restore]) {
+  for (const field of ["next_id", "id", "completed", "title", "tasks"]) {
+    let captures = 0, next = 0;
+    const row = { id: 1, title: "x", completed: true, [field]: noCoercion };
+    const input = { version: 1,
+      get next_id() { return ++next === 4 && field === "next_id" ? noCoercion : 2; },
+      get tasks() { return captures++ === 0 ? [] : field === "tasks" ? noCoercion : [row]; } };
+    assert.throws(() => read(input), field === "id" || field === "next_id" ? RangeError : TypeError);
+  }
+}
+
+// Integrated storage histories always go through the ten public exports.
+// Duplicate rows, U+0000, escaped newlines and astral scalars must survive
+// byte-for-byte encoding. Restore revalidates order and metadata separately.
+if (hasJson) {
+  execFileSync(process.execPath, ["tools/todo_json.mjs", candidate.js], { stdio: "inherit" });
+  const invalid = { name: "TypeError", message: "Invalid Rust value" };
+  const trap = { valueOf() { assert.fail("coercion"); }, toString() { assert.fail("coercion"); } };
+  for (const impl of [api, legacy]) {
+    for (const value of [null, "\udc00", "\ud800", 1, new String("{}"), trap])
+      assert.throws(() => impl.decode(value), invalid);
+    const row = { id: 1, completed: false, title: "a" };
+    for (const value of [[], null, { version: 1, next_id: 1, tasks: Array(2) },
+      { version: trap, next_id: 2, tasks: [] },
+      ...[{ title: "\ud800" }, { title: trap }, { id: -1 }, { completed: 1 }]
+        .map(bad => ({ version: 1, next_id: 2, tasks: [{ ...row, ...bad }] }))]) {
+      assert.throws(() => impl.encode(value), invalid);
+      assert.throws(() => impl.restore(value), invalid);
+    }
+  }
+  for (const mode of ["ok", "old", "duplicate", "short", "late"])
+    assert.deepEqual(replayRestore(api.encode, mode, true), replayRestore(legacy.encode, mode, true));
+  let state = api.new_model();
+  for (const value of ["🦀", "a\0b", " \u0085c\u2028d ", "e\u0301", "x\n\"\\y", "界".repeat(201)]) {
+    api.dispatch(state, 0, 0, value);
+    api.dispatch(state, 1, 1, "");
+    const saved = api.snapshot(state), text = api.encode(saved);
+    assert.equal(text, JSON.stringify(saved));
+    assert.equal(text, legacy.encode(saved));
+    for (let i = 0; i < text.length; i++) {
+      const prefix = text.slice(0, i);
+      if (!/[\ud800-\udbff]$/.test(prefix)) assert.equal(api.decode(prefix), null);
+    }
+    const first = api.decode(text), second = api.decode(text);
+    assert.deepEqual(first, legacy.decode(text));
+    state = api.restore(first.value);
+    assert.deepEqual(state, legacy.restore(saved));
+    first.value.tasks[0].title = "changed";
+    assert.deepEqual(second.value, saved);
+    api.edit(state, 1, value);
+    assert.deepEqual(api.decode(text), second);
+  }
+  const duplicate = { id: 1, completed: false, title: "x" };
+  const bad = { version: 1, next_id: 3, tasks: [duplicate, duplicate] };
+  const read = api.decode(api.encode(bad)).value;
+  assert.deepEqual(read, bad);
+  assert.notEqual(read.tasks[0], read.tasks[1]);
+  assert.deepEqual(api.restore(read), api.new_model());
+}
 
 function actionTrace(dispatch, mode) {
   let next = 1, reads = 0, captures = 0, flag = false, selected = 0;
@@ -273,6 +388,15 @@ for (const replace of edit) {
 
 for (const flags of [[], external.slice(0, -1)])
   emit("unprivileged" + flags.length, ["edit"], { flags, refusal: "unsupported storage-plan builtin" });
+const imported = json("imported.json", {
+  imports: { other: ["./other.mjs", "other"] }, host_signatures: { other: [[], "unit"] },
+});
+for (const root of roots.filter(name => !["new_model", "set_all", "clear_completed"].includes(name))) {
+  emit("imported-" + root, [root], {
+    flags: ["--host-bindings", imported, "--wire-views", "--external-views"],
+    refusal: "conditional vector update requires an empty host table without policies",
+  });
+}
 const flow = "editing requires its original closed call, branch and store schedule";
 for (const [label, mutate, refusal] of [
   ["equality", loop => { loop[34].Assign[1].BinaryOp[0] = "Ne"; }, flow],
@@ -305,6 +429,32 @@ for (const [label, mutate, refusal] of [
   const steps = kinds(d.body.Structured.body);
   mutate(steps, steps[10].Switch.branches.map(kinds));
   emit(label, roots, { llbc: json(label + ".llbc", doc), refusal });
+}
+function refuseSource(label, name, mutate, refusal) {
+  const doc = JSON.parse(source);
+  const fn = doc.translated.fun_decls.find(f => f?.item_meta.name.at(-1)?.Ident?.[0] === name);
+  mutate(fn.body.Structured.body.statements.map(s => s.kind), fn);
+  emit(label, roots, { llbc: json(label + ".llbc", doc), refusal });
+}
+refuseSource("restore-copy", "restore", x => { x[4].Assign[1].Use[1] = "No"; },
+  "owned traversal requires a closed readonly receiver");
+refuseSource("restore-trait", "restore", x => { x[4].Assign[1].Use[0].Copy[1].Untagged.kind.TraitImpl.id++; },
+  "owned traversal requires a closed readonly receiver");
+refuseSource("restore-dead", "restore", x => { x[3].StorageLive = 1; },
+  "wire use requires a live owner or shared loan");
+if (hasJson) {
+  refuseSource("writer-order", "encode", x => {
+    const drops = x[19].Call.on_unwind.statements;
+    [drops[0], drops[1]] = [drops[1], drops[0]];
+  }, 'string expression requires exact ordered conditional cleanup (call destination {"Local":8})');
+  refuseSource("writer-mut", "encode", x => { x[17].Assign[1].Ref.kind = "Mut"; },
+    "String::as_str requires an immutable String borrow");
+  refuseSource("reader-loan", "decode", x => { x[4].Assign[1].Ref.kind = "Mut"; },
+    "string reborrow does not preserve its input type");
+  refuseSource("reader-private", "decode", (_, fn) => { fn.item_meta.attr_info.public = false; },
+    "borrowed decoder requires a public local declaration");
+  refuseSource("reader-abi", "decode", (_, fn) => { fn.signature.abi = "C"; },
+    "closed text callee requires exact readonly regions and an owned result");
 }
 console.log({ histories, refusals, source: sha(source), js: sha(readFileSync(candidate.js)),
   declarations: sha(readFileSync(candidate.types)), dir });
