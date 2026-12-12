@@ -23,6 +23,7 @@ pub(crate) mod vectors;
 pub(crate) mod wire_drop;
 mod wire_lifetime;
 pub(crate) mod wire_views;
+mod word_methods;
 mod words;
 use crate::llbc as l;
 use core_ir as c;
@@ -74,6 +75,7 @@ pub(crate) struct RecordContext<'source> {
     pub shared_profile: Option<c::PointerWidth>,
     pub ids: BTreeMap<l::Id, c::RecordId>,
     pub layouts: Vec<c::RecordLayout>,
+    pub word_source: Option<&'source l::Translated>,
     pub byte_intrinsics: byte_slices::Intrinsics,
     pub owned_text: owned_text::Intrinsics,
     pub split_pair: Option<c::RecordId>,
@@ -852,6 +854,10 @@ impl Lower<'_> {
         env: &Env,
         out: &mut Vec<c::Instruction>,
     ) -> Result<(c::ValueId, c::Type)> {
+        if let Some(method) = self.records.word_method(call)? {
+            return self.lower_word_method(method, call, env, out);
+        }
+
         if self.option_drops.traversal_clone(call) {
             return self.traversal_clone(call, env, out);
         }
@@ -2604,7 +2610,8 @@ fn scan_at(
             l::StatementKind::Call(call) if records.literal_panic.constructor(call) => {}
             l::StatementKind::Call(call) if option_drops.host_text_target(call).is_some() => {}
             l::StatementKind::Call(call) => {
-                if !records.vectors.validate_len_call(call)?
+                if records.word_method(call)?.is_none()
+                    && !records.vectors.validate_len_call(call)?
                     && !records.vectors.validate_wire_index(call)?
                     && !records
                         .vectors

@@ -320,6 +320,13 @@ pub enum WordOp {
 
 #[derive(Debug, Clone)]
 pub enum Operation {
+    /// Rust u32::checked_* returns a private Option, unlike overflow-checking
+    /// binary operators which trap on the same invalid inputs.
+    CheckedU32 {
+        op: Arithmetic,
+        left: ValueId,
+        right: ValueId,
+    },
     Word32 {
         op: WordOp,
         left: ValueId,
@@ -1256,6 +1263,11 @@ fn operation_type(
             expect(local, id, Type::Bool)?;
             Type::Bool
         }
+        Operation::CheckedU32 { left, right, .. } => {
+            expect(local, left, Type::UInt(UInt::U32))?;
+            expect(local, right, Type::UInt(UInt::U32))?;
+            Type::Option(OptionPayload::UInt(UInt::U32))
+        }
         Operation::Word32 { left, right, .. } => {
             expect(local, left, Type::UInt(UInt::U32))?;
             expect(local, right, Type::UInt(UInt::U32))?;
@@ -2000,6 +2012,26 @@ fn evaluate(
             ty: target,
             value: (integer(&values[&value]) % target.modulus(profile)) as u64,
         },
+        Operation::CheckedU32 { op, left, right } => {
+            let a = integer(&values[&left]) as u32;
+            let b = integer(&values[&right]) as u32;
+            let result = match op {
+                Arithmetic::Add => a.checked_add(b),
+                Arithmetic::Sub => a.checked_sub(b),
+                Arithmetic::Mul => a.checked_mul(b),
+                Arithmetic::Div => a.checked_div(b),
+                Arithmetic::Rem => a.checked_rem(b),
+            };
+            Value::Option {
+                payload: OptionPayload::UInt(UInt::U32),
+                value: result.map(|n| {
+                    Arc::new(Value::UInt {
+                        ty: UInt::U32,
+                        value: u64::from(n),
+                    })
+                }),
+            }
+        }
         Operation::Word32 { op, left, right } => {
             // The validator establishes the width of both operands.
             let a = integer(&values[&left]) as u32;

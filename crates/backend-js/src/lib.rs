@@ -438,6 +438,13 @@ fn scalar_into(
                     overflow: Overflow::Checked,
                     ..
                 }
+                | Operation::Binary {
+                    ty: UInt::U32,
+                    op: Arithmetic::Add | Arithmetic::Sub | Arithmetic::Mul,
+                    overflow: Overflow::Wrapping,
+                    ..
+                }
+                | Operation::CheckedU32 { .. }
                 | Operation::Word32 { .. }
                     if complete_unit => {}
                 _ => return Err(LoweringError::UnsupportedOperation(i.result)),
@@ -1070,6 +1077,16 @@ fn scalar_into(
                     Expr::local(&vars[&left]),
                     Expr::local(&vars[&right]),
                 ),
+                Operation::CheckedU32 { op, left, right } => {
+                    words::checked(m, op, &vars[&left], &vars[&right], &mut body)?
+                }
+                Operation::Binary {
+                    overflow: Overflow::Wrapping,
+                    op,
+                    left,
+                    right,
+                    ..
+                } => words::wrapping(op, &vars[&left], &vars[&right])?,
                 Operation::Word32 { op, left, right } => {
                     words::bitwise(op, &vars[&left], &vars[&right], &mut body)?
                 }

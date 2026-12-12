@@ -206,6 +206,7 @@ fn source_records<'source>(
             .map(|witness| (witness.declaration, witness.readonly_regions))
             .collect(),
         shared_profile: Some(profile),
+        word_source: Some(&source.translated),
         byte_intrinsics,
         owned_text: owned_text::Intrinsics::identify(source)?,
         pattern_source: Some(source),
@@ -891,7 +892,8 @@ fn lower_selected<'source>(
                 used_hosts.insert(id);
                 continue;
             }
-            if appends.field(call).is_some()
+            if records.word_method(call)?.is_some()
+                || appends.field(call).is_some()
                 || records.vectors.validate_len_call(call)?
                 || records.vectors.validate_wire_index(call)?
                 || records

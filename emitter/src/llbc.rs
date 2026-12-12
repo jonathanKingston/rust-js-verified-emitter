@@ -38,6 +38,10 @@ pub struct Translated {
     #[serde(default)]
     #[allow(dead_code)]
     pub target_information: Vec<TargetInformation>,
+    // The opt-in integer method witness cross-checks the independent item index.
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub item_names: Value,
     pub fun_decls: Vec<Option<Declaration>>,
     pub type_decls: Vec<Option<TypeDeclaration>>,
     pub global_decls: Vec<Option<GlobalDeclaration>>,
