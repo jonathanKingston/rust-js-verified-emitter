@@ -1,6 +1,7 @@
 //! Typed subset of Charon 0.1.336's untagged LLBC JSON.
 //! The full AST is version-specific. Only bodies selected for emission are decoded.
 
+pub(crate) mod callback_routes;
 pub(crate) mod enum_conversion;
 pub(crate) mod option_schema;
 pub(crate) mod result_schema;

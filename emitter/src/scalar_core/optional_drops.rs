@@ -551,6 +551,35 @@ struct Witness<'a, 'source> {
     owned_reader: bool,
 }
 
+/// Validate a single result slot before a separately witnessed owned
+/// product release. The caller checks the complete cleanup sequence.
+pub(super) fn check_result_cleanup_slot(
+    body: &l::StructuredBody,
+    records: &RecordContext<'_>,
+    bound: u64,
+    raw: &Value,
+) -> Result<bool> {
+    let l::StatementKind::Drop {
+        place,
+        fn_ptr,
+        kind,
+        on_unwind,
+    } = serde_json::from_value(raw.clone()).map_err(|_| "invalid Result cleanup slot")?
+    else {
+        return Ok(false);
+    };
+    if !matches!(place.ty.get(),l::Type::Adt(adt) if records.is_result(adt)) {
+        return Ok(false);
+    }
+    let witness = Witness::for_body(body, records, bound);
+    records
+        .option_drops
+        .check_double_unwind(&on_unwind, &witness.locals)?;
+    Ok(witness
+        .check_local_drop(&place, &fn_ptr, &kind, &BTreeMap::new())?
+        .is_some())
+}
+
 pub(super) fn check_result_only_unwind(
     body: &l::StructuredBody,
     records: &RecordContext<'_>,

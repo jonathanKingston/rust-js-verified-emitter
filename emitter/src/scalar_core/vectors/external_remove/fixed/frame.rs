@@ -63,6 +63,7 @@ pub(super) struct Frame<'s> {
     scope: Scope<'s>,
     body: &'s Value,
     args: usize,
+    owner: Option<OwnedCleanup>,
     cursor: usize,
     regions: BTreeSet<Id>,
     allocated: BTreeSet<Id>,
@@ -76,6 +77,10 @@ impl<'s> Frame<'s> {
         method: Option<&Value>,
     ) -> Result<Self> {
         let n = inputs.len();
+        let references = inputs
+            .iter()
+            .filter(|input| input["Untagged"].get("Ref").is_some())
+            .count();
         let source_ok = match method {
             None => d.src == "Normal",
             Some(ty) => {
@@ -89,7 +94,7 @@ impl<'s> Frame<'s> {
             normal(d)
                 && source_ok
                 && d.signature == safe_signature(&inputs.iter().collect::<Vec<_>>(), output)
-                && serde_json::to_value(&d.generics).ok() == Some(formals(n)),
+                && serde_json::to_value(&d.generics).ok() == Some(formals(references)),
             FIXED,
         )?;
         let scope = Scope::with_args(d, n)?;
@@ -100,7 +105,9 @@ impl<'s> Frame<'s> {
             }
             if let Some(input) = i.checked_sub(1).and_then(|i| inputs.get(i)) {
                 let mut instantiated = input.clone();
-                instantiated["Untagged"]["Ref"][0] = json!({"Body":scope.region(ty)?});
+                if input["Untagged"].get("Ref").is_some() {
+                    instantiated["Untagged"]["Ref"][0] = json!({"Body":scope.region(ty)?});
+                }
                 require(*ty == &instantiated, REGIONS)?;
             }
         }
@@ -113,6 +120,7 @@ impl<'s> Frame<'s> {
             scope,
             body: &d.body["Structured"],
             args: n,
+            owner: None,
             cursor: 0,
             regions,
             allocated: args.clone(),
@@ -139,7 +147,7 @@ impl<'s> Frame<'s> {
     pub(super) fn peek(&self) -> Result<&'s Value> {
         Ok(&self.scope.statements.get(self.cursor).ok_or(FIXED)?["kind"])
     }
-    fn next(&mut self) -> Result<&'s Value> {
+    pub(super) fn next(&mut self) -> Result<&'s Value> {
         let value = self.peek()?;
         identity(&self.scope.statements[self.cursor])?;
         self.cursor += 1;
@@ -180,7 +188,70 @@ impl<'s> Frame<'s> {
         self.next()?;
         require(unit_return(&self.scope, row, unit)?, FIXED)
     }
+    pub(super) fn position(&self) -> usize {
+        self.cursor
+    }
+    pub(super) fn own(
+        &mut self,
+        source: &l::Source,
+        records: &RecordContext<'_>,
+        local: Id,
+    ) -> Result<()> {
+        let record = product(source, self.ty(local)?)?.0.def_id;
+        self.place(local)?;
+        require(self.owner.is_none(), CLEANUP)?;
+        self.owner = Some(OwnedCleanup {
+            local,
+            releases: wire_drop::Releases::identify_records(
+                source,
+                records,
+                &BTreeSet::from([record]),
+            ),
+            panic: records.vectors.panic_in_cleanup.ok_or(CLEANUP)?,
+        });
+        Ok(())
+    }
+    pub(super) fn release_moved(&mut self, local: Id) -> Result<()> {
+        let owner = self.owner.take().ok_or(CLEANUP)?;
+        require(owner.local == local, CLEANUP)?;
+        let kind = self.next()?;
+        owner.check(self, kind, false)
+    }
+    pub(super) fn drop_moved_vector(
+        &mut self,
+        local: Id,
+        records: &RecordContext<'_>,
+    ) -> Result<()> {
+        let kind = self.next()?;
+        let dropped = &kind["Drop"];
+        let place = self.place(local)?;
+        let pointer = &dropped["fn_ptr"];
+        let unwind = &dropped["on_unwind"];
+        let [cleanup, resume] = statements(unwind)? else {
+            return Err(CLEANUP.into());
+        };
+        require(
+            *kind
+                == json!({"Drop":{"place":place, "kind":"Conditional", "fn_ptr":pointer, "on_unwind":unwind}})
+                && wire_views::body_region(
+                    &pointer["generics"]["regions"][0],
+                    self.scope.region_count,
+                )
+                && records.vectors.validate_drop_metadata(
+                    &serde_json::from_value(place).map_err(|_| CLEANUP)?,
+                    pointer,
+                    &dropped["kind"],
+                )?
+                && resume["kind"] == "UnwindResume",
+            CLEANUP,
+        )?;
+        self.owner
+            .as_ref()
+            .ok_or(CLEANUP)?
+            .check(self, &cleanup["kind"], true)
+    }
     pub(super) fn finish(mut self) -> Result<()> {
+        require(self.owner.is_none(), CLEANUP)?;
         require(
             *self.next()? == "Return"
                 && self.cursor == self.scope.statements.len()
@@ -276,6 +347,27 @@ impl<'s> Frame<'s> {
         types: &[&Value],
         drop: Option<(Id, &RecordContext<'_>)>,
     ) -> Result<Id> {
+        self.checked_call(dest, args, count, types, drop, None)
+    }
+    pub(super) fn push(
+        &mut self,
+        dest: Id,
+        args: &[Value],
+        types: &[&Value],
+        records: &RecordContext<'_>,
+    ) -> Result<()> {
+        self.checked_call(dest, args, 1, types, None, Some(records))
+            .map(|_| ())
+    }
+    fn checked_call(
+        &mut self,
+        dest: Id,
+        args: &[Value],
+        count: usize,
+        types: &[&Value],
+        drop: Option<(Id, &RecordContext<'_>)>,
+        push: Option<&RecordContext<'_>>,
+    ) -> Result<Id> {
         let kind = self.next()?;
         let call = &kind["Call"];
         let func = &call["call"]["func"]["Regular"];
@@ -289,8 +381,16 @@ impl<'s> Frame<'s> {
                 }),
             REGIONS,
         )?;
+        let traits = if let Some(records) = push {
+            let typed: l::CallStatement =
+                serde_json::from_value(call.clone()).map_err(|_| FIXED)?;
+            require(records.vectors.validate_push_call(&typed)?, FIXED)?;
+            func["generics"]["trait_refs"].clone()
+        } else {
+            json!([])
+        };
         let expected = json!({"Regular":{"kind":{"Fun":target},"generics":{
-            "regions":regions,"types":types,"const_generics":[],"trait_refs":[]}}});
+            "regions":regions,"types":types,"const_generics":[],"trait_refs":traits}}});
         let unwind = &call["on_unwind"];
         require(
             *kind
@@ -306,14 +406,28 @@ impl<'s> Frame<'s> {
             require(
                 head["kind"]["Drop"]["place"] == self.place(result)?
                     && head["kind"]["Drop"]["kind"] == "Conditional"
-                    && optional_drops::check_result_only_unwind(
-                        &body,
-                        records,
-                        self.scope.region_count,
-                        unwind,
-                    )?,
+                    && if self.owner.is_some() {
+                        optional_drops::check_result_cleanup_slot(
+                            &body,
+                            records,
+                            self.scope.region_count,
+                            &head["kind"],
+                        )?
+                    } else {
+                        optional_drops::check_result_only_unwind(
+                            &body,
+                            records,
+                            self.scope.region_count,
+                            unwind,
+                        )?
+                    },
                 CLEANUP,
             )?;
+            rows = tail;
+        }
+        if let Some(owner) = &self.owner {
+            let (head, tail) = rows.split_first().ok_or(CLEANUP)?;
+            owner.check(self, &head["kind"], true)?;
             rows = tail;
         }
         let (last, dead) = rows.split_last().ok_or(CLEANUP)?;
@@ -327,5 +441,44 @@ impl<'s> Frame<'s> {
             CLEANUP,
         )?;
         Ok(target)
+    }
+}
+
+// A single owned product is active across straight-line calls. The caller
+// proves its initialization and final move. Every intervening failure has
+// the original allocation-only release followed by resume.
+struct OwnedCleanup {
+    local: Id,
+    releases: wire_drop::Releases,
+    panic: Id,
+}
+impl OwnedCleanup {
+    fn check(&self, frame: &Frame<'_>, kind: &Value, unwinding: bool) -> Result<()> {
+        let place = frame.place(self.local)?;
+        let ty: l::Untagged<l::Type> =
+            serde_json::from_value(place["ty"].clone()).map_err(|_| CLEANUP)?;
+        let l::Type::Adt(adt) = ty.get() else {
+            return Err(CLEANUP.into());
+        };
+        let drop = &kind["Drop"];
+        let pointer = &drop["fn_ptr"];
+        let unwind = &drop["on_unwind"];
+        let [last] = statements(unwind)? else {
+            return Err(CLEANUP.into());
+        };
+        let terminal = if unwinding {
+            json!({"UnwindTerminate":["InCleanup",{"id":self.panic,"generics":empty()}]})
+        } else {
+            json!("UnwindResume")
+        };
+        require(
+            *kind
+                == json!({"Drop":{"place":place,"kind":"Conditional","fn_ptr":pointer,"on_unwind":unwind}})
+                && last["kind"] == terminal
+                && self
+                    .releases
+                    .accepts(adt, pointer, &drop["kind"], frame.scope.region_count)?,
+            CLEANUP,
+        )
     }
 }

@@ -416,6 +416,13 @@ impl Frame<'_, '_> {
         {
             return Err("readonly frame host requires a checked promoted text argument".into());
         }
+        // A literal-to-owned lookup carries no record loan into the
+        // callee. Leave its Result cleanup and panic branches to ordinary
+        // closed-body validation, as for a direct call from the root.
+        let literal_lookup = matches!(inputs.as_slice(), [Shape::Str])
+            && matches!(result, Shape::Record(_))
+            && matches!(call.call.args.as_slice(), [l::Operand::Move(arg)]
+                if local(arg).is_some_and(|id| text.contains(&id)));
         let mut consumed = BTreeSet::new();
         let mut covered = BTreeSet::new();
         for (argument, input) in call.call.args.iter().zip(inputs) {
@@ -468,7 +475,7 @@ impl Frame<'_, '_> {
                         .into(),
                 );
             }
-            if self.plan.owned_reader && loans.is_empty() {
+            if (self.plan.owned_reader || literal_lookup) && loans.is_empty() {
                 // No storage capability crosses this edge. Ordinary dependency
                 // discovery checks the value callee and its complete body.
                 self.plan.value_calls.insert(id);

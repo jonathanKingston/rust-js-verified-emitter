@@ -325,3 +325,5 @@ pub(crate) fn check<'s>(
         steps,
     })
 }
+
+pub(crate) mod registration;

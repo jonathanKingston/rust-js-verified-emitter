@@ -66,7 +66,7 @@ mod render;
 pub(crate) use render::aeneas::append as append_aeneas_renderer;
 mod render_header;
 mod render_rows;
-mod route;
+pub(super) mod route;
 mod row_update;
 mod set_all;
 mod snapshot;

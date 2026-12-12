@@ -15,6 +15,7 @@ pub(crate) use external::{
 };
 mod private_vector_domain;
 mod record_traits;
+mod registration;
 #[cfg(test)]
 mod wire_cleanup_fixture;
 #[cfg(test)]
@@ -122,14 +123,18 @@ pub(crate) fn lower_hosted_external(
     profile: c::PointerWidth,
     witnesses: &[ResolvedCapability],
     exported: &BTreeSet<usize>,
+    bindings: &[u8],
 ) -> Result<(Program, Vec<c::HostCapability>, HostTargets)> {
-    lower_configured(
+    lower_selected(
         source,
         roots,
         profile,
         witnesses,
         true,
-        Some(exported),
+        Some(ExternalSelection {
+            exported,
+            bindings: Some(bindings),
+        }),
         PrivateDependencies::default(),
     )
     .map(LoweredLlbc::into_artifacts)
@@ -242,6 +247,34 @@ fn lower_configured<'source>(
     external_roots: Option<&BTreeSet<usize>>,
     private: PrivateDependencies<'_>,
 ) -> Result<LoweredLlbc<'source>> {
+    lower_selected(
+        source,
+        roots,
+        profile,
+        witnesses,
+        wire,
+        external_roots.map(|exported| ExternalSelection {
+            exported,
+            bindings: None,
+        }),
+        private,
+    )
+}
+
+struct ExternalSelection<'a> {
+    exported: &'a BTreeSet<usize>,
+    bindings: Option<&'a [u8]>,
+}
+
+fn lower_selected<'source>(
+    source: &'source l::Source,
+    roots: &[String],
+    profile: c::PointerWidth,
+    witnesses: &[ResolvedCapability],
+    wire: bool,
+    external_roots: Option<ExternalSelection<'_>>,
+    private: PrivateDependencies<'_>,
+) -> Result<LoweredLlbc<'source>> {
     let mut declarations = BTreeMap::new();
     for declaration in source.translated.fun_decls.iter().flatten() {
         if declarations
@@ -303,12 +336,32 @@ fn lower_configured<'source>(
     }
     let mut external = BTreeMap::new();
     let mut events = BTreeMap::new();
-    if let Some(exported) = external_roots {
+    let mut constructors = BTreeMap::new();
+    if let Some(ExternalSelection { exported, bindings }) = external_roots {
+        let table = bindings
+            .map(serde_json::from_slice::<serde_json::Value>)
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        let callback_state = table
+            .as_ref()
+            .and_then(|value| value["callback_state"].as_str());
         for &index in exported {
             let id = order
                 .get(index)
                 .ok_or("export must refer to a selected root")?;
             let declaration = declarations[id];
+            if callback_state == Some(roots[index].as_str()) {
+                let plan = registration::check(
+                    source,
+                    declaration,
+                    &records,
+                    bindings.ok_or("missing callback bindings")?,
+                )?;
+                if constructors.insert(*id, plan).is_some() {
+                    return Err("duplicate callback constructor".into());
+                }
+                continue;
+            }
             let signature: l::Signature = serde_json::from_value(declaration.signature.clone())
                 .map_err(|error| error.to_string())?;
             if signature.inputs.iter().any(|input| {
@@ -330,7 +383,7 @@ fn lower_configured<'source>(
                 }
             }
         }
-        if external.is_empty() && events.is_empty() {
+        if external.is_empty() && events.is_empty() && constructors.is_empty() {
             return Err("external ABI requires an exported witnessed mutable record root".into());
         }
     }
@@ -344,6 +397,7 @@ fn lower_configured<'source>(
         .copied()
         .chain(events.values().flat_map(|event| event.callees()))
         .chain(external.values().flat_map(external::Removal::callees))
+        .chain(constructors.values().flat_map(registration::callees))
     {
         if !declarations.get(&id).is_some_and(|declaration| {
             declaration.item_meta.is_local && !declaration.item_meta.is_extern
@@ -375,7 +429,11 @@ fn lower_configured<'source>(
         let mut todo = order.clone();
         let mut seen = BTreeSet::new();
         while let Some(id) = todo.pop() {
-            if external.contains_key(&id) || events.contains_key(&id) || !seen.insert(id) {
+            if constructors.contains_key(&id)
+                || external.contains_key(&id)
+                || events.contains_key(&id)
+                || !seen.insert(id)
+            {
                 continue;
             }
             if seen.len() > 256 {
@@ -456,7 +514,8 @@ fn lower_configured<'source>(
     let mut checked_lookup = false;
     let mut mixed = BTreeMap::new();
     for &id in &order {
-        if external.contains_key(&id) || events.contains_key(&id) {
+        if constructors.contains_key(&id) || external.contains_key(&id) || events.contains_key(&id)
+        {
             continue;
         }
         let declaration = declarations[&id];
@@ -583,6 +642,11 @@ fn lower_configured<'source>(
         .iter()
         .copied()
         .chain(events.values().flat_map(|event| event.hosts()))
+        .chain(
+            constructors
+                .values()
+                .flat_map(|plan| plan.registrations.iter().map(|r| r.attach.host)),
+        )
     {
         if !hosts.contains_key(&id) {
             return Err("checked private closure requires its original authorized host".into());
@@ -599,7 +663,9 @@ fn lower_configured<'source>(
         let declaration = declarations
             .get(&order[index])
             .ok_or("unknown LLBC callee")?;
-        if events.contains_key(&declaration.def_id) {
+        if events.contains_key(&declaration.def_id)
+            || constructors.contains_key(&declaration.def_id)
+        {
             index += 1;
             continue;
         }
@@ -841,6 +907,19 @@ fn lower_configured<'source>(
         let declaration = declarations[id];
         let signature: l::Signature =
             serde_json::from_value(declaration.signature.clone()).map_err(|e| e.to_string())?;
+        if let Some(plan) = constructors.get(id) {
+            collect_type(signature.output.get(), &types, &mut records, &mut pending)?;
+            for registration in &plan.registrations {
+                let target: l::Signature =
+                    serde_json::from_value(declarations[&registration.target].signature.clone())
+                        .map_err(|e| e.to_string())?;
+                let [_, event] = target.inputs.as_slice() else {
+                    return Err("missing callback event".into());
+                };
+                collect_type(event.get(), &types, &mut records, &mut pending)?;
+            }
+            continue;
+        }
         if let Some(event) = events.get(id) {
             let [app, ..] = signature.inputs.as_slice() else {
                 return Err("external dispatch lost its checked receiver".into());
@@ -1180,7 +1259,7 @@ fn lower_configured<'source>(
         &mut capabilities,
         &mut targets,
     )?;
-    if !external.is_empty() || !events.is_empty() {
+    if !external.is_empty() || !events.is_empty() || !constructors.is_empty() {
         targets.external = Some(c::ExternalAbi {
             roots: vec![],
             capabilities: vec![],
@@ -1190,12 +1269,12 @@ fn lower_configured<'source>(
         .iter()
         .map(|id| {
             select_storage_scope(&mut records, *id, &wire_users)?;
-            if events.contains_key(id) {
+            if events.contains_key(id) || constructors.contains_key(id) {
                 // The closed, witnessed handlers receive indices after the
                 // ordinary source functions have been assigned theirs.
                 return Ok(c::Function {
                     parameters: calls[id].parameters.clone(),
-                    result: c::Type::Unit,
+                    result: calls[id].result,
                     blocks: vec![],
                 });
             }
@@ -1233,6 +1312,11 @@ fn lower_configured<'source>(
         if let Some(event) = events.get(id) {
             let entry = ids[id];
             let body = event.lower(entry, &mut lowered)?;
+            lowered.functions[entry.0] = body;
+        }
+        if let Some(plan) = constructors.get(id) {
+            let entry = ids[id];
+            let body = registration::lower(plan, entry, &hosts, &mut lowered)?;
             lowered.functions[entry.0] = body;
         }
     }
@@ -1363,3 +1447,6 @@ mod private_dependencies {
         );
     }
 }
+
+#[cfg(test)]
+mod revised_todo_registration;

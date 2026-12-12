@@ -21,7 +21,6 @@ pub mod aeneas_submit;
 pub mod aeneas_title_edit;
 pub mod compilation;
 pub mod llbc;
-#[allow(dead_code)] // Source evidence only until shared callback integration.
 pub(crate) mod llbc_callback_targets;
 pub mod llbc_host_capabilities;
 pub mod option_bindings;
