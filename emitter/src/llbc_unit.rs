@@ -356,6 +356,7 @@ fn lower_selected<'source>(
         }
         order.push(matches[0].def_id);
     }
+    let mut projections = BTreeMap::new();
     let mut external = BTreeMap::new();
     let mut events = BTreeMap::new();
     let mut constructors = BTreeMap::new();
@@ -409,6 +410,15 @@ fn lower_selected<'source>(
             }
             let signature: l::Signature = serde_json::from_value(declaration.signature.clone())
                 .map_err(|error| error.to_string())?;
+            if matches!(signature.inputs.as_slice(), [input] if matches!(input.get(),
+                l::Type::Ref(_, inner, l::Mutability::Shared) if matches!(inner.get(),l::Type::Adt(adt) if adt.builtin.is_none())))
+            {
+                projections.insert(
+                    *id,
+                    external::Projection::check(source, declaration, bindings)?,
+                );
+                continue;
+            }
             if signature.inputs.iter().any(|input| {
                 matches!(input.get(), l::Type::Ref(_, inner, l::Mutability::Mut)
                     if matches!(inner.get(), l::Type::Adt(adt) if adt.builtin.is_none()))
@@ -448,7 +458,11 @@ fn lower_selected<'source>(
         if pending.is_some() {
             return Err("missing functional removal root".into());
         }
-        if external.is_empty() && events.is_empty() && constructors.is_empty() {
+        if projections.is_empty()
+            && external.is_empty()
+            && events.is_empty()
+            && constructors.is_empty()
+        {
             return Err("external ABI requires an exported witnessed mutable record root".into());
         }
     }
@@ -496,6 +510,7 @@ fn lower_selected<'source>(
         let mut seen = BTreeSet::new();
         while let Some(id) = todo.pop() {
             if constructors.contains_key(&id)
+                || projections.contains_key(&id)
                 || external.contains_key(&id)
                 || events.contains_key(&id)
                 || !seen.insert(id)
@@ -580,7 +595,10 @@ fn lower_selected<'source>(
     let mut checked_lookup = false;
     let mut mixed = BTreeMap::new();
     for &id in &order {
-        if constructors.contains_key(&id) || external.contains_key(&id) || events.contains_key(&id)
+        if constructors.contains_key(&id)
+            || projections.contains_key(&id)
+            || external.contains_key(&id)
+            || events.contains_key(&id)
         {
             continue;
         }
@@ -739,7 +757,8 @@ fn lower_selected<'source>(
         let declaration = declarations
             .get(&order[index])
             .ok_or("unknown LLBC callee")?;
-        if events.contains_key(&declaration.def_id)
+        if projections.contains_key(&declaration.def_id)
+            || events.contains_key(&declaration.def_id)
             || constructors.contains_key(&declaration.def_id)
         {
             index += 1;
@@ -1022,6 +1041,14 @@ fn lower_selected<'source>(
             collect_type(constructor.output.get(), &types, &mut records, &mut pending)?;
             continue;
         }
+        if projections.contains_key(id) {
+            let l::Type::Ref(_, input, l::Mutability::Shared) = signature.inputs[0].get() else {
+                return Err("missing shared receiver".into());
+            };
+            collect_type(input.get(), &types, &mut records, &mut pending)?;
+            collect_type(signature.output.get(), &types, &mut records, &mut pending)?;
+            continue;
+        }
         if let Some(witness) = external.get(id) {
             collect_type(
                 witness.receiver(&signature)?,
@@ -1260,6 +1287,9 @@ fn lower_selected<'source>(
                     },
                 ));
             }
+            if let Some(plan) = projections.get(id) {
+                return Ok((*id, plan.signature(ids[id], &records)?));
+            }
             if let Some(witness) = external.get(id) {
                 return Ok((*id, external::signature(witness, ids[id], &records)?));
             }
@@ -1359,7 +1389,11 @@ fn lower_selected<'source>(
         &mut capabilities,
         &mut targets,
     )?;
-    if !external.is_empty() || !events.is_empty() || !constructors.is_empty() {
+    if !projections.is_empty()
+        || !external.is_empty()
+        || !events.is_empty()
+        || !constructors.is_empty()
+    {
         targets.external = Some(c::ExternalAbi {
             roots: vec![],
             capabilities: vec![],
@@ -1380,6 +1414,19 @@ fn lower_selected<'source>(
                     result: calls[id].result,
                     blocks: vec![],
                 });
+            }
+            if let Some(plan) = projections.get(id) {
+                return plan.lower(
+                    &records,
+                    &mut crate::external_core::Effects {
+                        function: ids[id],
+                        capabilities: &mut capabilities,
+                        abi: targets
+                            .external
+                            .as_mut()
+                            .ok_or("missing projection authority")?,
+                    },
+                );
             }
             if let Some(witness) = external.get(id) {
                 return external::lower(

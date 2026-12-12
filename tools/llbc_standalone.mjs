@@ -42,7 +42,7 @@ function emit(label, roots, { flags = external, llbc = input, refusal, names = r
   return { js, types };
 }
 
-const roots = ["new_model", "edit", "set_all", "clear_completed"];
+const roots = ["new_model", "edit", "set_all", "clear_completed", "view", "snapshot"];
 const candidate = emit("live", roots);
 const repeated = emit("repeat", roots);
 for (const part of ["js", "types"])
@@ -63,6 +63,56 @@ consumer.push('import { edit, new_model } from "./live.mjs";',
 writeFileSync(file("consumer.mts"), consumer.join("\n"));
 execFileSync(tsc, ["--strict", "--noEmit", "--target", "ES2022", "--module", "NodeNext",
   file("consumer.mts")], { stdio: "inherit" });
+
+// Distinct mutable rows must survive, even with duplicate object identities.
+for (const filter of [0, 1, 2]) {
+  for (const done of [true, false]) {
+    const row = { id: 7, done, title: "原🦀" };
+    const model = { tasks: [row, row], next_id: 8, filter };
+    const view = api.view(model), saved = api.snapshot(model);
+    assert.deepEqual(view, legacy.view(model));
+    assert.deepEqual(saved, legacy.snapshot(model));
+    assert.notEqual(saved.tasks[0], saved.tasks[1]);
+    assert.notEqual(saved.tasks[0], row);
+    if (view.rows.length) {
+      assert.notEqual(view.rows[0], view.rows[1]);
+      assert.notEqual(view.rows[0], row);
+    }
+    const retained = structuredClone([view, saved]);
+    api.edit(model, 7, "next");
+    api.set_all(model, true);
+    api.clear_completed(model);
+    assert.deepEqual([view, saved], retained);
+  }
+}
+function observe(read, failure) {
+  let captures = 0, reads = 0, error;
+  const trace = [], fault = {};
+  const row = {
+    get id() { trace.push("id"); return 1; },
+    get done() { trace.push("done"); return reads++ === 0; },
+    get title() { trace.push("title"); if (failure) throw fault; return "x"; },
+  };
+  const model = {
+    get tasks() { trace.push("tasks"); return ++captures === 1 ? [] : [row]; },
+    get filter() { trace.push("filter"); return 1; },
+    get next_id() { trace.push("next"); return 2; },
+  };
+  let result;
+  try { result = read(model); } catch (caught) { error = caught; }
+  assert.equal(error, failure ? fault : undefined);
+  return { trace, result };
+}
+for (const root of ["view", "snapshot"]) {
+  for (const failure of [false, true])
+    assert.deepEqual(observe(api[root], failure), observe(legacy[root], failure));
+  // A different, malformed value may be observed after the entry guard.
+  // Never publish an opaque getter result as an owned Rust String.
+  let reads = 0;
+  assert.throws(() => api[root]({ next_id: 1, filter: 0, get tasks() {
+    return reads++ === 0 ? [] : [{ id: 1, done: false, title: {} }];
+  } }), TypeError);
+}
 
 const edit = [legacy.edit, api.edit, single.replace];
 let histories = 0;

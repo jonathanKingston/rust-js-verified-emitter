@@ -107,6 +107,28 @@ pub(super) fn lower(
     ) {
         return Err("live View requires the original optional editing observation".into());
     }
+    traverse(layout, [editing], Finish::Render(render), effects)
+}
+
+pub(super) fn owned(
+    layout: &Layout,
+    record: c::RecordId,
+    effects: &mut Effects<'_>,
+) -> Result<c::Function> {
+    traverse(layout, [], Finish::Own(record), effects)
+}
+
+enum Finish {
+    Render(c::FunctionId),
+    Own(c::RecordId),
+}
+
+fn traverse<const N: usize>(
+    layout: &Layout,
+    extra: [c::Type; N],
+    completion: Finish,
+    effects: &mut Effects<'_>,
+) -> Result<c::Function> {
     let model = layout.model;
     let task = layout.task;
     let [id_field, done_field, title_field] = layout.clone_fields;
@@ -217,7 +239,8 @@ pub(super) fn lower(
     );
 
     let mut graph = Graph::default();
-    let parameters = [model_ref, editing];
+    let editing = extra.first().copied().unwrap_or(c::Type::Unit);
+    let parameters = std::iter::once(model_ref).chain(extra).collect::<Vec<_>>();
     let loop_state = [model_ref, editing, rows, U32, U32, c::Type::Bool];
     let row_state = [model_ref, editing, rows, U32, U32, c::Type::Bool, row_ref];
     let test_state = [
@@ -231,7 +254,7 @@ pub(super) fn lower(
         filter,
     ];
     let selected_state = [model_ref, editing, rows, U32, U32, row_ref];
-    let mut entry = graph.block(parameters);
+    let mut entry = graph.block([model_ref, editing]);
     let mut loop_head = graph.block(loop_state);
     let mut loop_item = graph.block(loop_state);
     let mut bump_active = graph.block(row_state);
@@ -387,23 +410,57 @@ pub(super) fn lower(
 
     let [model, editing, rows, total, active] = finish.inputs;
     let filter = graph.emit(&mut finish, |id| host(id, read_filter, &[model]));
-    let result = graph.emit(&mut finish, |id| {
-        instruction(
-            id,
-            c::Operation::Call {
-                function: render,
-                arguments: [active, total, filter, rows, editing]
-                    .map(c::ValueId)
-                    .to_vec(),
-            },
-        )
-    });
-    graph.define(finish, c::Terminator::Return(c::ValueId(result)));
-
+    let (result, value) = match completion {
+        Finish::Render(render) => (
+            c::Type::Unit,
+            graph.emit(&mut finish, |id| {
+                instruction(
+                    id,
+                    c::Operation::Call {
+                        function: render,
+                        arguments: [active, total, filter, rows, editing]
+                            .map(c::ValueId)
+                            .to_vec(),
+                    },
+                )
+            }),
+        ),
+        Finish::Own(record) => {
+            let result = c::Type::Record(record);
+            let seal = effects.add(
+                "view_own",
+                c::ExternalEffect::OwnDetachedRecord { record },
+                &[
+                    layout.detached_rows(),
+                    U32,
+                    U32,
+                    layout.filter_observation(),
+                ],
+                result,
+            );
+            (
+                result,
+                graph.emit(&mut finish, |id| {
+                    host(id, seal, &[rows, active, total, filter])
+                }),
+            )
+        }
+    };
+    graph.define(finish, c::Terminator::Return(c::ValueId(value)));
+    let mut blocks = graph.finish();
+    if N == 0 {
+        // There is no rendering continuation in an owned projection.
+        // Carry unit through its slot so all loop edges stay identical.
+        let (slot, _) = blocks[0].parameters.pop().ok_or("missing traversal slot")?;
+        blocks[0].instructions.insert(
+            0,
+            instruction(slot.0, c::Operation::Literal(c::Value::Unit)),
+        );
+    }
     Ok(c::Function {
-        parameters: parameters.into(),
-        result: c::Type::Unit,
-        blocks: graph.finish(),
+        parameters,
+        result,
+        blocks,
     })
 }
 

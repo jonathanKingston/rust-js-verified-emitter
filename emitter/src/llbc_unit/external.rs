@@ -45,24 +45,7 @@ impl WritableRoot {
                     "conditional vector update requires a public mutable record root".into(),
                 );
             }
-            // Standalone operations have no imported authority. In particular
-            // callback policies cannot turn these roots into host entry points.
-            // Parse the original bytes to reject duplicate policy keys too.
-            #[derive(serde::Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct Standalone {
-                imports: serde_json::Map<String, serde_json::Value>,
-                host_signatures: serde_json::Map<String, serde_json::Value>,
-            }
-            if !bindings
-                .and_then(|raw| serde_json::from_slice::<Standalone>(raw).ok())
-                .is_some_and(|table| table.imports.is_empty() && table.host_signatures.is_empty())
-            {
-                return Err(
-                    "conditional vector update requires an empty host table without policies"
-                        .into(),
-                );
-            }
+            empty_policy(bindings)?;
             return match signature.inputs.as_slice() {
                 [_, id, text]
                     if crate::scalar_core::ty(id.get()) == Ok(U32)
@@ -149,6 +132,7 @@ mod render;
 pub(crate) use render::aeneas::append as append_aeneas_renderer;
 mod revised_renderer;
 pub(super) use revised_renderer::Renderer;
+mod projection;
 mod render_header;
 mod render_rows;
 #[cfg(test)]
@@ -158,6 +142,28 @@ mod row_update;
 mod set_all;
 mod snapshot;
 mod standalone;
+pub(super) use projection::Projection;
+
+pub(super) fn empty_policy(bindings: Option<&[u8]>) -> Result<()> {
+    // Standalone operations have no imported authority. In particular
+    // callback policies cannot turn these roots into host entry points.
+    // Parse the original bytes to reject duplicate policy keys too.
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Standalone {
+        imports: serde_json::Map<String, serde_json::Value>,
+        host_signatures: serde_json::Map<String, serde_json::Value>,
+    }
+    if !bindings
+        .and_then(|raw| serde_json::from_slice::<Standalone>(raw).ok())
+        .is_some_and(|table| table.imports.is_empty() && table.host_signatures.is_empty())
+    {
+        return Err(
+            "conditional vector update requires an empty host table without policies".into(),
+        );
+    }
+    Ok(())
+}
 mod submit;
 mod view;
 mod writer;
