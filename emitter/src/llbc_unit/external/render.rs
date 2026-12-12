@@ -71,6 +71,18 @@ pub(super) fn lower(
     editing: c::Type,
     target: Target<'_, '_>,
 ) -> Result<c::FunctionId> {
+    lower_with_results(source, editing, target, None)
+}
+
+fn lower_with_results(
+    source: Source<'_, '_>,
+    editing: c::Type,
+    target: Target<'_, '_>,
+    checked: Option<revised::Abi>,
+) -> Result<c::FunctionId> {
+    if source.producers.update.scroll.is_some() != checked.is_some() {
+        return Err("renderer requires the matching DOM result schedule".into());
+    }
     let Target {
         records,
         calls,
@@ -109,24 +121,31 @@ pub(super) fn lower(
     // Existing readonly leaves use Core references. The persistent cursor
     // carries Element values, which are allocated only into private readonly
     // slots when a verified ordinary callee expects a reference.
-    let mut ordinary = |id, parameters: &[c::Type]| {
+    let mut ordinary = |id, parameters: &[c::Type], consumer: Option<revised::Abi>| {
         let original = calls
             .get(&id)
             .ok_or("renderer missing original checked DOM helper")?;
-        let adapter = owned_args::lower(original, parameters)?;
+        let mut adapter = owned_args::lower(original, parameters)?;
+        if let Some(contract) = consumer {
+            contract.consume(&mut adapter)?;
+        }
         let assigned = c::FunctionId(functions.len());
         functions.push(adapter);
         Ok::<_, String>(assigned)
     };
-    let getter = ordinary(original.item_id.site.declaration, &[item])?;
-    let append = ordinary(original.append.site.declaration, &[item; 2])?;
-    let insert = ordinary(original.insert_before.site.declaration, &[item; 3])?;
-    let next = ordinary(original.skip_next.site.declaration, &[item])?;
-    let remove = ordinary(original.remove.site.declaration, &[item])?;
-    let child = ordinary(
-        source.producers.update.child.declaration,
-        &[item, c::Type::Str],
-    )?;
+    let getter = ordinary(original.item_id.site.declaration, &[item], None)?;
+    let append = ordinary(original.append.site.declaration, &[item; 2], checked)?;
+    let insert = ordinary(original.insert_before.site.declaration, &[item; 3], checked)?;
+    let next = ordinary(original.skip_next.site.declaration, &[item], None)?;
+    let remove = ordinary(original.remove.site.declaration, &[item], None)?;
+    let child = match checked {
+        Some(contract) => contract.child,
+        None => ordinary(
+            source.producers.update.child.declaration,
+            &[item, c::Type::Str],
+            None,
+        )?,
+    };
 
     let [view_id, head, rows, reconcile_id, creation, update] =
         [0, 1, 2, 3, 4, 5].map(|offset| c::FunctionId(functions.len() + offset));
@@ -139,6 +158,7 @@ pub(super) fn lower(
         source.producers,
         source.tail,
         child,
+        checked,
         update,
         records,
         &mut effects,
@@ -149,10 +169,11 @@ pub(super) fn lower(
     effects.function = view_id;
     let view_body = view::lower(&view_layout, editing, head, &mut effects)?;
     effects.function = head;
-    let head_body = render_header::lower(
+    let head_body = render_header::lower_with_results(
         source.header,
         view_layout.continuation_parameters(editing),
         rows,
+        checked,
         calls,
         records,
         &mut effects,

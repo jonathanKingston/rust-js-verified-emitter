@@ -1,7 +1,10 @@
 //! Source-checked, fallible renderer for a delegated live apply site.
 #![allow(dead_code)] // Linked by the enclosing live apply assembler.
 use super::super::event_source::{Graph, body, direct_calls};
-use super::{RecordContext, Result};
+use super::{CallSignature, LoweredLlbc, RecordContext, Result};
+use crate::scalar_core::owned_text::projected_mut::hash_change::apply;
+use core_ir as c;
+mod abi;
 use crate::{
     llbc as l,
     llbc_host_capabilities::ResolvedCapability,
@@ -10,6 +13,7 @@ use crate::{
         vectors::bounded_map::live_view,
     },
 };
+pub(in crate::llbc_unit::external) use abi::Abi;
 
 fn prefix<'s>(
     source: &'s l::Source,
@@ -112,8 +116,6 @@ fn prefix<'s>(
     ))
 }
 
-use crate::scalar_core::owned_text::projected_mut::hash_change::apply;
-
 /// This witness can only be built from a checked two-loan delegate. Callers
 /// select its private dependencies before lowering, then append the original
 /// render role after the parent layout and external ABI have been installed.
@@ -179,5 +181,105 @@ impl<'s> Renderer<'s> {
     }
 }
 
+impl Renderer<'_> {
+    pub(in crate::llbc_unit) fn declaration(&self) -> l::Id {
+        self.site.renderer
+    }
+
+    /// Add the private renderer to the existing external assembly. Install
+    /// the returned signature under declaration() in the caller's role map.
+    pub(in crate::llbc_unit) fn append(&self, unit: &mut LoweredLlbc<'_>) -> Result<CallSignature> {
+        let functions = unit.functions.len();
+        let caps = unit.capabilities.len();
+        let effects = unit
+            .targets
+            .external
+            .as_ref()
+            .ok_or("renderer requires an enclosing external root")?
+            .capabilities
+            .len();
+        let result = self.assemble(unit);
+        if result.is_err() {
+            unit.functions.truncate(functions);
+            unit.capabilities.truncate(caps);
+            if let Some(abi) = unit.targets.external.as_mut() {
+                abi.capabilities.truncate(effects);
+            }
+        }
+        result
+    }
+
+    fn assemble(&self, unit: &mut LoweredLlbc<'_>) -> Result<CallSignature> {
+        let records = &unit.records;
+        if !records
+            .result_drop_source
+            .is_some_and(|source| std::ptr::eq(source, self.original))
+        {
+            return Err("renderer source differs from lowered unit".into());
+        }
+        let app = *records
+            .ids
+            .get(&self.receiver)
+            .ok_or("renderer needs its external parent")?;
+        let model = *records
+            .ids
+            .get(&self.source.view.roles().model)
+            .ok_or("renderer needs its source model")?;
+        let layout = crate::external_core::ApplyLayout {
+            app,
+            model,
+            model_field: self.site.model_field,
+            editing_field: self.site.editing_field,
+        };
+        let parent = records
+            .layouts
+            .get(app.0)
+            .ok_or("missing renderer parent layout")?;
+        let field = |i: usize| parent.fields.get(i).map(|f| f.ty);
+        if field(layout.model_field) != Some(c::Type::Record(model))
+            || field(layout.editing_field)
+                != Some(c::Type::Option(c::OptionPayload::UInt(c::UInt::U32)))
+            || unit.targets.external.is_none()
+        {
+            return Err("renderer requires checked external model and editing captures".into());
+        }
+        let contract = Abi::bind(self, unit)?;
+        let s = &self.source;
+        let function = super::lower_with_results(
+            super::Source {
+                view: &s.view,
+                header: &s.header,
+                tail: &s.tail,
+                producers: &s.rows,
+                reconcile: &s.reconcile,
+            },
+            layout.editing_type(),
+            super::Target {
+                records: &unit.records,
+                calls: &unit.calls,
+                functions: &mut unit.functions,
+                capabilities: &mut unit.capabilities,
+                abi: unit
+                    .targets
+                    .external
+                    .as_mut()
+                    .ok_or("missing external assembly")?,
+            },
+            Some(contract),
+        )?;
+        let parameters = vec![layout.model_type(), layout.editing_type()];
+        let entry = &unit.functions[function.0];
+        if entry.parameters != parameters || entry.result != c::Type::Unit {
+            return Err("renderer role signature mismatch".into());
+        }
+        Ok(CallSignature {
+            function,
+            parameters,
+            result: c::Type::Unit,
+        })
+    }
+}
+#[cfg(test)]
+mod fixture;
 #[cfg(test)]
 mod tests;

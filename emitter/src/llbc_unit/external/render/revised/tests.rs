@@ -16,55 +16,64 @@ fn revised_renderer() {
         true,
     )
     .unwrap();
-    let caller = source
+    // The real caller and receiver are identified through registration.
+    let bindings = read("LLBC_REVISED_TODO_HOSTS");
+    let mount = source
         .translated
         .fun_decls
         .iter()
         .flatten()
-        .find(|d| d.item_meta.name.last().and_then(l::PathPart::ident) == Some("apply"))
+        .find(|d| d.item_meta.name.last().and_then(l::PathPart::ident) == Some("mount"))
         .unwrap();
-    let app = source
-        .translated
-        .type_decls
-        .iter()
-        .flatten()
-        .find(|d| d.item_meta.name.last().and_then(l::PathPart::ident) == Some("App"))
+    let constructor =
+        crate::llbc_unit::registration::check(&source, mount, &records, &bindings).unwrap();
+    let caller = constructor.initial.observe;
+    let app = constructor.state;
+    let sites = apply::delegated(&source, caller, app).unwrap();
+    let d = super::Graph::new(&source)
         .unwrap()
-        .def_id;
-    let sites = apply::delegated(&source, caller.def_id, app).unwrap();
-    let d = source
-        .translated
-        .fun_decls
-        .iter()
-        .flatten()
-        .find(|d| d.def_id == sites.renderer)
+        .get(sites.renderer)
         .unwrap();
-    let plan = super::Renderer::check(&source, caller.def_id, app, &records, &approved).unwrap();
+    let plan =
+        crate::llbc_unit::external::Renderer::check(&source, caller, app, &records, &approved)
+            .unwrap();
     let graph = &plan.source;
     let calls = plan.consumers;
     use crate::llbc_unit::{PrivateDependencies, lower_configured};
     let mut ids = plan.callees().to_vec();
+    // An isolated renderer has no mount root to enroll Model, Task and Filter.
     ids.push(graph.view.declaration().def_id);
-    let unit = lower_configured(
-        &source,
-        &[],
-        source.translated.pointer_width().unwrap(),
-        &approved,
-        true,
-        None,
-        PrivateDependencies {
-            callees: &ids,
-            hosts: &plan.hosts(),
-        },
-    )
-    .unwrap();
-    assert!(plan.callees().iter().all(|id| unit.calls.contains_key(id)));
-    assert!(
-        plan.hosts()
-            .iter()
-            .all(|id| unit.records.host_signatures.contains_key(id))
-    );
+    let generate = || {
+        let unit = lower_configured(
+            &source,
+            &[],
+            source.translated.pointer_width().unwrap(),
+            &approved,
+            true,
+            None,
+            PrivateDependencies {
+                callees: &ids,
+                hosts: &plan.hosts(),
+            },
+        )
+        .unwrap();
+        assert!(plan.callees().iter().all(|id| unit.calls.contains_key(id)));
+        assert!(
+            plan.hosts()
+                .iter()
+                .all(|id| unit.records.host_signatures.contains_key(id))
+        );
+
+        super::fixture::emit(&plan, unit)
+    };
     assert_ne!(calls.found, calls.done);
+    assert_eq!(plan.declaration(), sites.renderer);
+    let generated = generate();
+    assert_eq!(generated.as_bytes(), generate().as_bytes());
+    assert!(generated.contains("as render_fixture"));
+    if let Some(dir) = std::env::var_os("RENDER_BUILD") {
+        std::fs::write(std::path::PathBuf::from(dir).join("render.mjs"), generated).unwrap();
+    }
     assert_eq!(graph.rows.update.scroll.as_ref().unwrap().1, [0, 4, 0, 0]);
     assert_eq!(
         graph.rows.update.child.missing_message,
