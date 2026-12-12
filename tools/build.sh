@@ -154,6 +154,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/CoreEventRegistration.lean
     lean -DwarningAsError=true --root=proof proof/LlbcOrderedRegistration.lean
     lean -DwarningAsError=true --root=proof proof/LlbcCheckedSelection.lean
+    lean -DwarningAsError=true --root=proof proof/CoreStringPatterns.lean
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean bindings > "$staged/dom-bindings.json"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean js > "$staged/dom-checked.mjs"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean entry > "$staged/todo-entry.mjs"
@@ -418,6 +419,9 @@ time (
     LLBC_REVISED_TODO="$staged/todo-dom.llbc" LLBC_REVISED_TODO_HOSTS="$staged/dom-bindings.json" \
         cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
         --lib revised_todo_ -- --ignored
+    LLBC_REVISED_TODO="$staged/todo-dom.llbc" LLBC_REVISED_TODO_HOSTS="$staged/dom-bindings.json" JSON_BUILD="$staged" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+        --lib string_patterns_fixture:: -- --ignored
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/host-callbacks.llbc" \
         -- --crate-name=host_callbacks --crate-type=lib --edition=2024 --out-dir="$staged" tools/host_callbacks.rs
     LLBC_REVISED_TODO="$staged/todo-dom.llbc" LLBC_REVISED_TODO_HOSTS="$staged/dom-bindings.json" \
