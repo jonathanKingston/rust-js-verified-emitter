@@ -927,3 +927,69 @@ fn forward_edges_alias_values_but_keep_shared_joins_and_unused_traps() {
         "",
     );
 }
+
+#[test]
+fn bounded_loop_snapshots_swaps_and_rejects_a_second_cycle() {
+    // Add a straight-line preheader to the existing rotate function.
+    let mut f = cycle_fixtures::functions().remove(0);
+    for block in &mut f.blocks {
+        match &mut block.terminator {
+            Terminator::Branch { yes, no, .. } => {
+                yes.target.0 += 1;
+                no.target.0 += 1;
+            }
+            Terminator::Jump(e) => e.target.0 += 1,
+            _ => {}
+        }
+    }
+    f.blocks.insert(
+        0,
+        Block {
+            parameters: vec![(id(90), ty()), (id(91), ty()), (id(92), ty())],
+            instructions: vec![],
+            terminator: Terminator::Jump(Edge {
+                target: BlockId(1),
+                arguments: vec![id(90), id(91), id(92)],
+            }),
+        },
+    );
+    let generated = backend_js::lower_scalar_private(&validated(f.clone())).unwrap();
+    let source = format!(
+        "{}\nexport {{ {} as run }};",
+        generated.module.source(),
+        generated.entry_name
+    );
+    assert_eq!(
+        source.contains("_state"),
+        !cfg!(feature = "compact-control")
+    );
+    assert_eq!(source.contains("_saved"), cfg!(feature = "compact-control"));
+    ModuleFile::new(&source).run(
+        &format!(
+            r#"{LOAD}
+        import assert from "node:assert/strict";
+        assert.equal(m.run(0, -0, 42), -0);
+        assert.equal(m.run(1, -0, 42), 42);
+        assert.equal(m.run(100000, -0, 42), -0);
+        assert.equal(m.run(100001, 42, -0), -0);
+    "#
+        ),
+        "",
+    );
+    let step = &mut f.blocks[3];
+    step.instructions
+        .push(instruction(80, Operation::Literal(Value::Bool(true))));
+    let Terminator::Jump(repeat) = &step.terminator else {
+        panic!("expected back edge")
+    };
+    step.terminator = Terminator::Branch {
+        condition: id(80),
+        yes: repeat.clone(),
+        no: Edge {
+            target: BlockId(3),
+            arguments: repeat.arguments.clone(),
+        },
+    };
+    let fallback = backend_js::lower_scalar_private(&validated(f)).unwrap();
+    assert!(fallback.module.source().contains("_state"));
+}

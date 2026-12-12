@@ -15,6 +15,7 @@ pub use host_imports::{
     CheckedOwnedRecordImport, CheckedWireImport, CheckedWireTargets, HostImport, WireFieldTarget,
 };
 mod record_storage;
+mod structured;
 mod text;
 mod unsigned;
 
@@ -533,6 +534,10 @@ fn scalar_into(
             Some(links) => links.entry.clone(),
             None => m.symbol("kernel")?,
         };
+        if let Some(header) = structured::header(function) {
+            decls.push(structured::lower(m, function, header, &helpers, &entry)?);
+            return Ok(entry);
+        }
         let parameters = ir
             .parameters
             .iter()

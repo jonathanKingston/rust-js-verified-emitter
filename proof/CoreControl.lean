@@ -178,4 +178,103 @@ theorem dispatch_simulation (abstract : Abstract → Step Abstract Value)
 #print axioms parallel_swap
 #print axioms transfer_preserves_captured_value
 #print axioms dispatch_simulation
+/- One bounded region expands ordinary jumps until the next loop header,
+return or trap. Each expanded jump consumes one unit of static depth. At
+depth zero the residual jump is left intact. Header equality and the bound
+come from the planner in the implementation. State may carry a trace. -/
+def region (next : State → Step State Value) (header : State → Bool) :
+    Nat → State → Step State Value
+  | 0, s => next s
+  | d + 1, s => match next s with
+    | .jump t => if header t then .jump t else region next header d t
+    | .done v => .done v
+    | .fail e => .fail e
+
+/- A region step is one or more original steps. The weight counts consumed
+source blocks and is strictly positive, even for an immediate back edge. -/
+private theorem region_weight (next : State → Step State Value) (header : State → Bool)
+    (depth : Nat) (s : State) :
+    ∃ extra : Nat, ∀ fuel, run next (fuel + extra + 1) s =
+      match region next header depth s with
+      | .jump t => run next fuel t
+      | .done v => some (.ok v)
+      | .fail e => some (.error e) := by
+  induction depth generalizing s with
+  | zero => exact ⟨0, fun _ => rfl⟩
+  | succ d ih =>
+    cases h : next s with
+    | done v => exact ⟨0, fun _ => by simp [run, region, h]⟩
+    | fail e => exact ⟨0, fun _ => by simp [run, region, h]⟩
+    | jump t =>
+      cases hh : header t with
+      | true => exact ⟨0, fun _ => by simp [run, region, h, hh]⟩
+      | false =>
+        obtain ⟨extra, weight⟩ := ih t
+        refine ⟨extra + 1, fun fuel => ?_⟩
+        rw [run, h, region, h]
+        simpa [hh, Nat.add_assoc] using weight fuel
+
+theorem region_terminates_iff (next : State → Step State Value) (header : State → Bool)
+    (depth : Nat) (s : State) (result : Except Trap Value) :
+    Terminates (region next header depth) s result ↔ Terminates next s result := by
+  constructor
+  · intro trace
+    induction trace with
+    | @done s v h =>
+      obtain ⟨n, weight⟩ := region_weight next header depth s
+      exact bounded_run_is_sound next _ _ _ (by simpa [h] using weight 0)
+    | @fail s e h =>
+      obtain ⟨n, weight⟩ := region_weight next header depth s
+      exact bounded_run_is_sound next _ _ _ (by simpa [h] using weight 0)
+    | @jump s t r h _ ih =>
+      obtain ⟨n, weight⟩ := region_weight next header depth s
+      obtain ⟨fuel, enough⟩ := every_terminating_trace_has_fuel ih
+      exact bounded_run_is_sound next _ _ _ (by simpa [h, enough] using weight fuel)
+  · intro trace
+    obtain ⟨fuel, enough⟩ := every_terminating_trace_has_fuel trace
+    clear trace
+    induction fuel using Nat.strongRecOn generalizing s with
+    | ind fuel ih =>
+      suffices step : ∀ d x, ∀ k ≤ fuel, run next k x = some result →
+          match region next header d x with
+          | .jump t => Terminates (region next header depth) t result
+          | .done v => result = .ok v
+          | .fail e => result = .error e by
+        have out := step depth s fuel (by omega) enough
+        cases hr : region next header depth s with
+        | jump t => exact .jump hr (by simpa [hr] using out)
+        | done v =>
+          simp [hr] at out
+          subst result
+          exact .done hr
+        | fail e =>
+          simp [hr] at out
+          subst result
+          exact .fail hr
+      intro d
+      induction d with
+      | zero =>
+        intro x k le ok
+        cases k with
+        | zero => contradiction
+        | succ k =>
+          cases hx : next x <;> simp [run, region, hx] at ok ⊢
+          · exact ih k (by omega) _ ok
+          · exact ok.symm
+          · exact ok.symm
+      | succ d expand =>
+        intro x k le ok
+        cases k with
+        | zero => contradiction
+        | succ k =>
+          cases hx : next x with
+          | jump t =>
+            simp [run, hx] at ok
+            cases hh : header t
+            · simpa [region, hx, hh] using expand t k (by omega) ok
+            · simpa [region, hx, hh] using ih k (by omega) t ok
+          | done v => simp [run, region, hx] at ok ⊢; exact ok.symm
+          | fail e => simp [run, region, hx] at ok ⊢; exact ok.symm
+
+#print axioms region_terminates_iff
 end CoreControl
