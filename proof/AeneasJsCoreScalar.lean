@@ -1,5 +1,5 @@
 import AeneasScalar
-import JsCoreScalarSound
+import JsCoreSymSound
 
 /-!
 # From Aeneas scalar trees to the JsCore checker
@@ -8,15 +8,17 @@ import JsCoreScalarSound
 from Aeneas models and compiled by the Rust emitter) as a `JsCore.Scalar.Tree`
 for the general checker. It refuses everything else.
 
-`implements_of_spec` turns the checker's soundness theorem into a statement
-about a model: if the model succeeds with `n` exactly where the tree evaluates
-to `n`, the accepted JavaScript export returns `n`.
+`implements_of_spec` turns the symbolic executor's soundness theorem
+(`JsCore.Sym.symExport_sound`) into a statement about a model: if the
+JavaScript export computes the Aeneas tree (up to `Tree.canon`), and the model
+succeeds with `n` exactly where the tree evaluates to `n`, then calling the
+export returns `n`.
 -/
 set_option Aeneas.customDoElab false
 
 namespace AeneasJsCoreScalar
 open Aeneas Aeneas.Std
-open JsCore JsCore.Scalar
+open JsCore JsCore.Scalar JsCore.Sym
 
 def toExpr : AeneasScalar.ScalarExpr → Option SExpr
   | .param i => some (.param i)
@@ -48,21 +50,38 @@ def toTree : AeneasScalar.Tree → Option Tree
   | _ => none
 
 /-- Calling the export runs the model: the model succeeds, and the call
-returns its result. -/
-def Implements (model : Result U32) (call : Except Fault (Value × Heap)) : Prop :=
-  model ⦃ n => ∃ h, call = .ok (.num n.val, h) ⦄
+returns its result (at some fuel of the interpreter, hence at every larger one
+by `callExport_lift`). -/
+def Implements (model : Result U32) (call : Nat → Except Fault (Value × Heap)) : Prop :=
+  model ⦃ n => ∃ fuel h, call fuel = .ok (.num n.val, h) ⦄
+
+theorem computes {k : Nat} {prog : Program} {path : String} {exported : Name} {tys : List Ty} {target : Tree}
+    (hc : (symExport k prog path exported tys).map Tree.canon = some target.canon) :
+    ∃ t, symExport k prog path exported tys = some t ∧ ∀ vs, evalT vs [] t = evalT vs [] target := by
+  cases h : symExport k prog path exported tys with
+  | none => simp [h] at hc
+  | some t =>
+    simp only [h, Option.map_some, Option.some.injEq] at hc
+    exact ⟨t, rfl, fun vs => by rw [← canon_evalT, hc, canon_evalT]⟩
 
 theorem implements_of_spec {k : Nat} {prog : Program} {path : String} {exported : Name} {tys : List Ty}
-    {tree : Tree} (hc : checkExport k prog path exported tys tree = true) (inputs : List Input)
-    (typed : allOk (pad tys.length (allocateAll [] inputs).1) tys = true) (fuel : Nat)
-    (enough : cost * k + tys.length + 24 ≤ fuel) {model : Result U32}
-    (spec : model ⦃ n => evalT (allocateAll [] inputs).1 [] tree = .ok (.num n.val) ⦄) :
-    Implements model (callExport fuel prog path exported inputs) := by
-  have hr := (checkExport_sound hc inputs fuel enough).1 typed
+    {target : Tree} (hc : (symExport k prog path exported tys).map Tree.canon = some target.canon)
+    (inputs : List Input) (typed : allOk (pad tys.length (allocateAll [] inputs).1) tys = true)
+    {model : Result U32} (spec : model ⦃ n => evalT (allocateAll [] inputs).1 [] target = .ok (.num n.val) ⦄) :
+    Implements model (fun fuel => callExport fuel prog path exported inputs) := by
+  obtain ⟨t, ht, he⟩ := computes hc
+  have hr := (symExport_sound ht inputs).1 typed
   unfold Implements
   apply WP.spec_mono spec
   intro n hn
-  rw [hn] at hr
+  rw [he, hn] at hr
   exact hr
+
+theorem rejects_of {k : Nat} {prog : Program} {path : String} {exported : Name} {tys : List Ty}
+    {target : Tree} (hc : (symExport k prog path exported tys).map Tree.canon = some target.canon)
+    (inputs : List Input) (bad : allOk (pad tys.length (allocateAll [] inputs).1) tys = false) :
+    ∃ fuel, callExport fuel prog path exported inputs = .error .thrown := by
+  obtain ⟨t, ht, -⟩ := computes hc
+  exact (symExport_sound ht inputs).2 bad
 
 end AeneasJsCoreScalar

@@ -36,11 +36,12 @@ repeatable verification recipe, not a hermetic or bit-reproducible OS image.
 - `tools/js_core_fuzz.mjs` compares the shared JavaScript specification
   (`proof/JsCore.lean`) with Node on 3,000 random programs, the shipped counter
   and scanner modules and 42 programs it must reject.
-- The general checker for scalar exports (`proof/JsCoreScalar.lean`) is proved
-  sound once (`proof/JsCoreScalarSound.lean`). The kernel parses the shipped
-  `counter-aeneas.mjs` bytes, checks both exports against the tree Aeneas
-  exported and derives the model theorems; 18 mutations of the module must be
-  refused.
+- The JsCore symbolic executor (`proof/JsCoreSym.lean`) is proved sound once
+  (`proof/JsCoreSymSound.lean`). For each counter build (LLBC with `scalar.mjs`,
+  Core/Oxc, Aeneas scalar unit) the kernel parses the shipped bytes, checks both
+  exports compute the tree Aeneas exported and derives the model theorems and
+  bounds; `tools/test_counter_validation.py` requires 16, 13 and 14 mutations
+  respectively to be refused.
 - The pinned `rustfmt` and Clippy check the counter crate, emitter, both browser
   crates, the isolated Oxc/Core IR/JS backend crates, and the standalone host and
   scanner. Clippy treats warnings as errors
@@ -59,10 +60,7 @@ repeatable verification recipe, not a hermetic or bit-reproducible OS image.
   straight-line lowering models are checked separately in Lean; the concrete
   Rust/Oxc/native-JS correspondence remains unproved.
 - Lean scalar lowering/printing proofs and Aeneas counter bounds proofs.
-- Exact counter JavaScript translation certificate, including its bounds corollary,
-  18 mutation rejections, and a forged-certificate rejection.
-- The opt-in Core counter artifact receives a separate exact-byte Lean certificate
-  for both exports and bounds, with 17 parser/kernel mutation checks; fresh renamed
+- The opt-in Core counter path also has fresh renamed
   LLBC/native/Core/Node parity, full-width counter comparisons, refusal regressions
   and a functional Chromium document exercise the path.
 - A generated scalar corpus compares native Rust, the Core interpreter and five
@@ -141,7 +139,7 @@ interpreted using mathematical primitive contracts, not proved ECMAScript semant
 
 PR 6 also runs complete scalar units from both frontends, fresh renamed Rust →
 Aeneas fixtures with varied signatures, exact functional-source/JSON certificates,
-and the whole Oxc counter artifact certificate and mutation checks. A separate
+and the counter artifact certificates and mutation checks. A separate
 Chromium document loads both units and TypeScript checks both declarations.
 See `emitter/SHARED-UNITS.md` for the precise admission and open proof obligations.
 

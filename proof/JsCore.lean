@@ -2,9 +2,10 @@
 # JsCore: one JavaScript semantics for every emitted module
 
 This is the single executable JavaScript specification that the emitter's
-outputs are checked against. It replaces the per-artifact interpreters in
-`CounterValidation.lean` and `JsLoops.lean` and is meant to be the base of the
-general translation validator (see the audit plan).
+outputs are checked against. The symbolic executor in `JsCoreSym.lean` is
+proved sound against it, and every counter certificate goes through that
+executor; `JsLoops.lean` remains for the scanner until the executor covers
+loops.
 
 It covers the subset the emitter, the Lean scalar runtime and the input guards
 print: module imports and exports, function declarations, block-scoped `let`

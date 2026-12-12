@@ -1,16 +1,16 @@
-import CoreCounterValidation
+import JsCoreParse
+import CounterSpec
 
 set_option Aeneas.customDoElab false
-set_option maxRecDepth 32768
-set_option maxHeartbeats 16000000
+set_option maxRecDepth 100000
 
 namespace CoreCounterArtifact
-open Aeneas Aeneas.Std CoreCounterValidation
+open Aeneas Aeneas.Std JsCore JsCore.Parse JsCore.Scalar JsCore.Sym AeneasJsCoreScalar CounterSpec
 
--- Exact module bytes read by the validator; parsing is checked by reduction.
-def javascript : String := "// Generated from Charon LLBC.\nfunction $bool(value) {\n  if (typeof value !== \"boolean\") throw new TypeError(\"Expected a Rust bool\");\n}\n\nfunction $u32(value) {\n  if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) {\n    throw new RangeError(\"Expected a Rust u32\");\n  }\n}\n\nfunction $s0_checkedAddU32($s1_left, $s2_right) {\n\tconst $s3_sum = $s1_left + $s2_right;\n\tif ($s3_sum > 0xffffffff) {\n\t\tthrow new Error(\"Rust panic\");\n\t} else {}\n\treturn $s3_sum;\n}\nfunction $s4_checkedSubU32($s5_left, $s6_right) {\n\tconst $s7_sum = $s5_left - $s6_right;\n\tif ($s7_sum < 0) {\n\t\tthrow new Error(\"Rust panic\");\n\t} else {}\n\treturn $s7_sum;\n}\nfunction $s8_block($s9_argument, $s10_argument, $s11_argument, $s12_argument, $s13_argument) {\n\tconst $s14_value = $s9_argument;\n\tconst $s15_value = 1;\n\tconst $s16_value = $s0_checkedAddU32($s14_value, $s15_value);\n\tconst $s17_value = $s16_value;\n\treturn $s17_value;\n}\nfunction $s18_block($s19_argument, $s20_argument, $s21_argument, $s22_argument, $s23_argument) {\n\tconst $s24_value = $s19_argument;\n\treturn $s24_value;\n}\nfunction $s25_block($s26_argument, $s27_argument, $s28_argument) {\n\tconst $s29_value = $s26_argument;\n\tconst $s30_value = 10;\n\tconst $s31_value = $s29_value < $s30_value;\n\tif ($s31_value) {\n\t\treturn $s8_block($s26_argument, $s27_argument, $s28_argument, $s31_value, $s29_value);\n\t} else {\n\t\treturn $s18_block($s26_argument, $s27_argument, $s28_argument, $s31_value, $s29_value);\n\t}\n}\nfunction $s32_block($s33_argument, $s34_argument, $s35_argument, $s36_argument, $s37_argument) {\n\tconst $s38_value = $s33_argument;\n\tconst $s39_value = 1;\n\tconst $s40_value = $s4_checkedSubU32($s38_value, $s39_value);\n\tconst $s41_value = $s40_value;\n\treturn $s41_value;\n}\nfunction $s42_block($s43_argument, $s44_argument, $s45_argument, $s46_argument, $s47_argument) {\n\tconst $s48_value = $s43_argument;\n\treturn $s48_value;\n}\nfunction $s49_block($s50_argument, $s51_argument, $s52_argument) {\n\tconst $s53_value = $s50_argument;\n\tconst $s54_value = 0;\n\tconst $s55_value = $s53_value > $s54_value;\n\tif ($s55_value) {\n\t\treturn $s32_block($s50_argument, $s51_argument, $s52_argument, $s55_value, $s53_value);\n\t} else {\n\t\treturn $s42_block($s50_argument, $s51_argument, $s52_argument, $s55_value, $s53_value);\n\t}\n}\nfunction $s56_block($s57_argument, $s58_argument) {\n\tconst $s59_value = $s58_argument;\n\tif ($s59_value) {\n\t\treturn $s25_block($s57_argument, $s58_argument, $s59_value);\n\t} else {\n\t\treturn $s49_block($s57_argument, $s58_argument, $s59_value);\n\t}\n}\n\nfunction $f20(v1, v2) {\n  $u32(v1);\n  $bool(v2);\n  return $s56_block(v1, v2);\n}\n\nfunction $f21(v1, v2) {\n  $u32(v1);\n  $bool(v2);\n  let v0, v3, v4, v5, v6, v7;\n  v4 = v1;\n  v3 = { count: v4 };\n  v6 = v3;\n  v7 = v2;\n  v5 = $f27(v6, v7);\n  v0 = v3.count;\n  return v0;\n}\n\nfunction $f27(v1, v2) {\n  let v0, v3, v4, v5;\n  v4 = v1.count;\n  v5 = v2;\n  v3 = $f20(v4, v5);\n  v1.count = v3;\n  v0 = undefined;\n  return v0;\n}\n\nexport { $f20 as update, $f21 as update_mut };\n"
+-- Exact module bytes read by the driver; everything below is kernel-checked.
+def javascript0 : String := "// Generated from Charon LLBC.\nfunction $bool(value) {\n  if (typeof value !== \"boolean\") throw new TypeError(\"Expected a Rust bool\");\n}\n\nfunction $u32(value) {\n  if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) {\n    throw new RangeError(\"Expected a Rust u32\");\n  }\n}\n\nfunction $s0_checkedAddU32($s1_left, $s2_right) {\n\tconst $s3_sum = $s1_left + $s2_right;\n\tif ($s3_sum > 0xffffffff) {\n\t\tthrow new Error(\"Rust panic\");\n\t} else {}\n\treturn $s3_sum;\n}\nfunction $s4_checkedSubU32($s5_left, $s6_right) {\n\tconst $s7_sum = $s5_left - $s6_right;\n\tif ($s7_sum < 0) {\n\t\tthrow new Error(\"Rust panic\");\n\t} else {}\n\treturn $s7_sum;\n}\nfunction $s8_block($s9_argument, $s10_argument, $s11_argument, $s12_argument, $s13_argument) {\n\tconst $s14_value = $s9_argument;\n\tconst $s15_value = 1;\n\tconst $s16_value = $s0_checkedAddU32($s14_value, $s15_value);\n\tconst $s17_value = $s16_value;\n\treturn $s17_value;\n}\nfunction $s18_block($s19_argument, $s20_argument, $s21_argument, $s22_argument, $s23_argument) {\n\tconst $s24_value = $s19_argument;\n\treturn $s24_value;\n}\nfunction $s25_block($s26_argument, $s27_argument, $s28_argument) {\n\tconst $s29_value = $s26_argument;\n\tconst $s30_value = 10;\n\tconst $s31_value = $s29_value < $s30_value;\n\tif ($s31_value) {\n\t\treturn $s8_block($s26_argument, $s27_argument, $s28_argument, $s31_value, $s29_value);\n\t} else {\n\t\treturn $s18_block($s26_argument, $s27_argument, $s28_argument, $s31_value, $s29_value);\n\t}\n}\nfunction $s32_block($s33_argument, $s34_argument, $s35_argument, $s36_argument, $s37_argument) {\n\tconst $s38_value = $s33_argument;\n\tconst $s39_value = 1;\n\tconst $s40_value = $s4_checkedSubU32($s38_value, $s39_value);\n\tconst $s41_value = $s40_value;\n\treturn $s41_value;\n}\nfunction $s42_block($s43_argument, $s44_argument, $s45_argument, $s46_argument, $s47_argument) {\n\tconst $s48_value = $s43_argument;\n\treturn $s48_value;\n}\nfunction $s49_block($s50_argument, $s51_argument, $s52_argument) {\n\tconst $s53_value = $s50_argument;\n\tconst $s54_value = 0;\n\tconst $s55_value = $s53_value > $s54_value;\n\tif ($s55_value) {\n\t\treturn $s32_block($s50_argument, $s51_argument, $s52_argument, $s55_value, $s53_value);\n\t} else {\n\t\treturn $s42_block($s50_argument, $s51_argument, $s52_argument, $s55_value, $s53_value);\n\t}\n}\nfunction $s56_block($s57_argument, $s58_argument) {\n\tconst $s59_value = $s58_argument;\n\tif ($s59_value) {\n\t\treturn $s25_block($s57_argument, $s58_argument, $s59_value);\n\t} else {\n\t\treturn $s49_block($s57_argument, $s58_argument, $s59_value);\n\t}\n}\n\nfunction $f20(v1, v2) {\n  $u32(v1);\n  $bool(v2);\n  return $s56_block(v1, v2);\n}\n\nfunction $f21(v1, v2) {\n  $u32(v1);\n  $bool(v2);\n  let v0, v3, v4, v5, v6, v7;\n  v4 = v1;\n  v3 = { count: v4 };\n  v6 = v3;\n  v7 = v2;\n  v5 = $f27(v6, v7);\n  v0 = v3.count;\n  return v0;\n}\n\nfunction $f27(v1, v2) {\n  let v0, v3, v4, v5;\n  v4 = v1.count;\n  v5 = v2;\n  v3 = $f20(v4, v5);\n  v1.count = v3;\n  v0 = undefined;\n  return v0;\n}\n\nexport { $f20 as update, $f21 as update_mut };\n"
 
-def characters : List Char := ['/', '/', ' ', 'G', 'e', 'n', 'e', 'r', 'a', 't', 'e', 'd', ' ', 'f', 'r', 'o', 'm', ' ', 'C', 'h', 'a', 'r', 'o', 'n',
+def characters0 : List Char := ['/', '/', ' ', 'G', 'e', 'n', 'e', 'r', 'a', 't', 'e', 'd', ' ', 'f', 'r', 'o', 'm', ' ', 'C', 'h', 'a', 'r', 'o', 'n',
  ' ', 'L', 'L', 'B', 'C', '.', '\n', 'f', 'u', 'n', 'c', 't', 'i', 'o', 'n', ' ', '$', 'b', 'o', 'o', 'l', '(', 'v',
  'a', 'l', 'u', 'e', ')', ' ', '{', '\n', ' ', ' ', 'i', 'f', ' ', '(', 't', 'y', 'p', 'e', 'o', 'f', ' ', 'v', 'a',
  'l', 'u', 'e', ' ', '!', '=', '=', ' ', '\"', 'b', 'o', 'o', 'l', 'e', 'a', 'n', '\"', ')', ' ', 't', 'h', 'r', 'o',
@@ -138,33 +138,54 @@ def characters : List Char := ['/', '/', ' ', 'G', 'e', 'n', 'e', 'r', 'a', 't',
  'r', 't', ' ', '{', ' ', '$', 'f', '2', '0', ' ', 'a', 's', ' ', 'u', 'p', 'd', 'a', 't', 'e', ',', ' ', '$', 'f', '2',
  '1', ' ', 'a', 's', ' ', 'u', 'p', 'd', 'a', 't', 'e', '_', 'm', 'u', 't', ' ', '}', ';', '\n']
 
-theorem characters_match : String.ofList characters = javascript := by rfl
+theorem characters_match0 : String.ofList characters0 = javascript0 := by rfl
 
 -- Independently read the browser artifact during elaboration.
-theorem bytes_match : javascript = include_str "../../dist/counter-core.mjs" := by rfl
+theorem bytes_match0 : javascript0 = include_str "../../dist/counter-core.mjs" := by rfl
 
-theorem parses : parseModule javascript = some expected := by
-  rw [← characters_match]
-  simp only [parseModule, ScalarCounterSyntax.parseModule, String.toList_ofList]
-  rfl
+def modules : List (String × List Char) := [("counter-core.mjs", characters0)]
+
+/-- The program the shared JsCore parser reads from those bytes. -/
+def program : Program := (parseProgramChars modules).getD []
+
+theorem parses : parseProgramChars modules = some program :=
+  eq_some_getD (by decide +kernel)
+
+/-- Both exports compute the counter tree Aeneas exported for the Rust source. -/
+theorem update_computes : Computes program "counter-core.mjs" "update" := by decide +kernel
+
+theorem update_mut_computes : Computes program "counter-core.mjs" "update_mut" := by decide +kernel
 
 theorem update_implements_model (count : U32) (increment : Bool) :
-    execute javascript false count increment =
-      (do pure (.num (← CounterModel.update_count count increment))) :=
-  certified_update javascript parses count increment
+    Implements (CounterModel.update_count count increment)
+      (fun fuel => callExport fuel program "counter-core.mjs" "update" [.num count.val, .bool increment]) :=
+  update_implements update_computes count increment
 
 theorem update_mut_implements_model (count : U32) (increment : Bool) :
-    execute javascript true count increment =
-      (do pure (.num (← CounterModel.update_mut count increment))) :=
-  certified_update_mut javascript parses count increment
+    Implements (CounterModel.update_mut count increment)
+      (fun fuel => callExport fuel program "counter-core.mjs" "update_mut" [.num count.val, .bool increment]) :=
+  update_mut_implements update_mut_computes count increment
 
+/-- Any other arguments (wrong types, out of range, missing) are refused with a thrown error. -/
+theorem update_rejects (inputs : List Input)
+    (bad : allOk (pad 2 (allocateAll [] inputs).1) [.u32, .bool] = false) :
+    ∃ fuel, callExport fuel program "counter-core.mjs" "update" inputs = .error .thrown :=
+  rejects update_computes inputs bad
+
+theorem update_mut_rejects (inputs : List Input)
+    (bad : allOk (pad 2 (allocateAll [] inputs).1) [.u32, .bool] = false) :
+    ∃ fuel, callExport fuel program "counter-core.mjs" "update_mut" inputs = .error .thrown :=
+  rejects update_mut_computes inputs bad
+
+/-- The bound proved of the model, for the shipped bytes. -/
 theorem update_mut_bounded (count : U32) (increment : Bool) (valid : count.val ≤ 10) :
-    execute javascript true count increment ⦃ value => ∃ n : U32,
-      value = CounterValidation.Value.num n ∧ n.val ≤ 10 ⦄ :=
-  certified_bounded javascript parses count increment valid
+    ∃ n : U32, n.val ≤ 10 ∧ ∃ fuel h,
+      callExport fuel program "counter-core.mjs" "update_mut" [.num count.val, .bool increment] = .ok (.num n.val, h) :=
+  CounterSpec.update_mut_bounded update_mut_computes count increment valid
 
 end CoreCounterArtifact
-
 #print axioms CoreCounterArtifact.update_implements_model
 #print axioms CoreCounterArtifact.update_mut_implements_model
+#print axioms CoreCounterArtifact.update_rejects
+#print axioms CoreCounterArtifact.update_mut_rejects
 #print axioms CoreCounterArtifact.update_mut_bounded
