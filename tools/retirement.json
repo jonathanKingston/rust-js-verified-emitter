@@ -40,9 +40,8 @@
     "record frontend refuses references or unsupported projections": ["recover"]
   },
   "generics": {
-    "storage plan requires u32/bool/unit or flat records": ["$module", "swapped_left", "swapped_flag", "make_pair", "tiles"],
-    "scalar Core refuses generic calls": ["pick_u32", "pick_bool", "pick_i32", "sides_total"],
-    "storage plan refuses non-region generics": ["square_total", "rect_total", "mixed", "scores", "repeated", "chosen_total"]
+    "emit": ["pick_u32", "pick_bool", "square_total", "rect_total", "mixed", "scores", "sides_total", "repeated", "chosen_total", "swapped_left", "swapped_flag", "tiles"],
+    "record/scalar frontend refuses reference or unsupported type": ["$module", "pick_i32", "make_pair"]
   },
   "branching": {
     "storage plan requires u32/bool/unit or flat records": ["$module", "classify"],

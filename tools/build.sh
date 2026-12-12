@@ -994,6 +994,7 @@ time (
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/ScannerBounds.olean" "$2/proof/ScannerBounds.lean"
         check lean -DwarningAsError=true --root="$1" -o "$1/Generics.olean" "$1/Generics.lean"
         check lean -DwarningAsError=true --root="$2/proof" "$2/proof/GenericsDispatch.lean"
+        check lean -j1 -DwarningAsError=true --root="$2/proof" "$2/proof/SharedGenerics.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/Bounded.olean" "$2/proof/Bounded.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsLoops.olean" "$2/proof/JsLoops.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/ScannerJs.olean" "$2/proof/ScannerJs.lean"

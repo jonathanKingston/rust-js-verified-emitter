@@ -15,6 +15,23 @@ group with its semantic checks. A successful import alone establishes no
 behavioral equivalence. The full gate saves hashes and diagnostics in
 `target/retirement-*/report.json`.
 
+The current selections yield 49 of 148 individual interfaces and seven of 18
+whole modules. These counts measure emission and declaration compatibility.
+The standalone live Todo checks use separate external authority and stay out
+of the ordinary root count.
+
+* [Unsigned word operations](../tools/verify_shared_words.mjs) cover twelve
+  exports, including checked multiply, division, remainder and shifts. The
+  [integer lemmas](../proof/LlbcWords.lean) assume the stated rounding
+  properties. Signed and wrapping operations still need their own semantics.
+* [Generic calls](../tools/verify_shared_generics.mjs) cover twelve exports
+  together, including bounded specialization, local trait dispatch and private
+  immutable receivers. The [source equations](../proof/SharedGenerics.lean)
+  assume silent repeated reads. Signed roots and the full module still fail.
+* [Live record updates](LLBC-PUBLIC-COLLECTIONS.md) exercise two conditional
+  updates under explicit external admission. Standalone dispatch, edits and
+  readonly snapshots remain separate gaps.
+
 | Workload | Observed status | Next actual blocker / acceptance |
 | --- | --- | --- |
 | Unchanged `src/scanner.rs`, LLBC/Core/Oxc | Compiles; separate 300-case and 4,247-history cohorts pass, including native/Core/legacy/JS comparisons, TS and one fresh browser document | The observed changing-own-length gap is fixed by conservative dominating-bound reuse; eight Node/browser controls and a separate fresh 4,247-history cohort pass. Complete combined gate/publication remain required, with broader boundary/edge coverage still distinct. |

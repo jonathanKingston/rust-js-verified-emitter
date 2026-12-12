@@ -361,6 +361,8 @@ def verify_generics(bundle, rust_env, temp):
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
          "tools/generics_native.rs", "-o", native], env=rust_env)
     run(["node", "tools/generics.mjs", native, output])
+    run(["node", "tools/verify_shared_generics.mjs", ROOT / "target/emitter/debug/scalar-unit-emit",
+         ROOT / "target/emitter/debug/scalar-unit-check", temp / "generics.llbc", native, output])
     for name, diagnostic in [
         ("generic_export", "generic_export::identity: public generic functions cannot be exported"),
         ("const_generic", "const_generic::head: const generics are outside the subset"),
