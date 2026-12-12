@@ -404,6 +404,9 @@ time (
         "$aeneas/charon" cargo --merge-crates --merged-crate-name todomvc "${extraction[@]}" \
             --dest-file="$staged/todo-dom.llbc" -- --locked --workspace
     )
+    LLBC_REVISED_TODO="$staged/todo-dom.llbc" LLBC_REVISED_TODO_HOSTS="$staged/dom-bindings.json" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+        --lib llbc_host_capabilities::tests::revised_todo_host_ -- --ignored
     bash tools/stage_original_todo.sh "$app" "$aeneas" "$original_todo"
     model_cleanup_fixture="$staged/wire-model-cleanup-fixture"
     mkdir "$model_cleanup_fixture"

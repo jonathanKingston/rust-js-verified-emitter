@@ -3,6 +3,7 @@
 
 pub(crate) mod enum_conversion;
 pub(crate) mod option_schema;
+pub(crate) mod result_schema;
 
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::Value;
