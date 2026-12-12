@@ -106,6 +106,12 @@ pub enum ExternalEffect {
     BorrowWireRecord {
         record: RecordId,
     },
+    /// Final scalar projection of a consumed record. Unlike an opaque
+    /// observation this must check the fresh property value before return.
+    FinishU32 {
+        record: RecordId,
+        field: usize,
+    },
     ReadU32Field {
         record: RecordId,
         field: usize,
@@ -302,6 +308,55 @@ fn forwards_indexed_update(root: &Function, functions: &[Function], exports: &[E
 }
 
 impl ExternalAbi {
+    /// A consumed input is validated live at entry. Only a chain of readonly
+    /// receiver projections ending in a checked scalar may run after that,
+    /// or just a unit literal when all that remains is allocation cleanup.
+    fn terminal_projection(&self, root: &Function) -> bool {
+        let [block] = root.blocks.as_slice() else {
+            return false;
+        };
+        let [(first, receiver)] = block.parameters.as_slice() else {
+            return false;
+        };
+        let Some((last, path)) = block.instructions.split_last() else {
+            return false;
+        };
+        if root.parameters != [*receiver]
+            || !matches!(block.terminator, crate::Terminator::Return(id) if id == last.result)
+        {
+            return false;
+        }
+        if root.result == Type::Unit {
+            return path.is_empty()
+                && matches!(last.operation, Operation::Literal(crate::Value::Unit));
+        }
+        let mut cursor = *first;
+        for read in path {
+            let Operation::HostCall {
+                capability,
+                arguments,
+            } = &read.operation
+            else {
+                return false;
+            };
+            if arguments != &[cursor]
+                || !matches!(
+                    self.effect(*capability),
+                    Some(ExternalEffect::CaptureRecord {
+                        parent_access: RecordAccess::ReadOnly,
+                        access: RecordAccess::ReadOnly,
+                        ..
+                    })
+                )
+            {
+                return false;
+            }
+            cursor = read.result;
+        }
+        matches!(&last.operation, Operation::HostCall{capability,arguments}
+            if arguments == &[cursor] && matches!(self.effect(*capability),Some(ExternalEffect::FinishU32{..})))
+    }
+
     pub fn effect(&self, id: HostCapabilityId) -> Option<ExternalEffect> {
         self.capabilities
             .iter()
@@ -401,10 +456,12 @@ impl ExternalAbi {
             else {
                 return Err(ExternalAbiError::InvalidRoot(id));
             };
-            // A shared receiver has no other parameters and can only
-            // publish an owned product or text. No live identity can escape.
+            // A readonly receiver cannot let a live identity escape.
             let admitted = match (access, function.result) {
                 (RecordAccess::ReadOnly, Type::Record(_) | Type::String) => scalars.is_empty(),
+                (RecordAccess::ReadOnly, Type::Unit | Type::UInt(UInt::U32)) => {
+                    scalars.is_empty() && self.terminal_projection(function)
+                }
                 (RecordAccess::ReadWrite, Type::Unit) => {
                     scalars.iter().all(|ty| *ty == Type::UInt(UInt::U32))
                 }
@@ -645,6 +702,38 @@ impl ExternalAbi {
                 }
                 ExternalEffect::ShareRecord { record: id } => {
                     (vec![record(id, writable)], record(id, readonly))
+                }
+                ExternalEffect::FinishU32 {
+                    record: parent,
+                    field,
+                } => {
+                    if field_type(parent, field) != Some(Type::UInt(UInt::U32)) {
+                        return Err(wrong);
+                    }
+                    // This capability must occur only as the final read of one
+                    // public projection, never as a conversion in another body.
+                    let mut found = false;
+                    for (index, function) in functions.iter().enumerate() {
+                        for block in &function.blocks {
+                            for step in &block.instructions {
+                                if matches!(step.operation, Operation::HostCall{capability,..} if capability == entry.id)
+                                {
+                                    if found
+                                        || !roots.contains(&index)
+                                        || !self.terminal_projection(function)
+                                        || !matches!(block.terminator,crate::Terminator::Return(id) if id == step.result)
+                                    {
+                                        return Err(wrong);
+                                    }
+                                    found = true;
+                                }
+                            }
+                        }
+                    }
+                    if !found {
+                        return Err(wrong);
+                    }
+                    (vec![record(parent, readonly)], Type::UInt(UInt::U32))
                 }
                 ExternalEffect::ReadU32Field {
                     record: parent,

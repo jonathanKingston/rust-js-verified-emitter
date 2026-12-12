@@ -7,6 +7,8 @@ use crate::{
 use core_ir as c;
 
 mod apply;
+mod consumed;
+pub(super) mod consumed_source;
 mod fixed;
 mod scalar_writes;
 use crate::{

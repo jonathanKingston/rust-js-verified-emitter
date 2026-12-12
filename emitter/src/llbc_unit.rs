@@ -466,6 +466,19 @@ fn lower_selected<'source>(
             }
             let signature: l::Signature = serde_json::from_value(declaration.signature.clone())
                 .map_err(|error| error.to_string())?;
+            if witnesses.is_empty()
+                && matches!(signature.inputs.as_slice(),
+                [input] if matches!(input.get(),l::Type::Adt(adt) if adt.builtin.is_none()))
+                && matches!(
+                    ty(signature.output.get()),
+                    Ok(c::Type::Unit | c::Type::UInt(c::UInt::U32))
+                )
+            {
+                external::empty_policy(bindings)?;
+                let plan = external::consumed_source::check(source, declaration, &records)?;
+                projections.insert(*id, external::Projection::Consumed(plan));
+                continue;
+            }
             if external::shared_input::text_decoder(declaration, &signature, &records, bindings)? {
                 text_inputs.insert(*id);
                 continue;
@@ -1199,6 +1212,15 @@ fn lower_selected<'source>(
             let constructor: l::Signature = serde_json::from_value(constructor.signature.clone())
                 .map_err(|error| error.to_string())?;
             collect_type(constructor.output.get(), &types, &mut records, &mut pending)?;
+            continue;
+        }
+        if matches!(projections.get(id), Some(external::Projection::Consumed(_))) {
+            collect_type(
+                signature.inputs[0].get(),
+                &types,
+                &mut records,
+                &mut pending,
+            )?;
             continue;
         }
         if projections.contains_key(id) {

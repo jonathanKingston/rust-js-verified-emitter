@@ -26,6 +26,7 @@ bash tools/cli_equivalence/indexed/run.sh "$bundle" "$work" "$work/build" "$work
 node tools/cli_equivalence/returned_vectors.mjs "$bundle" "$work" "$work/build" "$work/returned-vectors"
 node tools/cli_equivalence/private_rows.mjs "$bundle" "$work" "$work/build" "$work/private-rows"
 node tools/cli_equivalence/scalar_dispatch.mjs "$bundle" "$work" "$work/build" "$work/scalar-dispatch"
+node tools/cli_equivalence/consumed_records.mjs "$bundle" "$work" "$work/build" "$work/consumed-records"
 node tools/cli_equivalence/stage.mjs "$work/equivalence" "$work/site"
 for ext in mjs d.mts; do
     cmp "$compact/scanner-llbc.$ext" "$work/site/dist/scanner.$ext"

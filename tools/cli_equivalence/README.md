@@ -376,6 +376,30 @@ and emitted bytes are outside that model. The Core prefix check uses
 instruction shape and proven aliases. Matching every source-level local
 use and loop transformation in the reference remains an open question.
 
+## Owned records consumed at return
+
+The opt-in external mode can validate an owned nominal input, then
+return unit or copy one u32 through a sequence of record fields. Supply
+`--host-bindings empty.json --wire-views --external-views` with empty
+`imports` and `host_signatures`. The source must retire the argument with
+the original conditional, allocation-only release on the checked normal
+and unwind paths. The source matcher checks the Copy proof, destination,
+nominal field path and destructor identity. User-defined drops refuse.
+
+The input remains live during validation. A subsequent projection starts
+again at the argument and reads every field once, in order. The final
+observation must itself be a u32. A getter that starts returning -1 on
+that last read exposes a difference with the reference, which returns
+the invalid value. The checked path raises RangeError.
+
+`consumed_records.mjs` compares both extraction widths, both individual
+exports and the complete module. It tests changing receivers, shrinking
+arrays, read exceptions, TypeScript compatibility, negative source changes,
+native retirement, and exact repeated and direct output. The Lean model
+assumes authenticated paths and typed successful reads. It proves trace
+order, stopping at a failed read and erasure of allocation-only cleanup.
+It does not connect the implemented matcher or JavaScript to that model.
+
 ## Remaining decisions for integration
 
 The production comparison covers 149 invocations including

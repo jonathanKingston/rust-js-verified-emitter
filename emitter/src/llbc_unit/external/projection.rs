@@ -1,5 +1,5 @@
-//! Read-only projections have live input, opaque field observations and
-//! freshly allocated outputs. No dense array or stable getter assumption.
+//! Readonly projections have a live input and return owned values or a
+//! checked scalar. No dense array or stable getter assumption.
 use super::{Effects, RO, RecordContext, Result, l, view};
 use crate::{
     external_core::snapshot,
@@ -11,6 +11,7 @@ use crate::{
 use core_ir as c;
 
 pub(in crate::llbc_unit) enum Projection<'a> {
+    Consumed(super::consumed_source::Consumed),
     Map(Box<live_snapshot::LiveSnapshot<'a>>),
     Select(Box<live_view::LiveView<'a>>),
 }
@@ -39,6 +40,14 @@ impl<'a> Projection<'a> {
         records: &RecordContext<'_>,
     ) -> Result<CallSignature> {
         let (input, output) = match self {
+            Self::Consumed(plan) => {
+                let (input, result) = super::consumed::signature(plan, records)?;
+                return Ok(CallSignature {
+                    function,
+                    parameters: vec![input],
+                    result,
+                });
+            }
             Self::Map(w) => (w.roles().model, w.roles().snapshot),
             Self::Select(w) => (w.roles().model, w.roles().output_type),
         };
@@ -67,6 +76,7 @@ impl<'a> Projection<'a> {
     ) -> Result<c::Function> {
         effects.abi.roots.push(effects.function);
         match self {
+            Self::Consumed(plan) => super::consumed::lower(plan, records, effects),
             Self::Map(w) => Ok(snapshot::owned(
                 snapshot::Layout::from_source(w, &records.ids)?,
                 w.roles().version_value,

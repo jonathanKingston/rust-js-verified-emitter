@@ -996,3 +996,161 @@ fn observed_host_keeps_exact_checked_unit_result_and_error_nominal() {
     }
     assert_eq!(wrong.validate().unwrap_err(), refusal);
 }
+
+/// Separate a scalar result checked by the host from observations which
+/// may only be compared or forwarded under the original opaque contract.
+fn terminal_fixture() -> Fixture {
+    let mut f = fixture();
+    let receiver = Type::External(ExternalType::Record {
+        record: ROOT,
+        access: RO,
+    });
+    let word = Type::UInt(UInt::U32);
+    f.records[0].fields[0].ty = Type::Record(ROW);
+    f.hosts = vec![
+        HostCapability {
+            name: "child".into(),
+            parameters: vec![receiver],
+            result: ROW_TYPE,
+        },
+        HostCapability {
+            name: "last".into(),
+            parameters: vec![ROW_TYPE],
+            result: word,
+        },
+    ];
+    f.abi.capabilities = vec![
+        ExternalCapability {
+            id: READ,
+            effect: ExternalEffect::CaptureRecord {
+                record: ROOT,
+                field: 0,
+                parent_access: RO,
+                access: RO,
+            },
+        },
+        ExternalCapability {
+            id: POSITIVE,
+            effect: ExternalEffect::FinishU32 {
+                record: ROW,
+                field: 0,
+            },
+        },
+    ];
+    f.functions[0] = Function {
+        parameters: vec![receiver],
+        result: word,
+        blocks: vec![Block {
+            parameters: vec![(ValueId(0), receiver)],
+            instructions: vec![host(1, READ, 0), host(2, POSITIVE, 1)],
+            terminator: Terminator::Return(ValueId(2)),
+        }],
+    };
+    f
+}
+
+#[test]
+fn only_an_ordered_terminal_checked_scalar_or_silent_unit_can_escape() {
+    let invalid = UnitError::External(ExternalAbiError::InvalidRoot(FunctionId(0)));
+    let mut f = terminal_fixture();
+    f.functions[0].blocks[0].instructions[1] = host(2, POSITIVE, 0);
+    assert_eq!(f.validate().unwrap_err(), invalid);
+    let mut f = terminal_fixture();
+    f.functions[0].blocks[0].instructions.push(host(3, READ, 0));
+    assert_eq!(f.validate().unwrap_err(), invalid);
+    let mut f = terminal_fixture();
+    f.abi.capabilities[1].effect = ExternalEffect::ReadU32Field {
+        record: ROW,
+        field: 0,
+        access: RO,
+    };
+    assert_eq!(f.validate().unwrap_err(), invalid);
+    let mut f = terminal_fixture();
+    f.records[1].fields[0].ty = Type::Bool;
+    assert_eq!(
+        f.validate().unwrap_err(),
+        UnitError::External(ExternalAbiError::InvalidCapability(POSITIVE))
+    );
+    let mut f = terminal_fixture();
+    f.functions.push(f.functions[0].clone());
+    assert_eq!(
+        f.validate().unwrap_err(),
+        UnitError::External(ExternalAbiError::InvalidCapability(POSITIVE))
+    );
+    let mut f = terminal_fixture();
+    f.functions[0].result = Type::Unit;
+    assert_eq!(f.validate().unwrap_err(), invalid);
+    let mut f = terminal_fixture();
+    f.hosts.clear();
+    f.abi.capabilities.clear();
+    f.functions[0].result = Type::Unit;
+    f.functions[0].blocks[0].instructions = vec![Instruction {
+        result: ValueId(2),
+        operation: Operation::Literal(Value::Unit),
+    }];
+    f.validate().unwrap();
+}
+
+#[test]
+fn terminal_scalar_has_one_capture_and_a_checked_fresh_result() {
+    struct Reads(Vec<u64>, Result<Value, HostFailure>);
+    impl Host for Reads {
+        fn call(
+            &mut self,
+            capability: &HostCapability,
+            arguments: &[Value],
+        ) -> Result<Value, HostFailure> {
+            let [Value::External(receiver)] = arguments else {
+                panic!("record receiver")
+            };
+            self.0.push(receiver.token());
+            match capability.name.as_str() {
+                "child" => Ok(handle(ROW_TYPE, 42)),
+                "last" => self.1.clone(),
+                _ => panic!("nonprojection effect"),
+            }
+        }
+    }
+    let unit = terminal_fixture().validate().unwrap();
+    let word = Value::UInt {
+        ty: UInt::U32,
+        value: u32::MAX.into(),
+    };
+    let failure = HostFailure {
+        message: "late getter".into(),
+    };
+    for (answer, expected) in [
+        (Ok(word.clone()), Ok(word)),
+        (
+            Ok(Value::Bool(true)),
+            Err(ExecutionError::HostResultShape(POSITIVE)),
+        ),
+        (
+            Err(failure.clone()),
+            Err(ExecutionError::HostFailure {
+                capability: POSITIVE,
+                error: failure,
+            }),
+        ),
+    ] {
+        let mut host = Reads(vec![], answer);
+        let value = handle(
+            Type::External(ExternalType::Record {
+                record: ROOT,
+                access: RO,
+            }),
+            17,
+        );
+        assert_eq!(
+            unit.execute_with_host(
+                FunctionId(0),
+                &[value],
+                100,
+                &mut unit.record_storage(),
+                &mut host
+            ),
+            expected
+        );
+        assert_eq!(host.0, [17, 42]);
+    }
+}
