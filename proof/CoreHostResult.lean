@@ -82,6 +82,37 @@ theorem checked_cleanup_resumes_original (effects : List DropEffect) (exception 
 theorem throwing_cleanup_cannot_be_erased (original cleanup : Nat) :
     resume [.threw cleanup] original ≠ some original := by simp [resume]
 
+/- A caller decides how to handle absence or a checked DOM Err. A thrown
+   host exception propagates before that caller's policy is applied. -/
+inductive LookupOutcome where
+  | returned (handle : Nat)
+  | panic
+  | refused
+  | threw (exception : Nat)
+
+def lookup (required : Bool) (observation : Observation) : LookupOutcome :=
+  let absent := if required then .panic else .returned 0
+  match enter .u32 observation with
+  | .ok handle => if handle.val = 0 then absent else .returned handle.val
+  | .err _ => absent
+  | .refused => .refused
+  | .threw exception => .threw exception
+
+theorem missing_handle_policy (required : Bool) :
+    lookup required (.returned (.object [("ok", .nat 0)])) =
+      (if required then .panic else .returned 0) := rfl
+
+theorem checked_dom_error_policy (required : Bool) (name : String) :
+    lookup required (.returned (.object [("err", .object [("name", .text name)])])) =
+      (if required then .panic else .returned 0) := rfl
+
+theorem lookup_keeps_exception_identity (required : Bool) (exception : Nat) :
+    lookup required (.threw exception) = .threw exception := rfl
+
+#print axioms missing_handle_policy
+#print axioms checked_dom_error_policy
+#print axioms lookup_keeps_exception_identity
+
 #print axioms checked_result_drop_is_quiet
 #print axioms checked_cleanup_resumes_original
 #print axioms throwing_cleanup_cannot_be_erased

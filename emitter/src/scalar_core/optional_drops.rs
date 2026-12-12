@@ -208,6 +208,7 @@ enum Cleanup {
     Reachable(Option<UnwindOwner>),
     AfterElidedDrop(l::Id),
     AfterVecNew,
+    ResultOnly,
 }
 
 impl Plan {
@@ -224,18 +225,7 @@ impl Plan {
         {
             let body_json = &raw["Structured"];
             let bound = body_json["bound_body_regions"].as_u64().unwrap_or(0);
-            let locals = body
-                .locals
-                .locals
-                .iter()
-                .map(|local| (local.index, local.ty.get()))
-                .collect();
-            let witness = Witness {
-                records,
-                bound,
-                locals,
-                borrowed: borrowed_locals(&body.body),
-            };
+            let witness = Witness::for_body(body, records, bound);
             plan.walk(
                 &body.body,
                 &body_json["body"],
@@ -553,7 +543,43 @@ struct Witness<'a, 'source> {
     borrowed: BTreeSet<l::Id>,
 }
 
-impl Witness<'_, '_> {
+pub(super) fn check_result_only_unwind(
+    body: &l::StructuredBody,
+    records: &RecordContext<'_>,
+    bound: u64,
+    cleanup: &Value,
+) -> Result<bool> {
+    if records.result_drop_source.is_none() {
+        return Ok(false);
+    }
+    let cleanup: l::Block =
+        serde_json::from_value(cleanup.clone()).map_err(|_| "invalid conditional Result unwind")?;
+    Witness::for_body(body, records, bound).check_cleanup(
+        &cleanup,
+        &BTreeMap::new(),
+        Cleanup::ResultOnly,
+    )
+}
+
+impl<'scope, 'source> Witness<'scope, 'source> {
+    fn for_body(
+        body: &'scope l::StructuredBody,
+        records: &'scope RecordContext<'source>,
+        bound: u64,
+    ) -> Self {
+        Self {
+            records,
+            bound,
+            locals: body
+                .locals
+                .locals
+                .iter()
+                .map(|local| (local.index, local.ty.get()))
+                .collect(),
+            borrowed: borrowed_locals(&body.body),
+        }
+    }
+
     fn local_type(&self, id: l::Id, expected: &l::Adt) -> bool {
         matches!(self.locals.get(&id), Some(l::Type::Adt(adt)) if adt == expected)
     }
@@ -816,12 +842,12 @@ impl Witness<'_, '_> {
         }
         let retired = match edge {
             Cleanup::AfterElidedDrop(id) => Some(id),
-            Cleanup::AfterVecNew | Cleanup::Reachable(_) => None,
+            Cleanup::AfterVecNew | Cleanup::Reachable(_) | Cleanup::ResultOnly => None,
         };
         let unreachable_inventory = match edge {
             Cleanup::AfterElidedDrop(_) => true,
             Cleanup::AfterVecNew => true,
-            Cleanup::Reachable(_) => false,
+            Cleanup::Reachable(_) | Cleanup::ResultOnly => false,
         };
         let mut dropped = BTreeSet::new();
         let mut dead = BTreeSet::new();
@@ -838,6 +864,11 @@ impl Witness<'_, '_> {
                     // On a proved nonthrowing edge, validate generated cleanup
                     // metadata independently of the outer path's move facts. A
                     // reachable call unwind still needs its own vacancy or wire facts.
+                    if matches!(edge, Cleanup::ResultOnly)
+                        && !matches!(place.ty.get(), l::Type::Adt(adt) if self.records.is_result(adt))
+                    {
+                        return Ok(false);
+                    }
                     let mut local = self.check_local_drop(place, fn_ptr, kind, empty)?;
                     if local.is_none()
                         && let Cleanup::Reachable(owner) = edge

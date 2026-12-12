@@ -60,6 +60,60 @@ pub(super) struct SelectedArm<'a> {
 }
 
 impl Lower<'_> {
+    pub(super) fn take_result_option(
+        &mut self,
+        destination: &l::Place,
+        value: &l::Rvalue,
+        env: &mut super::Env,
+        out: &mut Vec<c::Instruction>,
+    ) -> Result<bool> {
+        let l::Rvalue::Aggregate(l::Aggregate::Adt(result, Some(tag), None), operands) = value
+        else {
+            return Ok(false);
+        };
+        let Some(layout) = self.records.result_type(result)? else {
+            return Ok(false);
+        };
+        let arm = arm(*tag)?;
+        let payload_type = layout.payload(arm);
+        if !matches!(payload_type, c::Type::OptionalRecord(_)) {
+            return Ok(false);
+        }
+        let [l::Operand::Move(place)] = operands.as_slice() else {
+            return Err("Result construction requires an owned local Option record move".into());
+        };
+        let l::PlaceKind::Local(source) = place.kind else {
+            return Err("Result construction requires an owned local Option record move".into());
+        };
+        let payloads = self
+            .records
+            .result_payloads(result)?
+            .ok_or("missing Result payloads")?;
+        if !matches!((place.ty.get(), payloads[*tag].get()),
+            (l::Type::Adt(actual), l::Type::Adt(expected)) if actual == expected)
+            || !matches!(destination.ty.get(), l::Type::Adt(adt) if adt == result)
+        {
+            return Err("Result option move has the wrong nominal source or destination".into());
+        }
+        let (payload, ty) = self.read_place(place, env, out)?;
+        if ty != payload_type {
+            return Err("Result option move has the wrong Core payload type".into());
+        }
+        if !self.type_only {
+            env.remove(&source);
+        }
+        let result = self.push(
+            c::Operation::Result {
+                layout,
+                arm,
+                payload,
+            },
+            out,
+        );
+        self.write_place(destination, result, c::Type::Result(layout), env, out)?;
+        Ok(true)
+    }
+
     pub(super) fn result_match<'a>(
         &self,
         switch: &'a l::Switch,

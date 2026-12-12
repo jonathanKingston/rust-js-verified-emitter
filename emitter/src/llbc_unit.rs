@@ -2,6 +2,8 @@
 pub(crate) mod aeneas_change_apply;
 pub(crate) mod aeneas_restore;
 mod external;
+#[cfg(test)]
+mod revised_todo_leaves_fixture;
 pub(crate) use external::{
     ChangeSetAllSite, LiveClickSite, append_change, append_double_click, append_finish_keyboard,
     append_submit, check_change_set_all_site, check_click_site,
@@ -531,7 +533,11 @@ fn lower_configured<'source>(
             &unwind_records,
         );
     }
-    if !mixed.is_empty() || !private_dependencies.is_empty() {
+    let hosted_results = wire
+        && witnesses
+            .iter()
+            .any(|host| host.result.contract.starts_with("result("));
+    if !mixed.is_empty() || !private_dependencies.is_empty() || hosted_results {
         records.text_callees = crate::scalar_core::text_calls::identify(source);
     }
     let mut ids: BTreeMap<_, _> = order

@@ -1288,7 +1288,9 @@ impl Lower<'_> {
             env.insert(transfer.destination, (value, ty));
             return Ok(());
         }
-        if self.storage_owned_return(destination, rvalue, env, out)? {
+        if self.take_result_option(destination, rvalue, env, out)?
+            || self.storage_owned_return(destination, rvalue, env, out)?
+        {
             return Ok(());
         }
         let (value, ty) = self.rvalue(rvalue, member_move, env, out)?;
