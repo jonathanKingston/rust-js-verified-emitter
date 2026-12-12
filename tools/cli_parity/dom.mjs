@@ -6,7 +6,7 @@ import {copyFileSync, mkdirSync, readdirSync} from 'node:fs';
 import {dirname, join, relative} from 'node:path';
 import {hash, load, matchPair, read, root, run, save, success} from './checks.mjs';
 
-function bundle(dir, assets) {
+export function bundle(dir, assets) {
   const options = {absWorkingDir:dir,entryPoints:['todo-entry.mjs'],bundle:true,format:'esm',target:'es2024',
     banner:{js:'// Generated from Rust LLBC and Lean browser bindings.'},metafile:true,write:false};
   const build = buildSync(options);
@@ -21,7 +21,7 @@ function bundle(dir, assets) {
 
 // Stage the page's real relative URLs without the source tree, test scripts
 // or legacy scalar helpers. Browser execution stays in the application gates.
-function site(source,dir,bundleFile) {
+export function site(source,dir,bundleFile) {
   const page = 'browser/todo/index.html';
   const assets = {
     [page]:join(source,page),
