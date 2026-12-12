@@ -60,7 +60,10 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
                 if *t == Type::Str && unit.boundary() == Boundary::CheckedRustText {
                     return Ok(format!("p{index}: string"));
                 }
-                if !matches!(t, Type::UInt(_) | Type::Bool | Type::ByteSlice) {
+                if !matches!(
+                    t,
+                    Type::I32 | Type::F64 | Type::UInt(_) | Type::Bool | Type::ByteSlice
+                ) {
                     return Err("public declaration requires admitted scalar parameters".into());
                 }
                 Ok(format!(
@@ -104,7 +107,7 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
 
 fn type_text(ty: Type, aliases: &[String], unit: &CompilationUnit) -> Result<String, String> {
     Ok(match ty {
-        Type::UInt(UInt::U8 | UInt::U32) => "number".into(),
+        Type::I32 | Type::F64 | Type::UInt(UInt::U8 | UInt::U32) => "number".into(),
         Type::UInt(UInt::Usize) => match unit.profile() {
             core_ir::PointerWidth::Bits32 => "number",
             core_ir::PointerWidth::Bits64 => "number | bigint",
