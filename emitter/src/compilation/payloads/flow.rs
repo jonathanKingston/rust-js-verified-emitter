@@ -228,7 +228,9 @@ impl Builder<'_, '_> {
                         p.push(Step::Deref);
                         v.ty = Ty::Owned(t);
                     }
-                    Proj::Field(Some(k), 0) if matches!(v.ty.core(), Type::Result(_)) => {
+                    Proj::Field(Some(k), 0)
+                        if matches!(v.ty, Ty::Owned(Type::Result(_)) | Ty::Flow(_)) =>
+                    {
                         p.push(Step::Arm(*k));
                         v = *b
                             .env
@@ -765,6 +767,9 @@ impl Builder<'_, '_> {
                 b.env
                     .values
                     .retain(|key, _| key.len() <= path.len() || !key.starts_with(&path));
+                if !matches!(v.ty, Ty::Owned(_) | Ty::Flow(_)) {
+                    return Err("invalid discriminant subject".into());
+                }
                 if let Type::Enum(_) = v.ty.core() {
                     let Some(SwitchPlan::Unsigned {
                         cases, fallback, ..

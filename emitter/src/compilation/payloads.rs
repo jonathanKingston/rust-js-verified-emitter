@@ -1,17 +1,18 @@
 //! Explicit, host-free LLBC value subset. The normal scalar, hosted and legacy
 //! paths do not call this entry. No fallback after a failed admission.
 mod admission;
+mod boundary;
 mod conversion;
 mod flow;
 mod question;
 mod results;
-use results::Work;
-mod boundary;
 mod schema;
+
 use super::{checked_llbc, checked_manifest};
 use crate::{llbc as l, scalar_core};
 use backend_js::payloads::Sum;
 use core_ir::{self as c, Operation as Op, Type, ValueId as Id};
+use results::Work;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 

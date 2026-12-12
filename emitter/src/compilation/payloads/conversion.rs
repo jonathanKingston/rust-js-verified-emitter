@@ -109,6 +109,19 @@ pub(super) fn local(source: &l::Source, entry: &Value) -> Result<usize> {
             json!([]),
         ),
         [target, input, err] => {
+            // Keep the existing negative gate for other conversion errors.
+            // Numeric tags themselves go through the shared fieldless schema.
+            let target_ty: l::Untagged<l::Type> =
+                serde_json::from_value(target.clone()).map_err(|_| "invalid TryFrom target")?;
+            let l::Type::Adt(target_adt) = target_ty.get() else {
+                return Err("TryFrom needs a numeric enum".into());
+            };
+            if *input != json!({"Untagged":{"Scalar":{"Integer":{"Unsigned":"U32"}}}})
+                || !scalar_core::vectors::external_remove::canonical_unit(source, err)
+                || !scalar_core::fieldless_enums::Enums::identify(source).select(target_adt)?
+            {
+                return Err("TryFrom requires u32, an explicit numeric enum and unit error".into());
+            }
             let result = l::result_schema::identify(source)?
                 .ok_or("TryFrom needs Result")?
                 .def_id;

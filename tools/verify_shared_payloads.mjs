@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const [driver, inputs, native, legacy, out, tsc, pinned] = process.argv.slice(2).map(p => resolve(p));
 assert(tsc, "expected DRIVER LLBC_DIR NATIVE_DIR LEGACY_DIR NEW_OUTPUT TSC [PINNED_RECEIPT]");
@@ -99,6 +99,18 @@ const bad = {
       const args = first(t, "shape", "Aggregate")[1];
       args[1] = structuredClone(args[0]);
     }],
+    ["recursion", /recursive payload call graph/, t => {
+      const d = decl(t, "shape");
+      const target = body(t, "shape");
+      const args = d.signature.inputs.map((ty, i) => ({ Move: { kind: { Local: i + 1 }, ty } }));
+      target.splice(1, 0, { kind: { Call: {
+        call: { func: { Regular: { kind: { Fun: d.def_id },
+          generics: { regions: [], types: [], const_generics: [], trait_refs: [] } } }, args, safety: "Inherit" },
+        dest: { kind: { Local: 0 }, ty: d.signature.output },
+        on_unwind: { statements: [{ kind: "UnwindResume" }] }
+      } } });
+      target.splice(2, target.length - 2, { kind: "Return" });
+    }],
     ["copy-provenance", /Copy witness/, t => first(t, "reshape", "Copy")[1].Untagged.kind.TraitImpl.id++],
     ["owner-lifetime", /outlives its owner/, t => {
       const steps = body(t, "perimeter");
@@ -133,6 +145,10 @@ const bad = {
     ["erase-panic", /unsupported payload scalar operation/, t => first(t, "from", "BinaryOp")[0].Add = "Wrap"],
   ],
   try_from_enum: [
+    ["nonunit-error", /unit error/, t => {
+      const types = t.trait_impls[method(t).src.TraitImpl.impl_ref.id].impl_trait.generics.types;
+      types[2] = structuredClone(types[1]);
+    }],
     ["try-owner", /conversion method owner/, t => method(t).src.TraitImpl.impl_ref.id++],
     ["try-slot", /conversion trait method slot/, t => t.trait_decls[method(t).src.TraitImpl.trait_ref.id].methods[0].kind.TraitMethod[1]++],
     ["try-target", /payload destination/, t => first(t, "classify", "Regular").kind.Fun = first(t, "remapped", "Regular").kind.Fun],
@@ -141,6 +157,29 @@ const bad = {
     ["panic-cleanup", /unwind|cleanup/, t => first(t, "check_rejection", "Panic").on_unwind.statements.at(-1).kind = "Return"],
   ]
 };
+
+function refuse(label, file, all, pattern) {
+  const js = join(out, label + ".mjs");
+  const result = spawnSync(driver, [file, all, js], { encoding: "utf8", timeout: 30000 });
+  assert.ifError(result.error);
+  assert.equal(result.signal, null);
+  assert.equal(result.status, 1, label + " " + result.stderr);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, /^payload check: /);
+  assert.doesNotMatch(result.stderr, /panicked|overflowed|out of memory|allocate|os error|permission denied|timed out/i);
+  assert.match(result.stderr, pattern, label + " " + result.stderr);
+  assert(!existsSync(js) && !existsSync(join(out, label + ".d.mts")));
+}
+
+for (const [name, root, pattern] of [
+  ["result_unwrap", "force", /unsupported opaque call/],
+  ["owned_drop", "release", /explicit drop/],
+]) {
+  const input = join(inputs, name + ".llbc");
+  assert.equal(JSON.parse(read(input)).translated.files[0].contents, read(new URL(name + ".rs", import.meta.url)));
+  refuse(name, input, manifest(name, [root]), pattern);
+  observations[name] = { llbc: sha(input), refused: true };
+}
 
 for (const [name, roots] of Object.entries(modules)) {
   const llbc = join(inputs, name + ".llbc");
@@ -165,6 +204,18 @@ for (const [name, roots] of Object.entries(modules)) {
   const core = unit.result.split("\n");
   assert.equal(core.length, expected.length);
   const js = await load(unit.js);
+  if (name !== "try_from_enum") {
+    // Retain the original public constructor composition and hostile-input gates too.
+    for (const file of [old, unit.js]) {
+      run(process.execPath, [fileURLToPath(new URL(name + ".mjs", import.meta.url)), binary, file]);
+    }
+  }
+  for (const output of [ref, js]) {
+    const target = { payload_enum: "shape", result_try: "checked_sub", try_from_enum: "classify" }[name];
+    for (const invalid of [NaN, Infinity, -1, 0.5, 2 ** 32, "1", 1n, { valueOf() { throw Error("coerced"); } }]) {
+      assert.throws(() => output[target](invalid, 0, 0), RangeError);
+    }
+  }
   assert.deepEqual(Object.keys(js), [...roots].sort());
   assert.deepEqual(emit(name + "-repeat").bytes, unit.bytes);
   save(name + "-reference.d.mts", read(oldTypes));
@@ -204,16 +255,7 @@ const y_${name}: typeof b_${name} = a_${name};\n`;
     mutate(doc.translated);
     assert.notDeepEqual(doc, source);
     const file = save(label + ".llbc", doc);
-    const js = join(out, label + ".mjs");
-    const result = spawnSync(driver, [file, all, js], { encoding: "utf8", timeout: 30000 });
-    assert.ifError(result.error);
-    assert.equal(result.signal, null);
-    assert.equal(result.status, 1, label + " " + result.stderr);
-    assert.equal(result.stdout, "");
-    assert.match(result.stderr, /^payload check: /);
-    assert.doesNotMatch(result.stderr, /panicked|overflowed|out of memory|allocate|os error|permission denied|timed out/i);
-    assert.match(result.stderr, pattern, label + " " + result.stderr);
-    assert(!existsSync(js) && !existsSync(join(out, label + ".d.mts")));
+    refuse(label, file, all, pattern);
   }
 
   // A valid change must affect the actual selected computation and its bytes.
@@ -239,7 +281,7 @@ const y_${name}: typeof b_${name} = a_${name};\n`;
   observations[name] = {
     roots, cases: cases.length, panics: expected.filter(s => s === "panic").length,
     refusals: bad[name].length, llbc: sha(llbc), rust: sha(new URL(name + ".rs", import.meta.url)),
-    manifest: sha(all), legacy: sha(old), legacyTypes: sha(oldTypes), oxc: unit.bytes[0], types: unit.bytes[1],
+    manifest: sha(all), legacy: sha(old), scalar: name === "try_from_enum" ? null : sha(join(legacy, "scalar.mjs")), legacyTypes: sha(oldTypes), oxc: unit.bytes[0], types: unit.bytes[1],
     changedOxc: alt.bytes[0]
   };
 }
