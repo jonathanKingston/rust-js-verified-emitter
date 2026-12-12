@@ -1013,6 +1013,12 @@ time (
     lake env bash -c '
         set -euo pipefail
         validation_app=$2
+        # On macOS Lake prepends its own LLVM to the dyld search path.
+        # Inside this mixed Lean/Rust subshell allow each tool to use its
+        # linked library paths. Keep Lean module search and all checks intact.
+        if [[ $OSTYPE == darwin* ]]; then
+            unset DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH
+        fi
         check() { python3 "$validation_app/tools/validation_timing.py" -- "$@"; }
         export LEAN_PATH="$1${LEAN_PATH:+:$LEAN_PATH}"
         check lean -DwarningAsError=true --root="$1" -o "$1/Counter.olean" "$1/Counter.lean"
