@@ -77,6 +77,14 @@ impl Plan {
     pub(crate) fn is_empty(&self) -> bool {
         self.calls.is_empty()
     }
+    pub(super) fn field_owner(&self, owner: l::Id) -> bool {
+        self.origins
+            .values()
+            .any(|o| o.owner == owner && o.field.is_some())
+    }
+    pub(in crate::scalar_core) fn has_fields(&self) -> bool {
+        self.origins.values().any(|o| o.field.is_some())
+    }
     pub(crate) fn split(&self) -> bool {
         self.subjects.values().any(|s| s.split)
     }

@@ -1,6 +1,7 @@
 //! Allocation-only local String temporaries in a checked pattern expression.
 //! Conditional drops retain their *slots* after a move. The live payload,
 //! separately, is consumed by the Lower environment and CFG transfer.
+mod fields;
 use super::{Method, Plan, Result, arguments, l, wire_views};
 use crate::scalar_core::{RecordContext, optional_records::OwnershipMove};
 use serde_json::{Value, json};
@@ -16,6 +17,8 @@ const MOVE: &str = "string expression requires a fresh local and one initialized
 pub(crate) struct Owners {
     moves: BTreeMap<*const l::Statement, OwnershipMove>,
     strings: BTreeSet<*const l::Switch>,
+    fields: BTreeSet<*const l::Operand>,
+    receivers: BTreeSet<l::Id>,
     operands: BTreeSet<*const l::Operand>,
     calls: BTreeSet<*const l::CallStatement>,
     drops: BTreeSet<*const l::Statement>,
@@ -27,8 +30,14 @@ impl Owners {
     pub(in crate::scalar_core) fn takes_string(&self, s: &l::Switch) -> bool {
         self.strings.contains(&ptr::from_ref(s))
     }
+    pub(crate) fn strip_receivers(&self) -> &BTreeSet<l::Id> {
+        &self.receivers
+    }
     pub(crate) fn consumes(&self, o: &l::Operand) -> bool {
         self.operands.contains(&ptr::from_ref(o))
+    }
+    pub(crate) fn takes_field(&self, o: &l::Operand) -> bool {
+        self.fields.contains(&ptr::from_ref(o))
     }
     pub(crate) fn call(&self, c: &l::CallStatement) -> bool {
         self.calls.contains(&ptr::from_ref(c))
@@ -53,6 +62,7 @@ impl Owners {
         let raw = &raw["Structured"];
         let witness = Scope {
             records,
+            raw,
             plan,
             bound: raw["bound_body_regions"].as_u64().ok_or(DROP)?,
             locals: body
@@ -69,6 +79,7 @@ impl Owners {
 }
 struct Scope<'a, 'source> {
     records: &'a RecordContext<'source>,
+    raw: &'a Value,
     plan: &'a Plan,
     locals: BTreeMap<l::Id, &'a l::Type>,
     args: usize,
@@ -92,12 +103,16 @@ impl Scope<'_, '_> {
     fn option_string(&self, t: &l::Type) -> bool {
         matches!(t,l::Type::Adt(a) if self.records.optional_payload(a).is_ok_and(|p|p.is_some_and(|p|self.records.owned_text.is_string(p.get()))))
     }
+    fn option_product(&self, t: &l::Type) -> bool {
+        self.plan.has_fields()
+            && matches!(t,l::Type::Adt(a) if self.records.optional_payload(a).is_ok_and(|p|p.is_some_and(|p|self.product(p.get()))))
+    }
     fn tracked(&self, id: l::Id) -> bool {
         self.string(id)
             || self
                 .locals
                 .get(&id)
-                .is_some_and(|t| self.product(t) || self.option_string(t))
+                .is_some_and(|t| self.product(t) || self.option_string(t) || self.option_product(t))
     }
     fn drop(&self, d: &Value, id: l::Id) -> Result<()> {
         if !self.string(id) {
@@ -110,6 +125,16 @@ impl Scope<'_, '_> {
                     self.records.pattern_source.ok_or(DROP)?,
                     self.records,
                     a,
+                )?;
+            } else if self.option_product(ty) {
+                let payload = self.records.optional_payload(a)?.ok_or(DROP)?;
+                let l::Type::Adt(product) = payload.get() else {
+                    return Err(DROP.into());
+                };
+                crate::scalar_core::wire_drop::Releases::check_closed_product(
+                    self.records.pattern_source.ok_or(DROP)?,
+                    self.records,
+                    product,
                 )?;
             } else if !self.option_string(ty) {
                 return Err(DROP.into());
@@ -218,7 +243,8 @@ impl Scope<'_, '_> {
                 l::StatementKind::Switch(switch) => {
                     let mut binding = None;
                     if let l::Scrutinee::Discriminant(place) = &switch.data.scrutinee
-                        && self.option_string(place.ty.get())
+                        && (self.option_string(place.ty.get())
+                            || self.option_product(place.ty.get()))
                     {
                         use crate::scalar_core::optional_records;
                         let l::PlaceKind::Local(id) = place.kind else {
@@ -229,9 +255,16 @@ impl Scope<'_, '_> {
                         };
                         let (_, some) = optional_records::optional_arms(switch, a)?;
                         let bound = optional_records::some_binding(&switch.branches[some], id, a)?;
-                        if !self.string(bound.destination)
-                            || !self.records.owned_text.is_string(bound.target.ty.get())
-                            || !self.records.owned_text.is_string(bound.payload.ty.get())
+                        let payload = self.records.optional_payload(a)?.ok_or(MOVE)?;
+                        let same = |t: &l::Type| matches!((payload.get(),t), (l::Type::Adt(a), l::Type::Adt(b)) if a==b);
+                        if bound.destination <= self.args
+                            || !self.locals.get(&bound.destination).is_some_and(|t| same(t))
+                            || !same(bound.target.ty.get())
+                            || !same(bound.payload.ty.get())
+                            || !self
+                                .locals
+                                .get(&id)
+                                .is_some_and(|t| matches!(t,l::Type::Adt(ty) if ty==a))
                         {
                             return Err(MOVE.into());
                         }
@@ -241,7 +274,9 @@ impl Scope<'_, '_> {
                             .ok_or(MOVE)?
                             .live = false;
                         binding = Some((some, bound.destination));
-                        owners.strings.insert(ptr::from_ref(switch));
+                        if self.string(bound.destination) {
+                            owners.strings.insert(ptr::from_ref(switch));
+                        }
                     }
                     for (branch, b) in switch.branches.iter().enumerate() {
                         let mut scope = slots.clone();
@@ -272,7 +307,8 @@ impl Scope<'_, '_> {
                 l::StatementKind::Drop { place, .. }
                     if self.records.owned_text.is_string(place.ty.get())
                         || self.product(place.ty.get())
-                        || self.option_string(place.ty.get()) =>
+                        || self.option_string(place.ty.get())
+                        || self.option_product(place.ty.get()) =>
                 {
                     let l::PlaceKind::Local(id) = place.kind else {
                         return Err(DROP.into());
@@ -281,7 +317,7 @@ impl Scope<'_, '_> {
                         .iter()
                         .position(|s| s.id == id && s.assigned)
                         .ok_or(DROP)?;
-                    if !self.string(id) && slots[n].live {
+                    if !self.string(id) && !self.plan.field_owner(id) && slots[n].live {
                         return Err(DROP.into());
                     }
                     let d = &original["Drop"];
@@ -291,7 +327,28 @@ impl Scope<'_, '_> {
                         && next["Assign"][1]["Use"][0].get("Move").is_some();
                     slots[n].assigned = replace;
                     slots[n].live = false;
-                    self.unwind(&d["on_unwind"], &slots, replace.then_some(next))?;
+                    // The destination of a moved Some temporary enters the
+                    // outer drop scope at its FakeRead, after the conditional
+                    // release of the now-vacant inner binding.
+                    let mut cleanup = slots.clone();
+                    if skip == 2
+                        && offset == 1
+                        && self.product(place.ty.get())
+                        && self.plan.has_fields()
+                    {
+                        let initialization = &raw["statements"][2]["kind"]["Assign"];
+                        let dest = &initialization[0];
+                        if initialization[1] != json!({"Use":[{"Move":d["place"]},"Yes"]})
+                            || dest["ty"] != d["place"]["ty"]
+                            || *next != json!({"StorageDead":id})
+                            || raw["statements"][5]["kind"] != json!({"Borrowck":{"FakeRead":dest}})
+                        {
+                            return Err(MOVE.into());
+                        }
+                        cleanup.retain(|s| dest["kind"]["Local"] != s.id);
+                    }
+                    self.unwind(&d["on_unwind"], &cleanup, replace.then_some(next))
+                        .map_err(|e| format!("{e} (after release of local {id})"))?;
                     owners.drops.insert(ptr::from_ref(s));
                     owners.moves.insert(
                         ptr::from_ref(s),
@@ -303,7 +360,21 @@ impl Scope<'_, '_> {
                     continue;
                 }
                 l::StatementKind::Call(call) => {
-                    self.unwind(&original["Call"]["on_unwind"], &slots, None)?;
+                    if let Some(origin) = self.plan.origin(call)
+                        && self.plan.has_fields()
+                    {
+                        self.tail(origin, call, &statements[offset + 1..], &slots)?;
+                        if !owners.receivers.insert(origin.receiver) {
+                            return Err(MOVE.into());
+                        }
+                    }
+                    self.unwind(&original["Call"]["on_unwind"], &slots, None)
+                        .map_err(|e| {
+                            format!(
+                                "{e} (call destination {})",
+                                original["Call"]["dest"]["kind"]
+                            )
+                        })?;
                     owners.calls.insert(ptr::from_ref(call));
                     if self.plan.method(call) != Some(Method::Add)
                         && call
@@ -329,6 +400,22 @@ impl Scope<'_, '_> {
                 .iter()
                 .filter(|o| self.records.owned_text.is_string(o.ty()) || self.product(o.ty()))
             {
+                if let l::Operand::Move(l::Place {
+                    kind: l::PlaceKind::Projection(base, l::Projection::Field(None, index)),
+                    ..
+                }) = o
+                    && let l::PlaceKind::Local(id) = base.kind
+                    && self.plan.field_owner(id)
+                {
+                    if !matches!(&s.kind,l::StatementKind::Assign(_,l::Rvalue::Use(_,mode)) if mode=="Yes")
+                        || !slots.iter().any(|slot| slot.id == id && slot.live)
+                        || !self.disjoint(id, *index)?
+                    {
+                        return Err(MOVE.into());
+                    }
+                    owners.fields.insert(ptr::from_ref(o));
+                    continue;
+                }
                 let l::Operand::Move(l::Place {
                     kind: l::PlaceKind::Local(id),
                     ..
@@ -336,6 +423,9 @@ impl Scope<'_, '_> {
                 else {
                     return Err(MOVE.into());
                 };
+                if self.plan.field_owner(*id) {
+                    return Err(MOVE.into());
+                }
                 let slot = slots
                     .iter_mut()
                     .find(|s| s.id == *id && s.live)
@@ -348,6 +438,7 @@ impl Scope<'_, '_> {
             if self.records.owned_text.is_string(target.ty.get())
                 || self.product(target.ty.get())
                 || self.option_string(target.ty.get())
+                || self.option_product(target.ty.get())
             {
                 let l::PlaceKind::Local(id) = target.kind else {
                     return Err(MOVE.into());

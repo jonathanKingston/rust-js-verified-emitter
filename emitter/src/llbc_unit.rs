@@ -660,6 +660,7 @@ fn lower_selected<'source>(
     let mut wire_users = BTreeSet::new();
     let mut literal_panic_plans = BTreeMap::new();
     let mut pattern_locals = BTreeMap::new();
+    let mut strip_receivers = BTreeMap::new();
     let mut needs_pair = false;
     let mut index = 0;
     while index < order.len() {
@@ -737,6 +738,7 @@ fn lower_selected<'source>(
         };
         needs_pair |= option_drops.patterns.split();
         pattern_locals.insert(declaration.def_id, option_drops.patterns.locals());
+        strip_receivers.insert(declaration.def_id, option_drops.strip_receivers().clone());
         option_drops.bind_private_observations(&private_vectors);
         option_drops.bind_fresh_record(&fresh_records);
         records.literal_panic = crate::scalar_core::literal_panic::Plan::build(
@@ -1007,7 +1009,13 @@ fn lower_selected<'source>(
                 .verify_body(&body, &declaration.body, &records, &vector_loans.index)?
                 .into_text_views()
         } else {
-            owned_text::view::Plan::build(&body, &declaration.body, &records, &vector_loans.index)?
+            owned_text::view::Plan::with_strips(
+                &body,
+                &declaration.body,
+                &records,
+                &vector_loans.index,
+                strip_receivers.get(id).unwrap_or(&BTreeSet::new()),
+            )?
         };
         for local in &body.locals.locals {
             if pattern_locals

@@ -319,6 +319,9 @@ impl Plan {
         self.host_text_targets.get(&ptr::from_ref(call)).copied()
     }
 
+    pub(crate) fn strip_receivers(&self) -> &BTreeSet<l::Id> {
+        self.strings.strip_receivers()
+    }
     pub(crate) fn call_has_elidable_cleanup(&self, call: &l::CallStatement) -> bool {
         self.strings.call(call) || self.calls.contains(&ptr::from_ref(call))
     }
@@ -428,6 +431,14 @@ impl Plan {
                     kind,
                     on_unwind,
                 } => {
+                    if self.patterns.has_fields() && self.strings.drop_site(statement) {
+                        // This product stack includes live, partially moved records.
+                        // It was checked in full, including every exceptional edge.
+                        if let l::PlaceKind::Local(id) = place.kind {
+                            empty.remove(&id);
+                        }
+                        continue;
+                    }
                     let mut local = witness.check_local_drop(place, fn_ptr, kind, &empty)?;
                     if local.is_none() {
                         let owner = storage

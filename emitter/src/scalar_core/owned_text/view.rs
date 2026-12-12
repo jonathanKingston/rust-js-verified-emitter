@@ -154,7 +154,16 @@ impl Plan {
         records: &RecordContext<'_>,
         indexed: &vectors::index::Plan,
     ) -> Result<Self> {
-        Self::build_scoped(body, raw, records, indexed, None, None)
+        Self::with_strips(body, raw, records, indexed, &BTreeSet::new())
+    }
+    pub(crate) fn with_strips(
+        body: &l::StructuredBody,
+        raw: &Value,
+        records: &RecordContext<'_>,
+        indexed: &vectors::index::Plan,
+        receivers: &BTreeSet<l::Id>,
+    ) -> Result<Self> {
+        Self::build_scoped(body, raw, records, indexed, None, None, receivers)
     }
 
     pub(super) fn build_for_host_text(
@@ -165,7 +174,15 @@ impl Plan {
         owner: l::Id,
         comparison: l::Id,
     ) -> Result<Self> {
-        Self::build_scoped(body, raw, records, indexed, Some((owner, comparison)), None)
+        Self::build_scoped(
+            body,
+            raw,
+            records,
+            indexed,
+            Some((owner, comparison)),
+            None,
+            &BTreeSet::new(),
+        )
     }
 
     pub(crate) fn build_for_readonly_field(
@@ -175,7 +192,15 @@ impl Plan {
         indexed: &vectors::index::Plan,
         contract: &readonly_field::Contract<'_>,
     ) -> Result<Self> {
-        Self::build_scoped(body, raw, records, indexed, None, Some(contract))
+        Self::build_scoped(
+            body,
+            raw,
+            records,
+            indexed,
+            None,
+            Some(contract),
+            &BTreeSet::new(),
+        )
     }
 
     fn build_scoped(
@@ -185,6 +210,7 @@ impl Plan {
         indexed: &vectors::index::Plan,
         comparison: Option<(l::Id, l::Id)>,
         readonly_field: Option<&readonly_field::Contract<'_>>,
+        receivers: &BTreeSet<l::Id>,
     ) -> Result<Self> {
         let bound = raw["Structured"]["bound_body_regions"]
             .as_u64()
@@ -197,6 +223,7 @@ impl Plan {
             bound,
             comparison,
             readonly_field,
+            receivers,
             plan: Self::default(),
         };
         witness.walk(&body.body)?;
@@ -212,6 +239,7 @@ struct Analyzer<'a, 'source> {
     bound: u64,
     comparison: Option<(l::Id, l::Id)>,
     readonly_field: Option<&'a readonly_field::Contract<'a>>,
+    receivers: &'a BTreeSet<l::Id>,
     plan: Plan,
 }
 
@@ -271,6 +299,16 @@ impl Analyzer<'_, '_> {
         dest: &l::Place,
         borrow: &l::Borrow,
     ) -> Result<()> {
+        // The pattern scope already authenticated this exact adjacent
+        // receiver, its source and all uses up to the final consumer.
+        if let l::PlaceKind::Local(local) = dest.kind
+            && self.receivers.contains(&local)
+        {
+            if !self.plan.loans.insert(local) {
+                return Err("reused strip receiver".into());
+            }
+            return Ok(());
+        }
         let readonly = self
             .readonly_field
             .filter(|contract| contract.matches_field(&borrow.place, self.body, self.bound));

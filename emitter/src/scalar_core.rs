@@ -456,7 +456,13 @@ pub(crate) fn lower_raw(
             contract,
         )?
     } else {
-        owned_text::view::Plan::build(&body, &decl.body, records, &vector_loans.index)?
+        owned_text::view::Plan::with_strips(
+            &body,
+            &decl.body,
+            records,
+            &vector_loans.index,
+            option_drops.strip_receivers(),
+        )?
     };
     let mut locals = BTreeMap::new();
     for local in &body.locals.locals {
@@ -1621,6 +1627,7 @@ impl Lower<'_> {
                 }
                 if self.records.owned_text.is_string(p.ty.get())
                     && !self.option_drops.strings.consumes(o)
+                    && !self.option_drops.strings.takes_field(o)
                     && !self.vector_loans.private.transfers(o)
                 {
                     // The constructor can produce a return value. Source moves

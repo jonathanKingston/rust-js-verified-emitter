@@ -2,7 +2,7 @@ use super::*;
 
 // Observe a private optional parse result through a scalar/text adapter.
 // The parser and all its callees are still lowered from the original LLBC.
-fn observe(source: &l::Source, name: &str, field: usize) -> (c::CompilationUnit, c::FunctionId) {
+fn observe(source: &l::Source, name: &str, path: &[usize]) -> (c::CompilationUnit, c::FunctionId) {
     use crate::llbc_unit::revised_todo_leaves_fixture::inst;
     use c::{
         Block, BlockId, Edge, Function, FunctionId, Operation as Op, Terminator as End, Type,
@@ -12,7 +12,23 @@ fn observe(source: &l::Source, name: &str, field: usize) -> (c::CompilationUnit,
     let Type::OptionalRecord(record) = p.functions[0].result else {
         panic!("expected a private optional product")
     };
-    let payload = c::OptionPayload::of(p.records[record.0].fields[field].ty).unwrap();
+    let mut ty = Type::Record(record);
+    let mut fields = vec![];
+    let mut at = 2;
+    for &field in path {
+        let Type::Record(layout) = ty else { panic!() };
+        ty = p.records[layout.0].fields[field].ty;
+        fields.push(inst(
+            at + 1,
+            Op::RecordField {
+                record: Id(at),
+                field,
+            },
+        ));
+        at += 1;
+    }
+    let payload = c::OptionPayload::of(ty).unwrap();
+    fields.push(inst(at + 1, Op::OptionSome(Id(at))));
     let adapter = FunctionId(p.functions.len());
     let edge = |n| Edge {
         target: BlockId(n),
@@ -39,22 +55,13 @@ fn observe(source: &l::Source, name: &str, field: usize) -> (c::CompilationUnit,
             },
             Block {
                 parameters: vec![(Id(2), Type::Record(record))],
-                instructions: vec![
-                    inst(
-                        3,
-                        Op::RecordField {
-                            record: Id(2),
-                            field,
-                        },
-                    ),
-                    inst(4, Op::OptionSome(Id(3))),
-                ],
-                terminator: End::Return(Id(4)),
+                instructions: fields,
+                terminator: End::Return(Id(at + 1)),
             },
             Block {
                 parameters: vec![],
-                instructions: vec![inst(5, Op::OptionNone(payload))],
-                terminator: End::Return(Id(5)),
+                instructions: vec![inst(at + 2, Op::OptionNone(payload))],
+                terminator: End::Return(Id(at + 2)),
             },
         ],
     });
@@ -77,7 +84,7 @@ fn observe(source: &l::Source, name: &str, field: usize) -> (c::CompilationUnit,
 }
 fn verify_parser(source: &l::Source, name: &str, cases: &[(String, Option<(Value, String)>)]) {
     for field in 0..2 {
-        let (unit, adapter) = observe(source, name, field);
+        let (unit, adapter) = observe(source, name, &[field]);
         let payload = if field == 0 && name != "decode_text" {
             c::OptionPayload::UInt(c::UInt::U32)
         } else {
@@ -187,4 +194,118 @@ fn checked_number_tail() {
         cases.push((input.to_owned(), result));
     }
     verify_parser(&source, "decode_number", &cases);
+}
+
+// Decode all three nested task fields and the disjoint borrowed remainder.
+// No record or borrowed parameter is added to the public LLBC boundary.
+#[test]
+#[ignore = "requires the original revised Charon artifact"]
+fn partial_task_product() {
+    let source: l::Source = serde_json::from_slice(&read("LLBC_REVISED_TODO")).unwrap();
+    let mut cases = vec![];
+    for (id, completed, title) in [
+        (0, true, ""),
+        (42, false, "a💡\"\\e\u{301}"),
+        (u32::MAX, true, "\n\u{0}"),
+    ] {
+        for suffix in ["", ",{}", "]}", "💡\\"] {
+            let text = format!(
+                r#"{{"id":{id},"completed":{completed},"title":{}}}{suffix}"#,
+                json!(title)
+            );
+            cases.push((
+                text,
+                Some([json!(id), json!(completed), json!(title), json!(suffix)]),
+            ));
+        }
+    }
+    for invalid in [
+        "",
+        "{}",
+        "{\"id\":01",
+        r#"{"id":2,"completed":true,"title":"q""#,
+        r#"{"id":4294967296,"completed":false,"title":"q"}"#,
+        r#"{"id":1,"completed":false,"title":"\q"}"#,
+    ] {
+        cases.push((invalid.to_owned(), None));
+    }
+    for (index, path) in [&[0, 0][..], &[0, 1], &[0, 2], &[1]]
+        .into_iter()
+        .enumerate()
+    {
+        let (unit, adapter) = observe(&source, "decode_task", path);
+        let mut expected = vec![];
+        for (input, task) in &cases {
+            let result = task.as_ref().map(|row| row[index].clone());
+            let actual = unit
+                .execute(adapter, &[c::Value::Str(input.as_str().into())], 1_000_000)
+                .unwrap();
+            let c::Value::Option { value, .. } = actual else {
+                panic!()
+            };
+            assert_eq!(
+                value.as_deref(),
+                result
+                    .as_ref()
+                    .map(|v| match index {
+                        0 => c::Value::UInt {
+                            ty: c::UInt::U32,
+                            value: v.as_u64().unwrap()
+                        },
+                        1 => c::Value::Bool(v.as_bool().unwrap()),
+                        _ => c::Value::String(v.as_str().unwrap().into()),
+                    })
+                    .as_ref(),
+                "{input:?}"
+            );
+            expected.push(json!([input, result.map(|value| json!({"value":value}))]));
+        }
+        node(&unit, expected);
+    }
+}
+
+// Both fields of ParsedText are String. Equal types cannot justify taking
+// the field that still backs the unconsumed suffix.
+#[test]
+#[ignore = "requires the original revised Charon artifact"]
+fn partial_product_refusals() {
+    let input: Value = serde_json::from_slice(&read("LLBC_REVISED_TODO")).unwrap();
+    for (i, key, value) in [
+        (
+            12,
+            "/Assign/1/Use/0/Move/kind/Projection/1/Field/1",
+            json!(1),
+        ),
+        (12, "/Assign/1/Use/1", json!("No")),
+        (
+            14,
+            "/Drop/on_unwind/statements/0/kind/Drop/place/kind/Local",
+            json!(26),
+        ),
+        (20, "/Assign/1/Use/0/Copy/0/kind/Local", json!(20)),
+        (
+            21,
+            "/Call/on_unwind/statements/1/kind/Drop/fn_ptr/kind/Fun",
+            json!(999999),
+        ),
+        (23, "/Assign/1/Aggregate/1/1/Move/kind/Local", json!(40)),
+        (
+            26,
+            "/Drop/on_unwind/statements/1/kind/Drop/place/kind/Local",
+            json!(16),
+        ),
+    ] {
+        let mut document = input.clone();
+        let mut rows = function_body(&mut document, &["todomvc", "json", "decode_task"]);
+        for n in [9, 12, 21, 13, 21, 13, 20] {
+            rows = rows[n]["kind"]["Switch"]["branches"][1]["statements"]
+                .as_array_mut()
+                .unwrap();
+        }
+        let slot = rows[i]["kind"].pointer_mut(key).unwrap();
+        assert_ne!(*slot, value);
+        *slot = value;
+        let source: l::Source = serde_json::from_value(document).unwrap();
+        assert!(lower(&source, "decode_task").is_err(), "accepted {i} {key}");
+    }
 }
