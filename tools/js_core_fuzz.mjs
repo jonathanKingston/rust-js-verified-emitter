@@ -197,6 +197,11 @@ function gen(cx, type, depth) {
         () => binary(E(`typeof ${at(any(), UNARY)}`, UNARY), pick(['===', '!==']),
           E(JSON.stringify(pick(STRINGS)), ATOM), EQ),
         () => E(`Number.isInteger(${any().s})`, ATOM),
+        () => {
+          // Parameters may be missing at a call, and then read as undefined.
+          const params = cx.scope.filter(v => v.name.startsWith('p'));
+          return params.length ? E(`${pick(params).name} === undefined`, EQ) : E('true', ATOM);
+        },
         () => E(`${at(any(), REL)} instanceof Uint8Array`, REL),
         () => E(`${pick(['$lt', '$gt'])}(${g('num').s}, ${g('num').s})`, ATOM),
         () => E(`${at(g('rec'), ATOM)}.flag`, ATOM),
@@ -234,7 +239,7 @@ function callable(cx) {
 function call(cx, f, depth) {
   const args = f.params.map(p => (p.type === 'bytes' ? (vars(cx.scope, 'bytes')[0]?.name ?? 'undefined') : expr(cx, p.type, depth)));
   // JavaScript pads missing arguments with undefined and ignores extras.
-  if (chance(0.05) && args.length) args.pop();
+  if (chance(0.1) && args.length) args.pop();
   if (chance(0.05)) args.push(expr(cx, 'num', 0));
   return `${f.name}(${args.join(', ')})`;
 }
