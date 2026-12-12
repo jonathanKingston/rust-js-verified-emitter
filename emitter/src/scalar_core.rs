@@ -42,6 +42,7 @@ pub(crate) fn ty(t: &l::Type) -> Result<c::Type> {
     match t {
         l::Type::Adt(adt) if unit_adt(adt) => Ok(c::Type::Unit),
         l::Type::Scalar(l::Scalar::Bool) => Ok(c::Type::Bool),
+        l::Type::Scalar(l::Scalar::Float(w)) if w == "F64" => Ok(c::Type::F64),
         l::Type::Scalar(l::Scalar::Integer(l::IntegerType::Signed(w))) if w == "I32" => {
             Ok(c::Type::I32)
         }
@@ -237,6 +238,7 @@ impl RecordContext<'_> {
             && matches!(
                 ty,
                 c::Type::I32
+                    | c::Type::F64
                     | c::Type::UInt(c::UInt::U8 | c::UInt::Usize)
                     | c::Type::ByteSlice
                     | c::Type::Str
@@ -249,6 +251,7 @@ impl RecordContext<'_> {
     fn constant(&self, value: &l::Constant) -> Result<c::Value> {
         let ty = self.ty(value.ty.get())?;
         match &value.kind {
+            _ if ty == c::Type::F64 => numeric::float(value),
             _ if ty == c::Type::I32 => numeric::signed(value).map(c::Value::I32),
             l::ConstantKind::Bool(b) if ty == c::Type::Bool => Ok(c::Value::Bool(*b)),
             l::ConstantKind::Integer(l::IntegerConstant::Unsigned(width, text)) => {
@@ -1883,6 +1886,12 @@ impl Lower<'_> {
             {
                 let (value, source) = self.operand(o, env, out)?;
                 let target = self.records.ty(target)?;
+                if source == c::Type::F64
+                    && matches!(target, c::Type::I32 | c::Type::UInt(c::UInt::U32))
+                {
+                    let op = c::Numeric::Saturate { value, target };
+                    return Ok((self.push(c::Operation::Numeric(op), out), target));
+                }
                 if c::Numeric::accepts_cast(source, target) {
                     let op = c::Numeric::Cast { value, target };
                     return Ok((self.push(c::Operation::Numeric(op), out), target));
@@ -1896,6 +1905,18 @@ impl Lower<'_> {
                 Ok((
                     self.push(c::Operation::Cast { value, target }, out),
                     c::Type::UInt(target),
+                ))
+            }
+            l::Rvalue::UnaryOp(l::UnaryOp::Neg(l::Overflow::Wrap), o)
+                if self.records.shared_profile.is_some() =>
+            {
+                let (value, ty) = self.operand(o, env, out)?;
+                if ty != c::Type::F64 {
+                    return Err("float negation requires f64".into());
+                }
+                Ok((
+                    self.push(c::Operation::Numeric(c::Numeric::NegF64(value)), out),
+                    ty,
                 ))
             }
             l::Rvalue::UnaryOp(l::UnaryOp::Neg(l::Overflow::Panic), o)
@@ -1988,7 +2009,10 @@ impl Lower<'_> {
                     | l::BinaryOp::Gt
                     | l::BinaryOp::Le
                     | l::BinaryOp::Ge => {
-                        if !matches!(at, c::Type::Bool | c::Type::UInt(_) | c::Type::I32) {
+                        if !matches!(
+                            at,
+                            c::Type::Bool | c::Type::UInt(_) | c::Type::I32 | c::Type::F64
+                        ) {
                             return Err("scalar comparison requires numbers or bool".into());
                         }
                         if self.records.shared_profile.is_none()
@@ -2564,7 +2588,7 @@ fn scan_at(
                     && (words::accepts(op, a, b) || numeric::binary(op, a, b).is_some()) => {}
             l::StatementKind::Assign(
                 _,
-                l::Rvalue::UnaryOp(l::UnaryOp::Neg(l::Overflow::Panic), _),
+                l::Rvalue::UnaryOp(l::UnaryOp::Neg(l::Overflow::Panic | l::Overflow::Wrap), _),
             ) if records.shared_profile.is_some() => {}
             l::StatementKind::Assign(
                 _,

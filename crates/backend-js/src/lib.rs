@@ -293,7 +293,7 @@ fn scalar_into(
                 | Type::Vector(
                     VectorElement::Bool | VectorElement::UInt(_) | VectorElement::String
                 )
-        ) || (complete_unit && matches!(t, Type::I32))
+        ) || (complete_unit && matches!(t, Type::I32 | Type::F64))
             || matches!(t, Type::Record(id) | Type::OptionalRecord(id) | Type::Vector(VectorElement::Record(id)) if id.0 < records.len())
             || matches!(t, Type::RecordRef {record,..} if copies.is_some() && record.0 < records.len())
             || matches!(t, Type::Enum(id) if id.0 < enums.len())
@@ -440,6 +440,7 @@ fn scalar_into(
                     overflow: Overflow::Checked,
                     ..
                 }
+                | Operation::Literal(Value::F64(_))
                 | Operation::Literal(Value::I32(_))
                 | Operation::Numeric(_)
                 | Operation::Word32 { .. }
@@ -933,6 +934,7 @@ fn scalar_into(
                 }
                 Operation::Literal(Value::Unit) => Expr::unit(),
                 Operation::Literal(Value::UInt { value, .. }) => unsigned::literal(value)?,
+                Operation::Literal(Value::F64(bits)) => Expr::f64_bits(bits),
                 Operation::Literal(Value::I32(n)) => Expr::i32(n),
                 Operation::Numeric(op) => numeric::lower(
                     m,
@@ -1437,6 +1439,7 @@ fn lower_unit_with_targets(
         vec![b.clone()],
         vec![Stmt::check_bool(&b)],
     ));
+    let mut check_f64 = None;
     let mut check_i32 = None;
     let mut unsigned_guards = BTreeMap::new();
     for export in unit.exports() {
@@ -1463,7 +1466,13 @@ fn lower_unit_with_targets(
     let accepted = |ty: Type| {
         matches!(
             ty,
-            Type::Unit | Type::Bool | Type::UInt(_) | Type::I32 | Type::String | Type::Vector(_)
+            Type::Unit
+                | Type::Bool
+                | Type::UInt(_)
+                | Type::I32
+                | Type::F64
+                | Type::String
+                | Type::Vector(_)
         ) || matches!(ty,Type::Record(id) if id.0<unit.records().len())
             || matches!(ty,Type::Enum(id) if id.0<unit.enums().len())
             || matches!(ty, Type::Option(payload) if payload != OptionPayload::Str
@@ -1666,6 +1675,13 @@ fn lower_unit_with_targets(
             let guard = match ty {
                 core_ir::Type::UInt(UInt::U32) => &check_u32,
                 core_ir::Type::Bool => &check_bool,
+                Type::F64 => numeric::guard(
+                    &mut m,
+                    &mut decls,
+                    &mut check_f64,
+                    "checkF64",
+                    Stmt::check_f64,
+                )?,
                 Type::I32 => numeric::guard(
                     &mut m,
                     &mut decls,

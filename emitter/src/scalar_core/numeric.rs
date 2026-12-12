@@ -13,7 +13,21 @@ pub(super) fn signed(value: &l::Constant) -> Result<i32> {
     Ok(n)
 }
 
+pub(super) fn float(value: &l::Constant) -> Result<c::Value> {
+    let l::ConstantKind::Float(f) = &value.kind else {
+        return Err("expected a binary64 literal".into());
+    };
+    // Charon serializes the IEEE bits as a decimal u64. Its display text
+    // is not the source of the floating-point value.
+    let bits = f.bits.parse::<u64>().map_err(|_| "invalid f64 bits")?;
+    if f.ty != "F64" || bits.to_string() != f.bits {
+        return Err("mistyped or noncanonical f64 bits".into());
+    }
+    Ok(c::Value::F64(bits))
+}
+
 pub(super) enum Binary {
+    Float(c::Arithmetic),
     Checked(c::Arithmetic),
     Word(c::WordOp),
 }
@@ -21,6 +35,7 @@ pub(super) enum Binary {
 impl Binary {
     pub(super) fn operation(self, left: c::ValueId, right: c::ValueId) -> c::Numeric {
         match self {
+            Self::Float(op) => c::Numeric::Float64 { op, left, right },
             Self::Checked(op) => c::Numeric::CheckedI32 { op, left, right },
             Self::Word(op) => c::Numeric::SignedWord { op, left, right },
         }
@@ -30,7 +45,7 @@ impl Binary {
 pub(super) fn binary(op: &l::BinaryOp, a: &l::Operand, b: &l::Operand) -> Option<Binary> {
     use c::Type::I32;
     use l::BinaryOp::*;
-    use l::Overflow::Panic;
+    use l::Overflow::{Panic, Ub, Wrap};
     const U32: c::Type = c::Type::UInt(c::UInt::U32);
     let types = (ty(a.ty()).ok()?, ty(b.ty()).ok()?);
     // Preserve the existing strict constant-count admission for u32.
@@ -43,6 +58,16 @@ pub(super) fn binary(op: &l::BinaryOp, a: &l::Operand, b: &l::Operand) -> Option
             c::WordOp::Shl
         } else {
             c::WordOp::Shr
+        }));
+    }
+    if types == (c::Type::F64, c::Type::F64) {
+        return Some(Binary::Float(match op {
+            Add(Wrap) => c::Arithmetic::Add,
+            Sub(Wrap) => c::Arithmetic::Sub,
+            Mul(Wrap) => c::Arithmetic::Mul,
+            Div(Ub) => c::Arithmetic::Div,
+            Rem(Ub) => c::Arithmetic::Rem,
+            _ => return None,
         }));
     }
     if types != (I32, I32) {

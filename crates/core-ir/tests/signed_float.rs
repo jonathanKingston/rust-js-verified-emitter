@@ -144,3 +144,65 @@ fn checked_i32_preserves_trap_causes_and_refuses_wrong_widths() {
         );
     }
 }
+
+#[test]
+fn binary64_traps_are_not_integer_traps_and_casts_are_saturating() {
+    let (left, right) = (ValueId(0), ValueId(1));
+    for profile in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let binary = |op| Operation::Numeric(Numeric::Float64 { op, left, right });
+        let div = expr(&[Type::F64, Type::F64], Type::F64, binary(Arithmetic::Div))
+            .validate(profile)
+            .unwrap();
+        assert_eq!(
+            div.execute(&[float(1.), float(-0.)]),
+            Ok(float(f64::NEG_INFINITY))
+        );
+        assert_eq!(div.execute(&[float(-0.), float(-1.)]), Ok(float(0.)));
+        assert!(
+            matches!(div.execute(&[float(0.),float(0.)]),Ok(Value::F64(bits)) if f64::from_bits(bits).is_nan())
+        );
+        assert!(matches!(
+            expr(&[Type::F64, Type::I32], Type::F64, binary(Arithmetic::Add)).validate(profile),
+            Err(ValidationError::TypeMismatch { .. })
+        ));
+        let cast = |target| {
+            expr(
+                &[Type::F64],
+                target,
+                Operation::Numeric(Numeric::Saturate {
+                    value: left,
+                    target,
+                }),
+            )
+            .validate(profile)
+        };
+        let signed = cast(Type::I32).unwrap();
+        let unsigned = cast(Type::UInt(UInt::U32)).unwrap();
+        for (input, i, u) in [
+            (f64::NAN, 0, 0),
+            (f64::NEG_INFINITY, i32::MIN, 0),
+            (f64::INFINITY, i32::MAX, u32::MAX),
+            (4294967295.99, i32::MAX, u32::MAX),
+            (-3.9, -3, 0),
+            (-0.0, 0, 0),
+            (3.9, 3, 3),
+        ] {
+            assert_eq!(signed.execute(&[float(input)]), Ok(Value::I32(i)));
+            assert_eq!(
+                unsigned.execute(&[float(input)]),
+                Ok(Value::UInt {
+                    ty: UInt::U32,
+                    value: u.into()
+                })
+            );
+        }
+        for bad in [
+            Type::UInt(UInt::U8),
+            Type::UInt(UInt::Usize),
+            Type::Bool,
+            Type::F64,
+        ] {
+            assert!(matches!(cast(bad), Err(ValidationError::InvalidCast)));
+        }
+    }
+}

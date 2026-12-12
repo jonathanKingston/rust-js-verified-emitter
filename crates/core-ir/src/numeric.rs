@@ -9,6 +9,17 @@ const U32: Type = Type::UInt(UInt::U32);
 
 #[derive(Debug, Clone, Copy)]
 pub enum Numeric {
+    Float64 {
+        op: Arithmetic,
+        left: ValueId,
+        right: ValueId,
+    },
+    NegF64(ValueId),
+    /// Truncate toward zero and saturate. NaN maps to zero.
+    Saturate {
+        value: ValueId,
+        target: Type,
+    },
     CheckedI32 {
         op: Arithmetic,
         left: ValueId,
@@ -32,12 +43,32 @@ impl Numeric {
     pub fn accepts_cast(source: Type, target: Type) -> bool {
         matches!(
             (source, target),
-            (Type::I32, U32 | Type::I32) | (Type::UInt(UInt::U8 | UInt::U32), Type::I32)
+            (Type::I32, U32 | Type::I32)
+                | (Type::UInt(UInt::U8 | UInt::U32), Type::I32)
+                | (
+                    Type::UInt(UInt::U8 | UInt::U32) | Type::I32 | Type::F64,
+                    Type::F64
+                )
         )
     }
 
     pub(super) fn validate(self, local: &BTreeMap<ValueId, Type>) -> Result<Type, ValidationError> {
         match self {
+            Self::Float64 { left, right, .. } => {
+                expect(local, left, Type::F64)?;
+                expect(local, right, Type::F64)?;
+                Ok(Type::F64)
+            }
+            Self::NegF64(value) => {
+                expect(local, value, Type::F64)?;
+                Ok(Type::F64)
+            }
+            Self::Saturate { value, target } => {
+                expect(local, value, Type::F64)?;
+                matches!(target, U32 | Type::I32)
+                    .then_some(target)
+                    .ok_or(ValidationError::InvalidCast)
+            }
             Self::CheckedI32 { left, right, .. } => {
                 expect(local, left, Type::I32)?;
                 expect(local, right, Type::I32)?;
@@ -65,6 +96,10 @@ impl Numeric {
     }
 
     pub(super) fn evaluate(self, values: &BTreeMap<ValueId, Value>) -> Result<Value, Trap> {
+        let float = |id| match values[&id] {
+            Value::F64(bits) => f64::from_bits(bits),
+            _ => unreachable!("validated f64 operand"),
+        };
         let signed = |id| match values[&id] {
             Value::I32(x) => x,
             _ => unreachable!("validated i32 operand"),
@@ -74,6 +109,23 @@ impl Numeric {
             value: x.into(),
         };
         Ok(match self {
+            Self::Float64 { op, left, right } => {
+                let (x, y) = (float(left), float(right));
+                let value = match op {
+                    Arithmetic::Add => x + y,
+                    Arithmetic::Sub => x - y,
+                    Arithmetic::Mul => x * y,
+                    Arithmetic::Div => x / y,
+                    Arithmetic::Rem => x % y,
+                };
+                Value::F64(value.to_bits())
+            }
+            Self::NegF64(value) => Value::F64((-float(value)).to_bits()),
+            Self::Saturate { value, target } => match target {
+                Type::I32 => Value::I32(float(value) as i32),
+                U32 => word(float(value) as u32),
+                _ => unreachable!("validated saturation target"),
+            },
             Self::CheckedI32 { op, left, right } => {
                 let (x, y) = (signed(left), signed(right));
                 let result = match op {
@@ -115,6 +167,11 @@ impl Numeric {
                 })
             }
             Self::Cast { value, target } => match (&values[&value], target) {
+                (Value::I32(x), Type::F64) => Value::F64(f64::from(*x).to_bits()),
+                (Value::UInt { value, .. }, Type::F64) => {
+                    Value::F64(f64::from(*value as u32).to_bits())
+                }
+                (Value::F64(bits), Type::F64) => Value::F64(*bits),
                 (Value::I32(x), U32) => word(*x as u32),
                 (Value::I32(x), Type::I32) => Value::I32(*x),
                 (Value::UInt { value, .. }, Type::I32) => Value::I32(*value as i32),

@@ -56,6 +56,32 @@ pub(super) fn lower(
     let min = || Expr::i32(i32::MIN);
     let max = || Expr::i32(i32::MAX);
     Ok(match op {
+        Numeric::Float64 { op, left, right } => {
+            Expr::binary(arithmetic(op), local(left), local(right))
+        }
+        Numeric::NegF64(value) => Expr::negate(local(value)),
+        Numeric::Saturate { value, target } => {
+            // Clamp before truncating. NaN fails both comparisons and both
+            // ToInt32 and ToUint32 convert NaN and either zero to +0.
+            let clamp = |lo: Expr, hi: Expr| {
+                Expr::conditional(
+                    Expr::binary(Binary::Less, local(value), lo.clone()),
+                    lo,
+                    Expr::conditional(
+                        Expr::binary(Binary::Greater, local(value), hi.clone()),
+                        hi,
+                        local(value),
+                    ),
+                )
+            };
+            match target {
+                Type::I32 => int32(clamp(min(), max())),
+                Type::UInt(UInt::U32) => {
+                    uint32(clamp(Expr::i32(0), Expr::number(u32::MAX.into())?))
+                }
+                _ => unreachable!("validated saturation target"),
+            }
+        }
         Numeric::CheckedI32 { op, left, right } => {
             let a = || local(left);
             let b = || local(right);
@@ -123,6 +149,7 @@ pub(super) fn lower(
             }
         }
         Numeric::Cast { value, target } => match target {
+            Type::F64 => local(value),
             Type::I32 => int32(local(value)),
             Type::UInt(UInt::U32) => uint32(local(value)),
             _ => unreachable!("validated numeric cast"),

@@ -1099,3 +1099,44 @@ fn signed_number_guard_round_trips_and_preserves_scope() {
     let other = ModuleBuilder::new();
     assert!(other.finish(vec![Stmt::check_i32(&value)], vec![]).is_err());
 }
+
+#[test]
+fn binary64_literals_round_trip_without_nonfinite_globals() {
+    let mut m = ModuleBuilder::new();
+    let constants = m.symbol("constants").unwrap();
+    let x = m.symbol("x").unwrap();
+    let values = [
+        0.0,
+        -0.0,
+        f64::from_bits(1),
+        -f64::MAX,
+        0.1,
+        1.0000000000000002,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::from_bits(0x7ff8000000000001),
+    ];
+    let array = Expr::record(values.map(|v| Expr::f64_bits(v.to_bits())).to_vec());
+    let module = m
+        .finish(
+            vec![Stmt::function(
+                &constants,
+                vec![x.clone()],
+                vec![Stmt::check_f64(&x), Stmt::return_(array)],
+            )],
+            vec![("constants".into(), constants)],
+        )
+        .unwrap();
+    assert_eq!(module.scopes().unresolved, ["TypeError"]);
+    assert_eq!(
+        run_module(
+            module.source(),
+            r#"
+        const expected = [0,-0,Number.MIN_VALUE,-Number.MAX_VALUE,0.1,1+Number.EPSILON,Infinity,-Infinity,NaN];
+        const got = m.constants(NaN);
+        console.log(expected.every((v,i) => Object.is(v,got[i])));
+    "#
+        ),
+        "true\n"
+    );
+}
