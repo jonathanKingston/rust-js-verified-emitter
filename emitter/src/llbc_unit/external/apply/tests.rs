@@ -65,7 +65,7 @@ fn witness(source: &l::Source, bindings: &[u8]) -> Sites {
         .unwrap()
 }
 
-fn emitted(sites: &Sites, profile: c::PointerWidth) -> String {
+fn emitted(model_field: usize, editing_field: usize, profile: c::PointerWidth) -> String {
     let mut capabilities = vec![];
     let mut abi = c::ExternalAbi {
         roots: vec![ROOT],
@@ -74,8 +74,8 @@ fn emitted(sites: &Sites, profile: c::PointerWidth) -> String {
     let layout = ApplyLayout {
         app: APP,
         model: MODEL,
-        model_field: sites.render_model.field,
-        editing_field: sites.render_editing.field,
+        model_field,
+        editing_field,
     };
     let model = layout.model_type();
     let optional = layout.editing_type();
@@ -234,7 +234,46 @@ fn unchanged_apply_orders_checked_save_and_fresh_render_captures() {
     let bindings = std::env::var_os("LLBC_APPLY_BINDINGS").unwrap();
     let source: l::Source = serde_json::from_slice(&std::fs::read(original).unwrap()).unwrap();
     let sites = witness(&source, &std::fs::read(bindings).unwrap());
-    let js = emitted(&sites, source.translated.pointer_width().unwrap());
+    let js = emitted(
+        sites.render_model.field,
+        sites.render_editing.field,
+        source.translated.pointer_width().unwrap(),
+    );
+    compare(&js)
+}
+
+pub(in crate::llbc_unit::external) fn revised_observer() {
+    use crate::llbc_unit::revised_todo_leaves_fixture::read;
+    use crate::scalar_core::owned_text::projected_mut::hash_change::apply;
+    let source: l::Source = serde_json::from_slice(&read("LLBC_REVISED_TODO")).unwrap();
+    let named = |name| {
+        source
+            .translated
+            .fun_decls
+            .iter()
+            .flatten()
+            .find(|f| f.item_meta.name.last().and_then(l::PathPart::ident) == Some(name))
+            .unwrap()
+            .def_id
+    };
+    let owner = source
+        .translated
+        .type_decls
+        .iter()
+        .flatten()
+        .find(|f| f.item_meta.name.last().and_then(l::PathPart::ident) == Some("App"))
+        .unwrap()
+        .def_id;
+    let sites = apply::delegated(&source, named("apply"), owner).unwrap();
+    assert_eq!(sites.save, named("save"));
+    assert_eq!(sites.renderer, named("render"));
+    let profile = source.translated.pointer_width().unwrap();
+    let js = emitted(sites.model_field, sites.editing_field, profile);
+    assert_eq!(js, emitted(sites.model_field, sites.editing_field, profile));
+    compare(&js)
+}
+
+fn compare(js: &str) {
     let test = r#"
         import assert from 'node:assert/strict';
         let source = '';

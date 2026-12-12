@@ -84,6 +84,27 @@ impl Releases {
         Shapes { source, records }.trivial_scalar_product_without_glue(element)
     }
 
+    pub(super) fn check_closed_product(
+        source: &l::Source,
+        records: &RecordContext<'_>,
+        adt: &l::Adt,
+    ) -> Result<()> {
+        let check = Shapes { source, records };
+        if records.option_drops.has_product_metadata(adt.id) {
+            if adt.builtin.is_some()
+                || serde_json::to_value(&adt.generics).ok() != Some(arguments(json!([]), json!([])))
+            {
+                return Err("record release requires the exact nominal product type".into());
+            }
+            let ty =
+                json!({"Untagged":{"Adt":{"id":adt.id,"builtin":null,"generics":adt.generics}}});
+            check.product(adt.id, &ty, &mut BTreeSet::new())?;
+            Ok(())
+        } else {
+            check.trivial_scalar_product_without_glue(adt)
+        }
+    }
+
     pub(super) fn candidate(&self, id: l::Id) -> bool {
         self.0.contains_key(&id)
     }

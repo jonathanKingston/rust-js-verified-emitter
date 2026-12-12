@@ -1,4 +1,5 @@
 //! A short-lived shared String view with no escaping source loan.
+mod consumer;
 pub(crate) mod method;
 pub(crate) mod readonly_field;
 mod window;
@@ -93,22 +94,7 @@ fn owner(
     indexed: &vectors::index::Plan,
     readonly: Option<l::Id>,
 ) -> Result<l::Id> {
-    if !matches!(borrow.kind, l::BorrowKind::Shared)
-        || !records.owned_text.is_string(borrow.place.ty.get())
-    {
-        return Err("String::as_str requires an immutable String borrow".into());
-    }
-    let unit = records
-        .owned_text
-        .view_unit
-        .ok_or("missing String view unit declaration")?;
-    if borrow.ptr_metadata
-        != json!({"Const":tag(json!({
-            "kind":{"Adt":[null,[]]},"ty":adt(unit,Some("Tuple"))
-        }))})
-    {
-        return Err("String::as_str loan requires exact unit pointer metadata".into());
-    }
+    check_borrow(borrow, records)?;
     if let Some(owner) = readonly {
         return Ok(owner);
     }
@@ -168,7 +154,16 @@ impl Plan {
         records: &RecordContext<'_>,
         indexed: &vectors::index::Plan,
     ) -> Result<Self> {
-        Self::build_scoped(body, raw, records, indexed, None, None)
+        Self::with_strips(body, raw, records, indexed, &BTreeSet::new())
+    }
+    pub(crate) fn with_strips(
+        body: &l::StructuredBody,
+        raw: &Value,
+        records: &RecordContext<'_>,
+        indexed: &vectors::index::Plan,
+        receivers: &BTreeSet<l::Id>,
+    ) -> Result<Self> {
+        Self::build_scoped(body, raw, records, indexed, None, None, receivers)
     }
 
     pub(super) fn build_for_host_text(
@@ -179,7 +174,15 @@ impl Plan {
         owner: l::Id,
         comparison: l::Id,
     ) -> Result<Self> {
-        Self::build_scoped(body, raw, records, indexed, Some((owner, comparison)), None)
+        Self::build_scoped(
+            body,
+            raw,
+            records,
+            indexed,
+            Some((owner, comparison)),
+            None,
+            &BTreeSet::new(),
+        )
     }
 
     pub(crate) fn build_for_readonly_field(
@@ -189,7 +192,15 @@ impl Plan {
         indexed: &vectors::index::Plan,
         contract: &readonly_field::Contract<'_>,
     ) -> Result<Self> {
-        Self::build_scoped(body, raw, records, indexed, None, Some(contract))
+        Self::build_scoped(
+            body,
+            raw,
+            records,
+            indexed,
+            None,
+            Some(contract),
+            &BTreeSet::new(),
+        )
     }
 
     fn build_scoped(
@@ -199,6 +210,7 @@ impl Plan {
         indexed: &vectors::index::Plan,
         comparison: Option<(l::Id, l::Id)>,
         readonly_field: Option<&readonly_field::Contract<'_>>,
+        receivers: &BTreeSet<l::Id>,
     ) -> Result<Self> {
         let bound = raw["Structured"]["bound_body_regions"]
             .as_u64()
@@ -211,6 +223,7 @@ impl Plan {
             bound,
             comparison,
             readonly_field,
+            receivers,
             plan: Self::default(),
         };
         witness.walk(&body.body)?;
@@ -226,6 +239,7 @@ struct Analyzer<'a, 'source> {
     bound: u64,
     comparison: Option<(l::Id, l::Id)>,
     readonly_field: Option<&'a readonly_field::Contract<'a>>,
+    receivers: &'a BTreeSet<l::Id>,
     plan: Plan,
 }
 
@@ -285,6 +299,16 @@ impl Analyzer<'_, '_> {
         dest: &l::Place,
         borrow: &l::Borrow,
     ) -> Result<()> {
+        // The pattern scope already authenticated this exact adjacent
+        // receiver, its source and all uses up to the final consumer.
+        if let l::PlaceKind::Local(local) = dest.kind
+            && self.receivers.contains(&local)
+        {
+            if !self.plan.loans.insert(local) {
+                return Err("reused strip receiver".into());
+            }
+            return Ok(());
+        }
         let readonly = self
             .readonly_field
             .filter(|contract| contract.matches_field(&borrow.place, self.body, self.bound));
@@ -295,10 +319,42 @@ impl Analyzer<'_, '_> {
             readonly.map(|r| r.owner.parameter),
         )?;
         let receiver = self.fresh_ref(dest, &statements[..index])?;
+        // A nested value call may produce the owned String immediately
+        // before the borrow. fresh_ref checks the receiver is already live.
+        // Its two occurrences still have to be this assignment and the
+        // adjacent as_str call. The ownership pass checks the producer.
+        let previous = index
+            .checked_sub(1)
+            .and_then(|i| statements.get(i))
+            .map(|s| &s.kind);
+        let computed = match previous {
+            Some(l::StatementKind::Call(c))
+                if self.records.text_fold(self.body)
+                    && matches!(borrow.place.kind, l::PlaceKind::Local(_))
+                    && matches!(c.dest.kind,l::PlaceKind::Local(id) if id==owner)
+                    && self.records.owned_text.is_string(c.dest.ty.get()) =>
+            {
+                let [l::Operand::Move(p)] = c.call.args.as_slice() else {
+                    return Err("nested String producer requires one value".into());
+                };
+                let l::PlaceKind::Local(id) = p.kind else {
+                    return Err("nested String producer requires a local input".into());
+                };
+                if id <= self.body.locals.arg_count
+                    || [owner, receiver].contains(&id)
+                    || !matches!(statements.get(index+1).map(|s|&s.kind),Some(l::StatementKind::StorageDead(n)) if *n==id)
+                {
+                    return Err("nested String producer must retire its own input".into());
+                }
+                true
+            }
+            _ => false,
+        };
+        let consume = index + 1 + usize::from(computed);
         if owner == receiver
             || !matches!(shared_ref(dest.ty.get()), Some((_, adt)) if matches!(borrow.place.ty.get(), l::Type::Adt(source) if adt == source))
-            || !matches!(index.checked_sub(1).and_then(|i| statements.get(i)).map(|s| &s.kind),
-                Some(l::StatementKind::StorageLive(id)) if *id == receiver)
+            || (!computed
+                && !matches!(previous,Some(l::StatementKind::StorageLive(id)) if *id == receiver))
             || local_place_occurrences(self.raw, receiver) != 2
             || !self.plan.loans.insert(receiver)
         {
@@ -306,7 +362,7 @@ impl Analyzer<'_, '_> {
         }
         let Some(l::Statement {
             kind: l::StatementKind::Call(call),
-        }) = statements.get(index + 1)
+        }) = statements.get(consume)
         else {
             return Err("String loan must be immediately consumed by String::as_str".into());
         };
@@ -321,7 +377,7 @@ impl Analyzer<'_, '_> {
         if !wire_views::body_region(&target.generics["regions"][0], self.bound) {
             return Err("String::as_str region out of scope".into());
         }
-        let view = self.fresh_ref(&call.dest, &statements[..index])?;
+        let view = self.fresh_ref(&call.dest, &statements[..consume])?;
         if view == receiver || view == owner {
             return Err("String::as_str result must be a distinct local".into());
         }
@@ -336,6 +392,34 @@ impl Analyzer<'_, '_> {
                 ..Default::default()
             });
         }
-        self.check_window(statements, index + 2, owner, receiver, view, &call.dest)
+        if readonly.is_none()
+            && self.comparison.is_none()
+            && (matches!(borrow.place.kind, l::PlaceKind::Local(_))
+                || self.records.text_fold(self.body) && self.indexed.element_type(owner).is_some())
+            && self.single_consumer(statements, consume + 1, owner, view, &call.dest)?
+        {
+            return Ok(());
+        }
+        self.check_window(statements, consume + 1, owner, receiver, view, &call.dest)
     }
+}
+
+pub(super) fn check_borrow(borrow: &l::Borrow, records: &RecordContext<'_>) -> Result<()> {
+    if !matches!(borrow.kind, l::BorrowKind::Shared)
+        || !records.owned_text.is_string(borrow.place.ty.get())
+    {
+        return Err("String::as_str requires an immutable String borrow".into());
+    }
+    let unit = records
+        .owned_text
+        .view_unit
+        .ok_or("missing String view unit declaration")?;
+    if borrow.ptr_metadata
+        != json!({"Const":tag(json!({
+            "kind":{"Adt":[null,[]]},"ty":adt(unit,Some("Tuple"))
+        }))})
+    {
+        return Err("String::as_str loan requires exact unit pointer metadata".into());
+    }
+    Ok(())
 }

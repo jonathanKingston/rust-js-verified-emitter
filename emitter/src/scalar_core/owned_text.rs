@@ -4,15 +4,18 @@ use super::{Result, l};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 pub(crate) mod host_window;
+pub(crate) mod prefix;
 pub(crate) mod projected_mut;
 pub(crate) mod view;
 
 #[derive(Default)]
 pub(crate) struct Intrinsics {
     string: Option<l::Id>,
+    string_glue: Option<l::Id>,
     from_str: BTreeMap<l::Id, Result<()>>,
     as_str: BTreeMap<l::Id, Result<()>>,
     str_methods: BTreeMap<l::Id, (view::method::Method, Result<()>)>,
+    pub(crate) patterns: BTreeMap<l::Id, Result<prefix::Target>>,
     str_view: Option<l::Id>,
     view_unit: Option<l::Id>,
 }
@@ -174,6 +177,10 @@ impl Intrinsics {
                     "String::as_str requires the builtin Str byte-slice declaration".into(),
                 );
             }
+        }
+        owned.patterns = prefix::identify(source, view.def_id, string, owned.view_unit);
+        if !owned.patterns.is_empty() {
+            owned.string_glue = owned.standard_destructor(source).ok();
         }
         Ok(owned)
     }

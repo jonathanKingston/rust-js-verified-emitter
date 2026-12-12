@@ -56,7 +56,9 @@ impl Lower<'_> {
         // The ordinary place path checks its original reference annotation.
         if matches!(p.kind, l::PlaceKind::Local(id) if self.text_views.loans.contains(&id)
             || self.vector_loans.private.vector_loans.contains(&id)
-            || self.vector_loans.private.element(id))
+            || self.vector_loans.private.element(id)
+            || (self.records.owned_traversal.is_some()
+                && (self.vector_loans.locals.contains(&id) || self.vector_loans.index.element_type(id).is_some())))
         {
             return Ok(None);
         }

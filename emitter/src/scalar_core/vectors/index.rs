@@ -545,7 +545,7 @@ fn check_element_use(
     };
     let word_type = |ty: &l::Type| matches!(ty,l::Type::Scalar(l::Scalar::Integer(l::IntegerType::Unsigned(width))) if width=="U32");
     length::check_borrow(borrow, records)?;
-    if !length::wire_field(&borrow.place, records, count)? {
+    if !length::observed_field(&borrow.place, records, count)? {
         return Err("wire Vec::index requires a checked wire vector field".into());
     }
     if *live_loan != loan
@@ -631,7 +631,7 @@ fn check_element_use(
         element,
         records,
     }
-    .validate(&statements[position + 5..], raw)?;
+    .validate(&statements[position + 5..], raw, records.text_fold(body))?;
     Ok((result, alias, record.id))
 }
 

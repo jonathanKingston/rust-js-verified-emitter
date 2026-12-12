@@ -14,6 +14,7 @@ pub(crate) mod promoted_str;
 pub(crate) mod readonly_host_leaf;
 pub(crate) mod readonly_option;
 pub(crate) mod render_header;
+mod result_value;
 pub(crate) mod storage;
 mod switch_plan;
 pub(crate) mod text_calls;
@@ -74,6 +75,8 @@ pub(crate) struct RecordContext<'source> {
     pub layouts: Vec<c::RecordLayout>,
     pub byte_intrinsics: byte_slices::Intrinsics,
     pub owned_text: owned_text::Intrinsics,
+    pub split_pair: Option<c::RecordId>,
+    pub pattern_source: Option<&'source l::Source>,
     pub hosted_text: BTreeMap<l::Id, owned_text::host_window::Contract>,
     pub readonly_field_text: BTreeMap<l::Id, owned_text::view::readonly_field::Contract<'source>>,
     pub literal_panic: literal_panic::Plan,
@@ -87,8 +90,13 @@ pub(crate) struct RecordContext<'source> {
         BTreeMap<l::Id, vectors::bounded_map::observations::ConditionalObservation<'source>>,
     pub enums: fieldless_enums::Enums,
     pub option_declaration: Option<&'source l::TypeDeclaration>,
+    pub result_declaration: Option<&'source l::TypeDeclaration>,
+    pub result_drop_source: Option<&'source l::Source>,
     pub option_drops: optional_drops::Intrinsics,
     pub wire_scope: bool,
+    /// Private shared parameter for the current owned traversal only.
+    pub owned_traversal: Option<l::Id>,
+    pub owned_reader: bool,
     pub wire_records: BTreeSet<l::Id>,
     pub wire_releases: wire_drop::Releases,
     pub storage_releases: wire_drop::Releases,
@@ -102,6 +110,14 @@ pub(crate) struct RecordContext<'source> {
     pub promoted_globals: BTreeMap<l::Id, &'source l::GlobalDeclaration>,
 }
 impl RecordContext<'_> {
+    pub(crate) fn text_fold(&self, body: &l::StructuredBody) -> bool {
+        self.owned_traversal.is_some()
+            && body
+                .locals
+                .locals
+                .first()
+                .is_some_and(|l| l.index == 0 && self.owned_text.is_string(l.ty.get()))
+    }
     pub(crate) fn bounded_vector_producer(&self, id: l::Id) -> bool {
         self.private_vec_observations.contains_key(&id)
             || self.conditional_vec_producers.contains_key(&id)
@@ -174,6 +190,9 @@ impl RecordContext<'_> {
                 } else {
                     c::Type::OptionalRecord(record)
                 });
+            }
+            if let Some(layout) = self.result_type(adt)? {
+                return Ok(c::Type::Result(layout));
             }
             if let Some(layout) = self.enums.layout(adt)? {
                 return Ok(c::Type::Enum(layout));
@@ -445,14 +464,22 @@ pub(crate) fn lower_raw(
             contract,
         )?
     } else {
-        owned_text::view::Plan::build(&body, &decl.body, records, &vector_loans.index)?
+        owned_text::view::Plan::with_strips(
+            &body,
+            &decl.body,
+            records,
+            &vector_loans.index,
+            option_drops.strip_receivers(),
+        )?
     };
     let mut locals = BTreeMap::new();
     for local in &body.locals.locals {
         if locals
             .insert(
                 local.index,
-                if optional_parameters.contains(&local.index) {
+                if let Some(ty) = option_drops.patterns.ty(local.index, records.split_pair)? {
+                    ty
+                } else if optional_parameters.contains(&local.index) {
                     c::Type::Option(c::OptionPayload::UInt(c::UInt::U32))
                 } else if option_captures.needs_marker(local.index)
                     || vector_appends.is_loan_local(local.index)
@@ -490,7 +517,11 @@ pub(crate) fn lower_raw(
                         .ids
                         .get(&element)
                         .ok_or("unknown checked wire element layout")?;
-                    c::Type::WireRecord(record)
+                    if records.owned_traversal.is_some() {
+                        c::Type::Record(record)
+                    } else {
+                        c::Type::WireRecord(record)
+                    }
                 } else {
                     records.ty(local.ty.get())?
                 },
@@ -498,6 +529,14 @@ pub(crate) fn lower_raw(
             .is_some()
         {
             return Err("duplicate LLBC local".into());
+        }
+    }
+    option_drops.patterns.bind(&mut locals)?;
+    if records.owned_traversal.is_some() {
+        for (&id, ty) in &locals {
+            if matches!(ty, c::Type::RecordRef { .. }) && id != 1 {
+                return Err("owned traversal cannot introduce another record reference".into());
+            }
         }
     }
     let inputs = parameter_types(&signature, storage_plan, records)?;
@@ -639,12 +678,16 @@ struct DispatchState {
 }
 impl Lower<'_> {
     fn preflight(&mut self, statements: &[l::Statement]) -> Result<()> {
+        self.preflight_path(&statements.iter().collect::<Vec<_>>())
+    }
+
+    fn preflight_path(&mut self, statements: &[&l::Statement]) -> Result<()> {
         let mut environment: Env = self
             .locals
             .keys()
             .map(|&id| (id, (c::ValueId(id), self.local_value_type(id))))
             .collect();
-        for statement in statements {
+        for (position, &statement) in statements.iter().enumerate() {
             match &statement.kind {
                 l::StatementKind::Assign(..)
                     if self.vector_appends.is_reservation(statement)
@@ -682,6 +725,14 @@ impl Lower<'_> {
                     self.vacuous_drop(statement, place, &mut environment)?
                 }
                 l::StatementKind::Switch(switch) => {
+                    if let Some(plan) = self.result_match(switch, &statements[position + 1..])? {
+                        self.preflight_path(&plan.ok.statements)?;
+                        self.preflight_path(&plan.err.statements)?;
+                        if plan.ok.uses_suffix || plan.err.uses_suffix {
+                            return Ok(());
+                        }
+                        continue;
+                    }
                     if self.enum_dispatch_plan(switch)?.is_some() {
                         self.switch_subject(switch, &environment, &mut vec![])?;
                         for branch in &switch.branches {
@@ -813,7 +864,11 @@ impl Lower<'_> {
         )? {
             return self.host_call(call, target, env, out);
         }
-        if self.vector_loans.private.index(call) {
+        if self.vector_loans.private.index(call)
+            || self.records.owned_traversal.is_some()
+                && matches!(call.dest.kind,
+                l::PlaceKind::Local(id) if self.vector_loans.index.element_type(id).is_some())
+        {
             // The intrinsic identity and instantiation check is common to both
             // lanes. The body witness establishes this receiver's private scope.
             if !self.records.vectors.validate_wire_index(call)? {
@@ -889,6 +944,9 @@ impl Lower<'_> {
             let result = self.push(c::Operation::VectorEmpty(element), out);
             return Ok((result, c::Type::Vector(element)));
         }
+        if let Some(method) = self.option_drops.patterns.method(call) {
+            return self.pattern_call(method, call, env, out);
+        }
         let checked_cleanup = self.option_drops.call_has_elidable_cleanup(call);
         if self
             .records
@@ -922,7 +980,9 @@ impl Lower<'_> {
             let [l::Operand::Move(input)] = call.call.args.as_slice() else {
                 unreachable!("checked scoped str method")
             };
-            if !self.text_views.includes_method(input, &call.dest) {
+            if !self.text_views.includes_method(input, &call.dest)
+                && !self.option_drops.strings.tests_tail(call)
+            {
                 return Err("str method requires a planned shared String view".into());
             }
             let (value, ty) = self.read_place(input, env, out)?;
@@ -1061,6 +1121,11 @@ impl Lower<'_> {
         v
     }
     fn locate(&self, p: &l::Place) -> Result<(l::Id, Vec<usize>, c::Type)> {
+        if let l::PlaceKind::Local(id) = p.kind
+            && let Some(ty) = self.option_drops.patterns.ty(id, self.records.split_pair)?
+        {
+            return Ok((id, vec![], ty));
+        }
         // Only a prevalidated index producer's destination/reference read has
         // this virtual U8 representation. No general scalar reference type.
         if let l::PlaceKind::Local(id) = p.kind
@@ -1270,7 +1335,9 @@ impl Lower<'_> {
             env.insert(transfer.destination, (value, ty));
             return Ok(());
         }
-        if self.storage_owned_return(destination, rvalue, env, out)? {
+        if self.take_result_option(destination, rvalue, env, out)?
+            || self.storage_owned_return(destination, rvalue, env, out)?
+        {
             return Ok(());
         }
         let (value, ty) = self.rvalue(rvalue, member_move, env, out)?;
@@ -1535,6 +1602,9 @@ impl Lower<'_> {
         env: &Env,
         out: &mut Vec<c::Instruction>,
     ) -> Result<(c::ValueId, c::Type)> {
+        if let Some((payload, field)) = self.option_drops.patterns.projection(o) {
+            return self.pattern_copy(payload, field, env, out);
+        }
         match o {
             l::Operand::Copy(p, _) | l::Operand::Move(p) => {
                 if let l::Type::Adt(adt) = p.ty.get()
@@ -1566,6 +1636,8 @@ impl Lower<'_> {
                     return Err("copies of records are outside the admitted source subset".into());
                 }
                 if self.records.owned_text.is_string(p.ty.get())
+                    && !self.option_drops.strings.consumes(o)
+                    && !self.option_drops.strings.takes_field(o)
                     && !self.vector_loans.private.transfers(o)
                 {
                     // The constructor can produce a return value. Source moves
@@ -1574,6 +1646,7 @@ impl Lower<'_> {
                 }
                 if self.records.vectors.element(p.ty.get())?.is_some()
                     && !self.vector_loans.private.transfers(o)
+                    && !self.option_drops.strings.consumes(o)
                     && !matches!((o,&p.kind),(l::Operand::Move(_),l::PlaceKind::Local(id)) if self.moved_vectors.contains(*id))
                 {
                     return Err("owned Vec operands require source move analysis".into());
@@ -1657,6 +1730,28 @@ impl Lower<'_> {
                 };
                 let (value, ty) = self.read_place(base, env, out)?;
                 Ok((self.push(c::Operation::Copy(value), out), ty))
+            }
+            l::Rvalue::Aggregate(l::Aggregate::Adt(adt, Some(variant), None), values)
+                if self.records.is_result(adt) =>
+            {
+                let layout = self
+                    .records
+                    .result_type(adt)?
+                    .expect("checked Result identity");
+                let [value] = values.as_slice() else {
+                    return Err("Result constructor requires one payload".into());
+                };
+                let (payload, ty) = self.operand(value, env, out)?;
+                let arm = result_value::arm(*variant)?;
+                if ty != layout.payload(arm) {
+                    return Err("Result constructor payload type mismatch".into());
+                }
+                let op = c::Operation::Result {
+                    layout,
+                    arm,
+                    payload,
+                };
+                Ok((self.push(op, out), c::Type::Result(layout)))
             }
             l::Rvalue::Aggregate(l::Aggregate::Adt(adt, Some(variant), None), values)
                 if self.records.is_optional(adt) && self.records.general_option(adt)?.is_some() =>
@@ -2030,7 +2125,9 @@ impl Lower<'_> {
 
     fn consume_traversal_moves(&self, operands: &[l::Operand], env: &mut Env) -> Result<()> {
         for operand in operands {
-            if self.vector_loans.private.transfers(operand) {
+            if self.vector_loans.private.transfers(operand)
+                || self.option_drops.strings.consumes(operand)
+            {
                 let l::Operand::Move(l::Place {
                     kind: l::PlaceKind::Local(id),
                     ..
@@ -2077,6 +2174,9 @@ impl Lower<'_> {
                     return Err("unknown storage local".into());
                 }
                 env.remove(id);
+                if let Some(payload) = self.option_drops.patterns.payload(*id) {
+                    env.remove(&payload);
+                }
             }
             l::StatementKind::Borrowck(l::Borrowck::FakeRead(place)) => {
                 if !self.storage_fake_read(place, env)? {
@@ -2119,6 +2219,14 @@ impl Lower<'_> {
                     self.write_place(&call.dest, value, result, env, out)?;
                     return Ok(());
                 }
+                if let Some(transfer) = self.option_drops.strings.transfer(s) {
+                    for source in &transfer.sources {
+                        env.remove(source).ok_or("missing String operand")?;
+                    }
+                    if transfer.destination.is_some_and(|id| env.contains_key(&id)) {
+                        return Err("String call requires a fresh destination".into());
+                    }
+                }
                 self.consume_enum_moves(&call.call.args, env)?;
                 if let Some(transfer) = self.option_call_moves.get(&std::ptr::from_ref(call)) {
                     for source in &transfer.sources {
@@ -2141,7 +2249,8 @@ impl Lower<'_> {
                             && !matches!(place.kind, l::PlaceKind::Local(id)
                                 if self.text_views.loans.contains(&id)
                                     || self.fresh_records.marker(id)
-                                    || self.vector_loans.private.vector_loans.contains(&id))
+                                    || self.vector_loans.private.vector_loans.contains(&id)
+                                    || self.records.owned_traversal.is_some() && self.vector_loans.locals.contains(&id))
                             && matches!(self.records.ty(place.ty.get())?, c::Type::RecordRef { .. })
                         {
                             let l::PlaceKind::Local(id) = place.kind else {
@@ -2179,6 +2288,26 @@ impl Lower<'_> {
                     self.effect(s, &mut env, &mut out)?;
                 }
                 l::StatementKind::Switch(switch) => {
+                    if let Some(plan) = self.result_match(switch, &sequence[position + 1..])? {
+                        let (result, _) = self.read_place(plan.subject, &env, &mut out)?;
+                        env.remove(&plan.subject_local);
+                        let ok = self.child_with_payload(
+                            plan.ok.statements,
+                            &env,
+                            Some(plan.ok.payload),
+                        )?;
+                        let err = self.child_with_payload(
+                            plan.err.statements,
+                            &env,
+                            Some(plan.err.payload),
+                        )?;
+                        self.blocks[index] = Some(c::Block {
+                            parameters,
+                            instructions: out,
+                            terminator: c::Terminator::MatchResult { result, ok, err },
+                        });
+                        return Ok(());
+                    }
                     let enum_plan = self.enum_dispatch_plan(switch)?;
                     if matches!(switch.data.scrutinee, l::Scrutinee::Discriminant(_))
                         && enum_plan.is_none()
@@ -2364,7 +2493,7 @@ fn scan_at(
             l::StatementKind::Assign(
                 _,
                 l::Rvalue::Aggregate(l::Aggregate::Adt(adt, Some(_), None), _),
-            ) if records.is_optional(adt) => {}
+            ) if records.is_optional(adt) || records.is_result(adt) => {}
             l::StatementKind::Assign(_, l::Rvalue::Discriminant(place)) if matches!(place.ty.get(), l::Type::Adt(adt) if records.enums.is_candidate(adt)) =>
                 {}
             l::StatementKind::Assign(
@@ -2447,7 +2576,9 @@ fn scan_at(
                     .vectors
                     .validate_drop_metadata(place, fn_ptr, kind)? => {}
             l::StatementKind::Call(call)
-                if sites.appends.field(call).is_some() || option_drops.traversal_clone(call) => {}
+                if sites.appends.field(call).is_some()
+                    || option_drops.traversal_clone(call)
+                    || option_drops.patterns.method(call).is_some() => {}
             l::StatementKind::Call(call) if records.literal_panic.constructor(call) => {}
             l::StatementKind::Call(call) if option_drops.host_text_target(call).is_some() => {}
             l::StatementKind::Call(call) => {

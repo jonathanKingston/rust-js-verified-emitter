@@ -540,3 +540,26 @@ fn unchanged_submit_source_runs_its_checked_effect_schedule() {
     assert_eq!(output, generated(&unit));
     compare(&output);
 }
+
+pub(in crate::llbc_unit::external) fn revised_source_and_captures() {
+    use crate::llbc_unit::{external::Registered, registration, source_records};
+    let read = |name: &str| fs::read(std::env::var_os(name).unwrap()).unwrap();
+    let source: l::Source = serde_json::from_slice(&read("LLBC_REVISED_TODO")).unwrap();
+    let bindings = read("LLBC_REVISED_TODO_HOSTS");
+    let approved = llbc_host_capabilities::resolve(&source, &bindings).unwrap();
+    let profile = source.translated.pointer_width().unwrap();
+    let records = source_records(&source, profile, &approved, true).unwrap();
+    let root = source
+        .translated
+        .fun_decls
+        .iter()
+        .flatten()
+        .find(|f| f.item_meta.name.last().and_then(l::PathPart::ident) == Some("mount"))
+        .unwrap();
+    let plan = registration::check(&source, root, &records, &bindings).unwrap();
+    let group = Registered::check(&source, &plan, &records, &approved).unwrap();
+    let unit = program(&group.arms.submit.checked, profile);
+    let output = generated(&unit);
+    assert_eq!(output, generated(&unit));
+    compare(&output);
+}

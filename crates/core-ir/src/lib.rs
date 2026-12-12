@@ -2,6 +2,9 @@
 //! Closed units add typed calls, nominal values and explicit ordered record storage.
 #![doc = include_str!("../README.md")]
 
+mod result_value;
+pub use result_value::{ResultArm, ResultPayload, ResultType};
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -128,6 +131,8 @@ pub enum Type {
     OptionalRecord(RecordId),
     /// General `Option<T>`: the default emitter's `null | { value: T }`.
     Option(OptionPayload),
+    /// Private tagged value with an owned payload on each branch.
+    Result(ResultType),
     /// An opaque borrowed record identity owned by a checked host.
     WireRecord(RecordId),
     /// An opaque host array containing records of the given nominal element type.
@@ -162,6 +167,11 @@ pub enum Value {
     Option {
         payload: OptionPayload,
         value: Option<Arc<Value>>,
+    },
+    Result {
+        layout: ResultType,
+        arm: ResultArm,
+        payload: Arc<Value>,
     },
     WireRecord {
         record: RecordId,
@@ -219,6 +229,7 @@ impl Value {
             Self::Vector { element, .. } => Type::Vector(*element),
             Self::OptionalRecord { record, .. } => Type::OptionalRecord(*record),
             Self::Option { payload, .. } => Type::Option(*payload),
+            Self::Result { layout, .. } => Type::Result(*layout),
             Self::WireRecord { record, .. } => Type::WireRecord(*record),
             Self::WireVector { element, .. } => Type::WireVector(*element),
             Self::OptionalWireRecord { record, .. } => Type::OptionalWireRecord(*record),
@@ -249,6 +260,7 @@ impl Value {
             | Self::String(_)
             | Self::Vector { .. }
             | Self::OptionalRecord { .. }
+            | Self::Result { .. }
             | Self::OptionalWireRecord { .. }
             | Self::WireRecord { .. }
             | Self::WireVector { .. }
@@ -336,6 +348,11 @@ pub enum Operation {
     OptionNone(OptionPayload),
     /// `Some(value)`; the payload type is the operand's validated type.
     OptionSome(ValueId),
+    Result {
+        layout: ResultType,
+        arm: ResultArm,
+        payload: ValueId,
+    },
     StringFromStr(ValueId),
     StringAsStr(ValueId),
     Array {
@@ -354,6 +371,35 @@ pub enum Operation {
     },
     /// Borrow the substring with Rust's Unicode whitespace removed at both edges.
     StrTrim(ValueId),
+    /// Replace non-overlapping literal matches, including every scalar
+    /// boundary for an empty pattern. The replacement is literal text.
+    StrReplace {
+        text: ValueId,
+        pattern: ValueId,
+        replacement: ValueId,
+    },
+    /// Strip one literal string prefix. The private result distinguishes
+    /// an empty suffix from no match, borrowing only the original text.
+    StrStripPrefix {
+        text: ValueId,
+        prefix: ValueId,
+    },
+    StrStripSuffix {
+        text: ValueId,
+        suffix: ValueId,
+    },
+    /// The two substrings use private immutable content snapshots. The
+    /// source checker still tracks both as views of the original input.
+    StrSplitOnce {
+        text: ValueId,
+        delimiter: ValueId,
+        pair: RecordId,
+    },
+    /// Rust String + &str. The source consumes the left operand.
+    StringAppendStr {
+        owned: ValueId,
+        view: ValueId,
+    },
     /// Check whether the borrowed UTF-8 contents are empty.
     StrIsEmpty(ValueId),
     ByteSliceLength(ValueId),
@@ -456,6 +502,12 @@ pub enum Terminator {
         some: Edge,
         none: Edge,
     },
+    /// The selected successor receives its typed payload before the edge operands.
+    MatchResult {
+        result: ValueId,
+        ok: Edge,
+        err: Edge,
+    },
     Trap(Trap),
 }
 #[derive(Debug, Clone)]
@@ -490,6 +542,7 @@ pub enum ValidationError {
     UnknownRecord(RecordId),
     ExpectedRecord(ValueId),
     RecordArity(RecordId),
+    ExpectedStringPair(RecordId),
     UnknownField {
         record: RecordId,
         field: usize,
@@ -510,6 +563,7 @@ pub enum ValidationError {
     ExpectedVector(ValueId),
     ExpectedWireVector(ValueId),
     ExpectedOptionalRecord(ValueId),
+    ExpectedResult(ValueId),
     /// The operand's type cannot be an `Option` payload.
     OptionPayload(ValueId),
     OptionalPayloadType {
@@ -667,6 +721,13 @@ impl Function {
                     edge(some, Some(payload))?;
                     edge(none, None)?;
                 }
+                Terminator::MatchResult { result, ok, err } => {
+                    let Type::Result(layout) = lookup(&local, *result)? else {
+                        return Err(ValidationError::ExpectedResult(*result));
+                    };
+                    edge(ok, Some(layout.payload(ResultArm::Ok)))?;
+                    edge(err, Some(layout.payload(ResultArm::Err)))?;
+                }
                 Terminator::Trap(_) => {}
             }
             types.push(local);
@@ -686,6 +747,10 @@ fn check_type(
     records: &[RecordLayout],
     enums: &[EnumLayout],
 ) -> Result<(), ValidationError> {
+    if let Type::Result(layout) = ty {
+        check_type(layout.payload(ResultArm::Ok), records, enums)?;
+        check_type(layout.payload(ResultArm::Err), records, enums)?;
+    }
     if let Type::Record(id)
     | Type::RecordRef { record: id, .. }
     | Type::OptionalRecord(id)
@@ -865,6 +930,14 @@ fn operation_type(
             expect(local, index, Type::UInt(UInt::Usize))?;
             Type::WireRecord(element)
         }
+        Operation::Result {
+            layout,
+            arm,
+            payload,
+        } => {
+            expect(local, payload, layout.payload(arm))?;
+            Type::Result(layout)
+        }
         Operation::OptionNone(payload) => Type::Option(payload),
         Operation::OptionSome(value) => {
             let ty = lookup(local, value)?;
@@ -923,6 +996,50 @@ fn operation_type(
             expect(local, index, Type::UInt(UInt::Usize))?;
             expect(local, value, Type::UInt(element))?;
             Type::Array { element, length }
+        }
+        Operation::StrReplace {
+            text,
+            pattern,
+            replacement,
+        } => {
+            for id in [text, pattern, replacement] {
+                expect(local, id, Type::Str)?;
+            }
+            Type::String
+        }
+        Operation::StrSplitOnce {
+            text,
+            delimiter,
+            pair,
+        } => {
+            expect(local, text, Type::Str)?;
+            expect(local, delimiter, Type::Str)?;
+            let layout = records
+                .get(pair.0)
+                .ok_or(ValidationError::UnknownRecord(pair))?;
+            if !layout
+                .fields
+                .iter()
+                .map(|f| f.ty)
+                .eq([Type::String, Type::String])
+            {
+                return Err(ValidationError::ExpectedStringPair(pair));
+            }
+            Type::OptionalRecord(pair)
+        }
+        Operation::StringAppendStr { owned, view } => {
+            expect(local, owned, Type::String)?;
+            expect(local, view, Type::Str)?;
+            Type::String
+        }
+        Operation::StrStripPrefix { text, prefix }
+        | Operation::StrStripSuffix {
+            text,
+            suffix: prefix,
+        } => {
+            expect(local, text, Type::Str)?;
+            expect(local, prefix, Type::Str)?;
+            Type::Option(OptionPayload::Str)
         }
         Operation::StrTrim(view) => {
             expect(local, view, Type::Str)?;
@@ -1143,6 +1260,7 @@ fn operation_type(
                     | Type::Vector(_)
                     | Type::OptionalRecord(_)
                     | Type::Option(_)
+                    | Type::Result(_)
                     | Type::OptionalWireRecord(_)
                     | Type::WireRecord(_)
                     | Type::WireVector(_)
@@ -1366,6 +1484,16 @@ impl ValidatedFunction {
                         None => (none, None),
                     }
                 }
+                Terminator::MatchResult { result, ok, err } => {
+                    let Value::Result { arm, payload, .. } = &frame.values[result] else {
+                        unreachable!("validated Result operand");
+                    };
+                    let edge = match arm {
+                        ResultArm::Ok => ok,
+                        ResultArm::Err => err,
+                    };
+                    (edge, Some(payload.as_ref().clone()))
+                }
             };
             let incoming: Vec<_> = payload
                 .into_iter()
@@ -1464,6 +1592,7 @@ fn integer(value: &Value) -> u128 {
         | Value::Vector { .. }
         | Value::OptionalRecord { .. }
         | Value::Option { .. }
+        | Value::Result { .. }
         | Value::OptionalWireRecord { .. }
         | Value::WireRecord { .. }
         | Value::WireVector { .. }
@@ -1487,6 +1616,7 @@ fn boolean(value: &Value) -> bool {
         | Value::Vector { .. }
         | Value::OptionalRecord { .. }
         | Value::Option { .. }
+        | Value::Result { .. }
         | Value::OptionalWireRecord { .. }
         | Value::WireRecord { .. }
         | Value::WireVector { .. }
@@ -1671,6 +1801,15 @@ fn evaluate(
             // The full-width comparison makes the native index conversion lossless.
             elements[index as usize].clone()
         }
+        Operation::Result {
+            layout,
+            arm,
+            payload,
+        } => Value::Result {
+            layout,
+            arm,
+            payload: Arc::new(values[&payload].clone()),
+        },
         Operation::OptionNone(payload) => Value::Option {
             payload,
             value: None,
@@ -1738,6 +1877,65 @@ fn evaluate(
                 unreachable!("validated owned string");
             };
             Value::Str(Arc::clone(contents))
+        }
+        Operation::StrReplace {
+            text,
+            pattern,
+            replacement,
+        } => {
+            let (Value::Str(text), Value::Str(pattern), Value::Str(replacement)) =
+                (&values[&text], &values[&pattern], &values[&replacement])
+            else {
+                unreachable!("validated literal replacement operands")
+            };
+            Value::String(text.replace(pattern.as_ref(), replacement).into())
+        }
+        Operation::StringAppendStr { owned, view } => {
+            let (Value::String(owned), Value::Str(view)) = (&values[&owned], &values[&view]) else {
+                unreachable!("validated string concatenation")
+            };
+            Value::String((owned.to_string() + view).into())
+        }
+        Operation::StrSplitOnce {
+            text,
+            delimiter,
+            pair,
+        } => {
+            let (Value::Str(text), Value::Str(delimiter)) = (&values[&text], &values[&delimiter])
+            else {
+                unreachable!("validated string split")
+            };
+            Value::OptionalRecord {
+                record: pair,
+                payload: text.split_once(delimiter.as_ref()).map(|(left, right)| {
+                    RecordValue::new(
+                        pair,
+                        vec![Value::String(left.into()), Value::String(right.into())],
+                    )
+                }),
+            }
+        }
+        Operation::StrStripSuffix { text, suffix } => {
+            let (Value::Str(text), Value::Str(suffix)) = (&values[&text], &values[&suffix]) else {
+                unreachable!("validated borrowed strings")
+            };
+            Value::Option {
+                payload: OptionPayload::Str,
+                value: text
+                    .strip_suffix(suffix.as_ref())
+                    .map(|prefix| Arc::new(Value::Str(prefix.into()))),
+            }
+        }
+        Operation::StrStripPrefix { text, prefix } => {
+            let (Value::Str(text), Value::Str(prefix)) = (&values[&text], &values[&prefix]) else {
+                unreachable!("validated borrowed strings")
+            };
+            Value::Option {
+                payload: OptionPayload::Str,
+                value: text
+                    .strip_prefix(prefix.as_ref())
+                    .map(|suffix| Arc::new(Value::Str(suffix.into()))),
+            }
         }
         Operation::StrTrim(view) => {
             let Value::Str(contents) = &values[&view] else {
@@ -1849,6 +2047,7 @@ fn evaluate(
                 | Type::Vector(_)
                 | Type::OptionalRecord(_)
                 | Type::Option(_)
+                | Type::Result(_)
                 | Type::OptionalWireRecord(_)
                 | Type::WireRecord(_)
                 | Type::WireVector(_)

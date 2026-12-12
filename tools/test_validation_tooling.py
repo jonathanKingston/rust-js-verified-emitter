@@ -146,7 +146,8 @@ class FocusedTests(unittest.TestCase):
         events = []
         helpers = ["verify_llbc_unsigned", "verify_llbc_u8_switches", "verify_generated_scalars", "verify_scalar_core", "verify_calls", "verify_branching", "verify_signed_float", "verify_bit_ops", "verify_wrapping_checked", "verify_payload_enum", "verify_result_try", "verify_generics", "verify_scanner",
                    "verify_typed_host", "verify_host_callbacks", "verify_numeric_enum", "verify_try_from_enum",
-                   "verify_dom_rust_types", "verify_todo", "verify_records", "verify_browser", "verify_shared_todo_browser"]
+                   "verify_dom_rust_types", "verify_todo", "verify_records", "verify_browser", "verify_shared_todo_browser",
+                   "verify_revised_todo_browser"]
         with ExitStack() as stack:
             root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
             (root / "rust-toolchain.toml").write_bytes((verify.ROOT / "rust-toolchain.toml").read_bytes())
@@ -172,10 +173,22 @@ class FocusedTests(unittest.TestCase):
             self.assertEqual(aeneas_browser.parent.parent, root / "target/browser-fixtures/todo-shared-aeneas")
             self.assertEqual(build_env["AENEAS_TODO_SHARED_BROWSER_OUTPUT"], str(aeneas_browser))
             self.assertEqual(build_env["AENEAS_TODO_PROOF_OUTPUT"], str(aeneas_browser.parent / "proof"))
+            revised = stages["verify_revised_todo_browser"]
+            revised_fixture = Path(build_env["LLBC_REVISED_BROWSER_OUTPUT"])
+            revised_llbc, revised_functional = revised.call_args_list
+            self.assertEqual(revised_llbc.args, ("chrome", False, revised_fixture))
+            revised_aeneas = Path(build_env["AENEAS_REVISED_BROWSER_OUTPUT"])
+            self.assertEqual(revised_functional.args, ("chrome", False, revised_aeneas, "aeneas"))
+            self.assertTrue(revised_aeneas.is_dir())
+            self.assertEqual(revised_aeneas.parent, aeneas_browser.parent.parent)
+            self.assertNotEqual(revised_aeneas, aeneas_browser.parent)
+            self.assertTrue(revised_fixture.is_dir())
+            self.assertEqual(revised_fixture.parent, fixture.parent)
+            self.assertNotEqual(revised_fixture, fixture)
             self.assertTrue(fixture.is_dir())
             self.assertEqual(fixture.parent, root / "target/browser-fixtures/todo-shared-llbc")
             self.assertEqual(run.call_args_list[4].kwargs["env"]["LLBC_TODO_SHARED_BROWSER_OUTPUT"], str(fixture))
-        self.assertEqual(events, helpers + ["verify_shared_todo_browser"])
+        self.assertEqual(events, helpers + ["verify_shared_todo_browser", "verify_revised_todo_browser"])
         commands = [call.args[0] for call in run.call_args_list]
         self.assertEqual([c[4] for c in commands[:4]], list(validate.CRATES.values()))
         self.assertEqual(commands[4][:2], ["bash", "tools/build.sh"])

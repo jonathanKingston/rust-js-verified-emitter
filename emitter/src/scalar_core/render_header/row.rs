@@ -65,10 +65,12 @@ pub(crate) struct UpdateRow<'s> {
     pub(crate) edit: Child<'s>,
     pub(crate) edit_value: Effect,
     pub(crate) focus: Effect,
+    pub(crate) scroll: Option<(Effect, [u32; 4])>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Producers<'s> {
+    consumers: Option<checked::Consumers>,
     new_original: &'s Value,
     update_original: &'s Value,
     pub(crate) new: NewRow<'s>,
@@ -83,7 +85,20 @@ pub(crate) fn producers<'s>(
     records: &RecordContext<'s>,
     authority: &Authorities<'_>,
 ) -> Result<Producers<'s>> {
-    let cx = Context::new(source, records, authority.header)?;
+    with_results(source, declarations, view, header, records, authority, None)
+}
+
+pub(crate) fn with_results<'s>(
+    source: &'s l::Source,
+    declarations: [&'s l::Declaration; 2],
+    view: &LiveView<'s>,
+    header: &Header<'s>,
+    records: &RecordContext<'s>,
+    authority: &Authorities<'_>,
+    consumers: Option<checked::Consumers>,
+) -> Result<Producers<'s>> {
+    let mut cx = Context::new(source, records, authority.header)?;
+    cx.consumers = consumers;
     let [new, update] = declarations;
     require([new, update, view.declaration()].into_iter().all(|decl| {
         cx.decl(decl.def_id)
@@ -94,6 +109,7 @@ pub(crate) fn producers<'s>(
     let update = update_row(&cx, update, view, header, authority)?;
     require(update.task == roles.task)?;
     Ok(Producers {
+        consumers,
         new_original: &declarations[0].body,
         update_original: &declarations[1].body,
         new,
@@ -126,14 +142,27 @@ fn new_row<'s>(
     let (tag_borrow, tag) = frame.literal(steps.next()?, cx.records)?;
     let tag_arg = frame.text_loan(steps.next()?, tag_borrow)?;
     let create = frame.call(steps.next()?, &[move_(tag_arg)], 1)?;
-    require(&create.out["ty"] == element)?;
-    check_create(cx, &create, element, authority.create)?;
+    let (node, failure) = if cx.consumers.is_some() {
+        let (node, fail) = checked::creation::check(
+            cx,
+            &frame,
+            declaration,
+            &mut steps,
+            &create,
+            authority.create,
+        )?;
+        (node, Some(fail))
+    } else {
+        require(&create.out["ty"] == element)?;
+        check_create(cx, &create, element, authority.create)?;
+        (create.out, None)
+    };
 
-    let handle = frame.unit_loan(steps.next()?, create.out)?;
+    let handle = frame.unit_loan(steps.next()?, node)?;
     let id = frame.copy(steps.next()?, &frame.place(1)?, &cx.u32_copy)?;
     let set_id = frame.call(steps.next()?, &[move_(handle), move_(id)], 1)?;
     cx.leaf(&set_id, authority.set_id, 2, &Output::Unit, record)?;
-    let handle = frame.unit_loan(steps.next()?, create.out)?;
+    let handle = frame.unit_loan(steps.next()?, node)?;
     let (markup_arg, markup) = frame.literal(steps.next()?, cx.records)?;
     let set_markup = frame.call(steps.next()?, &[move_(handle), move_(markup_arg)], 1)?;
     let markup_decl = cx.decl(set_markup.target)?;
@@ -147,18 +176,23 @@ fn new_row<'s>(
             && markup_leaf.static_text_argument == Some(1),
     )?;
     require(
-        local(frame.use_(steps.next()?, move_(create.out), element)?)? == 0
+        local(frame.use_(steps.next()?, move_(node), element)?)? == 0
             && steps.next()?["kind"] == "Return",
     )?;
     steps.done()?;
-    for call in [&create, &set_id, &set_markup] {
-        frame.end_storage(
-            call.unwind,
-            &[1, local(markup_arg)?],
-            &json!("UnwindResume"),
-        )?;
+    let mut slots = vec![1, local(markup_arg)?];
+    if let Some(failure) = failure {
+        slots = Vec::from(failure.slots(local(markup_arg)?));
+        failure.check(cx, &frame, create.out, &slots)?;
     }
-    frame.check_scope(frame.root, 1, &[])?;
+    for call in [&create, &set_id, &set_markup] {
+        frame.end_storage(call.unwind, &slots, &json!("UnwindResume"))?;
+    }
+    if cx.consumers.is_some() {
+        frame.check_released_scope(1, &[create.out])?;
+    } else {
+        frame.check_scope(frame.root, 1, &[])?;
+    }
     Ok(NewRow {
         declaration: declaration.def_id,
         element: record,
@@ -254,6 +288,7 @@ fn update_row<'s>(
     let class = frame.text_loan(steps.next()?, editing_class)?;
     let set_class = frame.call(steps.next()?, &[move_(handle), move_(key), move_(class)], 3)?;
 
+    cx.done(&frame, &mut steps, &set_class, &[3, 2, 1])?;
     let title_ref = steps.next()?;
     let title_arg = frame.unit_loan(title_ref, &title)?;
     let title_call = steps.next()?;
@@ -291,6 +326,7 @@ fn update_row<'s>(
         3,
     )?;
 
+    cx.done(&frame, &mut steps, &label_attr, &[3, 2, 1])?;
     let (label_node, label) = child(&mut steps)?;
     let handle = frame.unit_loan(steps.next()?, label_node.out)?;
     let title_arg = frame.text_loan(steps.next()?, title)?;
@@ -305,6 +341,11 @@ fn update_row<'s>(
     let value = frame.call(steps.next()?, &[move_(handle), move_(title_arg)], 2)?;
     let handle = frame.unit_loan(steps.next()?, edit_node.out)?;
     let focus = frame.call(steps.next()?, &[move_(handle)], 1)?;
+    cx.done(&frame, &mut steps, &focus, &[3, 2, 1])?;
+    let scroll = cx
+        .consumers
+        .map(|c| checked::scroll::check(cx, &frame, &mut steps, edit_node.out, c.scroll))
+        .transpose()?;
     frame.unit_return(&mut steps)?;
 
     let record = header.element;
@@ -316,7 +357,15 @@ fn update_row<'s>(
         (&value, authority.set_value, 2),
         (&focus, authority.focus, 1),
     ] {
-        cx.leaf(call, authority, count, &Output::Unit, record)?;
+        let output = if call.site == set_class.site
+            || call.site == label_attr.site
+            || call.site == focus.site
+        {
+            cx.effect_output()
+        } else {
+            Output::Unit
+        };
+        cx.leaf(call, authority, count, &output, record)?;
         frame.end_storage(call.unwind, &[3, 2, 1], &json!("UnwindResume"))?;
     }
     require(
@@ -354,6 +403,7 @@ fn update_row<'s>(
         edit,
         edit_value: effect(&value, authority.set_value),
         focus: effect(&focus, authority.focus),
+        scroll,
     })
 }
 

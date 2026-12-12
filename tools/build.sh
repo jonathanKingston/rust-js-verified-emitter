@@ -146,6 +146,24 @@ time (
     lean -DwarningAsError=true --root=proof -o "$staged/BrowserPlatform.olean" proof/BrowserPlatform.lean
     lean -DwarningAsError=true --root=proof -o "$staged/BrowserWire.olean" proof/BrowserWire.lean
     lean -DwarningAsError=true --root=proof -o "$staged/TodoSnapshot.olean" proof/TodoSnapshot.lean
+    lean -DwarningAsError=true --root=proof -o "$staged/BrowserBoundary.olean" proof/BrowserBoundary.lean
+    lean -DwarningAsError=true --root=proof -o "$staged/CoreHostResult.olean" proof/CoreHostResult.lean
+    lean -DwarningAsError=true --root=proof proof/CoreRenderer.lean
+    lean -DwarningAsError=true --root=proof proof/CoreOrderedRemoval.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcOwnedRead.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcCallbackTargets.lean
+    lean -DwarningAsError=true --root=proof proof/CoreEventRegistration.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcOrderedRegistration.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcCheckedSelection.lean
+    lean -DwarningAsError=true --root=proof proof/CoreStringPatterns.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcPrivateAccumulator.lean
+    lean -DwarningAsError=true --root=proof -o "$staged/LlbcDelegatedSave.olean" proof/LlbcDelegatedSave.lean
+    lean -DwarningAsError=true --root=proof proof/CoreInitialObservation.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcTextFold.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcCheckedWriter.lean
+    lean -DwarningAsError=true --root=proof proof/CoreDetachedRecord.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcCheckedSelector.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcKeyboardReceiver.lean
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean bindings > "$staged/dom-bindings.json"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean js > "$staged/dom-checked.mjs"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean entry > "$staged/todo-entry.mjs"
@@ -373,6 +391,9 @@ time (
     node tools/verify_llbc_owned_fieldless_enum.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/scalar-unit-check" "$staged/fieldless-enum.llbc" "$staged/fieldless-enum-native" "$staged" "$app/node_modules/typescript/bin/tsc"
     mkdir -p "$app/target/browser-fixtures"
+    CORE_EVENT_MODULE="$app/target/browser-fixtures/core-events.mjs" \
+        cargo test --locked --manifest-path crates/backend-js/Cargo.toml --target-dir "$app/target/lint" \
+        --test event_registration chrome_event_module -- --ignored
     cargo run --quiet --locked --manifest-path crates/backend-js/Cargo.toml \
         --target-dir "$app/target/lint" --example cycles > "$app/target/browser-fixtures/core-cycles.mjs"
     for unsigned_profile in 32 64; do
@@ -403,7 +424,44 @@ time (
         export CARGO_PROFILE_DEV_OVERFLOW_CHECKS=true
         "$aeneas/charon" cargo --merge-crates --merged-crate-name todomvc "${extraction[@]}" \
             --dest-file="$staged/todo-dom.llbc" -- --locked --workspace
+        # Aeneas visits unrelated function bodies even with --start-from.
+        # The independent ordered witness rejects any opaque JSON dependency.
+        mkdir "$staged/revised-teardown-source"
+        CARGO_TARGET_DIR="$app/target/browser-rust-ordered" \
+            "$aeneas/charon" cargo --merge-crates --merged-crate-name todomvc "${extraction[@]}" \
+            --start-from todomvc::unmount --opaque todomvc::json \
+            --dest-file="$staged/revised-teardown-source/todo-dom.llbc" -- --locked --workspace
+        # This role checks named callbacks and registration, not the JSON imports.
+        mkdir "$staged/revised-named-source"
+        CARGO_TARGET_DIR="$app/target/browser-rust-named" \
+            "$aeneas/charon" cargo --merge-crates --merged-crate-name todomvc "${extraction[@]}" \
+            --start-from todomvc::mount --opaque todomvc::json \
+            --dest-file="$staged/revised-named-source/todo-dom.llbc" -- --locked --workspace
+        # Both genuine exports with their full JSON and callback dependencies.
+        mkdir "$staged/revised-full-source"
+        CARGO_TARGET_DIR="$app/target/browser-rust-revised" \
+            "$aeneas/charon" cargo --merge-crates --merged-crate-name todomvc "${extraction[@]}" \
+            --start-from todomvc::mount --start-from todomvc::unmount \
+            --dest-file="$staged/revised-full-source/todo-dom.llbc" -- --locked --workspace
     )
+    LLBC_REVISED_TODO="$staged/todo-dom.llbc" LLBC_REVISED_TODO_HOSTS="$staged/dom-bindings.json" \
+        RENDER_BUILD="$staged" LLBC_REVISED_TODO_STORAGE_FIXTURE="$app/target/browser-fixtures/live-writer" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+        --lib revised_todo_ -- --ignored
+    LLBC_REVISED_TODO="$staged/todo-dom.llbc" LLBC_REVISED_TODO_HOSTS="$staged/dom-bindings.json" JSON_BUILD="$staged" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+        --lib string_patterns_fixture:: -- --ignored
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/host-callbacks.llbc" \
+        -- --crate-name=host_callbacks --crate-type=lib --edition=2024 --out-dir="$staged" tools/host_callbacks.rs
+    LLBC_REVISED_TODO="$staged/todo-dom.llbc" LLBC_REVISED_TODO_HOSTS="$staged/dom-bindings.json" \
+        LLBC_HOST_CALLBACKS="$staged/host-callbacks.llbc" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+        --lib llbc_callback_targets:: -- --ignored --test-threads=1
+    "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/checked-result.llbc" \
+        -- --crate-name=checked_result_control --crate-type=lib --edition=2024 tools/fixtures/llbc-result.rs
+    rustc --edition=2024 --cfg native_oracle tools/fixtures/llbc-result.rs -o "$staged/checked-result-native"
+    node tools/verify_llbc_result.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$staged/checked-result.llbc" "$staged/checked-result-native" "$staged/checked-result-output"
     bash tools/stage_original_todo.sh "$app" "$aeneas" "$original_todo"
     model_cleanup_fixture="$staged/wire-model-cleanup-fixture"
     mkdir "$model_cleanup_fixture"
@@ -844,6 +902,19 @@ JS
             actual_removal_at_a_live_cursor_binds_all_three_captures_and_both_cursor_paths \
             original_change_and_click_preserve_selector_priority_and_live_capture_order
     "$emitter" "$staged/todo-dom.llbc" "$staged/todo-dom.mjs" "$staged/dom-bindings.json"
+    node emitter/src/llbc_unit/external/revised_renderer/oracle.mjs \
+        "$staged" "$staged/render.mjs" "$staged/revised-renderer"
+    node tools/verify_revised_app.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$staged/todo-dom.llbc" "$staged/dom-bindings.json" "$staged" \
+        "${LLBC_REVISED_BROWSER_OUTPUT:-$staged/revised-app}" "$app/node_modules" "$staged/render.mjs"
+    node tools/verify_revised_removal.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$staged/todo-dom.llbc" "$staged/dom-bindings.json" "$staged" \
+        "$staged/revised-ordered-removal" "$app/node_modules/typescript/bin/tsc"
+    node tools/verify_revised_load.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$staged/todo-dom.llbc" "$staged/dom-bindings.json" "$staged" \
+        "$staged/revised-storage-load" "$app/node_modules/typescript/bin/tsc"
+    node tools/verify_revised_live_save.mjs "$app/target/browser-fixtures/live-writer" "$staged" \
+        "$staged/revised-live-save" "$app/node_modules/typescript/bin/tsc"
     python3 tools/test_dom_signature.py "$emitter" "$staged/todo-dom.llbc" \
         "$staged/dom-bindings.json" "$staged/dom-idl-signatures.json"
     (
@@ -976,6 +1047,12 @@ time (
             check node "$2/tools/verify_aeneas_todo_clean.mjs" "$1" "$1/original-todo" "$3" \
                 "$(command -v lean)" "$2/target/emitter" "$AENEAS_TODO_PROOF_OUTPUT"
         fi
+        check node "$2/tools/verify_aeneas_ordered.mjs" "$1" "$3" \
+            "$(command -v lean)" "$2/target/emitter"
+        check node "$2/tools/verify_aeneas_named.mjs" "$1" "$3" \
+            "$(command -v lean)" "$2/target/emitter"
+        check node "$2/tools/verify_aeneas_revised_source.mjs" "$1" "$3" \
+            "$(command -v lean)" "$2/target/emitter"
         check node "$2/tools/aeneas_return_checks.mjs" "$1" "$2"
         check node "$2/tools/aeneas_single_checks.mjs" "$1" "$2"
         check node "$2/tools/aeneas_loop_export.mjs" "$1" "$2"

@@ -52,6 +52,7 @@ pub enum UnitError {
     UnknownFunction(FunctionId),
     DuplicateExport(String),
     WireExport(FunctionId),
+    ResultExport(FunctionId),
     EmptyExport,
 }
 impl std::fmt::Display for UnitError {
@@ -176,9 +177,10 @@ impl CompilationUnit {
             .into_iter()
             .enumerate()
             .map(|(index, f)| {
-                let external_root = external
-                    .as_ref()
-                    .is_some_and(|abi| abi.roots.contains(&FunctionId(index)));
+                let external_root = external.as_ref().is_some_and(|abi| {
+                    abi.roots.contains(&FunctionId(index))
+                        || abi.observes_owned_state(FunctionId(index))
+                });
                 f.validate_in(
                     profile,
                     &signatures,
@@ -227,6 +229,7 @@ impl CompilationUnit {
         host: &mut dyn Host,
     ) -> Result<Value, ExecutionError> {
         let context = host::HostContext {
+            external: self.external.as_ref(),
             capabilities: &self.capabilities,
             host,
         };
@@ -308,6 +311,16 @@ impl CompilationUnit {
                 })
             {
                 return Err(UnitError::WireExport(e.function));
+            }
+            if function
+                .function
+                .parameters
+                .iter()
+                .copied()
+                .chain(std::iter::once(function.function.result))
+                .any(|ty| matches!(ty, Type::Result(_)))
+            {
+                return Err(UnitError::ResultExport(e.function));
             }
             if e.name.is_empty() {
                 return Err(UnitError::EmptyExport);

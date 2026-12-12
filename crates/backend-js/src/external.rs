@@ -57,9 +57,23 @@ pub(crate) fn schemas(
         text: None,
         vectors: BTreeMap::new(),
     };
+    // The host supplies the state afresh on each dispatch. A registration
+    // target is private in Core, but it is a JS entry just like a public
+    // external root. Share the guard builder, never the result of a check.
+    let handlers = abi
+        .capabilities
+        .iter()
+        .filter_map(|site| match site.effect {
+            core_ir::ExternalEffect::RegisterEvent { target, .. } => Some(target),
+            _ => None,
+        });
+    let mut seen = BTreeSet::new();
     abi.roots
         .iter()
-        .map(|&id| {
+        .copied()
+        .chain(handlers)
+        .filter(|id| seen.insert(id.0))
+        .map(|id| {
             let Some(([Type::External(ExternalType::Record { record, .. }), ..], Type::Unit)) =
                 unit.signature(id)
             else {

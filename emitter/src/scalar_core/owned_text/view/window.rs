@@ -271,6 +271,24 @@ impl Analyzer<'_, '_> {
             return self.compare_host_text(call, scope, uses);
         }
         let text = &self.records.owned_text;
+        // A closed owned reader may pass a single short-lived view to a
+        // checked text callee. Its result is owned. Discovery and lowering
+        // independently check the exact unwind against the drop plan.
+        if self.records.owned_reader
+            && crate::scalar_core::text_calls::call(call, self.records, true, Some(self.bound))?
+                .is_some()
+        {
+            let [l::Operand::Move(input)] = call.call.args.as_slice() else {
+                return Err("owned reader requires a single moved text view".into());
+            };
+            if !matches!(call.dest.kind,l::PlaceKind::Local(id) if !scope.protects(id))
+                || matches!(call.dest.ty.get(), l::Type::Ref(..))
+            {
+                return Err("owned reader view escapes through the result".into());
+            }
+            scope.use_view(uses, input, 1)?.state = ViewState::Moved;
+            return Ok(());
+        }
         let from = text.validate_from_str_call(call, true)?;
         let method = text.validate_str_method(call, true)?;
         if !from && method.is_none() {

@@ -100,6 +100,36 @@ pub(super) fn clear_and_route(
     apply: c::FunctionId,
     effects: &mut Effects<'_>,
 ) -> c::Function {
+    clear_update_observe(
+        ClearUpdate {
+            clear_field: sites.clear_field,
+            model_field: sites.model_field,
+            flag: false,
+        },
+        app,
+        model,
+        event,
+        route,
+        apply,
+        effects,
+    )
+}
+
+pub(in crate::llbc_unit) struct ClearUpdate {
+    pub clear_field: usize,
+    pub model_field: usize,
+    pub flag: bool,
+}
+
+pub(in crate::llbc_unit) fn clear_update_observe(
+    sites: ClearUpdate,
+    app: c::RecordId,
+    model: c::RecordId,
+    event: c::RecordId,
+    route: c::FunctionId,
+    apply: c::FunctionId,
+    effects: &mut Effects<'_>,
+) -> c::Function {
     let parent = c::Type::External(c::ExternalType::Record {
         record: app,
         access: RW,
@@ -162,7 +192,7 @@ pub(super) fn clear_and_route(
                     },
                 ),
                 host(6, share, &[0]),
-                instruction(7, c::Operation::Literal(c::Value::Bool(false))),
+                instruction(7, c::Operation::Literal(c::Value::Bool(sites.flag))),
                 instruction(
                     8,
                     c::Operation::Call {

@@ -49,6 +49,7 @@ def verify_browser(chrome, no_sandbox, profile):
                 ("browser/core-unsigned-test.html", "CORE UNSIGNED PASS", "Chromium passed synthetic Core unsigned ABI for explicit 32/64 profiles, canonical scalars, casts, noncoercion and bounds-before-conversion."),
                 ("browser/aeneas-loops-test.html", "AENEAS LOOPS PASS", "Chromium passed actual Aeneas source loops, simultaneous swaps, captured overflow and public boundaries."),
                 ("browser/llbc-loops-test.html", "LLBC LOOPS PASS", "Chromium passed freshly extracted LLBC loops, nested jumps, initialization, calls and records."),
+                ("browser/core-events-test.html", "CORE EVENTS PASS", "Chromium passed stable private handler identity, live state, queued dispatch and stop with the checked DOM host."),
                 ("browser/core-cycles-test.html", "CORE CYCLES PASS", "Chromium passed stack-safe cyclic Core control, simultaneous transfers, private calls and boundary checks."),
                 ("browser/empty-records-test.html", "EMPTY RECORDS PASS", "Chromium passed nominal empty records, true Unit, nested values and preserved checks."),
                 ("browser/aeneas-records-test.html", "AENEAS RECORDS PASS", "Chromium passed freshly extracted Aeneas records, nested updates and private calls."),
@@ -150,6 +151,69 @@ def verify_shared_todo_browser(chrome, no_sandbox, fixture, frontend="llbc"):
             thread.join()
     print(f"Chromium passed the original {frontend} TodoMVC browser replay and all 13 ABI comparisons "
           f"against the existing emitter. CDP evidence at {evidence}", flush=True)
+
+
+@timed("revised TodoMVC browser")
+def verify_revised_todo_browser(chrome, no_sandbox, fixture, frontend="llbc"):
+    if frontend not in {"aeneas", "llbc"}:
+        raise SystemExit("Unknown revised TodoMVC frontend")
+    fixture = fixture.resolve()
+    report = json.loads((fixture / "build.json").read_text())
+    files = report["files"]
+    required = {"dist/todo-dom.mjs", "dist/todo-dom.d.mts", "dist/todo-entry.mjs",
+                "dist/todo-app.mjs", "dist/dom-checked.mjs", "dist/dom-idl.mjs",
+                "browser/todo/test.html", "browser/todo/index.html", "abi/test.html",
+                "abi/checks.mjs", "abi/dom-checked.mjs", "abi/production.mjs", "abi/consumer.mts",
+                "abi/shared.mjs", "abi/shared.d.mts", "abi/production.d.mts"}
+    if frontend == "llbc":
+        required.update({"isolated/render.mjs", "isolated/todo-dom.mjs"})
+    else:
+        required.update({"checked/roles.json", "checked/schedule.json"})
+    if (report.get("complete") is not True or report.get("frontend") != frontend
+            or not required <= files.keys()):
+        raise SystemExit(f"Incomplete revised {frontend} TodoMVC build at {fixture}")
+    for name, expected in files.items():
+        path = (fixture / name).resolve()
+        if not path.is_relative_to(fixture) or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+            raise SystemExit(f"Revised browser fixture changed at {path}")
+    if frontend == "aeneas":
+        receipt = json.loads((fixture / "receipt.json").read_text())
+        if (receipt["source"] != report["source"] or receipt["bindings"] != report["bindings"]
+                or receipt["roles"] != files["checked/roles.json"]
+                or receipt["teardown"] != files["checked/schedule.json"]
+                or any(receipt["hashes"][name] != files[f"dist/{name}"]
+                       for name in ("todo-dom.mjs", "todo-dom.d.mts"))):
+            raise SystemExit("Revised browser inputs differ from the checked Aeneas assembly")
+    for ext in ("mjs", "d.mts"):
+        if not (files[f"dist/todo-dom.{ext}"] == files[f"repeat/todo-dom.{ext}"]
+                == files[f"abi/shared.{ext}"]):
+            raise SystemExit(f"Revised browser modules disagree for {ext}")
+    for name in ("browser/todo/test.html", "browser/todo/index.html", "tools/dom_listener_lifetime_checks.mjs"):
+        if (fixture / name).read_bytes() != (ROOT / name).read_bytes():
+            raise SystemExit(f"Revised application fixture changed at {name}")
+    print(f"Revised {frontend} TodoMVC input {report['source']} bindings {report['bindings']} "
+          f"JS {files['dist/todo-dom.mjs']} declarations {files['dist/todo-dom.d.mts']}", flush=True)
+    evidence = fixture / "chromium"
+    flags = ["--no-sandbox"] if no_sandbox else []
+    with ThreadingHTTPServer(("127.0.0.1", 0), partial(QuietHandler, directory=fixture)) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            for path, expected, directory in [
+                    ("browser/todo/test.html", "TODO BROWSER PASS", "ordinary"),
+                    ("abi/test.html", "REVISED APP ABI PASS", "differential")]:
+                url = f"http://127.0.0.1:{server.server_port}/{path}"
+                subprocess.run(["node", ROOT / "tools/browser_completion.mjs", chrome, url,
+                                expected, "WAITING", evidence / directory, "--activate-page", *flags],
+                               check=True, timeout=45, stdout=subprocess.DEVNULL)
+        finally:
+            server.shutdown()
+            thread.join()
+    if frontend == "llbc":
+        subprocess.run(["node", ROOT / "emitter/src/llbc_unit/external/revised_renderer/browser.mjs",
+                        fixture / "isolated", fixture / "isolated/render.mjs", chrome,
+                        evidence / "renderer", *flags], check=True, timeout=45)
+    print(f"Revised {frontend} browser and callback comparison passed at {evidence}", flush=True)
 
 
 def run_llbc_source_stage(bundle, native_env, script, directory, extra=(), inputs=()):
@@ -678,12 +742,16 @@ def verify_all(args):
     shared_todo_runs = ROOT / "target/browser-fixtures/todo-shared-llbc"
     shared_todo_runs.mkdir(parents=True, exist_ok=True)
     shared_todo = Path(tempfile.mkdtemp(prefix="run-", dir=shared_todo_runs))
-    build_env = {**os.environ, "LLBC_TODO_SHARED_BROWSER_OUTPUT": str(shared_todo)}
+    revised_todo = Path(tempfile.mkdtemp(prefix="revised-", dir=shared_todo_runs))
+    build_env = {**os.environ, "LLBC_TODO_SHARED_BROWSER_OUTPUT": str(shared_todo),
+                 "LLBC_REVISED_BROWSER_OUTPUT": str(revised_todo)}
     if args.aeneas_todo:
         aeneas_runs = ROOT / "target/browser-fixtures/todo-shared-aeneas"
         aeneas_runs.mkdir(parents=True, exist_ok=True)
         aeneas_todo = Path(tempfile.mkdtemp(prefix="run-", dir=aeneas_runs))
+        revised_aeneas = Path(tempfile.mkdtemp(prefix="revised-", dir=aeneas_runs))
         build_env.update(AENEAS_TODO_SHARED_BROWSER_OUTPUT=str(aeneas_todo / "browser"),
+                         AENEAS_REVISED_BROWSER_OUTPUT=str(revised_aeneas),
                          AENEAS_TODO_PROOF_OUTPUT=str(aeneas_todo / "proof"))
     run(["bash", "tools/build.sh", args.aeneas_dir.resolve()], env=build_env)
     print("Lean checked scalar emission, LLBC checked addition, scalar branching, Rust model proofs, "
@@ -752,8 +820,10 @@ def verify_all(args):
         verify_records(bundle, native_env, temp)
         verify_browser(args.chrome, args.chrome_no_sandbox, temp / "profile")
         verify_shared_todo_browser(args.chrome, args.chrome_no_sandbox, shared_todo)
+        verify_revised_todo_browser(args.chrome, args.chrome_no_sandbox, revised_todo)
         if args.aeneas_todo:
             verify_shared_todo_browser(args.chrome, args.chrome_no_sandbox, aeneas_todo / "browser", "aeneas")
+            verify_revised_todo_browser(args.chrome, args.chrome_no_sandbox, revised_aeneas, "aeneas")
 
 
 if __name__ == "__main__":

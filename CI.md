@@ -85,13 +85,29 @@ repeatable verification recipe, not a hermetic or bit-reproducible OS image.
 - Chromium TodoMVC editing, routing, reload/persistence recovery, single and bulk
   actions (including empty filtered views), later event-loop callbacks and DOM
   listener cleanup.
+- An opt-in LLBC build uses the current browser workspace extraction and both
+  public exports. Two fresh emissions must agree byte for byte and typecheck
+  against production. Chromium runs the unchanged page and compares all seven
+  private callbacks, nested dispatch, storage, DOM errors and listener cleanup.
+  A separate renderer check injects failures. The build manifest and Chromium
+  receipts are under `target/browser-fixtures/todo-shared-llbc/revised-*`.
+- With `--aeneas-todo`, the revised app also runs through the private Aeneas
+  integration. A fresh extraction includes both roots, the JSON code and
+  seven callback targets. Lean checks the source equations, selected imports,
+  role and teardown bytes, and mutations. The shared backend uses these roles
+  together with the original Charon closure for borrows, helper lowering and
+  observable host effects. The resulting JS and declarations must reproduce
+  twice, match the separate LLBC build, and pass the same strict TypeScript
+  and Chromium checks. See `target/browser-fixtures/todo-shared-aeneas/revised-*`
+  for the role, build and browser receipts. The source checks leave general
+  translation preservation and the imported host and library behavior open.
 - A separate opt-in LLBC check builds the original browser TodoMVC from the
   Git revision in `tools/fixtures/original-todo-revision`. The same archived
   inputs feed both emitters. CI requires repeatable shared JavaScript and
   TypeScript declarations, the original browser replay, and matching
   observations for 13 named ABI controls. The production browser check above
   continues to build and run the current checkout.
-- The opt-in Aeneas TodoMVC gate uses that same archived revision and Charon
+- The original Aeneas TodoMVC gate uses that same archived revision and Charon
   output. It regenerates Lean with the pinned Aeneas release and applies the
   fixture's exact printer and borrowed-text linkage patches. The gate kernel
   checks the mount closure, stable storage role, event roles, and ordered drain

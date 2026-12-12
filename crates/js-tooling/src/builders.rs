@@ -117,11 +117,21 @@ enum ExprKind {
     RecordField(Box<Expr>, u64),
     SchemaPathRead(Symbol, Vec<SchemaField>),
     SchemaPathHasOwn(Symbol, Vec<SchemaField>, SchemaField),
+    OwnEnumerableKeys(Symbol),
     IndexedRead(Symbol, Symbol),
     ArrayPushOne(Symbol, Box<Expr>),
     SpliceOne(Symbol, Symbol),
     IndexValue(NumericIndex),
     ByteSliceLength(Symbol),
+    TextIndexOf(Symbol, Symbol),
+    TextBefore(Symbol, Symbol),
+    TextAfter(Symbol, Symbol, Symbol),
+    TextCodeUnit(Symbol, NumericIndex),
+    TextStartsWith(Symbol, Symbol),
+    TextAfterPrefix(Symbol, Symbol),
+    TextEndsWith(Symbol, Symbol),
+    TextBeforeSuffix(Symbol, Symbol),
+    Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
     IsInteger(Box<Expr>),
     IsArray(Box<Expr>),
     Object(Vec<(String, Expr)>),
@@ -173,7 +183,50 @@ impl Expr {
     pub fn byte_slice_length(slice: &Symbol) -> Self {
         Self(ExprKind::ByteSliceLength(slice.clone()))
     }
-    /// Trim a caller-admitted string using Rust's Unicode White_Space set.
+    /// Position of a literal match, in the captured text's UTF-16 units.
+    pub fn text_index_of(text: &Symbol, pattern: &Symbol) -> Self {
+        Self(ExprKind::TextIndexOf(text.clone(), pattern.clone()))
+    }
+    /// Caller proves a successful indexOf on this same text.
+    pub fn text_before_match(text: &Symbol, position: &Symbol) -> Self {
+        Self(ExprKind::TextBefore(text.clone(), position.clone()))
+    }
+    /// Caller proves a successful indexOf for this same text and pattern.
+    pub fn text_after_match(text: &Symbol, position: &Symbol, pattern: &Symbol) -> Self {
+        Self(ExprKind::TextAfter(
+            text.clone(),
+            position.clone(),
+            pattern.clone(),
+        ))
+    }
+    /// One UTF-16 unit from a checked or controlled-loop index.
+    pub fn text_code_unit(text: &Symbol, index: &NumericIndex) -> Self {
+        Self(ExprKind::TextCodeUnit(text.clone(), index.clone()))
+    }
+    /// Test one literal prefix of a captured, well-formed string.
+    pub fn text_starts_with(text: &Symbol, prefix: &Symbol) -> Self {
+        Self(ExprKind::TextStartsWith(text.clone(), prefix.clone()))
+    }
+    /// Slice past a previously matched prefix in the same UTF-16 units.
+    pub fn text_after_prefix(text: &Symbol, prefix: &Symbol) -> Self {
+        Self(ExprKind::TextAfterPrefix(text.clone(), prefix.clone()))
+    }
+    /// Test one literal suffix of a captured, well-formed string.
+    pub fn text_ends_with(text: &Symbol, suffix: &Symbol) -> Self {
+        Self(ExprKind::TextEndsWith(text.clone(), suffix.clone()))
+    }
+    /// Caller has checked this suffix on the same string.
+    pub fn text_before_suffix(text: &Symbol, suffix: &Symbol) -> Self {
+        Self(ExprKind::TextBeforeSuffix(text.clone(), suffix.clone()))
+    }
+    /// Only the selected expression evaluates.
+    pub fn conditional(condition: Self, yes: Self, no: Self) -> Self {
+        Self(ExprKind::Conditional(
+            Box::new(condition),
+            Box::new(yes),
+            Box::new(no),
+        ))
+    }
     /// The checked or controlled-loop Number value, without exposing its binding.
     pub fn index_value(index: &NumericIndex) -> Self {
         Self(ExprKind::IndexValue(index.clone()))
@@ -213,6 +266,10 @@ impl Expr {
             path.to_vec(),
             field.clone(),
         ))
+    }
+    /// Enumerate own, enumerable string keys via the explicit Object builtin.
+    pub fn own_enumerable_keys(object: &Symbol) -> Self {
+        Self(ExprKind::OwnEnumerableKeys(object.clone()))
     }
     /// A closed null literal, distinct from Rust Unit (`void 0`).
     pub fn null() -> Self {
@@ -1116,6 +1173,10 @@ impl Validator<'_> {
                 }
                 self.schema_path(object, path, visible)
             }
+            ExprKind::OwnEnumerableKeys(object) => {
+                self.globals.insert("Object".into());
+                self.reference(object, visible)
+            }
             ExprKind::ArrayPushOne(array, value) => {
                 self.reference(array, visible)?;
                 self.expr(value, visible)
@@ -1126,6 +1187,33 @@ impl Validator<'_> {
             }
             ExprKind::IndexValue(index) => self.reference(&index.0, visible),
             ExprKind::ByteSliceLength(slice) => self.reference(slice, visible),
+            ExprKind::TextCodeUnit(text, index) => {
+                self.reference(text, visible)?;
+                self.reference(&index.0, visible)
+            }
+            ExprKind::TextBeforeSuffix(text, suffix) => {
+                self.reference(text, visible)?;
+                self.reference(text, visible)?;
+                self.reference(suffix, visible)
+            }
+            ExprKind::TextAfter(text, position, pattern) => {
+                self.reference(text, visible)?;
+                self.reference(position, visible)?;
+                self.reference(pattern, visible)
+            }
+            ExprKind::TextIndexOf(text, prefix)
+            | ExprKind::TextBefore(text, prefix)
+            | ExprKind::TextEndsWith(text, prefix)
+            | ExprKind::TextStartsWith(text, prefix)
+            | ExprKind::TextAfterPrefix(text, prefix) => {
+                self.reference(text, visible)?;
+                self.reference(prefix, visible)
+            }
+            ExprKind::Conditional(test, yes, no) => {
+                self.expr(test, visible)?;
+                self.expr(yes, visible)?;
+                self.expr(no, visible)
+            }
             ExprKind::IsInteger(value) => {
                 self.globals.insert("Number".into());
                 self.expr(value, visible)
@@ -1367,7 +1455,7 @@ fn lower_schema_path<'a>(
             )
         })
 }
-fn lower_builtin_predicate<'a>(
+fn lower_builtin_call<'a>(
     object: &'static str,
     method: &'static str,
     value: &Expr,
@@ -1384,6 +1472,28 @@ fn lower_builtin_predicate<'a>(
         ),
         None,
         ArenaVec::from_array_in([Argument::from(lower_expr(value, ast))], ast),
+        false,
+        ast,
+    )
+}
+
+fn text_call<'a, const N: usize>(
+    text: &Symbol,
+    method: &'static str,
+    args: [Expr; N],
+    ast: &AstBuilder<'a>,
+) -> Expression<'a> {
+    Expression::new_call_expression(
+        SPAN,
+        Expression::new_static_member_expression(
+            SPAN,
+            lower_expr(&Expr::local(text), ast),
+            IdentifierName::new(SPAN, method, ast),
+            false,
+            ast,
+        ),
+        None,
+        ArenaVec::from_array_in(args.map(|v| Argument::from(lower_expr(&v, ast))), ast),
         false,
         ast,
     )
@@ -1429,6 +1539,9 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
             false,
             ast,
         ),
+        ExprKind::OwnEnumerableKeys(object) => {
+            lower_builtin_call("Object", "keys", &Expr::local(object), ast)
+        }
         ExprKind::ArrayPushOne(array, value) => Expression::new_call_expression(
             SPAN,
             Expression::new_static_member_expression(
@@ -1471,6 +1584,58 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
             ast,
         ),
         ExprKind::IndexValue(index) => lower_expr(&Expr::local(&index.0), ast),
+        ExprKind::Conditional(test, yes, no) => Expression::new_conditional_expression(
+            SPAN,
+            lower_expr(test, ast),
+            lower_expr(yes, ast),
+            lower_expr(no, ast),
+            ast,
+        ),
+        ExprKind::TextIndexOf(text, pattern) => {
+            text_call(text, "indexOf", [Expr::local(pattern)], ast)
+        }
+        ExprKind::TextBefore(text, position) => text_call(
+            text,
+            "slice",
+            [Expr(ExprKind::Number(0)), Expr::local(position)],
+            ast,
+        ),
+        ExprKind::TextAfter(text, position, pattern) => text_call(
+            text,
+            "slice",
+            [Expr::binary(
+                Binary::Add,
+                Expr::local(position),
+                Expr::byte_slice_length(pattern),
+            )],
+            ast,
+        ),
+        ExprKind::TextCodeUnit(text, index) => {
+            text_call(text, "charCodeAt", [Expr::index_value(index)], ast)
+        }
+        ExprKind::TextStartsWith(text, prefix) => {
+            text_call(text, "startsWith", [Expr::local(prefix)], ast)
+        }
+        ExprKind::TextAfterPrefix(text, prefix) => {
+            text_call(text, "slice", [Expr::byte_slice_length(prefix)], ast)
+        }
+        ExprKind::TextEndsWith(text, suffix) => {
+            text_call(text, "endsWith", [Expr::local(suffix)], ast)
+        }
+        // slice(0,-0) is empty. Subtract lengths for the empty suffix too.
+        ExprKind::TextBeforeSuffix(text, suffix) => text_call(
+            text,
+            "slice",
+            [
+                Expr(ExprKind::Number(0)),
+                Expr::binary(
+                    Binary::Sub,
+                    Expr::byte_slice_length(text),
+                    Expr::byte_slice_length(suffix),
+                ),
+            ],
+            ast,
+        ),
         ExprKind::ByteSliceLength(slice) => Expression::new_static_member_expression(
             SPAN,
             lower_expr(&Expr::local(slice), ast),
@@ -1478,8 +1643,8 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
             false,
             ast,
         ),
-        ExprKind::IsInteger(value) => lower_builtin_predicate("Number", "isInteger", value, ast),
-        ExprKind::IsArray(value) => lower_builtin_predicate("Array", "isArray", value, ast),
+        ExprKind::IsInteger(value) => lower_builtin_call("Number", "isInteger", value, ast),
+        ExprKind::IsArray(value) => lower_builtin_call("Array", "isArray", value, ast),
         ExprKind::Object(fields) => Expression::new_object_expression(
             SPAN,
             ArenaVec::from_iter_in(

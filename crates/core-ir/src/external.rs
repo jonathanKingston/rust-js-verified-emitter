@@ -64,6 +64,25 @@ impl ExternalHandle {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExternalEffect {
+    /// A checked host receives one stable private function identity. The
+    /// host supplies the live state on dispatch, never at registration.
+    /// There is no first-class function value or indirect Core call.
+    RegisterEvent {
+        constructor: FunctionId,
+        target: FunctionId,
+        state: RecordId,
+        event: RecordId,
+        /// A Rust callback must validate the nominal event record after the
+        /// state guard and before decoding the single host handle.
+        guard_event: bool,
+        handle: RecordId,
+    },
+    /// Materialize a fresh, read-only view of an owned state value before
+    /// it is published. Restricted to the matched callback constructor.
+    ObserveOwnedState {
+        constructor: FunctionId,
+        state: RecordId,
+    },
     /// Capture the current property value from the writable external root.
     CaptureVector {
         record: RecordId,
@@ -151,6 +170,12 @@ pub enum ExternalEffect {
     /// Allocate a fresh staging array of one nominal record type.
     EmptyDetachedVector {
         element: RecordId,
+    },
+    /// Seal a staged payload as an owned Core record. The target must
+    /// validate the complete scalar contents, copy every staged row and
+    /// retain no external references. This does not observe live storage.
+    OwnDetachedRecord {
+        record: RecordId,
     },
     /// Construct an ordered data record and pass it to an authorized checked
     /// owned-record consumer, preserving any staged observations.
@@ -257,6 +282,16 @@ impl ExternalAbi {
         let public: BTreeSet<_> = exports.iter().map(|export| export.function.0).collect();
         let mut private = BTreeSet::new();
         let mut pending: Vec<_> = self.roots.iter().map(|root| root.0).collect();
+        for capability in &self.capabilities {
+            if let ExternalEffect::ObserveOwnedState { constructor, .. } = capability.effect {
+                pending.push(constructor.0);
+            }
+            if let ExternalEffect::RegisterEvent { target, .. } = capability.effect
+                && private.insert(target.0)
+            {
+                pending.push(target.0);
+            }
+        }
         while let Some(index) = pending.pop() {
             for operation in functions[index].blocks.iter().flat_map(|block| {
                 block
@@ -283,6 +318,13 @@ impl ExternalAbi {
         private
     }
 
+    pub(crate) fn observes_owned_state(&self, function: FunctionId) -> bool {
+        self.capabilities.iter().any(|entry| {
+            matches!(entry.effect,
+            ExternalEffect::ObserveOwnedState{constructor,..} if constructor==function)
+        })
+    }
+
     pub(crate) fn validate(
         &self,
         functions: &[Function],
@@ -290,7 +332,12 @@ impl ExternalAbi {
         records: &[RecordLayout],
         hosts: &[HostCapability],
     ) -> Result<(), ExternalAbiError> {
-        if self.roots.is_empty() {
+        if self.roots.is_empty()
+            && !self
+                .capabilities
+                .iter()
+                .any(|c| matches!(c.effect, ExternalEffect::RegisterEvent { .. }))
+        {
             return Err(ExternalAbiError::NoRoots);
         }
         let mut roots = BTreeSet::new();
@@ -319,6 +366,7 @@ impl ExternalAbi {
         }
 
         let mut effects = BTreeSet::new();
+        let mut event_guards = std::collections::BTreeMap::new();
         for entry in &self.capabilities {
             let wrong = ExternalAbiError::InvalidCapability(entry.id);
             let host = hosts.get(entry.id.0).ok_or_else(|| wrong.clone())?;
@@ -378,6 +426,92 @@ impl ExternalAbi {
                 _ => false,
             };
             let (parameters, result) = match entry.effect {
+                ExternalEffect::RegisterEvent {
+                    constructor,
+                    target,
+                    state,
+                    event,
+                    guard_event,
+                    handle,
+                } => {
+                    let raw =
+                        |id: RecordId| {
+                            records.get(id.0).is_some_and(|r| matches!(
+                        r.fields.as_slice(), [field] if field.ty == Type::UInt(UInt::U32)
+                    ))
+                        };
+                    if event_guards
+                        .insert(target.0, guard_event)
+                        .is_some_and(|prior| prior != guard_event)
+                        || !raw(event)
+                        || !raw(handle)
+                        || records.get(state.0).is_none()
+                        || !exports.iter().any(|e| e.function == constructor)
+                        || exports.iter().any(|e| e.function == target)
+                        || functions.get(constructor.0).is_none_or(|f| {
+                            !f.parameters.is_empty() || f.result != Type::Record(state)
+                        })
+                        || functions.get(target.0).is_none_or(|f| {
+                            f.parameters != [record(state, writable), Type::Record(event)]
+                                || f.result != Type::Unit
+                        })
+                    {
+                        return Err(wrong);
+                    }
+                    // Only the selected constructor may register this target.
+                    // Neither endpoint can be entered by an ordinary Core call.
+                    let mut used = false;
+                    for (index, function) in functions.iter().enumerate() {
+                        for instruction in
+                            function.blocks.iter().flat_map(|block| &block.instructions)
+                        {
+                            match instruction.operation {
+                                Operation::HostCall { capability, .. }
+                                    if capability == entry.id =>
+                                {
+                                    if index != constructor.0 {
+                                        return Err(wrong);
+                                    }
+                                    used = true;
+                                }
+                                Operation::Call { function, .. }
+                                    if function == target || function == constructor =>
+                                {
+                                    return Err(wrong);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    if !used {
+                        return Err(wrong);
+                    }
+                    (vec![], Type::Record(handle))
+                }
+                ExternalEffect::ObserveOwnedState { constructor, state } => {
+                    // Registration checks authenticate the nullary constructor,
+                    // its result layout and the matching private event targets.
+                    if !self.capabilities.iter().any(|e|matches!(e.effect,
+                        ExternalEffect::RegisterEvent{constructor:c,state:s,..} if c==constructor && s==state)) {
+                        return Err(wrong);
+                    }
+                    let mut seen = false;
+                    for (i, f) in functions.iter().enumerate() {
+                        for step in f.blocks.iter().flat_map(|b| &b.instructions) {
+                            if matches!(&step.operation,Operation::HostCall{capability,..} if *capability==entry.id)
+                            {
+                                if i != constructor.0 || seen {
+                                    return Err(wrong);
+                                }
+                                seen = true;
+                            }
+                        }
+                    }
+                    if !seen {
+                        return Err(wrong);
+                    }
+                    (vec![Type::Record(state)], record(state, readonly))
+                }
                 ExternalEffect::CaptureVector {
                     record: root,
                     field,
@@ -568,6 +702,36 @@ impl ExternalAbi {
                     }
                     (vec![], detached_vector(element))
                 }
+                ExternalEffect::OwnDetachedRecord { record } => {
+                    let layout = records.get(record.0).ok_or_else(|| wrong.clone())?;
+                    let field_matches = |(&actual, field): (&Type, &crate::RecordField)| {
+                        if let Type::Vector(VectorElement::Record(element)) = field.ty {
+                            return actual == detached_vector(element)
+                                && records.get(element.0).is_some_and(|row| {
+                                    row.fields.iter().all(|f| {
+                                        matches!(
+                                            f.ty,
+                                            Type::Bool | Type::UInt(UInt::U32) | Type::String
+                                        )
+                                    })
+                                });
+                        }
+                        data_matches(actual, field.ty, true)
+                    };
+                    if host.parameters.len() != layout.fields.len()
+                        || !host
+                            .parameters
+                            .iter()
+                            .zip(&layout.fields)
+                            .all(field_matches)
+                        || !host.parameters.iter().any(|ty| {
+                            matches!(ty, Type::External(ExternalType::DetachedVector { .. }))
+                        })
+                    {
+                        return Err(wrong);
+                    }
+                    (host.parameters.clone(), Type::Record(record))
+                }
                 ExternalEffect::CallDetachedRecord {
                     record,
                     checked_host,
@@ -636,7 +800,15 @@ impl ExternalAbi {
                                 | Type::String
                         )
                     };
-                    if !primitive(checked.result)
+                    // Reuse the original checked operation's exact output, including
+                    // the error nominal. No raw observation becomes a Core scalar.
+                    let checked_unit = matches!(checked.result, Type::Result(layout)
+                        if layout.payload(crate::ResultArm::Ok) == Type::Unit
+                            && matches!(layout.payload(crate::ResultArm::Err),
+                                Type::Record(error) if records.get(error.0).is_some_and(|record|
+                                    matches!(record.fields.as_slice(), [field]
+                                        if field.name == "name" && field.ty == Type::String))));
+                    if !(primitive(checked.result) || checked_unit)
                         || checked.parameters.len() != host.parameters.len()
                         || !host
                             .parameters

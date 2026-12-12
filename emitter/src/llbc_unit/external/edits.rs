@@ -466,58 +466,76 @@ pub(super) fn lower_keyboard(
     let (read, is_null) = editing.observe(effects);
     let input = editing.input();
     let [app, event] = input;
-    Ok(function(
-        &input,
-        vec![
-            block(
-                0,
-                &input,
-                vec![host(2, read, &[0]), host(3, is_null, &[2])],
-                branch(3, edge(5, &[]), edge(1, &[0, 1])),
-            ),
-            block(
-                4,
-                &input,
-                vec![text(6, &source.selector), call(7, matches, &[5, 6])],
-                branch(7, edge(2, &[4, 5]), edge(5, &[])),
-            ),
-            block(
-                8,
-                &input,
-                vec![
-                    handle(10, 9),
-                    host(11, key, &[10]),
-                    view(12, 11),
-                    text(13, &source.keys[0]),
-                    host(14, compare, &[12, 13]),
-                    boolean(15, true),
-                ],
-                branch(14, edge(4, &[8, 9, 15]), edge(3, &[8, 9, 11])),
-            ),
-            block(
-                16,
-                &[app, event, OWNED],
-                vec![
-                    view(19, 18),
-                    text(20, &source.keys[1]),
-                    host(21, compare, &[19, 20]),
-                    boolean(22, false),
-                ],
-                branch(21, edge(4, &[16, 17, 22]), edge(5, &[])),
-            ),
-            block(
-                23,
-                &[app, event, BOOL],
-                vec![
-                    handle(26, 24),
-                    host(27, prevent, &[26]),
-                    call(28, finish, &[23, 24, 25]),
-                ],
-                ret(28),
-            ),
-            empty(29),
-        ],
-    ))
+    // Keep the original event for prevent_default and finish_edit. Only
+    // the key getter consumes the successful dynamic receiver.
+    let mut read_key = params(8, &input);
+    let (next, receiver, narrow) = if let Some(cast) = &source.narrow {
+        let convert = binds.private(cast.function)?;
+        read_key.insert(0, (V(33), c::Type::Record(binds.nominal(cast.record)?)));
+        let conversion = block(
+            30,
+            &input,
+            vec![call(32, convert, &[31])],
+            c::Terminator::MatchOptionalRecord {
+                option: V(32),
+                some: edge(2, &[30, 31]),
+                none: edge(5, &[]),
+            },
+        );
+        (6, 33, Some(conversion))
+    } else {
+        (2, 9, None)
+    };
+    let mut blocks = vec![
+        block(
+            0,
+            &input,
+            vec![host(2, read, &[0]), host(3, is_null, &[2])],
+            branch(3, edge(5, &[]), edge(1, &[0, 1])),
+        ),
+        block(
+            4,
+            &input,
+            vec![text(6, &source.selector), call(7, matches, &[5, 6])],
+            branch(7, edge(next, &[4, 5]), edge(5, &[])),
+        ),
+        c::Block {
+            parameters: read_key,
+            instructions: vec![
+                handle(10, receiver),
+                host(11, key, &[10]),
+                view(12, 11),
+                text(13, &source.keys[0]),
+                host(14, compare, &[12, 13]),
+                boolean(15, true),
+            ],
+            terminator: branch(14, edge(4, &[8, 9, 15]), edge(3, &[8, 9, 11])),
+        },
+        block(
+            16,
+            &[app, event, OWNED],
+            vec![
+                view(19, 18),
+                text(20, &source.keys[1]),
+                host(21, compare, &[19, 20]),
+                boolean(22, false),
+            ],
+            branch(21, edge(4, &[16, 17, 22]), edge(5, &[])),
+        ),
+        block(
+            23,
+            &[app, event, BOOL],
+            vec![
+                handle(26, 24),
+                host(27, prevent, &[26]),
+                call(28, finish, &[23, 24, 25]),
+            ],
+            ret(28),
+        ),
+        empty(29),
+    ];
+    blocks.extend(narrow);
+    Ok(function(&input, blocks))
 }
 
 fn external(record: c::RecordId, access: c::RecordAccess) -> c::Type {

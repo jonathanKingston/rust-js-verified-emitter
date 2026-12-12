@@ -5,7 +5,10 @@ mod arrays;
 mod byte_bounds;
 mod external;
 pub use external::CheckedExternalTargets;
+mod callbacks;
+mod detached;
 mod host_imports;
+mod host_result;
 pub use host_imports::{
     CheckedOwnedRecordImport, CheckedWireImport, CheckedWireTargets, HostImport, WireFieldTarget,
 };
@@ -289,6 +292,14 @@ fn scalar_into(
             || matches!(t, Type::RecordRef {record,..} if copies.is_some() && record.0 < records.len())
             || matches!(t, Type::Enum(id) if id.0 < enums.len())
             || matches!(t, Type::Option(payload) if option_payload(payload, records.len(), enums.len()))
+            || matches!(t, Type::Result(layout) if [core_ir::ResultArm::Ok, core_ir::ResultArm::Err].into_iter().all(|arm| {
+                let payload = match layout.payload(arm) {
+                    Type::Option(payload) => payload,
+                    Type::OptionalRecord(id) => OptionPayload::Record(id),
+                    ty => OptionPayload::of(ty).expect("private Result payload type"),
+                };
+                option_payload(payload, records.len(), enums.len())
+            }))
             || (host_symbols.external && matches!(t, Type::External(_)))
             || (host_symbols.wire
                 && matches!(t, Type::WireRecord(id) | Type::OptionalWireRecord(id) | Type::WireVector(id) if id.0 < records.len()))
@@ -303,6 +314,7 @@ fn scalar_into(
     let mut vector_append_capacity = false;
 
     let mut trim = false;
+    let mut replace = false;
     let mut casts = std::collections::BTreeSet::new();
     let mut array_copies = std::collections::BTreeSet::new();
     for (index, b) in ir.blocks.iter().enumerate() {
@@ -361,7 +373,7 @@ fn scalar_into(
                 }
                 Operation::OptionalRecordSome(_) => {}
                 Operation::OptionNone(payload) if accepted(Type::Option(payload)) => {}
-                Operation::OptionSome(_) => {}
+                Operation::OptionSome(_) | Operation::Result { .. } => {}
                 Operation::WireVectorLength(_) | Operation::WireVectorIndex { .. }
                     if host_symbols.wire => {}
                 Operation::VectorAppend { .. } => vector_append = true,
@@ -372,8 +384,13 @@ fn scalar_into(
                 | Operation::ByteSliceGet { .. }
                 | Operation::StringFromStr(_)
                 | Operation::StringAsStr(_)
+                | Operation::StrStripSuffix { .. }
+                | Operation::StrSplitOnce { .. }
+                | Operation::StringAppendStr { .. }
+                | Operation::StrStripPrefix { .. }
                 | Operation::StrIsEmpty(_) => {}
                 Operation::StrTrim(_) => trim = true,
+                Operation::StrReplace { .. } => replace = true,
                 // Validated text equality is content equality; JS `===` on
                 // well-formed strings agrees with Rust's UTF-8 `==`.
                 Operation::Compare { ty, .. }
@@ -384,6 +401,7 @@ fn scalar_into(
                                 | Type::Vector(_)
                                 | Type::OptionalRecord(_)
                                 | Type::Option(_)
+                                | Type::Result(_)
                                 | Type::Enum(_)
                                 | Type::RecordRef { .. }
                                 | Type::External(_)
@@ -459,6 +477,11 @@ fn scalar_into(
             helpers.insert(subtract, f);
         }
     }
+    let replace_helper = if replace {
+        Some(text::replace_helper(m, decls)?)
+    } else {
+        None
+    };
     let trim_helper = if trim {
         Some(text::trim_helper(m, decls)?)
     } else {
@@ -499,6 +522,7 @@ fn scalar_into(
             Terminator::Jump(edge) => backward(edge),
             Terminator::Branch { yes, no, .. } => backward(yes) || backward(no),
             Terminator::MatchOptionalRecord { some, none, .. } => backward(some) || backward(none),
+            Terminator::MatchResult { ok, err, .. } => backward(ok) || backward(err),
             _ => false,
         }
     });
@@ -692,12 +716,31 @@ fn scalar_into(
                     capability,
                     ref arguments,
                 } => match &host_symbols.entries[&capability.0] {
+                    host_imports::Target::RegisterEvent {
+                        host,
+                        handler,
+                        decode,
+                        ..
+                    } => Expr::call(
+                        Expr::local(decode),
+                        vec![Expr::call(Expr::local(host), vec![Expr::local(handler)])],
+                    ),
                     host_imports::Target::Import(symbol) => Expr::call(
                         Expr::local(symbol),
                         arguments
                             .iter()
                             .map(|value| Expr::local(&vars[value]))
                             .collect(),
+                    ),
+                    host_imports::Target::CheckedResultImport { host, decode } => Expr::call(
+                        Expr::local(decode),
+                        vec![Expr::call(
+                            Expr::local(host),
+                            arguments
+                                .iter()
+                                .map(|value| Expr::local(&vars[value]))
+                                .collect(),
+                        )],
                     ),
                     host_imports::Target::OwnedRecordImport(symbol) => Expr::call(
                         Expr::local(symbol),
@@ -718,6 +761,10 @@ fn scalar_into(
                     host_imports::Target::Field(field) => {
                         Expr::schema_field_read(&vars[&arguments[0]], field)
                     }
+                    host_imports::Target::ObserveOwnedState(record) => Expr::call(
+                        Expr::local(&record_objects[record.0]),
+                        vec![Expr::local(&vars[&arguments[0]])],
+                    ),
                     host_imports::Target::ExternalShareRecord => Expr::local(&vars[&arguments[0]]),
                     host_imports::Target::ExternalLengthPositive(length) => Expr::binary(
                         Binary::Less,
@@ -821,6 +868,13 @@ fn scalar_into(
                         Expr::unit()
                     }
                     host_imports::Target::ExternalEmptyDetachedVector => Expr::record(vec![]),
+                    host_imports::Target::OwnDetachedRecord(record) => detached::own(
+                        m,
+                        &mut body,
+                        records,
+                        *record,
+                        arguments.iter().map(|id| &vars[id]),
+                    )?,
                     host_imports::Target::ExternalCheckedRecord { fields, host } => {
                         let properties = fields
                             .iter()
@@ -848,6 +902,12 @@ fn scalar_into(
                 // disjoint from that representation and requires no global.
                 Operation::OptionalRecordNone(_) => Expr::unit(),
                 Operation::OptionalRecordSome(value) => Expr::local(&vars[&value]),
+                // A private Result is [isOk, payload]. Only its selected edge
+                // receives the payload, with the Core type for that branch.
+                Operation::Result { arm, payload, .. } => Expr::record(vec![
+                    Expr::boolean(arm == core_ir::ResultArm::Ok),
+                    Expr::local(&vars[&payload]),
+                ]),
                 // The default emitter's Option layout: exact null, or a fresh
                 // wrapper whose own `value` is the payload.
                 Operation::OptionNone(_) => Expr::null(),
@@ -865,6 +925,70 @@ fn scalar_into(
                     Expr::local(trim_helper.as_ref().expect("trim helper required")),
                     vec![Expr::local(&vars[&value])],
                 ),
+                Operation::StrReplace {
+                    text,
+                    pattern,
+                    replacement,
+                } => Expr::call(
+                    Expr::local(
+                        replace_helper
+                            .as_ref()
+                            .expect("admitted literal replacement"),
+                    ),
+                    vec![
+                        Expr::local(&vars[&text]),
+                        Expr::local(&vars[&pattern]),
+                        Expr::local(&vars[&replacement]),
+                    ],
+                ),
+                Operation::StringAppendStr { owned, view } => Expr::binary(
+                    Binary::Add,
+                    Expr::local(&vars[&owned]),
+                    Expr::local(&vars[&view]),
+                ),
+                Operation::StrSplitOnce {
+                    text, delimiter, ..
+                } => {
+                    let text = &vars[&text];
+                    let delimiter = &vars[&delimiter];
+                    let found = m.symbol("firstMatch")?;
+                    body.push(Stmt::constant(&found, Expr::text_index_of(text, delimiter)));
+                    Expr::conditional(
+                        Expr::binary(Binary::Less, Expr::local(&found), Expr::number(0)?),
+                        Expr::unit(),
+                        Expr::record(vec![
+                            Expr::text_before_match(text, &found),
+                            Expr::text_after_match(text, &found, delimiter),
+                        ]),
+                    )
+                }
+                Operation::StrStripSuffix { text, suffix } => {
+                    let text = &vars[&text];
+                    let suffix = &vars[&suffix];
+                    Expr::conditional(
+                        Expr::text_ends_with(text, suffix),
+                        Expr::object(vec![(
+                            "value".into(),
+                            Expr::text_before_suffix(text, suffix),
+                        )])?,
+                        Expr::null(),
+                    )
+                }
+                Operation::StrStripPrefix { text, prefix } => {
+                    // Both strings are admitted scalar sequences. A literal
+                    // match therefore ends on a code point boundary. Measure
+                    // and slice the matching prefix in UTF-16 units.
+                    let text = &vars[&text];
+                    let prefix = &vars[&prefix];
+                    Expr::conditional(
+                        Expr::text_starts_with(text, prefix),
+                        Expr::object(vec![(
+                            "value".into(),
+                            Expr::text_after_prefix(text, prefix),
+                        )])?,
+                        Expr::null(),
+                    )
+                }
                 Operation::StrIsEmpty(value) => {
                     Expr::binary(Binary::Equal, Expr::local(&vars[&value]), Expr::string(""))
                 }
@@ -949,15 +1073,15 @@ fn scalar_into(
             payload
                 .into_iter()
                 .map(|value| {
-                    if matches!(
-                        function.value_type(BlockId(index), value),
-                        Some(Type::OptionalWireRecord(_) | Type::Option(_))
-                    ) {
-                        // Only the selected Some edge projects the checked wrapper.
-                        let field = m.admit_schema_field("value");
-                        Expr::schema_field_read(&vars[&value], &field)
-                    } else {
-                        Expr::local(&vars[&value])
+                    let local = &vars[&value];
+                    match function.value_type(BlockId(index), value) {
+                        Some(Type::OptionalWireRecord(_) | Type::Option(_)) => {
+                            let field = m.admit_schema_field("value");
+                            Expr::schema_field_read(local, &field)
+                        }
+                        Some(Type::Result(_)) => Expr::record_field(Expr::local(local), 1)
+                            .expect("fixed Result payload index"),
+                        _ => Expr::local(local),
                     }
                 })
                 .chain(edge.arguments.iter().map(|value| Expr::local(&vars[value])))
@@ -1006,6 +1130,11 @@ fn scalar_into(
                     transfer(some, Some(*option))?,
                     transfer(none, None)?,
                 )),
+                Terminator::MatchResult { result, ok, err } => body.push(Stmt::if_else(
+                    Expr::record_field(Expr::local(&vars[result]), 0)?,
+                    transfer(ok, Some(*result))?,
+                    transfer(err, Some(*result))?,
+                )),
                 Terminator::Trap(core_ir::Trap::Explicit) => body.push(Stmt::rust_panic()),
                 _ => unreachable!("unsupported trap refused"),
             }
@@ -1032,6 +1161,11 @@ fn scalar_into(
                 has_payload(*option),
                 vec![Stmt::return_(edge(some, Some(*option)))],
                 vec![Stmt::return_(edge(none, None))],
+            ),
+            Terminator::MatchResult { result, ok, err } => Stmt::if_else(
+                Expr::record_field(Expr::local(&vars[result]), 0)?,
+                vec![Stmt::return_(edge(ok, Some(*result)))],
+                vec![Stmt::return_(edge(err, Some(*result)))],
             ),
             Terminator::Trap(core_ir::Trap::Explicit) => Stmt::rust_panic(),
             _ => unreachable!("unsupported trap refused"),
@@ -1213,8 +1347,16 @@ fn lower_unit_with_targets(
         }
     }
     let mut m = ModuleBuilder::new();
-    let host_symbols = host_imports::bind(&mut m, unit, imports, owned_imports, wire, external)?;
     let mut decls = vec![];
+    let host_symbols = host_imports::bind(
+        &mut m,
+        &mut decls,
+        unit,
+        imports,
+        owned_imports,
+        wire,
+        external,
+    )?;
     let check_u32 = m.symbol("checkU32")?;
     let u = m.symbol("value")?;
     decls.push(Stmt::function(
@@ -1426,6 +1568,14 @@ fn lower_unit_with_targets(
         entries
     };
     let external_schemas = external::schemas(&mut m, unit, external, &mut decls)?;
+    callbacks::link(
+        &mut m,
+        &mut decls,
+        unit,
+        &host_symbols,
+        &entries,
+        &external_schemas,
+    )?;
     let mut exports = vec![];
     for export in unit.exports() {
         let ir = unit.functions()[export.function.0].ir();
@@ -1435,6 +1585,7 @@ fn lower_unit_with_targets(
                 | Type::Str
                 | Type::OptionalRecord(_)
                 | Type::Option(OptionPayload::Str)
+                | Type::Result(_)
         ) {
             return Err(LoweringError::UnsupportedSignature);
         }

@@ -68,15 +68,13 @@ pub(crate) fn check<'body>(
     let Some(call) = calls.next() else {
         return Ok(None);
     };
-    let Some(producer) = records.readonly_host_leaves.get(&target(call)) else {
+    let Some(producer) =
+        crate::scalar_core::readonly_host_leaf::lookup::producer(records, target(call))
+    else {
         return Ok(None);
     };
     if calls.next().is_some()
-        || !matches!(producer.result, Output::OptionalRecord { record, .. } if record == element.id)
-        || !matches!(
-            producer.arguments.as_slice(),
-            [Input::ReceiverField(_), Input::Argument(1)]
-        )
+        || producer.element != element.id
         || !matches!(&call.dest.kind, l::PlaceKind::Local(local) if local == option)
         || !matches!(call.dest.ty.get(), l::Type::Adt(output) if output == adt)
         || !matches!(call.call.args.as_slice(), [l::Operand::Move(owner), l::Operand::Move(text)]

@@ -167,10 +167,10 @@ impl Source<'_> {
     }
 }
 
-struct Graph<'s>(BTreeMap<l::Id, &'s l::Declaration>);
+pub(super) struct Graph<'s>(BTreeMap<l::Id, &'s l::Declaration>);
 
 impl<'s> Graph<'s> {
-    fn new(source: &'s l::Source) -> Result<Self> {
+    pub(super) fn new(source: &'s l::Source) -> Result<Self> {
         let mut declarations = BTreeMap::new();
         for original in source.translated.fun_decls.iter().flatten() {
             if declarations.insert(original.def_id, original).is_some() {
@@ -180,7 +180,7 @@ impl<'s> Graph<'s> {
         Ok(Self(declarations))
     }
 
-    fn get(&self, id: l::Id) -> Result<&'s l::Declaration> {
+    pub(super) fn get(&self, id: l::Id) -> Result<&'s l::Declaration> {
         self.0.get(&id).copied().ok_or(GRAPH.into())
     }
 }
@@ -192,7 +192,7 @@ fn rows(body: &Value) -> Result<&[Value]> {
         .ok_or(GRAPH.into())
 }
 
-fn direct_calls(block: &[Value]) -> Result<Vec<l::Id>> {
+pub(super) fn direct_calls(block: &[Value]) -> Result<Vec<l::Id>> {
     block
         .iter()
         .filter_map(|row| row["kind"].get("Call"))
@@ -205,7 +205,7 @@ fn direct_calls(block: &[Value]) -> Result<Vec<l::Id>> {
         .collect()
 }
 
-fn body(declaration: &l::Declaration) -> Result<&[Value]> {
+pub(super) fn body(declaration: &l::Declaration) -> Result<&[Value]> {
     rows(&declaration.body["Structured"]["body"])
 }
 
@@ -613,4 +613,4 @@ mod double_click_test;
 mod change_set_all_test;
 
 #[cfg(test)]
-mod replay_test;
+pub(super) mod replay_test;

@@ -158,7 +158,9 @@ impl Lower<'_> {
                 return Ok(None);
             }
             let ty = self.records.ty(ty)?;
-            Ok(matches!(ty, c::Type::OptionalRecord(_)).then_some(ty))
+            Ok((matches!(ty, c::Type::OptionalRecord(_))
+                || self.records.owned_reader && ty == c::Type::Option(c::OptionPayload::String))
+            .then_some(ty))
         };
         let target_type = optional_record(destination.ty.get())?;
         let source_type = match operand {
@@ -224,6 +226,18 @@ impl Lower<'_> {
             _ => return Err("optional record match type mismatch".into()),
         };
         let (none, some) = optional_arms(switch, adt)?;
+        if let Some(payload) = self.option_drops.patterns.payload(option_local) {
+            return Ok(Match {
+                option,
+                option_local,
+                none: &switch.branches[none],
+                some: &switch.branches[some].statements,
+                payload: Payload {
+                    local: Some(payload),
+                    ty: payload_type,
+                },
+            });
+        }
         if self.option_drops.ignores_optional_payload(switch)
             && matches!(option_type, c::Type::OptionalRecord(_))
         {

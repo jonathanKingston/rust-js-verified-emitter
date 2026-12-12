@@ -1,4 +1,5 @@
 //! Checked target scheduling for a live readonly row consumed by DOM hosts.
+use super::revised_renderer::Abi;
 use super::{Effects, RO, U32, call, edge, host, instruction, params, text};
 use crate::scalar_core::render_header::{row::Producers, tail::Tail};
 use core_ir as c;
@@ -40,11 +41,22 @@ fn element_raw(id: usize, value: usize, field: usize) -> c::Instruction {
     )
 }
 
+#[cfg(test)]
 fn update(
     layout: &Layout,
     targets: Targets,
     labels: Text<'_>,
     effects: &mut Effects<'_>,
+) -> c::Function {
+    update_with_results(layout, targets, labels, effects, None)
+}
+
+fn update_with_results(
+    layout: &Layout,
+    targets: Targets,
+    labels: Text<'_>,
+    effects: &mut Effects<'_>,
+    abi: Option<Abi>,
 ) -> c::Function {
     let element = c::Type::Record(layout.element);
     let task = c::Type::External(c::ExternalType::Record {
@@ -82,24 +94,40 @@ fn update(
         &[bool_field],
         c::Type::Bool,
     );
-    let mut checked = |name, capability, arguments: &[c::Type]| {
+    let mut checked = |name, capability, arguments: &[c::Type], result| {
         effects.add(
             name,
             c::ExternalEffect::CallObservedPrimitive {
                 checked_host: capability,
             },
             arguments,
-            c::Type::Unit,
+            result,
         )
     };
-    let set_checked = checked("row_checked", targets.checked, &[U32, bool_field]);
+    let set_checked = checked(
+        "row_checked",
+        targets.checked,
+        &[U32, bool_field],
+        c::Type::Unit,
+    );
     let set_attr = checked(
         "row_title_attribute",
         targets.attribute,
         &[U32, c::Type::Str, title_field],
+        abi.map_or(c::Type::Unit, |c| c.effect),
     );
-    let set_label = checked("row_label", targets.label, &[U32, title_field]);
-    let set_value = checked("row_value", targets.value, &[U32, title_field]);
+    let set_label = checked(
+        "row_label",
+        targets.label,
+        &[U32, title_field],
+        c::Type::Unit,
+    );
+    let set_value = checked(
+        "row_value",
+        targets.value,
+        &[U32, title_field],
+        c::Type::Unit,
+    );
 
     let original = [element, task, c::Type::Bool];
     let choose = [element, task, c::Type::Bool];
@@ -144,41 +172,63 @@ fn update(
             terminator: c::Terminator::Jump(edge(7, &[id, id + 1, id + 2, id + 3])),
         });
     }
+    let mut write = vec![
+        element_raw(31, 27, layout.raw),
+        text(32, labels.class),
+        host(33, targets.attribute, &[31, 32, 30]),
+    ];
+    if let Some(contract) = abi {
+        write.push(call(54, contract.done, &[33]));
+    }
+    write.extend([
+        host(34, title, &[28]),
+        text(35, labels.checked_selector),
+        call(36, targets.child, &[27, 35]),
+        element_raw(37, 36, layout.raw),
+        host(38, done, &[28]),
+        host(39, set_checked, &[37, 38]),
+        text(40, labels.aria_label),
+        host(41, set_attr, &[37, 40, 34]),
+    ]);
+    if let Some(contract) = abi {
+        write.push(call(55, contract.done, &[41]));
+    }
+    write.extend([
+        text(42, labels.label_selector),
+        call(43, targets.child, &[27, 42]),
+        element_raw(44, 43, layout.raw),
+        host(45, set_label, &[44, 34]),
+    ]);
     blocks.push(c::Block {
         parameters: params(27, &chosen),
-        instructions: vec![
-            element_raw(31, 27, layout.raw),
-            text(32, labels.class),
-            host(33, targets.attribute, &[31, 32, 30]),
-            host(34, title, &[28]),
-            text(35, labels.checked_selector),
-            call(36, targets.child, &[27, 35]),
-            element_raw(37, 36, layout.raw),
-            host(38, done, &[28]),
-            host(39, set_checked, &[37, 38]),
-            text(40, labels.aria_label),
-            host(41, set_attr, &[37, 40, 34]),
-            text(42, labels.label_selector),
-            call(43, targets.child, &[27, 42]),
-            element_raw(44, 43, layout.raw),
-            host(45, set_label, &[44, 34]),
-        ],
+        instructions: write,
         terminator: c::Terminator::Branch {
             condition: c::ValueId(29),
             yes: edge(8, &[27, 34]),
             no: edge(9, &[45]),
         },
     });
+    let mut edit = vec![
+        text(48, labels.edit_selector),
+        call(49, targets.child, &[46, 48]),
+        element_raw(50, 49, layout.raw),
+        host(51, set_value, &[50, 47]),
+        host(52, targets.focus, &[50]),
+    ];
+    let end = if let Some(contract) = abi {
+        edit.push(call(56, contract.done, &[52]));
+        for (i, value) in contract.options.into_iter().enumerate() {
+            edit.push(super::word(57 + i, value));
+        }
+        edit.push(host(61, contract.scroll, &[50, 57, 58, 59, 60]));
+        61
+    } else {
+        52
+    };
     blocks.push(c::Block {
         parameters: params(46, &[element, title_field]),
-        instructions: vec![
-            text(48, labels.edit_selector),
-            call(49, targets.child, &[46, 48]),
-            element_raw(50, 49, layout.raw),
-            host(51, set_value, &[50, 47]),
-            host(52, targets.focus, &[50]),
-        ],
-        terminator: c::Terminator::Return(c::ValueId(52)),
+        instructions: edit,
+        terminator: c::Terminator::Return(c::ValueId(end)),
     });
     blocks.push(c::Block {
         parameters: params(53, &[c::Type::Unit]),
@@ -202,7 +252,15 @@ struct CreateRow<'a> {
     set_markup: c::HostCapabilityId,
 }
 
+#[cfg(test)]
 fn create(recipe: CreateRow<'_>, effects: &mut Effects<'_>) -> c::Function {
+    create_with_results(recipe, effects, None)
+}
+fn create_with_results(
+    recipe: CreateRow<'_>,
+    effects: &mut Effects<'_>,
+    abi: Option<Abi>,
+) -> c::Function {
     let element = c::Type::Record(recipe.layout.element);
     let input = c::Type::External(c::ExternalType::U32Observation {
         record: recipe.layout.task,
@@ -216,27 +274,55 @@ fn create(recipe: CreateRow<'_>, effects: &mut Effects<'_>) -> c::Function {
         &[U32, input],
         c::Type::Unit,
     );
+    let mut start = vec![text(1, recipe.tag), host(2, recipe.create, &[1])];
+    let (raw, id, base) = if abi.is_some() { (3, 4, 5) } else { (2, 0, 3) };
+    let mut write = vec![
+        host(base, set_id, &[raw, id]),
+        text(base + 1, recipe.markup),
+        host(base + 2, recipe.set_markup, &[raw, base + 1]),
+        instruction(
+            base + 3,
+            c::Operation::Record {
+                record: recipe.layout.element,
+                fields: vec![c::ValueId(raw)],
+            },
+        ),
+    ];
+    let end = c::Terminator::Return(c::ValueId(base + 3));
+    let blocks = if let Some(contract) = abi {
+        vec![
+            c::Block {
+                parameters: params(0, &[input]),
+                instructions: start,
+                terminator: c::Terminator::MatchResult {
+                    result: c::ValueId(2),
+                    ok: edge(1, &[0]),
+                    err: edge(2, &[]),
+                },
+            },
+            c::Block {
+                parameters: params(3, &[U32, input]),
+                instructions: write,
+                terminator: end,
+            },
+            c::Block {
+                parameters: params(9, &[contract.error]),
+                instructions: vec![],
+                terminator: c::Terminator::Trap(c::Trap::Explicit),
+            },
+        ]
+    } else {
+        start.append(&mut write);
+        vec![c::Block {
+            parameters: params(0, &[input]),
+            instructions: start,
+            terminator: end,
+        }]
+    };
     c::Function {
         parameters: vec![input],
         result: element,
-        blocks: vec![c::Block {
-            parameters: params(0, &[input]),
-            instructions: vec![
-                text(1, recipe.tag),
-                host(2, recipe.create, &[1]),
-                host(3, set_id, &[2, 0]),
-                text(4, recipe.markup),
-                host(5, recipe.set_markup, &[2, 4]),
-                instruction(
-                    6,
-                    c::Operation::Record {
-                        record: recipe.layout.element,
-                        fields: vec![c::ValueId(2)],
-                    },
-                ),
-            ],
-            terminator: c::Terminator::Return(c::ValueId(6)),
-        }],
+        blocks,
     }
 }
 
@@ -244,6 +330,7 @@ pub(super) fn lower_producers(
     source: &Producers<'_>,
     tail: &Tail,
     child: c::FunctionId,
+    abi: Option<Abi>,
     update_id: c::FunctionId,
     records: &crate::scalar_core::RecordContext<'_>,
     effects: &mut Effects<'_>,
@@ -281,17 +368,23 @@ pub(super) fn lower_producers(
     };
     let text_ty = c::Type::Str;
     let unit_ty = c::Type::Unit;
-    let make = create(
+    let effect = abi.map_or(unit_ty, |a| a.effect);
+    let make = create_with_results(
         CreateRow {
             layout: &layout,
             id_field: tail.id_field,
             tag: source.new.tag,
             markup: source.new.markup,
-            create: host(source.new.create.host, &[text_ty], U32)?,
+            create: host(
+                source.new.create.host,
+                &[text_ty],
+                abi.map_or(U32, |a| a.word),
+            )?,
             set_id: host(source.new.set_id.host, &[U32, U32], unit_ty)?,
             set_markup: host(source.new.set_markup.host, &[U32, text_ty], unit_ty)?,
         },
         effects,
+        abi,
     );
     let original = &source.update;
     let [[editing_done, editing_undone], [done, undone]] = original.classes;
@@ -299,14 +392,14 @@ pub(super) fn lower_producers(
         return Err("live DOM row must use its original checked attribute host".into());
     }
     effects.function = update_id;
-    let row = update(
+    let row = update_with_results(
         &layout,
         Targets {
-            attribute: host(original.class.host, &[U32, text_ty, text_ty], unit_ty)?,
+            attribute: host(original.class.host, &[U32, text_ty, text_ty], effect)?,
             checked: host(original.checked.host, &[U32, c::Type::Bool], unit_ty)?,
             label: host(original.label_text.host, &[U32, text_ty], unit_ty)?,
             value: host(original.edit_value.host, &[U32, text_ty], unit_ty)?,
-            focus: host(original.focus.host, &[U32], unit_ty)?,
+            focus: host(original.focus.host, &[U32], effect)?,
             child,
         },
         Text {
@@ -318,6 +411,7 @@ pub(super) fn lower_producers(
             edit_selector: original.edit.selector,
         },
         effects,
+        abi,
     );
     Ok([make, row])
 }

@@ -1,7 +1,11 @@
 //! Metadata-only foreign capability resolution against an authorized generated
 //! boundary table. This module emits no Core/JavaScript and admits no host call.
 pub(crate) mod apply;
+mod callback;
 pub(crate) mod fresh_record;
+
+#[cfg(test)]
+mod tests;
 
 use crate::{llbc as l, scalar_core};
 use serde::Serialize;
@@ -50,6 +54,14 @@ impl Schemas<'_> {
                 if width == "U32" =>
             {
                 return Ok("u32".into());
+            }
+            l::Type::Scalar(l::Scalar::Integer(l::IntegerType::Signed(width)))
+                if width == "I32" =>
+            {
+                return Ok("i32".into());
+            }
+            l::Type::Scalar(l::Scalar::Float(width)) if width == "F64" => {
+                return Ok("f64".into());
             }
             _ => {}
         }
@@ -166,7 +178,25 @@ impl Schemas<'_> {
         } else {
             ty
         };
-        let contract = self.contract(value, &mut BTreeSet::new(), &mut ids, 8)?;
+        let mut active = BTreeSet::new();
+        let result = if let l::Type::Adt(adt) = value
+            && !parameter
+        {
+            let decl = self.types.get(&adt.id).ok_or("unknown host nominal type")?;
+            l::result_schema::payloads(decl, adt)?.map(|sides| (adt.id, sides))
+        } else {
+            None
+        };
+        let contract = if let Some((id, [ok, err])) = result {
+            ids.insert(id);
+            format!(
+                "result({},{})",
+                self.contract(ok.get(), &mut active, &mut ids, 7)?,
+                self.contract(err.get(), &mut active, &mut ids, 7)?
+            )
+        } else {
+            self.contract(value, &mut active, &mut ids, 8)?
+        };
         if borrowed && contract != "text" && !contract.starts_with('{') {
             return Err("host readonly reference requires text or record".into());
         }
@@ -207,6 +237,7 @@ pub fn resolve(source: &l::Source, authorized: &[u8]) -> Result<Vec<ResolvedCapa
     // Reject duplicate/forged standard identities even if another declaration
     // would otherwise supply the selected schema.
     l::option_schema::identify(source)?;
+    l::result_schema::identify(source)?;
     let schemas = Schemas {
         types,
         strings: scalar_core::owned_text::Intrinsics::identify(source)?,
@@ -290,12 +321,24 @@ pub fn resolve(source: &l::Source, authorized: &[u8]) -> Result<Vec<ResolvedCapa
             .map(|input| {
                 let ty: l::Untagged<l::Type> = serde_json::from_value(input.clone())
                     .map_err(|_| "invalid host parameter type")?;
-                schemas.witness(ty.get(), input, regions.len(), true)
+                let witness = match ty.get() {
+                    l::Type::FnPtr(binder) => callback::witness(
+                        &schemas,
+                        source,
+                        table["callback_state"].as_str(),
+                        binder,
+                        &input["Untagged"]["FnPtr"],
+                    ),
+                    _ => schemas.witness(ty.get(), input, regions.len(), true),
+                };
+                witness.map_err(|error| format!("host parameter of {symbol}: {error}"))
             })
             .collect::<Result<Vec<_>>>()?;
         let output: l::Untagged<l::Type> = serde_json::from_value(signature["output"].clone())
             .map_err(|_| "invalid host result type")?;
-        let result = schemas.witness(output.get(), &signature["output"], regions.len(), false)?;
+        let result = schemas
+            .witness(output.get(), &signature["output"], regions.len(), false)
+            .map_err(|error| format!("host result of {symbol}: {error}"))?;
         let actual = serde_json::json!([
             parameters.iter().map(|p| &p.contract).collect::<Vec<_>>(),
             result.contract

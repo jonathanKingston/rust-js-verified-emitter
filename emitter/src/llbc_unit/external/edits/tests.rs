@@ -103,6 +103,7 @@ fn witnesses(
         input,
         ctx,
         keyboard::Authority {
+            narrow: None,
             handler: decl(108),
             matches: decl(102),
             key: decl(74),

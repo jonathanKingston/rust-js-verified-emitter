@@ -46,7 +46,37 @@ impl Cleanup {
         records: &RecordContext<'_>,
     ) -> Result<Self> {
         let mut plan = Self::default();
-        if !records.wire_scope {
+        if !records.wire_scope && records.owned_traversal.is_none() {
+            return Ok(plan);
+        }
+        if records.text_fold(body) {
+            // A text fold has no product accumulator. Revalidate all string
+            // owners and drops on this exact deserialization before using
+            // the certified unwind edge for either vector observation.
+            use crate::scalar_core::owned_text::prefix;
+            let expressions = prefix::Plan::build(body, raw, records)?;
+            let owners = prefix::Owners::build(body, raw, records, &expressions)?;
+            fn visit(block: &l::Block, owners: &prefix::Owners, out: &mut Cleanup) -> Result<()> {
+                for step in &block.statements {
+                    match &step.kind {
+                        l::StatementKind::Call(call) if owners.call(call) => {
+                            out.edges.insert(ptr::from_ref(&call.on_unwind), Ok(()));
+                        }
+                        l::StatementKind::Call(_) => {
+                            return Err("text traversal missing certified cleanup".into());
+                        }
+                        l::StatementKind::Switch(sw) => {
+                            for arm in &sw.branches {
+                                visit(arm, owners, out)?;
+                            }
+                        }
+                        l::StatementKind::Loop(rows) => visit(rows, owners, out)?,
+                        _ => {}
+                    }
+                }
+                Ok(())
+            }
+            visit(&body.body, &owners, &mut plan)?;
             return Ok(plan);
         }
         let locals: BTreeMap<_, _> = body

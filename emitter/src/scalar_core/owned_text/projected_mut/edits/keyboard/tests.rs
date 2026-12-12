@@ -33,6 +33,7 @@ fn authority(source: &l::Source, actual: bool) -> Authority<'_> {
             .unwrap() as l::Id
     };
     Authority {
+        narrow: None,
         handler,
         matches,
         key,

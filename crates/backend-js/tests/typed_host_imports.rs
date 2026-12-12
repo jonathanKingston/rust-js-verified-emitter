@@ -1,3 +1,6 @@
+#[path = "typed_host_imports/checked_result.rs"]
+mod checked_result;
+
 use backend_js::{HostImport, LoweringError, lower_unit_with_host_imports};
 use core_ir::*;
 use std::{

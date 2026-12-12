@@ -151,7 +151,14 @@ fn compile_hosted(
     let resolved = crate::llbc_host_capabilities::resolve(&source, authorized)?;
     let (program, capabilities, targets) = if matches!(mode, HostedMode::External) {
         let exported = manifest.exports.iter().map(|e| e.function).collect();
-        llbc_unit::lower_hosted_external(&source, &manifest.roots, profile, &resolved, &exported)?
+        llbc_unit::lower_hosted_external(
+            &source,
+            &manifest.roots,
+            profile,
+            &resolved,
+            &exported,
+            authorized,
+        )?
     } else {
         llbc_unit::lower_hosted(
             &source,

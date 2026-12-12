@@ -186,6 +186,7 @@ impl RecordStorage {
                     Value::Array(_)
                     | Value::ByteSlice(_)
                     | Value::Str(_)
+                    | Value::Result { .. }
                     | Value::RecordRef(_)
                     | Value::External(_)
                     | Value::WireRecord { .. }
@@ -290,6 +291,7 @@ impl RecordStorage {
             Value::Array(_)
             | Value::ByteSlice(_)
             | Value::Str(_)
+            | Value::Result { .. }
             | Value::RecordRef(_)
             | Value::External(_)
             | Value::WireRecord { .. }

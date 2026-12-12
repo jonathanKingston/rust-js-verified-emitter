@@ -248,4 +248,4 @@ pub(super) fn lower(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
