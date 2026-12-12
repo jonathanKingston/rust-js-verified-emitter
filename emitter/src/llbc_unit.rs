@@ -1369,7 +1369,10 @@ fn lower_selected<'source>(
         .iter()
         .map(|id| {
             select_storage_scope(&mut records, *id, &wire_users)?;
-            if events.contains_key(id) || constructors.contains_key(id) {
+            if events.contains_key(id)
+                || constructors.contains_key(id)
+                || matches!(external.get(id), Some(external::WritableRoot::Text(_)))
+            {
                 // The closed, witnessed handlers receive indices after the
                 // ordinary source functions have been assigned theirs.
                 return Ok(c::Function {
@@ -1412,6 +1415,10 @@ fn lower_selected<'source>(
         targets,
     };
     for id in &order {
+        if let Some(external::WritableRoot::Text(plan)) = external.get(id) {
+            let entry = ids[id];
+            lowered.functions[entry.0] = plan.lower(entry, &mut lowered)?;
+        }
         if let Some(event) = events.get(id) {
             let entry = ids[id];
             let body = event.lower(entry, &mut lowered)?;
