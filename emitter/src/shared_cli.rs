@@ -217,6 +217,23 @@ fn compile(
             })
         });
     }
+    if route == Route::Named {
+        let policy = authority
+            .take()
+            .ok_or("explicit named callback authority required")?;
+        let table = parse(&policy)?;
+        if !hosted
+            || bindings.imports != table.imports
+            || bindings.host_signatures != table.host_signatures
+            || bindings.callback_state != table.callback_state
+        {
+            return Err("production bindings disagree with named callback authority".into());
+        }
+        let manifest = manifest(&source, bindings, public, false)?;
+        let unit = compilation::named_callbacks::compile(input, manifest.as_bytes(), &policy)?;
+        bindings.imports.clear();
+        return unit.emit();
+    }
     if route == Route::External {
         let policy = authority
             .take()
@@ -339,6 +356,12 @@ pub fn run_with(args: &[OsString], packaged: Option<&[u8]>) -> Result<()> {
     let mut policy = match options {
         [] => None,
         [flag, path] if flag == "--host-bindings" => Some(read(Path::new(path))?),
+        [flag, path, mode]
+            if packaged.is_some() && flag == "--host-bindings" && mode == "--named-callbacks" =>
+        {
+            route = Route::Named;
+            Some(read(Path::new(path))?)
+        }
         [flag, path, wire, external]
             if route == Route::Extended
                 && flag == "--host-bindings"

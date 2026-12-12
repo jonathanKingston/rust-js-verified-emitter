@@ -11,6 +11,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let input = fs::read(input)?;
     let manifest = fs::read(manifest)?;
     use llbc_emit_js::compilation::{self, HostTargets};
+    if let [flag, policy, mode] = options
+        && frontend == "llbc"
+        && flag == "--host-bindings"
+        && mode == "--named-callbacks"
+    {
+        let path = Path::new(output);
+        if path.extension().is_none_or(|ext| ext != "mjs") {
+            return Err("expected .mjs output".into());
+        }
+        let (js, types) =
+            compilation::named_callbacks::compile(&input, &manifest, &fs::read(policy)?)?.emit()?;
+        llbc_emit_js::publication::write_new(&[
+            (path.with_extension("d.mts"), types),
+            (path.to_owned(), js),
+        ])?;
+        return Ok(());
+    }
     // An owned public sum is not the private Core sum layout. Keep the
     // selected codecs with their unit, outside every hosted/live-view mode.
     if frontend == "llbc" && matches!(options, [flag] if flag == "--owned-payloads") {

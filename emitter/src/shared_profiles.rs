@@ -12,13 +12,14 @@ pub(super) enum Route {
     Standard,
     Extended,
     External,
+    Named,
     Owned,
     Live,
 }
 
 impl Route {
     pub(super) fn check(self, bindings: &Bindings, paired: bool) -> Result<()> {
-        if self != Self::External
+        if !matches!(self, Self::External | Self::Named)
             && (bindings.callback_state.is_some() || bindings.host_signatures.is_some())
         {
             return Err("explicit external host authority required".into());
@@ -31,11 +32,13 @@ impl Route {
         {
             return Err("unsupported shared output profile".into());
         }
-        if matches!(self, Self::External | Self::Owned | Self::Live)
-            && (paired
-                || !bindings.owned_collections
-                || bindings.checked_add_only
-                || bindings.scalar_core_root.is_some())
+        if matches!(
+            self,
+            Self::External | Self::Named | Self::Owned | Self::Live
+        ) && (paired
+            || !bindings.owned_collections
+            || bindings.checked_add_only
+            || bindings.scalar_core_root.is_some())
         {
             return Err("expected a single owned module without add-only or hybrid options".into());
         }
