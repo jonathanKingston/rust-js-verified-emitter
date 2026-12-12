@@ -24,7 +24,7 @@ const GENERIC_KEYS: [&str; 3] = ["types", "const_generics", "trait_clauses"];
 
 type Id = usize;
 
-fn generic(decl: &Value) -> bool {
+pub(super) fn generic(decl: &Value) -> bool {
     GENERIC_KEYS.iter().any(|key| {
         decl["generics"][*key]
             .as_array()
@@ -32,7 +32,7 @@ fn generic(decl: &Value) -> bool {
     })
 }
 
-fn local(decl: &Value) -> bool {
+pub(super) fn local(decl: &Value) -> bool {
     decl["item_meta"]["is_local"] == true && decl["item_meta"]["is_extern"] == false
 }
 
@@ -49,13 +49,13 @@ fn name(decl: &Value) -> String {
 /// Concrete arguments for one binder level: `types[i]` replaces type variable
 /// `i`, and `trait_refs[i]` replaces trait clause `i`.
 #[derive(Clone, Default)]
-struct Arguments {
+pub(super) struct Arguments {
     types: Vec<Value>,
     trait_refs: Vec<Value>,
 }
 
 impl Arguments {
-    fn from_value(generics: &Value) -> Result<Self> {
+    pub(super) fn from_value(generics: &Value) -> Result<Self> {
         if generics
             .get("const_generics")
             .and_then(Value::as_array)
@@ -105,7 +105,7 @@ fn variable(var: &Value, bound: bool) -> Option<usize> {
 }
 
 /// Replace type variables and trait clauses of one binder level.
-fn substitute(value: &Value, args: &Arguments, bound: bool) -> Result<Value> {
+pub(super) fn substitute(value: &Value, args: &Arguments, bound: bool) -> Result<Value> {
     match value {
         Value::Object(fields) => {
             if let Some(Value::Object(inner)) = fields.get("Untagged")
@@ -170,7 +170,7 @@ fn erase_regions(value: &Value) -> Value {
     }
 }
 
-fn mentions(value: &Value, tag: &str) -> bool {
+pub(super) fn mentions(value: &Value, tag: &str) -> bool {
     match value {
         Value::Object(fields) => fields
             .iter()
@@ -180,7 +180,7 @@ fn mentions(value: &Value, tag: &str) -> bool {
     }
 }
 
-fn empty_generics() -> Value {
+pub(super) fn empty_generics() -> Value {
     json!({ "regions": [], "types": [], "const_generics": [], "trait_refs": [] })
 }
 
