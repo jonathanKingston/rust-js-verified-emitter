@@ -1,5 +1,7 @@
 //! Restricted, owned construction language. Oxc types never cross this API.
+mod array_length;
 use crate::{ScopeReport, generate_module};
+pub use array_length::ArrayLength;
 use oxc::{
     allocator::{Allocator, ArenaVec},
     ast::{ast::*, builder::AstBuilder},
@@ -418,10 +420,10 @@ enum StmtKind {
     SchemaFieldWrite(Symbol, SchemaField, Expr),
     CheckedIndex(NumericIndex, Expr, u32),
     CheckedByteIndex(NumericIndex, Symbol, Expr),
-    CheckedWireArray(Symbol, Symbol, Symbol, WireArrayOperation),
+    CheckedWireArray(Symbol, Symbol, Symbol, WireArrayOperation, Expr),
     IndexedWrite(Symbol, NumericIndex, Expr),
     While(Expr, Vec<Stmt>),
-    ForEachIndex(Symbol, NumericIndex, Vec<Stmt>),
+    ForEachIndex(Expr, NumericIndex, Vec<Stmt>),
     Continue,
     Function(Symbol, Vec<Symbol>, Vec<Stmt>),
     Block(Vec<Stmt>),
@@ -559,12 +561,7 @@ impl Stmt {
     /// The comparison observes `length` once and the lookup uses the original
     /// index. Property observations can throw and retain their original effects.
     pub fn checked_array_read(destination: &Symbol, array: &Symbol, index: &Symbol) -> Self {
-        Self(StmtKind::CheckedWireArray(
-            destination.clone(),
-            array.clone(),
-            index.clone(),
-            WireArrayOperation::Read,
-        ))
+        ArrayLength::default().index(destination, array, index)
     }
     /// Read from a captured wire array using [Self::checked_array_read].
     pub fn checked_wire_array_read(destination: &Symbol, array: &Symbol, index: &Symbol) -> Self {
@@ -574,12 +571,7 @@ impl Stmt {
     /// as `checked_wire_array_read`. Use one ordinary `array.splice(index, 1)`
     /// call and one result lookup. The original index reaches the method.
     pub fn checked_wire_array_remove(destination: &Symbol, array: &Symbol, index: &Symbol) -> Self {
-        Self(StmtKind::CheckedWireArray(
-            destination.clone(),
-            array.clone(),
-            index.clone(),
-            WireArrayOperation::Remove,
-        ))
+        ArrayLength::default().remove(destination, array, index)
     }
     /// Write through a checked numeric token. The array binding need not be
     /// mutable: this changes a property, not the binding or token value.
@@ -618,7 +610,7 @@ impl Stmt {
     /// is scoped to the body. Length observations and comparison effects follow
     /// JavaScript semantics. A dense array or stable length is a caller fact.
     pub fn for_each_index(array: &Symbol, index: &NumericIndex, body: Vec<Self>) -> Self {
-        Self(StmtKind::ForEachIndex(array.clone(), index.clone(), body))
+        ArrayLength::default().each(array, index, body)
     }
     pub fn continue_() -> Self {
         Self(StmtKind::Continue)
@@ -1127,6 +1119,7 @@ fn checked_wire_array_statements(
     array: &Symbol,
     index: &Symbol,
     operation: WireArrayOperation,
+    length: &Expr,
 ) -> [Stmt; 2] {
     let value = match operation {
         WireArrayOperation::Read => Expr(ExprKind::IndexedRead(array.clone(), index.clone())),
@@ -1137,11 +1130,7 @@ fn checked_wire_array_statements(
     };
     [
         Stmt::if_else(
-            Expr::binary(
-                Binary::GreaterEqual,
-                Expr::local(index),
-                Expr::byte_slice_length(array),
-            ),
+            Expr::binary(Binary::GreaterEqual, Expr::local(index), length.clone()),
             vec![Stmt::rust_panic()],
             vec![],
         ),
@@ -1346,7 +1335,7 @@ impl Validator<'_> {
                         in_function,
                     )?;
                 }
-                StmtKind::CheckedWireArray(destination, array, index, operation) => {
+                StmtKind::CheckedWireArray(destination, array, index, operation, length) => {
                     for operand in [array, index] {
                         self.owned(operand)?;
                         if self.mutable.contains(&operand.id) || self.imported.contains(&operand.id)
@@ -1355,7 +1344,13 @@ impl Validator<'_> {
                         }
                     }
                     self.statements(
-                        &checked_wire_array_statements(destination, array, index, *operation),
+                        &checked_wire_array_statements(
+                            destination,
+                            array,
+                            index,
+                            *operation,
+                            length,
+                        ),
                         visible,
                         in_function,
                     )?;
@@ -1444,8 +1439,8 @@ impl Validator<'_> {
                     self.statements(body, &mut visible.clone(), in_function)?;
                     self.loop_depth -= 1;
                 }
-                StmtKind::ForEachIndex(array, index, body) => {
-                    self.reference(array, visible)?;
+                StmtKind::ForEachIndex(length, index, body) => {
+                    self.expr(length, visible)?;
                     let mut inner = visible.clone();
                     self.bind(&index.0, &mut inner)?;
                     // Condition and the two update references; the controlled
@@ -1866,9 +1861,9 @@ fn lower_statements<'a>(body: &[Stmt], ast: &AstBuilder<'a>) -> ArenaVec<'a, Sta
                     ast,
                 ));
             }
-            StmtKind::CheckedWireArray(destination, array, index, operation) => {
+            StmtKind::CheckedWireArray(destination, array, index, operation, length) => {
                 statements.extend(lower_statements(
-                    &checked_wire_array_statements(destination, array, index, *operation),
+                    &checked_wire_array_statements(destination, array, index, *operation, length),
                     ast,
                 ));
             }
@@ -2005,7 +2000,7 @@ fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
             Statement::new_block_statement(SPAN, lower_statements(body, ast), ast),
             ast,
         ),
-        StmtKind::ForEachIndex(array, index, body) => {
+        StmtKind::ForEachIndex(length, index, body) => {
             let Statement::VariableDeclaration(initial) = lower_statement(
                 &Stmt::mutable(&index.0, Expr::number(0).expect("exact zero")),
                 ast,
@@ -2029,11 +2024,7 @@ fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
                 SPAN,
                 Some(ForStatementInit::VariableDeclaration(initial)),
                 Some(lower_expr(
-                    &Expr::binary(
-                        Binary::Less,
-                        Expr::local(&index.0),
-                        Expr::byte_slice_length(array),
-                    ),
+                    &Expr::binary(Binary::Less, Expr::local(&index.0), length.clone()),
                     ast,
                 )),
                 Some(update.unbox().expression),

@@ -86,6 +86,16 @@ impl SchemaType {
     /// Construct a unary helper for a native JS array whose items satisfy the
     /// schema. Include the helper before its use, after any element helpers.
     pub fn vector(module: &mut ModuleBuilder, element: &Self) -> Result<(Self, Stmt), BuildError> {
+        Self::vector_with_length(module, element, &crate::ArrayLength::default())
+    }
+
+    /// Preserve every loop test while validating a proxy's length result
+    /// before numeric comparison when the caller requires checked data.
+    pub fn vector_with_length(
+        module: &mut ModuleBuilder,
+        element: &Self,
+        length: &crate::ArrayLength,
+    ) -> Result<(Self, Stmt), BuildError> {
         let function = module.symbol("guard_vector")?;
         let value = module.symbol("vector")?;
         let index = module.numeric_index("index")?;
@@ -95,7 +105,7 @@ impl SchemaType {
             vec![value.clone()],
             vec![
                 reject_unless(Expr::is_array(Expr::local(&value))),
-                Stmt::for_each_index(
+                length.each(
                     &value,
                     &index,
                     vec![

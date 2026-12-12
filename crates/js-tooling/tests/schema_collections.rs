@@ -1,5 +1,5 @@
 //! Guard-only fixture for the emitted AST and its caller-visible observations.
-use js_tooling::{BuildError, ModuleBuilder, RecordSchema, SchemaType, Stmt};
+use js_tooling::{ArrayLength, BuildError, Expr, ModuleBuilder, RecordSchema, SchemaType, Stmt};
 use std::{
     io::Write,
     process::{Command, Stdio},
@@ -41,6 +41,86 @@ fn check(mut builder: ModuleBuilder, schema: &RecordSchema, mut helpers: Vec<Stm
         String::from_utf8_lossy(&result.stderr)
     );
     assert!(result.stderr.is_empty());
+}
+
+#[test]
+fn checked_vector_length_observes_each_loop_test_once_without_coercion() {
+    let mut m = ModuleBuilder::new();
+    let (length, helper) = ArrayLength::checked(&mut m).unwrap();
+    let (rows, guard) = SchemaType::vector_with_length(&mut m, &SchemaType::Bool, &length).unwrap();
+    let schema = RecordSchema::new(vec![(m.admit_schema_field("rows"), rows)]).unwrap();
+    check(
+        m,
+        &schema,
+        vec![helper, guard],
+        r#"
+const trace = [], token = {};
+function input(last) {
+    let first = true;
+    return { rows: new Proxy([true], { get(a, k) {
+        trace.push(k);
+        if (k !== 'length') return a[k];
+        if (first) { first = false; return 2 ** 32; }
+        if (last === token) throw token;
+        return last;
+    } }) };
+}
+assert.equal(accepts(input(1)), true);
+assert.throws(() => accepts(input(token)), e => e === token);
+assert.throws(() => accepts(input({valueOf(){ throw token; }})),
+    {name:'TypeError', message:'Invalid Rust value'});
+assert.deepEqual(trace, Array(3).fill(['length','0','length']).flat());
+"#,
+    );
+}
+
+#[test]
+fn narrow_length_rejects_an_unrepresentable_index_before_element_access() {
+    let mut m = ModuleBuilder::new();
+    let (length, helper) = ArrayLength::checked32(&mut m).unwrap();
+    let (rows, guard) = SchemaType::vector_with_length(&mut m, &SchemaType::Bool, &length).unwrap();
+    let schema = RecordSchema::new(vec![(m.admit_schema_field("rows"), rows)]).unwrap();
+    check(
+        m,
+        &schema,
+        vec![helper, guard],
+        r#"
+const rows = new Proxy([], { get(a, k) {
+    assert.equal(k, 'length');
+    return 2 ** 32;
+} });
+assert.throws(() => accepts({rows}), {name:'TypeError', message:'Invalid Rust value'});
+"#,
+    );
+}
+
+#[test]
+fn checked_length_helper_cannot_cross_modules() {
+    let (foreign, _) = ArrayLength::checked(&mut ModuleBuilder::new()).unwrap();
+    for op in ["guard", "read", "remove"] {
+        let mut m = ModuleBuilder::new();
+        let rows = m.symbol("rows").unwrap();
+        let index = m.symbol("index").unwrap();
+        let result = m.symbol("result").unwrap();
+        let operation = match op {
+            "read" => foreign.index(&result, &rows, &index),
+            "remove" => foreign.remove(&result, &rows, &index),
+            _ => {
+                SchemaType::vector_with_length(&mut m, &SchemaType::Bool, &foreign)
+                    .unwrap()
+                    .1
+            }
+        };
+        let statements = vec![
+            Stmt::constant(&rows, Expr::record(vec![])),
+            Stmt::constant(&index, Expr::number(0).unwrap()),
+            operation,
+        ];
+        assert_eq!(
+            m.finish(statements, vec![]).unwrap_err(),
+            BuildError::ForeignSymbol
+        );
+    }
 }
 
 #[test]
