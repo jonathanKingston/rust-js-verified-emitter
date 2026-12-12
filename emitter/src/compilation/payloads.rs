@@ -1,0 +1,225 @@
+//! Explicit, host-free LLBC value subset. The normal scalar, hosted and legacy
+//! paths do not call this entry. No fallback after a failed admission.
+mod boundary;
+mod flow;
+mod schema;
+use super::{checked_llbc, checked_manifest};
+use crate::{llbc as l, scalar_core};
+use backend_js::payloads::Sum;
+use core_ir::{self as c, Operation as Op, Type, ValueId as Id};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+type Result<T> = std::result::Result<T, String>;
+const WORD: Type = Type::UInt(c::UInt::U32);
+
+/// The unit and its public layout are deliberately inseparable. Its private
+/// records are not the public Rust enum ABI.
+pub struct Unit {
+    core: c::CompilationUnit,
+    sums: BTreeMap<c::RecordId, Sum>,
+}
+
+struct Context<'s> {
+    source: &'s l::Source,
+    records: Vec<c::RecordLayout>,
+    sums: BTreeMap<c::RecordId, Sum>,
+    nominal: BTreeMap<usize, c::RecordId>,
+    tuples: Vec<c::RecordId>,
+    queue: Vec<usize>,
+}
+
+fn empty_params() -> Value {
+    json!({"regions":[],"types":[],"const_generics":[],"trait_clauses":[],"outlives":[],"trait_type_constraints":[]})
+}
+fn args(types: Value) -> Value {
+    json!({"regions":[],"types":types,"const_generics":[],"trait_refs":[]})
+}
+fn local_name<'a>(source: &l::Source, meta: &'a l::ItemMeta) -> Result<&'a str> {
+    if !meta.is_local
+        || meta.is_extern
+        || meta.opacity != "Transparent"
+        || meta.lang_item.is_some()
+        || !meta.diagnostic_item.is_null()
+        || meta.name.len() < 2
+        || meta.name.first().and_then(l::PathPart::ident) != Some(&source.translated.crate_name)
+        || !meta
+            .name
+            .iter()
+            .all(|p| matches!(p,l::PathPart::Ident{ident:(_,d)} if *d==0))
+    {
+        return Err("payload requires transparent local nominal identity".into());
+    }
+    meta.name
+        .last()
+        .and_then(l::PathPart::ident)
+        .ok_or_else(|| "missing payload name".into())
+}
+
+pub fn compile(input: &[u8], manifest: &[u8]) -> Result<Unit> {
+    let manifest = checked_manifest(manifest)?;
+    let (source, profile) = checked_llbc(input, &manifest)?;
+    let t = &source.translated;
+    if t.fun_decls
+        .iter()
+        .enumerate()
+        .any(|(i, d)| d.as_ref().is_some_and(|d| d.def_id != i))
+        || t.type_decls
+            .iter()
+            .enumerate()
+            .any(|(i, d)| d.as_ref().is_some_and(|d| d.def_id != i))
+        || t.trait_decls
+            .iter()
+            .enumerate()
+            .any(|(i, d)| d.as_ref().is_some_and(|d| d.def_id != i))
+        || t.global_decls
+            .iter()
+            .enumerate()
+            .any(|(i, d)| d.as_ref().is_some_and(|d| d.def_id != i))
+        || t.trait_impls.as_ref().is_none_or(|ds| {
+            ds.iter()
+                .enumerate()
+                .any(|(i, d)| !d.is_null() && d["def_id"] != i)
+        })
+    {
+        return Err("noncanonical payload declaration identity".into());
+    }
+    // This subset cannot discard user cleanup. Refuse any local trait
+    // implementation until its precise role has been discharged.
+    for entry in t
+        .trait_impls
+        .as_ref()
+        .unwrap()
+        .iter()
+        .filter(|d| !d.is_null())
+    {
+        if entry["item_meta"]["is_local"] != false {
+            return Err("payload refuses unclassified trait implementation or drop".into());
+        }
+    }
+    let mut ctx = Context {
+        source: &source,
+        records: vec![],
+        sums: BTreeMap::new(),
+        nominal: BTreeMap::new(),
+        tuples: vec![],
+        queue: vec![],
+    };
+    for root in &manifest.roots {
+        let mut found = t.fun_decls.iter().flatten().filter(|d| {
+            d.src == "Normal"
+                && d.item_meta.is_local
+                && d.item_meta.name.last().and_then(l::PathPart::ident) == Some(root.as_str())
+        });
+        let d = found.next().ok_or("missing payload root")?;
+        if found.next().is_some()
+            || !d.item_meta.attr_info.public
+            || !d.generics.values().all(Vec::is_empty)
+        {
+            return Err("expected a unique public monomorphic payload root".into());
+        }
+        ctx.register(d.def_id)?;
+    }
+    let mut functions = vec![];
+    while let Some(&id) = ctx.queue.get(functions.len()) {
+        let decl = ctx.function(id)?;
+        let function =
+            flow::lower(&mut ctx, decl).map_err(|e| format!("payload function {id}: {e}"))?;
+        functions.push(function);
+    }
+    let mut exports = vec![];
+    for e in manifest.exports {
+        if e.function >= manifest.roots.len() {
+            return Err("export must refer to a selected root".into());
+        }
+        backend_js::validate_export_name(&e.name).map_err(|e| e.to_string())?;
+        exports.push(c::Export {
+            name: e.name,
+            function: c::FunctionId(e.function),
+        });
+    }
+    let core = c::CompilationUnit::validate_with_records(
+        functions,
+        exports,
+        c::Boundary::CheckedRustScalars,
+        profile,
+        ctx.records,
+    )
+    .map_err(|e| e.to_string())?;
+    let unit = Unit {
+        core,
+        sums: ctx.sums,
+    };
+    unit.check_boundary()?;
+    Ok(unit)
+}
+
+impl<'s> Context<'s> {
+    fn function(&self, id: usize) -> Result<&'s l::Declaration> {
+        self.source
+            .translated
+            .fun_decls
+            .get(id)
+            .and_then(Option::as_ref)
+            .ok_or_else(|| "unknown payload callee".into())
+    }
+
+    fn register(&mut self, id: usize) -> Result<c::FunctionId> {
+        if let Some(i) = self.queue.iter().position(|d| *d == id) {
+            return Ok(c::FunctionId(i));
+        }
+        if self.queue.len() >= 128 {
+            return Err("payload function budget".into());
+        }
+        self.queue.push(id);
+        Ok(c::FunctionId(self.queue.len() - 1))
+    }
+
+    fn signature(&mut self, d: &l::Declaration) -> Result<(Vec<Ty>, Ty)> {
+        local_name(self.source, &d.item_meta)?;
+        let sig: l::Signature =
+            serde_json::from_value(d.signature.clone()).map_err(|e| e.to_string())?;
+        let mut params = empty_params();
+        let mut types = vec![];
+        for input in &sig.inputs {
+            if let l::Type::Ref(region, _, l::Mutability::Shared) = input.get() {
+                if *region != json!({"Var":{"Free":0}}) || params["regions"] != json!([]) {
+                    return Err("invalid payload parameter region".into());
+                }
+                params["regions"] = json!([{"index":0,"name":null,"variance":"Covariant","mutability":"Unknown","late_bound":true}]);
+            }
+            types.push(self.ty(input.get())?);
+        }
+        let result = self.ty(sig.output.get())?;
+        if sig.is_variadic
+            || sig.is_unsafe != false
+            || sig.abi != "Rust"
+            || d.src != "Normal"
+            || serde_json::to_value(&d.generics).ok() != Some(params)
+            || !matches!(result, Ty::Owned(_))
+        {
+            return Err("payload requires safe monomorphic Rust value calls".into());
+        }
+        Ok((types, result))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ty {
+    Owned(Type),
+    Shared(Type),
+}
+impl Ty {
+    fn core(self) -> Type {
+        match self {
+            Self::Owned(t) | Self::Shared(t) => t,
+        }
+    }
+    fn owned(self) -> Result<Type> {
+        if let Self::Owned(t) = self {
+            Ok(t)
+        } else {
+            Err("expected owned payload value".into())
+        }
+    }
+}
