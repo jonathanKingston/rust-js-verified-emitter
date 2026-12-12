@@ -558,27 +558,33 @@ pub(crate) fn has_checked_lookup(
     body: &l::StructuredBody,
     records: &crate::scalar_core::RecordContext<'_>,
 ) -> bool {
-    fn contains_lookup(block: &l::Block, records: &crate::scalar_core::RecordContext<'_>) -> bool {
-        block
-            .statements
-            .iter()
-            .any(|statement| match &statement.kind {
-                l::StatementKind::Call(call) => {
-                    let l::Function::Regular(target) = &call.call.func;
-                    let l::FunctionKind::Fun(id) = target.kind;
-                    records.readonly_host_leaves.get(&id).is_some_and(|leaf| {
-                        leaf.result == crate::scalar_core::readonly_host_leaf::Output::CheckedResult
-                            && leaf.arguments.len() == 2
-                    })
-                }
-                l::StatementKind::Switch(choice) => choice
-                    .branches
-                    .iter()
-                    .any(|branch| contains_lookup(branch, records)),
-                _ => false,
-            })
-    }
-    body.locals.arg_count == 0 && contains_lookup(&body.body, records)
+    body.locals.arg_count == 0
+        && contains_method(&body.body, records, |leaf| {
+            leaf.result == crate::scalar_core::readonly_host_leaf::Output::CheckedResult
+                && leaf.arguments.len() == 2
+        })
+}
+
+fn contains_method(
+    block: &l::Block,
+    records: &crate::scalar_core::RecordContext<'_>,
+    selected: fn(&crate::scalar_core::readonly_host_leaf::Leaf) -> bool,
+) -> bool {
+    block
+        .statements
+        .iter()
+        .any(|statement| match &statement.kind {
+            l::StatementKind::Call(call) => {
+                let l::Function::Regular(target) = &call.call.func;
+                let l::FunctionKind::Fun(id) = target.kind;
+                records.readonly_host_leaves.get(&id).is_some_and(selected)
+            }
+            l::StatementKind::Switch(choice) => choice
+                .branches
+                .iter()
+                .any(|branch| contains_method(branch, records, selected)),
+            _ => false,
+        })
 }
 
 fn analyze_impl(
@@ -699,6 +705,21 @@ fn analyze_impl(
             && field_types
                 .context
                 .is_some_and(|records| has_checked_lookup(&body, records));
+        // A private readonly writer may have a temporary owned product
+        // and a String across a checked receiver call. It is never itself
+        // a public root. The frame and drop plans check each use.
+        let owned_writer = checked_private
+            && matches!(
+                parameters.as_slice(),
+                [Shape::Reference {
+                    access: Access::Shared,
+                    ..
+                }]
+            )
+            && result == Shape::Unit
+            && field_types
+                .context
+                .is_some_and(|r| contains_method(&body.body, r, |leaf| leaf.checked_text_write()));
         if owned_reader {
             readonly_frames.insert(id);
         }
@@ -796,7 +817,10 @@ fn analyze_impl(
             }
         }
         let mut plan = FunctionPlan::empty(id, parameters, result);
-        plan.owned_reader = owned_reader;
+        plan.owned_reader = owned_reader || owned_writer;
+        if owned_writer {
+            readonly_frame::writer::check(&body.body, &scope.locals)?;
+        }
         plan.hosted_text_suffix = hosted_text;
         plan.erased_panic_locals = erased_panic_locals;
         if let Some(context) = field_types.context {
@@ -888,7 +912,7 @@ fn analyze_impl(
             if matches!(plan.result, Shape::Record(_)) {
                 plan.record_value_result = true;
             }
-            if owned_reader {
+            if plan.owned_reader {
                 reader_calls.extend(plan.callees.iter().copied());
             }
             readonly_frames.extend(plan.callees.iter().copied());

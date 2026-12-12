@@ -4,6 +4,8 @@
 use super::*;
 use crate::scalar_core::{cleanup_free_call, literal_panic, optional_drops, promoted_str};
 
+pub(super) mod writer;
+
 pub(super) fn check(
     scope: &split::Scope<'_>,
     layouts: &BTreeMap<l::Id, Vec<Shape>>,
@@ -61,6 +63,10 @@ fn local(place: &l::Place) -> Option<l::Id> {
 }
 
 impl Frame<'_, '_> {
+    fn writer(&self) -> bool {
+        self.plan.owned_reader && self.plan.parameters.len() == 1
+    }
+
     fn walk(&mut self, statements: &[l::Statement]) -> Result<()> {
         let mut loans: BTreeMap<l::Id, Loan> = BTreeMap::new();
         let mut text = BTreeSet::new();
@@ -131,7 +137,10 @@ impl Frame<'_, '_> {
                 {
                     let receiver = local(target).ok_or("readonly String loan requires a local")?;
                     let source = place(&borrow.place, self.scope, self.layouts)?;
-                    if self.plan.owned_reader && loans.is_empty() && retired.is_empty()
+                    if self.plan.owned_reader && retired.is_empty()
+                        && (loans.is_empty() || self.writer() && loans.iter().all(|(&id, loan)| {
+                            id != receiver && id != source.local && loan.origin != source.local && loan.origin != receiver
+                        }))
                         && matches!(borrow.kind, l::BorrowKind::Shared)
                         && source.local != 0 && !source.dereference && source.fields.is_empty()
                         && source.shape == Shape::String
@@ -188,7 +197,8 @@ impl Frame<'_, '_> {
                         );
                     }
                 }
-                l::StatementKind::Drop { .. } if loans.is_empty() && retired.is_empty()
+                l::StatementKind::Drop { place: owner, .. } if loans.is_empty()
+                    && (retired.is_empty() || self.writer() && !retired_place(owner))
                     && self.drops.is_elidable_drop(statement) => {}
                 l::StatementKind::Call(call) if loans.is_empty() && self.panic.constructor(call) => {}
                 l::StatementKind::Panic(panic) if loans.is_empty() && retired.is_empty() && self.panic.panic(panic) => {}
@@ -291,7 +301,10 @@ impl Frame<'_, '_> {
     /// zero-argument promoted literal has no effects, arguments or aliases.
     fn static_literal_call(&self, call: &l::CallStatement) -> Result<l::Id> {
         const ERROR: &str = "pending readonly loan requires a closed promoted literal";
-        let id = crate::scalar_core::direct_call(call, false)?;
+        let id = crate::scalar_core::direct_call(
+            call,
+            self.writer() && self.drops.call_has_elidable_cleanup(call),
+        )?;
         let l::Function::Regular(function) = &call.call.func;
         if serde_json::to_value(&function.generics).ok()
             != Some(serde_json::json!({

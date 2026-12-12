@@ -106,12 +106,12 @@ fn joined(source: &l::Source) -> Result<(c::CompilationUnit, FunctionId)> {
     ))
 }
 
-fn native(cases: &[String]) -> Vec<Option<String>> {
+pub(super) fn native(cases: &[String], codec: bool) -> Vec<Option<String>> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap();
     let dir = std::path::PathBuf::from(std::env::var_os("JSON_BUILD").unwrap());
-    let bin = dir.join(format!("codec-oracle-{}", std::process::id()));
+    let bin = dir.join(format!("codec-oracle-{}-{codec}", std::process::id()));
     assert!(
         Command::new("rustc")
             .arg("--edition=2024")
@@ -123,7 +123,7 @@ fn native(cases: &[String]) -> Vec<Option<String>> {
             .success()
     );
     let mut child = Command::new(bin)
-        .arg("--codec")
+        .args(codec.then_some("--codec"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -178,7 +178,7 @@ fn private_codec_against_native() {
             valid.trim_end_matches('}').to_owned(),
         ]);
     }
-    let expected = native(&cases);
+    let expected = native(&cases, true);
     assert!(expected.iter().flatten().count() >= 12);
     let mut node_cases = vec![];
     for (input, row) in cases.iter().zip(expected) {

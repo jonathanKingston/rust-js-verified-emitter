@@ -47,6 +47,10 @@ fn node(unit: &c::CompilationUnit, cases: Vec<Value>) {
         json!(emitted.source()),
         json!(cases)
     );
+    run_node(&code);
+}
+
+fn run_node(code: &str) {
     let mut child = Command::new("node")
         .arg("--input-type=module")
         .stdin(Stdio::piped())
@@ -64,6 +68,7 @@ fn node(unit: &c::CompilationUnit, cases: Vec<Value>) {
 mod codec;
 mod native;
 mod parser;
+mod save;
 mod source;
 
 #[test]

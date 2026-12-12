@@ -82,6 +82,10 @@ impl Registered {
         })
     }
 
+    pub(in crate::llbc_unit) fn writer(&self) -> l::Id {
+        self.observer.save
+    }
+
     pub(in crate::llbc_unit) fn append(
         &self,
         model: c::RecordId,

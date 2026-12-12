@@ -20,6 +20,19 @@ pub(crate) struct Leaf {
     pub(crate) result: Output,
 }
 
+impl Leaf {
+    pub(crate) fn checked_text_write(&self) -> bool {
+        self.result == Output::CheckedResult
+            && self.static_text_argument.is_none()
+            && self.arguments
+                == [
+                    Input::ReceiverField(0),
+                    Input::Argument(1),
+                    Input::Argument(2),
+                ]
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Input {
     ReceiverField(usize),
@@ -531,12 +544,12 @@ pub(crate) fn check(
     };
     let result_return = match head.output.get() {
         l::Type::Adt(adt) if let Some([ok, _]) = records.result_payloads(adt)? => {
-            // A unit action or a fallible lookup by one borrowed key. The
+            // A unit action, a two-text write, or a fallible lookup. The
             // complete error and success types must also match the host below.
             let unit = matches!(ok.get(), l::Type::Adt(ty) if super::unit_adt(ty));
             let lookup = matches!(ok.get(), l::Type::Adt(ty)
                 if records.optional_payload(ty)?.is_some_and(|inner| records.owned_text.is_string(inner.get())));
-            if !(unit && head.inputs.len() == 1
+            if !(unit && (head.inputs.len() == 1 || text_pair)
                 || lookup
                     && matches!(head.inputs.as_slice(), [_, key]
                     if matches!(shape(key.get()), Ok(Type::Shared(Base::Str(_), Region::Free(1))))))
@@ -635,8 +648,11 @@ pub(crate) fn check(
     if forward_handles && !matches!(result, Type::Value(Base::Unit(_))) {
         return Err("readonly leaf forwarding shared handles requires a unit result".into());
     }
-    if (text_pair || boolean_input) && !matches!(result, Type::Value(Base::Unit(_))) {
-        return Err("readonly leaf forwarding a text pair or bool requires a unit result".into());
+    if (text_pair || boolean_input)
+        && !matches!(result, Type::Value(Base::Unit(_)))
+        && !(text_pair && result_return.is_some())
+    {
+        return Err("readonly leaf requires a unit action or a checked two-text write".into());
     }
     let direct_result = matches!(
         result,
@@ -842,7 +858,13 @@ pub(crate) fn check(
             if *host_out == 0
                 && matches!(
                     arguments.as_slice(),
-                    [Input::ReceiverField(_)] | [Input::ReceiverField(_), Input::Argument(1)]
+                    [Input::ReceiverField(_)]
+                        | [Input::ReceiverField(_), Input::Argument(1)]
+                        | [
+                            Input::ReceiverField(_),
+                            Input::Argument(1),
+                            Input::Argument(2)
+                        ]
                 ) =>
         {
             (tail, Output::CheckedResult)

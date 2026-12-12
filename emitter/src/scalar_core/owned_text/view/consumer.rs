@@ -80,6 +80,19 @@ impl Analyzer<'_, '_> {
                     if consumes {
                         let l::Function::Regular(f) = &call.call.func;
                         let l::FunctionKind::Fun(id) = f.kind;
+                        // A checked readonly leaf consumes its final text
+                        // input by value. No output can retain the view.
+                        if self.records.owned_reader
+                            && self
+                                .records
+                                .readonly_host_leaves
+                                .get(&id)
+                                .is_some_and(|leaf| leaf.checked_text_write())
+                            && matches!(call.call.args.as_slice(), [_, _, l::Operand::Move(p)]
+                                 if matches!(p.kind, l::PlaceKind::Local(n) if n == argument))
+                        {
+                            return Ok(true);
+                        }
                         let text = &self.records.owned_text;
                         if let Some(Ok(target)) = text.patterns.get(&id) {
                             if target.method == Method::Prefix {
