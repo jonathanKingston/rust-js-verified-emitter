@@ -169,6 +169,7 @@ impl Loop<'_> {
         let mut vars: BTreeMap<ValueId, Operand> =
             block.parameters.iter().map(|p| p.0).zip(args).collect();
         let mut body = vec![];
+        let mut predicate = None;
         for (pos, instr) in block.instructions.iter().enumerate() {
             let read = |id| self.read(&vars[&id]);
             let expr = match instr.operation {
@@ -204,7 +205,7 @@ impl Loop<'_> {
                     let view = self.symbol(&vars[&slice]);
                     let token = m.numeric_index("byteIndex")?;
                     body.push(if self.bounds.for_get(index, pos, slice, at) {
-                        Stmt::checked_index(&token, read(at), u32::MAX)
+                        Stmt::compact_checked_index(&token, read(at), u32::MAX)
                     } else {
                         Stmt::checked_byte_index(&token, view, read(at))
                     });
@@ -212,6 +213,25 @@ impl Loop<'_> {
                 }
                 _ => unreachable!("planned operation"),
             };
+            // An adjacent, single-use terminator operand stays in exactly
+            // the same evaluation position, including when it can throw.
+            if pos + 1 == block.instructions.len() {
+                match &block.terminator {
+                    Terminator::Return(v) if *v == instr.result => {
+                        body.push(Stmt::return_(expr));
+                        return Ok(body);
+                    }
+                    Terminator::Branch { condition, yes, no }
+                        if *condition == instr.result
+                            && !yes.arguments.contains(condition)
+                            && !no.arguments.contains(condition) =>
+                    {
+                        predicate = Some(expr);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
             let value = m.symbol("value")?;
             body.push(Stmt::constant(&value, expr));
             vars.insert(instr.result, Operand::Local(value));
@@ -239,11 +259,20 @@ impl Loop<'_> {
             Terminator::Return(v) => body.push(Stmt::return_(self.read(&vars[v]))),
             Terminator::Trap(_) => body.push(Stmt::rust_panic()),
             Terminator::Jump(e) => body.extend(edge(e)?),
-            Terminator::Branch { condition, yes, no } => body.push(Stmt::if_else(
-                self.read(&vars[condition]),
-                edge(yes)?,
-                edge(no)?,
-            )),
+            Terminator::Branch { condition, yes, no } => {
+                // Every path returns, throws or continues. Place the longer
+                // arm after the guard. All local bindings are globally fresh.
+                let test = predicate.unwrap_or_else(|| self.read(&vars[condition]));
+                let yes = edge(yes)?;
+                let no = edge(no)?;
+                if yes.len() <= no.len() {
+                    body.push(Stmt::if_then(test, yes));
+                    body.extend(no);
+                } else {
+                    body.push(Stmt::if_then(Expr::logical_not(test), no));
+                    body.extend(yes);
+                }
+            }
             _ => unreachable!("planned terminator"),
         }
         Ok(body)

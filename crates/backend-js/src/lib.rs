@@ -1357,7 +1357,15 @@ fn lower_unit_with_targets(
             return Err(LoweringError::UnsupportedSignature);
         }
     }
-    let mut m = ModuleBuilder::new();
+    let structured = unit
+        .functions()
+        .iter()
+        .any(|f| structured::header(f).is_some());
+    let mut m = if structured {
+        ModuleBuilder::with_short_names()
+    } else {
+        ModuleBuilder::new()
+    };
     let mut decls = vec![];
     let host_symbols = host_imports::bind(
         &mut m,
@@ -1376,12 +1384,21 @@ fn lower_unit_with_targets(
         vec![Stmt::check_u32(&u)],
     ));
     let check_bool = m.symbol("checkBool")?;
-    let b = m.symbol("value")?;
-    decls.push(Stmt::function(
-        &check_bool,
-        vec![b.clone()],
-        vec![Stmt::check_bool(&b)],
-    ));
+    if !structured
+        || unit.exports().iter().any(|e| {
+            unit.functions()[e.function.0]
+                .ir()
+                .parameters
+                .contains(&Type::Bool)
+        })
+    {
+        let b = m.symbol("value")?;
+        decls.push(Stmt::function(
+            &check_bool,
+            vec![b.clone()],
+            vec![Stmt::check_bool(&b)],
+        ));
+    }
     let mut unsigned_guards = BTreeMap::new();
     for export in unit.exports() {
         let function = &unit.functions()[export.function.0];

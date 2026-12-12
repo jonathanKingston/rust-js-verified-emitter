@@ -13,11 +13,11 @@ import { requireKernelFalseClaim, requireLeanSuccess, requireProcessSuccess } fr
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 // Match the separately built scalar-unit-emit binary. Keep all witnesses,
-// rejection controls and exact LLBC parity checks enabled in either mode.
+// rejection controls and exact LLBC parity checks enabled in all modes.
 const args = process.argv.slice(2);
-const compact = args[0] === '--compact-dispatch';
-if (compact) args.shift();
-const features = compact ? ['--features', 'backend-js/compact-dispatch'] : [];
+const feature = ['--compact-dispatch', '--compact-control'].includes(args[0])
+  ? args.shift().slice(2) : null;
+const features = feature ? ['--features', 'backend-js/' + feature] : [];
 const [stage,bundle,lean,target,modules=join(root,'node_modules')] = args.map(p=>resolve(p));
 const out = join(stage,'functional-app');
 mkdirSync(out);

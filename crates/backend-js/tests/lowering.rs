@@ -993,3 +993,93 @@ fn bounded_loop_snapshots_swaps_and_rejects_a_second_cycle() {
     let fallback = backend_js::lower_scalar_private(&validated(f)).unwrap();
     assert!(fallback.module.source().contains("_state"));
 }
+
+#[test]
+fn loop_guard_observes_each_length_and_coercion_once_even_if_result_is_forwarded() {
+    let make = |capture: bool| Function {
+        parameters: vec![Type::ByteSlice],
+        result: Type::Bool,
+        blocks: vec![
+            Block {
+                parameters: vec![(id(0), Type::ByteSlice)],
+                instructions: vec![],
+                terminator: Terminator::Jump(Edge {
+                    target: BlockId(1),
+                    arguments: vec![id(0)],
+                }),
+            },
+            Block {
+                parameters: vec![(id(1), Type::ByteSlice)],
+                instructions: vec![
+                    instruction(
+                        2,
+                        Operation::Literal(Value::UInt {
+                            ty: UInt::Usize,
+                            value: 0,
+                        }),
+                    ),
+                    instruction(3, Operation::Literal(Value::Bool(false))),
+                    instruction(4, Operation::ByteSliceLength(id(1))),
+                    instruction(
+                        5,
+                        Operation::Compare {
+                            ty: Type::UInt(UInt::Usize),
+                            op: Comparison::Less,
+                            left: id(2),
+                            right: id(4),
+                        },
+                    ),
+                ],
+                terminator: Terminator::Branch {
+                    condition: id(5),
+                    yes: Edge {
+                        target: BlockId(1),
+                        arguments: vec![id(1)],
+                    },
+                    no: Edge {
+                        target: BlockId(2),
+                        arguments: vec![id(if capture { 5 } else { 3 })],
+                    },
+                },
+            },
+            Block {
+                parameters: vec![(id(6), Type::Bool)],
+                instructions: vec![],
+                terminator: Terminator::Return(id(6)),
+            },
+        ],
+    };
+    let unit = call_unit(
+        vec![make(false), make(true)],
+        &[("direct", 0), ("captured", 1)],
+    );
+    let js = backend_js::lower_unit(&unit).unwrap();
+    assert_eq!(js.source().matches(".length").count(), 4);
+    ModuleFile::new(js.source()).run(
+        &format!(
+            r#"{LOAD}
+        import assert from "node:assert/strict";
+        for (const run of [m.direct, m.captured]) {{
+            for (const fail of [false, true]) {{
+                const error = Error("length");
+                const view = new Uint8Array(1);
+                let reads = 0, coerces = 0;
+                Object.defineProperty(view, "length", {{ get() {{
+                    const n = ++reads;
+                    if (n === 1) return 1;
+                    return {{ [Symbol.toPrimitive]() {{
+                        coerces++;
+                        if (n === 3 && fail) throw error;
+                        return n === 2 ? 1 : 0;
+                    }} }};
+                }} }});
+                if (fail) assert.throws(() => run(view), e => e === error);
+                else assert.equal(run(view), false);
+                assert.deepEqual([reads, coerces], [3, 2]);
+            }}
+        }}
+    "#
+        ),
+        "",
+    );
+}
