@@ -14,6 +14,7 @@ pub(crate) mod promoted_str;
 pub(crate) mod readonly_host_leaf;
 pub(crate) mod readonly_option;
 pub(crate) mod render_header;
+mod result_value;
 pub(crate) mod storage;
 mod switch_plan;
 pub(crate) mod text_calls;
@@ -87,6 +88,7 @@ pub(crate) struct RecordContext<'source> {
         BTreeMap<l::Id, vectors::bounded_map::observations::ConditionalObservation<'source>>,
     pub enums: fieldless_enums::Enums,
     pub option_declaration: Option<&'source l::TypeDeclaration>,
+    pub result_declaration: Option<&'source l::TypeDeclaration>,
     pub option_drops: optional_drops::Intrinsics,
     pub wire_scope: bool,
     pub wire_records: BTreeSet<l::Id>,
@@ -174,6 +176,9 @@ impl RecordContext<'_> {
                 } else {
                     c::Type::OptionalRecord(record)
                 });
+            }
+            if let Some(layout) = self.result_type(adt)? {
+                return Ok(c::Type::Result(layout));
             }
             if let Some(layout) = self.enums.layout(adt)? {
                 return Ok(c::Type::Enum(layout));
@@ -639,12 +644,16 @@ struct DispatchState {
 }
 impl Lower<'_> {
     fn preflight(&mut self, statements: &[l::Statement]) -> Result<()> {
+        self.preflight_path(&statements.iter().collect::<Vec<_>>())
+    }
+
+    fn preflight_path(&mut self, statements: &[&l::Statement]) -> Result<()> {
         let mut environment: Env = self
             .locals
             .keys()
             .map(|&id| (id, (c::ValueId(id), self.local_value_type(id))))
             .collect();
-        for statement in statements {
+        for (position, &statement) in statements.iter().enumerate() {
             match &statement.kind {
                 l::StatementKind::Assign(..)
                     if self.vector_appends.is_reservation(statement)
@@ -682,6 +691,14 @@ impl Lower<'_> {
                     self.vacuous_drop(statement, place, &mut environment)?
                 }
                 l::StatementKind::Switch(switch) => {
+                    if let Some(plan) = self.result_match(switch, &statements[position + 1..])? {
+                        self.preflight_path(&plan.ok.statements)?;
+                        self.preflight_path(&plan.err.statements)?;
+                        if plan.ok.uses_suffix || plan.err.uses_suffix {
+                            return Ok(());
+                        }
+                        continue;
+                    }
                     if self.enum_dispatch_plan(switch)?.is_some() {
                         self.switch_subject(switch, &environment, &mut vec![])?;
                         for branch in &switch.branches {
@@ -1659,6 +1676,28 @@ impl Lower<'_> {
                 Ok((self.push(c::Operation::Copy(value), out), ty))
             }
             l::Rvalue::Aggregate(l::Aggregate::Adt(adt, Some(variant), None), values)
+                if self.records.is_result(adt) =>
+            {
+                let layout = self
+                    .records
+                    .result_type(adt)?
+                    .expect("checked Result identity");
+                let [value] = values.as_slice() else {
+                    return Err("Result constructor requires one payload".into());
+                };
+                let (payload, ty) = self.operand(value, env, out)?;
+                let arm = result_value::arm(*variant)?;
+                if ty != layout.payload(arm) {
+                    return Err("Result constructor payload type mismatch".into());
+                }
+                let op = c::Operation::Result {
+                    layout,
+                    arm,
+                    payload,
+                };
+                Ok((self.push(op, out), c::Type::Result(layout)))
+            }
+            l::Rvalue::Aggregate(l::Aggregate::Adt(adt, Some(variant), None), values)
                 if self.records.is_optional(adt) && self.records.general_option(adt)?.is_some() =>
             {
                 let payload = self.records.general_option(adt)?.expect("general Option");
@@ -2179,6 +2218,26 @@ impl Lower<'_> {
                     self.effect(s, &mut env, &mut out)?;
                 }
                 l::StatementKind::Switch(switch) => {
+                    if let Some(plan) = self.result_match(switch, &sequence[position + 1..])? {
+                        let (result, _) = self.read_place(plan.subject, &env, &mut out)?;
+                        env.remove(&plan.subject_local);
+                        let ok = self.child_with_payload(
+                            plan.ok.statements,
+                            &env,
+                            Some(plan.ok.payload),
+                        )?;
+                        let err = self.child_with_payload(
+                            plan.err.statements,
+                            &env,
+                            Some(plan.err.payload),
+                        )?;
+                        self.blocks[index] = Some(c::Block {
+                            parameters,
+                            instructions: out,
+                            terminator: c::Terminator::MatchResult { result, ok, err },
+                        });
+                        return Ok(());
+                    }
                     let enum_plan = self.enum_dispatch_plan(switch)?;
                     if matches!(switch.data.scrutinee, l::Scrutinee::Discriminant(_))
                         && enum_plan.is_none()
@@ -2364,7 +2423,7 @@ fn scan_at(
             l::StatementKind::Assign(
                 _,
                 l::Rvalue::Aggregate(l::Aggregate::Adt(adt, Some(_), None), _),
-            ) if records.is_optional(adt) => {}
+            ) if records.is_optional(adt) || records.is_result(adt) => {}
             l::StatementKind::Assign(_, l::Rvalue::Discriminant(place)) if matches!(place.ty.get(), l::Type::Adt(adt) if records.enums.is_candidate(adt)) =>
                 {}
             l::StatementKind::Assign(

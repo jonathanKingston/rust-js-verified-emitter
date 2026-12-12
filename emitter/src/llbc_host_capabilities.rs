@@ -237,7 +237,7 @@ pub fn resolve(source: &l::Source, authorized: &[u8]) -> Result<Vec<ResolvedCapa
     // Reject duplicate/forged standard identities even if another declaration
     // would otherwise supply the selected schema.
     l::option_schema::identify(source)?;
-    l::result_schema::check_unique(source)?;
+    l::result_schema::identify(source)?;
     let schemas = Schemas {
         types,
         strings: scalar_core::owned_text::Intrinsics::identify(source)?,

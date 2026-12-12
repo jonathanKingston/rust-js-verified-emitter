@@ -61,20 +61,21 @@ fn check_declaration(decl: &TypeDeclaration) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn check_unique(source: &Source) -> Result<()> {
+pub(crate) fn identify(source: &Source) -> Result<Option<&TypeDeclaration>> {
     let mut declarations = source
         .translated
         .type_decls
         .iter()
         .flatten()
         .filter(|decl| is_result(decl));
-    if let Some(decl) = declarations.next() {
+    let found = declarations.next();
+    if let Some(decl) = found {
         check_declaration(decl)?;
         if declarations.next().is_some() {
             return Err("duplicate standard Result declaration".into());
         }
     }
-    Ok(())
+    Ok(found)
 }
 
 pub(crate) fn payloads(decl: &TypeDeclaration, adt: &Adt) -> Result<Option<[Untagged<Type>; 2]>> {

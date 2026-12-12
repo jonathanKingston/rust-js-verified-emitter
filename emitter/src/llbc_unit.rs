@@ -189,6 +189,7 @@ fn source_records<'source>(
         enums: fieldless_enums::Enums::identify(source),
         promoted_globals,
         option_declaration,
+        result_declaration: l::result_schema::identify(source)?,
         option_drops: optional_drops::Intrinsics::identify(source, option)?,
         ..RecordContext::default()
     };
@@ -751,6 +752,12 @@ fn lower_configured<'source>(
         records: &mut RecordContext,
         pending: &mut Vec<l::Id>,
     ) -> Result<()> {
+        if let l::Type::Adt(adt) = t
+            && let Some([ok, err]) = records.result_payloads(adt)?
+        {
+            collect_type(ok.get(), types, records, pending)?;
+            return collect_type(err.get(), types, records, pending);
+        }
         if let l::Type::Adt(adt) = t
             && let Some(payload) = records.optional_payload(adt)?
         {
