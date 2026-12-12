@@ -3,6 +3,7 @@
 
 pub(crate) mod direct_arms;
 mod nominals;
+pub(crate) mod writes;
 
 /// The same declaration, trait, constructor and identity-conversion proof
 /// is needed for each checked selector in a text update.

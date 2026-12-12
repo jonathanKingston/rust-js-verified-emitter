@@ -8,6 +8,7 @@ use core_ir as c;
 
 mod apply;
 mod fixed;
+mod scalar_writes;
 use crate::{
     llbc as l,
     scalar_core::{
@@ -21,6 +22,7 @@ use crate::{
 use std::collections::BTreeMap;
 
 pub(super) enum WritableRoot {
+    Writes(crate::scalar_core::dispatch_prefix::writes::Writes),
     Update(Box<standalone::Update>),
     ConditionalBool(Box<conditional::Witness>),
     RemoveIf(Box<removal::Clear>),
@@ -90,6 +92,7 @@ impl WritableRoot {
     }
     pub(super) fn receiver<'a>(&self, signature: &'a l::Signature) -> Result<&'a l::Type> {
         let input = match (self, signature.inputs.as_slice()) {
+            (Self::Writes(_), [input, _, _]) => input,
             (Self::Update(_), [input, ..]) => input,
             (Self::ConditionalBool(_), [input, arg])
                 if crate::scalar_core::ty(arg.get()) == Ok(c::Type::Bool) =>
@@ -110,6 +113,7 @@ impl WritableRoot {
     fn record(&self) -> l::Id {
         match self {
             Self::Update(w) => w.model(),
+            Self::Writes(w) => w.receiver,
             Self::ConditionalBool(w) => w.model,
             Self::RemoveIf(w) => w.model,
             Self::Drain(w) => w.record,
@@ -118,14 +122,20 @@ impl WritableRoot {
     }
     pub(super) fn callees(&self) -> impl Iterator<Item = l::Id> + '_ {
         let plan = match self {
-            Self::Drain(_) | Self::ConditionalBool(_) | Self::RemoveIf(_) | Self::Update(_) => None,
+            Self::Writes(_)
+            | Self::Drain(_)
+            | Self::ConditionalBool(_)
+            | Self::RemoveIf(_)
+            | Self::Update(_) => None,
             Self::Ordered(p) => Some(p),
         };
         plan.into_iter().flat_map(|p| p.callees())
     }
     pub(super) fn hosts(&self) -> Vec<l::Id> {
         match self {
-            Self::ConditionalBool(_) | Self::RemoveIf(_) | Self::Update(_) => vec![],
+            Self::Writes(_) | Self::ConditionalBool(_) | Self::RemoveIf(_) | Self::Update(_) => {
+                vec![]
+            }
             Self::Drain(w) => vec![w.host],
             Self::Ordered(p) => p.steps.iter().map(|step| step.host).collect(),
         }
@@ -222,6 +232,7 @@ pub(super) fn signature(
 ) -> Result<CallSignature> {
     let root = external_core::drain_root_type(root_record(witness, records)?);
     let (parameters, result) = match witness {
+        WritableRoot::Writes(_) => (vec![root, U32, U32], c::Type::Unit),
         WritableRoot::Update(w) => (w.parameters(root), c::Type::Bool),
         WritableRoot::RemoveIf(_) => (vec![root], c::Type::Bool),
         WritableRoot::ConditionalBool(_) => (vec![root, c::Type::Bool], c::Type::Bool),
@@ -249,6 +260,10 @@ pub(super) fn lower(
         abi,
     };
     let witness = match witness {
+        WritableRoot::Writes(plan) => {
+            effects.abi.roots.push(id);
+            return Ok(scalar_writes::lower(plan, root, &mut effects));
+        }
         WritableRoot::Update(_) => {
             return Err("collection update requires private dependencies".into());
         }

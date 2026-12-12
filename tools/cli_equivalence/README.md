@@ -115,6 +115,26 @@ receiver, including the post-guard state and a worker exception. It does
 not establish equivalence of the full source loop or Oxc output. Direct
 mutations of the mode and forwarded state must fail at the named theorem.
 
+### Closed scalar dispatch
+
+The same empty-table external mode also admits a public mutable receiver
+and two u32 inputs when a checked local constructor and TryFrom selector
+lead to a single scalar field assignment in each successful arm. The
+unknown code must return without writing. A successful arm can assign a
+u32 literal or copy the original handle directly or via a private helper.
+The source check covers the constructor, conversion, scoped reborrows,
+copy evidence, callee body, receiver, field, lifetimes and unwind paths.
+This path cannot authorize imports or a custom destructor.
+
+`scalar_dispatch.mjs` runs the original fixture on both widths. It
+compares the ordinary and selected exports against the independent
+emitter, native execution and strict declarations, including dynamic
+property reads, writes, a throw after the setter commits, invalid inputs
+and a changed literal. The Core test checks the receiver and write trace.
+`CoreDispatchPrefix.lean` relates a list of authenticated actions to the
+comparison chain for an arbitrary store operation. The Rust recognizer,
+Core instruction emission and JavaScript effects require separate checks.
+
 ## Optional text and ordered callbacks
 
 The packaged primitive host path accepts one reviewed policy via

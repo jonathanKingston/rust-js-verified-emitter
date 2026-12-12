@@ -498,6 +498,22 @@ fn lower_selected<'source>(
                     [_, code, handle] if ty(code.get()) == Ok(external::U32)
                         && ty(handle.get()) == Ok(external::U32)
                 ) {
+                    // A closed scalar dispatcher has no imported event authority.
+                    // Require an explicit empty policy and authenticate all
+                    // successful stores before granting a writable root.
+                    if bindings.is_some()
+                        && witnesses.is_empty()
+                        && !declarations.values().any(|d| d.item_meta.is_extern)
+                    {
+                        external::empty_policy(bindings)?;
+                        let writes = crate::scalar_core::dispatch_prefix::writes::check(
+                            source,
+                            declaration,
+                            &records,
+                        )?;
+                        external.insert(*id, external::WritableRoot::Writes(writes));
+                        continue;
+                    }
                     let event = external::check_event(source, declaration, &records, witnesses)?;
                     if events.insert(*id, event).is_some() {
                         return Err("duplicate external dispatch root".into());
