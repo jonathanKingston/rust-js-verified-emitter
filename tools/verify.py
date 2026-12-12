@@ -655,6 +655,46 @@ def verify_todo(bundle, rust_env, temp):
         run(["node", "tools/todo_sequences.mjs", native, module])
 
 
+@timed("explicit unit profiles")
+def verify_explicit_units(temp, retirement, native_env):
+    """Join the focused comparisons to the exact artifacts in the admission audit."""
+    run = partial(subprocess.run, cwd=ROOT, check=True, env=native_env)
+    comparison = retirement / "comparison"
+    target = ROOT / "target/emitter"
+    compiler = target / "debug/scalar-unit-emit"
+    tsc = ROOT / "node_modules/typescript/bin/tsc"
+    for suffix in ("mjs", "d.mts"):
+        checked = retirement / f"scanner-unit-llbc.{suffix}"
+        run(["cmp", checked, comparison / f"scanner.whole.{suffix}"])
+        run(["cmp", checked, temp / f"scanner-unit-llbc.{suffix}"])
+
+    for name in ("todo", "todo_json_fixture"):
+        run(["node", "tools/llbc_standalone.mjs", compiler, temp / f"{name}.llbc",
+             comparison / f"{name}.old.mjs", temp / "todo-native", tsc,
+             "--compare", comparison / f"{name}.explicit.mjs"])
+    cargo = ["--locked", "--manifest-path", "emitter/Cargo.toml", "--target-dir", target]
+    subprocess.run(["cargo", "test", *cargo, "--test", "llbc_standalone",
+                    "--", "--ignored", "--test-threads=1"], cwd=ROOT, check=True,
+                   env={**native_env, "LLBC_STANDALONE": str(temp / "todo.llbc"),
+                        "LLBC_STANDALONE_JSON": str(temp / "todo_json_fixture.llbc")})
+
+    run(["cargo", "build", *cargo, "--example", "payload_check"])
+    refs = retirement / "native"
+    refs.mkdir()
+    for name in ("payload_enum", "result_try"):
+        shutil.copy2(temp / (name.replace("_", "-") + "-native"), refs / f"{name}-native")
+    # The production TryFrom executable is a Rust unit-test binary. Keep
+    # that gate and build the line-oriented oracle separately.
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/try_from_enum_native.rs", "-o", refs / "try_from_enum-native"])
+    out = retirement / "payloads"
+    run(["node", "tools/verify_shared_payloads.mjs", target / "debug/examples/payload_check",
+         temp, refs, comparison, out, tsc, compiler])
+    for name in ("payload_enum", "result_try", "try_from_enum"):
+        for suffix in ("mjs", "d.mts"):
+            run(["cmp", out / f"{name}.{suffix}", comparison / f"{name}.explicit.{suffix}"])
+
+
 @timed("records")
 def verify_records(bundle, native_env, temp):
     run = partial(subprocess.run, cwd=ROOT, check=True)
@@ -845,6 +885,10 @@ def verify_all(args):
         # Reuse the same LLBC files, native references and runtime already checked above.
         run(["node", "tools/verify_retirement.mjs", temp, retirement,
              ROOT / "target/emitter/debug", ROOT / "node_modules/typescript/bin/tsc"])
+        verify_explicit_units(temp, retirement, native_env)
+        with TIMINGS.stage("opt-in CLI and package comparisons"):
+            run(["bash", "tools/cli_parity/run.sh", bundle, ROOT / "target/emitter",
+                 retirement / "cli"])
         # The certified artifact must be the one exercised by the differential inventory.
         for suffix in ("mjs", "d.mts"):
             checked = ROOT / "dist" / f"counter-shared-llbc.{suffix}"

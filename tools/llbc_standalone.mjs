@@ -7,8 +7,11 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const [compiler, input, legacyPath, native, tsc, pinned] = process.argv.slice(2);
-assert(tsc, "usage: node tools/llbc_standalone.mjs EMITTER LLBC LEGACY_MJS NATIVE TSC [--saved]");
+const [compiler, input, legacyPath, native, tsc, mode, compared, ...extra] = process.argv.slice(2);
+assert.equal(extra.length, 0);
+assert(mode === "--compare" ? compared : !compared && (mode === undefined || mode === "--saved"));
+const pinned = mode === "--saved";
+assert(tsc, "usage: node tools/llbc_standalone.mjs EMITTER LLBC LEGACY_MJS NATIVE TSC [--saved | --compare MODULE.mjs]");
 const dir = mkdtempSync(join(tmpdir(), "llbc-standalone-"));
 const file = name => join(dir, name);
 function json(name, value) {
@@ -62,7 +65,6 @@ function checkBytes(label, names, expected) {
   return output;
 }
 if (pinned) {
-  assert.equal(pinned, "--saved");
   assert.equal(sha(readFileSync("src/todo.rs")),
     "2d19979a4006aa0f070fd0b2521515ab1b3c6706b1bb365819f5a4d7123752ab");
   if (hasJson) {
@@ -83,6 +85,11 @@ const candidate = hasJson ? checkBytes("live", roots, [
   "d273630e80c5337e32a8fd721520e2bdd2618ac0ec482ced3649c0126c63b429",
   "0c1bc4daeb3d6a3cfea568f181108f709b83e36cfacbaa94237b300c25179446",
 ]) : eight;
+if (compared) {
+  assert(compared.endsWith(".mjs"));
+  assert.deepEqual(readFileSync(candidate.js), readFileSync(compared));
+  assert.deepEqual(readFileSync(candidate.types), readFileSync(compared.slice(0, -4) + ".d.mts"));
+}
 const api = await import(pathToFileURL(candidate.js));
 assert.deepEqual(Object.keys(api).sort(), [...roots].sort());
 const single = await import(pathToFileURL(emit("renamed", ["edit"], { names: ["replace"] }).js));

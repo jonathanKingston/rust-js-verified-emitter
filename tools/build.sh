@@ -94,6 +94,8 @@ time (
     lean -DwarningAsError=true --root=proof proof/LlbcOwnerLiveness.lean
     lean -DwarningAsError=true --root=proof proof/LlbcMixedStorage.lean
     lean -j1 -DwarningAsError=true --root=proof proof/LlbcPublicCollections.lean
+    lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LlbcStandaloneCollections.lean
+    lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/SharedPayloads.lean
     lean -DwarningAsError=true --root=proof proof/LlbcClosedTextCall.lean
     lean -DwarningAsError=true --root=proof proof/LlbcLiteralPanic.lean
     lean -j1 -DwarningAsError=true --root=proof proof/LlbcWords.lean
@@ -443,6 +445,10 @@ time (
     done
     "$emitter" "$staged/host.llbc" "$staged/host.mjs" bindings.json
     "$emitter" "$staged/scanner.llbc" "$staged/scanner.mjs" scanner-bindings.json
+    # Keep the checked dispatch artifact out of production packaging.
+    "$app/target/emitter/debug/scalar-unit-emit" llbc "$staged/scanner.llbc" \
+        scanner-scalar-unit.json "$staged/scanner-unit-llbc.mjs"
+    rustc --edition=2024 -C overflow-checks=on tools/scanner_native.rs -o "$staged/scanner-native"
     "$emitter" "$staged/todo.llbc" "$staged/todo.mjs" todo-bindings.json
     (
         cd browser-rust
@@ -1024,6 +1030,11 @@ time (
             "$1/dist/scanner.mjs" "$1/proof/generated/ScannerArtifact.lean"
         check lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/ScannerArtifact.lean"
         check python3 "$2/tools/test_scanner_validation.py" "$1/dist/scanner.mjs" "$2/proof/ValidateScannerMain.lean"
+        check node "$2/tools/test_shared_scanner.mjs" "$1/scanner-native" \
+            "$1/scanner-unit-llbc.mjs" "$1/dist/scanner.mjs" "$1/checked-scanner"
+        if [[ -n ${LLBC_RETIREMENT_INPUTS:-} ]]; then
+            cp "$1/scanner-unit-llbc.mjs" "$1/scanner-unit-llbc.d.mts" "$LLBC_RETIREMENT_INPUTS/"
+        fi
         # One JavaScript specification for every validator, checked against Node
         # on random programs and on the shipped counter and scanner modules.
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCore.olean" "$2/proof/JsCore.lean"
