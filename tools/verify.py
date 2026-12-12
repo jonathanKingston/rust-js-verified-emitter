@@ -830,6 +830,11 @@ def verify_all(args):
         # Reuse the same LLBC files, native references and runtime already checked above.
         run(["node", "tools/verify_retirement.mjs", temp, retirement,
              ROOT / "target/emitter/debug", ROOT / "node_modules/typescript/bin/tsc"])
+        # The certified artifact must be the one exercised by the differential inventory.
+        for suffix in ("mjs", "d.mts"):
+            checked = ROOT / "dist" / f"counter-shared-llbc.{suffix}"
+            replayed = retirement / "comparison" / f"counter.whole.{suffix}"
+            run(["cmp", checked, replayed])
         verify_browser(args.chrome, args.chrome_no_sandbox, temp / "profile")
         verify_shared_todo_browser(args.chrome, args.chrome_no_sandbox, shared_todo)
         verify_revised_todo_browser(args.chrome, args.chrome_no_sandbox, revised_todo)

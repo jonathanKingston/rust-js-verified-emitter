@@ -32,7 +32,8 @@ fi
 staged=$(mktemp -d)
 original_todo="$staged/original-todo"
 trap 'rm -rf -- "$staged"' EXIT
-artifacts=(counter-aeneas.mjs counter-aeneas.d.mts counter-aeneas.json counter-unit-llbc.mjs counter-unit-llbc.d.mts counter-core.mjs counter-core.d.mts counter.mjs counter.d.mts host.mjs host.d.mts scalar.mjs scalar-add.mjs
+artifacts=(counter-aeneas.mjs counter-aeneas.d.mts counter-aeneas.json counter-unit-llbc.mjs counter-unit-llbc.d.mts
+    counter-shared-llbc.mjs counter-shared-llbc.d.mts counter-core.mjs counter-core.d.mts counter.mjs counter.d.mts host.mjs host.d.mts scalar.mjs scalar-add.mjs
     scanner.mjs scanner.d.mts todo.mjs todo.d.mts todo-dom.mjs todo-dom.d.mts
     dom-checked.mjs dom-idl.mjs todo-entry.mjs todo-app.mjs)
 TIMEFORMAT="[validation] build core models and runtime: %3R s"
@@ -421,6 +422,14 @@ time (
     "$emitter" "$staged/counter.llbc" "$staged/counter.mjs" bindings.json
     "$emitter" "$staged/counter.llbc" "$staged/counter-core.mjs" core-counter-bindings.json
     "$app/target/emitter/debug/scalar-unit-emit" llbc "$staged/counter.llbc" scalar-counter-unit.json "$staged/counter-unit-llbc.mjs"
+    # Independent public roots, including the record mutation. The earlier
+    # single-root alias fixture remains covered separately.
+    for destination in counter-shared-llbc repeated-shared-llbc; do
+        "$app/target/emitter/debug/scalar-unit-emit" llbc "$staged/counter.llbc" shared-llbc-counter.json "$staged/$destination.mjs"
+    done
+    for suffix in mjs d.mts; do
+        cmp "$staged/counter-shared-llbc.$suffix" "$staged/repeated-shared-llbc.$suffix"
+    done
     "$emitter" "$staged/host.llbc" "$staged/host.mjs" bindings.json
     "$emitter" "$staged/scanner.llbc" "$staged/scanner.mjs" scanner-bindings.json
     "$emitter" "$staged/todo.llbc" "$staged/todo.mjs" todo-bindings.json
@@ -1014,6 +1023,9 @@ time (
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreScalar.olean" "$2/proof/JsCoreScalar.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreSym.olean" "$2/proof/JsCoreSym.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreSymSound.olean" "$2/proof/JsCoreSymSound.lean"
+        check lean -j1 -DwarningAsError=true --root="$2/proof" "$2/proof/JsCoreDenseTests.lean"
+        check node "$2/tools/js_core_fuzz.mjs" --cases 0 --seed 1 --scalar "$1/dist/scalar.mjs" \
+            --counter "$1/dist/counter-shared-llbc.mjs" -- lean --run "$2/proof/JsCoreRun.lean"
         check node "$2/tools/js_core_fuzz.mjs" --cases 3000 --seed 1 --scalar "$1/dist/scalar.mjs" \
             --counter "$1/dist/counter.mjs" --scanner "$1/dist/scanner.mjs" --scalar-add "$1/dist/scalar-add.mjs" \
             -- lean --run "$2/proof/JsCoreRun.lean"
@@ -1075,12 +1087,18 @@ time (
         check lean -DwarningAsError=true --run "$2/proof/ValidateCounterJsMain.lean" AeneasCounterArtifact \
             "$1/proof/generated/AeneasCounterArtifact.lean" counter-aeneas.mjs \
             counter-aeneas.mjs "$1/dist/counter-aeneas.mjs" ../../dist/counter-aeneas.mjs
+        check lean -DwarningAsError=true --run "$2/proof/ValidateCounterJsMain.lean" SharedLlbcCounterArtifact \
+            "$1/proof/generated/SharedLlbcCounterArtifact.lean" counter-shared-llbc.mjs \
+            counter-shared-llbc.mjs "$1/dist/counter-shared-llbc.mjs" ../../dist/counter-shared-llbc.mjs
+        check lean -j1 -M8192 -DElab.async=false -DwarningAsError=true --root="$1/proof/generated" \
+            "$1/proof/generated/SharedLlbcCounterArtifact.lean"
         check lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/CounterArtifact.lean"
         check lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/CoreCounterArtifact.lean"
         check lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/AeneasCounterArtifact.lean"
         check python3 "$2/tools/test_counter_validation.py" llbc "$1/dist" "$2/proof/ValidateCounterJsMain.lean"
         check python3 "$2/tools/test_counter_validation.py" core "$1/dist" "$2/proof/ValidateCounterJsMain.lean"
         check python3 "$2/tools/test_counter_validation.py" aeneas "$1/dist" "$2/proof/ValidateCounterJsMain.lean"
+        check python3 "$2/tools/test_counter_validation.py" shared-llbc "$1/dist" "$2/proof/ValidateCounterJsMain.lean"
         check python3 "$2/tools/verify_compilation_unit.py" "$1" "$2" "$3"
         check node "$2/tools/aeneas_unsigned.mjs" "$1" "$2" "$3"
         check node "$2/tools/aeneas_vector_empty.mjs" "$1" "$2" "$3" "$2/target/emitter/debug/scalar-unit-emit" "$2/target/emitter/debug/scalar-unit-check"
@@ -1123,6 +1141,7 @@ cp "$staged/proof/generated/ScannerArtifact.lean" "$app/proof/generated/ScannerA
 cp "$staged/proof/generated/CoreCounterArtifact.lean" "$app/proof/generated/CoreCounterArtifact.lean"
 cp "$staged/proof/generated/AeneasScalarArtifact.lean" "$app/proof/generated/AeneasScalarArtifact.lean"
 cp "$staged/proof/generated/AeneasCounterArtifact.lean" "$app/proof/generated/AeneasCounterArtifact.lean"
+cp "$staged/proof/generated/SharedLlbcCounterArtifact.lean" "$app/proof/generated/SharedLlbcCounterArtifact.lean"
 for artifact in "${artifacts[@]}"; do
     cp "$staged/dist/$artifact" "$app/dist/"
 done

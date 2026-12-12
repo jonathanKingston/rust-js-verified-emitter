@@ -141,7 +141,7 @@ def main():
         for specifier, name in config["modules"]:
             (root / "dist" / name).write_text(files[name])
             args += [specifier, root / "dist" / name, f"../../dist/{name}"]
-        flags = ["-j1", "-DElab.async=false"] if build == "shared-llbc" else []
+        flags = ["-j1", "-M8192", "-DElab.async=false"] if build == "shared-llbc" else []
         result = subprocess.run(["lean", *flags, "-DwarningAsError=true", "--run", driver, *args],
                                 capture_output=True, text=True, timeout=90)
         if result.returncode != 0:

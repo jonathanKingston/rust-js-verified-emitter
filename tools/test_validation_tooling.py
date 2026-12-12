@@ -196,6 +196,10 @@ class FocusedTests(unittest.TestCase):
         self.assertEqual(str(audit[3]), build_env["LLBC_RETIREMENT_INPUTS"])
         self.assertEqual(audit[3].parent, root / "target")
         self.assertEqual(audit[4:], [root / "target/emitter/debug", root / "node_modules/typescript/bin/tsc"])
+        for suffix in ("mjs", "d.mts"):
+            compare = ["cmp", root / "dist" / f"counter-shared-llbc.{suffix}",
+                       audit[3] / "comparison" / f"counter.whole.{suffix}"]
+            self.assertLess(commands.index(audit), commands.index(compare))
         self.assertEqual([c.args[0] for c in refusal.call_args_list], ["unsupported", "closure_callback", "unsupported_match", "owned_drop", "result_unwrap"])
         for script in ("tools/scalars.mjs", "tools/dom_boundary.mjs", "tools/todo_size.py", "tools/compare.mjs", "tools/checked_add.mjs"):
             self.assertTrue(any(script in c for c in commands), script)
