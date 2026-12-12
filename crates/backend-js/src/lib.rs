@@ -3,6 +3,7 @@
 //! private kernels require their caller to supply admission.
 mod arrays;
 mod byte_bounds;
+mod dispatch;
 mod external;
 pub use external::CheckedExternalTargets;
 mod callbacks;
@@ -536,7 +537,12 @@ fn scalar_into(
             .iter()
             .map(|_| m.symbol("argument"))
             .collect::<Result<Vec<_>, _>>()?;
-        Some((entry, parameters, m.symbol("state")?, m.symbol("incoming")?))
+        Some((
+            entry,
+            parameters,
+            m.symbol("state")?,
+            dispatch::Incoming::new(m, ir)?,
+        ))
     } else {
         None
     };
@@ -554,16 +560,14 @@ fn scalar_into(
         let mut params = vec![];
         let mut body = vec![];
         for (ordinal, &(v, _)) in block.parameters.iter().enumerate() {
-            let p = m.symbol("argument")?;
-            vars.insert(v, p.clone());
-            if let Some((_, _, _, incoming)) = &dispatch {
-                body.push(Stmt::constant(
-                    &p,
-                    Expr::record_field(Expr::local(incoming), ordinal)?,
-                ));
+            let p = if let Some((_, _, _, incoming)) = &dispatch {
+                incoming.parameter(m, block, ordinal, host_symbols, &mut body)?
             } else {
-                params.push(p);
-            }
+                let p = m.symbol("argument")?;
+                params.push(p.clone());
+                p
+            };
+            vars.insert(v, p);
         }
         for (instruction_index, i) in block.instructions.iter().enumerate() {
             let checked_index = match &i.operation {
@@ -1108,14 +1112,11 @@ fn scalar_into(
             )
         };
         if let Some((_, _, state, incoming)) = &dispatch {
-            // Snapshot all operands before replacing the incoming environment.
-            // Local block constants remain immutable throughout this transfer.
             let transfer = |edge: &core_ir::Edge, payload| -> Result<Vec<Stmt>, BuildError> {
-                Ok(vec![
-                    Stmt::assign(incoming, Expr::record(arguments(edge, payload))),
-                    Stmt::assign(state, Expr::number(edge.target.0 as u64)?),
-                    Stmt::continue_(),
-                ])
+                let mut moves = incoming.transfer(block, edge, arguments(edge, payload));
+                moves.push(Stmt::assign(state, Expr::number(edge.target.0 as u64)?));
+                moves.push(Stmt::continue_());
+                Ok(moves)
             };
             match &block.terminator {
                 Terminator::Return(value) => body.push(Stmt::return_(Expr::local(&vars[value]))),
@@ -1175,16 +1176,10 @@ fn scalar_into(
     }
     if let Some((entry, parameters, state, incoming)) = dispatch {
         dispatch_body.push(Stmt::rust_panic());
-        let initial = Expr::record(parameters.iter().map(Expr::local).collect());
-        decls.push(Stmt::function(
-            &entry,
-            parameters,
-            vec![
-                Stmt::mutable(&state, Expr::number(0)?),
-                Stmt::mutable(&incoming, initial),
-                Stmt::while_(Expr::boolean(true), dispatch_body),
-            ],
-        ));
+        let mut body = vec![Stmt::mutable(&state, Expr::number(0)?)];
+        incoming.initialize(&parameters, &mut body);
+        body.push(Stmt::while_(Expr::boolean(true), dispatch_body));
+        decls.push(Stmt::function(&entry, parameters, body));
         Ok(entry)
     } else {
         Ok(blocks.remove(&0).expect("validated entry block"))

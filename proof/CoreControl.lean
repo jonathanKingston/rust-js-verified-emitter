@@ -62,6 +62,75 @@ theorem parallel_swap (saved : Nat → Value) (a b : Nat) :
 theorem transfer_preserves_captured_value (saved : Nat → Value) (a b capture : Nat) :
     transfer saved [b, a, capture] = [saved b, saved a, saved capture] := rfl
 
+/- Compact dispatch. Number parameter slots from zero. Immutable instruction
+results and a successfully evaluated leading payload can be represented by
+fresh source indices beyond the destination prefix. The proof starts after
+these observations and does not justify reordering or dropping them. -/
+namespace Slots
+
+variable {α : Type}
+
+def move (saved live : Nat → α) (capture : Nat → Bool) (dst src i : Nat) : α :=
+  if src = dst then live i
+  else if i = dst then (if capture src then saved src else live src) else live i
+
+def execute (saved : Nat → α) (capture : Nat → Bool) :
+    List Nat → Nat → (Nat → α) → (Nat → α)
+  | [], _, live => live
+  | src :: rest, dst, live =>
+    execute saved capture rest (dst + 1) (move saved live capture dst src)
+
+def readSlots (live : Nat → α) (start : Nat) : Nat → List α
+  | 0 => []
+  | n + 1 => live start :: readSlots live (start + 1) n
+
+private theorem earlier (saved live : Nat → α) (capture : Nat → Bool)
+    (args : List Nat) (dst i : Nat) (h : i < dst) :
+    execute saved capture args dst live i = live i := by
+  induction args generalizing live dst with
+  | nil => rfl
+  | cons src rest ih =>
+    rw [execute, ih _ _ (by omega)]
+    simp [move, Nat.ne_of_lt h]
+
+private theorem simulate (saved live : Nat → α) (capture : Nat → Bool)
+    (args : List Nat) (dst : Nat)
+    (untouched : ∀ i, dst ≤ i → live i = saved i)
+    (safe : ∀ j src, args[j]? = some src → src < dst + j → capture src = true) :
+    readSlots (execute saved capture args dst live) dst args.length = transfer saved args := by
+  induction args generalizing live dst with
+  | nil => rfl
+  | cons src rest ih =>
+    rw [execute, List.length_cons, readSlots, earlier _ _ _ _ _ _ (by omega)]
+    have head : move saved live capture dst src dst = saved src := by
+      by_cases same : src = dst
+      · simp [move, same, untouched dst (by omega)]
+      by_cases prior : src < dst
+      · simp [move, same, safe 0 src (by simp) (by omega)]
+      · simp [move, same, untouched src (by omega)]
+    rw [head, ih]
+    · rfl
+    · intro i hi
+      simp [move, show i ≠ dst by omega, untouched i (by omega)]
+    · intro j k hj hk
+      exact safe (j + 1) k (by simpa using hj) (by omega)
+
+/- The emitter may capture additional slots for the other branch or for
+checked array operands. Only a use strictly to the right requires a snapshot.
+This includes swaps, longer cycles, fan-out and changing edge arities. -/
+theorem parallel_copy (saved : Nat → α) (args : List Nat) (capture : Nat → Bool)
+    (covers : ∀ i, i ∈ args.drop (i + 1) → capture i = true) :
+    readSlots (execute saved capture args 0 saved) 0 args.length = transfer saved args := by
+  apply simulate _ _ _ _ _ (fun _ _ => rfl)
+  intro j src hj h
+  apply covers
+  apply List.mem_of_getElem? (i := j - (src + 1))
+  rw [List.getElem?_drop, show src + 1 + (j - (src + 1)) = j by omega]
+  exact hj
+
+#print axioms parallel_copy
+end Slots
+
 /- A dispatch loop changing only representation preserves every bounded result,
 provided each actual transition has been shown to commute with decoding. The
 Rust/Oxc transformation must still establish this hypothesis. -/

@@ -779,3 +779,89 @@ fn cyclic_dispatch_is_stack_safe_and_preserves_carried_values_and_boundaries() {
     let private = backend_js::lower_scalar_private(&function).unwrap();
     assert!(private.module.source().contains("while (true)"));
 }
+
+#[test]
+fn dispatch_preserves_cycles_fanout_and_leading_payloads() {
+    let params = |ids: &[usize]| ids.iter().map(|&i| (id(i), ty())).collect();
+    let edge = |target, args: &[usize]| Edge {
+        target: BlockId(target),
+        arguments: args.iter().copied().map(id).collect(),
+    };
+    // [a,b,c] -> [b,c,a,a] -> [c,b,c,a,a]. The payload write to slot 0
+    // must not clobber b, and ValueIds do not coincide with slot numbers.
+    let project = |output: usize| Function {
+        parameters: vec![ty(); 3],
+        result: ty(),
+        blocks: vec![
+            Block {
+                parameters: params(&[8, 5, 3]),
+                instructions: vec![],
+                terminator: Terminator::Jump(edge(2, &[5, 3, 8, 8])),
+            },
+            Block {
+                parameters: params(&[10, 11, 12, 13, 14]),
+                instructions: vec![],
+                terminator: Terminator::Return(id(10 + output)),
+            },
+            Block {
+                parameters: params(&[20, 21, 22, 23]),
+                instructions: vec![instruction(24, Operation::OptionSome(id(21)))],
+                terminator: Terminator::MatchOptionalRecord {
+                    option: id(24),
+                    some: edge(1, &[20, 21, 22, 23]),
+                    none: edge(1, &[20, 21, 22, 23, 20]),
+                },
+            },
+        ],
+    };
+    let unit = call_unit(
+        (0..5).map(project).collect(),
+        &[("a", 0), ("b", 1), ("c", 2), ("d", 3), ("e", 4)],
+    );
+    let output = backend_js::lower_unit(&unit).unwrap();
+    assert_eq!(
+        output.source(),
+        backend_js::lower_unit(&unit).unwrap().source()
+    );
+    assert_eq!(
+        output.source().contains("_incoming"),
+        !cfg!(feature = "compact-dispatch")
+    );
+    let file = ModuleFile::new(output.source());
+    file.run(
+        &format!(
+            r#"{LOAD}
+        import assert from 'node:assert/strict';
+        const result = [m.a,m.b,m.c,m.d,m.e].map(f => f(-0, 7, 4294967295));
+        assert.deepEqual(result, [4294967295, 7, 4294967295, -0, -0]);
+    "#
+        ),
+        "",
+    );
+}
+
+#[test]
+fn dispatch_falls_back_for_wide_blocks() {
+    for width in [32, 33] {
+        let function = validated(Function {
+            parameters: vec![ty(); width],
+            result: ty(),
+            blocks: vec![Block {
+                parameters: (0..width).map(|n| (id(n), ty())).collect(),
+                instructions: vec![],
+                terminator: Terminator::Jump(Edge {
+                    target: BlockId(0),
+                    arguments: (0..width).map(id).collect(),
+                }),
+            }],
+        });
+        let output = backend_js::lower_scalar_private(&function).unwrap();
+        let slots = cfg!(feature = "compact-dispatch") && width == 32;
+        assert_eq!(output.module.source().contains("_incoming"), !slots);
+        assert_eq!(output.module.source().contains("_slot"), slots);
+        if slots {
+            // All transfers are identities. Only the initial binding remains.
+            assert_eq!(output.module.source().matches("_slot =").count(), width);
+        }
+    }
+}
