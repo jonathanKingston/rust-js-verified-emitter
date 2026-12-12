@@ -8,6 +8,7 @@ import {checkGuardOrder} from '../guard_order_cases.mjs';
 import {checkLlbcUnsigned} from '../llbc_unsigned_assertions.mjs';
 import {absent, artifacts, Contracts, hash, load, matchPair, moduleAt, pair, read, refusal, root, run, save, success} from './checks.mjs';
 import {callbacks, callbackErrors, profiles, reviewed, roots, typed} from './cases.mjs';
+import {checkProfiles} from './profiles.mjs';
 import {checkDom} from './dom.mjs';
 import {checkPackage} from './package.mjs';
 import {checkInvalid} from './invalid.mjs';
@@ -356,6 +357,8 @@ report.gaps.push('legacy named callback and typed Option host fixtures');
 
 await checkInvalid({counter,host,combined,projected,policy,prod,unit,config,old,direct,bridge,invoke,
   path,types,unknown,unused,report});
+report.profiles = await checkProfiles({inputs,input,path,cli,config,old,direct,bridge,compare,command,
+  prod,isolated,invoke,types,storage,unused,authorityGap});
 report.todoPackages = await checkDom({inputs,bin,path,config,old,direct,bridge,compare,authorityGap,storage});
 types.check();
 report.package = await checkPackage(dir);
@@ -382,7 +385,7 @@ report.manifests = Object.fromEntries(readdirSync(path('manifests')).map(f=>[f,h
 report.binaries = {production:hash(prod),unit:hash(unit),isolated:hash(isolated)};
 report.contracts = hash(path('contracts.mts'));
 report.controls = Object.fromEntries(readdirSync(dir).filter(f=>f.endsWith('.llbc')).map(f=>[f,hash(path(f))]));
-report.runtime = Object.fromEntries(['scalar.mjs','scalar-add.mjs','counter-native','guard-order-native']
+report.runtime = Object.fromEntries(['scalar.mjs','scalar-add.mjs','counter-native','guard-order-native','scanner-native','todo-native']
   .map(f=>[f,hash(join(inputs,f))]));
 const runs = Object.values(report.runs);
 report.summary = {emitted:runs.filter(r=>r.outputs).length,refused:runs.filter(r=>r.refused).length};
