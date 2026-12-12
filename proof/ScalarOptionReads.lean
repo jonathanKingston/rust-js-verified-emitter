@@ -71,6 +71,44 @@ theorem two_matches :
     run increment [.validate,.validate,.validate,.tag,.bindValue,.tag,.bindValue] 0 =
       (5, .ok [4,5]) := by rfl
 
+variable {W : Type}
+
+/-- A scalar Some exit constructs its result after binding and computing the
+payload. The counter models fresh identity. Inputs use slots below the next
+free one. A throwing getter or arithmetic failure leaves the counter alone. -/
+def construct (f : V → Except E W) (slot : Nat) (read : Read S E V) (s : S) :
+    S × Nat × Except E (Nat × W) :=
+  let (next, result) := read s
+  match result.bind f with
+  | .error e => (next, slot, .error e)
+  | .ok w => (next, slot + 1, .ok (slot, w))
+
+theorem checked_constructor (f : V → Except E W) (slot : Nat)
+    (safe : ∀ s next v, get s = (next, .ok v) → valid v = true) :
+    construct f slot (guarded get valid bad) = construct f slot get := by
+  rw [typed_read get valid bad safe]
+
+theorem fresh_constructor (f : V → Except E W) (slot old : Nat) (earlier : old < slot)
+    (s next : S) (after id : Nat) (w : W)
+    (h : construct f slot get s = (next, after, .ok (id, w))) :
+    old ≠ id ∧ id < after := by
+  unfold construct at h
+  rcases observed : get s with ⟨state, result⟩
+  simp only [observed] at h
+  split at h
+  · cases h
+  · cases h
+    exact ⟨Nat.ne_of_lt earlier, Nat.lt_succ_self _⟩
+
+theorem constructor_trap (f : V → Except E W) (slot : Nat) (s next : S) (v : V) (e : E)
+    (observed : get s = (next, .ok v)) (trap : f v = .error e) :
+    construct f slot get s = (next, slot, .error e) := by
+  simp [construct, observed, Except.bind, trap]
+
+#print axioms checked_constructor
+#print axioms fresh_constructor
+#print axioms constructor_trap
+
 #print axioms typed_read
 #print axioms typed_schedule
 #print axioms tag_only

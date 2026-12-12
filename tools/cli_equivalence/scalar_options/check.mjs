@@ -9,7 +9,7 @@ const file=name=>join(dir,name);
 const before=join(work,'target-reference/debug/llbc-emit-js');
 const after=join(build,'package/llbc-emit-js-shared');
 const types=new Contracts(dir);
-const names=['read','read_i','read_b','add','has','unused','twice','late','some','some_b','some_u','cross','is_present','is_present_i'];
+const names=['read','read_i','read_b','add','has','unused','twice','late','some','some_b','some_u','cross','is_present','is_present_i','double','invert','rebox'];
 const output={reference:hash(before),package:hash(after),native:hash(file('native')),profiles:{},refusals:[]};
 assert.equal(output.package,load(join(build,'package/package.json')).sha256);
 const manifest={roots:names,exports:names.map((name,i)=>({name,function:i})),boundary:'checked_rust_options'};
@@ -22,7 +22,7 @@ const oldSpec=save(file('unit-scalars.json'),{roots:oldRoots,exports:manifest.ex
 const fullSpec=save(file('unit-full-scalars.json'),{...manifest,boundary:'checked_rust_scalars'});
 
 const lines=success(run(file('native'),[]),'native').trimEnd().split('\n').map(line=>line.split('\t'));
-assert.equal(lines.length,95);
+assert.equal(lines.length,109);
 const input=lines.map(([args])=>args+'\n').join('');
 const rows=lines.map(([args,expected])=>{
   const [id,...values]=args.split(' ');
@@ -62,7 +62,7 @@ function observed(api,name,extra,failAt) {
     get(obj,key) {
       mark('get:'+String(key));
       ++count;
-      return name==='read_b'||name==='is_present'?count===2:count;
+      return name==='read_b'||name==='is_present'||name==='invert'?count===2:count;
     }
   });
   try {return {value:api[name](value,...(name==='cross'?[value]:extra)),events}}
@@ -78,6 +78,7 @@ function compare(old,fresh) {
     ['read',4,{value:4}],['read_i',5,{value:5}],['read_b',2,{value:true}],
     ['cross',8,{value:15}],['is_present',1,{value:true}],['is_present_i',4,{value:true}],
     ['has',3,{value:true}],['unused',3,{value:7}],['twice',5,{value:9}],
+    ['double',4,{value:{value:8}}],['invert',2,{value:{value:false}}],['rebox',5,{value:{value:5}}],
     ['add',4,{value:6},[2]],['late',4,{value:7},[2]],
     ['add',3,{error:'Expected a Rust u32'},[-1]],
     ['late',3,{error:'Rust panic'},[0xffffffff]],
@@ -105,6 +106,18 @@ function compare(old,fresh) {
     assert.throws(()=>api.add({value:0xffffffff},1),panic);
     assert.throws(()=>api.late(null,0xffffffff),panic);
     assert.notEqual(api.some_b(true),api.some_b(true));
+    for(const [name,v] of [['double',11],['invert',false],['rebox',-1]]) {
+      const input=Object.freeze({value:v,extra:1});
+      const one=api[name](input),two=api[name](input);
+      assert.notEqual(one,input);
+      assert.notEqual(one,two);
+      assert.deepEqual(Object.keys(one),['value']);
+      assert.equal(api[name](null),null);
+    }
+    assert.throws(()=>api.double({value:0x80000000}),panic);
+    assert.deepEqual(api.double({value:0x7fffffff}),{value:0xfffffffe});
+    assert.throws(()=>api.invert({value:0}),invalid);
+    assert.throws(()=>api.rebox({value:-0}),invalid);
     assert(Object.is(api.some_u(-0,true).value,-0));
   }
   // The old helper allows an unchecked late projection. Preserve the
@@ -112,6 +125,7 @@ function compare(old,fresh) {
   const alternating=()=>{let i=0; return {get value(){return ++i===4?-1:0}}};
   assert.equal(old.read(alternating()),-1);
   assert.throws(()=>fresh.read(alternating()),invalid);
+  assert.throws(()=>fresh.double(alternating()),invalid);
   return histories;
 }
 
@@ -133,6 +147,10 @@ for(const width of ['host','wasm32']) {
   const stale=file(width+'-host.mjs');
   reject(width+'-host',after,[src,stale,owned,'--host-bindings',join(root,'counter-host-bindings.json')],
     stale,'LLBC emission failed: unused shared rename, import or host authority');
+  const forwarded=file(width+'-forwarded.mjs');
+  const optionInputOnly=save(file(width+'-plain-fresh.json'),{export_only:['double','invert','rebox']});
+  reject(width+'-fresh-unowned',after,[src,forwarded,optionInputOnly],forwarded,
+    'LLBC emission failed: unsupported shared public signature');
   const forged=load(src);
   const option=forged.translated.type_decls.find(t=>t?.item_meta.lang_item==='Option');
   assert.equal(option.kind.Enum[1].name,'Some');
@@ -165,6 +183,8 @@ for(const width of ['host','wasm32']) {
     compile(join(build,mode,'scalar-unit-emit'),['llbc',src,spec,js('unit')],js('unit'));
     matchPair(js('new'),js('again'));
     matchPair(js('new'),js('unit'));
+    compile(join(build,'package/llbc-emit-js-standalone'),[src,js('standalone'),config],js('standalone'));
+    matchPair(js('new'),js('standalone'));
     types.compare(await types.surface(js('old'),names),await types.surface(js('new'),names),
       Object.fromEntries(names.map(n=>[n,n])));
     const observations=compare(await moduleAt(js('old')),await moduleAt(js('new')));
@@ -179,7 +199,7 @@ for(const [label,bin,reason] of [
   reject(label,bin,[file('escape.llbc'),js,owned],js,'LLBC emission failed: '+reason);
 }
 types.check();
-assert.equal(output.refusals.length,16);
+assert.equal(output.refusals.length,18);
 save(file('report.json'),output);
 console.log('Scalar options',Object.keys(output.profiles).length,'profiles,',lines.length,
   'native cases per profile,',Object.values(output.profiles).reduce((a,r)=>a+r.observations,0),

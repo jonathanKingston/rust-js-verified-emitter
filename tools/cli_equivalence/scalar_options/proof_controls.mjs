@@ -1,5 +1,5 @@
-// Challenge the proof with a stale continuation and a skipped bound check.
-// Both must reach the specified theorem with a normal Lean exit status of 1.
+// Challenge continuation, bounds checks and fresh allocation.
+// Each must reach its specific theorem with a normal Lean exit status of 1.
 import assert from 'node:assert/strict';
 import {join,resolve} from 'node:path';
 import {read,root,run,save} from '../../cli_parity/checks.mjs';
@@ -13,6 +13,8 @@ for(const [name,from,to,theorem,reason,goal] of [
     'two_matches','Tactic `rfl` failed','(5, Except.ok [4, 5])'],
   ['Unchecked','if valid v then .ok v else .error bad','if valid v then .ok v else let _ := bad; .ok v',
     'late_invalid','unsolved goals','⊢ (run (guarded get valid bad) rest next).fst = next'],
+  ['Reused','(next, slot + 1, .ok (slot, w))','(next, slot, .ok (slot, w))',
+    'fresh_constructor','Application type mismatch','slot < slot'],
 ]) {
   assert.equal(model.split(from).length,2);
   const file=save(join(out,name+'.lean'),model.replace(from,to));

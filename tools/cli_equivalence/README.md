@@ -336,7 +336,10 @@ again, after the preceding argument checks and operations. A second match
 or two aliases can therefore see a new value. Each successful owned Some
 result uses a fresh wrapper.
 
-The compiler limits functions with live Option arguments to scalar operations.
+Functions with live Option arguments can use scalar operations and return
+a freshly constructed scalar Option. Each returning block must define its
+own Some or None and return that exact value. This rules out forwarding an
+input as a block argument and returning it, even on just one branch.
 An input wrapper cannot be returned, stored or passed to another function.
 There is no authority for host imports, aggregate layouts or byte-slice
 arguments in this profile. The earlier direct scalar boundary still refuses

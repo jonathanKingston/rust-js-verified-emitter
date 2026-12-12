@@ -30,6 +30,7 @@ fn main() {
         println!("5 {input}\t{}", unused(x));
         if x.is_none_or(|n| n <= u32::MAX / 2) {
             println!("6 {input}\t{}", twice(x));
+            println!("14 {input}\t{}", result(double(x)));
         }
         for y in [0, 1, 7, u32::MAX] {
             if x.is_none_or(|n| n <= u32::MAX - y) {
@@ -55,6 +56,7 @@ fn main() {
     ] {
         println!("1 {}\t{}", arg(x), read_i(x));
         println!("13 {}\t{}", arg(x), is_present_i(x));
+        println!("16 {}\t{}", arg(x), result(rebox(x)));
         if let Some(n) = x {
             println!("8 {n}\t{}", result(some(n)));
         }
@@ -62,6 +64,7 @@ fn main() {
     for x in [None, Some(true), Some(false)] {
         println!("2 {}\t{}", arg(x), read_b(x));
         println!("12 {}\t{}", arg(x), is_present(x));
+        println!("15 {}\t{}", arg(x), result(invert(x)));
         if let Some(n) = x {
             println!("9 {n}\t{}", result(some_b(n)));
         }

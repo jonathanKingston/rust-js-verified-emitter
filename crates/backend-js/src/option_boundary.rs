@@ -1,7 +1,9 @@
 //! Checked optional arguments. Text inputs used only as discriminants
 //! are captured once. Scalar bindings retain live projection semantics.
 use super::LoweringError;
-use core_ir::{BlockId, CompilationUnit, Operation, OptionPayload, Type, UInt, ValidatedFunction};
+use core_ir::{
+    BlockId, CompilationUnit, Operation, OptionPayload, Terminator, Type, UInt, ValidatedFunction,
+};
 use js_tooling::{Binary, BuildError, Expr, ModuleBuilder, Stmt, Symbol, Typeof};
 
 pub(super) fn text_input(
@@ -44,17 +46,38 @@ pub(super) fn scalar(payload: OptionPayload) -> bool {
 }
 
 fn admits_live_input(f: &ValidatedFunction) -> bool {
-    // Allow transport through block parameters, pure scalar computations,
-    // discriminant tests and payload projections. No wrapper copy, return,
-    // aggregate, store or call can let an input escape into owned storage.
+    // Block parameters can carry a live input, including around a cycle.
+    // A returned wrapper must come from a local constructor at that exit.
+    // Core checks its scalar payload, block-local uses and unique SSA ids.
+    // No copy of a wrapper, store, aggregate or call can export an input.
     let plain = |ty| matches!(ty, Type::Bool | Type::I32 | Type::UInt(UInt::U32));
     let ir = f.ir();
-    plain(ir.result)
+    let fresh = matches!(ir.result, Type::Option(p) if scalar(p));
+    (plain(ir.result) || fresh)
         && ir.blocks.iter().enumerate().all(|(i, b)| {
+            if fresh
+                && let Terminator::Return(value) = b.terminator
+                && !b.instructions.iter().any(|ins| {
+                    ins.result == value
+                        && matches!(
+                            ins.operation,
+                            Operation::OptionSome(_) | Operation::OptionNone(_)
+                        )
+                })
+            {
+                return false;
+            }
             b.parameters
                 .iter()
                 .all(|&(_, ty)| plain(ty) || matches!(ty, Type::Option(p) if scalar(p)))
                 && b.instructions.iter().all(|ins| {
+                    if matches!(
+                        ins.operation,
+                        Operation::OptionSome(_) | Operation::OptionNone(_)
+                    ) {
+                        return fresh
+                            && matches!(b.terminator, Terminator::Return(id) if id == ins.result);
+                    }
                     matches!(
                         ins.operation,
                         Operation::Literal(_)

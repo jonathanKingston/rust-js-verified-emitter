@@ -79,3 +79,22 @@ pub fn is_present_i(x: Option<i32>) -> bool {
         Some(_) => true,
     }
 }
+
+pub fn double(input: Option<u32>) -> Option<u32> {
+    match input {
+        Some(x) => Some(x + x),
+        None => None,
+    }
+}
+pub fn invert(input: Option<bool>) -> Option<bool> {
+    match input {
+        Some(x) => Some(!x),
+        None => None,
+    }
+}
+pub fn rebox(input: Option<i32>) -> Option<i32> {
+    match input {
+        Some(x) => Some(x),
+        None => None,
+    }
+}
