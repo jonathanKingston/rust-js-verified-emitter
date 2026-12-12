@@ -176,6 +176,10 @@ time (
     "$aeneas/charon" cargo "${extraction[@]}" --dest-file="$staged/counter.llbc"
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/host.llbc" \
         -- --crate-name=counter_host --crate-type=lib --edition=2024 src/host.rs
+    # Keep the exact production extractions for the later shared CLI comparison.
+    if [[ -n ${LLBC_RETIREMENT_INPUTS:-} ]]; then
+        cp "$staged/counter.llbc" "$staged/host.llbc" "$LLBC_RETIREMENT_INPUTS/"
+    fi
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/scanner.llbc" \
         -- --crate-name=scanner --crate-type=lib --edition=2024 -C overflow-checks=on src/scanner.rs
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/generics.llbc" \
