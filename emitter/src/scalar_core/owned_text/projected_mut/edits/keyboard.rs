@@ -3,6 +3,7 @@ use super::*;
 use crate::scalar_core::readonly_host_leaf::{self, Input, Output};
 
 pub(crate) struct Authority<'a> {
+    pub(crate) narrow: Option<&'a l::Declaration>,
     pub(crate) handler: &'a l::Declaration,
     pub(crate) matches: &'a l::Declaration,
     pub(crate) key: &'a l::Declaration,
@@ -17,7 +18,15 @@ pub(crate) struct Authority<'a> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Narrow {
+    pub(crate) function: l::Id,
+    pub(crate) record: l::Id,
+    pub(crate) site: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Witness {
+    pub(crate) narrow: Option<Narrow>,
     pub(crate) handler: l::Id,
     pub(crate) editing_field: usize,
     pub(crate) selector: String,
@@ -92,6 +101,12 @@ impl<'a, 'b, 'r> Checked<'a, 'b, 'r> {
         {
             return Err(SOURCE.into());
         }
+        if let Some(d) = auth.narrow
+            && (roles.iter().any(|role| role.def_id == d.def_id)
+                || !ptr::eq(declared(source, d.def_id)?, d))
+        {
+            return Err(SOURCE.into());
+        }
         let scope = Scope::new(source, auth.handler, 2)?;
         let app_ref = local_type(scope.slots, 1)?;
         let event_ref = local_type(scope.slots, 2)?;
@@ -147,11 +162,13 @@ impl<'a, 'b, 'r> Checked<'a, 'b, 'r> {
             guard_live,
             copy_guard,
             guard,
-            none_result,
+            idle_rows @ ..,
             match_end,
             guard_end,
             presence_end,
-            outer_tail @ ..,
+            event_end,
+            app_end,
+            ret,
         ] = rows(self.scope.body)?
         else {
             return Err(SOURCE.into());
@@ -194,11 +211,17 @@ impl<'a, 'b, 'r> Checked<'a, 'b, 'r> {
         self.mark(guard_live, "StorageLive", tested)?;
         self.mark(guard_end, "StorageDead", tested)?;
         let (active, idle) = bool_arms(guard, tested)?;
-        if !rows(idle)?.is_empty() {
+        let none_result = match (self.auth.narrow.is_some(), rows(idle)?, idle_rows) {
+            (true, [ret], []) | (false, [], [ret]) => ret,
+            _ => return Err(SOURCE.into()),
+        };
+        self.scope.return_unit(none_result)?;
+        for (row, id) in [(event_end, 2), (app_end, 1)] {
+            marker(row, "StorageDead", id)?;
+        }
+        if ret["kind"] != "Return" {
             return Err(SOURCE.into());
         }
-        self.scope.return_unit(none_result)?;
-        endings(outer_tail, &[2, 1], "Return")?;
         let [
             match_live,
             event_live,
@@ -244,7 +267,13 @@ impl<'a, 'b, 'r> Checked<'a, 'b, 'r> {
         }
         self.mark(match_end, "StorageDead", matched)?;
         let (matches, other) = bool_arms(trigger, matched)?;
-        self.end_temporaries(rows(other)?, &[global, label, event])?;
+        let (temps, rest) = split_at(rows(other)?, 3)?;
+        self.end_temporaries(temps, &[global, label, event])?;
+        match (self.auth.narrow.is_some(), rest) {
+            (true, [ret]) => self.scope.return_unit(ret)?,
+            (false, []) => {}
+            _ => return Err(SOURCE.into()),
+        }
         let (witness, mut places) = self.key_flow(
             matches,
             [global, label, event],
@@ -273,62 +302,31 @@ impl<'a, 'b, 'r> Checked<'a, 'b, 'r> {
     ) -> Result<(Witness, Vec<&'c Value>)> {
         let (selector_retirement, remaining) = split_at(rows(block)?, 3)?;
         self.end_temporaries(selector_retirement, &selectors)?;
-        let [
-            key_live,
-            event_live,
-            loan,
-            get_key,
-            event_end,
-            confirm,
-            comparisons @ ..,
-        ] = remaining
-        else {
-            return Err(SOURCE.into());
-        };
-        let leaf = readonly_host_leaf::check(self.source, self.auth.key, self.records)?;
-        if leaf.receiver != self.auth.event
-            || leaf.arguments != [Input::ReceiverField(0)]
-            || leaf.result != Output::OwnedString
-            || leaf.static_text_argument.is_some()
-        {
-            return Err(SOURCE.into());
-        }
-        let event = self.scope.shared(loan, &self.event_place, self.event)?;
-        let key = self.scope.call(
-            get_key,
-            self.auth.key.def_id,
-            1,
-            &[moved(event)],
-            &self.auth.key.signature["output"],
-            &[2, 1],
-        )?;
-        self.mark(key_live, "StorageLive", key)?;
-        self.mark(event_live, "StorageLive", event)?;
-        self.mark(event_end, "StorageDead", event)?;
-        fake_read(confirm, key)?;
+        let (read, comparisons) = self
+            .read_key(remaining, [matched, tested, presence])
+            .map_err(|reason| format!("key receiver: {reason}"))?;
+        let KeyRead {
+            key,
+            host,
+            narrow,
+            site,
+            mut locals,
+        } = read;
         let (first, tail) = self.compare(comparisons, key, text, self.auth.keys[0])?;
-        let [
-            compared_end,
-            release,
-            key_end,
-            matched_end,
-            tested_end,
-            presence_end,
-            ending @ ..,
-        ] = tail
-        else {
+        let [compared_end, release, key_end, after @ ..] = tail else {
             return Err(SOURCE.into());
         };
         self.mark(compared_end, "StorageDead", first.result)?;
-        for (row, place) in [
-            (key_end, key),
-            (matched_end, matched),
-            (tested_end, tested),
-            (presence_end, presence),
-        ] {
-            self.mark(row, "StorageDead", place)?;
+        self.mark(key_end, "StorageDead", key)?;
+        if narrow.is_some() {
+            if !after.is_empty() {
+                return Err(SOURCE.into());
+            }
+        } else {
+            let (dead, ending) = split_at(after, 3)?;
+            self.end_temporaries(dead, &[matched, tested, presence])?;
+            endings(ending, &[2, 1], "Return")?;
         }
-        endings(ending, &[2, 1], "Return")?;
         let enter = self.action(first.yes, &first.close, true)?;
         let escape_prefix = rows(first.no)?;
         let (closes, rest) = split_at(escape_prefix, 4)?;
@@ -370,7 +368,7 @@ impl<'a, 'b, 'r> Checked<'a, 'b, 'r> {
             })
         };
         let order = [keysites(&first, &enter)?, keysites(&second, &escape)?];
-        let mut locals = vec![event, key];
+        locals.push(key);
         locals.extend(first.locals);
         locals.extend(second.locals);
         locals.extend(enter.locals);
@@ -382,17 +380,180 @@ impl<'a, 'b, 'r> Checked<'a, 'b, 'r> {
                 selector: self.auth.selector.into(),
                 keys: self.auth.keys.map(str::to_owned),
                 matches: self.auth.matches.def_id,
-                key_host: leaf.host,
+                key_host: host,
+                narrow,
                 compare_host: self.compare_host,
                 prevent_host: self.prevent_host,
                 finish: self.auth.finish.def_id,
                 presence: 0,
                 matched: 0,
-                key: self.scope.site(get_key)?,
+                key: site,
                 order,
                 release: self.scope.site(release)?,
             },
             locals,
+        ))
+    }
+
+    // Some browsers can deliver a generic Event on the keyboard listener.
+    // On this path only a successful nominal conversion authorizes key().
+    // Later prevent_default/finish calls still borrow the original Event.
+    fn read_key<'c>(
+        &self,
+        remaining: &'c [Value],
+        guards: [&Value; 3],
+    ) -> Result<(KeyRead<'c>, &'c [Value])> {
+        let leaf = readonly_host_leaf::check(self.source, self.auth.key, self.records)?;
+        if leaf.arguments != [Input::ReceiverField(0)]
+            || leaf.result != Output::OwnedString
+            || leaf.static_text_argument.is_some()
+        {
+            return Err(SOURCE.into());
+        }
+        let (key_live, receiver, get_key, confirm, comparisons, narrow, locals) = if let Some(d) =
+            self.auth.narrow
+        {
+            let [
+                key_live,
+                option_live,
+                event_live,
+                loan,
+                cast,
+                event_end,
+                select,
+            ] = remaining
+            else {
+                return Err(SOURCE.into());
+            };
+            let conversion = readonly_host_leaf::check(self.source, d, self.records)?;
+            let Output::OptionalRecord {
+                record: nominal, ..
+            } = conversion.result
+            else {
+                return Err(SOURCE.into());
+            };
+            if conversion.receiver != self.auth.event
+                || conversion.arguments != [Input::ReceiverField(0)]
+                || conversion.static_text_argument.is_some()
+                || nominal != leaf.receiver
+                || nominal == self.auth.event
+            {
+                return Err(SOURCE.into());
+            }
+            let event = self.scope.shared(loan, &self.event_place, self.event)?;
+            let output = &d.signature["output"];
+            let ty = &output["Untagged"]["Adt"]["generics"]["types"][0];
+            if record(self.source, ty)?.def_id != nominal || &option_of(self.source, ty)? != output
+            {
+                return Err(SOURCE.into());
+            }
+            let option = self
+                .scope
+                .call(cast, d.def_id, 1, &[moved(event)], output, &[2, 1])?;
+            self.mark(option_live, "StorageLive", option)?;
+            self.mark(event_live, "StorageLive", event)?;
+            self.mark(event_end, "StorageDead", event)?;
+            let (none, some) = option_arms(select, option)?;
+            let [ret, end_option, end_key, dead @ ..] = rows(none)? else {
+                return Err(SOURCE.into());
+            };
+            self.scope.return_unit(ret)?;
+            self.mark(end_option, "StorageDead", option)?;
+            let (dead_guards, ending) = split_at(dead, 3)?;
+            self.end_temporaries(dead_guards, &guards)?;
+            endings(ending, &[2, 1], "Return")?;
+            let [
+                live,
+                binding,
+                receiver_live,
+                borrow,
+                get_key,
+                receiver_dead,
+                payload_dead,
+                confirm,
+                option_dead,
+                comparisons @ ..,
+            ] = rows(some)?
+            else {
+                return Err(SOURCE.into());
+            };
+            let (payload, rhs) = assigned(binding)?;
+            self.scope.temp(payload, ty)?;
+            if rhs != &json!({"Use":[moved(&field(option,Some(1),0,ty)),"Yes"]}) {
+                return Err(SOURCE.into());
+            }
+            let receiver = self.scope.shared(borrow, payload, ty)?;
+            for (birth, death, place) in [
+                (live, payload_dead, payload),
+                (receiver_live, receiver_dead, receiver),
+            ] {
+                self.mark(birth, "StorageLive", place)?;
+                self.mark(death, "StorageDead", place)?;
+            }
+            self.mark(option_dead, "StorageDead", option)?;
+            self.mark(end_key, "StorageDead", &get_key["kind"]["Call"]["dest"])?;
+            let narrow = Narrow {
+                function: d.def_id,
+                record: nominal,
+                site: self.scope.site(cast)?,
+            };
+            (
+                key_live,
+                receiver,
+                get_key,
+                confirm,
+                comparisons,
+                Some(narrow),
+                vec![event, option, payload, receiver],
+            )
+        } else {
+            let [
+                key_live,
+                event_live,
+                loan,
+                get_key,
+                event_end,
+                confirm,
+                comparisons @ ..,
+            ] = remaining
+            else {
+                return Err(SOURCE.into());
+            };
+            if leaf.receiver != self.auth.event {
+                return Err(SOURCE.into());
+            }
+            let event = self.scope.shared(loan, &self.event_place, self.event)?;
+            self.mark(event_live, "StorageLive", event)?;
+            self.mark(event_end, "StorageDead", event)?;
+            (
+                key_live,
+                event,
+                get_key,
+                confirm,
+                comparisons,
+                None,
+                vec![event],
+            )
+        };
+        let key = self.scope.call(
+            get_key,
+            self.auth.key.def_id,
+            1,
+            &[moved(receiver)],
+            &self.auth.key.signature["output"],
+            &[2, 1],
+        )?;
+        self.mark(key_live, "StorageLive", key)?;
+        fake_read(confirm, key)?;
+        Ok((
+            KeyRead {
+                key,
+                host: leaf.host,
+                site: self.scope.site(get_key)?,
+                narrow,
+                locals,
+            },
+            comparisons,
         ))
     }
 
@@ -572,6 +733,14 @@ impl<'a, 'b, 'r> Checked<'a, 'b, 'r> {
     fn mark(&self, row: &Value, which: &str, place: &Value) -> Result<()> {
         marker(row, which, check_local(self.scope.slots, place)?)
     }
+}
+
+struct KeyRead<'a> {
+    key: &'a Value,
+    host: l::Id,
+    site: u64,
+    narrow: Option<Narrow>,
+    locals: Vec<&'a Value>,
 }
 
 struct Compare<'a> {

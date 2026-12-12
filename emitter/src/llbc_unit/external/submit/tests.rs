@@ -558,7 +558,7 @@ pub(in crate::llbc_unit::external) fn revised_source_and_captures() {
         .unwrap();
     let plan = registration::check(&source, root, &records, &bindings).unwrap();
     let group = Registered::check(&source, &plan, &records, &approved).unwrap();
-    let unit = program(&group.submit, profile);
+    let unit = program(&group.arms.submit.checked, profile);
     let output = generated(&unit);
     assert_eq!(output, generated(&unit));
     compare(&output);

@@ -22,7 +22,8 @@ fn program(source: &l::Source, bindings: &[u8]) -> Result<String> {
         .unwrap();
     let plan = registration::check(source, root, &records, bindings)?;
     let group = Registered::check(source, &plan, &records, &approved)?;
-    let [_, closest, present, target] = group.callees();
+    let [_, closest, present, target, _]: [l::Id; 5] =
+        group.callees().collect::<Vec<_>>().try_into().unwrap();
     let mut out = lower_configured(
         source,
         &[],

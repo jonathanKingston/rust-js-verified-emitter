@@ -161,6 +161,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/LlbcCheckedWriter.lean
     lean -DwarningAsError=true --root=proof proof/CoreDetachedRecord.lean
     lean -DwarningAsError=true --root=proof proof/LlbcCheckedSelector.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcKeyboardReceiver.lean
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean bindings > "$staged/dom-bindings.json"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean js > "$staged/dom-checked.mjs"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean entry > "$staged/todo-entry.mjs"

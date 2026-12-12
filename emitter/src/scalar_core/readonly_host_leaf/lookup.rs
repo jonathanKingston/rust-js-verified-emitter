@@ -10,6 +10,7 @@ pub(crate) struct Producer {
     pub(crate) receiver: l::Id,
     pub(crate) element: l::Id,
     pub(crate) host: l::Id,
+    pub(crate) helper: l::Id,
 }
 
 pub(crate) fn producer(records: &RecordContext<'_>, id: l::Id) -> Option<Producer> {
@@ -27,6 +28,7 @@ pub(crate) fn producer(records: &RecordContext<'_>, id: l::Id) -> Option<Produce
             receiver: leaf.receiver,
             element: record,
             host: leaf.host,
+            helper: leaf.helper()?,
         });
     }
     let source = records.result_drop_source?;
@@ -310,6 +312,7 @@ pub(crate) fn method(
         receiver: owner,
         element,
         host,
+        helper: target(convert),
     })
 }
 

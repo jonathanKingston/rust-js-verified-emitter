@@ -109,3 +109,86 @@ fn revised_todo_submit_refusals() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires the revised app's checked callback bodies"]
+fn revised_todo_event_bodies() {
+    let original: Value = serde_json::from_slice(&read("LLBC_REVISED_TODO")).unwrap();
+    let bindings = read("LLBC_REVISED_TODO_HOSTS");
+    check(original.clone(), &bindings).unwrap();
+    for (handler, statement, arg) in [("change", 8, 1), ("click", 18, 0), ("begin_edit", 16, 0)] {
+        let mut input = original.clone();
+        let body = function_body(&mut input, &["todomvc", handler]);
+        let a = &mut body[statement]["kind"]["Call"]["call"]["args"][arg]["Move"]["kind"]["Local"];
+        assert!(a.as_u64().is_some_and(|id| id > 2));
+        *a = json!(2);
+        assert!(
+            check(input, &bindings).is_err(),
+            "substituted {handler} input"
+        );
+    }
+    // Match succeeded. The next call narrows the receiver. Both arms,
+    // their returns and the late key read are original LLBC positions.
+    for (row, path, bad) in [
+        (7, "/Call/call/func/Regular/kind/Fun", json!(0)),
+        (7, "/Call/call/args/0/Move/kind/Local", json!(2)),
+        (7, "/Call/on_unwind/statements/0/kind/StorageDead", json!(1)),
+        (
+            9,
+            "/Switch/data/scrutinee/Discriminant/kind/Local",
+            json!(9),
+        ),
+        (9, "/Switch/data/fallback", json!(0)),
+        (
+            9,
+            "/Switch/branches/0/statements/1/kind/StorageDead",
+            json!(9),
+        ),
+        (
+            9,
+            "/Switch/branches/0/statements/8/kind",
+            json!("UnwindResume"),
+        ),
+        (
+            9,
+            "/Switch/branches/1/statements/1/kind/Assign/1/Use/0/Move/kind/Projection/1/Field/0",
+            json!(0),
+        ),
+        (
+            9,
+            "/Switch/branches/1/statements/3/kind/Assign/1/Ref/place/kind/Local",
+            json!(2),
+        ),
+        (
+            9,
+            "/Switch/branches/1/statements/4/kind/Call/call/args/0/Move/kind/Local",
+            json!(11),
+        ),
+        (
+            9,
+            "/Switch/branches/1/statements/6/kind/StorageDead",
+            json!(10),
+        ),
+        (
+            9,
+            "/Switch/branches/1/statements/8/kind/StorageDead",
+            json!(12),
+        ),
+        (
+            9,
+            "/Switch/branches/1/statements/24/kind/Drop/place/kind/Local",
+            json!(10),
+        ),
+    ] {
+        let mut input = original.clone();
+        let keyboard = function_body(&mut input, &["todomvc", "keyboard"]);
+        let rows = &mut keyboard[7]["kind"]["Switch"]["branches"][0]["statements"][8]["kind"]["Switch"]
+            ["branches"][0]["statements"];
+        let slot = rows[row]["kind"]
+            .pointer_mut(path)
+            .unwrap_or_else(|| panic!("missing {row} {path}"));
+        assert_ne!(*slot, bad);
+        *slot = bad;
+        assert!(check(input, &bindings).is_err(), "accepted {row} {path}");
+    }
+}
