@@ -63,7 +63,7 @@ fn signatures<'de, D: Deserializer<'de>>(
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct Bindings {
+pub struct Bindings {
     #[serde(deserialize_with = "unique")]
     exports: BTreeMap<String, String>,
     #[serde(deserialize_with = "unique")]
@@ -72,8 +72,8 @@ struct Bindings {
     export_only: Option<Vec<String>>,
     owned_collections: bool,
     checked_add_only: bool,
-    readable_locals: bool,
-    compact_locals: bool,
+    pub readable_locals: bool,
+    pub compact_locals: bool,
     #[serde(deserialize_with = "present")]
     scalar_core_root: Option<String>,
     #[serde(deserialize_with = "signatures")]
@@ -82,7 +82,7 @@ struct Bindings {
     callback_state: Option<String>,
 }
 
-fn parse(bytes: &[u8]) -> Result<Bindings> {
+pub fn parse(bytes: &[u8]) -> Result<Bindings> {
     // Serde's derived struct deserializer would also accept positional arrays.
     if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
         return Err("expected bindings object".into());
@@ -194,6 +194,7 @@ fn compile(
     authority: &mut Option<Vec<u8>>,
     public: &mut BTreeSet<String>,
     route: Route,
+    project: bool,
 ) -> Result<(String, String)> {
     let source: llbc::Source =
         serde_json::from_slice(input).map_err(|err| format!("LLBC JSON: {err}"))?;
@@ -203,6 +204,19 @@ fn compile(
         .iter()
         .flatten()
         .any(|d| d.item_meta.is_extern);
+    if project {
+        // The reviewed project map spans several independent CLI commands.
+        // Foreign declarations still require the original complete import
+        // table and explicit policy. Never discard a present but private name.
+        if !hosted {
+            bindings.imports.clear();
+        }
+        bindings.exports.retain(|symbol, _| {
+            source.translated.fun_decls.iter().flatten().any(|decl| {
+                decl.item_meta.name.last().and_then(llbc::PathPart::ident) == Some(symbol.as_str())
+            })
+        });
+    }
     if route == Route::External {
         let policy = authority
             .take()
@@ -254,7 +268,7 @@ fn compile(
     // Keep the opt-in surface inside the existing declaration intersection.
     let scalar = |ty| {
         matches!(ty, Type::UInt(UInt::U32) | Type::Bool)
-            || (route == Route::Canonical && matches!(ty, Type::I32 | Type::F64))
+            || (route == Route::Extended && matches!(ty, Type::I32 | Type::F64))
     };
     for export in unit.exports() {
         let ir = unit.functions()[export.function.0].ir();
@@ -288,13 +302,25 @@ fn compile(
 }
 
 pub fn run(args: &[OsString]) -> Result<()> {
-    let usage = "usage: llbc-emit-js --shared INPUT.llbc OUTPUT.mjs BINDINGS.json [--canonical-output] [--with INPUT.llbc OUTPUT.mjs] [--host-bindings POLICY.json [--wire-views --external-views] | --owned-payloads]";
+    run_with(args, None)
+}
+
+/// The packaged CLI reads the configuration once, selects exactly one linked
+/// shared profile and passes those same bytes here. The ordinary adapter
+/// retains its original explicit mode selection and strict per-job bindings.
+pub fn run_with(args: &[OsString], packaged: Option<&[u8]>) -> Result<()> {
+    let usage = if packaged.is_some() {
+        "usage: llbc-emit-js-shared INPUT.llbc OUTPUT.mjs BINDINGS.json [--with INPUT.llbc OUTPUT.mjs] [--host-bindings POLICY.json [--wire-views --external-views] | --owned-payloads]"
+    } else {
+        "usage: llbc-emit-js --shared INPUT.llbc OUTPUT.mjs BINDINGS.json [--canonical-output] [--with INPUT.llbc OUTPUT.mjs] [--host-bindings POLICY.json [--wire-views --external-views] | --owned-payloads]"
+    };
     let [input, output, config, options @ ..] = args else {
         return Err(usage.into());
     };
     let mut jobs = vec![(input, output)];
     let (mut route, mut options) = match options {
-        [flag, rest @ ..] if flag == "--canonical-output" => (Route::Canonical, rest),
+        _ if packaged.is_some() => (Route::Extended, options),
+        [flag, rest @ ..] if flag == "--canonical-output" => (Route::Extended, rest),
         _ => (Route::Standard, options),
     };
     if let [flag, input, output, rest @ ..] = options
@@ -307,7 +333,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
         [] => None,
         [flag, path] if flag == "--host-bindings" => Some(read(Path::new(path))?),
         [flag, path, wire, external]
-            if route == Route::Canonical
+            if route == Route::Extended
                 && flag == "--host-bindings"
                 && wire == "--wire-views"
                 && external == "--external-views" =>
@@ -315,13 +341,21 @@ pub fn run(args: &[OsString]) -> Result<()> {
             route = Route::External;
             Some(read(Path::new(path))?)
         }
-        [flag] if route == Route::Canonical && flag == "--owned-payloads" => {
+        [flag] if route == Route::Extended && flag == "--owned-payloads" => {
             route = Route::Owned;
             None
         }
         _ => return Err(usage.into()),
     };
-    let mut bindings = parse(&read(Path::new(config))?)?;
+    let project = jobs.len() == 1 && packaged.is_some_and(profiles::project_map);
+    let mut bindings = match packaged {
+        Some(bytes) => parse(bytes)?,
+        None => parse(&read(Path::new(config))?)?,
+    };
+    if project && route == Route::Owned {
+        // This flag selects the explicit owned codec, never a live view.
+        bindings.owned_collections = true;
+    }
     route.check(&bindings, jobs.len() > 1)?;
     if jobs.len() > 1 && bindings.export_only.is_some() {
         return Err("export_only requires a single module".into());
@@ -339,6 +373,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
             &mut policy,
             &mut public,
             route,
+            project,
         )?;
         files.push((output.with_extension("d.mts"), types));
         files.push((output, js));

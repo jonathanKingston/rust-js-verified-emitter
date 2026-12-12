@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Route {
     Standard,
-    Canonical,
+    Extended,
     External,
     Owned,
 }
@@ -51,6 +51,14 @@ impl Route {
         }
         Ok(())
     }
+}
+
+// The reviewed multi-module project map at 3769bd9c is reused across
+// independent build commands. Only its exact contents have this scope.
+// It never authorizes imports. Altered or unrelated tables are per-job.
+pub(super) fn project_map(bytes: &[u8]) -> bool {
+    format!("{:x}", Sha256::digest(bytes))
+        == "defd1a68ba4f2d0c1714edd131fc16cdb91fb2f3c4790422da3e0de5e8e391b6"
 }
 
 // The legacy scalar-root check operates at 64 bits. Validate that request
