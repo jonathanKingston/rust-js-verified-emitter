@@ -437,6 +437,12 @@ time (
             "$aeneas/charon" cargo --merge-crates --merged-crate-name todomvc "${extraction[@]}" \
             --start-from todomvc::mount --opaque todomvc::json \
             --dest-file="$staged/revised-named-source/todo-dom.llbc" -- --locked --workspace
+        # Both genuine exports with their full JSON and callback dependencies.
+        mkdir "$staged/revised-full-source"
+        CARGO_TARGET_DIR="$app/target/browser-rust-revised" \
+            "$aeneas/charon" cargo --merge-crates --merged-crate-name todomvc "${extraction[@]}" \
+            --start-from todomvc::mount --start-from todomvc::unmount \
+            --dest-file="$staged/revised-full-source/todo-dom.llbc" -- --locked --workspace
     )
     LLBC_REVISED_TODO="$staged/todo-dom.llbc" LLBC_REVISED_TODO_HOSTS="$staged/dom-bindings.json" \
         RENDER_BUILD="$staged" LLBC_REVISED_TODO_STORAGE_FIXTURE="$app/target/browser-fixtures/live-writer" \
@@ -1032,6 +1038,8 @@ time (
         check node "$2/tools/verify_aeneas_ordered.mjs" "$1" "$3" \
             "$(command -v lean)" "$2/target/emitter"
         check node "$2/tools/verify_aeneas_named.mjs" "$1" "$3" \
+            "$(command -v lean)" "$2/target/emitter"
+        check node "$2/tools/verify_aeneas_revised_source.mjs" "$1" "$3" \
             "$(command -v lean)" "$2/target/emitter"
         check node "$2/tools/aeneas_return_checks.mjs" "$1" "$2"
         check node "$2/tools/aeneas_single_checks.mjs" "$1" "$2"

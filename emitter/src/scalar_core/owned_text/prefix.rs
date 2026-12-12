@@ -16,6 +16,8 @@ use super::{Result, adt, arguments, l, named, parameters, tag};
 use crate::scalar_core::wire_views;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+#[cfg(test)]
+mod aeneas;
 mod lower;
 mod method;
 mod owners;

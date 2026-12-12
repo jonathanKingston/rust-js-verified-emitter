@@ -40,7 +40,7 @@ export function repair(raw, original) {
   let markup = 0;
   for (const global of original.translated.global_decls) {
     const value = global?.value?.Untagged?.kind?.Str;
-    if (!value?.includes('"')) continue;
+    if (!value?.includes('"') || !value.includes('\n')) continue;
     const literal = JSON.stringify(value);
     const printed = literal.replaceAll('\\"','"');
     const lines = text.split('\n').filter(s => s.trim() === printed+')');
@@ -52,7 +52,9 @@ export function repair(raw, original) {
   }
   assert.equal(markup,2,'both original markup globals must be preserved');
   let qualifications = 0;
-  text = text.replace(/^((?: +)(?:\| none => |else )?ok \()done (?=(?:\(\)|none|candidate|o)\)$)/gm,
+  const view = text.indexOf('def view.done\n');
+  assert(view > 0);
+  text = text.slice(0,view) + text.slice(view).replace(/^((?: +)(?:\| none => |else )?ok \()done (?=(?:\(\)|none|candidate|o)\)$)/gm,
     (_,prefix) => { qualifications++; return prefix+'ControlFlow.done '; });
   assert.equal(qualifications,5,'view loop exit layout changed');
   const comparison = 'else ok (page.active = 0#u32)\n  js_dom.Element.set_checked';
