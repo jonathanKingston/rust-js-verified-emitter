@@ -60,9 +60,16 @@ Only the exact reviewed contents of the project-wide `bindings.json` at
 names on other inputs while preserving errors on present private symbols,
 partial selections and unused user-supplied mappings. No filename selects a
 scope or policy. The map cannot authorize a host. The existing checked static
-text policy and the two reviewed DOM table hashes remain mandatory. Live
-views require explicit wire and external flags. Owned payloads require
-`--owned-payloads`, including when using the project-wide table.
+text policy and the two reviewed DOM table hashes remain mandatory. External
+views require explicit wire and external flags. Use `--owned-payloads` for a
+snapshot or `--live-payloads` for checked reads of the original payload
+argument. The latter is available only on this packaged executable. Both
+require a single unhosted module and the project table or a custom binding
+with `owned_collections`. Live reads preserve observable accesses between
+validation and use. The compiler rejects a borrowed return, an unbound import,
+or a hosted module without retrying the snapshot codec. The gate runs both
+modes on the same payload source, compares the live pair to the independent
+driver's reviewed bytes and checks cross-argument writes and exceptions.
 
 ## Reproduce the comparison
 

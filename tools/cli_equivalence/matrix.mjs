@@ -6,7 +6,7 @@ import {hash,load,root,save} from '../cli_parity/checks.mjs';
 
 import {publicRequests} from './public.mjs';
 
-const usage = 'usage: llbc-emit-js-shared INPUT.llbc OUTPUT.mjs BINDINGS.json [--with INPUT.llbc OUTPUT.mjs] [--host-bindings POLICY.json [--wire-views --external-views] | --owned-payloads]';
+const usage = 'usage: llbc-emit-js-shared INPUT.llbc OUTPUT.mjs BINDINGS.json [--with INPUT.llbc OUTPUT.mjs] [--host-bindings POLICY.json [--wire-views --external-views] | --owned-payloads | --live-payloads]';
 const noTable = 'unapproved external host table';
 const badExport = 'invalid or duplicate JS export';
 const refused = {

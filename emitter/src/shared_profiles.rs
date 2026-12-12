@@ -13,6 +13,7 @@ pub(super) enum Route {
     Extended,
     External,
     Owned,
+    Live,
 }
 
 impl Route {
@@ -30,7 +31,7 @@ impl Route {
         {
             return Err("unsupported shared output profile".into());
         }
-        if matches!(self, Self::External | Self::Owned)
+        if matches!(self, Self::External | Self::Owned | Self::Live)
             && (paired
                 || !bindings.owned_collections
                 || bindings.checked_add_only

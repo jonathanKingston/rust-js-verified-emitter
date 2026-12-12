@@ -3,7 +3,8 @@ import {loopRequests, checkAeneasLoops, normalizeLoopRow} from '../aeneas_loop_c
 import {spawnSync} from 'node:child_process';
 import {copyFileSync,cpSync,mkdirSync,readdirSync,statSync} from 'node:fs';
 import {basename,dirname,join} from 'node:path';
-import {artifacts,hash,load,matchPair,moduleAt,pair,read,root,run,save,success} from '../cli_parity/checks.mjs';
+import {livePayload} from '../observable_views/live_payload.mjs';
+import {absent,artifacts,hash,load,matchPair,moduleAt,pair,read,root,run,save,success} from '../cli_parity/checks.mjs';
 import {checkOrder} from '../compact_scanner_controls.mjs';
 import {reviewed} from '../cli_parity/cases.mjs';
 import {bundle,site} from '../cli_parity/dom.mjs';
@@ -110,10 +111,33 @@ function production({inputs,files,dir,work},side) {
   return receipt;
 }
 
+function liveModule({dir,inputs,shared}) {
+  const policy = join(root,'bindings.json'), source=join(inputs,'payload_enum.llbc');
+  const emit=name=>{
+    const file=join(dir,name+'.mjs');
+    absent(pair(file));
+    assert.equal(success(run(shared,[source,file,policy,'--live-payloads'],{PATH:''}),name),'');
+    return file;
+  };
+  const js=emit('live');
+  matchPair(js,emit('live-repeat'));
+  const pin=load(join(root,'tools/observable_views/live_payload_bytes.json'));
+  assert.deepEqual(artifacts(js).map(a=>a.sha256),[pin.js,pin.types]);
+  return js;
+}
+
+async function liveCodec(context) {
+  const {before,after}=context.files.payload_enum;
+  const live=liveModule(context);
+  const {examples,summary}=livePayload(await moduleAt(before),await moduleAt(after),await moduleAt(live));
+  assert.deepEqual(summary,{pinned:11,histories:106,cuts:2225,invalid:45});
+  return {examples,summary,artifacts:artifacts(live)};
+}
+
 export async function checkPackages(context) {
   const {inputs,files,dir,strict,report,work}=context;
   const prior=load(join(strict,'report.json'));
-  const receipts={scanner:await scanner(context)};
+  const receipts={scanner:await scanner(context),livePayload:await liveCodec(context)};
   const requests = loopRequests();
   assert.equal(requests.length,400);
   const nativeLoops = spawnSync(join(work,'public/native-loops'),[],

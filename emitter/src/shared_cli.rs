@@ -230,6 +230,13 @@ fn compile(
         return unit_output::emit(unit, targets, true).map_err(|e| e.to_string());
     }
     let manifest = manifest(&source, bindings, public, false)?;
+    if route == Route::Live {
+        if hosted || !bindings.imports.is_empty() {
+            return Err("live payloads require an unhosted module".into());
+        }
+        let live = compilation::payloads::compile_live(input, manifest.as_bytes())?;
+        return Ok((live.emit()?, live.declarations()?));
+    }
     if route == Route::Owned {
         if hosted || !bindings.imports.is_empty() {
             return Err("owned payloads require an unhosted module".into());
@@ -310,7 +317,7 @@ pub fn run(args: &[OsString]) -> Result<()> {
 /// retains its original explicit mode selection and strict per-job bindings.
 pub fn run_with(args: &[OsString], packaged: Option<&[u8]>) -> Result<()> {
     let usage = if packaged.is_some() {
-        "usage: llbc-emit-js-shared INPUT.llbc OUTPUT.mjs BINDINGS.json [--with INPUT.llbc OUTPUT.mjs] [--host-bindings POLICY.json [--wire-views --external-views] | --owned-payloads]"
+        "usage: llbc-emit-js-shared INPUT.llbc OUTPUT.mjs BINDINGS.json [--with INPUT.llbc OUTPUT.mjs] [--host-bindings POLICY.json [--wire-views --external-views] | --owned-payloads | --live-payloads]"
     } else {
         "usage: llbc-emit-js --shared INPUT.llbc OUTPUT.mjs BINDINGS.json [--canonical-output] [--with INPUT.llbc OUTPUT.mjs] [--host-bindings POLICY.json [--wire-views --external-views] | --owned-payloads]"
     };
@@ -341,6 +348,10 @@ pub fn run_with(args: &[OsString], packaged: Option<&[u8]>) -> Result<()> {
             route = Route::External;
             Some(read(Path::new(path))?)
         }
+        [flag] if packaged.is_some() && flag == "--live-payloads" => {
+            route = Route::Live;
+            None
+        }
         [flag] if route == Route::Extended && flag == "--owned-payloads" => {
             route = Route::Owned;
             None
@@ -352,8 +363,8 @@ pub fn run_with(args: &[OsString], packaged: Option<&[u8]>) -> Result<()> {
         Some(bytes) => parse(bytes)?,
         None => parse(&read(Path::new(config))?)?,
     };
-    if project && route == Route::Owned {
-        // This flag selects the explicit owned codec, never a live view.
+    if project && matches!(route, Route::Owned | Route::Live) {
+        // The project table is shared. Only the explicit flag selects a codec.
         bindings.owned_collections = true;
     }
     route.check(&bindings, jobs.len() > 1)?;

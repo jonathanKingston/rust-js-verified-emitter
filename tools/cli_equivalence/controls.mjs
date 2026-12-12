@@ -3,6 +3,7 @@ import {join} from 'node:path';
 import {mkdirSync,readdirSync} from 'node:fs';
 import {absent,load,matchPair,pair,read,refusal,root,run,save,success} from '../cli_parity/checks.mjs';
 import {external} from './matrix.mjs';
+import {escapingIdentity} from '../observable_views/live_payload.mjs';
 
 export function controls({inputs,dir,strict,build,shared,files}) {
   const out=join(dir,'controls');
@@ -41,6 +42,14 @@ export function controls({inputs,dir,strict,build,shared,files}) {
   check('stale-policy',input('counter'),common,unused,['--host-bindings',policy]);
   check('missing-live',input('todo'),join(root,'todo-bindings.json'),'storage plan refuses public or returned references');
   check('missing-owned',input('result_try'),common,'scalar Core refuses generic calls');
+  const live=['--live-payloads'];
+  check('live-host',input('host'),common,'live payloads require an unhosted module',live);
+  check('live-missing-authority',input('payload_enum'),config('empty',{}),
+    'expected a single owned module without add-only or hybrid options',live);
+  check('live-invalid-import',input('payload_enum'),config('foreign',{owned_collections:true,
+    imports:load(common).imports}),'live payloads require an unhosted module',live);
+  const escape=save(join(out,'escape.llbc'),escapingIdentity(load(input('payload_enum'))));
+  check('live-escape',escape,common,'live payload function 29: live payload identity cannot escape',live);
   const dom=join(inputs,'revised/dom-bindings.json');
   check('missing-dom',input('revised/todo-dom'),dom,'explicit external host authority required');
   const changed=load(dom);
