@@ -158,7 +158,9 @@ impl Lower<'_> {
                 return Ok(None);
             }
             let ty = self.records.ty(ty)?;
-            Ok(matches!(ty, c::Type::OptionalRecord(_)).then_some(ty))
+            Ok((matches!(ty, c::Type::OptionalRecord(_))
+                || self.records.owned_reader && ty == c::Type::Option(c::OptionPayload::String))
+            .then_some(ty))
         };
         let target_type = optional_record(destination.ty.get())?;
         let source_type = match operand {

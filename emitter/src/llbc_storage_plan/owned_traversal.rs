@@ -1,0 +1,116 @@
+//! The argument of a private owned-vector traversal is never itself
+//! forwarded. Account for every use of the original receiver, including
+//! unwind blocks. The length/index, text and loop-owner checkers separately
+//! certify the derived loans and every projected append before execution.
+use super::*;
+use crate::scalar_core::{RecordContext, local_place_occurrences, readonly_host_leaf};
+
+pub(super) fn check(
+    scope: &split::Scope<'_>,
+    layouts: &BTreeMap<l::Id, Vec<Shape>>,
+    decls: &BTreeMap<l::Id, &l::Declaration>,
+    decl: &l::Declaration,
+    records: &RecordContext<'_>,
+    source: &l::Source,
+) -> Result<()> {
+    let mut proof = Receiver {
+        scope,
+        layouts,
+        decls,
+        records,
+        copies: readonly_host_leaf::copy_u32(source)?,
+        uses: 0,
+        field: None,
+        reads: 0,
+    };
+    proof.walk(scope.statements, &decl.body["Structured"]["body"])?;
+    if proof.uses != local_place_occurrences(&decl.body, 1) || proof.reads != 2 {
+        return Err(
+            "owned traversal requires only scalar reads and two direct shared vector loans".into(),
+        );
+    }
+    Ok(())
+}
+
+struct Receiver<'a, 's> {
+    scope: &'a split::Scope<'s>,
+    layouts: &'a BTreeMap<l::Id, Vec<Shape>>,
+    decls: &'a BTreeMap<l::Id, &'s l::Declaration>,
+    records: &'a RecordContext<'s>,
+    copies: Value,
+    uses: usize,
+    reads: usize,
+    field: Option<usize>,
+}
+impl Receiver<'_, '_> {
+    fn walk(&mut self, rows: &[l::Statement], raw: &Value) -> Result<()> {
+        const ERR: &str = "owned traversal requires a closed readonly receiver";
+        let source = raw["statements"]
+            .as_array()
+            .filter(|original| original.len() == rows.len())
+            .ok_or(ERR)?;
+        for (row, original) in rows.iter().zip(source) {
+            let kind = &original["kind"];
+            match &row.kind {
+                l::StatementKind::Loop(body) => self.walk(&body.statements, &kind["Loop"])?,
+                l::StatementKind::Switch(branch) => {
+                    for (i, arm) in branch.branches.iter().enumerate() {
+                        self.walk(&arm.statements, &kind["Switch"]["branches"][i])?;
+                    }
+                }
+                l::StatementKind::Assign(
+                    target,
+                    l::Rvalue::Use(l::Operand::Copy(input, _), mode),
+                ) if reservation::root(input) == 1 => {
+                    let read = place(input, self.scope, self.layouts)?;
+                    if !read.dereference
+                        || read.fields.len() != 1
+                        || read.shape != Shape::U32
+                        || !matches!(target.kind, l::PlaceKind::Local(_))
+                        || mode != "Yes"
+                        || kind["Assign"][1]["Use"][0]["Copy"][1] != self.copies
+                    {
+                        return Err(ERR.into());
+                    }
+                    self.uses += 1;
+                }
+                l::StatementKind::Assign(_, l::Rvalue::Ref(borrow))
+                    if reservation::root(&borrow.place) == 1 =>
+                {
+                    let read = place(&borrow.place, self.scope, self.layouts)?;
+                    let [ordinal] = read.fields.as_slice() else {
+                        return Err(ERR.into());
+                    };
+                    if !read.dereference
+                        || !matches!(read.shape,Shape::Vector(inner) if matches!(*inner,Shape::Record(_)))
+                        || self
+                            .field
+                            .replace(*ordinal)
+                            .is_some_and(|old| old != *ordinal)
+                    {
+                        return Err(ERR.into());
+                    }
+                    crate::scalar_core::vectors::length::check_borrow(borrow, self.records)?;
+                    self.uses += 1;
+                    self.reads += 1;
+                }
+                l::StatementKind::Call(call) => {
+                    let l::Function::Regular(target) = &call.call.func;
+                    let l::FunctionKind::Fun(id) = target.kind;
+                    let decl = self.decls.get(&id).ok_or(ERR)?;
+                    if decl.item_meta.is_local
+                        && (decl.item_meta.is_extern
+                            || decl.src != "Normal"
+                            || !call.call.args.is_empty()
+                            || !matches!(signature_with(decl,self.scope.field_types)?,
+                        (params, Shape::Record(_) | Shape::U32) if params.is_empty()))
+                    {
+                        return Err(ERR.into());
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}

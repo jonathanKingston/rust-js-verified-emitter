@@ -205,7 +205,7 @@ fn raw_u32() -> Value {
     json!({"Untagged":{"Scalar":{"Integer":{"Unsigned":"U32"}}}})
 }
 
-pub(super) fn copy_u32(source: &l::Source) -> Result<Value> {
+pub(crate) fn copy_u32(source: &l::Source) -> Result<Value> {
     primitive_copy(source, raw_u32(), "u32")
 }
 

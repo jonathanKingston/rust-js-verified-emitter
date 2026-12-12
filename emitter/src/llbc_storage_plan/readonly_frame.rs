@@ -2,7 +2,7 @@
 //! The Core CFG checks values and joins. Each prepared loan must be consumed
 //! before the next checked call, branch, or back edge.
 use super::*;
-use crate::scalar_core::{cleanup_free_call, literal_panic, promoted_str};
+use crate::scalar_core::{cleanup_free_call, literal_panic, optional_drops, promoted_str};
 
 pub(super) fn check(
     scope: &split::Scope<'_>,
@@ -11,11 +11,22 @@ pub(super) fn check(
     plan: &mut FunctionPlan,
     declaration: &l::Declaration,
     panic: &literal_panic::Plan,
+    body: &l::StructuredBody,
 ) -> Result<()> {
     let bound = declaration.body["Structured"]["bound_body_regions"]
         .as_u64()
         .ok_or("readonly frame requires its original body regions")?;
+    let drops = if plan.owned_reader {
+        let records = scope
+            .field_types
+            .context
+            .ok_or("owned read requires checked host types")?;
+        optional_drops::Plan::build(body, &declaration.body, records, Some(plan))?
+    } else {
+        optional_drops::Plan::default()
+    };
     let mut frame = Frame {
+        drops,
         scope,
         layouts,
         declarations,
@@ -39,6 +50,7 @@ struct Frame<'a, 'source> {
     plan: &'a mut FunctionPlan,
     bound: u64,
     panic: &'a literal_panic::Plan,
+    drops: optional_drops::Plan,
 }
 
 fn local(place: &l::Place) -> Option<l::Id> {
@@ -62,7 +74,9 @@ impl Frame<'_, '_> {
                 let Some(records) = self.scope.field_types.context else {
                     return Err("readonly String view requires checked source intrinsics".into());
                 };
-                if !records.owned_text.validate_as_str_call(call, false)?
+                if !records
+                    .owned_text
+                    .validate_as_str_call(call, self.drops.call_has_elidable_cleanup(call))?
                     || !matches!(call.call.args.as_slice(), [l::Operand::Move(argument)]
                         if local(argument) == Some(receiver))
                 {
@@ -117,6 +131,17 @@ impl Frame<'_, '_> {
                 {
                     let receiver = local(target).ok_or("readonly String loan requires a local")?;
                     let source = place(&borrow.place, self.scope, self.layouts)?;
+                    if self.plan.owned_reader && loans.is_empty() && retired.is_empty()
+                        && matches!(borrow.kind, l::BorrowKind::Shared)
+                        && source.local != 0 && !source.dereference && source.fields.is_empty()
+                        && source.shape == Shape::String
+                    {
+                        // The view checker separately proves every use and the
+                        // end of both the loan and any reborrows.
+                        validate_unit_metadata(borrow)?;
+                        string_receiver = Some(receiver);
+                        continue;
+                    }
                     let inherited = source
                         .local
                         .checked_sub(1)
@@ -163,9 +188,18 @@ impl Frame<'_, '_> {
                         );
                     }
                 }
+                l::StatementKind::Drop { .. } if loans.is_empty() && retired.is_empty()
+                    && self.drops.is_elidable_drop(statement) => {}
                 l::StatementKind::Call(call) if loans.is_empty() && self.panic.constructor(call) => {}
                 l::StatementKind::Panic(panic) if loans.is_empty() && retired.is_empty() && self.panic.panic(panic) => {}
                 l::StatementKind::Call(call) => {
+                    if self.plan.owned_reader && !loans.is_empty()
+                        && promoted_str::shared_ref(call.dest.ty.get())
+                    {
+                        let dest = self.static_literal_call(call)?;
+                        text.insert(dest);
+                        continue;
+                    }
                     self.checked_call(call, &loans, &text)?;
                     retired.extend(loans.keys().copied());
                     loans.clear();
@@ -253,6 +287,83 @@ impl Frame<'_, '_> {
         Ok((id, origin))
     }
 
+    /// No arbitrary call may intervene while preparing a loan. An exact
+    /// zero-argument promoted literal has no effects, arguments or aliases.
+    fn static_literal_call(&self, call: &l::CallStatement) -> Result<l::Id> {
+        const ERROR: &str = "pending readonly loan requires a closed promoted literal";
+        let id = crate::scalar_core::direct_call(call, false)?;
+        let l::Function::Regular(function) = &call.call.func;
+        if serde_json::to_value(&function.generics).ok()
+            != Some(serde_json::json!({
+                "regions":[],"types":[],"const_generics":[],"trait_refs":[]
+            }))
+        {
+            return Err(ERROR.into());
+        }
+        let decl = self.declarations.get(&id).ok_or(ERROR)?;
+        let dest = local(&call.dest).ok_or(ERROR)?;
+        check_region_binders(decl, 0)?;
+        let (inputs, result) = signature_with(decl, self.scope.field_types)?;
+        let l::Body::Structured(body) =
+            serde_json::from_value(decl.body.clone()).map_err(|_| ERROR)?
+        else {
+            return Err(ERROR.into());
+        };
+        if !decl.item_meta.is_local
+            || decl.item_meta.is_extern
+            || decl.src != "Normal"
+            || !inputs.is_empty()
+            || result != Shape::Str
+            || !decl.generics.get("regions").is_some_and(Vec::is_empty)
+            || decl.signature["output"]["Untagged"]["Ref"][0] != "Static"
+            || !call.call.args.is_empty()
+            || call.call.safety != "Inherit"
+            || !matches!(
+                place(&call.dest, self.scope, self.layouts)?.shape,
+                Shape::Str
+            )
+            || dest == 0
+            || body.locals.arg_count != 0
+            || body.locals.locals.len() != 1
+        {
+            return Err(ERROR.into());
+        }
+        let [
+            l::Statement {
+                kind: l::StatementKind::StorageLive(0),
+            },
+            l::Statement {
+                kind: l::StatementKind::Assign(out, l::Rvalue::Ref(borrow)),
+            },
+            l::Statement {
+                kind: l::StatementKind::Return,
+            },
+        ] = body.body.statements.as_slice()
+        else {
+            return Err(ERROR.into());
+        };
+        let raw = &decl.body["Structured"];
+        let returned = &raw["locals"]["locals"][0];
+        let body_type = &returned["ty"]["Untagged"]["Ref"];
+        let form = &decl.signature["output"]["Untagged"]["Ref"];
+        if returned["index"] != 0
+            || body_type[1] != form[1]
+            || body_type[2] != "Shared"
+            || body_type[0]["Body"].as_u64().is_none_or(|r| {
+                raw["bound_body_regions"].as_u64().is_none_or(|n| r >= n)
+                    || body_type[0] != serde_json::json!({"Body":r})
+            })
+            || raw["body"]["statements"][1]["kind"]["Assign"][0]["ty"] != returned["ty"]
+            || raw["body"]["statements"][1]["kind"]["Assign"][1]["Ref"]["place"]["ty"] != form[1]
+            || local(out) != Some(0)
+            || !promoted_str::shared_ref(out.ty.get())
+        {
+            return Err(ERROR.into());
+        }
+        promoted_str::literal(borrow, self.scope.field_types.context.ok_or(ERROR)?)?;
+        Ok(dest)
+    }
+
     fn checked_call(
         &mut self,
         call: &l::CallStatement,
@@ -291,7 +402,9 @@ impl Frame<'_, '_> {
             return Err("readonly frame call has an unsupported signature or region".into());
         }
         empty_except_regions(&target.generics)?;
-        cleanup_free_call(call)?;
+        if !self.drops.call_has_elidable_cleanup(call) {
+            cleanup_free_call(call)?;
+        }
         let host = self
             .scope
             .field_types
@@ -355,7 +468,13 @@ impl Frame<'_, '_> {
                         .into(),
                 );
             }
-            self.plan.callees.insert(id);
+            if self.plan.owned_reader && loans.is_empty() {
+                // No storage capability crosses this edge. Ordinary dependency
+                // discovery checks the value callee and its complete body.
+                self.plan.value_calls.insert(id);
+            } else {
+                self.plan.callees.insert(id);
+            }
         }
         Ok(())
     }

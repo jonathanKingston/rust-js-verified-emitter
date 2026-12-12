@@ -146,7 +146,7 @@ impl<'body> Plan<'body> {
         records: &RecordContext<'_>,
     ) -> Result<core_ir::Type> {
         let owned = records.ty(referent)?;
-        if self.wire_locals.contains(&id) {
+        if self.wire_locals.contains(&id) && records.owned_traversal.is_none() {
             let Some(wire @ core_ir::Type::WireVector(_)) =
                 crate::scalar_core::wire_field_type(owned)
             else {
@@ -253,7 +253,7 @@ impl<'body> Plan<'body> {
                         {
                             return Err("Vec::len region out of scope".into());
                         }
-                        if wire_field(&b.place, records, count)? {
+                        if observed_field(&b.place, records, count)? {
                             if !matches!(call.dest.kind, l::PlaceKind::Local(_)) {
                                 return Err("wire Vec::len requires a local result".into());
                             }
@@ -298,6 +298,24 @@ impl<'body> Plan<'body> {
 }
 // A wire vector loan can only be captured from a field of one live shared
 // host-record loan. Wire owner/loan lifetime is checked by wire_lifetime.
+pub(super) fn observed_field(
+    place: &l::Place,
+    records: &RecordContext<'_>,
+    count: u64,
+) -> Result<bool> {
+    if let Some(id) = records.owned_traversal {
+        return Ok(
+            matches!(&place.kind,l::PlaceKind::Projection(base,l::Projection::Field(None,_))
+            if matches!(base.ty.get(),l::Type::Adt(adt) if adt.id==id)
+                && matches!(&base.kind,l::PlaceKind::Projection(arg,l::Projection::Deref)
+                    if matches!(arg.kind,l::PlaceKind::Local(1)) && matches!(arg.ty.get(),
+                    l::Type::Ref(region,ty,l::Mutability::Shared) if super::super::wire_views::body_region(region,count)
+                        && super::super::wire_views::same_record(ty.get(),base.ty.get())))),
+        );
+    }
+    wire_field(place, records, count)
+}
+
 pub(crate) fn wire_field(
     place: &l::Place,
     records: &RecordContext<'_>,

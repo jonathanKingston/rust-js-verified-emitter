@@ -225,7 +225,8 @@ impl Plan {
         {
             let body_json = &raw["Structured"];
             let bound = body_json["bound_body_regions"].as_u64().unwrap_or(0);
-            let witness = Witness::for_body(body, records, bound);
+            let mut witness = Witness::for_body(body, records, bound);
+            witness.owned_reader = storage.is_some_and(|plan| plan.owned_reader);
             plan.walk(
                 &body.body,
                 &body_json["body"],
@@ -308,7 +309,7 @@ impl Plan {
         self.calls.contains(&ptr::from_ref(call))
     }
 
-    pub(super) fn is_elidable_drop(&self, statement: &l::Statement) -> bool {
+    pub(crate) fn is_elidable_drop(&self, statement: &l::Statement) -> bool {
         self.drops.contains(&ptr::from_ref(statement))
     }
 
@@ -355,6 +356,7 @@ impl Plan {
                         empty.remove(&id);
                     }
                     let mut join = matched.is_some();
+                    let mut preserved = empty.clone();
                     for (arm, branch) in switch.branches.iter().enumerate() {
                         let mut input = empty.clone();
                         let mut skip = 0;
@@ -374,11 +376,15 @@ impl Plan {
                             skip,
                             None,
                         )?;
+                        preserved.retain(|id, ty| after.get(id) == Some(ty));
                         if let Some((_, _, local, adt)) = matched {
                             join &= after.get(&local).is_some_and(|value| *value == adt);
                         }
                     }
                     empty.clear();
+                    if witness.owned_reader && !switch.branches.is_empty() {
+                        empty = preserved;
+                    }
                     if join && let Some((_, _, local, adt)) = matched {
                         empty.insert(local, adt);
                     }
@@ -488,6 +494,7 @@ pub(super) fn check_moved_vector_unwind(
     let block: l::Block = serde_json::from_value(cleanup.clone())
         .map_err(|_| "conditional Vec drop requires an exact unwind resume")?;
     let witness = Witness {
+        owned_reader: false,
         records,
         bound: raw["Structured"]["bound_body_regions"]
             .as_u64()
@@ -541,6 +548,7 @@ struct Witness<'a, 'source> {
     bound: u64,
     locals: BTreeMap<l::Id, &'a l::Type>,
     borrowed: BTreeSet<l::Id>,
+    owned_reader: bool,
 }
 
 pub(super) fn check_result_only_unwind(
@@ -577,6 +585,7 @@ impl<'scope, 'source> Witness<'scope, 'source> {
                 .map(|local| (local.index, local.ty.get()))
                 .collect(),
             borrowed: borrowed_locals(&body.body),
+            owned_reader: false,
         }
     }
 
@@ -683,7 +692,15 @@ impl<'scope, 'source> Witness<'scope, 'source> {
         };
         (*id != dest
             && (!self.borrowed.contains(id) || retired_owner == Some(*id))
-            && self.records.option_drops.products.contains_key(&adt.id)
+            && (self.records.option_drops.products.contains_key(&adt.id)
+                || self.owned_reader
+                    && self.records.is_optional(adt)
+                    && self
+                        .records
+                        .optional_payload(adt)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|inner| self.records.owned_text.is_string(inner.get())))
             && expected.is_none_or(|ty| ty == adt)
             && self.local_type(*id, adt)
             && local_place_occurrences(original, *id) == 1)
@@ -720,6 +737,32 @@ impl<'scope, 'source> Witness<'scope, 'source> {
             }
             self.check_result_drop(adt, glue, kind)?;
             return Ok(Some(*id));
+        }
+        if let (l::PlaceKind::Local(id), l::Type::Adt(adt)) = (&place.kind, place.ty.get())
+            && self.owned_reader
+            && *id != 0
+            && self.local_type(*id, adt)
+            && let Some(source) = self.records.result_drop_source
+        {
+            let destructor = if self.records.owned_text.is_string(place.ty.get()) {
+                Some(self.records.owned_text.standard_destructor(source)?)
+            } else if self.records.option_drops.has_product_metadata(adt.id) {
+                super::wire_drop::Releases::check_closed_product(source, self.records, adt)?;
+                Some(self.records.option_drops.product(adt.id)?)
+            } else {
+                None
+            };
+            if let Some(destructor) = destructor {
+                super::wire_drop::check_pointer(
+                    glue,
+                    kind,
+                    "Conditional",
+                    destructor,
+                    json!([]),
+                    self.bound,
+                )?;
+                return Ok(Some(*id));
+            }
         }
         if let (l::PlaceKind::Local(id), l::Type::Adt(adt)) = (&place.kind, place.ty.get())
             && self.records.is_wire(place.ty.get())

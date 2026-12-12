@@ -92,6 +92,7 @@ fn check_source(input: &Value, bindings: &[u8], symbol: &str) -> Result<()> {
         &mut plan,
         declaration,
         &panic,
+        &body,
     )
 }
 

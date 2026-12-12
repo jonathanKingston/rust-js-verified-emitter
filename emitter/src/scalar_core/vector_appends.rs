@@ -56,9 +56,12 @@ impl<'body> Sites<'body> {
                 return Err("planned Vec activation inventory mismatch".into());
             }
         }
-        if records.wire_scope {
+        if records.wire_scope || records.owned_traversal.is_some() {
             let cleanup = wire_drop::Cleanup::build(structured, raw, records)?;
             sites.bind_wire(body, &cleanup, plan)?;
+            if records.owned_traversal.is_some() && sites.wire.len() != 1 {
+                return Err("owned traversal requires one witnessed accumulator append".into());
+            }
         }
         Ok(sites)
     }
@@ -182,8 +185,9 @@ impl Lower<'_> {
             return Err("planned Vec activation element type mismatch".into());
         }
         let operation = if wire {
-            // The wire length can change. Preserve the capacity failure at
-            // the original activation without assuming a static loop bound.
+            // Preserve the capacity failure at the original activation.
+            // Neither an owned traversal nor a changing host array grants
+            // an unchecked append at the representational limit.
             c::Operation::VectorAppendWithCapacityTrap {
                 vector,
                 value: item,

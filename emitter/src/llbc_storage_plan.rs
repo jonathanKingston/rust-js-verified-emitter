@@ -11,6 +11,7 @@ use crate::{
 mod conditional;
 mod fresh_arm;
 mod hosted_text_suffix;
+mod owned_traversal;
 mod owner_liveness;
 mod readonly_flow;
 mod readonly_frame;
@@ -102,6 +103,8 @@ pub struct FunctionPlan {
     fresh_host_records: Vec<fresh_host_records::Witness>,
     record_value_result: bool,
     pub(crate) readonly_frame: bool,
+    pub(crate) owned_reader: bool,
+    pub(crate) owned_traversal: Option<l::Id>,
     pub(crate) readonly_field_owner: Option<StableOwner>,
     erased_panic_locals: BTreeSet<l::Id>,
     readonly_loops: BTreeSet<usize>,
@@ -142,6 +145,8 @@ impl FunctionPlan {
             fresh_host_records: vec![],
             record_value_result: false,
             readonly_frame: false,
+            owned_reader: false,
+            owned_traversal: None,
             readonly_field_owner: None,
             erased_panic_locals: BTreeSet::new(),
             readonly_loops: BTreeSet::new(),
@@ -547,6 +552,35 @@ pub fn analyze(source: &l::Source, roots: &[l::Id]) -> Result<StoragePlan> {
         FieldTypes::default(),
     )
 }
+/// Select a closed frame only for a source that calls an authenticated
+/// lookup. The full frame still checks all loans, calls and releases.
+pub(crate) fn has_checked_lookup(
+    body: &l::StructuredBody,
+    records: &crate::scalar_core::RecordContext<'_>,
+) -> bool {
+    fn contains_lookup(block: &l::Block, records: &crate::scalar_core::RecordContext<'_>) -> bool {
+        block
+            .statements
+            .iter()
+            .any(|statement| match &statement.kind {
+                l::StatementKind::Call(call) => {
+                    let l::Function::Regular(target) = &call.call.func;
+                    let l::FunctionKind::Fun(id) = target.kind;
+                    records.readonly_host_leaves.get(&id).is_some_and(|leaf| {
+                        leaf.result == crate::scalar_core::readonly_host_leaf::Output::CheckedResult
+                            && leaf.arguments.len() == 2
+                    })
+                }
+                l::StatementKind::Switch(choice) => choice
+                    .branches
+                    .iter()
+                    .any(|branch| contains_lookup(branch, records)),
+                _ => false,
+            })
+    }
+    body.locals.arg_count == 0 && contains_lookup(&body.body, records)
+}
+
 fn analyze_impl(
     source: &l::Source,
     roots: &[l::Id],
@@ -583,6 +617,7 @@ fn analyze_impl(
     let mut queue = roots.to_vec();
     let mut plans = vec![];
     let mut visited = BTreeSet::new();
+    let mut reader_calls = BTreeSet::new();
     let mut readonly_frames: BTreeSet<_> = field_types
         .context
         .into_iter()
@@ -657,6 +692,14 @@ fn analyze_impl(
             && crate::scalar_core::optional_records::observer::check(&body, &d.body, records)?
                 .is_some()
         {
+            readonly_frames.insert(id);
+        }
+        let owned_reader = parameters.is_empty()
+            && matches!(result, Shape::Record(_))
+            && field_types
+                .context
+                .is_some_and(|records| has_checked_lookup(&body, records));
+        if owned_reader {
             readonly_frames.insert(id);
         }
         let start = mixed.get(&id).copied();
@@ -753,6 +796,7 @@ fn analyze_impl(
             }
         }
         let mut plan = FunctionPlan::empty(id, parameters, result);
+        plan.owned_reader = owned_reader;
         plan.hosted_text_suffix = hosted_text;
         plan.erased_panic_locals = erased_panic_locals;
         if let Some(context) = field_types.context {
@@ -782,8 +826,48 @@ fn analyze_impl(
             plans.push(plan);
             continue;
         }
+        if (reader_calls.contains(&id) || checked_private)
+            && !public_root
+            && scope.offset == 0
+            && d.src == "Normal"
+            && let [
+                Shape::Reference {
+                    record,
+                    access: Access::Shared,
+                    ..
+                },
+            ] = plan.parameters.as_slice()
+            && matches!(plan.result, Shape::Record(_))
+            && let Some(records) = field_types.context
+            && !records.wire_records.contains(record)
+            && locals.values().any(|s| {
+                matches!(
+                    s,
+                    Shape::VectorReference {
+                        access: Access::Shared,
+                        ..
+                    }
+                )
+            })
+            && locals.values().any(|s| {
+                matches!(
+                    s,
+                    Shape::VectorReference {
+                        access: Access::Writable,
+                        ..
+                    }
+                )
+            })
+        {
+            owned_traversal::check(&scope, &layouts, &decls, d, records, source)?;
+            plan.owned_traversal = Some(*record);
+            plan.record_value_result = true;
+            plan.readonly_frame = true;
+            plans.push(plan);
+            continue;
+        }
         if readonly_frames.contains(&id) {
-            if public_root
+            if (public_root && !owned_reader)
                 || scope.offset != 0
                 || plan.parameters.iter().any(|shape| {
                     matches!(
@@ -798,11 +882,14 @@ fn analyze_impl(
             {
                 return Err("readonly frame requires a closed private signature".into());
             }
-            readonly_frame::check(&scope, &layouts, &decls, &mut plan, d, &frame_panic)
+            readonly_frame::check(&scope, &layouts, &decls, &mut plan, d, &frame_panic, &body)
                 .map_err(|failure| format!("{failure} in readonly declaration {id}"))?;
             plan.readonly_frame = true;
             if matches!(plan.result, Shape::Record(_)) {
                 plan.record_value_result = true;
+            }
+            if owned_reader {
+                reader_calls.extend(plan.callees.iter().copied());
             }
             readonly_frames.extend(plan.callees.iter().copied());
         } else if body
@@ -2147,6 +2234,7 @@ pub(crate) fn check_optional_observer_for_test(
         &mut plan,
         declaration,
         &Default::default(),
+        &body,
     )?;
     plan.readonly_frame = true;
     Ok(plan)

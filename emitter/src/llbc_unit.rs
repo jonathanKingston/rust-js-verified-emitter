@@ -4,6 +4,8 @@ pub(crate) mod aeneas_restore;
 mod external;
 #[cfg(test)]
 mod revised_todo_leaves_fixture;
+#[cfg(test)]
+mod revised_todo_read_fixture;
 pub(crate) use external::{
     ChangeSetAllSite, LiveClickSite, append_change, append_double_click, append_finish_keyboard,
     append_submit, check_change_set_all_site, check_click_site,
@@ -214,6 +216,21 @@ fn source_records<'source>(
             .collect();
     }
     Ok(records)
+}
+
+fn select_storage_scope(
+    records: &mut RecordContext<'_>,
+    id: l::Id,
+    wire_users: &BTreeSet<l::Id>,
+) -> Result<()> {
+    let plan = records.storage_plans.get(&id);
+    records.wire_scope = wire_users.contains(&id);
+    records.owned_traversal = plan.and_then(|p| p.owned_traversal);
+    records.owned_reader = plan.is_some_and(|p| p.owned_reader);
+    if records.wire_scope && (records.owned_traversal.is_some() || records.owned_reader) {
+        return Err("private traversal refuses host wire storage".into());
+    }
+    Ok(())
 }
 
 fn lower_configured<'source>(
@@ -436,6 +453,7 @@ fn lower_configured<'source>(
                 if adt.builtin.is_none() && local_records.contains(&adt.id)))
     };
     let mut storage_roots = Vec::new();
+    let mut checked_lookup = false;
     let mut mixed = BTreeMap::new();
     for &id in &order {
         if external.contains_key(&id) || events.contains_key(&id) {
@@ -464,11 +482,13 @@ fn lower_configured<'source>(
             };
             mixed.insert(id, offset);
         }
+        checked_lookup |= wire && crate::llbc_storage_plan::has_checked_lookup(&body, &records);
         storage_roots.push(id);
     }
     if !storage_roots.is_empty() {
         let planner_roots = if wire { &storage_roots } else { &order };
-        let plan = if private_dependencies.is_empty()
+        let plan = if !checked_lookup
+            && private_dependencies.is_empty()
             && mixed.is_empty()
             && records.private_field_observations.is_empty()
             && records.private_vec_observations.is_empty()
@@ -517,6 +537,17 @@ fn lower_configured<'source>(
                     "private Vec observation requires its checked readonly consumer plan".into(),
                 );
             }
+        }
+        if records
+            .storage_plans
+            .values()
+            .any(|plan| plan.owned_traversal.is_some())
+            && records.wire_records.is_empty()
+        {
+            // Reuse generated product destructor witnesses, without authorizing
+            // any browser projections or treating owned values as host data.
+            records.wire_releases =
+                crate::scalar_core::wire_drop::Releases::identify(source, &records);
         }
         let unwind_records = records
             .storage_plans
@@ -610,7 +641,7 @@ fn lower_configured<'source>(
         if calls_wire_producer(&body.body, &wire_producers) {
             wire_users.insert(declaration.def_id);
         }
-        records.wire_scope = wire_users.contains(&declaration.def_id);
+        select_storage_scope(&mut records, declaration.def_id, &wire_users)?;
         if !records.fresh_host_records.contains_key(&declaration.def_id) {
             let sites =
                 fresh_record::sites::discover(source, declaration, &owned_consumers, &records)?;
@@ -806,7 +837,7 @@ fn lower_configured<'source>(
     }
     let mut pending = vec![];
     for id in &order {
-        records.wire_scope = wire_users.contains(id);
+        select_storage_scope(&mut records, *id, &wire_users)?;
         let declaration = declarations[id];
         let signature: l::Signature =
             serde_json::from_value(declaration.signature.clone()).map_err(|e| e.to_string())?;
@@ -916,6 +947,8 @@ fn lower_configured<'source>(
         }
     }
     for id in &used_hosts {
+        records.owned_reader = false;
+        records.owned_traversal = None;
         records.wire_scope = wire_producers.contains(id);
         let signature: l::Signature = serde_json::from_value(declarations[id].signature.clone())
             .map_err(|error| error.to_string())?;
@@ -927,6 +960,8 @@ fn lower_configured<'source>(
             collect_type(ty, &types, &mut records, &mut pending)?;
         }
     }
+    records.owned_reader = false;
+    records.owned_traversal = None;
     records.wire_scope = false;
     let mut index = 0;
     while index < pending.len() {
@@ -1028,7 +1063,7 @@ fn lower_configured<'source>(
     let calls = order
         .iter()
         .map(|id| {
-            records.wire_scope = wire_users.contains(id);
+            select_storage_scope(&mut records, *id, &wire_users)?;
             if let Some(event) = events.get(id) {
                 return Ok((
                     *id,
@@ -1069,6 +1104,8 @@ fn lower_configured<'source>(
     let mut capabilities = vec![];
     let mut targets = HostTargets::default();
     for id in used_hosts {
+        records.owned_reader = false;
+        records.owned_traversal = None;
         records.wire_scope = wire_producers.contains(&id);
         let witness = hosts[&id];
         let source: l::Signature = serde_json::from_value(declarations[&id].signature.clone())
@@ -1111,6 +1148,8 @@ fn lower_configured<'source>(
             continue;
         };
         records.wire_scope = wire_users.contains(id);
+        records.owned_reader = false;
+        records.owned_traversal = None;
         if !plan.readonly_frame
             || plan.callees.iter().any(|target| {
                 !records
@@ -1150,7 +1189,7 @@ fn lower_configured<'source>(
     let functions = order
         .iter()
         .map(|id| {
-            records.wire_scope = wire_users.contains(id);
+            select_storage_scope(&mut records, *id, &wire_users)?;
             if events.contains_key(id) {
                 // The closed, witnessed handlers receive indices after the
                 // ordinary source functions have been assigned theirs.
@@ -1181,6 +1220,8 @@ fn lower_configured<'source>(
             lower_raw(declarations[id], &calls, &records)
         })
         .collect::<Result<Vec<_>>>()?;
+    records.owned_reader = false;
+    records.owned_traversal = None;
     let mut lowered = LoweredLlbc {
         functions,
         records,

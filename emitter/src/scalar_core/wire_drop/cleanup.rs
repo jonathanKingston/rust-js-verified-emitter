@@ -46,7 +46,7 @@ impl Cleanup {
         records: &RecordContext<'_>,
     ) -> Result<Self> {
         let mut plan = Self::default();
-        if !records.wire_scope {
+        if !records.wire_scope && records.owned_traversal.is_none() {
             return Ok(plan);
         }
         let locals: BTreeMap<_, _> = body

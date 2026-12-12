@@ -92,6 +92,9 @@ pub(crate) struct RecordContext<'source> {
     pub result_drop_source: Option<&'source l::Source>,
     pub option_drops: optional_drops::Intrinsics,
     pub wire_scope: bool,
+    /// Private shared parameter for the current owned traversal only.
+    pub owned_traversal: Option<l::Id>,
+    pub owned_reader: bool,
     pub wire_records: BTreeSet<l::Id>,
     pub wire_releases: wire_drop::Releases,
     pub storage_releases: wire_drop::Releases,
@@ -496,7 +499,11 @@ pub(crate) fn lower_raw(
                         .ids
                         .get(&element)
                         .ok_or("unknown checked wire element layout")?;
-                    c::Type::WireRecord(record)
+                    if records.owned_traversal.is_some() {
+                        c::Type::Record(record)
+                    } else {
+                        c::Type::WireRecord(record)
+                    }
                 } else {
                     records.ty(local.ty.get())?
                 },
@@ -504,6 +511,13 @@ pub(crate) fn lower_raw(
             .is_some()
         {
             return Err("duplicate LLBC local".into());
+        }
+    }
+    if records.owned_traversal.is_some() {
+        for (&id, ty) in &locals {
+            if matches!(ty, c::Type::RecordRef { .. }) && id != 1 {
+                return Err("owned traversal cannot introduce another record reference".into());
+            }
         }
     }
     let inputs = parameter_types(&signature, storage_plan, records)?;
@@ -831,7 +845,11 @@ impl Lower<'_> {
         )? {
             return self.host_call(call, target, env, out);
         }
-        if self.vector_loans.private.index(call) {
+        if self.vector_loans.private.index(call)
+            || self.records.owned_traversal.is_some()
+                && matches!(call.dest.kind,
+                l::PlaceKind::Local(id) if self.vector_loans.index.element_type(id).is_some())
+        {
             // The intrinsic identity and instantiation check is common to both
             // lanes. The body witness establishes this receiver's private scope.
             if !self.records.vectors.validate_wire_index(call)? {
@@ -2183,7 +2201,8 @@ impl Lower<'_> {
                             && !matches!(place.kind, l::PlaceKind::Local(id)
                                 if self.text_views.loans.contains(&id)
                                     || self.fresh_records.marker(id)
-                                    || self.vector_loans.private.vector_loans.contains(&id))
+                                    || self.vector_loans.private.vector_loans.contains(&id)
+                                    || self.records.owned_traversal.is_some() && self.vector_loans.locals.contains(&id))
                             && matches!(self.records.ty(place.ty.get())?, c::Type::RecordRef { .. })
                         {
                             let l::PlaceKind::Local(id) = place.kind else {

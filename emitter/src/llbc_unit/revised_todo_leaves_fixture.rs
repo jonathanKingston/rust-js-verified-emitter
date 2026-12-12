@@ -11,7 +11,7 @@ use std::{fmt::Write as _, fs, process::Command};
 const COUNT: Type = Type::UInt(c::UInt::U32);
 const SELECTOR: &str = "#élément-📝";
 
-fn read(name: &str) -> Vec<u8> {
+pub(super) fn read(name: &str) -> Vec<u8> {
     fs::read(std::env::var_os(name).unwrap()).unwrap()
 }
 
@@ -37,7 +37,7 @@ fn lower(
     Ok((program, capabilities, targets, profile))
 }
 
-fn function_body<'a>(document: &'a mut Json, path: &[&str]) -> &'a mut Vec<Json> {
+pub(super) fn function_body<'a>(document: &'a mut Json, path: &[&str]) -> &'a mut Vec<Json> {
     document["translated"]["fun_decls"]
         .as_array_mut()
         .unwrap()
@@ -55,7 +55,7 @@ fn function_body<'a>(document: &'a mut Json, path: &[&str]) -> &'a mut Vec<Json>
         .unwrap()
 }
 
-fn inst(id: usize, operation: Operation) -> Instruction {
+pub(super) fn inst(id: usize, operation: Operation) -> Instruction {
     Instruction {
         result: ValueId(id),
         operation,
@@ -183,7 +183,7 @@ fn close(
     (unit, targets)
 }
 
-fn data_url(source: &str) -> String {
+pub(super) fn data_url(source: &str) -> String {
     let mut url = "data:text/javascript,".to_owned();
     for byte in source.bytes() {
         write!(&mut url, "%{byte:02X}").unwrap();
