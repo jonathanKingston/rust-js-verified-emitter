@@ -380,11 +380,6 @@ impl Plan {
         };
         let mut plan = Self::default();
         witness.walk(&body.body, witness.original, &mut plan)?;
-        if !plan.0.is_empty() && super::cfg::contains_loop(&body.body) {
-            return Err(
-                "literal panic in loop-bearing LLBC functions is outside this subset".into(),
-            );
-        }
         Ok(plan)
     }
 

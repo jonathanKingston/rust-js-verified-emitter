@@ -824,6 +824,8 @@ def verify_all(args):
     run(["bash", "tools/build.sh", args.aeneas_dir.resolve()], env=build_env)
     print("Lean checked scalar emission, LLBC checked addition, scalar branching, Rust model proofs, "
           "the counter JavaScript translation certificate, and the DOM boundary model.", flush=True)
+    run(["node", "tools/verify_llbc_loop_panic.mjs", ROOT / "target/emitter/debug",
+         ROOT / "target", ROOT / "node_modules/typescript/bin/tsc", retirement])
     run(["node", "tools/verify_core_arrays.mjs"])
     run(["node", "tools/scalars.mjs"])
     run(["node", "tools/verify_core_storage.mjs"])

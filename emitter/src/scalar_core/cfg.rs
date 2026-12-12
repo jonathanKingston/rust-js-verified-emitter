@@ -10,6 +10,7 @@ use std::{
 enum End<'a> {
     Missing,
     Return,
+    ExplicitPanic,
     Jump(usize),
     Switch(&'a l::Switch, Vec<usize>),
     MatchOptional {
@@ -69,6 +70,7 @@ impl<'a> Graph<'a> {
                     | l::StatementKind::Break(_)
                     | l::StatementKind::Continue(_)
                     | l::StatementKind::Return
+                    | l::StatementKind::Panic(_)
             )
         });
         let Some(position) = control else {
@@ -77,6 +79,14 @@ impl<'a> Graph<'a> {
         let actions = statements[..position].iter().collect();
         let end = match &statements[position].kind {
             l::StatementKind::Return => End::Return,
+            l::StatementKind::Panic(site) => {
+                // The adjacent literal constructor and its two single-use
+                // temporaries cannot reach a continuation or a back edge.
+                if !lower.records.literal_panic.panic(site) || position + 1 != statements.len() {
+                    return Err("loop panic requires a witnessed terminal literal".into());
+                }
+                End::ExplicitPanic
+            }
             l::StatementKind::Break(level) | l::StatementKind::Continue(level) => {
                 let &(header, exit) = loops
                     .iter()
@@ -165,7 +175,7 @@ fn targets(end: &End<'_>) -> Vec<(usize, EdgeTransfer)> {
             transfer,
             ..
         } => vec![(*none, EdgeTransfer::default()), (*some, *transfer)],
-        _ => vec![],
+        End::Missing | End::Return | End::ExplicitPanic => vec![],
     }
 }
 pub(super) fn contains_loop(block: &l::Block) -> bool {
@@ -438,6 +448,7 @@ pub(super) fn lower(
         };
         let terminator = match &node.end {
             End::Missing => return Err("scalar Core path has no return".into()),
+            End::ExplicitPanic => c::Terminator::Trap(c::Trap::Explicit),
             End::Return => {
                 c::Terminator::Return(env.get(&0).ok_or("uninitialized return local")?.0)
             }

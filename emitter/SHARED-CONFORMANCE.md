@@ -41,6 +41,15 @@ of the ordinary root count.
   Option values. A separate sentinel consumer distinguishes zero from absence.
   The [arithmetic models](../proof/LlbcMethods.lean) do not verify the printer
   or the identity of Charon's standard library declarations.
+* [Loop panic checks](../tools/verify_llbc_loop_panic.mjs) reuse all eleven
+  Rust loop roots. They pin production bindings, modules, declarations and
+  runtime from `3769bd9c`. Charon can place a witnessed literal panic inside
+  the loop or at its break destination. Both edges must be terminal and have
+  silent cleanup. A separate [delayed panic](../tools/verify_llbc_literal_panic.mjs)
+  distinguishes overflow from an explicit trap inside Core. The [loop
+  model](../proof/LlbcLiteralPanic.lean) preserves bounded observations given
+  identical continuing edges. It assumes the witness checker and CFG builder
+  identify those edges correctly.
 * [Private record branches](../tools/verify_shared_branching.mjs) exercise
   the effectful match subject, returning and panicking arms, and short-circuit
   calls. The [join model](../proof/PrivateScalarExits.lean) intersects only
