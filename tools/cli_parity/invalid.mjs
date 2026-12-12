@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import {absent, load, pair, read, refusal, run, save} from './checks.mjs';
 import {roots, usage} from './cases.mjs';
 
+export const unitUsage = 'usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads';
+
 export async function checkInvalid({counter,host,combined,projected,policy,prod,unit,config,old,direct,bridge,
   invoke,path,types,unknown,unused,report}) {
-  const unitUsage = 'usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads';
   const invalid = path('bridge/invalid.mjs');
   invoke('invalid-default',prod,[counter,invalid,projected,'--wire-views'],[invalid],
     'usage: llbc-emit-js INPUT.llbc OUTPUT.mjs BINDINGS.json');

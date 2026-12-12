@@ -78,6 +78,7 @@ fn increment(
             record_objects: &[],
             copies: None,
             complete_unit: true,
+            byte_reads: super::ByteReads::ReuseGuard,
             host_symbols: &host_imports::Targets {
                 entries: BTreeMap::new(),
                 wire: false,

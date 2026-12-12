@@ -80,7 +80,16 @@ function direct(row,before,after,table,variant) {
   });
   const js=join(dir,'direct/dist',row.id+'.mjs');
   const bin=join(build,variant,'scalar-unit-emit');
-  invoke(bin,['llbc',row.source,spec,js,...flags.filter(f=>f!=='--checked-options')],js,'unit '+row.id,null,'scalar unit refused: ');
+  const mode=flags.filter(f=>f!=='--checked-options');
+  if (!flags.length) {
+    mode.push(table.readable_locals && table.compact_locals?'--compact-byte-reads':'--checked-byte-reads');
+    if (row.id.startsWith('scanner-')) {
+      // Retain the original independent guard-reuse byte and getter checks.
+      const prior=join(dir,'direct/dist',row.id+'-guarded.mjs');
+      invoke(bin,['llbc',row.source,spec,prior],prior,'guarded '+row.id,null,'scalar unit refused: ');
+    }
+  }
+  invoke(bin,['llbc',row.source,spec,js,...mode],js,'unit '+row.id,null,'scalar unit refused: ');
   matchPair(after,js);
 }
 

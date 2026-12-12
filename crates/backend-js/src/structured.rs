@@ -106,7 +106,7 @@ enum Operand {
 
 struct Loop<'a> {
     function: &'a ValidatedFunction,
-    bounds: BoundsReuse<'a>,
+    bounds: Option<BoundsReuse<'a>>,
     helpers: &'a BTreeMap<bool, Symbol>,
     header: usize,
     slots: Vec<Symbol>,
@@ -204,11 +204,17 @@ impl Loop<'_> {
                 Operation::ByteSliceGet { slice, index: at } => {
                     let view = self.symbol(&vars[&slice]);
                     let token = m.numeric_index("byteIndex")?;
-                    body.push(if self.bounds.for_get(index, pos, slice, at) {
-                        Stmt::compact_checked_index(&token, read(at), u32::MAX)
-                    } else {
-                        Stmt::checked_byte_index(&token, view, read(at))
-                    });
+                    body.push(
+                        if self
+                            .bounds
+                            .as_ref()
+                            .is_some_and(|b| b.for_get(index, pos, slice, at))
+                        {
+                            Stmt::compact_checked_index(&token, read(at), u32::MAX)
+                        } else {
+                            Stmt::checked_byte_index(&token, view, read(at))
+                        },
+                    );
                     Expr::indexed_read(view, &token)
                 }
                 _ => unreachable!("planned operation"),
@@ -285,6 +291,7 @@ pub(super) fn lower(
     header: usize,
     helpers: &BTreeMap<bool, Symbol>,
     entry: &Symbol,
+    bounds: Option<BoundsReuse<'_>>,
 ) -> Result<Stmt, BuildError> {
     let parameters = function
         .ir()
@@ -299,7 +306,7 @@ pub(super) fn lower(
         .collect::<Result<_, _>>()?;
     let plan = Loop {
         function,
-        bounds: BoundsReuse::new(function),
+        bounds,
         helpers,
         header,
         slots,

@@ -240,6 +240,7 @@ pub fn lower_scalar_private(
             record_objects: &[],
             copies: None,
             complete_unit: false,
+            byte_reads: ByteReads::ReuseGuard,
         },
     )?;
     let entry_name = entry.generated_name().to_owned();
@@ -253,6 +254,7 @@ struct FunctionLinks<'a> {
 }
 #[derive(Clone, Copy)]
 struct ScalarTables<'a> {
+    byte_reads: ByteReads,
     complete_unit: bool,
     records: &'a [RecordLayout],
     enums: &'a [EnumLayout],
@@ -280,6 +282,7 @@ fn scalar_into(
     tables: ScalarTables<'_>,
 ) -> Result<js_tooling::Symbol, LoweringError> {
     let ScalarTables {
+        byte_reads,
         records,
         enums,
         host_symbols,
@@ -558,13 +561,27 @@ fn scalar_into(
             _ => false,
         }
     });
+    // Reusing an index proof changes the observable getter schedule.
+    // Both loop emitters must follow the same requested public contract.
+    let byte_bounds = match byte_reads {
+        ByteReads::ReuseGuard => Some(byte_bounds::BoundsReuse::new(function)),
+        ByteReads::CompactLoop => Some(byte_bounds::BoundsReuse::loop_prefix(function)),
+        ByteReads::CheckEveryRead => None,
+    };
     let dispatch = if cyclic {
         let entry = match links {
             Some(links) => links.entry.clone(),
             None => m.symbol("kernel")?,
         };
         if let Some(header) = structured::header(function) {
-            decls.push(structured::lower(m, function, header, &helpers, &entry)?);
+            decls.push(structured::lower(
+                m,
+                function,
+                header,
+                &helpers,
+                &entry,
+                byte_bounds,
+            )?);
             return Ok(entry);
         }
         let parameters = ir
@@ -584,7 +601,6 @@ fn scalar_into(
     let mut plan = forward::Plan::new(m, ir, cyclic)?;
     let mut dispatch_body = vec![];
     let mut blocks = BTreeMap::new();
-    let byte_bounds = byte_bounds::BoundsReuse::new(function);
 
     for index in (0..ir.blocks.len()).rev() {
         let block = &ir.blocks[index];
@@ -1092,7 +1108,10 @@ fn scalar_into(
                     let checked = m.numeric_index("byteIndex")?;
                     // SSA symbols are not rebound between this full-width check
                     // and its adjacent read. NumericIndex proves no view shape.
-                    if byte_bounds.for_get(index, instruction_index, slice, byte_index) {
+                    if byte_bounds
+                        .as_ref()
+                        .is_some_and(|b| b.for_get(index, instruction_index, slice, byte_index))
+                    {
                         // Proven true index<len, len<=u32::MAX. The existing
                         // opaque token still checks the full input before any
                         // BigInt conversion. No additional .length observation.
@@ -1353,6 +1372,37 @@ pub fn lower_unit_with_host_imports(
     lower_unit_with_checked_host_targets(unit, imports, &[], None)
 }
 
+#[derive(Clone, Copy)]
+pub enum ByteReads {
+    /// The existing Core interface discharges provable index bounds.
+    ReuseGuard,
+    /// The compact bindings mode only omits a separate check in a simple loop prefix.
+    CompactLoop,
+    /// Public indexing observes length regardless of a previous comparison.
+    CheckEveryRead,
+}
+
+/// Set the byte observation policy of a checked unhosted scalar unit.
+/// The guard may have proved the bound, but its getter can change or throw.
+pub fn lower_unit_with_byte_reads(
+    unit: &core_ir::CompilationUnit,
+    reads: ByteReads,
+) -> Result<GeneratedModule, LoweringError> {
+    if unit.boundary() != core_ir::Boundary::CheckedRustScalars
+        || !unit.host_capabilities().is_empty()
+    {
+        return Err(LoweringError::UnsupportedSignature);
+    }
+    lower_unit_with_targets(
+        unit,
+        host_imports::PrimitiveImports::CheckText(&[]),
+        &[],
+        None,
+        None,
+        reads,
+    )
+}
+
 /// As for lower_unit_with_host_imports, but validate each returned Str
 /// before its first use. Other primitive results retain the trusted host ABI.
 pub fn lower_unit_with_checked_text_imports(
@@ -1365,6 +1415,7 @@ pub fn lower_unit_with_checked_text_imports(
         &[],
         None,
         None,
+        ByteReads::ReuseGuard,
     )
 }
 
@@ -1404,6 +1455,7 @@ pub fn lower_unit_with_checked_host_targets(
         owned_imports,
         wire,
         None,
+        ByteReads::ReuseGuard,
     )
 }
 
@@ -1423,6 +1475,7 @@ pub fn lower_unit_with_external_targets(
         owned_imports,
         wire,
         Some(external),
+        ByteReads::ReuseGuard,
     )
 }
 
@@ -1432,6 +1485,7 @@ fn lower_unit_with_targets(
     owned_imports: &[CheckedOwnedRecordImport<'_>],
     wire: Option<CheckedWireTargets<'_>>,
     external: Option<CheckedExternalTargets<'_>>,
+    byte_reads: ByteReads,
 ) -> Result<GeneratedModule, LoweringError> {
     let external = external::authorize(unit, external)?;
     let accepts_text = unit.boundary() == core_ir::Boundary::CheckedRustText;
@@ -1701,6 +1755,7 @@ fn lower_unit_with_targets(
         record_objects: &conversions,
         copies: copies.as_deref(),
         complete_unit: true,
+        byte_reads,
     };
     let entries = if has_calls {
         let entries = unit

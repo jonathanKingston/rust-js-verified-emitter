@@ -44,6 +44,25 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         ])?;
         return Ok(());
     }
+    if let [flag] = options
+        && frontend == "llbc"
+        && matches!(
+            flag.as_str(),
+            "--checked-byte-reads" | "--compact-byte-reads"
+        )
+    {
+        let path = Path::new(output);
+        if path.extension().is_none_or(|ext| ext != "mjs") {
+            return Err("expected .mjs output".into());
+        }
+        let unit = compilation::compile(frontend, &input, &manifest)?;
+        let (js, types) = unit_output::emit_indexed(&unit, flag == "--compact-byte-reads")?;
+        llbc_emit_js::publication::write_new(&[
+            (path.with_extension("d.mts"), types),
+            (path.to_owned(), js),
+        ])?;
+        return Ok(());
+    }
     let (unit, mappings, wire) = match options {
         [] => (
             compilation::compile(frontend, &input, &manifest)?,

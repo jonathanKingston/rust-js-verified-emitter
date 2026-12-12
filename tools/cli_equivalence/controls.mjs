@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {join} from 'node:path';
 import {mkdirSync,readdirSync} from 'node:fs';
 import {absent,load,matchPair,pair,read,refusal,root,run,save,success} from '../cli_parity/checks.mjs';
+import {unitUsage} from '../cli_parity/invalid.mjs';
 import {external} from './matrix.mjs';
 import {escapingIdentity} from '../observable_views/live_payload.mjs';
 
@@ -19,6 +20,24 @@ export function controls({inputs,dir,strict,build,shared,files}) {
     refusal(run(shared,[source,file,bindings,...flags],{PATH:''}),name,'LLBC emission failed: '+reason,pair(file));
     controls.rejected.push(name);
   };
+  const standard=join(dir,'requests/counter-unit.json');
+  const different=config('options-boundary',{...load(standard),boundary:'checked_rust_options'});
+  const direct=join(build,'strict/scalar-unit-emit');
+  for (const flag of ['--checked-byte-reads','--compact-byte-reads']) {
+    for (const [name,frontend,manifest,flags,reason] of [
+      ['boundary','llbc',different,[flag],'UnsupportedSignature'],
+      ['hosted','llbc',standard,['--host-bindings',policy,flag],unitUsage],
+      ['repeated','llbc',standard,[flag,flag],unitUsage],
+      ['frontend','aeneas',standard,[flag],unitUsage],
+    ]) {
+      const id=name+flag;
+      const js=join(out,id+'.mjs');
+      absent(pair(js));
+      refusal(run(direct,[frontend,input('counter'),manifest,js,...flags]),id,
+        'scalar unit refused: '+reason,pair(js));
+      controls.rejected.push(id);
+    }
+  }
   const unused='unused shared rename, import or host authority';
   const copy=config('different-name',read(common));
   const renamed=join(out,'project.mjs');

@@ -352,6 +352,13 @@ fn compile(
     }) {
         return Err("unsupported shared record layout".into());
     }
+    // The legacy loop recognizer only folds a byte index under both
+    // local flags. Preserve the ordinary index check in every other
+    // standalone unhosted profile, even when its bound is provable.
+    if packaged && route == Route::Extended && !hosted {
+        let compact = bindings.readable_locals && bindings.compact_locals;
+        return unit_output::emit_indexed(&unit, compact).map_err(|e| e.to_string());
+    }
     unit_output::emit(
         unit,
         HostTargets {

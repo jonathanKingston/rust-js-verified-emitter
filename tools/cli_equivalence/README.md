@@ -188,6 +188,30 @@ and changed LLBC documents exercise rejection with no new files.
 selection model. Rust parsing, extraction and their agreement with the
 modeled predicates remain assumptions.
 
+## Byte reads in packaged unhosted scalar modules
+
+In the reference an ordinary byte index observes the length again, even
+when the surrounding loop just tested it. For example, if lengths observed
+at entry, the first guard and the first index are 2, 2 and 0, the index
+panics before reading byte 0. The shipped scanner omits this third length
+read and observes byte 0. The packaged compiler uses both local flags and
+a restricted loop prefix to select guard reuse. The existing bounds proof
+still has to establish the receiver and index. Other reads check the index
+at full width against a fresh length. The direct LLBC unit switches
+`--checked-byte-reads` and `--compact-byte-reads` exercise those two policies
+on unhosted scalar units. The default unit command and production compiler
+keep their earlier behavior.
+
+Nine scanner profiles run 4,247 histories each, plus 307 differential
+observations across them. Fourteen additional guard cases run 358
+comparisons including aliases, changing getters and injected exceptions.
+The original guarded bytes and their controls remain separately pinned.
+`IndexedByteRead.lean` checks the local indexing schedule with effectful
+getters and natural lengths. The loop recognizer, JavaScript coercions
+and emitted bytes are outside that model. The Core prefix check uses
+instruction shape and proven aliases. Matching every source-level local
+use and loop transformation in the reference remains an open question.
+
 ## Remaining decisions for integration
 
 The production comparison covers 149 invocations including
@@ -203,9 +227,7 @@ Emission counts do not certify source or behavioral equivalence. In 87 of
 the emitted requests arithmetic is embedded where the reference imported a
 runtime. The pinned scanner and generic helper spelling checks still fail on
 shared output. Private-name probes for three numeric enum dispatchers, the
-TryFrom dispatcher and Todo's `select_filters` also differ. The default,
-readable-only and compact-only diagnostic scanners observe a shrinking
-length getter differently from their legacy counterparts. Both widths of
-the shipped add-only profile agree with the shipped reference on those
-probes. Keep the original source, browser, proof and mutation gates in place.
+TryFrom dispatcher and Todo's `select_filters` also differ. All nine
+scanner profiles now agree with the corresponding reference getter probes.
+Keep the original source, browser, proof and mutation gates in place.
 This audit publishes nothing and does not select a new default.

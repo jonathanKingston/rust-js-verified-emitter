@@ -270,6 +270,7 @@ fn lower_with_views(
         record_objects: &[],
         copies: None,
         complete_unit: true,
+        byte_reads: super::ByteReads::ReuseGuard,
     };
     let reachable = views
         .as_ref()

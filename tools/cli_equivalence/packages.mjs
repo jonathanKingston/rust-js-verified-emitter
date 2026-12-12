@@ -7,6 +7,7 @@ import {publicRoots} from './public_roots.mjs';
 import {livePayload} from '../observable_views/live_payload.mjs';
 import {absent,artifacts,hash,load,matchPair,moduleAt,pair,read,root,run,save,success} from '../cli_parity/checks.mjs';
 import {checkOrder} from '../compact_scanner_controls.mjs';
+import {checkByteReads,checkGuardReads} from './byte_reads.mjs';
 import {reviewed} from '../cli_parity/cases.mjs';
 import {bundle,site} from '../cli_parity/dom.mjs';
 import {checkPackage} from '../cli_parity/package.mjs';
@@ -27,41 +28,40 @@ async function scanner({inputs,files,dir,report}) {
   const expected=success(spawnSync(join(inputs,'scanner-native'),[],{input,encoding:'utf8',timeout:60000}),
     'scanner oracle').trimEnd().split('\n');
   assert.equal(expected.length,cases.length);
-  const ids=['scanner-host','scanner-wasm32','scanner-readable','scanner-compact','scanner-default'];
+  const reused=['scanner-host','scanner-wasm32','scanner-host-dist','scanner-wasm32-dist'];
+  const indexed=['scanner-default','scanner-readable','scanner-compact',
+    'scanner-host-ordinary','scanner-wasm32-ordinary'];
+  const ids=[...reused,...indexed];
+  assert.deepEqual(Object.keys(files).filter(n=>n.startsWith('scanner-')).sort(),[...ids].sort());
   const results={histories:cases.length,profiles:{},getterDifferences:[]};
   const shipped=(await moduleAt(files['scanner-host'].before)).scan;
-  const shrinking=implementation=>{
-    const view=Uint8Array.of(35,32);
-    let reads=0;
-    Object.defineProperty(view,'length',{get(){return ++reads<3?2:0;}});
-    try { return {result:implementation(view,0,0),reads}; }
-    catch (e) { assert.equal(e.message,'Rust panic'); return {panic:true,reads}; }
+  const pins={
+    strict:'54528cbcf1e94df40aa825f41005d5ded3db3cddca57c801de7df15275c74f66',
+    dispatch:'0b66d8b6c81594e97cbca30319754f2c736654854ee51b43b34a35cd194a990f',
+    control:'cd3b535a1d4f6d825db07665ed2394c63eaedb83196fbabf0a88bbdeacd6f8e5',
   };
   for (const id of ids) {
     const {before,after}=files[id];
+    const repeated=indexed.includes(id);
+    const previous=repeated?join(dir,'direct/dist',id+'-guarded.mjs'):after;
+    assert.equal(hash(previous),pins[report.cases[id].profile]);
     const {scan:old}=await moduleAt(before);
     const {scan}=await moduleAt(after);
-    for (const fn of [old,scan]) {
+    const {scan:guarded}=await moduleAt(previous);
+    for (const fn of new Set([old,scan,guarded])) {
       for (const [i,c] of cases.entries()) assert.equal(observeScanner(fn,c),expected[i],id+' '+i);
       checkScannerBoundary(fn,assert);
     }
-    checkOrder(scan);
-    const changed=checkScannerChangingLength(scan,shipped,assert);
-    // The legacy diagnostic forms include a second length read via $index.
-    // Report the counterexample separately from stable byte-slice results.
-    const legacy=shrinking(old), shared=shrinking(scan);
-    if (id==='scanner-host'||id==='scanner-wasm32') assert.deepEqual(shared,legacy);
-    else {
-      assert.deepEqual(legacy,{panic:true,reads:3});
-      assert.deepEqual(shared,{result:{phase:1,headings:0},reads:3});
-      results.getterDifferences.push({id,legacy,shared});
-    }
-    results.profiles[id]={changed,sha256:hash(after),bytes:statSync(after).size};
+    checkOrder(guarded);
+    const changed=checkScannerChangingLength(guarded,shipped,assert);
+    const observations=checkByteReads(old,scan,repeated);
+    results.profiles[id]={changed,observations,guarded:hash(previous),sha256:hash(after),bytes:statSync(after).size};
   }
   const compact=files['scanner-host'].after;
   matchPair(compact,files['scanner-wasm32'].after);
   assert.equal(hash(compact),'cd3b535a1d4f6d825db07665ed2394c63eaedb83196fbabf0a88bbdeacd6f8e5');
-  assert.equal(hash(files['scanner-default'].after),'54528cbcf1e94df40aa825f41005d5ded3db3cddca57c801de7df15275c74f66');
+  for(const id of reused) matchPair(files[id].after,compact);
+  for(const id of indexed) assert.notEqual(hash(files[id].after),results.profiles[id].guarded);
   assert.equal(new Set(['scanner-default','scanner-readable','scanner-host'].map(id=>hash(files[id].after))).size,3);
   const dist=join(dir,'scanner/dist');
   stage(compact,dist);
@@ -174,8 +174,12 @@ export async function checkPackages(context) {
   matchPair(files.counter.after,files.core.after);
   const guards=success(run(join(inputs,'guard-order-native'),[]),'guard native').trim().split('\n');
   assert.equal(guards.length,27);
-  for (const [name,{after}] of Object.entries(files)) {
-    if (/^guard-(?:\d|default|compact|readable)$/.test(name)) await checkGuardOrder(after,guards);
+  receipts.guardReads={};
+  for (const [name,{before,after}] of Object.entries(files)) {
+    if (/^guard-(?:\d|all|default|compact|readable)$/.test(name)) await checkGuardOrder(after,guards);
+    if (name.startsWith('guard-')||name==='comparison-write') {
+      receipts.guardReads[name]=checkGuardReads(await moduleAt(before),await moduleAt(after));
+    }
     if (/^todo(?:_json_fixture)?(?:-\d)?$/.test(name)) {
       for (const program of ['todo.mjs','todo_sequences.mjs']) command(program,join(inputs,'todo-native'),after);
     }
