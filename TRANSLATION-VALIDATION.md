@@ -1,89 +1,36 @@
-# Counter JavaScript translation validation
+# JavaScript translation validation
 
-The build now checks a certificate connecting the exact generated `counter.mjs`
-text to the Aeneas model from the same build. The Rust emitter is not trusted by
-this check. This is a first, deliberately narrow translation-validation milestone,
-not a proof of the general LLBC emitter or of an ECMAScript engine.
+The build checks certificates connecting the exact generated JavaScript to the
+Aeneas model of the Rust source from the same build. The Rust emitter is not
+trusted by these checks. They validate each shipped artifact; they are not a
+proof of the emitter in general or of an ECMAScript engine.
 
-## What Lean checks
+All three counter builds are checked by one general symbolic executor whose
+soundness is proved once (see [A symbolic executor for emitted
+exports](#a-symbolic-executor-for-emitted-exports) below). The scanner still has
+its own reference AST and interpreter; it moves to the same executor once that
+covers loops.
 
-`proof/CounterValidation.lean` defines a parser, an executable interpreter, and
-the semantic proofs. The parser consumes the entire module, including its import,
-input guards, function bodies, and export mapping. It accepts a line-oriented
-subset with explicit semicolons. It preserves line boundaries to reject automatic
-semicolon insertion changes such as `return` followed by a newline. Decimal
-literals and generated identifiers must have canonical spellings.
+## Assumptions shared by every certificate
 
-Acceptance currently requires equality with one explicit reference AST, including
-the current function IDs and temporary names. This intentionally rejects many
-equivalent programs. The reference AST is **not assumed correct**: Lean proves by
-symbolically executing it that both public exports implement the freshly generated
-Aeneas functions, for every `U32` input and Boolean direction. Changing this AST
-requires rechecking that semantic proof. This is more restrictive than a general
-semantic equivalence checker, but unlike a golden-text comparison it has a proved
-connection to the source model.
+The target semantics is `proof/JsCore.lean`, an abstract semantics for the
+accepted JavaScript subset that is fuzzed against Node (below). It does not
+formalize IEEE-754 or prove that a browser implements ECMAScript. Reading a
+result as a claim about browser execution assumes:
 
-The interpreter represents locals separately from a heap. Record allocation
-creates a fresh heap entry; assignment of a reference preserves its address;
-field writes update that heap entry. Thus the wrapper/method proof checks the
-actual aliasing path through the allocated counter rather than replacing mutable
-records with value copies. Calls receive fresh locals and share the heap. Returns
-propagate out of branches. Execution has a fixed fuel bound of 64; the equivalence
-proof checks that this is sufficient for the accepted counter program.
-
-`proof/ValidateCounterMain.lean` reads the generated file and writes a certificate
-containing its exact text as a Lean string. A separate Lean invocation checks:
-
-- `CounterArtifact.bytes_match`: the embedded text equals the independently read
-  browser artifact (`include_str "../../dist/counter.mjs"`). Staging mirrors the
-  repository layout so the same certificate can be rechecked against `dist/`.
-- `CounterArtifact.characters_match`: an explicit character list reconstructs
-  that exact text. Kernel evaluation checks this bridge so that parsing need not
-  repeatedly expand UTF-8 conversions.
-- `CounterArtifact.parses`: the embedded text parses to the proved reference AST,
-  established by rewriting through the character-list bridge and kernel reduction
-  of the parser. The explicit list is checked input data, not a trusted tokenizer.
-- `CounterArtifact.update_implements_model`: execution of the exported `update`
-  agrees with `CounterModel.update_count`, with the result represented as a JS
-  numeric value.
-- `CounterArtifact.update_mut_implements_model`: the corresponding result for
-  `update_mut`, including allocation, shared object references, and mutation.
-- `CounterArtifact.update_mut_bounded`: composing the equivalence theorem with
-  the existing Aeneas bounds proof establishes normal termination and a numeric
-  result at most 10 when the initial count is at most 10. Non-negativity follows
-  from the `U32` representation.
-
-The IO driver's Boolean preflight check is not a trusted proof. A forged output
-certificate must still pass the kernel's independent parse-equality check. There
-is no `sorry`, new axiom, or `native_decide` in this validation path. The build
-prints theorem axioms and keeps the checked certificate at
-`proof/generated/CounterArtifact.lean`. It publishes generated browser files only
-after validation succeeds.
-
-## Remaining assumptions
-
-The target interpreter is an abstract semantics for the accepted JavaScript
-subset. Its numeric values are mathematical `U32` values, and its scalar calls
-use Aeneas's checked arithmetic contracts. It does not formalize IEEE-754 or prove
-that a browser implements ECMAScript. Interpreting this result as a claim about
-browser execution assumes:
-
-- JavaScript numbers faithfully represent the relevant `u32` integers, and the
-  imported `scalar.mjs` functions implement the modeled comparisons and checked
-  arithmetic. The existing scalar expression proof and BigInt tests support
-  this boundary; the new certificate embeds the counter module, not `scalar.mjs`.
-- Standard JavaScript behavior for function calls, lexical locals, branches,
-  returns, fresh objects, ordinary data properties, and unmodified built-ins used
-  by the input guards. The public inputs are valid `u32` numbers and Booleans.
-- Rust, Charon, and Aeneas faithfully produce the checked source model. The
-  validator compares against the model generated in the current build, not a
+- Standard JavaScript behaviour for function calls, lexical locals, branches,
+  returns, fresh objects, ordinary data properties, and the unmodified built-ins
+  the input guards use (`Number.isInteger`, `typeof`, `instanceof Uint8Array`,
+  the error constructors).
+- Rust, Charon and Aeneas faithfully produce the checked source model. The
+  validators compare against the model generated in the current build, not a
   handwritten replacement for it.
 - Lean's kernel and the standard axioms reported by `#print axioms` are sound.
 
-The certificate does not cover `host.mjs`, TypeScript declarations, the event
-handler, DOM rendering, npm formatting, arbitrary external object inputs, resource
-exhaustion in a real browser, or hostile modification of the page environment.
-In particular, the page-level induction over click events remains future work.
+The certificates do not cover `host.mjs`, TypeScript declarations, the event
+handler, DOM rendering, npm formatting, resource exhaustion in a real browser,
+or hostile modification of the page environment. The page-level induction over
+click events remains future work.
 
 ## Running and testing
 
@@ -93,40 +40,20 @@ Use the pinned toolchain setup in `README.md`, then run:
 bash tools/build.sh /path/to/aeneas-bundle
 ```
 
-The build compiles the model and validator, generates and kernel-checks the
-artifact certificate, and runs `tools/test_validation.py`. The mutation checks
-reject altered arithmetic, comparisons, bounds, branches, object writes and
-aliases, callees, exports, guards, imports, newline-sensitive returns, ambiguous
-numeric spellings, missing semicolons, extra statements, trailing effects,
-duplicate modules, and truncation. A separate test bypasses the IO preflight and
-asks the kernel to accept a forged parse certificate; it must fail.
-
+The build compiles the models and validators, generates and kernel-checks every
+artifact certificate, and runs the mutation tests below.
 `python3 tools/verify.py --aeneas-dir ... --chrome ...` runs this build plus the
-existing scalar, native differential, TypeScript, rejection, and browser checks.
-
-## Opt-in Core/Oxc counter artifact
-
-PR 5 adds a separate `CoreCounterValidation.lean` parser/reference AST and
-`CoreCounterArtifact.lean` exact-byte certificate for `dist/counter-core.mjs`.
-It reuses the interpreter and the Aeneas model above, proving both exports and
-the mutable wrapper's bounds corollary. The complete arithmetic-helper preamble
-is byte-checked and interpreted through existing mathematical primitive contracts;
-this does not establish native ECMAScript arithmetic/Error semantics. Seventeen
-mutations and a forged certificate exercise the new validator. The original
-validator and artifact remain unchanged. See [scalar admission and remaining
-proof obligations](emitter/SCALAR-CORE.md) for the precise scope.
+existing scalar, native differential, TypeScript, rejection and browser checks.
 
 ## Complete scalar units from Aeneas
 
 PR 6 adds a frontend-independent compilation unit and complete Oxc module
 construction. The Aeneas extractor emits a typed, indexed functional tree with a
 kernel-checked source-equivalence and exact-JSON certificate. The counter unit
-then receives its own exact-JavaScript certificate for both configured exports
-and bounds, using the shared fail-closed syntax parser. Profiles and reference
-ASTs remain artifact-specific; the compiler interfaces do not assume counter
-names or parameter positions. The existing Core certificate explicitly unfolds
-the shared parser in its character-list bridge. See [shared units and remaining
-proof obligations](emitter/SHARED-UNITS.md) for the precise scope.
+is checked, like the other counter builds, by the symbolic executor below. The
+compiler interfaces do not assume counter names or parameter positions. See
+[shared units and remaining proof obligations](emitter/SHARED-UNITS.md) for the
+precise scope.
 
 ## Scanner JavaScript translation validation
 
@@ -266,53 +193,88 @@ target, lost field write, wrong `typeof`, and so on), and the fuzzer must fail
 on every one. It takes about a minute per mutant and is run by hand when the
 specification or generator changes.
 
-## A general checker for scalar exports
+## A symbolic executor for emitted exports
 
-`proof/JsCoreScalar.lean` is the first validator built on JsCore. Its input is a
-module parsed by `JsCore.Parse` and a scalar tree: checked `u32` addition and
-subtraction, comparisons, strict equality, `!`, Boolean branches and `u32`
-let-bindings (the scalar subset of the trees Aeneas exports, which the Rust
-emitter compiles). `checkExport` decides whether an export implements a tree.
-It walks the export's body, follows tail calls into block functions, types every
-local, recognises the emitter's checked-arithmetic helpers and the `u32`/`bool`
-entry guards by their exact shape, and refuses anything else. Nothing in it is
-specific to one program.
+`proof/JsCoreSym.lean` is the validator built on JsCore. `symExport` takes a
+program parsed by `JsCore.Parse` and an export, runs the export symbolically and
+returns the scalar tree it computes: checked `u32` addition and subtraction,
+comparisons, strict equality, `!`, Boolean branches and `u32` let-bindings (the
+scalar subset of the trees Aeneas exports, `proof/JsCoreScalar.lean`). It
+follows what the emitters print:
 
-`checkExport_sound` (`proof/JsCoreScalarSound.lean`) is proved once, for every
-module and every tree. If the checker accepts, then for every argument list a
-caller can pass, calling the export under the JsCore semantics either:
+- `let` and `const` locals, including locals declared without a value and
+  assigned later, with JavaScript's block scoping;
+- `if` with or without `else`, where a branch may fall through to the
+  statements after it;
+- calls to any function of the program, local or imported (such as
+  `./scalar.mjs`), which are inlined; the checked `u32` helpers and the `u32`
+  and `bool` entry guards are recognised by shape instead, in each of the
+  spellings the emitters print;
+- object literals, field reads and field writes, tracked in a symbolic heap, so
+  a record passed to a function and mutated there is followed exactly.
+
+Anything else makes it return `none`. Nothing in it is specific to one program.
+
+`symExport_sound` (`proof/JsCoreSymSound.lean`) is proved once, for every
+program. If `symExport` computes a tree, then for every argument list a caller
+can pass, calling the export under the JsCore semantics either:
 
 - throws, when some argument is missing or not of its parameter type
   (including out-of-range numbers, strings, `null` and objects), or
 - returns exactly the tree's value, or throws exactly where the tree panics.
 
-The proof uses no `sorry`, no `native_decide` and no axioms beyond Lean's
-standard three.
+JsCore's interpreter takes a fuel bound. `proof/JsCoreMono.lean` proves that any
+answer other than running out of fuel is final, so the theorem says *some* fuel
+gives the answer and every larger fuel gives the same one. The proofs use no
+`sorry`, no `native_decide` and no axioms beyond Lean's standard three.
 
-`proof/AeneasJsCoreScalar.lean` reads an `AeneasScalar.Tree` as a checker tree
-and turns the soundness theorem into a statement about a model: if the model
-succeeds with `n` exactly where the tree evaluates to `n`, the export returns
-`n`.
+`Tree.canon` puts trees in a normal form (comparisons face one way, a checked
+operation returned at once is a leaf) and preserves their meaning, so a
+certificate can compare the computed tree with the one Aeneas exported by
+`decide`. `proof/AeneasJsCoreScalar.lean` reads an `AeneasScalar.Tree` as a
+scalar tree and turns the soundness theorem into a statement about a model: if
+the model succeeds with `n` exactly where the tree evaluates to `n`, the export
+returns `n`.
 
-The Aeneas counter (`dist/counter-aeneas.mjs`) is the first artifact checked
-this way, replacing its reference AST and artifact-specific interpreter. Its
-certificate, generated by `proof/ValidateAeneasCounterMain.lean` and checked
-entirely by Lean's kernel (about 20 s), proves:
+### The counter builds
 
-- `bytes_match` and `parses`: the shared parser reads the exact shipped bytes.
-  The parser runs in the kernel on the module's characters, so compiled code is
-  not trusted.
-- `update_accepted` and `update_mut_accepted`: the general checker accepts both
-  exports against the tree Aeneas exported for `CounterModel.update_count`.
+`proof/CounterSpec.lean` proves, once, that the tree Aeneas exported for
+`CounterModel.update_count` computes the model, and derives what each build
+needs from a single fact `Computes program path name`: the executor computes
+that tree from the export. `proof/ValidateCounterJsMain.lean` writes one
+certificate per build, checked entirely by Lean's kernel:
+
+| Build | Certificate | Modules |
+| --- | --- | --- |
+| LLBC emitter | `CounterArtifact.lean` | `counter.mjs` and the `scalar.mjs` it imports |
+| Core/Oxc backend | `CoreCounterArtifact.lean` | `counter-core.mjs` |
+| Aeneas scalar unit | `AeneasCounterArtifact.lean` | `counter-aeneas.mjs` |
+
+Each proves:
+
+- `bytes_match` and `parses`: the shared parser reads the exact shipped bytes
+  of every module. The parser runs in the kernel on the modules' characters, so
+  compiled code is not trusted.
+- `update_computes` and `update_mut_computes`: the executor computes the
+  Aeneas tree from both exports.
 - `update_implements_model` and `update_mut_implements_model`: for every `u32`
   and Boolean, calling the export returns the Aeneas model's result.
 - `update_rejects` and `update_mut_rejects`: any other arguments throw.
-- `update_mut_bounded`: the old bound, now for the shipped bytes.
+- `update_mut_bounded`: composed with the Aeneas bounds proof, a count of at
+  most 10 gives a result of at most 10.
 
-`tools/test_aeneas_counter_validation.py` mutates the module 18 ways. Each
-mutation must be refused, either by the parser or by the kernel refuting the
-checker's acceptance of the mutated bytes.
+These replace the reference ASTs and artifact-specific interpreters of
+`CounterValidation.lean`, `CoreCounterValidation.lean` and
+`ScalarCounterSyntax.lean`. `scalar.mjs` is now checked code rather than an
+assumed contract, and the guards are run, not byte-matched.
 
-The Lean-emitted counter (`counter.mjs`), the LLBC counter (`counter-core.mjs`)
-and the scanner still use their own reference ASTs. They need the checker to
-cover mutable locals, records and loops first.
+`tools/test_counter_validation.py` mutates each build (14, 11 and 12 edits plus
+trailing code and a duplicated module): arithmetic, comparisons, bounds,
+branches, argument order, record writes and aliases, callees, guards, imports,
+the helpers in `scalar.mjs`, newline-sensitive returns and extra statements.
+Each must be refused, either by the parser or by the kernel refuting the
+certificate's claim about the mutated bytes. Exporting `update` under the name
+`update_mut` is accepted, correctly: both compute the same function.
+
+The scanner still uses its own reference AST. It needs loops, `switch` and byte
+arrays in the executor first.

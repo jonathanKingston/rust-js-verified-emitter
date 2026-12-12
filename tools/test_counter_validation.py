@@ -1,0 +1,143 @@
+"""Mutation tests for the counter builds and their JsCore certificates.
+
+usage: test_counter_validation.py BUILD DIST DRIVER
+  BUILD   llbc (counter.mjs + scalar.mjs), core (counter-core.mjs) or aeneas (counter-aeneas.mjs)
+  DIST    folder holding the shipped modules
+  DRIVER  proof/ValidateCounterJsMain.lean
+
+Each mutated build must be refused: either the untrusted driver cannot parse
+it, or Lean's kernel refutes the certificate's claim that the symbolic executor
+computes the counter tree from it. Every certificate is checked against its
+own mutated bytes, so the exact-bytes theorems hold and only the executor can
+reject it. Run inside the Aeneas `lake env` with the build's oleans on LEAN_PATH.
+"""
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+from test_validation import require_rejection
+
+BUILDS = {
+    "llbc": {
+        "namespace": "CounterArtifact",
+        "modules": [("counter.mjs", "counter.mjs"), ("./scalar.mjs", "scalar.mjs")],
+        "changes": {
+            "arithmetic": ("counter.mjs", "$add(v6, 1)", "$sub(v6, 1)"),
+            "comparison": ("counter.mjs", "$lt(v5, 10)", "$gt(v5, 10)"),
+            "bound": ("counter.mjs", "$lt(v5, 10)", "$lt(v5, 11)"),
+            "branch": ("counter.mjs", "if (v4) {", "if (v2) {"),
+            "record-write": ("counter.mjs", "v1.count = v3;", "v1.count = v4;"),
+            "record-alias": ("counter.mjs", "v6 = v3;", "v6 = { count: v4 };"),
+            "callee": ("counter.mjs", "$f27(v6, v7)", "$f20(v6, v7)"),
+            "guard": ("counter.mjs", "value > 0xffffffff", "value > 10"),
+            "import": ("counter.mjs", 'from "./scalar.mjs"', 'from "./other.mjs"'),
+            "helper-bound": ("scalar.mjs", "value > 4294967295", "value > 10"),
+            "helper-swap": ("scalar.mjs", "return y < x;", "return x < y;"),
+            "return-newline": ("counter.mjs", "return v0;", "return\nv0;"),
+            "literal-leading-zero": ("counter.mjs", "$lt(v5, 10)", "$lt(v5, 010)"),
+            "extra-statement": ("counter.mjs", "v3 = v2;", "v3 = v2; v1 = 0;"),
+        },
+    },
+    "core": {
+        "namespace": "CoreCounterArtifact",
+        "modules": [("counter-core.mjs", "counter-core.mjs")],
+        "changes": {
+            "add-to-sub": ("counter-core.mjs", "$s0_checkedAddU32($s14_value, $s15_value)",
+                           "$s4_checkedSubU32($s14_value, $s15_value)"),
+            "comparison": ("counter-core.mjs", "$s29_value < $s30_value", "$s29_value > $s30_value"),
+            "bound": ("counter-core.mjs", "$s30_value = 10", "$s30_value = 11"),
+            "branch": ("counter-core.mjs", "if ($s59_value)", "if (!$s59_value)"),
+            "transfer": ("counter-core.mjs", "$s25_block($s57_argument, $s58_argument",
+                         "$s25_block($s58_argument, $s57_argument"),
+            "helper-bound": ("counter-core.mjs", "$s3_sum > 0xffffffff", "$s3_sum > 10"),
+            "record-write": ("counter-core.mjs", "v1.count = v3;", "v1.count = v4;"),
+            "guard": ("counter-core.mjs", "value > 0xffffffff", "value > 10"),
+            "return-newline": ("counter-core.mjs", "return $s17_value;", "return\n$s17_value;"),
+            "legacy-name-alias": ("counter-core.mjs", "const $s14_value = $s9_argument",
+                                  "const $s14_value = v1009"),
+            "extra-statement": ("counter-core.mjs", "const $s14_value = $s9_argument;",
+                                "const $s14_value = $s9_argument; globalThis.bad = 1;"),
+        },
+    },
+    "aeneas": {
+        "namespace": "AeneasCounterArtifact",
+        "modules": [("counter-aeneas.mjs", "counter-aeneas.mjs")],
+        "changes": {
+            "add-to-sub": ("counter-aeneas.mjs", "$s4_checkedAddU32($s29_argument, $s31_value)",
+                           "$s8_checkedSubU32($s29_argument, $s31_value)"),
+            "comparison": ("counter-aeneas.mjs", "$s34_argument < $s36_value", "$s34_argument > $s36_value"),
+            "bound": ("counter-aeneas.mjs", "$s36_value = 10", "$s36_value = 11"),
+            "branch": ("counter-aeneas.mjs", "if ($s40_argument)", "if ($s39_argument)"),
+            "transfer": ("counter-aeneas.mjs", "$s33_block($s39_argument, $s40_argument)",
+                         "$s33_block($s40_argument, $s39_argument)"),
+            "helper-bound": ("counter-aeneas.mjs", "$s7_sum > 0xffffffff", "$s7_sum > 10"),
+            "guard-definition": ("counter-aeneas.mjs", "$s1_value > 0xffffffff", "$s1_value > 10"),
+            "guard-call": ("counter-aeneas.mjs", "$s0_checkU32($s42_argument);", "$s2_checkBool($s42_argument);"),
+            "guard-missing": ("counter-aeneas.mjs", "$s2_checkBool($s46_argument);\n", ""),
+            "return-newline": ("counter-aeneas.mjs", "return $s13_argument;", "return\n$s13_argument;"),
+            "function-name-alias": ("counter-aeneas.mjs", "return $s12_block(", "return $f12("),
+            "extra-statement": ("counter-aeneas.mjs", "const $s36_value = 10;",
+                                "const $s36_value = 10; globalThis.bad = 1;"),
+        },
+    },
+}
+# Exporting `update` as `update_mut` (or the reverse) is not a mutation: both
+# exports implement the same Aeneas tree, so the executor rightly accepts it.
+
+PARSE_REJECTION = "translation validation rejected"
+# A false `Computes` claim is refused either by `decide` itself or, when the
+# kernel does the evaluation, by a type mismatch on `decide (Computes ...)`.
+# Anything else (a missing lemma, a timeout) is a test failure.
+KERNEL_REJECTION = re.compile(
+    r"Tactic `decide` proved that the proposition\s+Computes program"
+    r"|\(kernel\) application type mismatch.*?decide \(Computes program", re.S)
+
+
+def main():
+    build, dist, driver = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
+    config = BUILDS[build]
+    entry = config["modules"][0][1]
+    sources = {name: (dist / name).read_text() for _, name in config["modules"]}
+    mutations = {}
+    for label, (name, old, new) in config["changes"].items():
+        assert old in sources[name], f"{build} mutation {label} no longer matches {name}"
+        mutations[label] = {**sources, name: sources[name].replace(old, new, 1)}
+    mutations["trailing"] = {**sources, entry: sources[entry] + "globalThis.bad = 1;\n"}
+    mutations["duplicate"] = {**sources, entry: sources[entry] + sources[entry]}
+
+    def check(folder, label, files):
+        root = folder / label
+        (root / "dist").mkdir(parents=True)
+        (root / "proof" / "generated").mkdir(parents=True)
+        certificate = root / "proof" / "generated" / f"{config['namespace']}.lean"
+        args = [config["namespace"], certificate, entry]
+        for specifier, name in config["modules"]:
+            (root / "dist" / name).write_text(files[name])
+            args += [specifier, root / "dist" / name, f"../../dist/{name}"]
+        result = subprocess.run(["lean", "-DwarningAsError=true", "--run", driver, *args],
+                                capture_output=True, text=True, timeout=90)
+        if result.returncode != 0:
+            require_rejection(result, f"{build} mutation {label}", diagnostic=PARSE_REJECTION)
+            if certificate.exists():
+                raise AssertionError(f"{label}: rejected module produced a certificate")
+            return "parser"
+        result = subprocess.run(["lean", "-DwarningAsError=true", f"--root={certificate.parent}", certificate],
+                                capture_output=True, text=True, timeout=600)
+        require_rejection(result, f"{build} mutation {label} certificate")
+        if not KERNEL_REJECTION.search(result.stdout + result.stderr):
+            raise AssertionError(f"{label}: certificate failed for a reason other than the executor\n{result.stdout}")
+        return "kernel"
+
+    with tempfile.TemporaryDirectory() as folder:
+        folder = Path(folder)
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            outcomes = dict(zip(mutations, pool.map(lambda item: check(folder, *item), mutations.items())))
+    parsed = sum(1 for how in outcomes.values() if how == "parser")
+    print(f"{build} counter: {len(mutations)} mutations rejected ({parsed} by the parser, "
+          f"{len(mutations) - parsed} by the kernel-checked symbolic executor).", flush=True)
+
+
+if __name__ == "__main__":
+    main()

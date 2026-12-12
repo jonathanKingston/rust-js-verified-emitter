@@ -53,21 +53,16 @@ and evaluating block arguments before installing the callee's locals. The
 theorem uses normalized identifiers and modeled Number operations. Connecting
 those models to the Rust adapter and concrete JavaScript AST remains open.
 
-`CoreCounterValidation.lean` parses the complete mixed counter artifact into the
-existing counter interpreter. Its fixed preamble checks the exact guard and
-AST-built arithmetic-helper bytes; all remaining functions, branches, calls,
-record operations and exports are parsed fail-closed. Generated names are checked
-against their complete spelling, separate from legacy variable/function names.
-`ValidateCoreCounterMain.lean` emits `CoreCounterArtifact.lean`, tying the parsed
-program to the actual `dist/counter-core.mjs` bytes using kernel-checked reduction.
-The certificate establishes both exports' agreement with the existing Aeneas
-counter model and its bounds theorem. Seventeen mutations test parser refusals
-and independently forged certificates; the original certificate checks remain.
+The complete mixed counter artifact `dist/counter-core.mjs` is checked by the
+general JsCore symbolic executor (see TRANSLATION-VALIDATION.md). The kernel
+parses its exact bytes, runs both exports symbolically, guards and helpers
+included, and checks that they compute the tree Aeneas exported for the counter
+model; the model theorems and the bounds corollary follow from the executor's
+soundness proof. `tools/test_counter_validation.py` mutates it 13 ways.
 
-This is artifact-specific translation validation, not a general LLBC-to-Core
-preservation theorem. The parser interprets the exact checked-helper preamble
-through existing mathematical primitive contracts. Native ECMAScript arithmetic,
-heap/Error behavior, the concrete Oxc AST/printer, Charon/frontend correctness,
+This is per-artifact translation validation, not a general LLBC-to-Core
+preservation theorem. Native ECMAScript behaviour beyond the fuzzed JsCore
+model, the concrete Oxc AST/printer, Charon/frontend correctness,
 and correspondence between the Rust adapter and its source semantics remain
 open. Lean uses only its existing standard axiom ledger, with no custom axioms
 or sorry. Tests and these certificates do not complete Rust-to-JavaScript proof.

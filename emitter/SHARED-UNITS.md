@@ -144,18 +144,16 @@ export is rejected. The LLBC panic gap is tested as a refusal. Negative tests
 alter JSON and a matching source witness, and reject unsupported operations/widths.
 
 The full Aeneas counter module receives a second exact-byte certificate from
-the general JsCore checker (`JsCoreScalar.lean`, see TRANSLATION-VALIDATION.md):
-the kernel parses the shipped bytes with the shared parser, checks both exports
-against the exported tree, and derives both model theorems and the bounds
-corollary from one soundness proof, with 18 mutations. The LLBC counter still uses
-`ScalarCounterSyntax.lean`, whose fixed profile retains reviewed helper bytes,
-complete symbol spellings and a reference AST. PR 5's certificate and mutation
-tests remain in the gate.
+the general JsCore symbolic executor (`JsCoreSym.lean`, see
+TRANSLATION-VALIDATION.md): the kernel parses the shipped bytes with the shared
+parser, checks that both exports compute the exported tree, and derives both
+model theorems and the bounds corollary from one soundness proof. The LLBC and
+Core counter builds are checked the same way, so no counter build keeps a
+reference AST or fixed helper bytes.
 
 No custom axioms or sorry are introduced. These checks do not prove the Rust
 functional-to-Core adapter, unit validator, value/symbol mapping, Oxc printer, or
-native ECMAScript Number/Error/guard behavior. Fixed helper bytes are interpreted
-through mathematical primitive contracts. Tests, evaluator lemmas and the two
+native ECMAScript behaviour beyond the fuzzed JsCore model. Tests, evaluator lemmas and the two
 artifact checks do not complete Rust-to-JavaScript verification. Next proof work
 is a general typed environment simulation into Core and a concrete Core/AST
 preservation theorem, with a printing/ECMAScript bridge afterward.
