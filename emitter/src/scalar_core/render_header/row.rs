@@ -188,7 +188,11 @@ fn new_row<'s>(
     for call in [&create, &set_id, &set_markup] {
         frame.end_storage(call.unwind, &slots, &json!("UnwindResume"))?;
     }
-    frame.check_scope(frame.root, 1, &[])?;
+    if cx.consumers.is_some() {
+        frame.check_released_scope(1, &[create.out])?;
+    } else {
+        frame.check_scope(frame.root, 1, &[])?;
+    }
     Ok(NewRow {
         declaration: declaration.def_id,
         element: record,

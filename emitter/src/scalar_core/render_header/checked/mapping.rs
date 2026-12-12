@@ -109,9 +109,11 @@ pub(in crate::scalar_core::render_header) fn check(
     )?;
     let forwarded = frame.use_(err.next()?, move_(received), error)?;
     construct(&frame, err.next()?, 1, forwarded)?;
-    for value in [forwarded, received] {
-        require(&err.next()?["kind"]["Drop"]["place"] == value)?;
-    }
+    let first = &err.next()?["kind"]["Drop"];
+    let second = &err.next()?["kind"]["Drop"];
+    require(&first["place"] == forwarded && &second["place"] == received)?;
+    unwind(&frame, &first["on_unwind"], &[received, raw.out], &slots)?;
+    unwind(&frame, &second["on_unwind"], &[raw.out], &slots)?;
     err.done()?;
     let drop = &steps.next()?["kind"]["Drop"];
     require(drop["place"] == *raw.out && steps.next()?["kind"] == "Return")?;
@@ -120,5 +122,5 @@ pub(in crate::scalar_core::render_header) fn check(
     let body: l::StructuredBody = serde_json::from_value(frame.raw.clone()).map_err(|_| SHAPE)?;
     let plan = optional_drops::Plan::build(&body, &declaration.body, cx.records, None)?;
     quiet(&plan, &body.body)?;
-    frame.check_scope(frame.root, n, &[])
+    frame.check_released_scope(n, &[forwarded, received, raw.out])
 }
