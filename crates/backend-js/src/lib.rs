@@ -5,6 +5,7 @@ mod arrays;
 mod byte_bounds;
 mod dispatch;
 mod external;
+mod forward;
 pub use external::CheckedExternalTargets;
 mod callbacks;
 mod detached;
@@ -546,6 +547,7 @@ fn scalar_into(
     } else {
         None
     };
+    let mut plan = forward::Plan::new(m, ir, cyclic)?;
     let mut dispatch_body = vec![];
     let mut blocks = BTreeMap::new();
     let byte_bounds = byte_bounds::BoundsReuse::new(function);
@@ -563,13 +565,14 @@ fn scalar_into(
             let p = if let Some((_, _, _, incoming)) = &dispatch {
                 incoming.parameter(m, block, ordinal, host_symbols, &mut body)?
             } else {
-                let p = m.symbol("argument")?;
+                let p = plan.symbol(m, index, v, "argument")?;
                 params.push(p.clone());
                 p
             };
             vars.insert(v, p);
         }
         for (instruction_index, i) in block.instructions.iter().enumerate() {
+            let result_name = |m: &mut ModuleBuilder| plan.symbol(m, index, i.result, "value");
             let checked_index = match &i.operation {
                 Operation::VectorIndex { vector, index }
                 | Operation::WireVectorIndex { vector, index } => Some((*vector, *index)),
@@ -586,7 +589,7 @@ fn scalar_into(
                 _ => None,
             };
             if let Some((vector, index)) = checked_index {
-                let result = m.symbol("value")?;
+                let result = result_name(m)?;
                 body.push(Stmt::checked_array_read(
                     &result,
                     &vars[&vector],
@@ -609,7 +612,7 @@ fn scalar_into(
                 } else {
                     vars[&arguments[1]].clone()
                 };
-                let result = m.symbol("value")?;
+                let result = result_name(m)?;
                 body.push(Stmt::checked_wire_array_remove(
                     &result,
                     &vars[&arguments[0]],
@@ -1069,7 +1072,7 @@ fn scalar_into(
                 ),
                 _ => unreachable!("admitted scalar operation"),
             };
-            let v = m.symbol("value")?;
+            let v = result_name(m)?;
             body.push(Stmt::constant(&v, expr));
             vars.insert(i.result, v);
         }
@@ -1090,12 +1093,6 @@ fn scalar_into(
                 })
                 .chain(edge.arguments.iter().map(|value| Expr::local(&vars[value])))
                 .collect()
-        };
-        let edge = |edge: &core_ir::Edge, payload| {
-            Expr::call(
-                Expr::local(&blocks[&edge.target.0]),
-                arguments(edge, payload),
-            )
         };
         let has_payload = |option| {
             Expr::binary(
@@ -1150,27 +1147,41 @@ fn scalar_into(
             ));
             continue;
         }
-        body.push(match &block.terminator {
-            Terminator::Return(v) => Stmt::return_(Expr::local(&vars[v])),
-            Terminator::Jump(e) => Stmt::return_(edge(e, None)),
-            Terminator::Branch { condition, yes, no } => Stmt::if_else(
+        let mut edge = |edge: &core_ir::Edge, payload: Option<ValueId>| {
+            if let Some(body) = plan.bodies.remove(&edge.target.0) {
+                debug_assert!(payload.is_none());
+                return body;
+            }
+            vec![Stmt::return_(Expr::call(
+                Expr::local(&blocks[&edge.target.0]),
+                arguments(edge, payload),
+            ))]
+        };
+        match &block.terminator {
+            Terminator::Return(v) => body.push(Stmt::return_(Expr::local(&vars[v]))),
+            Terminator::Jump(e) => body.extend(edge(e, None)),
+            Terminator::Branch { condition, yes, no } => body.push(Stmt::if_else(
                 Expr::local(&vars[condition]),
-                vec![Stmt::return_(edge(yes, None))],
-                vec![Stmt::return_(edge(no, None))],
-            ),
-            Terminator::MatchOptionalRecord { option, some, none } => Stmt::if_else(
+                edge(yes, None),
+                edge(no, None),
+            )),
+            Terminator::MatchOptionalRecord { option, some, none } => body.push(Stmt::if_else(
                 has_payload(*option),
-                vec![Stmt::return_(edge(some, Some(*option)))],
-                vec![Stmt::return_(edge(none, None))],
-            ),
-            Terminator::MatchResult { result, ok, err } => Stmt::if_else(
+                edge(some, Some(*option)),
+                edge(none, None),
+            )),
+            Terminator::MatchResult { result, ok, err } => body.push(Stmt::if_else(
                 Expr::record_field(Expr::local(&vars[result]), 0)?,
-                vec![Stmt::return_(edge(ok, Some(*result)))],
-                vec![Stmt::return_(edge(err, Some(*result)))],
-            ),
-            Terminator::Trap(core_ir::Trap::Explicit) => Stmt::rust_panic(),
+                edge(ok, Some(*result)),
+                edge(err, Some(*result)),
+            )),
+            Terminator::Trap(core_ir::Trap::Explicit) => body.push(Stmt::rust_panic()),
             _ => unreachable!("unsupported trap refused"),
-        });
+        }
+        if plan.inline(index) {
+            plan.bodies.insert(index, body);
+            continue;
+        }
         decls.push(Stmt::function(&name, params, body));
         blocks.insert(index, name);
     }

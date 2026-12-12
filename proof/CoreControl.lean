@@ -62,6 +62,20 @@ theorem parallel_swap (saved : Nat → Value) (a b : Nat) :
 theorem transfer_preserves_captured_value (saved : Nat → Value) (a b capture : Nat) :
     transfer saved [b, a, capture] = [saved b, saved a, saved capture] := rfl
 
+/- Inlining one forward edge. A materialized parameter array and the
+corresponding immutable caller symbols give the same environment to *any*
+continuation, including one observing alias identity or returning a trap.
+Only already-evaluated operands are substituted. -/
+theorem forward_aliases {α β : Type} (saved : Nat → α) (args : List Nat)
+    (body : (Fin args.length → α) → β) :
+    body (fun i => (transfer saved args)[i.val]'(by simp [transfer])) =
+    body (fun i => saved (args.get i)) := by
+  congr 1
+  funext i
+  simp [transfer, List.get_eq_getElem]
+
+#print axioms forward_aliases
+
 /- Compact dispatch. Number parameter slots from zero. Immutable instruction
 results and a successfully evaluated leading payload can be represented by
 fresh source indices beyond the destination prefix. The proof starts after

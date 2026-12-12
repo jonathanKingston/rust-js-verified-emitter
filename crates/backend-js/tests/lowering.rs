@@ -865,3 +865,65 @@ fn dispatch_falls_back_for_wide_blocks() {
         }
     }
 }
+
+#[test]
+fn forward_edges_alias_values_but_keep_shared_joins_and_unused_traps() {
+    let jump = |target, args: &[usize]| Edge {
+        target: BlockId(target),
+        arguments: args.iter().copied().map(id).collect(),
+    };
+    let f = Function {
+        parameters: vec![ty(), ty(), Type::Bool],
+        result: ty(),
+        blocks: vec![
+            Block {
+                parameters: vec![(id(0), ty()), (id(1), ty()), (id(2), Type::Bool)],
+                instructions: vec![],
+                terminator: Terminator::Branch {
+                    condition: id(2),
+                    yes: jump(1, &[1, 0, 1]),
+                    no: jump(2, &[0]),
+                },
+            },
+            Block {
+                parameters: vec![(id(3), ty()), (id(4), ty()), (id(5), ty())],
+                instructions: vec![instruction(6, add(3, 4))],
+                terminator: Terminator::Jump(jump(2, &[5])),
+            },
+            Block {
+                parameters: vec![(id(7), ty())],
+                instructions: vec![],
+                terminator: Terminator::Return(id(7)),
+            },
+        ],
+    };
+    let generated = backend_js::lower_scalar_private(&validated(f)).unwrap();
+    let source = format!(
+        "{}\nexport {{ {} as run }};",
+        generated.module.source(),
+        generated.entry_name
+    );
+    let count = source
+        .lines()
+        .filter(|line| line.starts_with("function ") && line.contains("_block("))
+        .count();
+    assert_eq!(
+        count,
+        if cfg!(feature = "compact-control") {
+            2
+        } else {
+            3
+        }
+    );
+    ModuleFile::new(&source).run(
+        &format!(
+            r#"{LOAD}
+        import assert from "node:assert/strict";
+        assert.equal(m.run(1, -0, true), -0);
+        assert.equal(m.run(4294967295, 1, false), 4294967295);
+        assert.throws(() => m.run(4294967295, 1, true), /Rust panic/);
+    "#
+        ),
+        "",
+    );
+}
