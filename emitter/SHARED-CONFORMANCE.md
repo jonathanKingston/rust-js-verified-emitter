@@ -15,7 +15,7 @@ group with its semantic checks. A successful import alone establishes no
 behavioral equivalence. The full gate saves hashes and diagnostics in
 `target/retirement-*/report.json`.
 
-The current selections yield 49 of 148 individual interfaces and seven of 18
+The current selections yield 50 of 148 individual interfaces and seven of 18
 whole modules. These counts measure emission and declaration compatibility.
 The standalone live Todo checks use separate external authority and stay out
 of the ordinary root count.

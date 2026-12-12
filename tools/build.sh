@@ -102,6 +102,8 @@ time (
         lean -DwarningAsError=true --root=proof -o "$staged/CoreByteBoundsReuse.olean" proof/CoreByteBoundsReuse.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreInitialization.olean" proof/CoreInitialization.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreArrays.olean" proof/CoreArrays.lean
+    LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
+        lean -j1 -DwarningAsError=true --root=proof proof/LlbcFixedArray.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreRecords.olean" proof/CoreRecords.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreRecordStorage.olean" proof/CoreRecordStorage.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
@@ -179,6 +181,8 @@ time (
     "$aeneas/charon" cargo "${extraction[@]}" --dest-file="$staged/counter.llbc"
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/host.llbc" \
         -- --crate-name=counter_host --crate-type=lib --edition=2024 src/host.rs
+    node tools/llbc_fixed_array.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/scalar-unit-check" "$staged/host.llbc" "$aeneas/charon"
     # Keep the exact production extractions for the later shared CLI comparison.
     if [[ -n ${LLBC_RETIREMENT_INPUTS:-} ]]; then
         cp "$staged/counter.llbc" "$staged/host.llbc" "$LLBC_RETIREMENT_INPUTS/"
