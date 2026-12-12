@@ -312,6 +312,7 @@ fn scalar_into(
     let mut vector_append_capacity = false;
 
     let mut trim = false;
+    let mut replace = false;
     let mut casts = std::collections::BTreeSet::new();
     let mut array_copies = std::collections::BTreeSet::new();
     for (index, b) in ir.blocks.iter().enumerate() {
@@ -384,6 +385,7 @@ fn scalar_into(
                 | Operation::StrStripPrefix { .. }
                 | Operation::StrIsEmpty(_) => {}
                 Operation::StrTrim(_) => trim = true,
+                Operation::StrReplace { .. } => replace = true,
                 // Validated text equality is content equality; JS `===` on
                 // well-formed strings agrees with Rust's UTF-8 `==`.
                 Operation::Compare { ty, .. }
@@ -470,6 +472,11 @@ fn scalar_into(
             helpers.insert(subtract, f);
         }
     }
+    let replace_helper = if replace {
+        Some(text::replace_helper(m, decls)?)
+    } else {
+        None
+    };
     let trim_helper = if trim {
         Some(text::trim_helper(m, decls)?)
     } else {
@@ -892,6 +899,22 @@ fn scalar_into(
                 Operation::StrTrim(value) => Expr::call(
                     Expr::local(trim_helper.as_ref().expect("trim helper required")),
                     vec![Expr::local(&vars[&value])],
+                ),
+                Operation::StrReplace {
+                    text,
+                    pattern,
+                    replacement,
+                } => Expr::call(
+                    Expr::local(
+                        replace_helper
+                            .as_ref()
+                            .expect("admitted literal replacement"),
+                    ),
+                    vec![
+                        Expr::local(&vars[&text]),
+                        Expr::local(&vars[&pattern]),
+                        Expr::local(&vars[&replacement]),
+                    ],
                 ),
                 Operation::StrStripPrefix { text, prefix } => {
                     // Both strings are admitted scalar sequences. A literal

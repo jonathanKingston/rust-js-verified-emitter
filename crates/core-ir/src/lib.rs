@@ -371,6 +371,13 @@ pub enum Operation {
     },
     /// Borrow the substring with Rust's Unicode whitespace removed at both edges.
     StrTrim(ValueId),
+    /// Replace non-overlapping literal matches, including every scalar
+    /// boundary for an empty pattern. The replacement is literal text.
+    StrReplace {
+        text: ValueId,
+        pattern: ValueId,
+        replacement: ValueId,
+    },
     /// Strip one literal string prefix. The private result distinguishes
     /// an empty suffix from no match, borrowing only the original text.
     StrStripPrefix {
@@ -972,6 +979,16 @@ fn operation_type(
             expect(local, index, Type::UInt(UInt::Usize))?;
             expect(local, value, Type::UInt(element))?;
             Type::Array { element, length }
+        }
+        Operation::StrReplace {
+            text,
+            pattern,
+            replacement,
+        } => {
+            for id in [text, pattern, replacement] {
+                expect(local, id, Type::Str)?;
+            }
+            Type::String
         }
         Operation::StrStripPrefix { text, prefix } => {
             expect(local, text, Type::Str)?;
@@ -1814,6 +1831,18 @@ fn evaluate(
                 unreachable!("validated owned string");
             };
             Value::Str(Arc::clone(contents))
+        }
+        Operation::StrReplace {
+            text,
+            pattern,
+            replacement,
+        } => {
+            let (Value::Str(text), Value::Str(pattern), Value::Str(replacement)) =
+                (&values[&text], &values[&pattern], &values[&replacement])
+            else {
+                unreachable!("validated literal replacement operands")
+            };
+            Value::String(text.replace(pattern.as_ref(), replacement).into())
         }
         Operation::StrStripPrefix { text, prefix } => {
             let (Value::Str(text), Value::Str(prefix)) = (&values[&text], &values[&prefix]) else {

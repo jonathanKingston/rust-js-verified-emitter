@@ -123,6 +123,10 @@ enum ExprKind {
     SpliceOne(Symbol, Symbol),
     IndexValue(NumericIndex),
     ByteSliceLength(Symbol),
+    TextIndexOf(Symbol, Symbol),
+    TextBefore(Symbol, Symbol),
+    TextAfter(Symbol, Symbol, Symbol),
+    TextCodeUnit(Symbol, NumericIndex),
     TextStartsWith(Symbol, Symbol),
     TextAfterPrefix(Symbol, Symbol),
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
@@ -176,6 +180,26 @@ impl Expr {
     /// View shape, ordinary-property semantics and stability remain caller facts.
     pub fn byte_slice_length(slice: &Symbol) -> Self {
         Self(ExprKind::ByteSliceLength(slice.clone()))
+    }
+    /// Position of a literal match, in the captured text's UTF-16 units.
+    pub fn text_index_of(text: &Symbol, pattern: &Symbol) -> Self {
+        Self(ExprKind::TextIndexOf(text.clone(), pattern.clone()))
+    }
+    /// Caller proves a successful indexOf on this same text.
+    pub fn text_before_match(text: &Symbol, position: &Symbol) -> Self {
+        Self(ExprKind::TextBefore(text.clone(), position.clone()))
+    }
+    /// Caller proves a successful indexOf for this same text and pattern.
+    pub fn text_after_match(text: &Symbol, position: &Symbol, pattern: &Symbol) -> Self {
+        Self(ExprKind::TextAfter(
+            text.clone(),
+            position.clone(),
+            pattern.clone(),
+        ))
+    }
+    /// One UTF-16 unit from a checked or controlled-loop index.
+    pub fn text_code_unit(text: &Symbol, index: &NumericIndex) -> Self {
+        Self(ExprKind::TextCodeUnit(text.clone(), index.clone()))
     }
     /// Test one literal prefix of a captured, well-formed string.
     pub fn text_starts_with(text: &Symbol, prefix: &Symbol) -> Self {
@@ -1153,7 +1177,19 @@ impl Validator<'_> {
             }
             ExprKind::IndexValue(index) => self.reference(&index.0, visible),
             ExprKind::ByteSliceLength(slice) => self.reference(slice, visible),
-            ExprKind::TextStartsWith(text, prefix) | ExprKind::TextAfterPrefix(text, prefix) => {
+            ExprKind::TextCodeUnit(text, index) => {
+                self.reference(text, visible)?;
+                self.reference(&index.0, visible)
+            }
+            ExprKind::TextAfter(text, position, pattern) => {
+                self.reference(text, visible)?;
+                self.reference(position, visible)?;
+                self.reference(pattern, visible)
+            }
+            ExprKind::TextIndexOf(text, prefix)
+            | ExprKind::TextBefore(text, prefix)
+            | ExprKind::TextStartsWith(text, prefix)
+            | ExprKind::TextAfterPrefix(text, prefix) => {
                 self.reference(text, visible)?;
                 self.reference(prefix, visible)
             }
@@ -1425,6 +1461,28 @@ fn lower_builtin_call<'a>(
     )
 }
 
+fn text_call<'a, const N: usize>(
+    text: &Symbol,
+    method: &'static str,
+    args: [Expr; N],
+    ast: &AstBuilder<'a>,
+) -> Expression<'a> {
+    Expression::new_call_expression(
+        SPAN,
+        Expression::new_static_member_expression(
+            SPAN,
+            lower_expr(&Expr::local(text), ast),
+            IdentifierName::new(SPAN, method, ast),
+            false,
+            ast,
+        ),
+        None,
+        ArenaVec::from_array_in(args.map(|v| Argument::from(lower_expr(&v, ast))), ast),
+        false,
+        ast,
+    )
+}
+
 fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
     match &expr.0 {
         ExprKind::Record(fields) => Expression::new_array_expression(
@@ -1517,6 +1575,28 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
             lower_expr(no, ast),
             ast,
         ),
+        ExprKind::TextIndexOf(text, pattern) => {
+            text_call(text, "indexOf", [Expr::local(pattern)], ast)
+        }
+        ExprKind::TextBefore(text, position) => text_call(
+            text,
+            "slice",
+            [Expr(ExprKind::Number(0)), Expr::local(position)],
+            ast,
+        ),
+        ExprKind::TextAfter(text, position, pattern) => text_call(
+            text,
+            "slice",
+            [Expr::binary(
+                Binary::Add,
+                Expr::local(position),
+                Expr::byte_slice_length(pattern),
+            )],
+            ast,
+        ),
+        ExprKind::TextCodeUnit(text, index) => {
+            text_call(text, "charCodeAt", [Expr::index_value(index)], ast)
+        }
         ExprKind::TextStartsWith(text, prefix) | ExprKind::TextAfterPrefix(text, prefix) => {
             let (method, arg) = if matches!(expr.0, ExprKind::TextStartsWith(..)) {
                 ("startsWith", lower_expr(&Expr::local(prefix), ast))
