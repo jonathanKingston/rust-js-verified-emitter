@@ -47,7 +47,8 @@ def encode (h : Heap) : Nat → Value → Json
   | _ + 1, .null => tagged "null"
   | d + 1, .ref a => match h[a]? with
     | some (.bytes cs) => tagged "bytes" (toJson cs)
-    | some (.record fields) =>
+    -- The Node oracle encodes both ordinary objects and arrays by Object.keys.
+    | some (.record fields) | some (.dense fields) =>
         tagged "record" (Json.arr (fields.map fun (k, v) => Json.arr #[toJson k, encode h d v]).toArray)
     | some (.error _) => tagged "error"
     | none => tagged "dangling"
