@@ -17,6 +17,7 @@ fn scalar_output(value: Value) -> Result<String, Box<dyn Error>> {
         }
         Value::OptionalRecord { .. }
         | Value::Option { .. }
+        | Value::Result { .. }
         | Value::WireRecord { .. }
         | Value::WireVector { .. }
         | Value::OptionalWireRecord { .. } => Err(

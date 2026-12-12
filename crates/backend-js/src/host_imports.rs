@@ -1,10 +1,10 @@
 //! Target mapping for Core calls to already checked ESM exports.
-use crate::LoweringError;
+use crate::{LoweringError, host_result};
 use core_ir::{
     Comparison, CompilationUnit, ExternalAbi, ExternalEffect, HostCapability, HostCapabilityId,
     Operation, OptionPayload, Type, UInt, VectorElement,
 };
-use js_tooling::{ModuleBuilder, SchemaField, Symbol};
+use js_tooling::{ModuleBuilder, SchemaField, Stmt, Symbol};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Bind a validated semantic capability to an authorized checked export.
@@ -49,6 +49,7 @@ pub struct CheckedWireTargets<'a> {
 
 pub(crate) enum Target {
     Import(Symbol),
+    CheckedResultImport { host: Symbol, decode: Symbol },
     OwnedRecordImport(Symbol),
     Field(SchemaField),
     ExternalShareRecord,
@@ -124,6 +125,7 @@ fn checked_owned_signature(unit: &CompilationUnit, capability: &HostCapability) 
 
 pub(crate) fn bind(
     module: &mut ModuleBuilder,
+    declarations: &mut Vec<Stmt>,
     unit: &CompilationUnit,
     imports: &[HostImport<'_>],
     owned_imports: &[CheckedOwnedRecordImport<'_>],
@@ -165,11 +167,24 @@ pub(crate) fn bind(
             continue;
         };
         let capability = &declared[index];
-        if !primitive(capability.result) || capability.parameters.iter().any(|&ty| !primitive(ty)) {
+        if capability.parameters.iter().any(|&ty| !primitive(ty)) {
             return Err(LoweringError::UnsupportedHostSignature(import.capability));
         }
-        let symbol = module.import_named(import.specifier, import.exported_name, "host")?;
-        symbols.insert(index, Target::Import(symbol));
+        let host = module.import_named(import.specifier, import.exported_name, "host")?;
+        let target = match capability.result {
+            ty if primitive(ty) => Target::Import(host),
+            Type::Result(layout) if host_result::supports(layout, unit.records()) => {
+                let decode = module.symbol("checkedResult")?;
+                declarations.push(host_result::decoder(
+                    module,
+                    &decode,
+                    layout.payload(core_ir::ResultArm::Ok),
+                )?);
+                Target::CheckedResultImport { host, decode }
+            }
+            _ => return Err(LoweringError::UnsupportedHostSignature(import.capability)),
+        };
+        symbols.insert(index, target);
     }
     let mut assigned: BTreeSet<_> = mappings.keys().copied().collect();
     for import in owned_imports {

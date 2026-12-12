@@ -9,6 +9,7 @@ fn record_json(
     value: &Value,
 ) -> Result<serde_json::Value, String> {
     Ok(match value {
+        Value::Result { .. } => return Err("private Result cannot cross the diagnostic ABI".into()),
         Value::Vector { elements, .. } => serde_json::Value::Array(
             elements
                 .iter()
@@ -144,6 +145,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Ok(
                 value @ (Value::Record(_)
                 | Value::Option { .. }
+                | Value::Result { .. }
                 | Value::String(_)
                 | Value::Vector { .. }
                 | Value::Enum { .. }),

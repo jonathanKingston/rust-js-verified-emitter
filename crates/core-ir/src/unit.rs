@@ -52,6 +52,7 @@ pub enum UnitError {
     UnknownFunction(FunctionId),
     DuplicateExport(String),
     WireExport(FunctionId),
+    ResultExport(FunctionId),
     EmptyExport,
 }
 impl std::fmt::Display for UnitError {
@@ -308,6 +309,16 @@ impl CompilationUnit {
                 })
             {
                 return Err(UnitError::WireExport(e.function));
+            }
+            if function
+                .function
+                .parameters
+                .iter()
+                .copied()
+                .chain(std::iter::once(function.function.result))
+                .any(|ty| matches!(ty, Type::Result(_)))
+            {
+                return Err(UnitError::ResultExport(e.function));
             }
             if e.name.is_empty() {
                 return Err(UnitError::EmptyExport);

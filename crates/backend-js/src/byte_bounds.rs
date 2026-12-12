@@ -31,7 +31,12 @@ impl<'a> BoundsReuse<'a> {
                     add(yes, true);
                     add(no, false);
                 }
-                Terminator::MatchOptionalRecord { some, none, .. } => {
+                Terminator::MatchOptionalRecord { some, none, .. }
+                | Terminator::MatchResult {
+                    ok: some,
+                    err: none,
+                    ..
+                } => {
                     // Both paths enter the predecessor inventory. Neither
                     // carries an unsigned length comparison witness.
                     add(some, false);
@@ -198,10 +203,13 @@ impl<'a> BoundsReuse<'a> {
             }
             let incoming = &self.incoming[block][0];
             let previous = &self.function.ir().blocks[incoming.block];
-            // A Some edge includes an implicit payload argument. Keep both
-            // match edges in the inventory, but never propagate facts over them.
+            // Match edges can carry an implicit payload. Keep them in the
+            // predecessor inventory without substituting explicit operands.
             if visited[incoming.block]
-                || matches!(previous.terminator, Terminator::MatchOptionalRecord { .. })
+                || matches!(
+                    previous.terminator,
+                    Terminator::MatchOptionalRecord { .. } | Terminator::MatchResult { .. }
+                )
             {
                 return false;
             }

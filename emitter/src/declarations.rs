@@ -128,6 +128,7 @@ fn type_text(ty: Type, aliases: &[String], unit: &CompilationUnit) -> Result<Str
             .map(u32::to_string)
             .collect::<Vec<_>>()
             .join(" | "),
+        Type::Result(_) => return Err("public Result declarations are refused".into()),
         Type::OptionalRecord(_) => {
             return Err("public optional record declarations are refused".into());
         }

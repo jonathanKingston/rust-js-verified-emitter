@@ -117,6 +117,7 @@ enum ExprKind {
     RecordField(Box<Expr>, u64),
     SchemaPathRead(Symbol, Vec<SchemaField>),
     SchemaPathHasOwn(Symbol, Vec<SchemaField>, SchemaField),
+    OwnEnumerableKeys(Symbol),
     IndexedRead(Symbol, Symbol),
     ArrayPushOne(Symbol, Box<Expr>),
     SpliceOne(Symbol, Symbol),
@@ -213,6 +214,10 @@ impl Expr {
             path.to_vec(),
             field.clone(),
         ))
+    }
+    /// Enumerate own, enumerable string keys via the explicit Object builtin.
+    pub fn own_enumerable_keys(object: &Symbol) -> Self {
+        Self(ExprKind::OwnEnumerableKeys(object.clone()))
     }
     /// A closed null literal, distinct from Rust Unit (`void 0`).
     pub fn null() -> Self {
@@ -1116,6 +1121,10 @@ impl Validator<'_> {
                 }
                 self.schema_path(object, path, visible)
             }
+            ExprKind::OwnEnumerableKeys(object) => {
+                self.globals.insert("Object".into());
+                self.reference(object, visible)
+            }
             ExprKind::ArrayPushOne(array, value) => {
                 self.reference(array, visible)?;
                 self.expr(value, visible)
@@ -1367,7 +1376,7 @@ fn lower_schema_path<'a>(
             )
         })
 }
-fn lower_builtin_predicate<'a>(
+fn lower_builtin_call<'a>(
     object: &'static str,
     method: &'static str,
     value: &Expr,
@@ -1429,6 +1438,9 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
             false,
             ast,
         ),
+        ExprKind::OwnEnumerableKeys(object) => {
+            lower_builtin_call("Object", "keys", &Expr::local(object), ast)
+        }
         ExprKind::ArrayPushOne(array, value) => Expression::new_call_expression(
             SPAN,
             Expression::new_static_member_expression(
@@ -1478,8 +1490,8 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
             false,
             ast,
         ),
-        ExprKind::IsInteger(value) => lower_builtin_predicate("Number", "isInteger", value, ast),
-        ExprKind::IsArray(value) => lower_builtin_predicate("Array", "isArray", value, ast),
+        ExprKind::IsInteger(value) => lower_builtin_call("Number", "isInteger", value, ast),
+        ExprKind::IsArray(value) => lower_builtin_call("Array", "isArray", value, ast),
         ExprKind::Object(fields) => Expression::new_object_expression(
             SPAN,
             ArenaVec::from_iter_in(
