@@ -104,6 +104,9 @@ impl<'a> Graph<'a> {
                     let retired = match payload_type {
                         c::Type::UInt(c::UInt::U32) => None,
                         c::Type::Record(_) => Some(plan.option_local),
+                        c::Type::String if lower.option_drops.strings.takes_string(switch) => {
+                            Some(plan.option_local)
+                        }
                         c::Type::Str
                             if lower.option_drops.patterns.payload(plan.option_local)
                                 == Some(payload) =>
@@ -459,7 +462,10 @@ pub(super) fn lower(
                 let none = edge(*none, EdgeTransfer::default())?;
                 match (ty, transfer.retired) {
                     (c::Type::Option(c::OptionPayload::UInt(c::UInt::U32)), None)
-                    | (c::Type::Option(c::OptionPayload::Str), Some(_))
+                    | (
+                        c::Type::Option(c::OptionPayload::Str | c::OptionPayload::String),
+                        Some(_),
+                    )
                     | (c::Type::OptionalRecord(_), Some(_)) => {
                         c::Terminator::MatchOptionalRecord { option, some, none }
                     }

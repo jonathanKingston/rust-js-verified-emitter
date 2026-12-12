@@ -120,7 +120,13 @@ impl Intrinsics {
             .clone()
     }
 
-    fn check_drop(&self, function: &Value, kind: &Value, adt: &l::Adt, bound: u64) -> Result<()> {
+    pub(super) fn check_drop(
+        &self,
+        function: &Value,
+        kind: &Value,
+        adt: &l::Adt,
+        bound: u64,
+    ) -> Result<()> {
         let product = self.products.get(&adt.id);
         let id = if let Some(product) = product {
             *product.as_ref().map_err(String::clone)?

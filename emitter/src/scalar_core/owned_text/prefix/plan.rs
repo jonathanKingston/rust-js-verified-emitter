@@ -1,6 +1,7 @@
 //! Bind literal-pattern calls and their private Option projections to this
 //! deserialization. No source function or record receives a borrowed ABI.
 use super::*;
+mod additional;
 use crate::scalar_core::{RecordContext, c, local_place_occurrences, optional_records};
 use std::{collections::BTreeSet, ptr};
 
@@ -12,7 +13,7 @@ pub(crate) struct Plan {
 }
 struct Subject {
     payload: l::Id,
-    method: l::Id,
+    method: Option<l::Id>,
     split: bool,
     reads: usize,
 }
@@ -35,6 +36,15 @@ impl Plan {
             args: body.locals.arg_count,
         };
         sites.walk(&body.body, &raw["body"], &mut plan, 0)?;
+        if !plan.is_empty() {
+            let identity = records
+                .owned_text
+                .patterns
+                .values()
+                .find_map(|t| t.as_ref().ok())
+                .ok_or(FLOW)?;
+            sites.additional(&body.body, &raw["body"], &mut plan, identity)?;
+        }
         if !plan.subjects.is_empty() {
             // Synthetic payload slots never coincide with a source local.
             if !body
@@ -77,7 +87,9 @@ impl Plan {
         self.subjects
             .get(&id)
             .map(|s| {
-                if s.split {
+                if s.method.is_none() {
+                    Ok(c::Type::Option(c::OptionPayload::UInt(c::UInt::U32)))
+                } else if s.split {
                     Ok(c::Type::OptionalRecord(pair.ok_or(FLOW)?))
                 } else {
                     Ok(c::Type::Option(c::OptionPayload::Str))
@@ -89,7 +101,7 @@ impl Plan {
         for (&id, subject) in &self.subjects {
             let ty = match locals.get(&id) {
                 Some(c::Type::OptionalRecord(pair)) => c::Type::Record(*pair),
-                Some(c::Type::Option(c::OptionPayload::Str)) => c::Type::Str,
+                Some(c::Type::Option(payload)) => payload.ty(),
                 _ => return Err(FLOW.into()),
             };
             if locals.insert(subject.payload, ty).is_some() {
@@ -255,7 +267,7 @@ impl Sites<'_, '_> {
             let l::Function::Regular(reference) = &call.call.func;
             let l::FunctionKind::Fun(method) = reference.kind;
             let subject = Subject {
-                method,
+                method: Some(method),
                 payload: self.count + id,
                 split,
                 reads: 0,
@@ -298,10 +310,20 @@ impl Sites<'_, '_> {
             .records
             .owned_text
             .patterns
-            .get(&subject.method)
+            .get(&subject.method.ok_or(FLOW)?)
             .and_then(|x| x.as_ref().ok())
             .ok_or(FLOW)?;
         let proof = &copy[1];
+        self.copy_proof(proof, target)?;
+        subject.reads += 1;
+        plan.copies
+            .insert(ptr::from_ref(o), (subject.payload, field));
+        Ok(())
+    }
+}
+
+impl Sites<'_, '_> {
+    fn copy_proof(&self, proof: &Value, target: &Target) -> Result<()> {
         let a = &proof["Untagged"]["kind"]["TraitImpl"]["generics"]["regions"][0];
         let b = &proof["Untagged"]["trait_decl_ref"]["generics"]["types"][0]["Untagged"]["Ref"][0];
         let view = adt(target.string, Some("Str"));
@@ -315,9 +337,6 @@ impl Sites<'_, '_> {
         {
             return Err(FLOW.into());
         }
-        subject.reads += 1;
-        plan.copies
-            .insert(ptr::from_ref(o), (subject.payload, field));
         Ok(())
     }
 }

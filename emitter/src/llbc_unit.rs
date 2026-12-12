@@ -192,6 +192,7 @@ fn source_records<'source>(
         shared_profile: Some(profile),
         byte_intrinsics,
         owned_text: owned_text::Intrinsics::identify(source)?,
+        pattern_source: Some(source),
         vectors: vectors::Intrinsics::identify(source)?,
         enums: fieldless_enums::Enums::identify(source),
         promoted_globals,

@@ -46,6 +46,7 @@ impl Lower<'_> {
         let &(value, ty) = env.get(&payload).ok_or(FLOW)?;
         let view = match (ty, field) {
             (c::Type::Str, None) => value,
+            (c::Type::UInt(c::UInt::U32), None) => return Ok((value, ty)),
             (c::Type::Record(pair), Some(field)) if Some(pair) == self.records.split_pair => {
                 let string = self.push(
                     c::Operation::RecordField {

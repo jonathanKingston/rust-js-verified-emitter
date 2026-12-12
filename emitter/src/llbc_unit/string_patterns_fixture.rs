@@ -331,3 +331,307 @@ fn replacement_and_split_refuse_mutations() {
         b[5]["kind"]["Call"]["call"]["func"]["Regular"]["generics"]["trait_refs"] = json!([])
     });
 }
+
+// Source-site coverage includes callers awaiting separate record/vector
+// ownership contracts. This check is deliberately earlier than admission.
+#[test]
+#[ignore = "requires the saved revised LLBC and bindings"]
+fn unchanged_source_inventory() {
+    use owned_text::prefix::{Method::*, Plan};
+    let source: l::Source = serde_json::from_slice(&read("LLBC_REVISED_TODO")).unwrap();
+    let option = l::option_schema::identify(&source).unwrap().unwrap();
+    let records = RecordContext {
+        owned_text: owned_text::Intrinsics::identify(&source).unwrap(),
+        option_declaration: source
+            .translated
+            .type_decls
+            .iter()
+            .flatten()
+            .find(|d| d.def_id == option),
+        pattern_source: Some(&source),
+        text_callees: crate::scalar_core::text_calls::identify(&source),
+        ..Default::default()
+    };
+    for (name, counts) in [
+        ("encode_number", [0, 0, 0, 0, 3, 1]),
+        ("leading_digit", [1, 0, 0, 0, 0, 0]),
+        ("decode_number", [1, 0, 0, 0, 0, 0]),
+        ("encode_text", [0, 0, 0, 1, 3, 0]),
+        ("escapes_next", [0, 1, 0, 0, 0, 0]),
+        ("decode_escapes", [1, 0, 1, 0, 3, 1]),
+        ("decode_text", [1, 0, 1, 0, 2, 1]),
+        ("decode_bool", [2, 0, 0, 0, 0, 0]),
+        ("decode_task", [4, 0, 0, 0, 0, 0]),
+        ("encode", [0, 0, 0, 0, 13, 0]),
+        ("decode", [7, 0, 0, 0, 0, 0]),
+    ] {
+        let decl = source
+            .translated
+            .fun_decls
+            .iter()
+            .flatten()
+            .find(|d| {
+                d.item_meta
+                    .name
+                    .iter()
+                    .map(l::PathPart::ident)
+                    .eq(["todomvc", "json", name].map(Some))
+            })
+            .unwrap();
+        let l::Body::Structured(body) = serde_json::from_value(decl.body.clone()).unwrap() else {
+            panic!("expected the original body")
+        };
+        let plan =
+            Plan::build(&body, &decl.body, &records).unwrap_or_else(|e| panic!("{name} {e}"));
+        let mut calls = vec![];
+        call_sites(&body.body, &mut calls);
+        assert_eq!(
+            [Prefix, Suffix, Split, Replace, Add, New].map(|m| calls
+                .iter()
+                .filter(|call| plan.method(call) == Some(m))
+                .count()),
+            counts,
+            "{name}"
+        );
+    }
+}
+
+// Observe a private optional parse result through a scalar/text adapter.
+// The parser and all its callees are still lowered from the original LLBC.
+fn observe(source: &l::Source, name: &str, field: usize) -> (c::CompilationUnit, c::FunctionId) {
+    use super::revised_todo_leaves_fixture::inst;
+    use c::{
+        Block, BlockId, Edge, Function, FunctionId, Operation as Op, Terminator as End, Type,
+        ValueId as Id,
+    };
+    let mut p = lower(source, name).unwrap();
+    let Type::OptionalRecord(record) = p.functions[0].result else {
+        panic!("expected a private optional product")
+    };
+    let payload = c::OptionPayload::of(p.records[record.0].fields[field].ty).unwrap();
+    let adapter = FunctionId(p.functions.len());
+    let edge = |n| Edge {
+        target: BlockId(n),
+        arguments: vec![],
+    };
+    p.functions.push(Function {
+        parameters: vec![Type::Str],
+        result: Type::Option(payload),
+        blocks: vec![
+            Block {
+                parameters: vec![(Id(0), Type::Str)],
+                instructions: vec![inst(
+                    1,
+                    Op::Call {
+                        function: FunctionId(0),
+                        arguments: vec![Id(0)],
+                    },
+                )],
+                terminator: End::MatchOptionalRecord {
+                    option: Id(1),
+                    some: edge(1),
+                    none: edge(2),
+                },
+            },
+            Block {
+                parameters: vec![(Id(2), Type::Record(record))],
+                instructions: vec![
+                    inst(
+                        3,
+                        Op::RecordField {
+                            record: Id(2),
+                            field,
+                        },
+                    ),
+                    inst(4, Op::OptionSome(Id(3))),
+                ],
+                terminator: End::Return(Id(4)),
+            },
+            Block {
+                parameters: vec![],
+                instructions: vec![inst(5, Op::OptionNone(payload))],
+                terminator: End::Return(Id(5)),
+            },
+        ],
+    });
+    (
+        c::CompilationUnit::validate_with_hosts(
+            p.functions,
+            vec![c::Export {
+                name: "run".into(),
+                function: adapter,
+            }],
+            c::Boundary::CheckedRustText,
+            source.translated.pointer_width().unwrap(),
+            p.records,
+            p.enums,
+            vec![],
+        )
+        .unwrap(),
+        adapter,
+    )
+}
+fn verify_parser(source: &l::Source, name: &str, cases: &[(String, Option<(Value, String)>)]) {
+    for field in 0..2 {
+        let (unit, adapter) = observe(source, name, field);
+        let payload = if field == 0 && name != "decode_text" {
+            c::OptionPayload::UInt(c::UInt::U32)
+        } else {
+            c::OptionPayload::String
+        };
+        let mut expected = vec![];
+        for (input, pair) in cases {
+            let result = pair
+                .as_ref()
+                .map(|(a, b)| if field == 0 { a.clone() } else { json!(b) });
+            let value = result.as_ref().map(|v| {
+                std::sync::Arc::new(if let Some(s) = v.as_str() {
+                    c::Value::String(s.into())
+                } else {
+                    c::Value::UInt {
+                        ty: c::UInt::U32,
+                        value: v.as_u64().unwrap(),
+                    }
+                })
+            });
+            assert_eq!(
+                unit.execute(adapter, &[c::Value::Str(input.as_str().into())], 1_000_000)
+                    .unwrap(),
+                c::Value::Option { payload, value },
+                "{input:?}"
+            );
+            expected.push(json!([input, result.map(|value| json!({"value":value}))]));
+        }
+        node(&unit, expected);
+    }
+}
+#[test]
+#[ignore = "requires the saved revised LLBC and bindings"]
+fn borrowed_text_and_owned_remainder() {
+    let source: l::Source = serde_json::from_slice(&read("LLBC_REVISED_TODO")).unwrap();
+    let mut cases = vec![];
+    for input in [
+        "",
+        "🚀",
+        "\"\\",
+        "a\\\"b",
+        "\\\n",
+        "\u{0}\u{1f}\r",
+        "$&",
+        "\\\\\\",
+        "💡e\u{301}",
+        "\\\"\\\\\"",
+    ] {
+        for rest in ["", ",\"next\":12", "🚀\\"] {
+            cases.push((
+                serde_json::to_string(input).unwrap() + rest,
+                Some((json!(input), rest.to_owned())),
+            ));
+        }
+    }
+    for s in [
+        "",
+        "bad",
+        "\"",
+        "\"\\\"",
+        "\"\\q\"",
+        "\"\\u000A\"",
+        "\"\\/\"",
+        "\"\\uD800\"",
+    ] {
+        cases.push((s.to_owned(), None))
+    }
+    verify_parser(&source, "decode_text", &cases);
+    verify_parser(
+        &source,
+        "decode_bool",
+        &[
+            ("true".into(), Some((json!(1), "".into()))),
+            ("false🚀".into(), Some((json!(0), "🚀".into()))),
+            ("".into(), None),
+            ("False".into(), None),
+        ],
+    );
+}
+
+#[test]
+#[ignore = "requires the saved revised LLBC and bindings"]
+fn checked_number_tail() {
+    let source: l::Source = serde_json::from_slice(&read("LLBC_REVISED_TODO")).unwrap();
+    let mut cases = vec![];
+    for input in [
+        "",
+        "x",
+        "0",
+        "0🚀",
+        "00",
+        "01",
+        "13]",
+        "12345",
+        "4294967295.",
+        "4294967296",
+        "12345678901234",
+        "１２3",
+    ] {
+        let count = input.bytes().take_while(u8::is_ascii_digit).count();
+        let (digits, rest) = input.split_at(count);
+        let result = digits
+            .parse::<u32>()
+            .ok()
+            .filter(|_| count == 1 || !digits.starts_with('0'))
+            .map(|n| (json!(n), rest.to_owned()));
+        cases.push((input.to_owned(), result));
+    }
+    verify_parser(&source, "decode_number", &cases);
+}
+
+#[test]
+#[ignore = "requires the saved revised LLBC and bindings"]
+fn number_append_loop() {
+    let source: l::Source = serde_json::from_slice(&read("LLBC_REVISED_TODO")).unwrap();
+    let unit = checked(&source, "encode_number");
+    let numbers = [
+        0u32,
+        1,
+        10,
+        15,
+        99,
+        100,
+        101,
+        1024,
+        1010101,
+        1_000_000_000,
+        u32::MAX,
+    ];
+    for n in numbers {
+        assert_eq!(
+            unit.execute(
+                c::FunctionId(0),
+                &[c::Value::UInt {
+                    ty: c::UInt::U32,
+                    value: n.into()
+                }],
+                100_000
+            )
+            .unwrap(),
+            c::Value::String(n.to_string().into())
+        );
+    }
+    let code = backend_js::lower_unit(&unit).unwrap();
+    assert_eq!(
+        code.source(),
+        backend_js::lower_unit(&unit).unwrap().source()
+    );
+    let script = format!(
+        r#"import assert from "node:assert/strict";const {{run}}=await import("data:text/javascript,"+encodeURIComponent({}));for(const n of {})assert.equal(run(n),String(n));"#,
+        json!(code.source()),
+        json!(numbers)
+    );
+    assert!(
+        Command::new("node")
+            .args(["--input-type=module", "-e", &script])
+            .status()
+            .unwrap()
+            .success()
+    );
+}

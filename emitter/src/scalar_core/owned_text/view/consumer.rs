@@ -7,7 +7,7 @@ use crate::scalar_core::text_calls;
 
 impl Analyzer<'_, '_> {
     pub(super) fn single_consumer(
-        &self,
+        &mut self,
         statements: &[l::Statement],
         start: usize,
         owner: l::Id,
@@ -33,7 +33,7 @@ impl Analyzer<'_, '_> {
             return Ok(false);
         }
         let protected = |id: l::Id| [owner, view, argument].contains(&id);
-        for s in &statements[start + 1..] {
+        for (i, s) in statements.iter().enumerate().skip(start + 1) {
             match &s.kind {
                 l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id)
                     if !protected(*id) => {}
@@ -82,16 +82,96 @@ impl Analyzer<'_, '_> {
                         let l::FunctionKind::Fun(id) = f.kind;
                         let text = &self.records.owned_text;
                         if let Some(Ok(target)) = text.patterns.get(&id) {
+                            if target.method == Method::Prefix {
+                                return self.owns_tail(call, &statements[i + 1..], owner);
+                            }
                             return Ok(matches!(target.method, Method::Replace | Method::Add));
                         }
-                        return Ok(text.patterns.values().any(Result::is_ok)
-                            && text_calls::call(call, self.records, true, Some(self.bound))?
-                                .is_some());
+                        if text.patterns.is_empty()
+                            || super::super::prefix::Plan::build(self.body, self.raw, self.records)?
+                                .is_empty()
+                        {
+                            return Ok(false);
+                        }
+                        if text.validate_str_method(call, true)?
+                            == Some(super::method::Method::IsEmpty)
+                            && let l::PlaceKind::Local(out) = call.dest.kind
+                        {
+                            if !self.plan.methods.insert((argument, out)) {
+                                return Err("duplicate scoped str method".into());
+                            }
+                            return Ok(true);
+                        }
+                        return Ok(
+                            text_calls::call(call, self.records, true, Some(self.bound))?.is_some(),
+                        );
                     }
                 }
                 _ => return Ok(false),
             }
         }
         Ok(false)
+    }
+
+    // The None arm exits. On Some the only payload copy is immediately
+    // copied into String::from, before any write or drop of the owner.
+    fn owns_tail(
+        &self,
+        call: &l::CallStatement,
+        rest: &[l::Statement],
+        owner: l::Id,
+    ) -> Result<bool> {
+        let l::PlaceKind::Local(subject) = call.dest.kind else {
+            return Ok(false);
+        };
+        let l::Type::Adt(a) = call.dest.ty.get() else {
+            return Ok(false);
+        };
+        let mut steps = rest
+            .iter()
+            .map(|s| &s.kind)
+            .skip_while(|k| matches!(k,l::StatementKind::StorageDead(id) if *id!=owner));
+        let Some(l::StatementKind::Switch(s)) = steps.next() else {
+            return Ok(false);
+        };
+        let (_, some) = crate::scalar_core::optional_records::optional_arms(s, a)?;
+        if !s.branches[some].statements.is_empty()
+            || local_place_occurrences(self.raw, subject) != 3
+        {
+            return Ok(false);
+        }
+        let mut current = subject;
+        for projection in [true, false] {
+            let (
+                Some(l::StatementKind::StorageLive(id)),
+                Some(l::StatementKind::Assign(p, l::Rvalue::Use(l::Operand::Copy(src, _), mode))),
+            ) = (steps.next(), steps.next())
+            else {
+                return Ok(false);
+            };
+            let base = match &src.kind {
+                l::PlaceKind::Projection(base, l::Projection::Field(Some(1), 0)) if projection => {
+                    base.as_ref()
+                }
+                l::PlaceKind::Local(_) if !projection => src,
+                _ => return Ok(false),
+            };
+            if !matches!(p.kind,l::PlaceKind::Local(n) if n==*id)
+                || !matches!(base.kind,l::PlaceKind::Local(n) if n==current)
+                || *id == owner
+                || *id <= self.body.locals.arg_count
+                || mode != "Yes"
+                || !promoted_str::shared_ref(p.ty.get())
+                || local_place_occurrences(self.raw, *id) != 2
+            {
+                return Ok(false);
+            }
+            current = *id;
+        }
+        let Some(l::StatementKind::Call(from)) = steps.next() else {
+            return Ok(false);
+        };
+        Ok(self.records.owned_text.validate_from_str_call(from, true)?
+            && matches!(from.call.args.as_slice(),[l::Operand::Move(p)] if matches!(p.kind,l::PlaceKind::Local(id) if id==current)))
     }
 }

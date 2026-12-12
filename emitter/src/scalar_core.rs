@@ -76,6 +76,7 @@ pub(crate) struct RecordContext<'source> {
     pub byte_intrinsics: byte_slices::Intrinsics,
     pub owned_text: owned_text::Intrinsics,
     pub split_pair: Option<c::RecordId>,
+    pub pattern_source: Option<&'source l::Source>,
     pub hosted_text: BTreeMap<l::Id, owned_text::host_window::Contract>,
     pub readonly_field_text: BTreeMap<l::Id, owned_text::view::readonly_field::Contract<'source>>,
     pub literal_panic: literal_panic::Plan,
