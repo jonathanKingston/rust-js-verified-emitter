@@ -28,6 +28,7 @@ fn register(target: FunctionId) -> ExternalEffect {
         target,
         state: STATE,
         event: EVENT,
+        guard_event: false,
         handle: HANDLE,
     }
 }
@@ -48,6 +49,17 @@ fn call(id: usize, capability: HostCapabilityId, args: Vec<ValueId>) -> Instruct
 }
 fn program(
     change: impl FnOnce(&mut Vec<Function>, &mut Vec<Export>, &mut ExternalAbi),
+) -> Result<CompilationUnit, UnitError> {
+    configured(|f, e, a, _| change(f, e, a))
+}
+
+fn configured(
+    change: impl FnOnce(
+        &mut Vec<Function>,
+        &mut Vec<Export>,
+        &mut ExternalAbi,
+        &mut Vec<HostCapability>,
+    ),
 ) -> Result<CompilationUnit, UnitError> {
     let row = |name: &str| RecordLayout {
         fields: vec![RecordField {
@@ -136,7 +148,7 @@ fn program(
         parameters: vec![Type::External(LIVE), U32],
         result: Type::Unit,
     });
-    change(&mut functions, &mut exports, &mut abi);
+    change(&mut functions, &mut exports, &mut abi, &mut caps);
     CompilationUnit::validate_with_external_hosts(
         functions,
         exports,
@@ -168,6 +180,10 @@ impl Host for Reference {
         ))
     }
     fn call(&mut self, cap: &HostCapability, arguments: &[Value]) -> Result<Value, HostFailure> {
+        if cap.name == "observe" {
+            assert_eq!(arguments, &[Value::record(STATE, vec![raw(2)])]);
+            return Ok(Value::External(ExternalHandle::new(READ_ONLY, 99)));
+        }
         assert_eq!(cap.name, "set");
         self.writes.push(arguments.to_vec());
         Ok(Value::Unit)
@@ -319,4 +335,70 @@ fn chrome_event_module() {
         module.source(),
     )
     .unwrap();
+}
+
+const READ_ONLY: ExternalType = ExternalType::Record {
+    record: STATE,
+    access: RecordAccess::ReadOnly,
+};
+
+#[test]
+fn constructor_observation_has_one_readonly_owner() {
+    let prepare = |case| {
+        configured(|functions, _, abi, hosts| {
+            let id = HostCapabilityId(hosts.len());
+            let result = Type::External(if case == 1 { LIVE } else { READ_ONLY });
+            let state = if case == 2 { EVENT } else { STATE };
+            let constructor = if case == 3 { SECOND } else { CREATE };
+            hosts.push(HostCapability {
+                name: "observe".into(),
+                parameters: vec![Type::Record(STATE)],
+                result,
+            });
+            abi.capabilities.push(ExternalCapability {
+                id,
+                effect: ExternalEffect::ObserveOwnedState { constructor, state },
+            });
+            if case != 4 {
+                functions[0].blocks[0]
+                    .instructions
+                    .push(call(5, id, vec![ValueId(4)]));
+            }
+            if case == 5 {
+                functions[0].blocks[0]
+                    .instructions
+                    .push(call(6, id, vec![ValueId(4)]));
+            }
+            if case == 6 {
+                functions[1].blocks[0]
+                    .instructions
+                    .push(call(4, id, vec![ValueId(1)]));
+            }
+            if case == 7 {
+                hosts[id.0].parameters[0] = Type::Record(HANDLE);
+            }
+            if case == 8
+                && let ExternalEffect::RegisterEvent { guard_event, .. } =
+                    &mut abi.capabilities[0].effect
+            {
+                *guard_event = true;
+            }
+        })
+    };
+    let unit = prepare(0).unwrap();
+    let mut storage = unit.record_storage();
+    let mut host = Reference::default();
+    assert_eq!(
+        unit.execute_with_host(CREATE, &[], 32, &mut storage, &mut host)
+            .unwrap(),
+        Value::record(STATE, vec![raw(2)])
+    );
+    assert_eq!(host.targets, [FIRST, FIRST, SECOND]);
+    assert!(host.writes.is_empty());
+    for case in 1..=8 {
+        assert!(
+            matches!(prepare(case), Err(UnitError::External(_))),
+            "observation case {case}"
+        );
+    }
 }

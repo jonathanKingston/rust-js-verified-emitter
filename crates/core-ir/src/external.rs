@@ -72,6 +72,9 @@ pub enum ExternalEffect {
         target: FunctionId,
         state: RecordId,
         event: RecordId,
+        /// A Rust callback must validate the nominal event record after the
+        /// state guard and before decoding the single host handle.
+        guard_event: bool,
         handle: RecordId,
     },
     /// Materialize a fresh, read-only view of an owned state value before
@@ -363,6 +366,7 @@ impl ExternalAbi {
         }
 
         let mut effects = BTreeSet::new();
+        let mut event_guards = std::collections::BTreeMap::new();
         for entry in &self.capabilities {
             let wrong = ExternalAbiError::InvalidCapability(entry.id);
             let host = hosts.get(entry.id.0).ok_or_else(|| wrong.clone())?;
@@ -427,6 +431,7 @@ impl ExternalAbi {
                     target,
                     state,
                     event,
+                    guard_event,
                     handle,
                 } => {
                     let raw =
@@ -435,7 +440,10 @@ impl ExternalAbi {
                         r.fields.as_slice(), [field] if field.ty == Type::UInt(UInt::U32)
                     ))
                         };
-                    if !raw(event)
+                    if event_guards
+                        .insert(target.0, guard_event)
+                        .is_some_and(|prior| prior != guard_event)
+                        || !raw(event)
                         || !raw(handle)
                         || records.get(state.0).is_none()
                         || !exports.iter().any(|e| e.function == constructor)

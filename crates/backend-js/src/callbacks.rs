@@ -80,6 +80,7 @@ pub(crate) fn link(
             handler,
             target,
             event,
+            guard_event,
             ..
         } = binding
         else {
@@ -94,6 +95,14 @@ pub(crate) fn link(
                 .get(&target.0)
                 .ok_or(crate::LoweringError::InvalidExternalTargets)?;
             let mut body = vec![Stmt::check_rust_value(state_guard.predicate(&state))];
+            if *guard_event {
+                let name = &unit.records()[event.0].fields[0].name;
+                let schema = js_tooling::RecordSchema::new(vec![(
+                    m.admit_schema_field(name),
+                    js_tooling::SchemaType::U32,
+                )])?;
+                body.push(Stmt::check_rust_value(schema.predicate(&arg)));
+            }
             let row = decode_row(m, unit, &mut body, &arg, *event)?;
             body.push(Stmt::return_(Expr::call(
                 Expr::local(&entries[target.0]),

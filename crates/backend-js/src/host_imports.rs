@@ -54,6 +54,7 @@ pub(crate) enum Target {
         decode: Symbol,
         target: core_ir::FunctionId,
         event: core_ir::RecordId,
+        guard_event: bool,
     },
     Import(Symbol),
     CheckedResultImport {
@@ -297,6 +298,7 @@ pub(crate) fn bind(
             if let ExternalEffect::RegisterEvent {
                 target,
                 event,
+                guard_event,
                 handle,
                 ..
             } = entry.effect
@@ -315,6 +317,7 @@ pub(crate) fn bind(
                         handler,
                         decode,
                         target,
+                        guard_event,
                         event,
                     },
                 );

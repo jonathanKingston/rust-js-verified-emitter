@@ -190,6 +190,7 @@ pub(super) fn lower(
                     target,
                     state,
                     event,
+                    guard_event: true,
                     handle,
                 },
                 &[],
