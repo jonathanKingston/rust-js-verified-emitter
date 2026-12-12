@@ -972,7 +972,9 @@ impl Lower<'_> {
             let [l::Operand::Move(input)] = call.call.args.as_slice() else {
                 unreachable!("checked scoped str method")
             };
-            if !self.text_views.includes_method(input, &call.dest) {
+            if !self.text_views.includes_method(input, &call.dest)
+                && !self.option_drops.strings.tests_tail(call)
+            {
                 return Err("str method requires a planned shared String view".into());
             }
             let (value, ty) = self.read_place(input, env, out)?;
@@ -1636,6 +1638,7 @@ impl Lower<'_> {
                 }
                 if self.records.vectors.element(p.ty.get())?.is_some()
                     && !self.vector_loans.private.transfers(o)
+                    && !self.option_drops.strings.consumes(o)
                     && !matches!((o,&p.kind),(l::Operand::Move(_),l::PlaceKind::Local(id)) if self.moved_vectors.contains(*id))
                 {
                     return Err("owned Vec operands require source move analysis".into());

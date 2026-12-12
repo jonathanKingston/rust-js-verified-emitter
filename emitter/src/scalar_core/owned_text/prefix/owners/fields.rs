@@ -34,6 +34,7 @@ impl Scope<'_, '_> {
         call: &l::CallStatement,
         rest: &[l::Statement],
         slots: &[Slot],
+        owners: &mut Owners,
     ) -> Result<()> {
         if origin.owner <= self.args
             || !slots.iter().any(|s| s.id == origin.owner && s.live)
@@ -127,6 +128,16 @@ impl Scope<'_, '_> {
                                 == Some(view::method::Method::IsEmpty))
                     {
                         return Err(LOAN.into());
+                    }
+                    if self.records.owned_text.validate_str_method(use_, true)?
+                        == Some(view::method::Method::IsEmpty)
+                    {
+                        let l::Function::Regular(target) = &use_.call.func;
+                        if !wire_views::body_region(&target.generics["regions"][0], self.bound)
+                            || !owners.tail_tests.insert(ptr::from_ref(use_))
+                        {
+                            return Err(LOAN.into());
+                        }
                     }
                     return Ok(());
                 }

@@ -155,6 +155,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/LlbcOrderedRegistration.lean
     lean -DwarningAsError=true --root=proof proof/LlbcCheckedSelection.lean
     lean -DwarningAsError=true --root=proof proof/CoreStringPatterns.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcPrivateAccumulator.lean
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean bindings > "$staged/dom-bindings.json"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean js > "$staged/dom-checked.mjs"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean entry > "$staged/todo-entry.mjs"
@@ -876,6 +877,9 @@ JS
     node tools/verify_revised_removal.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$staged/todo-dom.llbc" "$staged/dom-bindings.json" "$staged" \
         "$staged/revised-ordered-removal" "$app/node_modules/typescript/bin/tsc"
+    node tools/verify_revised_load.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$staged/todo-dom.llbc" "$staged/dom-bindings.json" "$staged" \
+        "$staged/revised-storage-load" "$app/node_modules/typescript/bin/tsc"
     python3 tools/test_dom_signature.py "$emitter" "$staged/todo-dom.llbc" \
         "$staged/dom-bindings.json" "$staged/dom-idl-signatures.json"
     (

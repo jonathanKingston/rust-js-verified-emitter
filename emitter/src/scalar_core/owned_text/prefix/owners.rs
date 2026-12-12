@@ -19,6 +19,7 @@ pub(crate) struct Owners {
     strings: BTreeSet<*const l::Switch>,
     fields: BTreeSet<*const l::Operand>,
     receivers: BTreeSet<l::Id>,
+    tail_tests: BTreeSet<*const l::CallStatement>,
     operands: BTreeSet<*const l::Operand>,
     calls: BTreeSet<*const l::CallStatement>,
     drops: BTreeSet<*const l::Statement>,
@@ -39,6 +40,9 @@ impl Owners {
     pub(crate) fn takes_field(&self, o: &l::Operand) -> bool {
         self.fields.contains(&ptr::from_ref(o))
     }
+    pub(crate) fn tests_tail(&self, call: &l::CallStatement) -> bool {
+        self.tail_tests.contains(&ptr::from_ref(call))
+    }
     pub(crate) fn call(&self, c: &l::CallStatement) -> bool {
         self.calls.contains(&ptr::from_ref(c))
     }
@@ -53,9 +57,11 @@ impl Owners {
     ) -> Result<Self> {
         let mut owners = Self::default();
         if plan.is_empty()
-            || !body.locals.locals.iter().any(|local| {
-                local.index > body.locals.arg_count && records.owned_text.is_string(local.ty.get())
-            })
+            || (!plan.has_fields()
+                && !body.locals.locals.iter().any(|local| {
+                    local.index > body.locals.arg_count
+                        && records.owned_text.is_string(local.ty.get())
+                }))
         {
             return Ok(owners);
         }
@@ -107,12 +113,19 @@ impl Scope<'_, '_> {
         self.plan.has_fields()
             && matches!(t,l::Type::Adt(a) if self.records.optional_payload(a).is_ok_and(|p|p.is_some_and(|p|self.product(p.get()))))
     }
+    fn vector(&self, t: &l::Type) -> bool {
+        self.plan.has_fields()
+            && self
+                .records
+                .vectors
+                .element(t)
+                .is_ok_and(|e| e.is_some_and(|e| self.product(e.get())))
+    }
     fn tracked(&self, id: l::Id) -> bool {
         self.string(id)
-            || self
-                .locals
-                .get(&id)
-                .is_some_and(|t| self.product(t) || self.option_string(t) || self.option_product(t))
+            || self.locals.get(&id).is_some_and(|t| {
+                self.product(t) || self.option_string(t) || self.option_product(t) || self.vector(t)
+            })
     }
     fn drop(&self, d: &Value, id: l::Id) -> Result<()> {
         if !self.string(id) {
@@ -120,6 +133,30 @@ impl Scope<'_, '_> {
             let l::Type::Adt(a) = ty else {
                 return Err(DROP.into());
             };
+            if self.vector(ty) {
+                let element = self.records.vectors.element(ty)?.ok_or(DROP)?;
+                let l::Type::Adt(element) = element.get() else {
+                    return Err(DROP.into());
+                };
+                let place: l::Place =
+                    serde_json::from_value(d["place"].clone()).map_err(|_| DROP)?;
+                if !matches!(place.kind,l::PlaceKind::Local(n) if n==id)
+                    || !matches!(place.ty.get(),l::Type::Adt(v) if v==a)
+                    || !self.records.vectors.validate_drop_metadata(
+                        &place,
+                        &d["fn_ptr"],
+                        &d["kind"],
+                    )?
+                    || !wire_views::body_region(&d["fn_ptr"]["generics"]["regions"][0], self.bound)
+                {
+                    return Err(DROP.into());
+                }
+                return crate::scalar_core::wire_drop::Releases::check_closed_product(
+                    self.records.pattern_source.ok_or(DROP)?,
+                    self.records,
+                    element,
+                );
+            }
             if self.product(ty) {
                 crate::scalar_core::wire_drop::Releases::check_closed_product(
                     self.records.pattern_source.ok_or(DROP)?,
@@ -308,7 +345,8 @@ impl Scope<'_, '_> {
                     if self.records.owned_text.is_string(place.ty.get())
                         || self.product(place.ty.get())
                         || self.option_string(place.ty.get())
-                        || self.option_product(place.ty.get()) =>
+                        || self.option_product(place.ty.get())
+                        || self.vector(place.ty.get()) =>
                 {
                     let l::PlaceKind::Local(id) = place.kind else {
                         return Err(DROP.into());
@@ -317,7 +355,11 @@ impl Scope<'_, '_> {
                         .iter()
                         .position(|s| s.id == id && s.assigned)
                         .ok_or(DROP)?;
-                    if !self.string(id) && !self.plan.field_owner(id) && slots[n].live {
+                    if !self.string(id)
+                        && !self.plan.field_owner(id)
+                        && !self.vector(place.ty.get())
+                        && slots[n].live
+                    {
                         return Err(DROP.into());
                     }
                     let d = &original["Drop"];
@@ -360,10 +402,29 @@ impl Scope<'_, '_> {
                     continue;
                 }
                 l::StatementKind::Call(call) => {
+                    if self.vector(call.dest.ty.get())
+                        && !self.records.vectors.matches_new_call(call)?
+                    {
+                        return Err(MOVE.into());
+                    }
+                    if self.plan.has_fields() && self.records.vectors.validate_push_call(call)? {
+                        let Some(l::StatementKind::Assign(_, l::Rvalue::Ref(receiver))) = offset
+                            .checked_sub(3)
+                            .and_then(|i| statements.get(i))
+                            .map(|s| &s.kind)
+                        else {
+                            return Err(MOVE.into());
+                        };
+                        if !self.vector(receiver.place.ty.get())
+                            || !matches!(receiver.place.kind,l::PlaceKind::Local(owner) if slots.iter().any(|s|s.id==owner && s.live))
+                        {
+                            return Err(MOVE.into());
+                        }
+                    }
                     if let Some(origin) = self.plan.origin(call)
                         && self.plan.has_fields()
                     {
-                        self.tail(origin, call, &statements[offset + 1..], &slots)?;
+                        self.tail(origin, call, &statements[offset + 1..], &slots, owners)?;
                         if !owners.receivers.insert(origin.receiver) {
                             return Err(MOVE.into());
                         }
@@ -388,7 +449,9 @@ impl Scope<'_, '_> {
                     (&call.dest, call.call.args.as_slice())
                 }
                 l::StatementKind::Assign(p, l::Rvalue::Use(o, mode)) => {
-                    if self.records.owned_text.is_string(o.ty()) && mode != "Yes" {
+                    if (self.records.owned_text.is_string(o.ty()) || self.vector(o.ty()))
+                        && mode != "Yes"
+                    {
                         return Err(MOVE.into());
                     }
                     (p, std::slice::from_ref(o))
@@ -396,10 +459,11 @@ impl Scope<'_, '_> {
                 l::StatementKind::Assign(p, l::Rvalue::Aggregate(_, args)) => (p, args.as_slice()),
                 _ => continue,
             };
-            for o in operands
-                .iter()
-                .filter(|o| self.records.owned_text.is_string(o.ty()) || self.product(o.ty()))
-            {
+            for o in operands.iter().filter(|o| {
+                self.records.owned_text.is_string(o.ty())
+                    || self.product(o.ty())
+                    || self.vector(o.ty())
+            }) {
                 if let l::Operand::Move(l::Place {
                     kind: l::PlaceKind::Projection(base, l::Projection::Field(None, index)),
                     ..
@@ -439,6 +503,7 @@ impl Scope<'_, '_> {
                 || self.product(target.ty.get())
                 || self.option_string(target.ty.get())
                 || self.option_product(target.ty.get())
+                || self.vector(target.ty.get())
             {
                 let l::PlaceKind::Local(id) = target.kind else {
                     return Err(MOVE.into());

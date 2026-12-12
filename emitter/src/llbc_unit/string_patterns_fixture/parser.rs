@@ -309,3 +309,83 @@ fn partial_product_refusals() {
         assert!(lower(&source, "decode_task").is_err(), "accepted {i} {key}");
     }
 }
+
+#[test]
+#[ignore = "requires the original revised Charon artifact"]
+fn accumulator_refusals() {
+    let input: Value = serde_json::from_slice(&read("LLBC_REVISED_TODO")).unwrap();
+    let valid: l::Source = serde_json::from_value(input.clone()).unwrap();
+    let p = lower(&valid, "decode").unwrap();
+    assert!(
+        p.functions[0]
+            .blocks
+            .iter()
+            .flat_map(|b| &b.instructions)
+            .any(|i| matches!(
+                i.operation,
+                c::Operation::VectorAppendWithCapacityTrap { .. }
+            ))
+    );
+    for (push, i, key, value) in [
+        (
+            false,
+            11,
+            "/Call/call/func/Regular/generics/types",
+            json!([]),
+        ),
+        (false, 12, "/Borrowck/FakeRead/kind/Local", json!(20)),
+        (false, 32, "/Drop/fn_ptr/kind/Fun", json!(999999)),
+        (true, 11, "/Assign/1/Ref/kind", json!("Shared")),
+        (true, 11, "/Assign/1/Ref/place/kind/Local", json!(70)),
+        (
+            true,
+            13,
+            "/Assign/1/Use/0/Move/kind/Projection/1/Field/1",
+            json!(1),
+        ),
+        (true, 13, "/Assign/1/Use/1", json!("No")),
+        (true, 14, "/Call/call/args/0/Move/kind/Local", json!(45)),
+        (true, 14, "/Call/call/args/1/Move/kind/Local", json!(37)),
+        (
+            true,
+            14,
+            "/Call/call/func/Regular/generics/trait_refs",
+            json!([]),
+        ),
+        (
+            true,
+            14,
+            "/Call/on_unwind/statements/2/kind/Drop/place/kind/Local",
+            json!(20),
+        ),
+        (
+            true,
+            14,
+            "/Call/on_unwind/statements/2/kind/Drop/fn_ptr/kind/Fun",
+            json!(999999),
+        ),
+        (true, 16, "/StorageDead", json!(43)),
+        (
+            true,
+            23,
+            "/Assign/1/Ref/place/kind/Projection/1/Field/1",
+            json!(0),
+        ),
+    ] {
+        let mut document = input.clone();
+        let mut rows = function_body(&mut document, &["todomvc", "json", "decode"]);
+        for n in [9, 12, 21, 13, 21] {
+            rows = rows[n]["kind"]["Switch"]["branches"][1]["statements"]
+                .as_array_mut()
+                .unwrap();
+        }
+        if push {
+            rows=rows[30]["kind"]["Loop"]["statements"][2]["kind"]["Switch"]["branches"][0]["statements"][11]["kind"]["Switch"]["branches"][1]["statements"].as_array_mut().unwrap();
+        }
+        let slot = rows[i]["kind"].pointer_mut(key).unwrap();
+        assert_ne!(*slot, value);
+        *slot = value;
+        let source: l::Source = serde_json::from_value(document).unwrap();
+        assert!(lower(&source, "decode").is_err(), "accepted {i} {key}");
+    }
+}
