@@ -3,7 +3,7 @@
 use super::{Result, c, l, ty};
 use std::collections::BTreeSet;
 
-pub(super) enum SwitchPlan {
+pub(crate) enum SwitchPlan {
     Bool([usize; 2]), // false, true
     Unsigned {
         kind: c::UInt,
@@ -11,7 +11,7 @@ pub(super) enum SwitchPlan {
         fallback: usize,
     },
 }
-pub(super) fn validate(switch: &l::Switch, subject: c::Type) -> Result<SwitchPlan> {
+pub(crate) fn validate(switch: &l::Switch, subject: c::Type) -> Result<SwitchPlan> {
     if subject == c::Type::Bool {
         if switch
             .data

@@ -9,6 +9,7 @@ mod callbacks;
 mod detached;
 mod host_imports;
 mod host_result;
+pub mod payloads;
 pub use host_imports::{
     CheckedOwnedRecordImport, CheckedWireImport, CheckedWireTargets, HostImport, WireFieldTarget,
 };
