@@ -1,4 +1,5 @@
 import hashlib
+import verify_live_payloads
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from itertools import product
@@ -31,7 +32,7 @@ class QuietHandler(SimpleHTTPRequestHandler):
 
 
 @timed("browser")
-def verify_browser(chrome, no_sandbox, profile):
+def verify_browser(chrome, no_sandbox, profile, retirement):
     handler = partial(QuietHandler, directory=ROOT)
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -39,6 +40,7 @@ def verify_browser(chrome, no_sandbox, profile):
         try:
             flags = ["--no-sandbox"] if no_sandbox else []
             root = f"http://127.0.0.1:{server.server_port}"
+            verify_live_payloads.browser(chrome, flags, root, retirement)
             checks = [
                 ("browser/core-storage-test.html", "CORE STORAGE PASS", "Chromium passed handbuilt Core private storage, snapshots, read-only aliases and unsigned representation lanes."),
                 ("browser/core-arrays-test.html", "CORE ARRAYS PASS", "Chromium passed handbuilt Core private immutable arrays across four scalar lanes, full-width bounds and snapshot isolation."),
@@ -657,7 +659,7 @@ def verify_todo(bundle, rust_env, temp):
 
 
 @timed("explicit unit profiles")
-def verify_explicit_units(temp, retirement, native_env):
+def verify_explicit_units(temp, retirement, native_env, bundle):
     """Join the focused comparisons to the exact artifacts in the admission audit."""
     run = partial(subprocess.run, cwd=ROOT, check=True, env=native_env)
     comparison = retirement / "comparison"
@@ -679,7 +681,6 @@ def verify_explicit_units(temp, retirement, native_env):
                    env={**native_env, "LLBC_STANDALONE": str(temp / "todo.llbc"),
                         "LLBC_STANDALONE_JSON": str(temp / "todo_json_fixture.llbc")})
 
-    run(["cargo", "build", *cargo, "--example", "payload_check"])
     refs = retirement / "native"
     refs.mkdir()
     for name in ("payload_enum", "result_try"):
@@ -689,8 +690,7 @@ def verify_explicit_units(temp, retirement, native_env):
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
          "tools/try_from_enum_native.rs", "-o", refs / "try_from_enum-native"])
     out = retirement / "payloads"
-    run(["node", "tools/verify_shared_payloads.mjs", target / "debug/examples/payload_check",
-         temp, refs, comparison, out, tsc, compiler])
+    verify_live_payloads.replay(temp, retirement, bundle, target, native_env)
     for name in ("payload_enum", "result_try", "try_from_enum"):
         for suffix in ("mjs", "d.mts"):
             run(["cmp", out / f"{name}.{suffix}", comparison / f"{name}.explicit.{suffix}"])
@@ -897,7 +897,7 @@ def verify_all(args):
         # Reuse the same LLBC files, native references and runtime already checked above.
         run(["node", "tools/verify_retirement.mjs", temp, retirement,
              ROOT / "target/emitter/debug", ROOT / "node_modules/typescript/bin/tsc"])
-        verify_explicit_units(temp, retirement, native_env)
+        verify_explicit_units(temp, retirement, native_env, bundle)
         run(["node", "tools/verify_observable_views.mjs", retirement / "comparison",
              retirement / "observations.json"])
         with TIMINGS.stage("opt-in CLI and package comparisons"):
@@ -908,7 +908,7 @@ def verify_all(args):
             checked = ROOT / "dist" / f"counter-shared-llbc.{suffix}"
             replayed = retirement / "comparison" / f"counter.whole.{suffix}"
             run(["cmp", checked, replayed])
-        verify_browser(args.chrome, args.chrome_no_sandbox, temp / "profile")
+        verify_browser(args.chrome, args.chrome_no_sandbox, temp / "profile", retirement)
         with TIMINGS.stage("shared LLBC counter demo"):
             verify_shared_counter_browser(args.chrome, args.chrome_no_sandbox, retirement)
         verify_shared_todo_browser(args.chrome, args.chrome_no_sandbox, shared_todo)

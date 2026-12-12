@@ -136,6 +136,10 @@ jobs:
             target/retirement-*/observations.json
             target/retirement-*/cli/audit/report.json
             target/retirement-*/payloads/receipt.json
+            target/retirement-*/payloads/live-receipt.json
+            target/retirement-*/payloads/live-observations.json
+            target/retirement-*/forward/*.traces.json
+            target/retirement-*/live-browser/result.json
             target/retirement-*/compact/replay/report.json
             target/retirement-*/compact/replay/browser-*/result.json
             target/retirement-*/compact/replay/*.stderr

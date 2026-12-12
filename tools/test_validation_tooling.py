@@ -260,6 +260,8 @@ class FocusedTests(unittest.TestCase):
         profiles = stages["verify_explicit_units"]
         profiles.assert_called_once()
         self.assertEqual(profiles.call_args.args[:2], (audit[2], audit[3]))
+        self.assertEqual(profiles.call_args.args[3], Path("/bundle"))
+        self.assertEqual(stages["verify_browser"].call_args.args[3], audit[3])
         [cli] = [c for c in commands if c[:2] == ["bash", "tools/cli_parity/run.sh"]]
         self.assertEqual(cli[2:], [Path("/bundle"), root / "target/emitter", audit[3] / "cli"])
         [views] = [c for c in commands if c[:2] == ["node", "tools/verify_observable_views.mjs"]]
@@ -285,7 +287,7 @@ class FocusedTests(unittest.TestCase):
             (base / "scanner-unit-llbc.mjs").write_bytes(b"checked")
             (comparison / "scanner.whole.mjs").write_bytes(b"altered")
             with redirect_stdout(io.StringIO()), self.assertRaises(subprocess.CalledProcessError) as error:
-                verify.verify_explicit_units(base, base, os.environ)
+                verify.verify_explicit_units(base, base, os.environ, Path("/bundle"))
             self.assertEqual(error.exception.returncode, 1)
             self.assertEqual(error.exception.cmd, ["cmp", base / "scanner-unit-llbc.mjs",
                                                    comparison / "scanner.whole.mjs"])
