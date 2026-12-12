@@ -188,6 +188,34 @@ and changed LLBC documents exercise rejection with no new files.
 selection model. Rust parsing, extraction and their agreement with the
 modeled predicates remain assumptions.
 
+## Scalar Option arguments and results
+
+For an unhosted program with `owned_collections` and a public
+`Option<u32>`, `Option<i32>` or `Option<bool>`, the package uses the
+checked Option boundary. Each public wrapper is `null` or an object with
+an own `value` property. On typed inputs the boundary preserves the reference
+validation reads (three for a u32, four for an i32, one for a bool).
+An ignored payload adds no reads. Each binding observes the live object
+again, after the preceding argument checks and operations. A second match
+or two aliases can therefore see a new value. Each successful owned Some
+result uses a fresh wrapper.
+
+The compiler limits functions with live Option arguments to scalar operations.
+An input wrapper cannot be returned, stored or passed to another function.
+There is no authority for host imports, aggregate layouts or byte-slice
+arguments in this profile. The earlier direct scalar boundary still refuses
+public Option inputs. The direct comparison uses `checked_rust_options`.
+
+The test suite compares the original command, Core execution and the
+packaged strict, dispatch and control modes on host and wasm32 extractions.
+It also checks strict TypeScript, reproducible output and exact refusals.
+The `ScalarOptionReads` model establishes schedule agreement when each
+successful getter returns a typed value. The new checks reject a getter
+returning an invalid value even on a later projection. The reference may
+return an out-of-range word in this case. This stronger rejection is
+recorded separately. The model leaves source lowering, JavaScript numeric
+predicates and printed code outside its claims.
+
 ## Byte reads in packaged unhosted scalar modules
 
 In the reference an ordinary byte index observes the length again, even

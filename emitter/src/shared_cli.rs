@@ -117,6 +117,7 @@ fn manifest(
             Ok(set)
         })
         .transpose()?;
+    let mut scalar_options = false;
     let mut nested = vec![];
     let mut roots = vec![];
     let mut exports = vec![];
@@ -182,6 +183,15 @@ fn manifest(
         if !identifier(&export) || !names.insert(export.clone()) {
             return Err("invalid or duplicate JS export".into());
         }
+        // Only the packaged, unhosted owned-collection request has
+        // authority for a live scalar Option. No host policy is inferred.
+        if route == Route::Extended
+            && evidence.is_some()
+            && bindings.owned_collections
+            && compilation::scalar_option_signature(source, decl)
+        {
+            scalar_options = true;
+        }
         exports.push(json!({"name":export,"function":roots.len()}));
         roots.push(name.as_str());
     }
@@ -198,7 +208,7 @@ fn manifest(
     if let Some(root) = &bindings.scalar_core_root {
         profiles::scalar_root(source, root, &roots)?;
     }
-    let boundary = if route == Route::Options {
+    let boundary = if route == Route::Options || scalar_options {
         "checked_rust_options"
     } else {
         "checked_rust_scalars"
@@ -321,15 +331,26 @@ fn compile(
         profiles::add_only(&unit)?;
     }
     // Keep the opt-in surface inside the existing declaration intersection.
+    let live_options =
+        route == Route::Extended && unit.boundary() == core_ir::Boundary::CheckedRustOptions;
     let scalar = |ty| {
         matches!(ty, Type::UInt(UInt::U32) | Type::Bool)
             || (route == Route::Extended && matches!(ty, Type::I32 | Type::F64))
+            || (live_options
+                && matches!(
+                    ty,
+                    Type::Option(
+                        core_ir::OptionPayload::UInt(UInt::U32)
+                            | core_ir::OptionPayload::Bool
+                            | core_ir::OptionPayload::I32
+                    )
+                ))
     };
     for export in unit.exports() {
         let ir = unit.functions()[export.function.0].ir();
         if ir.parameters.iter().any(|&t| {
             !scalar(t)
-                && t != Type::ByteSlice
+                && (t != Type::ByteSlice || live_options)
                 && !(route == Route::Options && t == Type::Option(core_ir::OptionPayload::String))
         }) || !(scalar(ir.result)
             || ir.result == Type::Unit
@@ -345,6 +366,9 @@ fn compile(
             return Err("unsupported shared public signature".into());
         }
     }
+    if live_options && !unit.records().is_empty() {
+        return Err("scalar Option boundary refuses aggregate layouts".into());
+    }
     if unit.records().iter().flat_map(|r| &r.fields).any(|f| {
         f.name == "__proto__"
             || !identifier(&f.name)
@@ -355,7 +379,7 @@ fn compile(
     // The legacy loop recognizer only folds a byte index under both
     // local flags. Preserve the ordinary index check in every other
     // standalone unhosted profile, even when its bound is provable.
-    if packaged && route == Route::Extended && !hosted {
+    if packaged && route == Route::Extended && !hosted && !live_options {
         let compact = bindings.readable_locals && bindings.compact_locals;
         return unit_output::emit_indexed(&unit, compact).map_err(|e| e.to_string());
     }

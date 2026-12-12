@@ -65,6 +65,32 @@ pub struct Program {
     pub records: Vec<core_ir::RecordLayout>,
     pub enums: Vec<core_ir::EnumLayout>,
 }
+/// Select a boundary before lowering. This never authorizes a body. The
+/// ordinary LLBC decoder, nominal declaration and Core validators still
+/// check the complete selected program, including all argument identities.
+pub fn scalar_option_signature(source: &llbc::Source, decl: &llbc::Declaration) -> bool {
+    let Ok(sig) = serde_json::from_value::<llbc::Signature>(decl.signature.clone()) else {
+        return false;
+    };
+    sig.inputs.iter().chain([&sig.output]).any(|ty| {
+        use llbc::{IntegerType, Scalar, Type};
+        let Type::Adt(adt) = ty.get() else {
+            return false;
+        };
+        let Some(Some(def)) = source.translated.type_decls.get(adt.id) else {
+            return false;
+        };
+        let Ok(Some(payload)) = llbc::option_schema::payload(def, adt) else {
+            return false;
+        };
+        match payload.get() {
+            Type::Scalar(Scalar::Bool) => true,
+            Type::Scalar(Scalar::Integer(IntegerType::Signed(w))) => w == "I32",
+            other => other.unsigned("U32"),
+        }
+    })
+}
+
 pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
     let manifest = checked_manifest(manifest)?;
     if frontend != "llbc" && matches!(manifest.boundary, BoundarySpec::Options) {

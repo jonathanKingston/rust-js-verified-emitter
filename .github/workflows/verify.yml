@@ -144,6 +144,7 @@ jobs:
             target/retirement-*/cli/audit/report.json
             target/retirement-*/cli/build/package/package.json
             target/retirement-*/cli/equivalence/report.json
+            target/retirement-*/cli/scalar-options/report.json
             target/retirement-*/cli/package-proof/report.json
             target/retirement-*/cli/chromium/*/result.json
             target/retirement-*/payloads/receipt.json
