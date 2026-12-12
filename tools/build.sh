@@ -152,6 +152,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/LlbcOwnedRead.lean
     lean -DwarningAsError=true --root=proof proof/LlbcCallbackTargets.lean
     lean -DwarningAsError=true --root=proof proof/CoreEventRegistration.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcOrderedRegistration.lean
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean bindings > "$staged/dom-bindings.json"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean js > "$staged/dom-checked.mjs"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean entry > "$staged/todo-entry.mjs"

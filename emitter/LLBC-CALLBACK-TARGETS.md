@@ -102,3 +102,29 @@ state identity, normal stop and a throwing mount. The Lean registration
 model assumes injective symbols and corresponding host steps. Neither
 check proves the LLBC constructor or its callback bodies. Connecting the
 source witnesses to validated functions remains separate work.
+
+## Constructor and private entries
+
+The external mode selects the constructor through the authorized
+`callback_state` export. The scoped plan checks a fresh state with a
+record, an optional u32 and an empty handle vector. Its prefix checks
+the projected mutable child, readonly parent, receiver lookup and
+checked method. Each registration calls its original function binder,
+checks the method and Result consumer, and moves that same handle into
+the vector. An optional final site can construct a different receiver
+after binding. Each unwind checks the original generated destructors.
+The vector starts empty and the constructor admits at most 255 sites.
+
+The two supported entry shapes are a direct private call with the
+reborrowed state and event (with an optional literal flag), and a clear
+followed by a projected update and fresh shared observation. Name and
+selector strings never select helpers. Live state and Core-owned state
+have different parameter types. Unresolved links refuse emission.
+
+To run the focused controls against the revised LLBC and bindings,
+set the same two environment variables as for the target tests and run
+`cargo test --locked --manifest-path emitter/Cargo.toml --lib revised_todo_registration -- --ignored`.
+The tests check repeated registration, source substitutions and the
+actual install helper with host observations. The ordered registration
+model assumes the step relation for the host and Rust result consumer.
+Full application replay and proof of the remaining callees are separate.
