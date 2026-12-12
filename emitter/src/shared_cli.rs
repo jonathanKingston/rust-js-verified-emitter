@@ -346,6 +346,25 @@ fn compile(
                     )
                 ))
     };
+    // These values cross the boundary only on return. Existing Oxc
+    // converters allocate a fresh public object/array at each location.
+    // This grants no ability to consume an input collection or alias.
+    let owned_result = |ty| {
+        packaged
+            && !hosted
+            && route == Route::Extended
+            && !live_options
+            && bindings.owned_collections
+            && !bindings.checked_add_only
+            && bindings.scalar_core_root.is_none()
+            && matches!(
+                ty,
+                Type::String
+                    | Type::Vector(
+                        core_ir::VectorElement::UInt(UInt::U32) | core_ir::VectorElement::Record(_)
+                    )
+            )
+    };
     for export in unit.exports() {
         let ir = unit.functions()[export.function.0].ir();
         if ir.parameters.iter().any(|&t| {
@@ -353,6 +372,7 @@ fn compile(
                 && (t != Type::ByteSlice || live_options)
                 && !(route == Route::Options && t == Type::Option(core_ir::OptionPayload::String))
         }) || !(scalar(ir.result)
+            || owned_result(ir.result)
             || ir.result == Type::Unit
             || (route == Route::Options
                 && matches!(
@@ -372,7 +392,9 @@ fn compile(
     if unit.records().iter().flat_map(|r| &r.fields).any(|f| {
         f.name == "__proto__"
             || !identifier(&f.name)
-            || !(scalar(f.ty) || (bindings.owned_collections && matches!(f.ty, Type::Record(_))))
+            || !(scalar(f.ty)
+                || owned_result(f.ty)
+                || (bindings.owned_collections && matches!(f.ty, Type::Record(_))))
     }) {
         return Err("unsupported shared record layout".into());
     }

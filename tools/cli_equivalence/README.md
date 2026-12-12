@@ -188,6 +188,21 @@ and changed LLBC documents exercise rejection with no new files.
 selection model. Rust parsing, extraction and their agreement with the
 modeled predicates remain assumptions.
 
+## Owned return values
+
+For unhosted owned collections the standalone package also accepts a
+validated String, a vector of u32s or a vector of records as a result or
+record field. The regular Core/Oxc return converters create fresh arrays
+and nested records. This selection grants no access to a caller's array
+or record, no new borrow or cleanup rule and no host capability.
+
+The verification suite compares six existing Rust fixtures at both pointer
+widths. It checks exact direct and repeated output, compatible declarations,
+detached arrays, native behavior and refusal without files. The vector
+fixtures cover empty vectors. The string comparison selects `make` from
+the original module. The module's conditional drop in `into_record`
+still fails closed and has its own negative check.
+
 ## Scalar Option arguments and results
 
 For an unhosted program with `owned_collections` and a public
