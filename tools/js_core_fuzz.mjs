@@ -205,6 +205,8 @@ function gen(cx, type, depth) {
         () => E(`${at(any(), REL)} instanceof Uint8Array`, REL),
         () => E(`${pick(['$lt', '$gt'])}(${g('num').s}, ${g('num').s})`, ATOM),
         () => E(`${at(g('rec'), ATOM)}.flag`, ATOM),
+        // A record parameter may be missing, so its field read throws.
+        () => E(`typeof ${at(g('rec'), ATOM)}.${pick(['count', 'flag'])} === "boolean"`, EQ),
       ];
       if (bytes.length) {
         const b = () => pick(bytes).name;
@@ -429,7 +431,7 @@ function generateCase() {
   const args = entry.params.map(p => (chance(0.1) ? randomValue(pick([...TYPES, 'bytes', 'any'])) : randomValue(p.type)));
   return {
     modules: [['main.mjs', parts.join('\n') + '\n'], ['./scalar.mjs', scalarText]],
-    entry: 'main.mjs', export: 'entry', args, fuel: 200000,
+    entry: 'main.mjs', export: 'entry', args, fuel: Number(options.fuel ?? 20000),
   };
 }
 

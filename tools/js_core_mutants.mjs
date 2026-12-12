@@ -41,7 +41,7 @@ const MUTANTS = [
   ['missing arguments are 0', '| p :: ps, [] => ⟨p, false, .undef⟩ :: bindParams ps []', '| p :: ps, [] => ⟨p, false, .num 0⟩ :: bindParams ps []'],
   ['falling off a function returns null', '| .next => return (.undef, h)', '| .next => return (.null, h)'],
   ['+= ignores the old value', '| .add, old, v => binary .add old v', '| .add, old, v => binary .add v v'],
-  ['field writes are lost', '| .record fields => .ok (h.set a (.record (setFieldIn fields key value)))', '| .record fields => .ok h'],
+  ['field writes are lost', '| some (.record fields) => .ok (h.set a (.record (setFieldIn fields key value)))', '| some (.record fields) => .ok h'],
   ['reading a property of undefined returns undefined', '| .undef | .null => .error .thrown', '| .undef | .null => .ok .undef'],
 ];
 
@@ -49,7 +49,7 @@ const fuzzArgs = ['--cases', option('cases') ?? '3000', '--seed', '11', '--scala
 for (const name of ['counter', 'scanner', 'scalar-add']) if (option(name)) fuzzArgs.push(`--${name}`, option(name));
 
 let survived = 0;
-const selected = MUTANTS.slice(Number(option('from') ?? 0));
+const selected = MUTANTS.slice(Number(option('from') ?? 0), Number(option('to') ?? MUTANTS.length));
 for (const [label, before, after] of selected) {
   const dir = mkdtempSync(join(tmpdir(), 'js-core-mutant-'));
   try {
