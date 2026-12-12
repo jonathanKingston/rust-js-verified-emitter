@@ -429,6 +429,31 @@ outputs and seven malformed or unauthorized requests. The entry adds
 no Core operations, changes no recognizers and claims no new semantic
 equivalence proof.
 
+## Live nominal product arguments
+
+The three-argument standalone entry accepts named records containing u32,
+bool and other admitted products under `owned_collections`. A single
+shared record reference may supply a scalar result when its declaration
+and body have the matching late-bound region. Mutable operations and
+allocation-only release remain under separate source checks.
+
+The guard checks own fields in source order. It permits unrelated keys
+and repeats the complete path to each nested field. The private Core
+function receives the original identity. Each used scalar is checked
+again at the point of access. A valid result can contain newly constructed
+records. A borrowed input identity cannot be returned or stored in an
+owned result. Tuple layouts and sum slots cannot be reinterpreted as
+named products. Expansion of a structural guard is bounded.
+
+The [fixture](live_products.rs) and [replay](live_products.mjs) exercise
+both widths, aliasing, changing nested receivers, field order, exceptional
+prefixes, fresh result identity, arithmetic overflow, forged projections,
+lifetime evidence and strict declaration compatibility. A late invalid
+number is rejected even when the original emitter returns it. The Lean
+model relates a field path to repeated stateful reads and the point where
+a throw stops execution. Source parsing, layout recovery and printing
+remain separate obligations.
+
 ## Remaining decisions for integration
 
 The production comparison covers 149 invocations including

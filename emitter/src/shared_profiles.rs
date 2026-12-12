@@ -185,18 +185,27 @@ pub(super) fn external_policy(bindings: &Bindings, bytes: &[u8], hosted: bool) -
     Ok(())
 }
 
-/// Hint for the standalone command. Borrowed nominal receivers and
-/// allocation-owning consumed arguments require live validation. An
-/// unrelated private helper or an unselected function cannot opt in.
-/// The checked source matcher still establishes the actual authority.
-pub(super) fn external_input(source: &llbc::Source, bindings: &Bindings) -> bool {
+/// Only a hint for selecting the validator. No capability originates here.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RecordInput {
+    Product,
+    External,
+}
+
+pub(super) fn record_input(source: &llbc::Source, bindings: &Bindings) -> Option<RecordInput> {
     let t = &source.translated;
     let local_record = |ty: &llbc::Type| {
-        matches!(ty,llbc::Type::Adt(a) if a.builtin.is_none()
-        && t.type_decls.get(a.id).and_then(Option::as_ref).is_some_and(|d|
-            d.def_id==a.id && d.item_meta.is_local && d.kind["Struct"].is_array()))
+        let llbc::Type::Adt(a) = ty else { return false };
+        a.builtin.is_none()
+            && t.type_decls
+                .get(a.id)
+                .and_then(Option::as_ref)
+                .is_some_and(|d| {
+                    d.def_id == a.id && d.item_meta.is_local && d.kind["Struct"].is_array()
+                })
     };
-    t.fun_decls.iter().flatten().any(|d| {
+    let mut hint = None;
+    for d in t.fun_decls.iter().flatten() {
         if d.src != "Normal"
             || !d.item_meta.is_local
             || !d.item_meta.attr_info.public
@@ -208,27 +217,44 @@ pub(super) fn external_input(source: &llbc::Source, bindings: &Bindings) -> bool
                     .is_none_or(|name| !names.iter().any(|s| s == name))
             })
         {
-            return false;
+            continue;
         }
         let Ok(sig) = serde_json::from_value::<llbc::Signature>(d.signature.clone()) else {
-            return false;
+            continue;
         };
         let Some(first) = sig.inputs.first() else {
-            return false;
+            continue;
         };
-        match first.get() {
-            llbc::Type::Ref(_, inner, _) => local_record(inner.get()),
-            ty => {
-                sig.inputs.len() == 1
-                    && local_record(ty)
-                    && d.body["Structured"]["body"]["statements"]
-                        .as_array()
-                        .is_some_and(|steps| {
-                            steps
-                                .iter()
-                                .any(|s| s["kind"]["Drop"]["place"]["kind"]["Local"] == 1)
-                        })
+        // Borrowed scalar projections need only the product checker.
+        // Mutable receivers, collection views and generated release
+        // operations must instead pass the external ABI's witnesses.
+        if let llbc::Type::Ref(_, inner, mode) = first.get()
+            && local_record(inner.get())
+        {
+            if matches!(mode, llbc::Mutability::Shared)
+                && sig.inputs.len() == 1
+                && matches!(sig.output.get(), llbc::Type::Scalar(_))
+            {
+                hint = Some(RecordInput::Product);
+                continue;
             }
+            return Some(RecordInput::External);
         }
-    })
+        if sig.inputs.len() == 1
+            && local_record(first.get())
+            && d.body["Structured"]["body"]["statements"]
+                .as_array()
+                .is_some_and(|steps| {
+                    steps
+                        .iter()
+                        .any(|s| s["kind"]["Drop"]["place"]["kind"]["Local"] == 1)
+                })
+        {
+            return Some(RecordInput::External);
+        }
+        if sig.inputs.iter().any(|arg| local_record(arg.get())) {
+            hint = Some(RecordInput::Product);
+        }
+    }
+    hint
 }

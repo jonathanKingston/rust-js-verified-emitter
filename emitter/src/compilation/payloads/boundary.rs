@@ -3,12 +3,12 @@
 use super::*;
 
 impl Unit {
-    pub(super) fn check_boundary(&self) -> Result<()> {
+    pub(super) fn check_boundary(&self, products: bool) -> Result<()> {
         for e in self.core.exports() {
             let ir = self.core.functions()[e.function.0].ir();
             for t in &ir.parameters {
                 if !matches!(*t, WORD | Type::Bool)
-                    && !matches!(t,Type::Record(id) if self.sums.get(id)==Some(&Sum::Tagged))
+                    && !matches!(t,Type::Record(id) if products || self.sums.get(id)==Some(&Sum::Tagged))
                 {
                     return Err(
                         "public payload parameters require scalars or owned tagged values".into(),

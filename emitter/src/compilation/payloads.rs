@@ -5,7 +5,7 @@ mod boundary;
 mod conversion;
 mod flow;
 mod live;
-pub use live::{LiveUnit, compile_live};
+pub use live::{LiveUnit, compile_live, compile_live_products};
 mod question;
 mod results;
 mod schema;
@@ -196,6 +196,7 @@ fn compile_using(input: &[u8], manifest: &[u8], views: Option<&mut live::Plan>) 
         tuples: vec![],
         queue: vec![],
     };
+    let products = views.as_ref().is_some_and(|v| v.products);
     for root in &manifest.roots {
         let mut found = t.fun_decls.iter().flatten().filter(|d| {
             d.src == "Normal"
@@ -208,9 +209,26 @@ fn compile_using(input: &[u8], manifest: &[u8], views: Option<&mut live::Plan>) 
             // Visibility of ancestors is not reconstructed for nested items.
             || d.item_meta.name.len() != 2
             || local_name(&source, &d.item_meta)? != root
-            || !d.generics.values().all(Vec::is_empty)
+            || (!products && !d.generics.values().all(Vec::is_empty))
         {
             return Err("expected a unique public monomorphic payload root".into());
+        }
+        if products && !d.generics.values().all(Vec::is_empty) {
+            // signature authenticates the single anonymous late binder,
+            // its free region and the input/output types. Only a readonly
+            // record with a scalar result can use this entry.
+            let (params, result) = ctx.signature(d)?;
+            let body = &d.body["Structured"];
+            let actual = &body["locals"]["locals"][1]["ty"]["Untagged"]["Ref"];
+            if !matches!(params.as_slice(), [Ty::Shared(Type::Record(_))])
+                || !matches!(result, Ty::Owned(WORD | Type::Bool))
+                || body["bound_body_regions"] != 2
+                || actual[0] != json!({"Body":1})
+                || actual[1] != d.signature["inputs"][0]["Untagged"]["Ref"][1]
+                || actual[2] != "Shared"
+            {
+                return Err("live product requires one scoped readonly receiver".into());
+            }
         }
         ctx.register(d.def_id)?;
     }
@@ -246,6 +264,13 @@ fn compile_using(input: &[u8], manifest: &[u8], views: Option<&mut live::Plan>) 
             function: results::export(&mut functions, &mut ctx, e.function)?,
         });
     }
+    if products
+        && (!ctx.tuples.is_empty()
+            || !ctx.sums.is_empty()
+            || ctx.nominal.len() != ctx.records.len())
+    {
+        return Err("live products require named record layouts without sums or tuples".into());
+    }
     let capabilities = match views {
         Some(plan) => plan.extend(&mut ctx, &mut functions, &exports)?,
         None => vec![],
@@ -265,7 +290,7 @@ fn compile_using(input: &[u8], manifest: &[u8], views: Option<&mut live::Plan>) 
         core,
         sums: ctx.sums,
     };
-    unit.check_boundary()?;
+    unit.check_boundary(products)?;
     Ok(unit)
 }
 

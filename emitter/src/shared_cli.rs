@@ -289,10 +289,12 @@ fn compile(
     // only. The empty table is fixed independently of the source. A hint
     // chooses exactly one existing validator, never a retry on error.
     let standalone = standalone && evidence.is_some();
-    let route = if standalone
-        && bindings.owned_collections
-        && profiles::external_input(&source, bindings)
-    {
+    let record_input = if standalone && bindings.owned_collections {
+        profiles::record_input(&source, bindings)
+    } else {
+        None
+    };
+    let route = if record_input == Some(profiles::RecordInput::External) {
         Route::External.check(bindings, false)?;
         *authority = Some(br#"{"imports":{},"host_signatures":{}}"#.to_vec());
         Route::External
@@ -312,6 +314,10 @@ fn compile(
         return unit_output::emit(unit, targets, true).map_err(|e| e.to_string());
     }
     let manifest = manifest(&source, bindings, public, route, evidence)?;
+    if record_input == Some(profiles::RecordInput::Product) {
+        let live = compilation::payloads::compile_live_products(input, manifest.as_bytes())?;
+        return Ok((live.emit()?, live.declarations()?));
+    }
     if standalone
         && bindings.owned_collections
         && let Some(unit) = compilation::compile_returned_text(input, manifest.as_bytes())?

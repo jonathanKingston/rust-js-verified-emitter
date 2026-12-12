@@ -21,6 +21,20 @@ pub fn compile_live(input: &[u8], manifest: &[u8]) -> Result<LiveUnit> {
     Ok(LiveUnit { unit, plan })
 }
 
+/// An independent public boundary for by-value or readonly nominal records.
+/// No tuple, sum, host, writable alias or identity return is admitted.
+pub fn compile_live_products(input: &[u8], manifest: &[u8]) -> Result<LiveUnit> {
+    let mut plan = Plan {
+        products: true,
+        ..Plan::default()
+    };
+    let unit = compile_using(input, manifest, Some(&mut plan))?;
+    if plan.roots.is_empty() {
+        return Err("live products require a public record argument".into());
+    }
+    Ok(LiveUnit { unit, plan })
+}
+
 impl LiveUnit {
     pub fn declarations(&self) -> Result<String> {
         self.unit.declarations()
@@ -31,14 +45,19 @@ impl LiveUnit {
             roots: &self.plan.roots,
             operations: &self.plan.effects,
         };
-        let module = payloads::lower_live(&self.unit.core, &self.unit.sums, views)
-            .map_err(|e| e.to_string())?;
+        let module = if self.plan.products {
+            payloads::lower_live_products(&self.unit.core, views)
+        } else {
+            payloads::lower_live(&self.unit.core, &self.unit.sums, views)
+        }
+        .map_err(|e| e.to_string())?;
         Ok(module.source().to_owned())
     }
 }
 
 #[derive(Default)]
 pub(super) struct Plan {
+    pub(super) products: bool,
     offset: usize,
     roots: BTreeMap<usize, c::FunctionId>,
     // One specialization per original function. A mixed call containing
@@ -126,4 +145,72 @@ impl Plan {
             })
             .collect()
     }
+}
+
+// Keep this fixture outside the tagged payload test filter. It uses
+// independent Charon documents with no payload tags.
+#[test]
+#[ignore = "requires the live product fixture"]
+fn product_observations_bind_each_receiver_and_field() {
+    use tests::{Answer::*, run, word};
+    let source = std::fs::read(std::env::var_os("LLBC_LIVE_PRODUCT").unwrap()).unwrap();
+    let manifest=serde_json::to_vec(&json!({
+        "roots":["first","sum","nested","borrowed"],
+        "exports":[{"name":"first","function":0},{"name":"sum","function":1},{"name":"nested","function":2},{"name":"borrowed","function":3}],
+        "boundary":"checked_rust_scalars"
+    })).unwrap();
+    let mut view = compile_live_products(&source, &manifest).unwrap();
+    assert_eq!(run(&view, 0, vec![(1, "first", Number(17))]), Ok(word(17)));
+    assert_eq!(run(&view, 3, vec![(1, "first", Number(19))]), Ok(word(19)));
+    assert_eq!(
+        run(
+            &view,
+            1,
+            vec![(1, "first", Number(2)), (1, "second", Number(5))]
+        ),
+        Ok(word(7))
+    );
+    assert_eq!(
+        run(
+            &view,
+            2,
+            vec![
+                (1, "first", Record(8)),
+                (8, "first", Number(2)),
+                (1, "second", Record(9)),
+                (9, "first", Number(11))
+            ]
+        ),
+        Ok(word(13))
+    );
+    assert!(
+        matches!(run(&view,2,vec![(1,"first",Record(8)),(8,"first",Number(2)),
+        (1,"second",Fail)]),Err(c::ExecutionError::HostFailure{error,..}) if error.message=="original")
+    );
+    assert!(matches!(
+        run(&view, 0, vec![(1, "first", Flag(true))]),
+        Err(c::ExecutionError::HostResultShape(_))
+    ));
+    assert!(view.unit.emit().is_err());
+    view.emit().unwrap();
+    let i = view
+        .plan
+        .effects
+        .iter()
+        .position(|op| {
+            matches!(op,
+        Observation::Field{parent,variant:None,index:0}
+        if view.unit.core.records()[parent.0].fields[0].name=="x")
+        })
+        .unwrap();
+    let original = view.plan.effects[i];
+    let Observation::Field { index, .. } = &mut view.plan.effects[i] else {
+        unreachable!()
+    };
+    *index = 1;
+    assert!(view.emit().is_err());
+    view.plan.effects[i] = original;
+    view.emit().unwrap();
+    view.plan.roots.remove(&0);
+    assert!(view.emit().is_err());
 }

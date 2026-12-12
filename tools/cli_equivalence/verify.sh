@@ -29,6 +29,14 @@ node tools/cli_equivalence/scalar_dispatch.mjs "$bundle" "$work" "$work/build" "
 node tools/cli_equivalence/consumed_records.mjs "$bundle" "$work" "$work/build" "$work/consumed-records"
 node tools/cli_equivalence/standalone.mjs "$work" "$work/build" "$work/equivalence" "$work/plain-values" \
     "$work/owned-outputs" "$work/indexed" "$work/scalar-dispatch" "$work/consumed-records" "$work/standalone"
+node tools/cli_equivalence/live_products.mjs "$bundle" "$work" "$work/build" "$work/live-products"
+product_case=compilation::payloads::live::product_observations_bind_each_receiver_and_field
+for width in host wasm32; do
+    LLBC_LIVE_PRODUCT="$work/live-products/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$product_case" -- --exact --ignored \
+        | tee "$work/live-products/$width-core.log"
+    grep -Fx "test $product_case ... ok" "$work/live-products/$width-core.log"
+done
 node tools/cli_equivalence/stage.mjs "$work/equivalence" "$work/site"
 for ext in mjs d.mts; do
     cmp "$compact/scanner-llbc.$ext" "$work/site/dist/scanner.$ext"
