@@ -1,6 +1,6 @@
 # Opt-in production CLI and package comparison
 
-The standalone `llbc-emit-js-shared` accepts the same three positional paths as
+The opt-in `llbc-emit-js-shared` accepts the same three positional paths as
 the production emitter. Selecting this executable opts into shared lowering
 and printing. The default executable, its existing `--shared` adapter, and
 its `--canonical-output` mode keep their previous behavior.
@@ -399,6 +399,35 @@ native retirement, and exact repeated and direct output. The Lean model
 assumes authenticated paths and typed successful reads. It proves trace
 order, stopping at a failed read and erasure of allocation-only cleanup.
 It does not connect the implemented matcher or JavaScript to that model.
+
+## Original arguments for unhosted modules
+
+The same build also links `llbc-emit-js-standalone`. Selecting this binary
+chooses a fixed policy that allows no host imports. It takes exactly the
+three positional paths, including the original binding file.
+
+```sh
+"$BUILD/package/llbc-emit-js-standalone" "$INPUTS/todo.llbc" "$DIST/model.mjs" todo-bindings.json
+```
+
+The standalone entry shares all three code generators with the explicit
+command. For a selected owned record receiver it can supply the fixed
+empty host table to the existing external validator. The checked return
+path handles zero-input text fields. Tagged and tuple values use live
+observations. These choices are made before lowering. A failed check
+terminates the command. Neither a path nor a source declaration can
+supply host authority. Only the pinned project-wide map can contain
+unused counter imports, and foreign declarations are refused even there.
+
+`standalone.mjs` replays all 149 original invocations. It requires the
+tested JS and declaration bytes for 95 pairs, including the fixed
+keyword declaration and the independently replayed **live** payload pair.
+It requires 47 ordinary refusals, including the partial export defect,
+and seven refusals of valid hosted programs. The latter still need the
+explicit command with a reviewed policy. Separately it checks 26 selected
+outputs and seven malformed or unauthorized requests. The entry adds
+no Core operations, changes no recognizers and claims no new semantic
+equivalence proof.
 
 ## Remaining decisions for integration
 

@@ -1,8 +1,11 @@
-//! Opt-in shared-only production command. Each import is the same adapter
+//! Opt-in shared-only commands. Each import is the same adapter
 //! linked against one of the existing Cargo feature configurations.
 use std::{env, ffi::OsString, fs, path::Path, process::ExitCode};
 
 fn run(args: &[OsString]) -> Result<(), String> {
+    if cfg!(standalone) && args.len() != 3 {
+        return Err("usage: llbc-emit-js-standalone INPUT.llbc OUTPUT.mjs BINDINGS.json".into());
+    }
     let Some(config) = args.get(2) else {
         return Err(
             "usage: llbc-emit-js-shared INPUT.llbc OUTPUT.mjs BINDINGS.json [OPTIONS]".into(),
@@ -20,7 +23,7 @@ fn run(args: &[OsString]) -> Result<(), String> {
     } else {
         ordinary::run_with
     };
-    emit(args, Some(&bytes))
+    emit(args, Some(&bytes), cfg!(standalone))
 }
 
 fn main() -> ExitCode {

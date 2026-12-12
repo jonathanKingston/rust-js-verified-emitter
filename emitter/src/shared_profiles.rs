@@ -184,3 +184,51 @@ pub(super) fn external_policy(bindings: &Bindings, bytes: &[u8], hosted: bool) -
     }
     Ok(())
 }
+
+/// Hint for the standalone command. Borrowed nominal receivers and
+/// allocation-owning consumed arguments require live validation. An
+/// unrelated private helper or an unselected function cannot opt in.
+/// The checked source matcher still establishes the actual authority.
+pub(super) fn external_input(source: &llbc::Source, bindings: &Bindings) -> bool {
+    let t = &source.translated;
+    let local_record = |ty: &llbc::Type| {
+        matches!(ty,llbc::Type::Adt(a) if a.builtin.is_none()
+        && t.type_decls.get(a.id).and_then(Option::as_ref).is_some_and(|d|
+            d.def_id==a.id && d.item_meta.is_local && d.kind["Struct"].is_array()))
+    };
+    t.fun_decls.iter().flatten().any(|d| {
+        if d.src != "Normal"
+            || !d.item_meta.is_local
+            || !d.item_meta.attr_info.public
+            || bindings.export_only.as_ref().is_some_and(|names| {
+                d.item_meta
+                    .name
+                    .last()
+                    .and_then(llbc::PathPart::ident)
+                    .is_none_or(|name| !names.iter().any(|s| s == name))
+            })
+        {
+            return false;
+        }
+        let Ok(sig) = serde_json::from_value::<llbc::Signature>(d.signature.clone()) else {
+            return false;
+        };
+        let Some(first) = sig.inputs.first() else {
+            return false;
+        };
+        match first.get() {
+            llbc::Type::Ref(_, inner, _) => local_record(inner.get()),
+            ty => {
+                sig.inputs.len() == 1
+                    && local_record(ty)
+                    && d.body["Structured"]["body"]["statements"]
+                        .as_array()
+                        .is_some_and(|steps| {
+                            steps
+                                .iter()
+                                .any(|s| s["kind"]["Drop"]["place"]["kind"]["Local"] == 1)
+                        })
+            }
+        }
+    })
+}

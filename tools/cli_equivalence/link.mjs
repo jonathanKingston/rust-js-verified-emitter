@@ -54,4 +54,7 @@ for (const [i,[profile,features]] of Object.entries(profiles).entries()) {
 }
 const command = join(dir,'llbc-emit-js-shared');
 compile(['--crate-name','shared_entry','emitter/src/shared_entry.rs',...modules,'-o',command],'entry');
-save(join(dir,'package.json'),{build,sha256:hash(command)});
+const standalone = join(dir,'llbc-emit-js-standalone');
+compile(['--crate-name','standalone_entry','--cfg','standalone','emitter/src/shared_entry.rs',
+  ...modules,'-o',standalone],'standalone');
+save(join(dir,'package.json'),{build,sha256:hash(command),standalone:hash(standalone)});

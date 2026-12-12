@@ -232,6 +232,7 @@ fn compile(
     public: &mut BTreeSet<String>,
     route: Route,
     scope: Scope,
+    standalone: bool,
 ) -> Result<(String, String)> {
     let source: llbc::Source =
         serde_json::from_slice(input).map_err(|err| format!("LLBC JSON: {err}"))?;
@@ -242,6 +243,13 @@ fn compile(
         .flatten()
         .any(|d| d.item_meta.is_extern);
     let packaged = scope != Scope::Adapter;
+    if standalone
+        && (hosted
+            || authority.is_some()
+            || (scope != Scope::Project && !bindings.imports.is_empty()))
+    {
+        return Err("standalone input cannot carry host authority".into());
+    }
     if scope == Scope::Project {
         // The reviewed project map spans several independent CLI commands.
         // Foreign declarations still require the original complete import
@@ -277,6 +285,20 @@ fn compile(
         bindings.imports.clear();
         return unit.emit();
     }
+    // The separate three-argument entry authorizes unhosted operations
+    // only. The empty table is fixed independently of the source. A hint
+    // chooses exactly one existing validator, never a retry on error.
+    let standalone = standalone && evidence.is_some();
+    let route = if standalone
+        && bindings.owned_collections
+        && profiles::external_input(&source, bindings)
+    {
+        Route::External.check(bindings, false)?;
+        *authority = Some(br#"{"imports":{},"host_signatures":{}}"#.to_vec());
+        Route::External
+    } else {
+        route
+    };
     if route == Route::External {
         let policy = authority
             .take()
@@ -285,19 +307,23 @@ fn compile(
         let manifest = manifest(&source, bindings, public, route, evidence)?;
         let (unit, targets) =
             compilation::compile_hosted_llbc_external(input, manifest.as_bytes(), &policy)?;
-        // The complete, independently supplied policy has been checked above.
+        // Only an independently checked policy or the fixed empty one can reach this point.
         bindings.imports.clear();
         return unit_output::emit(unit, targets, true).map_err(|e| e.to_string());
     }
     let manifest = manifest(&source, bindings, public, route, evidence)?;
-    // Automatic live reads only apply to plain, unhosted value modules.
-    // Choose once based on the selected roots. An admission error is final.
-    let plain_values = scope == Scope::Single
+    if standalone
+        && bindings.owned_collections
+        && let Some(unit) = compilation::compile_returned_text(input, manifest.as_bytes())?
+    {
+        return unit_output::emit_indexed(&unit, false).map_err(|e| e.to_string());
+    }
+    // Keep the explicit-policy command's original refusal surface.
+    let plain_values = (standalone || (scope == Scope::Single && !bindings.owned_collections))
         && route == Route::Extended
         && evidence.is_some()
         && authority.is_none()
         && bindings.imports.is_empty()
-        && !bindings.owned_collections
         && compilation::payloads::uses_value_layout(&source, manifest.as_bytes())?;
     if route == Route::Live || plain_values {
         if hosted || !bindings.imports.is_empty() {
@@ -439,13 +465,16 @@ fn compile(
 }
 
 pub fn run(args: &[OsString]) -> Result<()> {
-    run_with(args, None)
+    run_with(args, None, false)
 }
 
 /// The packaged CLI reads the configuration once, selects exactly one linked
 /// shared profile and passes those same bytes here. The ordinary adapter
 /// retains its original explicit mode selection and strict per-job bindings.
-pub fn run_with(args: &[OsString], packaged: Option<&[u8]>) -> Result<()> {
+pub fn run_with(args: &[OsString], packaged: Option<&[u8]>, standalone: bool) -> Result<()> {
+    if standalone && (packaged.is_none() || args.len() != 3) {
+        return Err("usage: llbc-emit-js-standalone INPUT.llbc OUTPUT.mjs BINDINGS.json".into());
+    }
     let usage = if packaged.is_some() {
         "usage: llbc-emit-js-shared INPUT.llbc OUTPUT.mjs BINDINGS.json [--with INPUT.llbc OUTPUT.mjs] [--host-bindings POLICY.json [--wire-views --external-views | --checked-options] | --owned-payloads | --live-payloads]"
     } else {
@@ -538,6 +567,7 @@ pub fn run_with(args: &[OsString], packaged: Option<&[u8]>) -> Result<()> {
             &mut public,
             route,
             scope,
+            standalone,
         )?;
         files.push((output.with_extension("d.mts"), types));
         files.push((output, js));
