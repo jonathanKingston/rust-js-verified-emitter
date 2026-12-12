@@ -64,8 +64,5 @@ export function publicRequests({inputs,dir,work}) {
     const bindings=id==='try_from_error'?config(id,{readable_locals:true,compact_locals:true,owned_collections:true}):join(root,'bindings.json');
     requests.push({id,legacy,reason,bindings,source:join(work,'fixtures',id+'.llbc')});
   }
-  const loop=requests.find(r=>r.id==='loop-proof');
-  loop.reason='literal panic in loop-bearing LLBC functions is outside this subset';
-  loop.gap='shared LLBC lowering of a literal panic inside a loop';
   return requests;
 }

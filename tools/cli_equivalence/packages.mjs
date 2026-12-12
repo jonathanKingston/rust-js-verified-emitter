@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {loopRequests, checkAeneasLoops, normalizeLoopRow} from '../aeneas_loop_checks.mjs';
 import {spawnSync} from 'node:child_process';
 import {copyFileSync,cpSync,mkdirSync,readdirSync,statSync} from 'node:fs';
 import {basename,dirname,join} from 'node:path';
@@ -113,6 +114,16 @@ export async function checkPackages(context) {
   const {inputs,files,dir,strict,report,work}=context;
   const prior=load(join(strict,'report.json'));
   const receipts={scanner:await scanner(context)};
+  const requests = loopRequests();
+  assert.equal(requests.length,400);
+  const nativeLoops = spawnSync(join(work,'public/native-loops'),[],
+    {input:requests.map(row=>row.join(' ')).join('\n')+'\n',encoding:'utf8',timeout:30000});
+  const results = success(nativeLoops,'native loop controls').trim().split('\n').map(normalizeLoopRow);
+  assert.equal(results.length,requests.length);
+  for (const side of ['before','after']) {
+    checkAeneasLoops(await moduleAt(files['loop-proof'][side]),requests,results);
+  }
+  receipts.loops = requests.length;
   const generated=load(join(work,'public/generated-scalars.json'));
   for (const side of ['before','after']) {
     const profiles=generated.profiles.map(p=>({...p,file:files['generated-'+p.name][side]}));

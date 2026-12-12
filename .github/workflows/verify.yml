@@ -55,6 +55,13 @@ jobs:
           path: target/original-todo-repo
           persist-credentials: false
 
+      - name: Fetch the production comparison compiler
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 3769bd9cf01e5d05ab036a0cef144ded7c1ea92b
+          path: target/production-oracle
+          persist-credentials: false
+
       - name: Set up Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -135,6 +142,10 @@ jobs:
             target/retirement-*/report.json
             target/retirement-*/observations.json
             target/retirement-*/cli/audit/report.json
+            target/retirement-*/cli/build/package/package.json
+            target/retirement-*/cli/equivalence/report.json
+            target/retirement-*/cli/package-proof/report.json
+            target/retirement-*/cli/chromium/*/result.json
             target/retirement-*/payloads/receipt.json
             target/retirement-*/payloads/live-receipt.json
             target/retirement-*/payloads/live-observations.json

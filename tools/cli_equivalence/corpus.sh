@@ -47,6 +47,7 @@ extract sequence counter scalar_conformance
 extract empty empty_source empty_record_fixture
 extract loops loop_source loop_fixture
 extract loop-proof loop_proof_source aeneas_loop_fixture
+rustc --edition=2024 -C overflow-checks=on "$reference/tools/aeneas_loop_native.rs" -o "$dir/native-loops"
 for width in host wasm32; do
     extract "switch-$width" llbc_u8_switch_fixture llbc_u8_switch_fixture "$width"
     extract "bridge-$width" llbc_u8_switch_fixture llbc_u8_switch_bridge "$width"

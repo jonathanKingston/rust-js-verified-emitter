@@ -1,5 +1,6 @@
 import hashlib
 import verify_live_payloads
+import verify_cli_package
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from itertools import product
@@ -41,6 +42,8 @@ def verify_browser(chrome, no_sandbox, profile, retirement):
             flags = ["--no-sandbox"] if no_sandbox else []
             root = f"http://127.0.0.1:{server.server_port}"
             verify_live_payloads.browser(chrome, flags, root, retirement)
+            verify_cli_package.browser(chrome, flags, retirement / "cli",
+                                       retirement / "cli/equivalence")
             checks = [
                 ("browser/core-storage-test.html", "CORE STORAGE PASS", "Chromium passed handbuilt Core private storage, snapshots, read-only aliases and unsigned representation lanes."),
                 ("browser/core-arrays-test.html", "CORE ARRAYS PASS", "Chromium passed handbuilt Core private immutable arrays across four scalar lanes, full-width bounds and snapshot isolation."),
@@ -903,6 +906,9 @@ def verify_all(args):
         with TIMINGS.stage("opt-in CLI and package comparisons"):
             run(["bash", "tools/cli_parity/run.sh", bundle, ROOT / "target/emitter",
                  retirement / "cli"])
+        with TIMINGS.stage("packaged CLI, production reference and scanner certificates"):
+            run(["bash", "tools/cli_equivalence/verify.sh", bundle, ROOT / "target/cli-package",
+                 retirement / "cli", retirement / "compact/replay"])
         # The certified artifact must be the one exercised by the differential inventory.
         for suffix in ("mjs", "d.mts"):
             checked = ROOT / "dist" / f"counter-shared-llbc.{suffix}"

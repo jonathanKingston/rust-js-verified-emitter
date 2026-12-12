@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Reuse only the fresh inputs and completed strict adapter comparison.
+set -euo pipefail
+if [[ $# != 4 ]]; then
+    echo 'usage: bash tools/cli_equivalence/verify.sh BUNDLE ISOLATED_TARGET CLI_ROOT COMPACT_REPLAY' >&2
+    exit 2
+fi
+bundle=$(cd "$1" && pwd)
+mkdir -p "$2"
+target=$(cd "$2" && pwd)
+work=$(cd "$3" && pwd)
+compact=$(cd "$4" && pwd)
+cd "$(dirname "$0")/../.."
+RUSTUP_TOOLCHAIN=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+export RUSTUP_TOOLCHAIN CARGO_BUILD_JOBS=1 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 LEAN_NUM_THREADS=1
+test -s "$work/audit/report.json"
+bash tools/cli_equivalence/build.sh "$target" "$work/build" --audit
+bash tools/cli_equivalence/reference.sh "$bundle" "$work"
+node tools/cli_equivalence/check.mjs "$work" "$work/build" "$work/build/package" "$work/equivalence" "$work/audit"
+node tools/cli_equivalence/stage.mjs "$work/equivalence" "$work/site"
+for ext in mjs d.mts; do
+    cmp "$compact/scanner-llbc.$ext" "$work/site/dist/scanner.$ext"
+    cmp "$compact/scanner-llbc.$ext" "$work/equivalence/scanner/dist/scanner.$ext"
+done
+node tools/cli_equivalence/proof.mjs "$work/equivalence" "$compact/scanner-aeneas.mjs" "$work/package-proof"

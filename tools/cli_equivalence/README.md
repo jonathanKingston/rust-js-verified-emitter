@@ -94,7 +94,10 @@ executable search path. The joined strict audit remains a separate gate.
   runtime files in `dist`. The five independently generated unit and Aeneas
   counter files stay with their existing gates. `audit/original/site` holds
   the separate original Todo page. Both application bundles are verified
-  against real assets. Browser execution remains a separate gate.
+  against real assets. The full gate runs the original counter, original
+  TodoMVC and revised TodoMVC Chromium tests on these packaged files. It
+  checks the packaged scanner JS and declarations against the compact
+  replay, then runs both byte certificates and the negative controls again.
 * The proof runner stages the packaged scanner and the supplied Aeneas bytes.
   It rechecks the two fixed renderings in Lean, the loop and bounded result
   claims, raw-byte preflight, stale equalities and the coherent forgery
@@ -102,11 +105,16 @@ executable search path. The joined strict audit remains a separate gate.
   It does not prove arbitrary ECMAScript, dynamic getters, CLI authority,
   packaging, or source extraction. It does not regenerate the Aeneas input.
 
+The loop corpus now compares 400 native observations with both public
+commands using identical LLBC. The production compiler is always built from
+the locked Git archive. Shallow CI fetches the pinned commit separately and
+checks its tree before building.
+
 ## Remaining decisions for integration
 
-On the frozen #222 base the comparison covers 149 invocations including
+The production comparison covers 149 invocations including
 repeated profiles and widths. The reference accepts 103. Of 101 valid
-successes, 91 have shared module and declaration pairs. The 46 dual refusals
+successes, 92 have shared module and declaration pairs. The 46 dual refusals
 are counted separately. The following positive cases still fail.
 
 | Requests | Blocker |
@@ -114,7 +122,6 @@ are counted separately. The following positive cases still fail.
 | `todo_json_fixture` and variants 0–3 | LLBC lacks public ancestry or re-export evidence. The independent ten-root unit test remains explicit. |
 | `host_callbacks-false`, `host_callbacks-true` | No reviewed policy for this registration. The direct external route requires a witnessed fresh state constructor. |
 | `typed_host-false`, `typed_host-true` | No reviewed nested Option host ABI. The direct external route requires a witnessed mutable record root. |
-| `loop-proof` | Shared LLBC lowering rejects a literal panic in a loop-bearing function. |
 
 The other two legacy successes have invalid behavior. The reference silently
 drops a missing selection and emits invalid TypeScript for keyword exports.
