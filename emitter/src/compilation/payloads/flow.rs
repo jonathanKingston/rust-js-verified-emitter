@@ -2,6 +2,7 @@
 //! every live binding. Only the selected edge can introduce an arm binding.
 //! A return or trap terminates its own path before the enclosing suffix.
 use super::*;
+use backend_js::payloads::live::{Observation, borrowed};
 use c::{BlockId, Edge, Terminator as End};
 use l::{Operand as Arg, PlaceKind as P, Projection as Proj, Rvalue as R, StatementKind as S};
 use scalar_core::switch_plan::{self, SwitchPlan};
@@ -24,6 +25,9 @@ type Path = Vec<Step>;
 struct State {
     live: BTreeSet<usize>,
     values: BTreeMap<Path, ValueRef>,
+    // A selected arm authorizes a field of a source place. It does
+    // not capture the object that a later evaluation will observe.
+    selected: BTreeMap<Path, usize>,
     moved: Vec<Path>,
     // Only shared, nonescaping, immutable loans are admitted. A reborrow
     // retains its immediate lender until it is consumed or retired.
@@ -39,6 +43,8 @@ struct Block {
 }
 struct Builder<'a, 's> {
     ctx: &'a mut Context<'s>,
+    views: Option<&'a mut live::Plan>,
+    wire: BTreeSet<Id>,
     locals: Vec<Ty>,
     regions: u64,
     panic: scalar_core::literal_panic::Plan,
@@ -46,7 +52,11 @@ struct Builder<'a, 's> {
     next: usize,
 }
 
-pub(super) fn lower(ctx: &mut Context, decl: &l::Declaration) -> Result<c::Function> {
+pub(super) fn lower(
+    ctx: &mut Context,
+    decl: &l::Declaration,
+    views: Option<&mut live::Plan>,
+) -> Result<c::Function> {
     let (params, result) = ctx.signature(decl)?;
     let body: l::StructuredBody = serde_json::from_value(decl.body["Structured"].clone())
         .map_err(|e| format!("structured body: {e}"))?;
@@ -111,6 +121,8 @@ pub(super) fn lower(ctx: &mut Context, decl: &l::Declaration) -> Result<c::Funct
     }
     let mut b = Builder {
         ctx,
+        views,
+        wire: BTreeSet::new(),
         locals,
         regions,
         panic,
@@ -120,7 +132,15 @@ pub(super) fn lower(ctx: &mut Context, decl: &l::Declaration) -> Result<c::Funct
     let mut entry = b.block()?;
     for (i, ty) in params.iter().enumerate() {
         entry.env.live.insert(i + 1);
-        let id = b.parameter(&entry, ty.core());
+        let parameter = if b.views.is_some() {
+            borrowed(ty.core())
+        } else {
+            ty.core()
+        };
+        let id = b.parameter(&entry, parameter);
+        if matches!(parameter, Type::WireRecord(_)) {
+            b.wire.insert(id);
+        }
         entry
             .env
             .values
@@ -131,7 +151,7 @@ pub(super) fn lower(ctx: &mut Context, decl: &l::Declaration) -> Result<c::Funct
         b.run(block, &steps, &mut todo)?;
     }
     Ok(c::Function {
-        parameters: params.into_iter().map(Ty::core).collect(),
+        parameters: b.blocks[0].parameters.iter().map(|(_, ty)| *ty).collect(),
         result: result.core(),
         blocks: b.blocks,
     })
@@ -192,7 +212,13 @@ impl Builder<'_, '_> {
         for v in dst.env.values.values_mut() {
             arguments.push(v.id);
             let id = self.fresh();
-            self.blocks[dst.index.0].parameters.push((id, v.ty.core()));
+            let ty = if self.wire.contains(&v.id) {
+                self.wire.insert(id);
+                borrowed(v.ty.core())
+            } else {
+                v.ty.core()
+            };
+            self.blocks[dst.index.0].parameters.push((id, ty));
             v.id = id;
         }
         if let Some((p, v)) = binding {
@@ -205,6 +231,22 @@ impl Builder<'_, '_> {
             },
             dst,
         ))
+    }
+
+    fn observe(&mut self, b: &Block, op: Observation, args: Vec<Id>, ty: Type) -> Result<ValueRef> {
+        let operation = self
+            .views
+            .as_deref_mut()
+            .ok_or("missing payload view")?
+            .operation(op, args);
+        let id = self.push(b, operation);
+        if matches!(ty, Type::Record(_)) {
+            self.wire.insert(id);
+        }
+        Ok(ValueRef {
+            id,
+            ty: Ty::Owned(ty),
+        })
     }
 
     fn read(&mut self, b: &Block, place: &l::Place) -> Result<(Path, ValueRef)> {
@@ -237,6 +279,36 @@ impl Builder<'_, '_> {
                             .values
                             .get(&p)
                             .ok_or("Result projection outside selected arm")?;
+                    }
+                    Proj::Field(variant, i) if self.wire.contains(&v.id) => {
+                        let Type::Record(parent) = v.ty.owned()? else {
+                            return Err("missing live payload layout".into());
+                        };
+                        let layout = match (self.ctx.sums.get(&parent), variant) {
+                            (None, None) => parent,
+                            (Some(Sum::Tagged), Some(k)) if b.env.selected.get(&p) == Some(k) => {
+                                p.push(Step::Arm(*k));
+                                let Some(Type::Option(c::OptionPayload::Record(payload))) =
+                                    self.ctx.records[parent.0].fields.get(*k).map(|f| f.ty)
+                                else {
+                                    return Err("missing live payload variant".into());
+                                };
+                                payload
+                            }
+                            _ => return Err("live payload projection outside selected arm".into()),
+                        };
+                        let ty = self.ctx.records[layout.0]
+                            .fields
+                            .get(*i)
+                            .ok_or("unknown live payload field")?
+                            .ty;
+                        let op = Observation::Field {
+                            parent,
+                            variant: *variant,
+                            index: *i,
+                        };
+                        v = self.observe(b, op, vec![v.id], ty)?;
+                        p.push(Step::Field(*i));
                     }
                     Proj::Field(variant, i) => {
                         let Type::Record(id) = v.ty.owned()? else {
@@ -437,6 +509,12 @@ impl Builder<'_, '_> {
             }
             fields.push(v.id);
         }
+        if fields.iter().any(|v| self.wire.contains(v)) {
+            if k.is_some() || !self.ctx.tuples.contains(&record) {
+                return Err("live payload cannot escape into an owned aggregate".into());
+            }
+            return self.observe(b, Observation::Group(record), fields, ty);
+        }
         let mut id = self.push(
             b,
             Op::Record {
@@ -631,7 +709,14 @@ impl Builder<'_, '_> {
             }
             arguments.push(v.id);
         }
-        let function = self.ctx.register(id)?;
+        let mut function = self.ctx.register(id)?;
+        if arguments.iter().any(|v| self.wire.contains(v)) {
+            function = self
+                .views
+                .as_deref_mut()
+                .ok_or("missing live payload call")?
+                .register(function)?;
+        }
         let id = self.push(
             b,
             Op::Call {
@@ -664,10 +749,17 @@ impl Builder<'_, '_> {
                     b.env.loans.remove(i);
                     let local = root(*i);
                     b.env.values.retain(|p, _| !p.starts_with(&local));
+                    b.env.selected.retain(|p, _| !p.starts_with(&local));
                     b.env.moved.retain(|p| !p.starts_with(&local));
                 }
                 S::Borrowck(l::Borrowck::FakeRead(p)) => {
+                    let start = self.blocks[b.index.0].instructions.len();
                     self.read(&b, p)?;
+                    // A borrow-check witness validates the place but performs
+                    // no source read. Preserve the original owned lowering.
+                    if self.views.is_some() {
+                        self.blocks[b.index.0].instructions.truncate(start);
+                    }
                 }
                 S::PlaceMention(_) => {}
                 S::Assign(p, R::Ref(borrow))
@@ -726,6 +818,9 @@ impl Builder<'_, '_> {
                         .ok_or("missing payload return value")?;
                     if b.env.moved.iter().any(|p| p.starts_with(&root(0))) {
                         return Err("moved payload return".into());
+                    }
+                    if self.wire.contains(&v.id) {
+                        return Err("live payload identity cannot escape".into());
                     }
                     self.blocks[b.index.0].terminator = End::Return(v.id);
                     return Ok(());
@@ -827,6 +922,25 @@ impl Builder<'_, '_> {
                 }
                 let n = self.ctx.records[record.0].fields.len();
                 let arms = arms(sw, p, n)?;
+                if self.wire.contains(&v.id) {
+                    // Evaluate the scrutinee once. All comparisons inspect
+                    // the same checked ordinal, including a wildcard arm.
+                    b.env.selected.retain(|key, _| !key.starts_with(&path));
+                    let tag = self.observe(b, Observation::Tag(record), vec![v.id], WORD)?;
+                    let cases = (0..n).map(|k| (word_value(k as u32), k)).collect();
+                    for (k, mut child) in self.cases(b, tag, cases, n)? {
+                        if k == n {
+                            // The JS observer rejects unknown tags. A reference
+                            // host returning an out-of-domain ordinal must not
+                            // select a valid arm, including a wildcard.
+                            self.blocks[child.index.0].terminator = End::Trap(c::Trap::Explicit);
+                            continue;
+                        }
+                        child.env.selected.insert(path.clone(), k);
+                        selected.push((arms[k], child));
+                    }
+                    return Ok(selected);
+                }
                 for (k, arm) in arms.into_iter().enumerate() {
                     let Type::Option(payload) = self.ctx.records[record.0].fields[k].ty else {
                         unreachable!()
