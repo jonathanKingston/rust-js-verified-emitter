@@ -702,7 +702,7 @@ impl Builder<'_, '_> {
             return Err("invalid payload call arguments".into());
         }
         let mut arguments = vec![];
-        for (arg, ty) in call.call.args.iter().zip(inputs) {
+        for (arg, &ty) in call.call.args.iter().zip(&inputs) {
             let v = self.operand(b, arg)?;
             if v.ty != ty {
                 return Err("payload call type mismatch".into());
@@ -711,6 +711,18 @@ impl Builder<'_, '_> {
         }
         let mut function = self.ctx.register(id)?;
         if arguments.iter().any(|v| self.wire.contains(v)) {
+            // First evaluate every argument. A call to a selected public
+            // entry then repeats its own structural guards in parameter
+            // order, even when its caller has already guarded the object.
+            if self.views.as_ref().is_some_and(|p| p.exported(function)) {
+                for (arg, ty) in arguments.iter_mut().zip(inputs) {
+                    if let Type::Record(id) = ty.core() {
+                        *arg = self
+                            .observe(b, Observation::Recheck(id), vec![*arg], ty.core())?
+                            .id;
+                    }
+                }
+            }
             function = self
                 .views
                 .as_deref_mut()

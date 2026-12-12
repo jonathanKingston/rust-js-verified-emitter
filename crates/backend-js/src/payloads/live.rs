@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Observation {
+    Recheck(RecordId),
     Tag(RecordId),
     Field {
         parent: RecordId,
@@ -68,6 +69,9 @@ impl Observation {
             _ => Err(REFUSE),
         };
         let (parameters, result) = match self {
+            Self::Recheck(id) if sums.get(&id) == Some(&Sum::Tagged) && id.0 < records.len() => {
+                (vec![Type::WireRecord(id)], Type::WireRecord(id))
+            }
             Self::Tag(id) if sums.get(&id) == Some(&Sum::Tagged) && id.0 < records.len() => {
                 (vec![Type::WireRecord(id)], Type::UInt(UInt::U32))
             }
@@ -92,6 +96,7 @@ impl Observation {
         // Distinguish even two fields with identical receiver and result
         // types. Reordering or replacing a role must invalidate the plan.
         let role = match self {
+            Self::Recheck(id) => format!("recheck_{}", id.0),
             Self::Tag(id) => format!("tag_{}", id.0),
             Self::Group(id) => format!("group_{}", id.0),
             Self::Field {
@@ -242,6 +247,12 @@ impl Codecs<'_> {
         let value = m.symbol("observed")?;
         let mut body = vec![];
         match op {
+            Observation::Recheck(id) => {
+                body.push(Stmt::return_(Expr::call(
+                    Expr::local(&self.inputs[id.0]),
+                    vec![Expr::local(&input)],
+                )));
+            }
             Observation::Tag(id) => {
                 let key = m.admit_schema_field("$tag");
                 body.push(Stmt::constant(

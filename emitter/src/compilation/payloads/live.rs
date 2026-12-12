@@ -48,6 +48,10 @@ pub(super) struct Plan {
 }
 
 impl Plan {
+    pub(super) fn exported(&self, function: c::FunctionId) -> bool {
+        self.roots.contains_key(&function.0)
+    }
+
     pub(super) fn register(&mut self, function: c::FunctionId) -> Result<c::FunctionId> {
         if function.0 >= self.offset {
             return Err("unknown live payload target".into());
