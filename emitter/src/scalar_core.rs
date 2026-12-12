@@ -23,6 +23,7 @@ pub(crate) mod vectors;
 pub(crate) mod wire_drop;
 mod wire_lifetime;
 pub(crate) mod wire_views;
+mod words;
 use crate::llbc as l;
 use core_ir as c;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1886,10 +1887,29 @@ impl Lower<'_> {
             }
             l::Rvalue::UnaryOp(l::UnaryOp::Not, o) => {
                 let (v, t) = self.operand(o, env, out)?;
+                if t == c::Type::UInt(c::UInt::U32) && self.records.shared_profile.is_some() {
+                    let mask = self.push(c::Operation::Literal(words::constant(u32::MAX)), out);
+                    return Ok((
+                        self.push(
+                            c::Operation::Word32 {
+                                op: c::WordOp::Xor,
+                                left: v,
+                                right: mask,
+                            },
+                            out,
+                        ),
+                        t,
+                    ));
+                }
                 if t != c::Type::Bool {
                     return Err("not requires bool".into());
                 }
                 Ok((self.push(c::Operation::Not(v), out), t))
+            }
+            l::Rvalue::BinaryOp(op, a, b)
+                if self.records.shared_profile.is_some() && words::accepts(op, a, b) =>
+            {
+                self.word_operation(op, a, b, env, out)
             }
             l::Rvalue::BinaryOp(op, a, b) => {
                 let (a, at) = self.operand(a, env, out)?;
@@ -2500,6 +2520,8 @@ fn scan_at(
                 _,
                 l::Rvalue::Aggregate(l::Aggregate::Adt(_, None, None), _),
             ) => {}
+            l::StatementKind::Assign(_, l::Rvalue::BinaryOp(op, a, b))
+                if records.shared_profile.is_some() && words::accepts(op, a, b) => {}
             l::StatementKind::Assign(
                 _,
                 l::Rvalue::Use(_, _)

@@ -15,6 +15,7 @@ pub use host_imports::{
 mod record_storage;
 mod text;
 mod unsigned;
+mod words;
 
 use core_ir::{
     Arithmetic, BlockId, Comparison, EnumLayout, ExternalType, HostCapabilityId, Operation,
@@ -230,6 +231,7 @@ pub fn lower_scalar_private(
             },
             record_objects: &[],
             copies: None,
+            complete_unit: false,
         },
     )?;
     let entry_name = entry.generated_name().to_owned();
@@ -243,6 +245,7 @@ struct FunctionLinks<'a> {
 }
 #[derive(Clone, Copy)]
 struct ScalarTables<'a> {
+    complete_unit: bool,
     records: &'a [RecordLayout],
     enums: &'a [EnumLayout],
     host_symbols: &'a host_imports::Targets,
@@ -274,6 +277,7 @@ fn scalar_into(
         host_symbols,
         record_objects,
         copies,
+        complete_unit,
     } = tables;
     let ir = function.ir();
     let accepted = |t: Type| {
@@ -427,6 +431,15 @@ fn scalar_into(
                     overflow: Overflow::Checked,
                     ..
                 } => sub = true,
+                // Keep the standalone private-kernel interface on its original subset.
+                Operation::Binary {
+                    ty: UInt::U32,
+                    op: Arithmetic::Mul | Arithmetic::Div | Arithmetic::Rem,
+                    overflow: Overflow::Checked,
+                    ..
+                }
+                | Operation::Word32 { .. }
+                    if complete_unit => {}
                 _ => return Err(LoweringError::UnsupportedOperation(i.result)),
             }
         }
@@ -1057,8 +1070,20 @@ fn scalar_into(
                     Expr::local(&vars[&left]),
                     Expr::local(&vars[&right]),
                 ),
+                Operation::Word32 { op, left, right } => {
+                    words::bitwise(op, &vars[&left], &vars[&right], &mut body)?
+                }
                 Operation::Binary {
-                    op, left, right, ..
+                    op: op @ (Arithmetic::Mul | Arithmetic::Div | Arithmetic::Rem),
+                    left,
+                    right,
+                    ..
+                } => words::arithmetic(m, op, &vars[&left], &vars[&right], &mut body)?,
+                Operation::Binary {
+                    op: op @ (Arithmetic::Add | Arithmetic::Sub),
+                    left,
+                    right,
+                    ..
                 } => Expr::call(
                     Expr::local(&helpers[&matches!(op, Arithmetic::Sub)]),
                     vec![Expr::local(&vars[&left]), Expr::local(&vars[&right])],
@@ -1540,6 +1565,7 @@ fn lower_unit_with_targets(
         host_symbols: &host_symbols,
         record_objects: &conversions,
         copies: copies.as_deref(),
+        complete_unit: true,
     };
     let entries = if has_calls {
         let entries = unit

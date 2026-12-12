@@ -93,6 +93,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/LlbcMixedStorage.lean
     lean -DwarningAsError=true --root=proof proof/LlbcClosedTextCall.lean
     lean -DwarningAsError=true --root=proof proof/LlbcLiteralPanic.lean
+    lean -j1 -DwarningAsError=true --root=proof proof/LlbcWords.lean
     lean -DwarningAsError=true --root=proof proof/LlbcOwnedStorageReturn.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreByteSlices.olean" proof/CoreByteSlices.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \

@@ -319,6 +319,8 @@ def verify_bit_ops(bundle, rust_env, temp):
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
          "tools/bit_ops_native.rs", "-o", native], env=rust_env)
     run(["node", "tools/bit_ops.mjs", native, output])
+    run(["node", "tools/verify_shared_words.mjs", ROOT / "target/emitter/debug",
+         temp / "bit_ops.llbc", native, output, temp / "shared-words"])
 
 
 @timed("wrapping and checked scalar methods")
