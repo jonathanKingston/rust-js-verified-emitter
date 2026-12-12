@@ -31,8 +31,17 @@ fn run(source: &str, checks: &str) {
         String::from_utf8_lossy(&result.stderr)
     );
 }
-fn module() -> GeneratedModule {
-    let mut m = ModuleBuilder::new();
+fn module(compact: bool) -> GeneratedModule {
+    let mut m = if compact {
+        ModuleBuilder::with_short_names()
+    } else {
+        ModuleBuilder::new()
+    };
+    let check = if compact {
+        Stmt::compact_checked_index
+    } else {
+        Stmt::checked_index
+    };
     let mut functions = vec![];
     let mut exports = vec![];
     for (name, bound, write, inspect) in [
@@ -47,7 +56,7 @@ fn module() -> GeneratedModule {
         let source = m.symbol("source").unwrap();
         let rhs = m.symbol("rhs").unwrap();
         let index = m.numeric_index("index").unwrap();
-        let mut body = vec![Stmt::checked_index(
+        let mut body = vec![check(
             &index,
             Expr::call(Expr::local(&source), vec![]),
             bound,
@@ -87,7 +96,7 @@ fn module() -> GeneratedModule {
                 &array,
                 Expr::record(vec![number(10), number(20), number(30)]),
             ),
-            Stmt::checked_index(&index, Expr::call(Expr::local(&source), vec![]), 3),
+            check(&index, Expr::call(Expr::local(&source), vec![]), 3),
             Stmt::indexed_write(&array, &index, Expr::call(Expr::local(&rhs), vec![])),
             Stmt::return_(Expr::local(&array)),
         ],
@@ -97,11 +106,12 @@ fn module() -> GeneratedModule {
 }
 #[test]
 fn strict_indices_reject_without_coercion_conversion_or_target_access() {
-    let generated = module();
-    assert_eq!(generated.scopes().unresolved, vec!["Error", "Number"]);
-    run(
-        generated.source(),
-        r#"
+    for compact in [false, true] {
+        let generated = module(compact);
+        assert_eq!(generated.scopes().unresolved, vec!["Error", "Number"]);
+        run(
+            generated.source(),
+            r#"
   const panic=action=>assert.throws(action,e=>e.constructor===Error&&e.message==='Rust panic');
   let reads=0,writes=0,coercions=0,sources=0,rhs=0;
   const target=new Proxy([10,20,30],{get(t,key){reads++;return Reflect.get(t,key)},set(t,key,value){writes++;return Reflect.set(t,key,value)}});
@@ -128,14 +138,16 @@ fn strict_indices_reject_without_coercion_conversion_or_target_access() {
   }finally{globalThis.Number=original}
   assert.equal(globalThis.Number,original);assert.equal(globalThis.pwned,undefined);
  "#,
-    );
+        );
+    }
 }
 #[test]
 fn source_rhs_and_property_effects_execute_once_in_order() {
-    let generated = module();
-    run(
-        generated.source(),
-        r#"
+    for compact in [false, true] {
+        let generated = module(compact);
+        run(
+            generated.source(),
+            r#"
   const panic=action=>assert.throws(action,e=>e.constructor===Error&&e.message==='Rust panic');
   const events=[];const backing=[10,20,30];
   const target=new Proxy(backing,{get(t,key){events.push('get:'+key);return Reflect.get(t,key)},set(t,key,value){events.push('set:'+key);return Reflect.set(t,key,value)}});
@@ -147,7 +159,8 @@ fn source_rhs_and_property_effects_execute_once_in_order() {
   const rhsError=Error('rhs');assert.throws(()=>m.write(target,()=>{events.push('source');return 0},()=>{events.push('rhs');throw rhsError}),e=>e===rhsError);assert.deepEqual(events,['source','rhs']);assert.deepEqual(backing,[10,77,30]);
   assert.deepEqual(m.constantTarget(()=>2n,()=>99),[10,20,99]);
  "#,
-    );
+        );
+    }
 }
 #[test]
 fn tokens_require_owned_prior_unique_bindings_and_cannot_escape_branches() {
@@ -291,4 +304,19 @@ fn unused_index_api_keeps_existing_output_and_token_captures_stay_lexical() {
         "const $s0_answer = 42;\nexport { $s0_answer as answer };\n"
     );
     assert!(result.scopes().unresolved.is_empty());
+}
+
+#[test]
+fn short_names_are_unique_across_the_letter_boundary_and_still_validate_hints() {
+    let mut m = ModuleBuilder::with_short_names();
+    assert!(m.symbol("invalid name").is_err());
+    let mut names = std::collections::BTreeSet::new();
+    let mut decls = vec![];
+    for _ in 0..130 {
+        let s = m.symbol("same").unwrap();
+        assert!(names.insert(s.generated_name().to_owned()));
+        decls.push(Stmt::constant(&s, number(1)));
+    }
+    let module = m.finish(decls, vec![]).unwrap();
+    assert!(module.scopes().unresolved.is_empty());
 }
