@@ -70,7 +70,7 @@ impl Authority {
             || meta.lang_item.is_some()
             || !meta.diagnostic_item.is_null()
             || !matches!(meta.name.as_slice(), [l::PathPart::Ident {ident:(owner,x)}, l::PathPart::Ident{ident:(name,y)}]
-                if owner==&source.translated.crate_name && name==symbol && x==&0 && y==&0)
+                if owner == &source.translated.crate_name && name == symbol && x == 0 && y == 0)
             || source
                 .translated
                 .fun_decls
