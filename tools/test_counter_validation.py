@@ -197,8 +197,10 @@ def main():
 
     with tempfile.TemporaryDirectory() as folder:
         folder = Path(folder)
-        # Larger modules cause higher peak memory during kernel evaluation.
-        with ThreadPoolExecutor(max_workers=1 if build == "shared-llbc" else 3) as pool:
+        # Larger modules cause higher peak memory during kernel evaluation, and
+        # each scanner check loads the Aeneas model and Mathlib.
+        serial = build in ("shared-llbc", "scanner")
+        with ThreadPoolExecutor(max_workers=1 if serial else 3) as pool:
             outcomes = dict(zip(mutations, pool.map(lambda item: check(folder, *item), mutations.items())))
     if build == "shared-llbc":
         parser_cases = {"hole", "effectful-void", "reserved-key", "trailing", "duplicate"}
