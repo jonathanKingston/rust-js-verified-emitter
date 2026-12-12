@@ -20,6 +20,8 @@ fn revised_todo_submit_observer() {
     apply::tests::revised_observer()
 }
 
+mod selector;
+
 fn check(input: Value, bindings: &[u8]) -> Result<()> {
     let source: l::Source = serde_json::from_value(input).unwrap();
     let approved = crate::llbc_host_capabilities::resolve(&source, bindings)?;

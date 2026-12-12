@@ -7,6 +7,7 @@ use super::{CallSignature, RecordContext, Result, c, host_calls, l, promoted_str
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) mod lookup;
 mod optional_result;
 
 #[derive(Debug, PartialEq, Eq)]

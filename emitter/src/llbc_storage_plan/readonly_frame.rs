@@ -2,9 +2,28 @@
 //! The Core CFG checks values and joins. Each prepared loan must be consumed
 //! before the next checked call, branch, or back edge.
 use super::*;
-use crate::scalar_core::{cleanup_free_call, literal_panic, optional_drops, promoted_str};
+use crate::scalar_core::{
+    cleanup_free_call, literal_panic, optional_drops, promoted_str, readonly_host_leaf::lookup,
+};
 
 pub(super) mod writer;
+
+// A borrowed receiver and selector can map a checked result to an
+// optional handle. Authenticate the local method and still validate both
+// branches and every call through ordinary typed dependency discovery.
+fn optional_lookup(inputs: &[Shape], output: &Shape) -> bool {
+    matches!(
+        inputs,
+        [
+            Shape::Reference {
+                access: Access::Shared,
+                ..
+            },
+            Shape::Str
+        ]
+    ) && matches!(output,Shape::Result{ok,err}
+            if matches!(**ok,Shape::OptionalRecord(_)) && matches!(**err,Shape::Record(_)))
+}
 
 pub(super) fn check(
     scope: &split::Scope<'_>,
@@ -18,7 +37,24 @@ pub(super) fn check(
     let bound = declaration.body["Structured"]["bound_body_regions"]
         .as_u64()
         .ok_or("readonly frame requires its original body regions")?;
-    let drops = if plan.owned_reader {
+    let checked_lookup = optional_lookup(&plan.parameters, &plan.result);
+    let handles_lookup = matches!(
+        plan.parameters.as_slice(),
+        [
+            Shape::Reference {
+                access: Access::Shared,
+                ..
+            },
+            Shape::Str
+        ]
+    ) && matches!(plan.result, Shape::OptionalRecord(_));
+    let fallible = scope.field_types.context.is_some_and(|records| {
+        records.result_drop_source.is_some_and(|source| {
+            checked_lookup && lookup::method(source, declaration, records).is_ok()
+                || handles_lookup && lookup::checked(source, declaration, records).is_ok()
+        })
+    });
+    let drops = if plan.owned_reader || fallible {
         let records = scope
             .field_types
             .context
@@ -438,6 +474,12 @@ impl Frame<'_, '_> {
                 if local(arg).is_some_and(|id| text.contains(&id)));
         let mut consumed = BTreeSet::new();
         let mut covered = BTreeSet::new();
+        let result_lookup = optional_lookup(&inputs, &result)
+            && self.scope.field_types.context.is_some_and(|records| {
+                records
+                    .result_drop_source
+                    .is_some_and(|source| lookup::method(source, declaration, records).is_ok())
+            });
         for (argument, input) in call.call.args.iter().zip(inputs) {
             if let Shape::Reference {
                 access: Access::Shared,
@@ -481,7 +523,7 @@ impl Frame<'_, '_> {
         if host.is_none() && !primitive_host {
             if !declaration.item_meta.is_local
                 || declaration.item_meta.is_extern
-                || declaration.src != "Normal"
+                || (declaration.src != "Normal" && !result_lookup)
             {
                 return Err(
                     "readonly frame call requires a closed local function or checked host leaf"

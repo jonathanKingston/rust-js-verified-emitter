@@ -406,7 +406,7 @@ fn lower_selected<'source>(
         .chain(events.values().flat_map(|event| event.callees()))
         .chain(external.values().flat_map(external::Removal::callees))
         .chain(constructors.values().flat_map(registration::callees))
-        .chain(registered.values().map(external::Registered::writer))
+        .chain(registered.values().flat_map(external::Registered::callees))
     {
         if !declarations.get(&id).is_some_and(|declaration| {
             declaration.item_meta.is_local && !declaration.item_meta.is_extern

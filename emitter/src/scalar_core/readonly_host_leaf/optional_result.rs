@@ -26,6 +26,15 @@ pub(super) fn check_call(
     {
         return Err(REFUSAL.into());
     }
+    check_constructor(source, helper, output.ty, copy)
+}
+
+pub(super) fn check_constructor(
+    source: &l::Source,
+    helper: l::Id,
+    optional_type: &l::Adt,
+    copy: &Value,
+) -> Result<l::Id> {
     let mut declarations = source
         .translated
         .fun_decls
@@ -45,7 +54,7 @@ pub(super) fn check_call(
     signature(declaration)?;
     check_binders(declaration, 0)?;
     let optional = json!({"Untagged":{"Adt":{
-        "id":output.ty.id,"generics":output.ty.generics,"builtin":null
+        "id":optional_type.id,"generics":optional_type.generics,"builtin":null
     }}});
     let u32_type = raw_u32();
     if declaration.signature["inputs"] != json!([u32_type])
@@ -53,7 +62,7 @@ pub(super) fn check_call(
         || !canonical_body(
             declaration,
             &optional,
-            &output.ty.generics["types"][0],
+            &optional_type.generics["types"][0],
             copy,
         )
     {

@@ -17,6 +17,7 @@ use crate::scalar_core::vectors::bounded_map::live_snapshot;
 
 pub(in crate::llbc_unit) struct Registered<'s> {
     snapshot: live_snapshot::LiveSnapshot<'s>,
+    helpers: Helpers,
     pub(in crate::llbc_unit::external) submit: submit::Checked,
     observer: apply::Delegated,
     pub(in crate::llbc_unit) hosts: BTreeSet<l::Id>,
@@ -80,7 +81,50 @@ impl<'s> Registered<'s> {
         }
         let [_, producer, _, _, _, _] = values(&calls(graph.get(observer.save)?)?)?;
         let snapshot = live_snapshot::certify(source, graph.get(producer)?)?;
+        let finish = unique(
+            plan.registrations
+                .iter()
+                .filter_map(|site| match site.body {
+                    Handler::Forward {
+                        callee,
+                        flag: Some(_),
+                    } if site.event == event => Some(callee),
+                    _ => None,
+                }),
+        )?;
+        let [target_id, closest, _, _, _, last] = values(&calls(graph.get(finish)?)?)?;
+        let [receiver, id] = values(&calls(graph.get(target_id)?)?)?;
+        let selected = readonly_host_leaf::lookup::checked(source, graph.get(closest)?, records)?;
+        let number = leaf(source, graph.get(id)?, approved, "dom_get_id", records)?;
+        if last != observe
+            || receiver != closest
+            || selected.receiver != event
+            || selected.element != number.receiver
+            || selected.host != host(approved, "dom_closest")?.declaration
+            || number.result != readonly_host_leaf::Output::ScalarU32
+        {
+            return Err(GRAPH.into());
+        }
+        let mut presence = Vec::new();
+        for site in &plan.registrations {
+            if let Handler::Forward { callee, flag: None } = site.body
+                && site.event == event
+                && let [candidate, target, observer] = calls(graph.get(callee)?)?.as_slice()
+                && *target == target_id
+                && *observer == observe
+                && calls(graph.get(*candidate)?)? == [closest]
+            {
+                presence.push(*candidate);
+            }
+        }
+        let matches = unique(presence.into_iter())?;
         Ok(Self {
+            helpers: Helpers {
+                closest,
+                matches,
+                target_id,
+                id,
+            },
             snapshot,
             observer,
             submit: checked,
@@ -88,7 +132,16 @@ impl<'s> Registered<'s> {
         })
     }
 
-    pub(in crate::llbc_unit) fn writer(&self) -> l::Id {
+    pub(in crate::llbc_unit) fn callees(&self) -> [l::Id; 4] {
+        [
+            self.writer(),
+            self.helpers.closest,
+            self.helpers.matches,
+            self.helpers.target_id,
+        ]
+    }
+
+    fn writer(&self) -> l::Id {
         self.observer.save
     }
 
