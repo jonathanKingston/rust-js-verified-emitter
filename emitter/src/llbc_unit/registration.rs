@@ -59,6 +59,7 @@ mod route;
 
 pub(super) fn lower(
     plan: &Constructor,
+    callbacks: &external::Registered,
     constructor: c::FunctionId,
     hosts: &BTreeMap<l::Id, &ResolvedCapability>,
     unit: &mut LoweredLlbc<'_>,
@@ -81,6 +82,7 @@ pub(super) fn lower(
     if let Some(role) = live {
         live_roles.insert(init.update, role);
     }
+    callbacks.append(model, &mut live_roles, unit)?;
     let registered = handlers::append(plan, &live_roles, unit)?;
     let layout = |id| {
         unit.records

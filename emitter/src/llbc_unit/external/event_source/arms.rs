@@ -19,6 +19,8 @@ use crate::{
 };
 use std::collections::BTreeSet;
 
+pub(in crate::llbc_unit) mod registered;
+
 type Removal = indexed_removal::change::Wrapper;
 
 pub(in crate::llbc_unit::external) struct Arms {
@@ -76,17 +78,24 @@ impl Branch<'_, '_> {
     }
 
     fn selectors<'s>(&self, records: &RecordContext<'s>) -> Result<Vec<&'s str>> {
-        let original = structured(self.declaration)?;
-        let mut strings = vec![];
-        each_statement(&original.body, &mut |statement| {
-            if let l::StatementKind::Assign(_, l::Rvalue::Ref(borrow)) = &statement.kind
-                && let Ok(literal) = promoted_str::literal(borrow, records)
-            {
-                strings.push(literal);
-            }
-        });
-        Ok(strings)
+        selectors(self.declaration, records)
     }
+}
+
+fn selectors<'s>(
+    declaration: &l::Declaration,
+    records: &RecordContext<'s>,
+) -> Result<Vec<&'s str>> {
+    let original = structured(declaration)?;
+    let mut strings = vec![];
+    each_statement(&original.body, &mut |statement| {
+        if let l::StatementKind::Assign(_, l::Rvalue::Ref(borrow)) = &statement.kind
+            && let Ok(literal) = promoted_str::literal(borrow, records)
+        {
+            strings.push(literal);
+        }
+    });
+    Ok(strings)
 }
 
 fn structured(declaration: &l::Declaration) -> Result<l::StructuredBody> {

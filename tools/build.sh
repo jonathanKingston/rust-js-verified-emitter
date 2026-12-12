@@ -156,6 +156,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/LlbcCheckedSelection.lean
     lean -DwarningAsError=true --root=proof proof/CoreStringPatterns.lean
     lean -DwarningAsError=true --root=proof proof/LlbcPrivateAccumulator.lean
+    lean -DwarningAsError=true --root=proof proof/LlbcDelegatedSave.lean
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean bindings > "$staged/dom-bindings.json"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean js > "$staged/dom-checked.mjs"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean entry > "$staged/todo-entry.mjs"

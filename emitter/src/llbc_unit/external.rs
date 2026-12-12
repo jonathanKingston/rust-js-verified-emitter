@@ -66,6 +66,8 @@ mod render;
 pub(crate) use render::aeneas::append as append_aeneas_renderer;
 mod render_header;
 mod render_rows;
+#[cfg(test)]
+mod revised_todo_callbacks;
 pub(super) mod route;
 mod row_update;
 mod set_all;
@@ -74,6 +76,7 @@ mod submit;
 mod view;
 
 pub(super) use crate::external_core::U32;
+pub(super) use event_source::arms::registered::Registered;
 pub(super) use event_source::check as check_event;
 pub(crate) use event_source::{
     ChangeSetAllSite, LiveClickSite, append_change, append_double_click, append_finish_keyboard,

@@ -340,6 +340,7 @@ fn lower_selected<'source>(
     let mut external = BTreeMap::new();
     let mut events = BTreeMap::new();
     let mut constructors = BTreeMap::new();
+    let mut registered = BTreeMap::new();
     if let Some(ExternalSelection { exported, bindings }) = external_roots {
         let table = bindings
             .map(serde_json::from_slice::<serde_json::Value>)
@@ -360,6 +361,10 @@ fn lower_selected<'source>(
                     &records,
                     bindings.ok_or("missing callback bindings")?,
                 )?;
+                registered.insert(
+                    *id,
+                    external::Registered::check(source, &plan, &records, witnesses)?,
+                );
                 if constructors.insert(*id, plan).is_some() {
                     return Err("duplicate callback constructor".into());
                 }
@@ -645,6 +650,11 @@ fn lower_selected<'source>(
         .iter()
         .copied()
         .chain(events.values().flat_map(|event| event.hosts()))
+        .chain(
+            registered
+                .values()
+                .flat_map(|group| group.hosts.iter().copied()),
+        )
         .chain(constructors.values().flat_map(|plan| {
             plan.registrations
                 .iter()
@@ -1352,7 +1362,7 @@ fn lower_selected<'source>(
         }
         if let Some(plan) = constructors.get(id) {
             let entry = ids[id];
-            let body = registration::lower(plan, entry, &hosts, &mut lowered)?;
+            let body = registration::lower(plan, &registered[id], entry, &hosts, &mut lowered)?;
             lowered.functions[entry.0] = body;
         }
     }
