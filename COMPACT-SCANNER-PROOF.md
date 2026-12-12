@@ -15,6 +15,20 @@ Both modules include checked addition. The replay also charges the 182 bytes
 of `dist/scalar-add.mjs` against each 2,048-byte limit. The table identifies
 the reviewed inputs. Lean compares the full syntax to the staged text.
 
+## Combined gate
+
+The full verification job runs the existing scanner tests and the 17,580-byte
+certificate. It separately builds both optional control-flow profiles and
+uses an isolated compact-control emitter to regenerate the two candidate
+modules. The first emission uses the ordinary fresh LLBC and checked Aeneas
+inputs. The proof replay independently extracts and emits both routes again.
+The two JavaScript and declaration pairs must match. The integrated driver
+requires the proof and compiler revisions to match the checkout, checks the
+two reviewed byte digests and the size budget, then serves only accepted
+artifacts to the unchanged scanner browser page for each frontend.
+The workflow retains the proof and browser receipts. This does not switch
+the production scanner or certify other compact-control output.
+
 ## Replay
 
 Use the pinned Rust and Lean toolchains and a prepared Aeneas bundle with

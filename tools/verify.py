@@ -15,6 +15,7 @@ import uuid
 
 from test_validation import require_rejection
 from verify_shared_counter import verify_shared_counter_browser
+from verify_compact_scanner import verify_compact_scanner
 from validation_timing import TIMINGS, timed
 from test_typed_host import verify_typed_host
 from test_host_callbacks import verify_host_callbacks
@@ -801,6 +802,9 @@ def verify_all(args):
     run(["cargo", "test", "--locked", "--manifest-path", "crates/backend-js/Cargo.toml",
          "--target-dir", ROOT / "target/lint"])
     run(["cargo", "test", "--locked", "--manifest-path", "emitter/Cargo.toml", "--target-dir", ROOT / "target/lint"])
+    for profile in ("compact-dispatch", "compact-control"):
+        run(["cargo", "test", "--locked", "--manifest-path", "crates/backend-js/Cargo.toml",
+             "--target-dir", ROOT / "target/lint", "--features", profile])
     shared_todo_runs = ROOT / "target/browser-fixtures/todo-shared-llbc"
     shared_todo_runs.mkdir(parents=True, exist_ok=True)
     shared_todo = Path(tempfile.mkdtemp(prefix="run-", dir=shared_todo_runs))
@@ -854,6 +858,9 @@ def verify_all(args):
         verify_result_try(bundle, native_env, temp)
         verify_generics(bundle, native_env, temp)
         verify_scanner(bundle, native_env, temp)
+        with TIMINGS.stage("compact scanners, exact bytes and browser replays"):
+            verify_compact_scanner(bundle, temp / "scanner.llbc", retirement / "compact",
+                                   args.chrome, args.chrome_no_sandbox, SCANNER_PUBLISHED, run)
         typed_host = extract_fixture("typed_host", bundle, native_env, temp)
         with TIMINGS.stage("typed host integration"):
             verify_typed_host(ROOT / "target/emitter/debug/llbc-emit-js", typed_host, temp)

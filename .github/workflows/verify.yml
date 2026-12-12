@@ -135,6 +135,9 @@ jobs:
             target/retirement-*/report.json
             target/retirement-*/cli/audit/report.json
             target/retirement-*/payloads/receipt.json
+            target/retirement-*/compact/replay/report.json
+            target/retirement-*/compact/replay/browser-*/result.json
+            target/retirement-*/compact/replay/*.stderr
             target/retirement-*/counter-browser.json
             target/retirement-*/counter-browser/result.json
             target/browser-fixtures/todo-shared-llbc/revised-*/build.json
