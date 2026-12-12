@@ -602,6 +602,9 @@ def verify_todo(bundle, rust_env, temp):
          "tools/todo_native.rs", "-o", native], env=rust_env)
     llbc = extract_fixture("todo", bundle, rust_env, temp, ROOT / "src/todo.rs")
     json_llbc = extract_fixture("todo_json_fixture", bundle, rust_env, temp)
+    for source in (llbc, json_llbc):
+        run(["node", "tools/llbc_public_collections.mjs", ROOT / "target/emitter/debug/scalar-unit-emit",
+             source, ROOT / "dist/todo.mjs", native, ROOT / "node_modules/.bin/tsc"])
     # All currently supported local-output modes, plus the actual shipped module.
     # New output modes should extend this matrix when they land.
     modules = [("shipped", ROOT / "dist/todo.mjs")]

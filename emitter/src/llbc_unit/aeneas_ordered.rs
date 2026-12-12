@@ -29,9 +29,9 @@ impl Schedule {
         &self,
         source: &l::Source,
         root: &l::Declaration,
-        live: external::Removal,
-    ) -> Result<external::Removal> {
-        let external::Removal::Ordered(plan) = live else {
+        live: external::WritableRoot,
+    ) -> Result<external::WritableRoot> {
+        let external::WritableRoot::Ordered(plan) = live else {
             return Err(REFUSE.into());
         };
         let function = |id, name: &[&str]| {
@@ -93,7 +93,7 @@ impl Schedule {
                 ..step
             });
         }
-        Ok(external::Removal::Ordered(Plan {
+        Ok(external::WritableRoot::Ordered(Plan {
             selector: self.selector.clone(),
             steps,
             ..plan

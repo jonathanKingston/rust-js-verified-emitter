@@ -355,9 +355,15 @@ impl ExternalAbi {
             else {
                 return Err(ExternalAbiError::InvalidRoot(id));
             };
+            // Keep the callback/teardown ABI separate from the conditional
+            // update. Neither form can return a live identity or observation.
+            let admitted = match function.result {
+                Type::Unit => scalars.iter().all(|ty| *ty == Type::UInt(UInt::U32)),
+                Type::Bool => matches!(scalars, [] | [Type::Bool]),
+                _ => false,
+            };
             if !roots.insert(id.0)
-                || function.result != Type::Unit
-                || scalars.iter().any(|ty| *ty != Type::UInt(UInt::U32))
+                || !admitted
                 || records.get(record.0).is_none()
                 || !exports.iter().any(|export| export.function == id)
             {

@@ -379,6 +379,24 @@ fn nominal_access_and_mapped_sink_must_match_the_validated_layout() {
 }
 
 #[test]
+fn conditional_roots_require_one_writable_receiver_and_at_most_one_boolean() {
+    let invalid = UnitError::External(ExternalAbiError::InvalidRoot(FunctionId(0)));
+    for (parameters, result) in [
+        (vec![ROW_TYPE], Type::Bool),
+        (vec![ROOT_TYPE, ROOT_TYPE], Type::Bool),
+        (vec![ROOT_TYPE, Type::UInt(UInt::U32)], Type::Bool),
+        (vec![ROOT_TYPE, Type::Bool, Type::Bool], Type::Bool),
+        (vec![ROOT_TYPE, Type::Bool], Type::Unit),
+        (vec![ROOT_TYPE, Type::Bool], ROOT_TYPE),
+    ] {
+        let mut wrong = fixture();
+        wrong.functions[0].parameters = parameters;
+        wrong.functions[0].result = result;
+        assert_eq!(wrong.validate().unwrap_err(), invalid);
+    }
+}
+
+#[test]
 fn external_identity_cannot_escape_the_root_as_data_or_an_internal_argument() {
     let mut wrong = fixture();
     wrong.functions[0].result = ROOT_TYPE;
