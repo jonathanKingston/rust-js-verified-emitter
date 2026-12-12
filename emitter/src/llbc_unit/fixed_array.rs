@@ -14,9 +14,12 @@ pub(super) struct Lookup(Vec<u32>);
 
 pub(super) fn candidate(body: &l::StructuredBody) -> bool {
     body.body.statements.iter().any(|s| {
+        // Formatting can also build byte and argument arrays. They belong
+        // to ordinary effect checking, not this u32 lookup recognizer.
         matches!(
-            s.kind,
-            l::StatementKind::Assign(_, l::Rvalue::Aggregate(l::Aggregate::Array(..), _))
+            &s.kind,
+            l::StatementKind::Assign(_, l::Rvalue::Aggregate(l::Aggregate::Array(ty, ..), _))
+                if ty.get().unsigned("U32")
         )
     })
 }
