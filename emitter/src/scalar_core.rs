@@ -17,7 +17,7 @@ pub(crate) mod readonly_option;
 pub(crate) mod render_header;
 mod result_value;
 pub(crate) mod storage;
-mod switch_plan;
+pub(crate) mod switch_plan;
 pub(crate) mod text_calls;
 pub(crate) mod vector_appends;
 pub(crate) mod vectors;

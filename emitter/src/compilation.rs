@@ -7,6 +7,7 @@ use serde::Deserialize;
 use std::collections::BTreeSet;
 
 pub mod aeneas_live;
+pub mod payloads;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ExportSpec {

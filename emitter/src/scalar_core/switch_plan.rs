@@ -3,7 +3,7 @@
 use super::{Result, c, l, ty};
 use std::collections::BTreeSet;
 
-pub(super) enum SwitchPlan {
+pub(crate) enum SwitchPlan {
     Bool([usize; 2]), // false, true
     Integer {
         ty: c::Type,
@@ -32,7 +32,7 @@ impl SwitchPlan {
     }
 }
 
-pub(super) fn validate(switch: &l::Switch, subject: c::Type) -> Result<SwitchPlan> {
+pub(crate) fn validate(switch: &l::Switch, subject: c::Type) -> Result<SwitchPlan> {
     if subject == c::Type::Bool {
         if switch
             .data
@@ -138,7 +138,7 @@ pub(super) fn validate(switch: &l::Switch, subject: c::Type) -> Result<SwitchPla
 }
 
 /// Switch on a checked nominal enum's Rust discriminant, not its variant index.
-pub(super) fn fieldless(
+pub(crate) fn fieldless(
     switch: &l::Switch,
     enums: &super::fieldless_enums::Enums,
 ) -> Result<Option<SwitchPlan>> {
