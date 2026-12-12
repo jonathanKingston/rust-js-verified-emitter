@@ -2,7 +2,7 @@
 // rereads visible in the evidence, including failures and alias side effects.
 import assert from "node:assert/strict";
 
-function probe(api, scenario) {
+export function probe(api, scenario) {
   const trace = [], sentinel = Object.freeze({}), counts = new Map();
   const source = { $tag: "Circle", _0: 7 };
   const watch = (label, target) => new Proxy(target, {

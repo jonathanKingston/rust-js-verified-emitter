@@ -13,6 +13,10 @@ Use `emit()` and `declarations()` before writing either output. The example
 `payload_check` also accepts newline-delimited JSON pairs of export name and
 argument array on stdin for Core observations.
 
+For callers that observe repeated reads of tagged inputs, see the separate
+[checked live entry and its differential tests](LLBC-LIVE-PAYLOADS.md).
+The owned contract and command below remain unchanged.
+
 ## What failed on the base
 
 At `7354248f`, the ordinary unit driver stopped while scanning the statements

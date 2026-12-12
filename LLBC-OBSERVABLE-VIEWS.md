@@ -130,10 +130,10 @@ by identity and prevent the next argument from being touched.
 A shape-valid input can still expose the difference through a proxy, even
 when its values never change. Default integration needs a decision whether
 public callers may rely on those repeated reads. Keeping the owned adapter
-requires accepting the single-capture contract. Supporting legacy liveness
-would require a distinct checked live representation and observation order
-through the computation. Do not duplicate validation reads or use a later
-unchecked field to manufacture agreement.
+requires accepting the single-capture contract. The separate
+[live payload entry](LLBC-LIVE-PAYLOADS.md) now preserves the repeated
+observations on valid values and checks each read before using it.
+It leaves this owned comparison and the standalone views in place.
 
 ## Evidence boundary
 
