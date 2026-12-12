@@ -46,6 +46,7 @@ pub(crate) fn schemas(
     unit: &CompilationUnit,
     abi: Option<&ExternalAbi>,
     helpers: &mut Vec<Stmt>,
+    lengths: &js_tooling::ArrayLength,
 ) -> Result<BTreeMap<usize, RecordSchema>, LoweringError> {
     let Some(abi) = abi else {
         return Ok(BTreeMap::new());
@@ -54,6 +55,7 @@ pub(crate) fn schemas(
         module,
         unit,
         helpers,
+        lengths,
         text: None,
         bounds: None,
         live: false,
@@ -93,11 +95,50 @@ pub(crate) fn schemas(
             else {
                 return Err(LoweringError::InvalidExternalTargets);
             };
-            // Only the standalone text updates and shared projections use
-            // checked bounds for each fresh getter observation.
-            builder.live =
-                rest.last() == Some(&Type::Str) || matches!(result, Type::Record(_) | Type::String);
+            // Preserve the text and shared guard rules. Standalone bulk
+            // updates need the same per-observation integer checks.
+            builder.live = rest.last() == Some(&Type::Str)
+                || matches!(result, Type::Record(_) | Type::String)
+                || (result == Type::Bool && lengths.is_checked());
             Ok((id.0, builder.record(*record)?))
+        })
+        .collect()
+}
+
+/// A standalone counter is used for a limit test, publishing a new field
+/// and checked arithmetic. A prior check cannot certify its next read.
+/// Raw row identifiers used only for comparison remain opaque.
+pub(crate) fn standalone_counters(
+    unit: &CompilationUnit,
+    abi: &ExternalAbi,
+    used: &BTreeSet<usize>,
+) -> BTreeSet<(RecordId, usize)> {
+    use core_ir::{ExternalEffect, RecordAccess};
+    let receivers: BTreeSet<_> = abi
+        .roots
+        .iter()
+        .filter_map(|&root| match unit.signature(root) {
+            Some((
+                [
+                    Type::External(ExternalType::Record {
+                        record,
+                        access: RecordAccess::ReadWrite,
+                    }),
+                    ..,
+                ],
+                Type::Bool,
+            )) => Some(*record),
+            _ => None,
+        })
+        .collect();
+    abi.capabilities
+        .iter()
+        .filter(|entry| used.contains(&entry.id.0))
+        .filter_map(|entry| match entry.effect {
+            ExternalEffect::CheckedAddU32 { record, field } if receivers.contains(&record) => {
+                Some((record, field))
+            }
+            _ => None,
         })
         .collect()
 }
@@ -106,6 +147,7 @@ struct GuardBuilder<'a> {
     module: &'a mut ModuleBuilder,
     unit: &'a CompilationUnit,
     helpers: &'a mut Vec<Stmt>,
+    lengths: &'a js_tooling::ArrayLength,
     text: Option<SchemaType>,
     live: bool,
     bounds: Option<SchemaType>,
@@ -162,7 +204,8 @@ impl GuardBuilder<'_> {
                     return Ok(vector.clone());
                 }
                 let item = SchemaType::Record(self.record(record)?);
-                let (vector, helper) = SchemaType::vector(self.module, &item)?;
+                let (vector, helper) =
+                    SchemaType::vector_with_length(self.module, &item, self.lengths)?;
                 self.helpers.push(helper);
                 self.vectors.insert((record, self.live), vector.clone());
                 vector

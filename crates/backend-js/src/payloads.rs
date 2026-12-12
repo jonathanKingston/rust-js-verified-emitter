@@ -64,7 +64,10 @@ impl Codecs<'_> {
                 ),
                 Expr::binary(Binary::LessEqual, x.clone(), Expr::number(u32::MAX.into())?),
             ))),
-            Type::Bool => body.push(Stmt::check_bool(v)),
+            Type::Bool if top => body.push(Stmt::check_bool(v)),
+            // A malformed field invalidates its enclosing payload. Check
+            // the captured local, never the getter again.
+            Type::Bool => body.push(check(Expr::typeof_is(x.clone(), Typeof::Boolean))),
             Type::Record(id) => {
                 if self.sums.get(&id) == Some(&Sum::Result) {
                     return Err(REFUSE);
@@ -232,6 +235,7 @@ pub fn lower(unit: &CompilationUnit, sums: &BTreeMap<RecordId, Sum>) -> Result<G
         entries: BTreeMap::new(),
         wire: false,
         external: false,
+        lengths: Default::default(),
     };
     let tables = ScalarTables {
         records: unit.records(),
