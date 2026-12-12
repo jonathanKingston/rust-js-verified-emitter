@@ -7,16 +7,20 @@ mod monomorphise;
 mod option_bindings;
 mod scalar_bindings;
 mod scalar_core;
+mod shared_cli;
 
 use std::{env, fs, path::Path, process::ExitCode};
 
 fn run() -> Result<(), String> {
-    let [input, output, bindings]: [_; 3] =
-        env::args_os()
-            .skip(1)
-            .collect::<Vec<_>>()
-            .try_into()
-            .map_err(|_| "usage: llbc-emit-js INPUT.llbc OUTPUT.mjs BINDINGS.json".to_owned())?;
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    if let [flag, rest @ ..] = args.as_slice()
+        && flag == "--shared"
+    {
+        return shared_cli::run(rest);
+    }
+    let [input, output, bindings]: [_; 3] = args
+        .try_into()
+        .map_err(|_| "usage: llbc-emit-js INPUT.llbc OUTPUT.mjs BINDINGS.json".to_owned())?;
     let input = Path::new(&input);
     let output = Path::new(&output);
     let bindings = Path::new(&bindings);
