@@ -1,0 +1,274 @@
+//! Explicit host-free ABI for immutable nominal sums. This is a separate
+//! entry from lower_unit: an ordinary Option-valued record is never inferred
+//! to be an enum. Kernel code is emitted by the shared Core backend.
+use super::*;
+use core_ir::{CompilationUnit, RecordId};
+use js_tooling::Typeof;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sum {
+    Tagged,
+    Result,
+}
+
+type Result<T> = std::result::Result<T, LoweringError>;
+const REFUSE: LoweringError = LoweringError::UnsupportedSignature;
+
+struct Codecs<'a> {
+    unit: &'a CompilationUnit,
+    sums: &'a BTreeMap<RecordId, Sum>,
+    inputs: Vec<Symbol>,
+    outputs: Vec<Symbol>,
+}
+
+fn equal(x: Expr, y: Expr) -> Expr {
+    Expr::binary(Binary::Equal, x, y)
+}
+fn check(expr: Expr) -> Stmt {
+    Stmt::check_rust_value(expr)
+}
+fn read(m: &mut ModuleBuilder, v: &Symbol, key: &str, body: &mut Vec<Stmt>) -> Result<Symbol> {
+    let key = m.admit_schema_field(key);
+    body.push(check(Expr::schema_path_has_own(v, &[], &key)));
+    let data = m.symbol("field")?;
+    body.push(Stmt::constant(&data, Expr::schema_field_read(v, &key)));
+    Ok(data)
+}
+fn exact_size(m: &mut ModuleBuilder, v: &Symbol, n: usize, body: &mut Vec<Stmt>) -> Result<()> {
+    let keys = m.symbol("keys")?;
+    body.push(Stmt::constant(&keys, Expr::own_enumerable_keys(v)));
+    let length = m.admit_schema_field("length");
+    body.push(check(equal(
+        Expr::schema_field_read(&keys, &length),
+        Expr::number(n as u64)?,
+    )));
+    Ok(())
+}
+
+impl Codecs<'_> {
+    fn input(
+        &self,
+        m: &mut ModuleBuilder,
+        body: &mut Vec<Stmt>,
+        ty: Type,
+        v: &Symbol,
+        top: bool,
+    ) -> Result<Expr> {
+        let x = Expr::local(v);
+        match ty {
+            Type::UInt(UInt::U32) if top => body.push(Stmt::check_u32(v)),
+            Type::UInt(UInt::U32) => body.push(check(Expr::logical_and(
+                Expr::logical_and(
+                    Expr::is_integer(x.clone()),
+                    Expr::binary(Binary::LessEqual, Expr::number(0)?, x.clone()),
+                ),
+                Expr::binary(Binary::LessEqual, x.clone(), Expr::number(u32::MAX.into())?),
+            ))),
+            Type::Bool => body.push(Stmt::check_bool(v)),
+            Type::Record(id) => {
+                if self.sums.get(&id) == Some(&Sum::Result) {
+                    return Err(REFUSE);
+                }
+                let data = m.symbol("owned")?;
+                body.push(Stmt::constant(
+                    &data,
+                    Expr::call(Expr::local(&self.inputs[id.0]), vec![x]),
+                ));
+                return Ok(Expr::local(&data));
+            }
+            _ => return Err(REFUSE),
+        }
+        Ok(x)
+    }
+
+    fn fields(
+        &self,
+        m: &mut ModuleBuilder,
+        body: &mut Vec<Stmt>,
+        v: &Symbol,
+        id: RecordId,
+        tagged: bool,
+    ) -> Result<Expr> {
+        if self.sums.contains_key(&id) {
+            return Err(REFUSE);
+        }
+        let mut values = vec![];
+        for f in &self.unit.records()[id.0].fields {
+            let field = read(m, v, &f.name, body)?;
+            values.push(self.input(m, body, f.ty, &field, false)?);
+        }
+        exact_size(m, v, values.len() + usize::from(tagged), body)?;
+        Ok(Expr::record(values))
+    }
+
+    fn decode(&self, m: &mut ModuleBuilder, id: RecordId) -> Result<Stmt> {
+        let v = m.symbol("input")?;
+        let mut body = vec![check(Expr::logical_and(
+            Expr::logical_and(
+                Expr::typeof_is(Expr::local(&v), Typeof::Object),
+                Expr::logical_not(Expr::is_null(&v)),
+            ),
+            Expr::logical_not(Expr::is_array(Expr::local(&v))),
+        ))];
+        match self.sums.get(&id) {
+            Some(Sum::Tagged) => {
+                let tag = read(m, &v, "$tag", &mut body)?;
+                let slots = &self.unit.records()[id.0].fields;
+                for (k, slot) in slots.iter().enumerate() {
+                    let Type::Option(OptionPayload::Record(payload)) = slot.ty else {
+                        return Err(REFUSE);
+                    };
+                    let mut branch = vec![];
+                    let value = self.fields(m, &mut branch, &v, payload, true)?;
+                    let mut private = vec![Expr::null(); slots.len()];
+                    private[k] = Expr::object(vec![("value".into(), value)])?;
+                    branch.push(Stmt::return_(Expr::record(private)));
+                    body.push(Stmt::if_else(
+                        equal(Expr::local(&tag), Expr::string(&slot.name)),
+                        branch,
+                        vec![],
+                    ));
+                }
+                body.push(check(Expr::boolean(false)));
+            }
+            Some(Sum::Result) => return Err(REFUSE),
+            None => {
+                let fields = self.fields(m, &mut body, &v, id, false)?;
+                body.push(Stmt::return_(fields));
+            }
+        }
+        Ok(Stmt::function(&self.inputs[id.0], vec![v], body))
+    }
+
+    fn output(&self, ty: Type, value: Expr) -> Result<Expr> {
+        match ty {
+            Type::Record(id) => Ok(Expr::call(Expr::local(&self.outputs[id.0]), vec![value])),
+            Type::UInt(UInt::U32) | Type::Bool => Ok(value),
+            _ => Err(REFUSE),
+        }
+    }
+    fn object(&self, id: RecordId, v: Expr, tag: Option<&str>) -> Result<Expr> {
+        if self.sums.contains_key(&id) {
+            return Err(REFUSE);
+        }
+        let mut fields = vec![];
+        if let Some(tag) = tag {
+            fields.push(("$tag".into(), Expr::string(tag)));
+        }
+        for (i, f) in self.unit.records()[id.0].fields.iter().enumerate() {
+            fields.push((
+                f.name.clone(),
+                self.output(f.ty, Expr::record_field(v.clone(), i)?)?,
+            ));
+        }
+        Ok(Expr::object(fields)?)
+    }
+
+    fn encode(&self, m: &mut ModuleBuilder, id: RecordId) -> Result<Stmt> {
+        let v = m.symbol("privateValue")?;
+        let mut body = vec![];
+        if let Some(sum) = self.sums.get(&id) {
+            let field = m.admit_schema_field("value");
+            for (i, f) in self.unit.records()[id.0].fields.iter().enumerate() {
+                let slot = m.symbol("slot")?;
+                body.push(Stmt::constant(
+                    &slot,
+                    Expr::record_field(Expr::local(&v), i)?,
+                ));
+                let value = Expr::schema_field_read(&slot, &field);
+                let object = match (sum, f.ty) {
+                    (Sum::Result, Type::Option(payload)) => {
+                        Expr::object(vec![(f.name.clone(), self.output(payload.ty(), value)?)])?
+                    }
+                    (Sum::Tagged, Type::Option(OptionPayload::Record(payload))) => {
+                        self.object(payload, value, Some(&f.name))?
+                    }
+                    _ => return Err(REFUSE),
+                };
+                body.push(Stmt::if_else(
+                    Expr::logical_not(Expr::is_null(&slot)),
+                    vec![Stmt::return_(object)],
+                    vec![],
+                ));
+            }
+            body.push(check(Expr::boolean(false)));
+        } else {
+            body.push(Stmt::return_(self.object(id, Expr::local(&v), None)?));
+        }
+        Ok(Stmt::function(&self.outputs[id.0], vec![v], body))
+    }
+}
+
+/// Only use with the explicit layouts produced by checked source admission.
+pub fn lower(unit: &CompilationUnit, sums: &BTreeMap<RecordId, Sum>) -> Result<GeneratedModule> {
+    if unit.boundary() != core_ir::Boundary::CheckedRustScalars
+        || unit.external_abi().is_some()
+        || !unit.host_capabilities().is_empty()
+        || sums.keys().any(|id| id.0 >= unit.records().len())
+    {
+        return Err(REFUSE);
+    }
+    let mut m = ModuleBuilder::new();
+    let mut decls = vec![];
+    let mut symbols = |count: usize, name: &str| {
+        (0..count)
+            .map(|_| m.symbol(name))
+            .collect::<std::result::Result<Vec<_>, _>>()
+    };
+    let codecs = Codecs {
+        unit,
+        sums,
+        inputs: symbols(unit.records().len(), "decode")?,
+        outputs: symbols(unit.records().len(), "encode")?,
+    };
+    let entries = symbols(unit.functions().len(), "kernel")?;
+    for i in 0..unit.records().len() {
+        if sums.get(&RecordId(i)) != Some(&Sum::Result) {
+            decls.push(codecs.decode(&mut m, RecordId(i))?);
+        }
+        decls.push(codecs.encode(&mut m, RecordId(i))?);
+    }
+    let hosts = host_imports::Targets {
+        entries: BTreeMap::new(),
+        wire: false,
+        external: false,
+    };
+    let tables = ScalarTables {
+        records: unit.records(),
+        enums: unit.enums(),
+        host_symbols: &hosts,
+        record_objects: &[],
+        copies: None,
+        complete_unit: true,
+    };
+    for (i, f) in unit.functions().iter().enumerate() {
+        scalar_into(
+            &mut m,
+            f,
+            &mut decls,
+            Some(FunctionLinks {
+                entries: &entries,
+                entry: &entries[i],
+            }),
+            tables,
+        )?;
+    }
+    let mut exports = vec![];
+    for export in unit.exports() {
+        let entry = m.symbol("entry")?;
+        let ir = unit.functions()[export.function.0].ir();
+        let mut body = vec![];
+        let mut args = vec![];
+        let mut params = vec![];
+        for &ty in &ir.parameters {
+            let p = m.symbol("argument")?;
+            args.push(codecs.input(&mut m, &mut body, ty, &p, true)?);
+            params.push(p);
+        }
+        let value = Expr::call(Expr::local(&entries[export.function.0]), args);
+        body.push(Stmt::return_(codecs.output(ir.result, value)?));
+        decls.push(Stmt::function(&entry, params, body));
+        exports.push((export.name.clone(), entry));
+    }
+    Ok(m.finish(vec![Stmt::function_group(decls)], exports)?)
+}

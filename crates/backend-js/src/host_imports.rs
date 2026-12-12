@@ -63,6 +63,7 @@ pub(crate) enum Target {
     },
     OwnedRecordImport(Symbol),
     Field(SchemaField),
+    GuardedField(SchemaField, Type),
     ExternalShareRecord,
     ObserveOwnedState(core_ir::RecordId),
     ExternalLengthPositive(SchemaField),
@@ -147,15 +148,24 @@ fn checked_owned_signature(unit: &CompilationUnit, capability: &HostCapability) 
     true
 }
 
+pub(crate) enum PrimitiveImports<'a> {
+    Trusted(&'a [HostImport<'a>]),
+    CheckText(&'a [HostImport<'a>]),
+}
+
 pub(crate) fn bind(
     module: &mut ModuleBuilder,
     declarations: &mut Vec<Stmt>,
     unit: &CompilationUnit,
-    imports: &[HostImport<'_>],
+    imports: PrimitiveImports<'_>,
     owned_imports: &[CheckedOwnedRecordImport<'_>],
     wire: Option<CheckedWireTargets<'_>>,
     external: Option<&ExternalAbi>,
 ) -> Result<Targets, LoweringError> {
+    let (imports, check_text) = match imports {
+        PrimitiveImports::Trusted(imports) => (imports, false),
+        PrimitiveImports::CheckText(imports) => (imports, true),
+    };
     let declared = unit.host_capabilities();
     let mut mappings = BTreeMap::new();
     for import in imports {
@@ -205,6 +215,19 @@ pub(crate) fn bind(
         }
         let host = module.import_named(import.specifier, import.exported_name, "host")?;
         let target = match capability.result {
+            Type::Str if check_text => {
+                let decode = module.symbol("checkedHostText")?;
+                let text = module.symbol("text")?;
+                declarations.push(Stmt::function(
+                    &decode,
+                    vec![text.clone()],
+                    vec![
+                        Stmt::check_borrowed_text(&text),
+                        Stmt::return_(js_tooling::Expr::local(&text)),
+                    ],
+                ));
+                Target::CheckedResultImport { host, decode }
+            }
             ty if primitive(ty) => Target::Import(host),
             Type::Result(layout) if host_result::supports(layout, unit.records()) => {
                 let decode = module.symbol("checkedResult")?;
@@ -262,6 +285,16 @@ pub(crate) fn bind(
             symbols.insert(id.0, Target::Import(symbol));
         }
     }
+    // Standalone shared inputs have no host contract for late getter
+    // results. The imported wire protocol retains its original behavior.
+    let guarded = external.is_some_and(|abi| {
+        abi.capabilities
+            .iter()
+            .any(|entry| matches!(entry.effect, ExternalEffect::BorrowWireRecord { .. }))
+    });
+    if guarded && !wire_imports.is_empty() {
+        return Err(LoweringError::InvalidExternalTargets);
+    }
     for target in fields {
         let id = target.capability;
         let Some(capability) = declared.get(id.0) else {
@@ -289,7 +322,13 @@ pub(crate) fn bind(
             return Err(LoweringError::UnsupportedHostSignature(id));
         }
         if used.contains(&id.0) {
-            symbols.insert(id.0, Target::Field(module.admit_schema_field(&field.name)));
+            let key = module.admit_schema_field(&field.name);
+            let target = if guarded {
+                Target::GuardedField(key, observation_type)
+            } else {
+                Target::Field(key)
+            };
+            symbols.insert(id.0, target);
         }
     }
     if let Some(external) = external {
@@ -341,6 +380,12 @@ pub(crate) fn bind(
                     module.admit_schema_field(&unit.records()[record.0].fields[field].name),
                 ),
                 ExternalEffect::ObserveOwnedState { state, .. } => Target::ObserveOwnedState(state),
+                ExternalEffect::BorrowWireRecord { .. } => {
+                    if !wire_enabled {
+                        return Err(LoweringError::UnsupportedHostSignature(id));
+                    }
+                    Target::ExternalShareRecord
+                }
                 ExternalEffect::ShareRecord { .. } => Target::ExternalShareRecord,
                 ExternalEffect::IsNullOptionalU32 { .. } => Target::ExternalOptionalIsNull,
                 ExternalEffect::ReadOptionalU32Payload { .. } => {

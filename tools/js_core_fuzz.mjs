@@ -24,6 +24,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
+import { checkLean, checkAnswer } from './js_core_mutant_evidence.mjs';
 
 const argv = process.argv.slice(2);
 const split = argv.indexOf('--');
@@ -31,6 +32,7 @@ if (split < 0) throw new Error('missing -- <JsCoreRun command>');
 const runner = argv.slice(split + 1);
 const options = {};
 for (let i = 0; i < split; i += 2) options[argv[i].replace(/^--/, '')] = argv[i + 1];
+const report = options['mutation-report'] === '1';
 const cases = Number(options.cases ?? 2000);
 let seed = Number(options.seed ?? 1);
 if (!options.scalar) throw new Error('--scalar is required');
@@ -498,10 +500,10 @@ const REJECTED = [
 function runSpec(batch) {
   const input = batch.map(c => JSON.stringify(c)).join('\n') + '\n';
   const result = spawnSync(runner[0], runner.slice(1), { input, encoding: 'utf8', maxBuffer: 1 << 28 });
-  if (result.status !== 0) throw new Error(`spec runner failed: ${result.stderr}`);
+  checkLean(result, 'JsCore runner');
   const lines = result.stdout.trim().split('\n').map(l => JSON.parse(l));
   assert.equal(lines.length, batch.length, 'spec runner answered every case');
-  for (const l of lines) if (l.error) throw new Error(`spec runner input error: ${l.error}`);
+  lines.forEach(checkAnswer);
   return lines;
 }
 
@@ -517,11 +519,15 @@ async function runNode(c) {
   } catch (error) {
     return { load: String(error) };
   }
+  const args = c.args.map(toJs);
+  let output;
   try {
-    return { value: encode(module[c.export](...c.args.map(toJs))) };
+    output = module[c.export](...args);
   } catch (error) {
-    return { throw: true, detail: String(error) };
+    if (error?.code || /maximum call stack|out of memory|allocation failed/i.test(String(error))) throw error;
+    return { throw: true };
   }
+  return { value: encode(output) };
 }
 
 function compare(c, spec, node) {
@@ -535,6 +541,8 @@ function compare(c, spec, node) {
 
 const failures = [];
 const tally = {};
+let rejected = 0;
+let first = null;
 
 // 1. The spec rejects every program outside its syntax.
 {
@@ -545,7 +553,8 @@ const tally = {};
   REJECTED.forEach(([label], i) => {
     if (!answers[i].reject) failures.push(`spec accepted rejected program: ${label}`);
   });
-  console.log(`rejected programs: ${REJECTED.length - failures.length}/${REJECTED.length}`);
+  rejected = REJECTED.length - failures.length;
+  if (!report) console.log(`rejected programs: ${rejected}/${REJECTED.length}`);
 }
 
 // The dense subset has no allowance for stuck executions. Check identities
@@ -601,6 +610,7 @@ for (const [label, batch] of [['dense', dense], ['shipped', shipped], ['generate
     const node = await runNode(batch[i]);
     const verdict = compare(batch[i], answers[i], node);
     counts[verdict] = (counts[verdict] ?? 0) + 1;
+    if (verdict === 'mismatch') first ??= { batch: label, index: i, spec: answers[i], node };
     if (['mismatch', 'spec-accepts-invalid', 'reject', ...(options['show-stuck'] ? ['stuck'] : [])].includes(verdict) ||
         (label === 'dense' && verdict !== 'agree-value') ||
         (label === 'shipped' && !verdict.startsWith('agree'))) {
@@ -611,7 +621,7 @@ for (const [label, batch] of [['dense', dense], ['shipped', shipped], ['generate
     }
   }
   tally[label] = counts;
-  console.log(`${label}: ${JSON.stringify(counts)}`);
+  if (!report) console.log(`${label}: ${JSON.stringify(counts)}`);
 }
 
 rmSync(root, { recursive: true, force: true });
@@ -620,8 +630,12 @@ rmSync(root, { recursive: true, force: true });
 const stuck = (tally.generated?.stuck ?? 0) + (tally.generated?.fuel ?? 0);
 const maxStuck = Math.max(5, Math.ceil(cases * Number(options['max-stuck'] ?? 0.02)));
 if (stuck > maxStuck) failures.push(`${stuck} of ${cases} generated programs were stuck or out of fuel (limit ${maxStuck})`);
-if (failures.length) {
+if (report) {
+  console.log(JSON.stringify({ seed: Number(options.seed), rejected, tally, first }));
+  process.exitCode = failures.length ? 1 : 0;
+} else if (failures.length) {
   console.error(`${failures.length} failure(s):\n` + failures.slice(0, 5).join('\n\n'));
-  process.exit(1);
+  process.exitCode = 1;
+} else {
+  console.log('JsCore agrees with Node on every compared case.');
 }
-console.log('JsCore agrees with Node on every compared case.');

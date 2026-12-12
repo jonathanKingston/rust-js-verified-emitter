@@ -7,12 +7,17 @@ use std::collections::BTreeSet;
 pub enum SchemaType {
     Bool,
     U32,
+    LiveU32(LiveU32Schema),
     Record(RecordSchema),
     Optional(OptionSchema),
     Enum(EnumSchema),
     Vector(VectorSchema),
     Text(TextSchema),
 }
+
+/// Guard each bound's own observation without coercing a changed getter.
+#[derive(Debug, Clone)]
+pub struct LiveU32Schema(Symbol);
 
 /// A nullable value wrapper with a module-owned `value` label.
 #[derive(Debug, Clone)]
@@ -54,6 +59,28 @@ impl SchemaType {
             }
         }
         Ok(Self::Enum(EnumSchema(tags)))
+    }
+
+    /// Keep the original three reads and short-circuit order. Each bound
+    /// checks the observed local before comparing it, since a prior check
+    /// of the same property cannot establish this fresh value's type.
+    pub fn live_u32(module: &mut ModuleBuilder) -> Result<(Self, Stmt), BuildError> {
+        let function = module.symbol("guard_bound")?;
+        let value = module.symbol("number")?;
+        let upper = module.symbol("upper")?;
+        let guard = Stmt::function(
+            &function,
+            vec![value.clone(), upper.clone()],
+            vec![Stmt::return_(Expr::logical_and(
+                Expr::is_integer(Expr::local(&value)),
+                Expr::conditional(
+                    Expr::local(&upper),
+                    Expr::binary(Binary::LessEqual, Expr::local(&value), number(u32::MAX)),
+                    Expr::binary(Binary::GreaterEqual, Expr::local(&value), number(0)),
+                ),
+            ))],
+        );
+        Ok((Self::LiveU32(LiveU32Schema(function)), guard))
     }
 
     /// Construct a unary helper for a native JS array whose items satisfy the
@@ -108,6 +135,11 @@ impl SchemaType {
                 Expr::is_integer(read()),
                 Expr::binary(Binary::GreaterEqual, read(), number(0)),
                 Expr::binary(Binary::LessEqual, read(), number(u32::MAX)),
+            ]),
+            Self::LiveU32(LiveU32Schema(helper)) => checks.extend([
+                Expr::is_integer(read()),
+                Expr::call(Expr::local(helper), vec![read(), Expr::boolean(false)]),
+                Expr::call(Expr::local(helper), vec![read(), Expr::boolean(true)]),
             ]),
             Self::Record(record) => record.append_checks(root, path, checks),
             Self::Optional(option) => {

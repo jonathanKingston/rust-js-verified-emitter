@@ -21,6 +21,7 @@ use crate::{
 use std::collections::BTreeMap;
 
 pub(super) enum WritableRoot {
+    Text(Box<standalone::Text>),
     ConditionalBool(Box<conditional::Witness>),
     RemoveIf(Box<removal::Clear>),
     Drain(Box<Witness>),
@@ -44,25 +45,25 @@ impl WritableRoot {
                     "conditional vector update requires a public mutable record root".into(),
                 );
             }
-            // Standalone operations have no imported authority. In particular
-            // callback policies cannot turn these roots into host entry points.
-            // Parse the original bytes to reject duplicate policy keys too.
-            #[derive(serde::Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct Standalone {
-                imports: serde_json::Map<String, serde_json::Value>,
-                host_signatures: serde_json::Map<String, serde_json::Value>,
-            }
-            if !bindings
-                .and_then(|raw| serde_json::from_slice::<Standalone>(raw).ok())
-                .is_some_and(|table| table.imports.is_empty() && table.host_signatures.is_empty())
-            {
-                return Err(
-                    "conditional vector update requires an empty host table without policies"
-                        .into(),
-                );
-            }
+            empty_policy(bindings)?;
             return match signature.inputs.as_slice() {
+                [_, code, id, text]
+                    if crate::scalar_core::ty(code.get()) == Ok(U32)
+                        && crate::scalar_core::ty(id.get()) == Ok(U32)
+                        && standalone::borrowed_text(records, text.get()) =>
+                {
+                    standalone::Text::dispatch(source, d, records)
+                        .map(Box::new)
+                        .map(Self::Text)
+                }
+                [_, id, text]
+                    if crate::scalar_core::ty(id.get()) == Ok(U32)
+                        && standalone::borrowed_text(records, text.get()) =>
+                {
+                    standalone::Text::edit(source, d, records)
+                        .map(Box::new)
+                        .map(Self::Text)
+                }
                 [_, arg] if crate::scalar_core::ty(arg.get()) == Ok(c::Type::Bool) => {
                     conditional::check(source, d.def_id)
                         .map(Box::new)
@@ -84,6 +85,7 @@ impl WritableRoot {
     }
     pub(super) fn receiver<'a>(&self, signature: &'a l::Signature) -> Result<&'a l::Type> {
         let input = match (self, signature.inputs.as_slice()) {
+            (Self::Text(_), [input, ..]) => input,
             (Self::ConditionalBool(_), [input, arg])
                 if crate::scalar_core::ty(arg.get()) == Ok(c::Type::Bool) =>
             {
@@ -102,6 +104,7 @@ impl WritableRoot {
     }
     fn record(&self) -> l::Id {
         match self {
+            Self::Text(w) => w.model(),
             Self::ConditionalBool(w) => w.model,
             Self::RemoveIf(w) => w.model,
             Self::Drain(w) => w.record,
@@ -110,14 +113,14 @@ impl WritableRoot {
     }
     pub(super) fn callees(&self) -> impl Iterator<Item = l::Id> + '_ {
         let plan = match self {
-            Self::Drain(_) | Self::ConditionalBool(_) | Self::RemoveIf(_) => None,
+            Self::Drain(_) | Self::ConditionalBool(_) | Self::RemoveIf(_) | Self::Text(_) => None,
             Self::Ordered(p) => Some(p),
         };
         plan.into_iter().flat_map(|p| p.callees())
     }
     pub(super) fn hosts(&self) -> Vec<l::Id> {
         match self {
-            Self::ConditionalBool(_) | Self::RemoveIf(_) => vec![],
+            Self::ConditionalBool(_) | Self::RemoveIf(_) | Self::Text(_) => vec![],
             Self::Drain(w) => vec![w.host],
             Self::Ordered(p) => p.steps.iter().map(|step| step.host).collect(),
         }
@@ -138,6 +141,7 @@ mod render;
 pub(crate) use render::aeneas::append as append_aeneas_renderer;
 mod revised_renderer;
 pub(super) use revised_renderer::Renderer;
+mod projection;
 mod render_header;
 mod render_rows;
 #[cfg(test)]
@@ -145,7 +149,31 @@ mod revised_todo_callbacks;
 pub(super) mod route;
 mod row_update;
 mod set_all;
+pub(super) mod shared_input;
 mod snapshot;
+mod standalone;
+pub(super) use projection::Projection;
+
+pub(super) fn empty_policy(bindings: Option<&[u8]>) -> Result<()> {
+    // Standalone operations have no imported authority. In particular
+    // callback policies cannot turn these roots into host entry points.
+    // Parse the original bytes to reject duplicate policy keys too.
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Standalone {
+        imports: serde_json::Map<String, serde_json::Value>,
+        host_signatures: serde_json::Map<String, serde_json::Value>,
+    }
+    if !bindings
+        .and_then(|raw| serde_json::from_slice::<Standalone>(raw).ok())
+        .is_some_and(|table| table.imports.is_empty() && table.host_signatures.is_empty())
+    {
+        return Err(
+            "conditional vector update requires an empty host table without policies".into(),
+        );
+    }
+    Ok(())
+}
 mod submit;
 mod view;
 mod writer;
@@ -189,6 +217,7 @@ pub(super) fn signature(
 ) -> Result<CallSignature> {
     let root = external_core::drain_root_type(root_record(witness, records)?);
     let (parameters, result) = match witness {
+        WritableRoot::Text(w) => (w.parameters(root), c::Type::Bool),
         WritableRoot::RemoveIf(_) => (vec![root], c::Type::Bool),
         WritableRoot::ConditionalBool(_) => (vec![root, c::Type::Bool], c::Type::Bool),
         WritableRoot::Drain(_) | WritableRoot::Ordered(_) => (vec![root], c::Type::Unit),
@@ -215,6 +244,9 @@ pub(super) fn lower(
         abi,
     };
     let witness = match witness {
+        WritableRoot::Text(_) => {
+            return Err("text update requires private collection dependencies".into());
+        }
         WritableRoot::ConditionalBool(witness) => {
             effects.abi.roots.push(id);
             return set_all::lower(witness, &records.ids, &mut effects);

@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 import validate
 import verify
+import verify_shared_counter
 from validation_timing import Timings
 
 
@@ -146,7 +147,8 @@ class FocusedTests(unittest.TestCase):
         events = []
         helpers = ["verify_llbc_unsigned", "verify_llbc_u8_switches", "verify_generated_scalars", "verify_scalar_core", "verify_calls", "verify_branching", "verify_signed_float", "verify_bit_ops", "verify_wrapping_checked", "verify_payload_enum", "verify_result_try", "verify_generics", "verify_scanner",
                    "verify_typed_host", "verify_host_callbacks", "verify_numeric_enum", "verify_try_from_enum",
-                   "verify_dom_rust_types", "verify_todo", "verify_records", "verify_browser", "verify_shared_todo_browser",
+                   "verify_dom_rust_types", "verify_todo", "verify_records", "verify_explicit_units", "verify_browser", "verify_shared_counter_browser",
+                   "verify_shared_todo_browser",
                    "verify_revised_todo_browser"]
         with ExitStack() as stack:
             root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
@@ -195,6 +197,13 @@ class FocusedTests(unittest.TestCase):
         [audit] = [c for c in commands if c[:2] == ["node", "tools/verify_retirement.mjs"]]
         self.assertEqual(str(audit[3]), build_env["LLBC_RETIREMENT_INPUTS"])
         self.assertEqual(audit[3].parent, root / "target")
+        profiles = stages["verify_explicit_units"]
+        profiles.assert_called_once()
+        self.assertEqual(profiles.call_args.args[:2], (audit[2], audit[3]))
+        [cli] = [c for c in commands if c[:2] == ["bash", "tools/cli_parity/run.sh"]]
+        self.assertEqual(cli[2:], [Path("/bundle"), root / "target/emitter", audit[3] / "cli"])
+        self.assertLess(commands.index(audit), commands.index(cli))
+        stages["verify_shared_counter_browser"].assert_called_once_with("chrome", False, audit[3])
         self.assertEqual(audit[4:], [root / "target/emitter/debug", root / "node_modules/typescript/bin/tsc"])
         for suffix in ("mjs", "d.mts"):
             compare = ["cmp", root / "dist" / f"counter-shared-llbc.{suffix}",
@@ -205,6 +214,19 @@ class FocusedTests(unittest.TestCase):
             self.assertTrue(any(script in c for c in commands), script)
         self.assertEqual(sum("--example" in c for c in commands), 3)
 
+    def test_changed_scanner_cannot_reach_the_explicit_unit_replay(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            comparison = base / "comparison"
+            comparison.mkdir()
+            (base / "scanner-unit-llbc.mjs").write_bytes(b"checked")
+            (comparison / "scanner.whole.mjs").write_bytes(b"altered")
+            with redirect_stdout(io.StringIO()), self.assertRaises(subprocess.CalledProcessError) as error:
+                verify.verify_explicit_units(base, base, os.environ)
+            self.assertEqual(error.exception.returncode, 1)
+            self.assertEqual(error.exception.cmd, ["cmp", base / "scanner-unit-llbc.mjs",
+                                                   comparison / "scanner.whole.mjs"])
+
     def test_full_gate_failure_writes_timing_and_propagates(self):
         with tempfile.TemporaryDirectory() as folder:
             report = Path(folder) / "report.json"
@@ -213,6 +235,43 @@ class FocusedTests(unittest.TestCase):
                 with redirect_stdout(io.StringIO()), self.assertRaisesRegex(RuntimeError, "stop"):
                     verify.main()
             self.assertEqual(json.loads(report.read_text())["records"][-1]["status"], "failed")
+
+
+class SharedCounterTests(unittest.TestCase):
+    def test_stage_checks_all_digests_and_isolates_browser_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "browser").mkdir()
+            for page in ("test.html", "index.html", "main.mjs", "host.mjs"):
+                (root / "browser" / page).write_text(page)
+            (root / "node_modules/d3-format").mkdir(parents=True)
+            source = root / "comparison"
+            source.mkdir()
+            (source / "counter.old.mjs").write_text("old")
+            receipts, modules = {}, {}
+            for name in ("counter", "host"):
+                claims = {}
+                for ext, key in (("mjs", "js"), ("d.mts", "declarations")):
+                    label = f"{name}.{ext}"
+                    data = label.encode()
+                    (source / f"{name}.whole.{ext}").write_bytes(data)
+                    claims[key] = hashlib.sha256(data).hexdigest()
+                    modules[label] = data
+                receipts[name] = {"whole": claims}
+            (root / "report.json").write_text(json.dumps({"modules": receipts}))
+            with patch.object(verify_shared_counter, "ROOT", root):
+                site = root / "demo"
+                site.mkdir()
+                verify_shared_counter.stage(site, root)
+                self.assertEqual({p.name: p.read_bytes() for p in (site / "dist").iterdir()}, modules)
+                for i, path in enumerate(sorted(source.glob("*.whole.*"))):
+                    data = path.read_bytes()
+                    path.write_bytes(data + b" ")
+                    attempt = root / f"stale-{i}"
+                    attempt.mkdir()
+                    with self.subTest(path=path.name), self.assertRaisesRegex(ValueError, "changed shared module"):
+                        verify_shared_counter.stage(attempt, root)
+                    path.write_bytes(data)
 
 
 class DownloadTests(unittest.TestCase):

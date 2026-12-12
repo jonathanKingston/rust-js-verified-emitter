@@ -11,13 +11,14 @@ use crate::{
 mod conditional;
 mod fresh_arm;
 mod hosted_text_suffix;
-mod owned_traversal;
+pub(crate) mod owned_traversal;
 mod owner_liveness;
 mod readonly_flow;
 mod readonly_frame;
 mod readonly_loop_effects;
 mod readonly_option_loop;
 mod reservation;
+mod scalar_exits;
 pub(crate) mod split;
 mod transfer;
 use hosted_text_suffix::HostedTextSuffix;
@@ -107,6 +108,7 @@ pub struct FunctionPlan {
     pub(crate) owned_traversal: Option<l::Id>,
     pub(crate) readonly_field_owner: Option<StableOwner>,
     erased_panic_locals: BTreeSet<l::Id>,
+    plain_panic: crate::scalar_core::literal_panic::Plan,
     readonly_loops: BTreeSet<usize>,
     pub(crate) readonly_payloads: BTreeSet<l::Id>,
     value_calls: BTreeSet<l::Id>,
@@ -114,6 +116,23 @@ pub struct FunctionPlan {
 }
 
 impl FunctionPlan {
+    // The literal witness validates adjacency, exact single-use temporaries,
+    // promoted text, target declarations and both cleanup paths. Scalar Core
+    // still lowers the original body, including the terminal trap.
+    fn panic_site(&self, kind: &l::StatementKind) -> bool {
+        match kind {
+            l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id) => {
+                self.plain_panic.erased_local(*id) || self.plain_panic.text_local(*id)
+            }
+            l::StatementKind::Assign(dst, l::Rvalue::Ref(_)) => {
+                matches!(dst.kind,l::PlaceKind::Local(id) if self.plain_panic.text_local(id))
+            }
+            l::StatementKind::Call(call) => self.plain_panic.constructor(call),
+            l::StatementKind::Panic(panic) => self.plain_panic.panic(panic),
+            _ => false,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn traversal_test(declaration: l::Id, model: l::Id, output: l::Id) -> Self {
         Self::empty(
@@ -149,6 +168,7 @@ impl FunctionPlan {
             owned_traversal: None,
             readonly_field_owner: None,
             erased_panic_locals: BTreeSet::new(),
+            plain_panic: Default::default(),
             readonly_loops: BTreeSet::new(),
             readonly_payloads: BTreeSet::new(),
             value_calls: BTreeSet::new(),
@@ -212,6 +232,7 @@ fn region(v: &Value) -> Result<RegionIdentity> {
 }
 #[derive(Clone, Copy, Default)]
 pub(crate) struct FieldTypes<'a> {
+    plain: Option<&'a crate::scalar_core::RecordContext<'a>>,
     hosted: bool,
     option: Option<&'a l::TypeDeclaration>,
     vectors: Option<&'a crate::scalar_core::vectors::Intrinsics>,
@@ -225,6 +246,7 @@ impl<'a> FieldTypes<'a> {
     pub(crate) fn shared(records: &'a crate::scalar_core::RecordContext<'a>) -> Self {
         Self {
             hosted: true,
+            plain: None,
             option: records.option_declaration,
             vectors: Some(&records.vectors),
             enums: Some(&records.enums),
@@ -731,6 +753,7 @@ fn analyze_impl(
         let frame_panic = match field_types
             .context
             .filter(|_| readonly_frames.contains(&id))
+            .or(field_types.plain)
         {
             Some(records) => crate::scalar_core::literal_panic::Plan::build(
                 &body, source, &d.body, &decls, records,
@@ -741,7 +764,11 @@ fn analyze_impl(
             .locals
             .locals
             .iter()
-            .filter_map(|local| frame_panic.erased_local(local.index).then_some(local.index))
+            .filter_map(|local| {
+                (frame_panic.erased_local(local.index)
+                    || (field_types.plain.is_some() && frame_panic.text_local(local.index)))
+                .then_some(local.index)
+            })
             .collect();
         let scope = split::Scope::for_body(
             &body,
@@ -823,6 +850,9 @@ fn analyze_impl(
         }
         plan.hosted_text_suffix = hosted_text;
         plan.erased_panic_locals = erased_panic_locals;
+        if field_types.plain.is_some() {
+            plan.plain_panic = frame_panic.clone();
+        }
         if let Some(context) = field_types.context {
             if let Some(records) = context.fresh_host_records.get(&id) {
                 plan.fresh_host_records.clone_from(records);
@@ -1040,6 +1070,13 @@ fn inspect(
         }
         if returned {
             return Err("statement after return".into());
+        }
+        if plan.panic_site(&s.kind) {
+            if pending.is_some() {
+                return Err("panic cannot interrupt a storage reservation".into());
+            }
+            returned = matches!(s.kind, l::StatementKind::Panic(_));
+            continue;
         }
         if plan
             .readonly_options
@@ -1734,7 +1771,11 @@ fn inspect(
                     return Err("missing unwind resume".into());
                 };
                 let checked_inventory = prefix.iter().all(|statement| match &statement.kind {
-                    l::StatementKind::StorageDead(id) => locals.contains_key(id),
+                    l::StatementKind::StorageDead(id) => {
+                        locals.contains_key(id)
+                            || plan.plain_panic.erased_local(*id)
+                            || plan.plain_panic.text_local(*id)
+                    }
                     l::StatementKind::Drop { place, .. } if scope.field_types.hosted => {
                         matches!(place.kind, l::PlaceKind::Local(id) if locals.contains_key(&id))
                     }
@@ -1812,6 +1853,15 @@ fn inspect(
             {
                 // The original drop and unwind still need a separate checked
                 // vacancy witness in scalar Core discovery and lowering.
+            }
+            l::StatementKind::Switch(switch)
+                if scope.field_types.plain.is_some()
+                    && !scope.fallthrough
+                    && pending.is_none()
+                    && references.is_empty() =>
+            {
+                initialized =
+                    scalar_exits::check(scope, layouts, decls, plan, switch, &initialized)?;
             }
             l::StatementKind::Switch(switch)
                 if pending.is_none() && conditional::value_only(scope, switch) =>
@@ -1932,13 +1982,20 @@ fn inspect(
 /// writable capability is suspended by explicit loans until its known closed
 /// call; one fresh disjoint local readonly argument may be prepared alongside it.
 /// No public references, arbitrary aliases, callbacks or reentrant calls.
-pub(crate) fn analyze_for_lowering(source: &l::Source, roots: &[l::Id]) -> Result<StoragePlan> {
+pub(crate) fn analyze_for_lowering(
+    source: &l::Source,
+    roots: &[l::Id],
+    records: &crate::scalar_core::RecordContext<'_>,
+) -> Result<StoragePlan> {
     analyze_for_lowering_with_suffixes(
         source,
         roots,
         &BTreeMap::new(),
         &BTreeSet::new(),
-        FieldTypes::default(),
+        FieldTypes {
+            plain: Some(records),
+            ..FieldTypes::default()
+        },
         &BTreeSet::new(),
     )
 }

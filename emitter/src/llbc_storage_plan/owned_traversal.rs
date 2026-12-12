@@ -5,6 +5,59 @@
 use super::*;
 use crate::scalar_core::{RecordContext, local_place_occurrences, readonly_host_leaf};
 
+/// Guarded public wire readers have the same receiver obligations as a
+/// private traversal. They retain the wire length and index semantics.
+pub(crate) fn check_guarded(
+    source: &l::Source,
+    decls: &BTreeMap<l::Id, &l::Declaration>,
+    d: &l::Declaration,
+    body: &l::StructuredBody,
+    records: &RecordContext<'_>,
+) -> Result<()> {
+    let fields = FieldTypes::shared(records);
+    let scope = split::Scope::for_body(
+        body,
+        &d.body,
+        None,
+        &records.wire_records,
+        fields,
+        None,
+        &BTreeSet::new(),
+    )?;
+    let (params, result) = signature_with(d, fields)?;
+    let [
+        arg @ Shape::Reference {
+            record,
+            access: Access::Shared,
+            ..
+        },
+    ] = params.as_slice()
+    else {
+        return Err("guarded traversal requires one shared receiver".into());
+    };
+    if body.locals.arg_count != 1
+        || !records.wire_records.contains(record)
+        || !scope
+            .locals
+            .get(&1)
+            .is_some_and(|local| compatible(arg, local))
+        || scope.locals.get(&0) != Some(&result)
+        || !matches!(result, Shape::Record(_) | Shape::String)
+    {
+        return Err("guarded traversal requires its original receiver and owned result".into());
+    }
+    let types = source
+        .translated
+        .type_decls
+        .iter()
+        .flatten()
+        .map(|d| (d.def_id, d))
+        .collect();
+    let mut layouts = BTreeMap::new();
+    collect_layout(*record, &types, &mut layouts, fields)?;
+    check(&scope, &layouts, decls, d, records, source)
+}
+
 pub(super) fn check(
     scope: &split::Scope<'_>,
     layouts: &BTreeMap<l::Id, Vec<Shape>>,

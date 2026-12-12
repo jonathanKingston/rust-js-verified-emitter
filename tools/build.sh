@@ -5,6 +5,7 @@ app=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 node --test "$app/tools/scanner_unit_freshness.test.mjs" "$app/tools/aeneas_byte_matches.test.mjs" "$app/tools/llbc_u8_switch_tools.test.mjs" "$app/tools/aeneas_unsigned_controls.test.mjs" "$app/tools/aeneas_vector_checks.test.mjs" "$app/tools/aeneas_enum_checks.test.mjs" "$app/tools/aeneas_return_checks.test.mjs" "$app/tools/aeneas_completion.test.mjs" "$app/tools/lean_rejection.test.mjs" "$app/tools/record_rejection_checks.test.mjs" "$app/tools/aeneas_certificate.test.mjs" "$app/tools/loop_rejection_checks.test.mjs" "$app/tools/closed_call_certificate.test.mjs" "$app/tools/aeneas_loop_rejections.test.mjs" "$app/tools/loop_certificate.test.mjs" "$app/tools/product_certificate.test.mjs" "$app/tools/product_alias_checks.test.mjs" "$app/tools/exporter_reuse.test.mjs" "$app/tools/llbc_unsigned_tools.test.mjs" "$app/tools/llbc_unsigned_outputs.test.mjs"
 node "$app/tools/scanner_slice_refusals.mjs" --self-test
 node --test "$app/tools/todo_shared_browser_fixture.test.mjs"
+node --test "$app/tools/js_core_mutant_evidence.test.mjs"
 node --test "$app/tools/aeneas_scanner_certificate.test.mjs" "$app/tools/aeneas_scanner_controls.test.mjs"
 python3 "$app/tools/test_scanner_unit_freshness.py"
 python3 "$app/tools/test_verify_refusals.py"
@@ -93,15 +94,22 @@ time (
     lean -DwarningAsError=true --root=proof proof/LlbcOwnerLiveness.lean
     lean -DwarningAsError=true --root=proof proof/LlbcMixedStorage.lean
     lean -j1 -DwarningAsError=true --root=proof proof/LlbcPublicCollections.lean
+    lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LlbcStandaloneCollections.lean
+    lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/SharedPayloads.lean
     lean -DwarningAsError=true --root=proof proof/LlbcClosedTextCall.lean
     lean -DwarningAsError=true --root=proof proof/LlbcLiteralPanic.lean
     lean -j1 -DwarningAsError=true --root=proof proof/LlbcWords.lean
+    lean -j1 -DwarningAsError=true --root=proof proof/LlbcMethods.lean
+    lean -j1 -DwarningAsError=true --root=proof proof/PrivateScalarExits.lean
+    lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LlbcSignedFloat.lean
     lean -DwarningAsError=true --root=proof proof/LlbcOwnedStorageReturn.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreByteSlices.olean" proof/CoreByteSlices.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof -o "$staged/CoreByteBoundsReuse.olean" proof/CoreByteBoundsReuse.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreInitialization.olean" proof/CoreInitialization.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreArrays.olean" proof/CoreArrays.lean
+    LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
+        lean -j1 -DwarningAsError=true --root=proof proof/LlbcFixedArray.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreRecords.olean" proof/CoreRecords.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreRecordStorage.olean" proof/CoreRecordStorage.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
@@ -166,6 +174,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/LlbcCheckedWriter.lean
     lean -DwarningAsError=true --root=proof proof/CoreDetachedRecord.lean
     lean -DwarningAsError=true --root=proof proof/LlbcCheckedSelector.lean
+    lean -j1 -DwarningAsError=true --root=proof proof/LlbcStaticTextHost.lean
     lean -DwarningAsError=true --root=proof proof/LlbcKeyboardReceiver.lean
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean bindings > "$staged/dom-bindings.json"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean js > "$staged/dom-checked.mjs"
@@ -179,6 +188,8 @@ time (
     "$aeneas/charon" cargo "${extraction[@]}" --dest-file="$staged/counter.llbc"
     "$aeneas/charon" rustc "${extraction[@]}" --dest-file="$staged/host.llbc" \
         -- --crate-name=counter_host --crate-type=lib --edition=2024 src/host.rs
+    node tools/llbc_fixed_array.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/scalar-unit-check" "$staged/host.llbc" "$aeneas/charon"
     # Keep the exact production extractions for the later shared CLI comparison.
     if [[ -n ${LLBC_RETIREMENT_INPUTS:-} ]]; then
         cp "$staged/counter.llbc" "$staged/host.llbc" "$LLBC_RETIREMENT_INPUTS/"
@@ -298,7 +309,7 @@ time (
     node tools/verify_llbc_nested_loans.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/examples/nested-loans-reference" "$staged/nested-loans.llbc" \
         "$staged/nested-loans-native" "$staged"
-    cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" --example primitive-host-reference
+    cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" --example primitive-host-reference --example counter-host-reference
     cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" --example wire-view-reference
     node tools/verify_llbc_wire_views.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/examples/wire-view-reference" "$staged/wire-view.llbc" \
@@ -359,6 +370,8 @@ time (
     node --experimental-webstorage --localstorage-file="$staged/wire-storage.json" tools/wire_target_checks.mjs \
         "$staged/wire-forward.mjs" "$staged/wire-dispatcher.mjs" "$staged/wire-target-companion.mjs" \
         "$staged/dom-checked.mjs" "$staged/dom-bindings.json" "$staged/wire-checks.json"
+    node tools/verify_shared_counter_host.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/examples/counter-host-reference" "$staged/host.llbc" "$staged"
     node tools/verify_llbc_primitive_host.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/examples/primitive-host-reference" "$staged/primitive-host.llbc" \
         "$staged/primitive-host-native" "$staged/dom-bindings.json" "$staged/dom-checked.mjs" "$staged"
@@ -432,6 +445,10 @@ time (
     done
     "$emitter" "$staged/host.llbc" "$staged/host.mjs" bindings.json
     "$emitter" "$staged/scanner.llbc" "$staged/scanner.mjs" scanner-bindings.json
+    # Keep the checked dispatch artifact out of production packaging.
+    "$app/target/emitter/debug/scalar-unit-emit" llbc "$staged/scanner.llbc" \
+        scanner-scalar-unit.json "$staged/scanner-unit-llbc.mjs"
+    rustc --edition=2024 -C overflow-checks=on tools/scanner_native.rs -o "$staged/scanner-native"
     "$emitter" "$staged/todo.llbc" "$staged/todo.mjs" todo-bindings.json
     (
         cd browser-rust
@@ -996,6 +1013,12 @@ time (
     lake env bash -c '
         set -euo pipefail
         validation_app=$2
+        # On macOS Lake prepends its own LLVM to the dyld search path.
+        # Inside this mixed Lean/Rust subshell allow each tool to use its
+        # linked library paths. Keep Lean module search and all checks intact.
+        if [[ $OSTYPE == darwin* ]]; then
+            unset DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH
+        fi
         check() { python3 "$validation_app/tools/validation_timing.py" -- "$@"; }
         export LEAN_PATH="$1${LEAN_PATH:+:$LEAN_PATH}"
         check lean -DwarningAsError=true --root="$1" -o "$1/Counter.olean" "$1/Counter.lean"
@@ -1013,11 +1036,17 @@ time (
             "$1/dist/scanner.mjs" "$1/proof/generated/ScannerArtifact.lean"
         check lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/ScannerArtifact.lean"
         check python3 "$2/tools/test_scanner_validation.py" "$1/dist/scanner.mjs" "$2/proof/ValidateScannerMain.lean"
+        check node "$2/tools/test_shared_scanner.mjs" "$1/scanner-native" \
+            "$1/scanner-unit-llbc.mjs" "$1/dist/scanner.mjs" "$1/checked-scanner"
+        if [[ -n ${LLBC_RETIREMENT_INPUTS:-} ]]; then
+            cp "$1/scanner-unit-llbc.mjs" "$1/scanner-unit-llbc.d.mts" "$LLBC_RETIREMENT_INPUTS/"
+        fi
         # One JavaScript specification for every validator, checked against Node
         # on random programs and on the shipped counter and scanner modules.
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCore.olean" "$2/proof/JsCore.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreParse.olean" "$2/proof/JsCoreParse.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreRun.olean" "$2/proof/JsCoreRun.lean"
+        check lean -j1 -DwarningAsError=true --root="$2/tools/fixtures" "$2/tools/fixtures/JsCoreScopeProbe.lean"
         # The symbolic executor for emitted exports and its soundness proof.
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreMono.olean" "$2/proof/JsCoreMono.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreScalar.olean" "$2/proof/JsCoreScalar.lean"

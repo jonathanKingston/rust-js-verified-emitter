@@ -9,9 +9,11 @@ mod callbacks;
 mod detached;
 mod host_imports;
 mod host_result;
+pub mod payloads;
 pub use host_imports::{
     CheckedOwnedRecordImport, CheckedWireImport, CheckedWireTargets, HostImport, WireFieldTarget,
 };
+mod numeric;
 mod record_storage;
 mod text;
 mod unsigned;
@@ -292,7 +294,8 @@ fn scalar_into(
                 | Type::Vector(
                     VectorElement::Bool | VectorElement::UInt(_) | VectorElement::String
                 )
-        ) || matches!(t, Type::Record(id) | Type::OptionalRecord(id) | Type::Vector(VectorElement::Record(id)) if id.0 < records.len())
+        ) || (complete_unit && matches!(t, Type::I32 | Type::F64))
+            || matches!(t, Type::Record(id) | Type::OptionalRecord(id) | Type::Vector(VectorElement::Record(id)) if id.0 < records.len())
             || matches!(t, Type::RecordRef {record,..} if copies.is_some() && record.0 < records.len())
             || matches!(t, Type::Enum(id) if id.0 < enums.len())
             || matches!(t, Type::Option(payload) if option_payload(payload, records.len(), enums.len()))
@@ -438,6 +441,16 @@ fn scalar_into(
                     overflow: Overflow::Checked,
                     ..
                 }
+                | Operation::Binary {
+                    ty: UInt::U32,
+                    op: Arithmetic::Add | Arithmetic::Sub | Arithmetic::Mul,
+                    overflow: Overflow::Wrapping,
+                    ..
+                }
+                | Operation::CheckedU32 { .. }
+                | Operation::Literal(Value::F64(_))
+                | Operation::Literal(Value::I32(_))
+                | Operation::Numeric(_)
                 | Operation::Word32 { .. }
                     if complete_unit => {}
                 _ => return Err(LoweringError::UnsupportedOperation(i.result)),
@@ -774,6 +787,21 @@ fn scalar_into(
                     host_imports::Target::Field(field) => {
                         Expr::schema_field_read(&vars[&arguments[0]], field)
                     }
+                    host_imports::Target::GuardedField(field, ty) => {
+                        // Read once, then validate that local before using it as
+                        // typed data. Never reread a getter during this check.
+                        let input = m.symbol("observed")?;
+                        body.push(Stmt::constant(
+                            &input,
+                            Expr::schema_field_read(&vars[&arguments[0]], field),
+                        ));
+                        if matches!(ty, Type::WireVector(_)) {
+                            body.push(Stmt::check_rust_value(Expr::is_array(Expr::local(&input))));
+                            Expr::local(&input)
+                        } else {
+                            detached::scalar(&mut body, &input, *ty)?
+                        }
+                    }
                     host_imports::Target::ObserveOwnedState(record) => Expr::call(
                         Expr::local(&record_objects[record.0]),
                         vec![Expr::local(&vars[&arguments[0]])],
@@ -885,6 +913,7 @@ fn scalar_into(
                         m,
                         &mut body,
                         records,
+                        enums,
                         *record,
                         arguments.iter().map(|id| &vars[id]),
                     )?,
@@ -929,6 +958,17 @@ fn scalar_into(
                 }
                 Operation::Literal(Value::Unit) => Expr::unit(),
                 Operation::Literal(Value::UInt { value, .. }) => unsigned::literal(value)?,
+                Operation::Literal(Value::F64(bits)) => Expr::f64_bits(bits),
+                Operation::Literal(Value::I32(n)) => Expr::i32(n),
+                Operation::Numeric(op) => numeric::lower(
+                    m,
+                    op,
+                    function
+                        .value_type(BlockId(index), i.result)
+                        .expect("validated numeric result"),
+                    &vars,
+                    &mut body,
+                )?,
                 Operation::Literal(Value::Bool(b)) => Expr::boolean(b),
                 Operation::Literal(Value::Str(ref value)) => Expr::string(value.as_ref()),
                 Operation::Copy(v) | Operation::StringFromStr(v) | Operation::StringAsStr(v) => {
@@ -1070,6 +1110,16 @@ fn scalar_into(
                     Expr::local(&vars[&left]),
                     Expr::local(&vars[&right]),
                 ),
+                Operation::CheckedU32 { op, left, right } => {
+                    words::checked(m, op, &vars[&left], &vars[&right], &mut body)?
+                }
+                Operation::Binary {
+                    overflow: Overflow::Wrapping,
+                    op,
+                    left,
+                    right,
+                    ..
+                } => words::wrapping(op, &vars[&left], &vars[&right])?,
                 Operation::Word32 { op, left, right } => {
                     words::bitwise(op, &vars[&left], &vars[&right], &mut body)?
                 }
@@ -1222,6 +1272,7 @@ fn option_payload(payload: OptionPayload, records: usize, enums: usize) -> bool 
         OptionPayload::Record(id) => id.0 < records,
         OptionPayload::Enum(id) => id.0 < enums,
         OptionPayload::Unit
+        | OptionPayload::I32
         | OptionPayload::Bool
         | OptionPayload::UInt(_)
         | OptionPayload::Str
@@ -1278,6 +1329,21 @@ pub fn lower_unit_with_host_imports(
     lower_unit_with_checked_host_targets(unit, imports, &[], None)
 }
 
+/// As for lower_unit_with_host_imports, but validate each returned Str
+/// before its first use. Other primitive results retain the trusted host ABI.
+pub fn lower_unit_with_checked_text_imports(
+    unit: &core_ir::CompilationUnit,
+    imports: &[HostImport<'_>],
+) -> Result<GeneratedModule, LoweringError> {
+    lower_unit_with_targets(
+        unit,
+        host_imports::PrimitiveImports::CheckText(imports),
+        &[],
+        None,
+        None,
+    )
+}
+
 /// Explicit private lazy-wire target mode. Producer modules are authorized by
 /// the caller. The ABI is `null | { value: payload }`; field observations are
 /// ordinary property reads in Core HostCall order, without copying or validation.
@@ -1308,7 +1374,13 @@ pub fn lower_unit_with_checked_host_targets(
     owned_imports: &[CheckedOwnedRecordImport<'_>],
     wire: Option<CheckedWireTargets<'_>>,
 ) -> Result<GeneratedModule, LoweringError> {
-    lower_unit_with_targets(unit, imports, owned_imports, wire, None)
+    lower_unit_with_targets(
+        unit,
+        host_imports::PrimitiveImports::Trusted(imports),
+        owned_imports,
+        wire,
+        None,
+    )
 }
 
 /// Lower explicitly authorized live public external references without copying
@@ -1321,12 +1393,18 @@ pub fn lower_unit_with_external_targets(
     wire: Option<CheckedWireTargets<'_>>,
     external: CheckedExternalTargets<'_>,
 ) -> Result<GeneratedModule, LoweringError> {
-    lower_unit_with_targets(unit, imports, owned_imports, wire, Some(external))
+    lower_unit_with_targets(
+        unit,
+        host_imports::PrimitiveImports::Trusted(imports),
+        owned_imports,
+        wire,
+        Some(external),
+    )
 }
 
 fn lower_unit_with_targets(
     unit: &core_ir::CompilationUnit,
-    imports: &[HostImport<'_>],
+    imports: host_imports::PrimitiveImports<'_>,
     owned_imports: &[CheckedOwnedRecordImport<'_>],
     wire: Option<CheckedWireTargets<'_>>,
     external: Option<CheckedExternalTargets<'_>>,
@@ -1396,6 +1474,8 @@ fn lower_unit_with_targets(
         vec![b.clone()],
         vec![Stmt::check_bool(&b)],
     ));
+    let mut check_f64 = None;
+    let mut check_i32 = None;
     let mut unsigned_guards = BTreeMap::new();
     for export in unit.exports() {
         let function = &unit.functions()[export.function.0];
@@ -1421,10 +1501,16 @@ fn lower_unit_with_targets(
     let accepted = |ty: Type| {
         matches!(
             ty,
-            Type::Unit | Type::Bool | Type::UInt(_) | Type::String | Type::Vector(_)
+            Type::Unit
+                | Type::Bool
+                | Type::UInt(_)
+                | Type::I32
+                | Type::F64
+                | Type::String
+                | Type::Vector(_)
         ) || matches!(ty,Type::Record(id) if id.0<unit.records().len())
             || matches!(ty,Type::Enum(id) if id.0<unit.enums().len())
-            || matches!(ty, Type::Option(payload) if payload != OptionPayload::Str
+            || matches!(ty, Type::Option(payload) if !matches!(payload,OptionPayload::Str|OptionPayload::I32)
                 && option_payload(payload, unit.records().len(), unit.enums().len()))
     };
     if unit
@@ -1610,7 +1696,7 @@ fn lower_unit_with_targets(
             Type::ByteSlice
                 | Type::Str
                 | Type::OptionalRecord(_)
-                | Type::Option(OptionPayload::Str)
+                | Type::Option(OptionPayload::Str | OptionPayload::I32)
                 | Type::Result(_)
         ) {
             return Err(LoweringError::UnsupportedSignature);
@@ -1624,8 +1710,30 @@ fn lower_unit_with_targets(
             let guard = match ty {
                 core_ir::Type::UInt(UInt::U32) => &check_u32,
                 core_ir::Type::Bool => &check_bool,
+                Type::F64 => numeric::guard(
+                    &mut m,
+                    &mut decls,
+                    &mut check_f64,
+                    "checkF64",
+                    Stmt::check_f64,
+                )?,
+                Type::I32 => numeric::guard(
+                    &mut m,
+                    &mut decls,
+                    &mut check_i32,
+                    "checkI32",
+                    Stmt::check_i32,
+                )?,
                 core_ir::Type::Vector(_) | core_ir::Type::Enum(_) => {
                     return Err(LoweringError::UnsupportedSignature);
+                }
+                Type::Str if external.is_some_and(|abi| abi.roots.contains(&export.function)) => {
+                    // An external text argument uses the same guard and diagnostic
+                    // as borrowed text in the receiver's structural schema.
+                    body.push(Stmt::check_rust_value(Expr::well_formed_text(&p)));
+                    arguments.push(Expr::local(&p));
+                    params.push(p);
+                    continue;
                 }
                 Type::Str if accepts_text => {
                     body.push(Stmt::check_borrowed_text(&p));

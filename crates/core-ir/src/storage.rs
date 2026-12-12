@@ -196,6 +196,8 @@ impl RecordStorage {
                     }
                     scalar @ (Value::Unit
                     | Value::Bool(_)
+                    | Value::I32(_)
+                    | Value::F64(_)
                     | Value::UInt { .. }
                     | Value::String(_)
                     | Value::Vector { .. }
@@ -302,6 +304,8 @@ impl RecordStorage {
             Value::Record(value) => Field::Record(self.insert_value(value)),
             scalar @ (Value::Unit
             | Value::Bool(_)
+            | Value::I32(_)
+            | Value::F64(_)
             | Value::UInt { .. }
             | Value::String(_)
             | Value::Vector { .. }

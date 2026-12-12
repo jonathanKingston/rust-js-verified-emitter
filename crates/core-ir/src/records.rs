@@ -238,6 +238,8 @@ pub(crate) fn check_value(
             | Value::Option { value: None, .. }
             | Value::Str(_)
             | Value::String(_)
+            | Value::I32(_)
+            | Value::F64(_)
             | Value::Bool(_)
             | Value::Unit => {}
         }

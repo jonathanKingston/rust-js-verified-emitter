@@ -3,6 +3,7 @@
 pub(crate) mod apply;
 mod callback;
 pub(crate) mod fresh_record;
+mod static_text;
 
 #[cfg(test)]
 mod tests;
@@ -210,6 +211,22 @@ impl Schemas<'_> {
 /// Resolve declarations only. Core effects, result decoding/alias policy and
 /// source call/cleanup admission are separate, mandatory integration steps.
 pub fn resolve(source: &l::Source, authorized: &[u8]) -> Result<Vec<ResolvedCapability>> {
+    resolve_table(source, authorized, false)
+}
+
+/// Only this lane checks the immutable text result before exposing it to Core.
+pub(crate) fn resolve_primitive(
+    source: &l::Source,
+    authorized: &[u8],
+) -> Result<Vec<ResolvedCapability>> {
+    resolve_table(source, authorized, true)
+}
+
+fn resolve_table(
+    source: &l::Source,
+    authorized: &[u8],
+    primitive: bool,
+) -> Result<Vec<ResolvedCapability>> {
     if source.charon_version != "0.1.336"
         || source.translated.preset != "Aeneas"
         || source.has_errors
@@ -219,6 +236,10 @@ pub fn resolve(source: &l::Source, authorized: &[u8]) -> Result<Vec<ResolvedCapa
     source.translated.pointer_width()?;
     let table: Value =
         serde_json::from_slice(authorized).map_err(|_| "invalid authorized host table")?;
+    let static_text = static_text::Authority::select(source, authorized, &table)?;
+    if static_text.is_some() && !primitive {
+        return Err("static-text imports require primitive LLBC lowering".into());
+    }
     let imports = table["imports"]
         .as_object()
         .ok_or("missing authorized host imports")?;
@@ -266,6 +287,9 @@ pub fn resolve(source: &l::Source, authorized: &[u8]) -> Result<Vec<ResolvedCapa
         {
             return Err("invalid or duplicate foreign host declaration".into());
         }
+        if let Some(policy) = &static_text {
+            policy.declaration(source, declaration, symbol)?;
+        }
         let import = imports
             .get(symbol)
             .and_then(Value::as_array)
@@ -279,7 +303,7 @@ pub fn resolve(source: &l::Source, authorized: &[u8]) -> Result<Vec<ResolvedCapa
             .ok_or("invalid host import module")?;
         let export = export
             .as_str()
-            .filter(|s| *s == symbol)
+            .filter(|s| *s == symbol || static_text.is_some())
             .ok_or("host import must preserve authorized symbol")?;
         let regions = declaration
             .generics
@@ -336,13 +360,20 @@ pub fn resolve(source: &l::Source, authorized: &[u8]) -> Result<Vec<ResolvedCapa
             .collect::<Result<Vec<_>>>()?;
         let output: l::Untagged<l::Type> = serde_json::from_value(signature["output"].clone())
             .map_err(|_| "invalid host result type")?;
-        let result = schemas
-            .witness(output.get(), &signature["output"], regions.len(), false)
-            .map_err(|error| format!("host result of {symbol}: {error}"))?;
-        let actual = serde_json::json!([
-            parameters.iter().map(|p| &p.contract).collect::<Vec<_>>(),
-            result.contract
-        ]);
+        let (contracts, result) = if let Some(policy) = &static_text {
+            (
+                policy.parameter_contracts(inputs, &parameters, regions.len())?,
+                policy.result(&schemas, output.get(), &signature["output"])?,
+            )
+        } else {
+            (
+                parameters.iter().map(|p| p.contract.clone()).collect(),
+                schemas
+                    .witness(output.get(), &signature["output"], regions.len(), false)
+                    .map_err(|error| format!("host result of {symbol}: {error}"))?,
+            )
+        };
+        let actual = serde_json::json!([contracts, result.contract]);
         if signatures.get(symbol) != Some(&actual) {
             return Err(format!(
                 "host schema disagrees with authorized capability: {symbol}"
@@ -357,6 +388,9 @@ pub fn resolve(source: &l::Source, authorized: &[u8]) -> Result<Vec<ResolvedCapa
             result,
             readonly_regions: regions.len(),
         });
+    }
+    if static_text.is_some() && resolved.len() != imports.len() {
+        return Err("static-text import inventory differs from source".into());
     }
     resolved.sort_by(|a, b| a.symbol.cmp(&b.symbol));
     Ok(resolved)

@@ -503,7 +503,7 @@ fn switch_end(
         Some(plan) => plan,
         None => switch_plan::validate(switch, ty)?,
     };
-    let (kind, cases, fallback) = match plan {
+    let (cases, fallback) = match plan {
         switch_plan::SwitchPlan::Bool(arms) => {
             return Ok(c::Terminator::Branch {
                 condition: subject,
@@ -511,11 +511,9 @@ fn switch_end(
                 no: edges[arms[0]].clone(),
             });
         }
-        switch_plan::SwitchPlan::Unsigned {
-            kind,
-            cases,
-            fallback,
-        } => (kind, cases, fallback),
+        switch_plan::SwitchPlan::Integer {
+            cases, fallback, ..
+        } => (cases, fallback),
     };
     if cases.is_empty() {
         return Ok(c::Terminator::Jump(edges[fallback].clone()));
@@ -546,14 +544,8 @@ fn switch_end(
     let mut active_instructions = std::mem::take(instructions);
     let mut active_index = None;
     let mut active_parameters = vec![];
-    for (i, &(value, arm)) in cases.iter().enumerate() {
-        let tag = lower.push(
-            c::Operation::Literal(c::Value::UInt {
-                ty: kind,
-                value: value.into(),
-            }),
-            &mut active_instructions,
-        );
+    for (i, (value, arm)) in cases.into_iter().enumerate() {
+        let tag = lower.push(c::Operation::Literal(value), &mut active_instructions);
         let condition = lower.push(
             c::Operation::Compare {
                 ty,

@@ -77,6 +77,13 @@ async function verify(fixtures, inputs, bin, tsc) {
   const types = [];
   let count = 0, admitted = 0, complete = 0;
   copyFileSync(join(fixtures,'scalar.mjs'),file('scalar.mjs'));
+  // Both host modules resolve the very same production adapter from their
+  // original relative import. The browser replay uses its own clean site.
+  mkdirSync(join(inputs,'browser'));
+  copyFileSync(join(root,'browser/host.mjs'),join(inputs,'browser/host.mjs'));
+  const hostPolicy = join(root,'counter-host-bindings.json');
+  const imports = path => JSON.parse(readFileSync(path)).imports;
+  assert.deepEqual(imports(hostPolicy), imports(join(root,'bindings.json')));
   write(file('records.json'),{owned_collections:true,export_only:['snapshot','empty','rewrite']});
   const bindings = name => {
     if (name==='record_value_fixture') return file('records.json');
@@ -84,13 +91,31 @@ async function verify(fixtures, inputs, bin, tsc) {
     return join(root,name==='scanner'?'scanner-bindings.json':'bindings.json');
   };
 
-  async function check(name,source,selected,tag,status) {
+  // This is a test plan, never compiler dispatch. Every ordinary refusal is
+  // still required. A caller must independently select the appropriate ABI.
+  const empty = file('no-hosts.json');
+  write(empty,{imports:{},host_signatures:{}});
+  const owned = ['--owned-payloads'];
+  const live = ['--host-bindings',empty,'--wire-views','--external-views'];
+  const profiles = new Map([
+    ['payload_enum',owned],['result_try',owned],['try_from_enum',owned],
+    ['todo',live],['todo_json_fixture',live],
+  ]);
+  async function check(name,source,selected,tag,status,policy=[]) {
     const label = name+'.'+tag;
     const [js,decl] = paths(label);
     const manifest = file(label+'.json');
     const roots = selected.map(s=>name==='counter' && s==='update'?'update_count':s);
     write(manifest,{roots,exports:selected.map((s,i)=>({name:s,function:i})),boundary:'checked_rust_scalars'});
-    const options = name==='host' && selected.includes('render') ? ['--host-bindings',bindings(name)] : [];
+    const callsHost = name==='host' && selected.includes('render');
+    if (callsHost) {
+      // The original bindings have no typed authority. Retain that
+      // rejection even though the reviewed companion policy is now available.
+      const [out,types] = paths(label+'.untyped');
+      const untyped = run(shared,['llbc',source,manifest,out,'--host-bindings',bindings(name)]);
+      expectRejection(untyped,label,'missing authorized host signatures',out,types);
+    }
+    const options = callsHost ? ['--host-bindings',hostPolicy] : policy;
     const result = run(shared,['llbc',source,manifest,js,...options]);
     if (status!=='emit') {
       expectRejection(result,label,status,js,decl);
@@ -118,6 +143,7 @@ async function verify(fixtures, inputs, bin, tsc) {
     assert(names.length && new Set(names).size===names.length,name+' missing or duplicate exports');
     const cases = expected(plan,names);
     const row = {source:sha(source),bindings:sha(bindings(name)),legacy:sha(js),roots:{}};
+    if (name==='host') row.policy = sha(hostPolicy);
     row.whole = await check(name,source,names,'whole',cases.get('$module'));
     if (row.whole.js) complete++;
     for (const key of names) {
@@ -125,6 +151,18 @@ async function verify(fixtures, inputs, bin, tsc) {
       row.roots[key] = result;
       if (result.js) admitted++;
       count++;
+    }
+    const policy = profiles.get(name);
+    if (policy) {
+      const extra = {mode:policy===live?'external-views':'owned-payloads',roots:{}};
+      extra.whole = await check(name,source,names,'explicit','emit',policy);
+      for (const key of names) {
+        // A pure constructor on its own has no live receiver to authorize.
+        const expected = policy===live && key==='new_model'
+          ? 'external ABI requires an exported witnessed mutable record root' : 'emit';
+        extra.roots[key] = await check(name,source,[key],'explicit-'+key,expected,policy);
+      }
+      row.explicit = extra;
     }
     report.modules[name] = row;
   }
@@ -144,11 +182,23 @@ async function verify(fixtures, inputs, bin, tsc) {
   command(tsc,['--strict','--noEmit','--target','es2024','--module','nodenext',file('compare.mts')]);
   command('tools/scalar_core_parity.mjs',[file('counter.old.mjs'),file('counter.whole.mjs'),join(fixtures,'counter-native')]);
   command('tools/checked_add.mjs',[file('checked_add.whole.mjs')]);
+  command('tools/verify_counter_host.mjs',[dir]);
   const guard = run(join(fixtures,'guard-order-native'),[]);
   requireProcessSuccess(guard,'guard order reference');
   await checkGuardOrder(file('guard_order.whole.mjs'),guard.stdout.trim().split('\n'));
   report.summary = {complete,modules:Object.keys(inventory).length,admitted,count,negative:negatives.length};
+  const rows = Object.values(report.modules);
+  const extra = rows.filter(row=>row.explicit);
+  assert.equal(extra.length,profiles.size);
+  const allModules = rows.filter(row=>row.whole.js || row.explicit?.whole.js).length;
+  const allRoots = rows.reduce((sum,row)=>sum+Object.entries(row.roots)
+    .filter(([key,result])=>result.js || row.explicit?.roots[key]?.js).length,0);
+  assert.equal(allModules,rows.length);
+  assert.equal(allRoots,count);
+  report.withExplicitProfiles = {complete:allModules,admitted:allRoots};
   write(join(inputs,'report.json'),report);
+  console.log('Across separately selected unit profiles, modules '+allModules+'/'+rows.length+
+    ', individual exports '+allRoots+'/'+count);
   console.log('Shared LLBC compatibility, emitted modules '+complete+'/'+report.summary.modules+
     ', individual exports '+admitted+'/'+count+', negative controls '+negatives.length);
 }

@@ -14,6 +14,7 @@ import threading
 import uuid
 
 from test_validation import require_rejection
+from verify_shared_counter import verify_shared_counter_browser
 from validation_timing import TIMINGS, timed
 from test_typed_host import verify_typed_host
 from test_host_callbacks import verify_host_callbacks
@@ -301,6 +302,13 @@ def emit_fixture(name, bundle, rust_env, temp):
     return output
 
 
+def verify_shared_numeric(output, native, temp):
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["node", "tools/verify_shared_signed_float.mjs", ROOT / "target/emitter/debug",
+         output.with_suffix(".llbc"), native, output, temp / f"shared-numeric-{output.stem}",
+         ROOT / "node_modules/typescript/bin/tsc"])
+
+
 @timed("signed and float scalars")
 def verify_signed_float(bundle, rust_env, temp):
     output = emit_fixture("signed_float", bundle, rust_env, temp)
@@ -309,6 +317,7 @@ def verify_signed_float(bundle, rust_env, temp):
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
          "tools/signed_float_native.rs", "-o", native], env=rust_env)
     run(["node", "tools/signed_float.mjs", native, output])
+    verify_shared_numeric(output, native, temp)
 
 
 @timed("remainder, bitwise and shift scalars")
@@ -319,6 +328,7 @@ def verify_bit_ops(bundle, rust_env, temp):
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
          "tools/bit_ops_native.rs", "-o", native], env=rust_env)
     run(["node", "tools/bit_ops.mjs", native, output])
+    verify_shared_numeric(output, native, temp)
     run(["node", "tools/verify_shared_words.mjs", ROOT / "target/emitter/debug",
          temp / "bit_ops.llbc", native, output, temp / "shared-words"])
 
@@ -331,6 +341,8 @@ def verify_wrapping_checked(bundle, rust_env, temp):
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
          "tools/wrapping_checked_native.rs", "-o", native], env=rust_env)
     run(["node", "tools/wrapping_checked.mjs", native, output])
+    run(["node", "tools/verify_shared_methods.mjs", ROOT / "target/emitter/debug",
+         temp / "wrapping_checked.llbc", native, output, temp / "shared-methods"])
 
 
 @timed("payload enums")
@@ -361,6 +373,7 @@ def verify_generics(bundle, rust_env, temp):
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
          "tools/generics_native.rs", "-o", native], env=rust_env)
     run(["node", "tools/generics.mjs", native, output])
+    verify_shared_numeric(output, native, temp)
     run(["node", "tools/verify_shared_generics.mjs", ROOT / "target/emitter/debug/scalar-unit-emit",
          ROOT / "target/emitter/debug/scalar-unit-check", temp / "generics.llbc", native, output])
     for name, diagnostic in [
@@ -379,6 +392,8 @@ def verify_branching(bundle, rust_env, temp):
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
          "tools/branching_native.rs", "-o", native], env=rust_env)
     run(["node", "tools/branching.mjs", native, output])
+    run(["node", "tools/verify_shared_branching.mjs", ROOT / "target/emitter/debug",
+         temp / "branching.llbc", native, output, temp / "shared-branching"])
 
 
 SCANNER_PUBLISHED = ("scanner.mjs", "scanner.d.mts", "expected.json", "scanner-cases.mjs", "scanner-types.mts", "legacy-scalar.mjs", "legacy.mjs", "scalar.mjs", "scalar-add.mjs")
@@ -640,6 +655,46 @@ def verify_todo(bundle, rust_env, temp):
         run(["node", "tools/todo_sequences.mjs", native, module])
 
 
+@timed("explicit unit profiles")
+def verify_explicit_units(temp, retirement, native_env):
+    """Join the focused comparisons to the exact artifacts in the admission audit."""
+    run = partial(subprocess.run, cwd=ROOT, check=True, env=native_env)
+    comparison = retirement / "comparison"
+    target = ROOT / "target/emitter"
+    compiler = target / "debug/scalar-unit-emit"
+    tsc = ROOT / "node_modules/typescript/bin/tsc"
+    for suffix in ("mjs", "d.mts"):
+        checked = retirement / f"scanner-unit-llbc.{suffix}"
+        run(["cmp", checked, comparison / f"scanner.whole.{suffix}"])
+        run(["cmp", checked, temp / f"scanner-unit-llbc.{suffix}"])
+
+    for name in ("todo", "todo_json_fixture"):
+        run(["node", "tools/llbc_standalone.mjs", compiler, temp / f"{name}.llbc",
+             comparison / f"{name}.old.mjs", temp / "todo-native", tsc,
+             "--compare", comparison / f"{name}.explicit.mjs"])
+    cargo = ["--locked", "--manifest-path", "emitter/Cargo.toml", "--target-dir", target]
+    subprocess.run(["cargo", "test", *cargo, "--test", "llbc_standalone",
+                    "--", "--ignored", "--test-threads=1"], cwd=ROOT, check=True,
+                   env={**native_env, "LLBC_STANDALONE": str(temp / "todo.llbc"),
+                        "LLBC_STANDALONE_JSON": str(temp / "todo_json_fixture.llbc")})
+
+    run(["cargo", "build", *cargo, "--example", "payload_check"])
+    refs = retirement / "native"
+    refs.mkdir()
+    for name in ("payload_enum", "result_try"):
+        shutil.copy2(temp / (name.replace("_", "-") + "-native"), refs / f"{name}-native")
+    # The production TryFrom executable is a Rust unit-test binary. Keep
+    # that gate and build the line-oriented oracle separately.
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/try_from_enum_native.rs", "-o", refs / "try_from_enum-native"])
+    out = retirement / "payloads"
+    run(["node", "tools/verify_shared_payloads.mjs", target / "debug/examples/payload_check",
+         temp, refs, comparison, out, tsc, compiler])
+    for name in ("payload_enum", "result_try", "try_from_enum"):
+        for suffix in ("mjs", "d.mts"):
+            run(["cmp", out / f"{name}.{suffix}", comparison / f"{name}.explicit.{suffix}"])
+
+
 @timed("records")
 def verify_records(bundle, native_env, temp):
     run = partial(subprocess.run, cwd=ROOT, check=True)
@@ -830,12 +885,18 @@ def verify_all(args):
         # Reuse the same LLBC files, native references and runtime already checked above.
         run(["node", "tools/verify_retirement.mjs", temp, retirement,
              ROOT / "target/emitter/debug", ROOT / "node_modules/typescript/bin/tsc"])
+        verify_explicit_units(temp, retirement, native_env)
+        with TIMINGS.stage("opt-in CLI and package comparisons"):
+            run(["bash", "tools/cli_parity/run.sh", bundle, ROOT / "target/emitter",
+                 retirement / "cli"])
         # The certified artifact must be the one exercised by the differential inventory.
         for suffix in ("mjs", "d.mts"):
             checked = ROOT / "dist" / f"counter-shared-llbc.{suffix}"
             replayed = retirement / "comparison" / f"counter.whole.{suffix}"
             run(["cmp", checked, replayed])
         verify_browser(args.chrome, args.chrome_no_sandbox, temp / "profile")
+        with TIMINGS.stage("shared LLBC counter demo"):
+            verify_shared_counter_browser(args.chrome, args.chrome_no_sandbox, retirement)
         verify_shared_todo_browser(args.chrome, args.chrome_no_sandbox, shared_todo)
         verify_revised_todo_browser(args.chrome, args.chrome_no_sandbox, revised_todo)
         if args.aeneas_todo:

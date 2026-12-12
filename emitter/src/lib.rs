@@ -24,6 +24,7 @@ pub mod llbc;
 pub(crate) mod llbc_callback_targets;
 pub mod llbc_host_capabilities;
 pub mod option_bindings;
+pub mod publication;
 pub mod scalar_core;
 
 mod external_core;

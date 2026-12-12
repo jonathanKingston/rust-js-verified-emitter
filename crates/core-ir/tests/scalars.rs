@@ -228,6 +228,8 @@ fn booleans_comparisons_copy_and_not_preserve_types() {
     for ty in [
         Type::Unit,
         Type::Bool,
+        Type::I32,
+        Type::F64,
         Type::UInt(UInt::U8),
         Type::UInt(UInt::U32),
         Type::UInt(UInt::Usize),
@@ -289,6 +291,11 @@ fn booleans_comparisons_copy_and_not_preserve_types() {
                 Type::Unit => (Value::Unit, Value::Unit),
                 Type::Bool => (Value::Bool(false), Value::Bool(true)),
                 Type::UInt(ty) => (int(ty, 1), int(ty, 2)),
+                Type::I32 => (Value::I32(-1), Value::I32(0)),
+                Type::F64 => (
+                    Value::F64((-0.5_f64).to_bits()),
+                    Value::F64(0.0_f64.to_bits()),
+                ),
             };
             let expected = if ty == Type::Unit {
                 matches!(op, Comparison::NotEqual)

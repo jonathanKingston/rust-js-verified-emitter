@@ -1,5 +1,5 @@
 //! Declaration text for an admitted shared unit. Runtime JS remains Oxc built.
-use core_ir::{Boundary, CompilationUnit, ExternalType, RecordAccess, Type, UInt};
+use core_ir::{Boundary, CompilationUnit, ExternalType, Type, UInt};
 use std::collections::BTreeSet;
 pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
     for export in unit.exports() {
@@ -49,18 +49,16 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
                 if matches!(t, Type::Array { .. }) {
                     return Err("array declarations require separate backend admission".into());
                 }
-                if external
-                    && let Type::External(ExternalType::Record {
-                        record,
-                        access: RecordAccess::ReadWrite,
-                    }) = t
-                {
+                if external && let Type::External(ExternalType::Record { record, .. }) = t {
                     return Ok(format!("p{index}: {}", ty(Type::Record(*record))?));
                 }
-                if *t == Type::Str && unit.boundary() == Boundary::CheckedRustText {
+                if *t == Type::Str && (external || unit.boundary() == Boundary::CheckedRustText) {
                     return Ok(format!("p{index}: string"));
                 }
-                if !matches!(t, Type::UInt(_) | Type::Bool | Type::ByteSlice) {
+                if !matches!(
+                    t,
+                    Type::I32 | Type::F64 | Type::UInt(_) | Type::Bool | Type::ByteSlice
+                ) {
                     return Err("public declaration requires admitted scalar parameters".into());
                 }
                 Ok(format!(
@@ -104,7 +102,7 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
 
 fn type_text(ty: Type, aliases: &[String], unit: &CompilationUnit) -> Result<String, String> {
     Ok(match ty {
-        Type::UInt(UInt::U8 | UInt::U32) => "number".into(),
+        Type::I32 | Type::F64 | Type::UInt(UInt::U8 | UInt::U32) => "number".into(),
         Type::UInt(UInt::Usize) => match unit.profile() {
             core_ir::PointerWidth::Bits32 => "number",
             core_ir::PointerWidth::Bits64 => "number | bigint",
