@@ -14,6 +14,7 @@ import threading
 import uuid
 
 from test_validation import require_rejection
+from verify_shared_counter import verify_shared_counter_browser
 from validation_timing import TIMINGS, timed
 from test_typed_host import verify_typed_host
 from test_host_callbacks import verify_host_callbacks
@@ -836,6 +837,8 @@ def verify_all(args):
             replayed = retirement / "comparison" / f"counter.whole.{suffix}"
             run(["cmp", checked, replayed])
         verify_browser(args.chrome, args.chrome_no_sandbox, temp / "profile")
+        with TIMINGS.stage("shared LLBC counter demo"):
+            verify_shared_counter_browser(args.chrome, args.chrome_no_sandbox, retirement)
         verify_shared_todo_browser(args.chrome, args.chrome_no_sandbox, shared_todo)
         verify_revised_todo_browser(args.chrome, args.chrome_no_sandbox, revised_todo)
         if args.aeneas_todo:

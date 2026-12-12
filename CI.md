@@ -119,6 +119,10 @@ repeatable verification recipe, not a hermetic or bit-reproducible OS image.
 - Unsupported Rust remainder rejected by the emitter.
 - A real Chromium DOM, npm formatter import, both counter bounds, explicit and
   bounds-check panic paths, and counter clicks after the next event-loop turn.
+  A second fresh Chromium document serves the original counter demo using
+  just the two LLBC/Core/Oxc modules. It verifies their hashes first.
+  The inventory and browser receipts live in the same directory under
+  `target/retirement-*`.
 - A clean Git diff for regenerated, tracked proof artifacts.
 
 CI fails on any stage failure. The suite's output is retained as an Actions

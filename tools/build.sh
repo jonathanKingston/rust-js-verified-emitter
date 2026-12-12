@@ -166,6 +166,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/LlbcCheckedWriter.lean
     lean -DwarningAsError=true --root=proof proof/CoreDetachedRecord.lean
     lean -DwarningAsError=true --root=proof proof/LlbcCheckedSelector.lean
+    lean -j1 -DwarningAsError=true --root=proof proof/LlbcStaticTextHost.lean
     lean -DwarningAsError=true --root=proof proof/LlbcKeyboardReceiver.lean
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean bindings > "$staged/dom-bindings.json"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean js > "$staged/dom-checked.mjs"
@@ -298,7 +299,7 @@ time (
     node tools/verify_llbc_nested_loans.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/examples/nested-loans-reference" "$staged/nested-loans.llbc" \
         "$staged/nested-loans-native" "$staged"
-    cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" --example primitive-host-reference
+    cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" --example primitive-host-reference --example counter-host-reference
     cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" --example wire-view-reference
     node tools/verify_llbc_wire_views.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/examples/wire-view-reference" "$staged/wire-view.llbc" \
@@ -359,6 +360,8 @@ time (
     node --experimental-webstorage --localstorage-file="$staged/wire-storage.json" tools/wire_target_checks.mjs \
         "$staged/wire-forward.mjs" "$staged/wire-dispatcher.mjs" "$staged/wire-target-companion.mjs" \
         "$staged/dom-checked.mjs" "$staged/dom-bindings.json" "$staged/wire-checks.json"
+    node tools/verify_shared_counter_host.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$app/target/emitter/debug/examples/counter-host-reference" "$staged/host.llbc" "$staged"
     node tools/verify_llbc_primitive_host.mjs "$app/target/emitter/debug/scalar-unit-emit" \
         "$app/target/emitter/debug/examples/primitive-host-reference" "$staged/primitive-host.llbc" \
         "$staged/primitive-host-native" "$staged/dom-bindings.json" "$staged/dom-checked.mjs" "$staged"

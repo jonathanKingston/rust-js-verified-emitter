@@ -77,6 +77,13 @@ async function verify(fixtures, inputs, bin, tsc) {
   const types = [];
   let count = 0, admitted = 0, complete = 0;
   copyFileSync(join(fixtures,'scalar.mjs'),file('scalar.mjs'));
+  // Both host modules resolve the very same production adapter from their
+  // original relative import. The browser replay uses its own clean site.
+  mkdirSync(join(inputs,'browser'));
+  copyFileSync(join(root,'browser/host.mjs'),join(inputs,'browser/host.mjs'));
+  const hostPolicy = join(root,'counter-host-bindings.json');
+  const imports = path => JSON.parse(readFileSync(path)).imports;
+  assert.deepEqual(imports(hostPolicy), imports(join(root,'bindings.json')));
   write(file('records.json'),{owned_collections:true,export_only:['snapshot','empty','rewrite']});
   const bindings = name => {
     if (name==='record_value_fixture') return file('records.json');
@@ -90,7 +97,15 @@ async function verify(fixtures, inputs, bin, tsc) {
     const manifest = file(label+'.json');
     const roots = selected.map(s=>name==='counter' && s==='update'?'update_count':s);
     write(manifest,{roots,exports:selected.map((s,i)=>({name:s,function:i})),boundary:'checked_rust_scalars'});
-    const options = name==='host' && selected.includes('render') ? ['--host-bindings',bindings(name)] : [];
+    const callsHost = name==='host' && selected.includes('render');
+    if (callsHost) {
+      // The original bindings have no typed authority. Retain that
+      // rejection even though the reviewed companion policy is now available.
+      const [out,types] = paths(label+'.untyped');
+      const untyped = run(shared,['llbc',source,manifest,out,'--host-bindings',bindings(name)]);
+      expectRejection(untyped,label,'missing authorized host signatures',out,types);
+    }
+    const options = callsHost ? ['--host-bindings',hostPolicy] : [];
     const result = run(shared,['llbc',source,manifest,js,...options]);
     if (status!=='emit') {
       expectRejection(result,label,status,js,decl);
@@ -118,6 +133,7 @@ async function verify(fixtures, inputs, bin, tsc) {
     assert(names.length && new Set(names).size===names.length,name+' missing or duplicate exports');
     const cases = expected(plan,names);
     const row = {source:sha(source),bindings:sha(bindings(name)),legacy:sha(js),roots:{}};
+    if (name==='host') row.policy = sha(hostPolicy);
     row.whole = await check(name,source,names,'whole',cases.get('$module'));
     if (row.whole.js) complete++;
     for (const key of names) {
@@ -144,6 +160,7 @@ async function verify(fixtures, inputs, bin, tsc) {
   command(tsc,['--strict','--noEmit','--target','es2024','--module','nodenext',file('compare.mts')]);
   command('tools/scalar_core_parity.mjs',[file('counter.old.mjs'),file('counter.whole.mjs'),join(fixtures,'counter-native')]);
   command('tools/checked_add.mjs',[file('checked_add.whole.mjs')]);
+  command('tools/verify_counter_host.mjs',[dir]);
   const guard = run(join(fixtures,'guard-order-native'),[]);
   requireProcessSuccess(guard,'guard order reference');
   await checkGuardOrder(file('guard_order.whole.mjs'),guard.stdout.trim().split('\n'));
