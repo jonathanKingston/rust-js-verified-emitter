@@ -148,6 +148,7 @@ time (
     lean -DwarningAsError=true --root=proof -o "$staged/TodoSnapshot.olean" proof/TodoSnapshot.lean
     lean -DwarningAsError=true --root=proof -o "$staged/BrowserBoundary.olean" proof/BrowserBoundary.lean
     lean -DwarningAsError=true --root=proof proof/CoreHostResult.lean
+    lean -DwarningAsError=true --root=proof proof/CoreOrderedRemoval.lean
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean bindings > "$staged/dom-bindings.json"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean js > "$staged/dom-checked.mjs"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean entry > "$staged/todo-entry.mjs"
@@ -854,6 +855,9 @@ JS
             actual_removal_at_a_live_cursor_binds_all_three_captures_and_both_cursor_paths \
             original_change_and_click_preserve_selector_priority_and_live_capture_order
     "$emitter" "$staged/todo-dom.llbc" "$staged/todo-dom.mjs" "$staged/dom-bindings.json"
+    node tools/verify_revised_removal.mjs "$app/target/emitter/debug/scalar-unit-emit" \
+        "$staged/todo-dom.llbc" "$staged/dom-bindings.json" "$staged" \
+        "$staged/revised-ordered-removal" "$app/node_modules/typescript/bin/tsc"
     python3 tools/test_dom_signature.py "$emitter" "$staged/todo-dom.llbc" \
         "$staged/dom-bindings.json" "$staged/dom-idl-signatures.json"
     (

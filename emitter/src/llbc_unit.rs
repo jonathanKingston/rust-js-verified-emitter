@@ -308,7 +308,7 @@ fn lower_configured<'source>(
                         return Err("duplicate external dispatch root".into());
                     }
                 } else {
-                    let witness = vectors::external_remove::check(source, declaration, &records)?;
+                    let witness = external::Removal::check(source, declaration, &records)?;
                     external.insert(*id, witness);
                 }
             }
@@ -326,6 +326,7 @@ fn lower_configured<'source>(
         .iter()
         .copied()
         .chain(events.values().flat_map(|event| event.callees()))
+        .chain(external.values().flat_map(external::Removal::callees))
     {
         if !declarations.get(&id).is_some_and(|declaration| {
             declaration.item_meta.is_local && !declaration.item_meta.is_extern
@@ -572,10 +573,12 @@ fn lower_configured<'source>(
             continue;
         }
         if let Some(witness) = external.get(&declaration.def_id) {
-            if !hosts.contains_key(&witness.host) {
-                return Err("external ABI source host is not authorized".into());
+            for host in witness.hosts() {
+                if !hosts.contains_key(&host) {
+                    return Err("external ABI source host is not authorized".into());
+                }
+                used_hosts.insert(host);
             }
-            used_hosts.insert(witness.host);
             index += 1;
             continue;
         }
@@ -828,7 +831,7 @@ fn lower_configured<'source>(
             let l::Type::Ref(_, inner, l::Mutability::Mut) = input.get() else {
                 return Err("external ABI root signature lost its mutable record".into());
             };
-            if !matches!(inner.get(), l::Type::Adt(adt) if adt.id == witness.record) {
+            if !matches!(inner.get(), l::Type::Adt(adt) if adt.id == witness.record()) {
                 return Err("external ABI root signature changed nominal identity".into());
             }
             collect_type(inner.get(), &types, &mut records, &mut pending)?;
@@ -1162,6 +1165,7 @@ fn lower_configured<'source>(
                     witness,
                     ids[id],
                     &records,
+                    &calls,
                     &mut capabilities,
                     targets.external.as_mut().expect("planned external ABI"),
                 );
