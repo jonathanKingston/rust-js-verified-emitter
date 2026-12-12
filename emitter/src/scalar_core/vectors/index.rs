@@ -1,4 +1,5 @@
 //! Pinned Vec Index<usize> admission and nonescaping checked wire loans.
+pub(crate) mod fixed_array;
 mod observation;
 use super::{Intrinsics, Result, l, length, vector};
 use crate::scalar_core::{RecordContext, byte_slices, c, local_place_occurrences, wire_views};
@@ -197,6 +198,48 @@ fn check_declaration(
         return Err(refuse());
     }
 
+    check_index_trait(source, trait_id).map_err(|_| refuse())?;
+    let method_kind = json!({"TraitMethod":[trait_id,0]});
+    let implementations: Vec<_> = source
+        .translated
+        .trait_impls
+        .iter()
+        .flatten()
+        .filter(|entry| source_id(&entry["def_id"]) == Some(impl_id))
+        .collect();
+    let [implementation] = implementations.as_slice() else {
+        return Err(refuse());
+    };
+    let meta: l::ItemMeta =
+        serde_json::from_value(implementation["item_meta"].clone()).map_err(|_| refuse())?;
+    let valid_path = matches!(meta.name.as_slice(),[a,b,l::PathPart::Other(path)]
+        if a.ident()==Some("alloc") && b.ident()==Some("vec")
+            && without_span(path.clone(),"/Impl/Trait/impl_trait/Untagged/params/trait_clauses/0") == expected_path);
+    let methods = json!([{"params":parameters(method_regions(),json!([])),"skip_binder":{
+        "id":declaration.def_id,"generics":method_ref(json!([{"Var":{"Bound":[0,0]}}]))},
+        "kind":method_kind}]);
+    if meta.is_local
+        || meta.is_extern
+        || !valid_path
+        || implementation["src"] != "Normal"
+        || implementation["is_negative"] != false
+        || implementation["is_unsafe"] != false
+        || implementation["impl_trait"] != used_trait
+        || implementation["methods"] != methods
+        || without_span(implementation["generics"].clone(), "/trait_clauses/0")
+            != implementation_params
+        || implementation["types"] != json!([null])
+        || implementation["consts"] != json!([])
+        || implementation["implied_trait_refs"] != json!([])
+    {
+        return Err(refuse());
+    }
+    Ok(())
+}
+
+// Both Vec and fixed arrays rely on the same standard Index trait.
+fn check_index_trait(source: &l::Source, trait_id: l::Id) -> Result<()> {
+    let refuse = || "standard Index declaration mismatch".to_owned();
     let declarations: Vec<_> = source
         .translated
         .trait_decls
@@ -239,40 +282,6 @@ fn check_declaration(
                 json!([reference(trait_r.clone(), free(0)), free(1)]),
                 reference(trait_r, free(2)),
             )
-    {
-        return Err(refuse());
-    }
-    let implementations: Vec<_> = source
-        .translated
-        .trait_impls
-        .iter()
-        .flatten()
-        .filter(|entry| source_id(&entry["def_id"]) == Some(impl_id))
-        .collect();
-    let [implementation] = implementations.as_slice() else {
-        return Err(refuse());
-    };
-    let meta: l::ItemMeta =
-        serde_json::from_value(implementation["item_meta"].clone()).map_err(|_| refuse())?;
-    let valid_path = matches!(meta.name.as_slice(),[a,b,l::PathPart::Other(path)]
-        if a.ident()==Some("alloc") && b.ident()==Some("vec")
-            && without_span(path.clone(),"/Impl/Trait/impl_trait/Untagged/params/trait_clauses/0") == expected_path);
-    let methods = json!([{"params":parameters(method_regions(),json!([])),"skip_binder":{
-        "id":declaration.def_id,"generics":method_ref(json!([{"Var":{"Bound":[0,0]}}]))},
-        "kind":method_kind}]);
-    if meta.is_local
-        || meta.is_extern
-        || !valid_path
-        || implementation["src"] != "Normal"
-        || implementation["is_negative"] != false
-        || implementation["is_unsafe"] != false
-        || implementation["impl_trait"] != used_trait
-        || implementation["methods"] != methods
-        || without_span(implementation["generics"].clone(), "/trait_clauses/0")
-            != implementation_params
-        || implementation["types"] != json!([null])
-        || implementation["consts"] != json!([])
-        || implementation["implied_trait_refs"] != json!([])
     {
         return Err(refuse());
     }

@@ -223,6 +223,14 @@ pub(crate) fn copy_u32(source: &l::Source) -> Result<Value> {
     primitive_copy(source, raw_u32(), "u32")
 }
 
+pub(crate) fn copy_usize(source: &l::Source) -> Result<Value> {
+    primitive_copy(
+        source,
+        json!({"Untagged":{"Scalar":{"Integer":{"Unsigned":"Usize"}}}}),
+        "usize",
+    )
+}
+
 pub(crate) fn copy_bool(source: &l::Source) -> Result<Value> {
     primitive_copy(source, json!({"Untagged":{"Scalar":"Bool"}}), "bool")
 }

@@ -152,7 +152,7 @@ fn product<'a>(source: &'a l::Source, ty: &Value) -> Result<(&'a l::TypeDeclarat
     ))
 }
 
-fn canonical_unit(source: &l::Source, ty: &Value) -> bool {
+pub(crate) fn canonical_unit(source: &l::Source, ty: &Value) -> bool {
     let adt = &ty["Untagged"]["Adt"];
     let Some(no) = id(&adt["id"]) else {
         return false;
