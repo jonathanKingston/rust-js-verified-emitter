@@ -1,10 +1,12 @@
 //! Ordered result consumers for the checked DOM ABI. The legacy renderer
 //! requires unit-returning methods and cannot consume these witnesses.
 use super::*;
+pub(super) mod creation;
 pub(super) mod mapping;
+pub(super) mod scroll;
 use crate::scalar_core::optional_drops;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Consumers {
     pub(crate) done: l::Id,
     pub(crate) found: l::Id,
@@ -76,12 +78,21 @@ impl<'s> Context<'_, 's> {
         call: &Call<'s>,
         slots: &[l::Id],
     ) -> Result<()> {
-        let unit = frame.ty(0)?;
         if let Some(consumers) = self.consumers {
+            let unit = &self.decl(consumers.done)?.signature["output"];
+            require(
+                unit["Untagged"]["Adt"]["builtin"] == "Tuple"
+                    && unit["Untagged"]["Adt"]["generics"] == args(json!([])),
+            )?;
             let end = consume(self, frame, steps, call, consumers.done, unit)?;
             cleanup(self, frame, end.unwind, call.out, slots)?;
         } else {
-            require(&call.out["ty"] == unit)?;
+            let output = frame.ty(0)?;
+            require(
+                call.out["ty"]["Untagged"]["Adt"]["builtin"] == "Tuple"
+                    && (output["Untagged"]["Adt"]["builtin"] != "Tuple"
+                        || output == &call.out["ty"]),
+            )?;
         }
         Ok(())
     }
@@ -92,4 +103,45 @@ impl<'s> Context<'_, 's> {
             Output::Unit
         }
     }
+}
+
+// Multiple shared handles are projected separately in source argument order.
+pub(super) fn link(
+    cx: &Context<'_, '_>,
+    call: &Call<'_>,
+    host: l::Id,
+    n: usize,
+    record: l::Id,
+) -> Result<()> {
+    let d = cx.decl(call.target)?;
+    let element = &d.signature["inputs"][0]["Untagged"]["Ref"][1];
+    require(nominal(element)? == record)?;
+    let frame = Frame::method(d, n, n, element, false)?;
+    let mut steps = Steps::new(frame.root);
+    let mut args = Vec::new();
+    for i in 1..=n {
+        frame.ref_type(frame.ty(i)?, element)?;
+        let node = project(&frame.place(i)?, json!("Deref"), element);
+        args.push(move_(frame.copy(
+            steps.next()?,
+            &field(&node, 0, &u32_ty()),
+            &cx.u32_copy,
+        )?));
+    }
+    let raw = frame.call(steps.next()?, &args, 0)?;
+    require(
+        raw.target == host
+            && cx.records.host_regions.get(&host) == Some(&0)
+            && local(raw.out)? == 0
+            && raw.out["ty"] == cx.decl(host)?.signature["output"]
+            && raw.out["ty"] == call.out["ty"]
+            && steps.next()?["kind"] == "Return",
+    )?;
+    steps.done()?;
+    frame.end_storage(
+        raw.unwind,
+        &(1..=n).rev().collect::<Vec<_>>(),
+        &json!("UnwindResume"),
+    )?;
+    frame.check_scope(frame.root, n, &[])
 }

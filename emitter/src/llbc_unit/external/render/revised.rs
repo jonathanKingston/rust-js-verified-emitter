@@ -6,7 +6,7 @@ use crate::{
     llbc as l,
     llbc_host_capabilities::ResolvedCapability,
     scalar_core::{
-        render_header::{self, checked::Consumers, tail},
+        render_header::{self, checked::Consumers, row, tail},
         vectors::bounded_map::live_view,
     },
 };
@@ -16,7 +16,7 @@ fn prefix<'s>(
     render: &'s l::Declaration,
     records: &RecordContext<'s>,
     approved: &[ResolvedCapability],
-) -> Result<(render_header::Header<'s>, tail::Tail, Consumers)> {
+) -> Result<(super::Witness<'s>, Consumers)> {
     let graph = Graph::new(source)?;
     let host = |role: &str| {
         let mut matches = approved.iter().filter(|cap| cap.symbol == role);
@@ -61,7 +61,122 @@ fn prefix<'s>(
         Some(consumers),
     )?;
     let tail = tail::check(source, render, &view, &header, records)?;
-    Ok((header, tail, consumers))
+    let reconcile_declaration = graph.get(tail.reconcile.declaration)?;
+    let [new, _, done, update]: [l::Id; 4] = calls(tail.reconcile.declaration)?
+        .try_into()
+        .map_err(|_| "unlinked row producers")?;
+    if done != consumers.done {
+        return Err("inconsistent row result consumer".into());
+    }
+    let hosts = row::Authorities {
+        header: &header_hosts,
+        create: host("dom_create")?,
+        set_id: host("dom_id")?,
+        set_markup: host("dom_html")?,
+        set_value: host("dom_set_value")?,
+        focus: host("dom_focus")?,
+        item_id: host("dom_get_id")?,
+        append: host("dom_append")?,
+        insert_before: host("dom_insert_before")?,
+        next: host("dom_next_sibling")?,
+        remove: host("dom_remove")?,
+    };
+    let rows = row::with_results(
+        source,
+        [graph.get(new)?, graph.get(update)?],
+        &view,
+        &header,
+        records,
+        &hosts,
+        Some(consumers),
+    )?;
+    let reconcile = row::reconcile::check(
+        source,
+        reconcile_declaration,
+        &view,
+        &header,
+        &rows,
+        records,
+        &hosts,
+    )?;
+
+    Ok((
+        super::Witness {
+            view,
+            header,
+            tail,
+            rows,
+            reconcile,
+        },
+        consumers,
+    ))
+}
+
+use crate::scalar_core::owned_text::projected_mut::hash_change::apply;
+
+/// This witness can only be built from a checked two-loan delegate. Callers
+/// select its private dependencies before lowering, then append the original
+/// render role after the parent layout and external ABI have been installed.
+pub(in crate::llbc_unit) struct Renderer<'s> {
+    original: &'s l::Source,
+    receiver: l::Id,
+    site: apply::Delegated,
+    source: super::Witness<'s>,
+    consumers: Consumers,
+}
+
+impl<'s> Renderer<'s> {
+    pub(in crate::llbc_unit) fn check(
+        source: &'s l::Source,
+        caller: l::Id,
+        receiver: l::Id,
+        records: &RecordContext<'s>,
+        approved: &[ResolvedCapability],
+    ) -> Result<Self> {
+        let site = apply::delegated(source, caller, receiver)?;
+        let declaration = Graph::new(source)?.get(site.renderer)?;
+        let (spec, consumers) = prefix(source, declaration, records, approved)?;
+        Ok(Self {
+            original: source,
+            receiver,
+            site,
+            source: spec,
+            consumers,
+        })
+    }
+    pub(in crate::llbc_unit) fn callees(&self) -> [l::Id; 9] {
+        let s = &self.source;
+        [
+            s.header.required.declaration,
+            s.tail.finish.declaration,
+            self.consumers.done,
+            self.consumers.found,
+            s.reconcile.item_id.site.declaration,
+            s.reconcile.append.site.declaration,
+            s.reconcile.insert_before.site.declaration,
+            s.reconcile.skip_next.site.declaration,
+            s.reconcile.remove.site.declaration,
+        ]
+    }
+    pub(in crate::llbc_unit) fn hosts(&self) -> [l::Id; 14] {
+        let s = &self.source;
+        [
+            s.header.required.query_host,
+            s.header.hidden[0].host,
+            s.header.toggle.host,
+            s.header.number.host,
+            s.header.suffix.host,
+            s.header.filters.set_attribute_host,
+            s.header.list.host,
+            s.rows.new.create.host,
+            s.rows.new.set_id.host,
+            s.rows.new.set_markup.host,
+            s.rows.update.label_text.host,
+            s.rows.update.edit_value.host,
+            s.rows.update.focus.host,
+            self.consumers.scroll,
+        ]
+    }
 }
 
 #[cfg(test)]

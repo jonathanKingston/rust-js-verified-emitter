@@ -39,9 +39,41 @@ fn revised_renderer() {
         .flatten()
         .find(|d| d.def_id == sites.renderer)
         .unwrap();
-    let (header, _, calls) = super::prefix(&source, d, &records, &approved).unwrap();
+    let plan = super::Renderer::check(&source, caller.def_id, app, &records, &approved).unwrap();
+    let graph = &plan.source;
+    let calls = plan.consumers;
+    use crate::llbc_unit::{PrivateDependencies, lower_configured};
+    let mut ids = plan.callees().to_vec();
+    ids.push(graph.view.declaration().def_id);
+    let unit = lower_configured(
+        &source,
+        &[],
+        source.translated.pointer_width().unwrap(),
+        &approved,
+        true,
+        None,
+        PrivateDependencies {
+            callees: &ids,
+            hosts: &plan.hosts(),
+        },
+    )
+    .unwrap();
+    assert!(plan.callees().iter().all(|id| unit.calls.contains_key(id)));
+    assert!(
+        plan.hosts()
+            .iter()
+            .all(|id| unit.records.host_signatures.contains_key(id))
+    );
     assert_ne!(calls.found, calls.done);
-    assert_eq!(header.required.missing_message, "Missing TodoMVC element");
+    assert_eq!(graph.rows.update.scroll.as_ref().unwrap().1, [0, 4, 0, 0]);
+    assert_eq!(
+        graph.rows.update.child.missing_message,
+        "Missing TodoMVC child"
+    );
+    assert_eq!(
+        graph.header.required.missing_message,
+        "Missing TodoMVC element"
+    );
     assert!(
         crate::llbc_unit::external::event_source::check_renderer(&source, d, &records, &approved)
             .is_err()
@@ -91,5 +123,31 @@ fn refuses_changed_result_flow_and_cleanup() {
     refuses("required", |s| {
         s[7]["kind"]["Call"]["on_unwind"]["statements"][0]["kind"]["Drop"]["place"]["kind"]["Local"] =
             json!(0)
+    });
+}
+
+#[test]
+#[ignore = "requires unchanged revised TodoMVC LLBC and bindings"]
+fn rejects_broken_row_effects() {
+    use serde_json::json;
+    refuses("new_row", |s| {
+        s[15]["kind"]["Drop"]["kind"] = json!("Unconditional")
+    });
+    refuses("child", |s| {
+        s[7]["kind"]["Call"]["call"]["args"]
+            .as_array_mut()
+            .unwrap()
+            .swap(0, 1)
+    });
+    refuses("reconcile_row", |s| s.swap(19, 32));
+    refuses("update_row", |s| s.swap(119, 125));
+    refuses("update_row", |s| {
+        s[129]["kind"]["Assign"][1]["Ref"]["kind"] = json!("Shared")
+    });
+    refuses("update_row", |s| {
+        s[131]["kind"]["Assign"][1]["Aggregate"][0]["Adt"][1] = json!(99)
+    });
+    refuses("update_row", |s| {
+        s[138]["kind"]["Assign"][1]["Ref"]["place"]["kind"]["Local"] = json!(34)
     });
 }

@@ -30,7 +30,8 @@ pub(crate) fn check<'s>(
     records: &RecordContext<'s>,
     authorities: &Authorities<'_>,
 ) -> Result<Reconcile> {
-    let cx = Context::new(source, records, authorities.header)?;
+    let mut cx = Context::new(source, records, authorities.header)?;
+    cx.consumers = producers.consumers;
     require(
         std::ptr::eq(cx.decl(declaration.def_id)?, declaration)
             && std::ptr::eq(cx.decl(view.declaration().def_id)?, view.declaration())
@@ -160,6 +161,7 @@ pub(crate) fn check<'s>(
     )?;
     handles(&cx, &insert_before, authorities.insert_before, 3, record)?;
     edge(&insert_before)?;
+    cx.done(&frame, &mut before, &insert_before, &[4, 3, 2, 1])?;
     let insert_update = update(&mut before, new_before.out)?;
     let current_move = frame.use_(before.next()?, move_(current), element)?;
     option_result(&frame, before.next()?, option, 1, &[move_(current_move)])?;
@@ -187,6 +189,7 @@ pub(crate) fn check<'s>(
     let append = frame.call(root.next()?, &[move_(owner), move_(added)], 2)?;
     handles(&cx, &append, authorities.append, 2, record)?;
     edge(&append)?;
+    cx.done(&frame, &mut root, &append, &[4, 3, 2, 1])?;
     let append_update = update(&mut root, new_after.out)?;
     option_result(&frame, root.next()?, option, 0, &[])?;
     require(root.next()?["kind"] == "Return")?;
@@ -240,6 +243,9 @@ fn handles(
     inputs: usize,
     record: l::Id,
 ) -> Result<()> {
+    if cx.consumers.is_some() {
+        return checked::link(cx, call, host, inputs, record);
+    }
     let declaration = cx.decl(call.target)?;
     let leaf = readonly_host_leaf::check(cx.source, declaration, cx.records)?;
     let expected: Vec<_> = std::iter::once(Input::ReceiverField(0))
