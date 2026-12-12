@@ -34,7 +34,9 @@ const routes = ['llbc', 'aeneas'];
 const harness = ['src/scanner.rs', 'tools/scanner_native.rs', 'tools/scanner_unit.mjs',
   'tools/scanner_unit_cases.mjs', 'tools/scanner_unit_freshness.mjs', 'tools/lean_rejection.mjs'];
 const exporter = ['AeneasNominal', 'AeneasSourceTarget', 'AeneasBorrowedText', 'AeneasScalar',
-  'AeneasScalarMatcher', 'AeneasCalls', 'AeneasScalarTactics', 'ExportAeneasScalar'];
+  'AeneasScalarMatcher', 'AeneasCalls', 'AeneasScalarTactics', 'ExportAeneasScalar',
+  // The emitted certificate also imports the encoding and loop proof libraries.
+  'AeneasEncoding', 'AeneasLoopState', 'AeneasLoopResult', 'AeneasFunctionalLoops'];
 const semantics = ['JsLoops', 'ScannerJs', 'ScannerSpec', 'JsCarriedLoop', 'CompactScanner', 'CompactScannerText'];
 const modules = [...exporter, ...semantics, 'CompactScannerLoop', 'CompactScannerBytes',
   'CompactScannerArtifact', 'CompactScannerForgery', 'ScannerValidation', 'ScannerBounds',
