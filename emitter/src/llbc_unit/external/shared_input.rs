@@ -22,10 +22,8 @@ pub(in crate::llbc_unit) fn candidate(
     let l::Type::Adt(output) = signature.output.get() else {
         return Ok(None);
     };
-    if adt.builtin.is_some()
-        || output.builtin.is_some()
-        || records.owned_text.is_string(signature.output.get())
-    {
+    let writer = records.owned_text.is_string(signature.output.get());
+    if adt.builtin.is_some() || output.builtin.is_some() {
         return Ok(None);
     }
     let l::Body::Structured(body) =
@@ -35,16 +33,17 @@ pub(in crate::llbc_unit) fn candidate(
     };
     // Direct mapping loops have their own witnesses. A guarded traversal
     // enters through the existing typed wire and owner checks instead.
-    if body
-        .body
-        .statements
-        .iter()
-        .any(|s| matches!(s.kind, l::StatementKind::Loop(_)))
-        || !body
+    if !writer
+        && (body
             .body
             .statements
             .iter()
-            .any(|s| matches!(s.kind, l::StatementKind::Switch(_)))
+            .any(|s| matches!(s.kind, l::StatementKind::Loop(_)))
+            || !body
+                .body
+                .statements
+                .iter()
+                .any(|s| matches!(s.kind, l::StatementKind::Switch(_))))
     {
         return Ok(None);
     }
@@ -66,7 +65,7 @@ pub(in crate::llbc_unit) fn wrap(unit: &mut LoweredLlbc<'_>, entry: c::FunctionI
     };
     let record = *record;
     let result = original.result;
-    if !matches!(result, c::Type::Record(_))
+    if !matches!(result, c::Type::Record(_) | c::Type::String)
         || !original
             .blocks
             .iter()
@@ -102,6 +101,88 @@ pub(in crate::llbc_unit) fn wrap(unit: &mut LoweredLlbc<'_>, entry: c::FunctionI
             terminator: c::Terminator::Return(c::ValueId(2)),
         }],
     };
+    let body = std::mem::replace(&mut unit.functions[entry.0], wrapper);
+    unit.functions.push(body);
+    Ok(())
+}
+
+pub(in crate::llbc_unit) fn text_decoder(
+    d: &l::Declaration,
+    signature: &l::Signature,
+    records: &RecordContext<'_>,
+    bindings: Option<&[u8]>,
+) -> Result<bool> {
+    let [arg] = signature.inputs.as_slice() else {
+        return Ok(false);
+    };
+    if !super::standalone::borrowed_text(records, arg.get()) {
+        return Ok(false);
+    }
+    let l::Type::Adt(output) = signature.output.get() else {
+        return Ok(false);
+    };
+    let Some(payload) = records.optional_payload(output)? else {
+        return Ok(false);
+    };
+    if !matches!(payload.get(), l::Type::Adt(record) if record.builtin.is_none() && record.generics.values().all(Vec::is_empty))
+    {
+        return Ok(false);
+    }
+    super::empty_policy(bindings)?;
+    if !d.item_meta.attr_info.public || d.item_meta.opacity != "Transparent" {
+        return Err("borrowed decoder requires a public local declaration".into());
+    }
+    crate::scalar_core::text_calls::describe(d).ok_or("missing borrowed decoder signature")??;
+    Ok(true)
+}
+
+/// The internal optional record has no public representation. Convert by
+/// matching the original result once and using the existing owned Option ABI.
+pub(in crate::llbc_unit) fn wrap_text(
+    unit: &mut LoweredLlbc<'_>,
+    entry: c::FunctionId,
+) -> Result<()> {
+    use super::{edge, instruction};
+    let original = &unit.functions[entry.0];
+    let ([c::Type::Str], c::Type::OptionalRecord(record)) =
+        (original.parameters.as_slice(), original.result)
+    else {
+        return Err("borrowed decoder requires one text loan and a private optional record".into());
+    };
+    let payload = c::OptionPayload::Record(record);
+    let inner = c::FunctionId(unit.functions.len());
+    let v = c::ValueId;
+    let wrapper = c::Function {
+        parameters: vec![c::Type::Str],
+        result: c::Type::Option(payload),
+        blocks: vec![
+            c::Block {
+                parameters: vec![(v(0), c::Type::Str)],
+                instructions: vec![call(1, inner, &[0])],
+                terminator: c::Terminator::MatchOptionalRecord {
+                    option: v(1),
+                    some: edge(1, &[]),
+                    none: edge(2, &[]),
+                },
+            },
+            c::Block {
+                parameters: vec![(v(2), c::Type::Record(record))],
+                instructions: vec![instruction(3, c::Operation::OptionSome(v(2)))],
+                terminator: c::Terminator::Return(v(3)),
+            },
+            c::Block {
+                parameters: vec![],
+                instructions: vec![instruction(4, c::Operation::OptionNone(payload))],
+                terminator: c::Terminator::Return(v(4)),
+            },
+        ],
+    };
+    unit.targets
+        .external
+        .as_mut()
+        .ok_or("missing borrowed text authority")?
+        .roots
+        .push(entry);
     let body = std::mem::replace(&mut unit.functions[entry.0], wrapper);
     unit.functions.push(body);
     Ok(())

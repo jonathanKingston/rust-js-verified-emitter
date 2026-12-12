@@ -67,6 +67,7 @@ impl Owners {
         }
         let raw = &raw["Structured"];
         let witness = Scope {
+            text_fold: records.text_fold(body),
             records,
             raw,
             plan,
@@ -84,6 +85,7 @@ impl Owners {
     }
 }
 struct Scope<'a, 'source> {
+    text_fold: bool,
     records: &'a RecordContext<'source>,
     raw: &'a Value,
     plan: &'a Plan,
@@ -264,10 +266,10 @@ impl Scope<'_, '_> {
                         assigned: false,
                         live: false,
                     };
-                    if self.records.owned_traversal.is_some() && self.string(0) {
+                    if self.text_fold {
                         // A moved left operand can retire before a borrowed
                         // RHS temporary even though its lifetime began first.
-                        // For this private text fold require explicit storage
+                        // For a checked text fold require explicit storage
                         // ends in this block. Enclosing slots outlive the block.
                         let end = |local| {
                             statements[offset + 1..].iter().position(

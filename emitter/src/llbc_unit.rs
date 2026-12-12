@@ -244,6 +244,7 @@ fn select_storage_scope(
 ) -> Result<()> {
     let plan = records.storage_plans.get(&id);
     records.wire_scope = wire_users.contains(&id);
+    records.wire_writer = records.wire_scope && records.wire_writers.contains(&id);
     records.owned_traversal = plan.and_then(|p| p.owned_traversal);
     records.owned_reader = plan.is_some_and(|p| p.owned_reader);
     if records.wire_scope && (records.owned_traversal.is_some() || records.owned_reader) {
@@ -337,6 +338,7 @@ fn lower_selected<'source>(
         }
     }
     let mut shared_inputs = BTreeSet::new();
+    let mut text_inputs = BTreeSet::new();
     let mut order = vec![];
     for root in roots {
         let matches: Vec<_> = declarations
@@ -407,12 +409,19 @@ fn lower_selected<'source>(
             }
             let signature: l::Signature = serde_json::from_value(declaration.signature.clone())
                 .map_err(|error| error.to_string())?;
+            if external::shared_input::text_decoder(declaration, &signature, &records, bindings)? {
+                text_inputs.insert(*id);
+                continue;
+            }
             if matches!(signature.inputs.as_slice(), [input] if matches!(input.get(),
                 l::Type::Ref(_, inner, l::Mutability::Shared) if matches!(inner.get(),l::Type::Adt(adt) if adt.builtin.is_none())))
             {
                 if let Some(record) =
                     external::shared_input::candidate(declaration, &signature, &records, bindings)?
                 {
+                    if records.owned_text.is_string(signature.output.get()) {
+                        records.wire_writers.insert(*id);
+                    }
                     shared_inputs.insert(*id);
                     records.wire_records.insert(record);
                     continue;
@@ -462,7 +471,8 @@ fn lower_selected<'source>(
         if pending.is_some() {
             return Err("missing functional removal root".into());
         }
-        if shared_inputs.is_empty()
+        if text_inputs.is_empty()
+            && shared_inputs.is_empty()
             && projections.is_empty()
             && external.is_empty()
             && events.is_empty()
@@ -730,7 +740,12 @@ fn lower_selected<'source>(
         && witnesses
             .iter()
             .any(|host| host.result.contract.starts_with("result("));
-    if !mixed.is_empty() || !private_dependencies.is_empty() || hosted_results {
+    if !mixed.is_empty()
+        || !private_dependencies.is_empty()
+        || hosted_results
+        || !text_inputs.is_empty()
+        || !records.wire_writers.is_empty()
+    {
         records.text_callees = crate::scalar_core::text_calls::identify(source);
     }
     let mut ids: BTreeMap<_, _> = order
@@ -827,6 +842,15 @@ fn lower_selected<'source>(
             wire_users.insert(declaration.def_id);
         }
         select_storage_scope(&mut records, declaration.def_id, &wire_users)?;
+        if shared_inputs.contains(&declaration.def_id) {
+            crate::llbc_storage_plan::check_guarded(
+                source,
+                &declarations,
+                declaration,
+                &body,
+                &records,
+            )?;
+        }
         if !records.fresh_host_records.contains_key(&declaration.def_id) {
             let sites =
                 fresh_record::sites::discover(source, declaration, &owned_consumers, &records)?;
@@ -1375,6 +1399,7 @@ fn lower_selected<'source>(
             continue;
         };
         records.wire_scope = wire_users.contains(id);
+        records.wire_writer = false;
         records.owned_reader = false;
         records.owned_traversal = None;
         if !plan.readonly_frame
@@ -1407,7 +1432,8 @@ fn lower_selected<'source>(
         &mut capabilities,
         &mut targets,
     )?;
-    if !shared_inputs.is_empty()
+    if !text_inputs.is_empty()
+        || !shared_inputs.is_empty()
         || !projections.is_empty()
         || !external.is_empty()
         || !events.is_empty()
@@ -1481,6 +1507,9 @@ fn lower_selected<'source>(
         targets,
     };
     for id in &order {
+        if text_inputs.contains(id) {
+            external::shared_input::wrap_text(&mut lowered, ids[id])?;
+        }
         if shared_inputs.contains(id) {
             external::shared_input::wrap(&mut lowered, ids[id])?;
         }

@@ -12,6 +12,7 @@ mod conditional;
 mod fresh_arm;
 mod hosted_text_suffix;
 mod owned_traversal;
+pub(crate) use owned_traversal::check_guarded;
 mod owner_liveness;
 mod readonly_flow;
 mod readonly_frame;
