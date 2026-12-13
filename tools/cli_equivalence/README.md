@@ -729,6 +729,22 @@ identified. The [replay](returned_views.mjs) separately checks the public
 surface, repeated use, distinct predicates, malformed calls and a false
 slot claim on both extraction widths.
 
+### Choosing between shared slices
+
+[Conditional returns](../../emitter/src/compilation/string_arguments/choice.rs)
+require one Boolean flag, two shared slices and a common return lifetime.
+Both arguments are validated at the public boundary even when the result
+only depends on one. The LLBC check validates each copy, the discriminator
+and both exits. The Core branch passes one entire slice to a common block
+which returns its string content.
+
+The [Lean model](../../proof/CoreOwnedText.lean) checks the selected
+content and length. A [two-width replay](string_choice.mjs) compares
+native Rust, the frozen reference and packaged outputs for all three
+flag positions, reversed inputs and repeated use of one input. It also
+checks invalid values, malformed LLBC and an inverted branch in the model.
+Lifetime checking and the link to the JavaScript output remain separate.
+
 ### Live scalar vectors
 
 The [element type](../../crates/core-ir/src/word_vectors.rs) determines

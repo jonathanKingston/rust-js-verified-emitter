@@ -142,7 +142,6 @@
   "features/vecnewtext/owned": [null, "expected a closed unary text argument"],
   "features/vecgroup/owned": [null, "payload type arguments or builtin mismatch"],
   "features/vecpoprow/owned": [null, "Vec::len requires an immutable vector borrow"],
-  "features/multi_text/owned": [null, "expected a closed unary text argument"],
   "features/concat_text/owned": ["put: only local structs are supported", "expected a closed unary text argument"],
   "features/text_field/owned": ["read: foreign Rust call \"is_empty\"", "payload requires transparent local nominal identity"],
   "features/text_mut/owned": [null, "ordered removal requires the original straight-line loans and calls"],

@@ -181,6 +181,14 @@ for width in host wasm32; do
         | tee "$work/returned-views/$width-forward-core.log"
     grep -Fx "test $text_case ... ok" "$work/returned-views/$width-forward-core.log"
 done
+node tools/cli_equivalence/string_choice.mjs "$bundle" "$work" "$work/build" "$work/string-choice"
+text_case=compilation::string_arguments::choice::tests::choices
+for width in host wasm32; do
+    LLBC_STRING_CHOICE="$work/string-choice/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$text_case" -- --exact --ignored \
+        | tee "$work/string-choice/$width-core.log"
+    grep -Fx "test $text_case ... ok" "$work/string-choice/$width-core.log"
+done
 node tools/cli_equivalence/stage.mjs "$work/equivalence" "$work/site"
 for ext in mjs d.mts; do
     cmp "$compact/scanner-llbc.$ext" "$work/site/dist/scanner.$ext"

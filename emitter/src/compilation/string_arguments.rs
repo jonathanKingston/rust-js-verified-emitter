@@ -15,6 +15,7 @@ use core_ir::{
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
+mod choice;
 mod returns;
 
 type Result<T> = std::result::Result<T, String>;
@@ -202,6 +203,9 @@ fn lower(
     let b = &d.body["Structured"];
     let slots = b["locals"]["locals"].as_array().ok_or(BAD)?;
     let steps = b["body"]["statements"].as_array().ok_or(BAD)?;
+    if b["locals"]["arg_count"] == 3 && (slots.len(), steps.len()) == (5, 10) {
+        return choice::lower(source, d, text);
+    }
     if matches!(
         (slots.len(), steps.len()),
         (2, 4) | (4, 10) | (5, 13) | (6, 16)

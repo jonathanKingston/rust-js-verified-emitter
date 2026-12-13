@@ -152,7 +152,7 @@ and signed push. Temporary arrays, fresh Boolean vectors, ordered
 pushes, checked offset reads, push followed by removal and paired reads
 add six more. Copying a trimmed string and testing a trimmed string for
 emptiness bring this set to 20 of 40. A call to a private string predicate
-adds one more, for 21 of 40. The
+and choosing between two borrowed inputs add two more, for 22 of 40. The
 [current exceptions](exceptions.json) retain every other diagnostic. Both sides reject five. A byte cast emits only in the
 shared package. The other cohorts and reference hashes stay unchanged.
 
@@ -161,7 +161,7 @@ shared package. The other cohorts and reference hashes stay unchanged.
 | Six record cases | Read a signed field, update signed or floating fields, compute over mixed numbers, write a nested field, or mutate two receivers. |
 | Eight sum and aggregate cases | Return a record containing an Option, change Option to Result, use a String or vector in an Option, or accept or return a Result with signed, record, string or changed arm types. |
 | Three vector cases | Build a fresh text vector, read a vector field or remove a record. |
-| Two text cases | Choose between two borrowed strings or replace an owned field. |
+| One text case | Replace an owned field from a borrowed string. |
 
 [The property replay](observations.mjs) adds proxy traces to the four
 earlier sets and compares each failing prefix with the original caller's
