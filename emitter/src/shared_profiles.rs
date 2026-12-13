@@ -149,12 +149,49 @@ pub(super) fn add_only(unit: &CompilationUnit) -> Result<()> {
 }
 
 // These are digests of the two reviewed Lean-generated host *policies*.
-// The caller must supply the original bytes independently. Never select a
-// policy by looking at a source, a filename, or the requested output flags.
+// Explicit callers supply the policy independently. The reviewed package
+// can also authenticate an exact snapshot against these same pins. Neither
+// a filename nor requested output flags can authorize a host.
 const CHECKED_HOST_TABLES: &[&str] = &[
     "0b11bf025daa850cbf928ebf8d43b38c524baf68173f7abefed1f49fa9c620c3",
     "d23d9aa223ea662a62df26df81cc5b9e67f4eb58aaf215c0adb317bad8714bf5",
 ];
+
+fn checked_dom(bytes: &[u8]) -> bool {
+    CHECKED_HOST_TABLES.contains(&format!("{:x}", Sha256::digest(bytes)).as_str())
+}
+
+/// Only the reviewed three-argument package can select these authorities.
+/// This is a closed registry, not a mechanism for trusting a CLI argument.
+/// The selected route must still validate the entire job and LLBC source.
+pub(super) fn reviewed<'a>(
+    bindings: &Bindings,
+    bytes: &'a [u8],
+) -> Result<Option<(Route, &'a [u8])>> {
+    if bindings.imports.is_empty()
+        && bindings.host_signatures.is_none()
+        && bindings.callback_state.is_none()
+    {
+        return Ok(None);
+    }
+    if checked_dom(bytes) {
+        return Ok(Some((Route::External, bytes)));
+    }
+    let policies: &[(Route, &[u8])] = &[
+        (Route::Named, include_bytes!("../NAMED-CALLBACK-HOSTS.json")),
+        (Route::Options, include_bytes!("optional-text-host.json")),
+    ];
+    for &(route, policy) in policies {
+        let table = super::parse(policy)?;
+        if bindings.imports == table.imports
+            && bindings.host_signatures == table.host_signatures
+            && bindings.callback_state == table.callback_state
+        {
+            return Ok(Some((route, policy)));
+        }
+    }
+    Err("no reviewed host authority for these bindings".into())
+}
 
 pub(super) fn external_policy(bindings: &Bindings, bytes: &[u8], hosted: bool) -> Result<()> {
     // Deserialize with duplicate checks even for the empty (unhosted) table.
@@ -169,8 +206,7 @@ pub(super) fn external_policy(bindings: &Bindings, bytes: &[u8], hosted: bool) -
             return Err("unhosted external views require an empty host table".into());
         }
     } else {
-        let digest = format!("{:x}", Sha256::digest(bytes));
-        if !CHECKED_HOST_TABLES.contains(&digest.as_str()) {
+        if !checked_dom(bytes) {
             return Err("unapproved external host table".into());
         }
         if bindings.imports != table.imports

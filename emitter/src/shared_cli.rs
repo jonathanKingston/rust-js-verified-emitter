@@ -232,7 +232,7 @@ fn compile(
     public: &mut BTreeSet<String>,
     route: Route,
     scope: Scope,
-    standalone: bool,
+    mode: Mode,
 ) -> Result<(String, String)> {
     let source: llbc::Source =
         serde_json::from_slice(input).map_err(|err| format!("LLBC JSON: {err}"))?;
@@ -243,6 +243,13 @@ fn compile(
         .flatten()
         .any(|d| d.item_meta.is_extern);
     let packaged = scope != Scope::Adapter;
+    if mode == Mode::Reviewed && scope == Scope::Project && hosted {
+        // Only this exact multi-command map can request the separately
+        // embedded static-text policy. The resolver checks the crate,
+        // foreign declarations, builtin identities and import signatures.
+        *authority = Some(include_bytes!("../../counter-host-bindings.json").to_vec());
+    }
+    let standalone = mode == Mode::Standalone || (mode == Mode::Reviewed && authority.is_none());
     if standalone
         && (hosted
             || authority.is_some()
@@ -495,15 +502,25 @@ fn compile(
     .map_err(|e| e.to_string())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Explicit,
+    Standalone,
+    Reviewed,
+}
+
 pub fn run(args: &[OsString]) -> Result<()> {
-    run_with(args, None, false)
+    run_with(args, None, Mode::Explicit)
 }
 
 /// The packaged CLI reads the configuration once, selects exactly one linked
 /// shared profile and passes those same bytes here. The ordinary adapter
 /// retains its original explicit mode selection and strict per-job bindings.
-pub fn run_with(args: &[OsString], packaged: Option<&[u8]>, standalone: bool) -> Result<()> {
-    if standalone && (packaged.is_none() || args.len() != 3) {
+pub fn run_with(args: &[OsString], packaged: Option<&[u8]>, mode: Mode) -> Result<()> {
+    if mode == Mode::Reviewed && (packaged.is_none() || args.len() != 3) {
+        return Err("usage: llbc-emit-js-reviewed INPUT.llbc OUTPUT.mjs BINDINGS.json".into());
+    }
+    if mode == Mode::Standalone && (packaged.is_none() || args.len() != 3) {
         return Err("usage: llbc-emit-js-standalone INPUT.llbc OUTPUT.mjs BINDINGS.json".into());
     }
     let usage = if packaged.is_some() {
@@ -567,6 +584,14 @@ pub fn run_with(args: &[OsString], packaged: Option<&[u8]>, standalone: bool) ->
         Some(bytes) => parse(bytes)?,
         None => parse(&read(Path::new(config))?)?,
     };
+    if mode == Mode::Reviewed
+        && let Some(bytes) = packaged
+        && !project
+        && let Some((selected, table)) = profiles::reviewed(&bindings, bytes)?
+    {
+        route = selected;
+        policy = Some(table.to_vec());
+    }
     if project && matches!(route, Route::Owned | Route::Live) {
         // The project table is shared. Only the explicit flag selects a codec.
         bindings.owned_collections = true;
@@ -598,7 +623,7 @@ pub fn run_with(args: &[OsString], packaged: Option<&[u8]>, standalone: bool) ->
             &mut public,
             route,
             scope,
-            standalone,
+            mode,
         )?;
         files.push((output.with_extension("d.mts"), types));
         files.push((output, js));

@@ -57,4 +57,7 @@ compile(['--crate-name','shared_entry','emitter/src/shared_entry.rs',...modules,
 const standalone = join(dir,'llbc-emit-js-standalone');
 compile(['--crate-name','standalone_entry','--cfg','standalone','emitter/src/shared_entry.rs',
   ...modules,'-o',standalone],'standalone');
-save(join(dir,'package.json'),{build,sha256:hash(command),standalone:hash(standalone)});
+const reviewed = join(dir,'llbc-emit-js-reviewed');
+compile(['--crate-name','reviewed_entry','--cfg','reviewed','emitter/src/shared_entry.rs',
+  ...modules,'-o',reviewed],'reviewed');
+save(join(dir,'package.json'),{build,sha256:hash(command),standalone:hash(standalone),reviewed:hash(reviewed)});

@@ -3,6 +3,9 @@
 use std::{env, ffi::OsString, fs, path::Path, process::ExitCode};
 
 fn run(args: &[OsString]) -> Result<(), String> {
+    if cfg!(reviewed) && args.len() != 3 {
+        return Err("usage: llbc-emit-js-reviewed INPUT.llbc OUTPUT.mjs BINDINGS.json".into());
+    }
     if cfg!(standalone) && args.len() != 3 {
         return Err("usage: llbc-emit-js-standalone INPUT.llbc OUTPUT.mjs BINDINGS.json".into());
     }
@@ -16,14 +19,27 @@ fn run(args: &[OsString]) -> Result<(), String> {
     // One read, one decision. The chosen implementation validates the full
     // request against exactly those bytes. No retry on any error.
     let flags = ordinary::parse(&bytes)?;
-    let emit = if flags.compact_locals {
-        control::run_with
+    // Each linked crate owns its own Mode type.
+    macro_rules! emit {
+        ($profile:ident) => {{
+            use $profile::Mode;
+            let mode = if cfg!(reviewed) {
+                Mode::Reviewed
+            } else if cfg!(standalone) {
+                Mode::Standalone
+            } else {
+                Mode::Explicit
+            };
+            $profile::run_with(args, Some(&bytes), mode)
+        }};
+    }
+    if flags.compact_locals {
+        emit!(control)
     } else if flags.readable_locals {
-        dispatch::run_with
+        emit!(dispatch)
     } else {
-        ordinary::run_with
-    };
-    emit(args, Some(&bytes), cfg!(standalone))
+        emit!(ordinary)
+    }
 }
 
 fn main() -> ExitCode {
