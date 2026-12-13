@@ -1,7 +1,7 @@
 // Harness completion accounting, not an additional proof or source certificate.
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {spawnSync} from 'node:child_process';
+import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {requireLeanSuccess} from './lean_rejection.mjs';
 export function requireClosedCompletion(result,certificate,label,count,mode='whole') {
@@ -56,13 +56,41 @@ export function requireSingleCompletion(result,certificate,label='Single-root ce
  return diagnostic;
 }
 
+// Forward each stream as it arrives. A failed positive proof must leave the
+// original diagnostic in the verification log, even if it exceeds spawnSync's
+// buffer or the completion check itself fails. Keep the streams separate for
+// the existing ledger and process checks.
+async function checkCertificate(single, json, certificate) {
+ const flags=['-j1','-M4096','-DElab.async=false','-DwarningAsError=true',certificate];
+ const child=spawn('lean',flags,{stdio:['ignore','pipe','pipe']});
+ const result={stdout:'',stderr:''};
+ for(const name of ['stdout','stderr']){
+  const stream=child[name];
+  stream.setEncoding('utf8');
+  stream.on('data',text=>{result[name]+=text;process[name].write(text);});
+  stream.on('error',error=>{result.error??=error;});
+ }
+ child.on('error',error=>{result.error??=error;});
+ await new Promise(resolve=>child.once('close',(status,signal)=>{
+  Object.assign(result,{status,signal});
+  resolve();
+ }));
+ try {
+  const source=readFileSync(certificate,'utf8');
+  if(single)requireSingleCompletion(result,source);
+  else requireClosedCompletion(result,source,'Whole closed compilation unit',JSON.parse(readFileSync(json,'utf8')).functions.length);
+ } catch(error) {
+  const {status,signal}=result;
+  console.error('Lean positive check failed',JSON.stringify({certificate,status,signal,error:result.error?.message??null}));
+  throw error;
+ }
+}
+
 if(process.argv[1]===fileURLToPath(import.meta.url)){
  const args=process.argv.slice(2);
  const single=args[0]==='--single';
  if(single)assert.equal(args.length,2,'usage: aeneas_completion.mjs --single CERTIFICATE');
  const [json,certificate]=single?[undefined,args[1]]:args;
- const result=spawnSync('lean',['-j1','-M4096','-DElab.async=false','-DwarningAsError=true',certificate],{encoding:'utf8'});
- if(single)requireSingleCompletion(result,readFileSync(certificate,'utf8'));
- else requireClosedCompletion(result,readFileSync(certificate,'utf8'),'Whole closed compilation unit',JSON.parse(readFileSync(json,'utf8')).functions.length);
- process.stdout.write(result.stdout);process.stderr.write(result.stderr);
+ try {await checkCertificate(single,json,certificate);}
+ catch(error){console.error(error);process.exitCode=1;}
 }
