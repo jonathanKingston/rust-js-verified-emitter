@@ -165,6 +165,7 @@ jobs:
             target/retirement-*/cli/nested-vectors/report.json
             target/retirement-*/cli/vector-index/report.json
             target/retirement-*/cli/vector-offsets/report.json
+            target/retirement-*/cli/paired-reads/report.json
             target/retirement-*/cli/numeric-vectors/report.json
             target/retirement-*/cli/ordered-pushes/report.json
             target/retirement-*/cli/push-remove/report.json

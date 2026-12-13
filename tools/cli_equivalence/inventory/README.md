@@ -149,8 +149,8 @@ a whole-module command with owned collections enabled. The oracle accepts
 40 of the 46. At `913f8875`, the reviewed package matched nine of the 40.
 The numeric-vector extension adds three matches for signed/floating reads
 and signed push. Temporary arrays, fresh Boolean vectors, ordered
-pushes, checked offset reads and push followed by removal add five more,
-bringing this set to 17 of 40. The
+pushes, checked offset reads, push followed by removal and paired reads
+add six more, bringing this set to 18 of 40. The
 [current exceptions](exceptions.json) retain every other diagnostic. Both sides reject five. A byte cast emits only in the
 shared package. The other cohorts and reference hashes stay unchanged.
 
@@ -158,7 +158,7 @@ shared package. The other cohorts and reference hashes stay unchanged.
 |---|---|
 | Six record cases | Read a signed field, update signed or floating fields, compute over mixed numbers, write a nested field, or mutate two receivers. |
 | Eight sum and aggregate cases | Return a record containing an Option, change Option to Result, use a String or vector in an Option, or accept or return a Result with signed, record, string or changed arm types. |
-| Four vector cases | Read twice, build a fresh text vector, read a vector field or remove a record. |
+| Three vector cases | Build a fresh text vector, read a vector field or remove a record. |
 | Five text cases | Trim before copying or testing emptiness, choose between two borrowed strings, replace an owned field, or forward a slice to a private helper. |
 
 [The property replay](observations.mjs) adds proxy traces to the four
@@ -173,7 +173,7 @@ It keeps the exact refusal checks for both compilers in [check.mjs](check.mjs).
 | Isolated | 114 | 1,138 |
 | Extra | 129 | 1,021 |
 | Modules | 576 | 4,749 |
-| Features | 60 | 463 |
+| Features | 66 | 497 |
 
 The examples are witnesses for individual gaps. Their count is not a
 measure of all the programs the original compiler accepts.

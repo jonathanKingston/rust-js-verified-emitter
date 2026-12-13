@@ -10,7 +10,16 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     Read(u32),
-    Nested { outer: u32, inner: u32 },
+    /// Two independent live observations. Identical indices still read twice.
+    ReadPair {
+        left: u32,
+        right: u32,
+        op: crate::Arithmetic,
+    },
+    Nested {
+        outer: u32,
+        inner: u32,
+    },
     ReadArgument,
     ReadOffset(Offset),
     Remove(u32),
@@ -281,6 +290,85 @@ impl Entry {
                 },
                 &[],
             ),
+            Action::ReadPair { left, right, op } => {
+                // Keep the first scalar (not a borrow) across the second
+                // check. The second length can differ even for one receiver.
+                let inspect = |i: usize, at: u32| {
+                    [
+                        Instruction {
+                            result: v(i),
+                            operation: Operation::Literal(Value::UInt {
+                                ty: UInt::Usize,
+                                value: at.into(),
+                            }),
+                        },
+                        call(i + 1, 0, vec![]),
+                        Instruction {
+                            result: v(i + 2),
+                            operation: Operation::Compare {
+                                ty: SIZE,
+                                op: Comparison::Less,
+                                left: v(i),
+                                right: v(i + 1),
+                            },
+                        },
+                    ]
+                };
+                let branch = |condition, target, arguments| Terminator::Branch {
+                    condition: v(condition),
+                    yes: Edge {
+                        target: BlockId(target),
+                        arguments,
+                    },
+                    no: Edge {
+                        target: BlockId(3),
+                        arguments: vec![],
+                    },
+                };
+                let mut second = vec![call(4, 1, vec![v(3)])];
+                second.extend(inspect(5, right));
+                (
+                    Function {
+                        parameters: vec![],
+                        result: WORD,
+                        blocks: vec![
+                            Block {
+                                parameters: vec![],
+                                instructions: inspect(0, left).into(),
+                                terminator: branch(2, 1, vec![v(0)]),
+                            },
+                            Block {
+                                parameters: vec![(v(3), SIZE)],
+                                instructions: second,
+                                terminator: branch(7, 2, vec![v(4), v(5)]),
+                            },
+                            Block {
+                                parameters: vec![(v(8), WORD), (v(9), SIZE)],
+                                instructions: vec![
+                                    call(10, 1, vec![v(9)]),
+                                    Instruction {
+                                        result: v(11),
+                                        operation: Operation::Binary {
+                                            ty: UInt::U32,
+                                            op,
+                                            overflow: crate::Overflow::Checked,
+                                            left: v(8),
+                                            right: v(10),
+                                        },
+                                    },
+                                ],
+                                terminator: Terminator::Return(v(11)),
+                            },
+                            Block {
+                                parameters: vec![],
+                                instructions: vec![],
+                                terminator: Terminator::Trap(Trap::IndexOutOfBounds),
+                            },
+                        ],
+                    },
+                    &[Effect::Length, Effect::Read],
+                )
+            }
             Action::Nested { outer, inner } => {
                 let literal = |i: u32| {
                     Operation::Literal(Value::UInt {

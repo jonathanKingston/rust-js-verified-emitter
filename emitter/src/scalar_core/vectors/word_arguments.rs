@@ -1,6 +1,7 @@
 //! Source authority for one live scalar vector receiver. Reuse the ordinary
 //! Index, push, Copy and drop witnesses before assigning a Core role.
 mod nested;
+mod paired;
 mod rows;
 mod series;
 use super::{Intrinsics, Result, external_remove::canonical_unit, l, vector};
@@ -142,6 +143,7 @@ fn check_layout(
 
 enum IndexOperand {
     Literal,
+    PairedLiteral,
     Parameter,
     Offset(Offset),
 }
@@ -448,7 +450,7 @@ impl Frame<'_> {
             .ok_or(CALL)?;
         let func = self.intrinsics.word_index(id, site.element, site.region)?;
         let (index, action) = match site.operand {
-            IndexOperand::Literal => {
+            IndexOperand::Literal | IndexOperand::PairedLiteral => {
                 let (index, literal) = literal_index(call)?;
                 (index, Action::Read(literal))
             }
@@ -460,13 +462,20 @@ impl Frame<'_> {
         {
             return Err(CALL.into());
         }
-        if matches!(action, Action::ReadOffset(_)) {
-            // The checked arithmetic temporary remains live across Index.
-            // It must retire before the two arguments on the unwind edge.
+        // The arithmetic temporary remains live across these Index calls.
+        // It must retire before all arguments on the unwind edge.
+        let live_result = match site.operand {
+            IndexOperand::Offset(_) => Some(2),
+            IndexOperand::PairedLiteral => Some(1),
+            _ => None,
+        };
+        if let Some(arity) = live_result {
+            let mut expected = vec![dead(8)];
+            expected.extend((1..=arity).rev().map(dead));
+            expected.push(json!("UnwindResume"));
             if site.cleanup.is_some()
-                || self.args != 2
-                || kinds(&call["on_unwind"])?
-                    != [&dead(8), &dead(2), &dead(1), &json!("UnwindResume")]
+                || self.args != arity
+                || kinds(&call["on_unwind"])?.into_iter().ne(expected.iter())
             {
                 return Err(CLEANUP.into());
             }
@@ -612,6 +621,9 @@ impl Intrinsics {
             return frame.transfer(d, &s);
         }
         let read = d.signature["output"] == element;
+        if args == 1 && read && kind == Element::U32 && by_ref && slots.len() == 9 {
+            return frame.paired(source, d, &s);
+        }
         if args == 1 && read && slots.len() == 3 {
             return frame.remove(source, d, &s, by_ref);
         }

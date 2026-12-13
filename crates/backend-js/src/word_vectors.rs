@@ -165,6 +165,11 @@ pub(crate) fn section(mut m: ModuleBuilder, roots: &[Entry]) -> Result<Section, 
                 root.action(),
                 Action::Read(u32::MAX)
                     | Action::Remove(u32::MAX)
+                    | Action::ReadPair { left: u32::MAX, .. }
+                    | Action::ReadPair {
+                        right: u32::MAX,
+                        ..
+                    }
                     | Action::Nested {
                         outer: u32::MAX,
                         ..

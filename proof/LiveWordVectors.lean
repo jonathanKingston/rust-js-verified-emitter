@@ -312,4 +312,34 @@ end
 #print axioms shortened_after_push
 #print axioms failed_splice_after_push
 
+-- Capture each successful scalar. A subsequent access must observe the
+-- state left by that access, even when both literal indices are equal.
+section
+variable (length : Step σ ε Nat) (read : Nat → Step σ ε Nat) (bounds : ε)
+    (op : Nat → Nat → Except ε Nat) (i j : Nat) (s t u : σ)
+
+def pairRead := bindStep (readAt length read bounds i) fun x =>
+  bindStep (readAt length read bounds j) fun y state => (op x y, state)
+
+theorem first_stop (token : ε) (h : readAt length read bounds i s = (.error token, t)) :
+    pairRead length read bounds op i j s = (.error token, t) := by
+  simp [pairRead, bindStep, h]
+
+theorem second_stop (x : Nat) (token : ε)
+    (h : readAt length read bounds i s = (.ok x, t))
+    (k : readAt length read bounds j t = (.error token, u)) :
+    pairRead length read bounds op i j s = (.error token, u) := by
+  simp [pairRead, bindStep, h, k]
+
+theorem checked_after_reads (x y : Nat)
+    (h : readAt length read bounds i s = (.ok x, t))
+    (k : readAt length read bounds j t = (.ok y, u)) :
+    pairRead length read bounds op i j s = (op x y, u) := by
+  simp [pairRead, bindStep, h, k]
+end
+
+#print axioms first_stop
+#print axioms second_stop
+#print axioms checked_after_reads
+
 end LiveWordVectors

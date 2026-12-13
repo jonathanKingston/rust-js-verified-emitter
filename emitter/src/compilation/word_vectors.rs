@@ -137,7 +137,9 @@ impl Unit {
                 continue;
             }
             let sig = match entry.action() {
-                Action::Read(_) | Action::Remove(_) => format!("(v: Array<{ty}>): {ty}"),
+                Action::Read(_) | Action::ReadPair { .. } | Action::Remove(_) => {
+                    format!("(v: Array<{ty}>): {ty}")
+                }
                 Action::Nested { .. } => format!("(v: Array<Array<{ty}>>): {ty}"),
                 Action::ReturnOwned => format!("(v: Array<{ty}>): Array<{ty}>"),
                 Action::ReadArgument | Action::ReadOffset(_) => {
@@ -977,6 +979,96 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+    #[test]
+    #[ignore = "requires pinned paired vector reads"]
+    fn paired_reads() {
+        use core_ir::Arithmetic;
+        let input = std::fs::read(std::env::var_os("LLBC_PAIRED_READS").unwrap()).unwrap();
+        let manifest=br#"{"roots":["sum","twice","difference"],"exports":[{"name":"sum","function":0},{"name":"twice","function":1},{"name":"difference","function":2}],"boundary":"checked_rust_scalars"}"#;
+        let unit = compile(&input, manifest).unwrap().unwrap();
+        assert_eq!(unit.emit().unwrap(), unit.emit().unwrap());
+        struct History {
+            replies: [u64; 4],
+            seen: Vec<Option<Value>>,
+            stop: usize,
+        }
+        impl Host for History {
+            fn call(&mut self, cap: &HostCapability, args: &[Value]) -> Result<Value, HostFailure> {
+                let value = self.replies[self.seen.len()];
+                let answer = match (cap.name.as_str(), args) {
+                    ("word_vec_length", []) => size(value),
+                    (
+                        "word_vec_element",
+                        [
+                            Value::UInt {
+                                ty: UInt::Usize, ..
+                            },
+                        ],
+                    ) => word(value),
+                    _ => panic!("unexpected observation"),
+                };
+                self.seen.push(args.first().cloned());
+                if self.stop == self.seen.len() {
+                    Err(HostFailure {
+                        message: "point".into(),
+                    })
+                } else {
+                    Ok(answer)
+                }
+            }
+        }
+        let max = u64::from(u32::MAX);
+        for (i, left, right, op) in [
+            (0, 0, 1, Arithmetic::Add),
+            (1, 1, 1, Arithmetic::Add),
+            (2, 2, 0, Arithmetic::Sub),
+        ] {
+            let entry = &unit.0[i];
+            assert_eq!(entry.action(), Action::ReadPair { left, right, op });
+            let u = entry.core();
+            let trace = [
+                None,
+                Some(size(left.into())),
+                None,
+                Some(size(right.into())),
+            ];
+            let test = |replies, stop, n| {
+                let mut host = History {
+                    replies,
+                    seen: vec![],
+                    stop,
+                };
+                let result = u.execute_with_host(
+                    FunctionId(0),
+                    &[],
+                    100,
+                    &mut u.record_storage(),
+                    &mut host,
+                );
+                assert_eq!(host.seen, trace[..n]);
+                result
+            };
+            let success = [3, 7, 2, 4];
+            assert_eq!(test(success, 0, 4), Ok(word(if i == 2 { 3 } else { 11 })));
+            for stop in 1..=4 {
+                assert!(
+                    matches!(test(success,stop,stop),Err(ExecutionError::HostFailure{error,..}) if error.message=="point")
+                );
+            }
+            for (args, n) in [([left.into(), 7, 3, 1], 1), ([3, 7, right.into(), 4], 3)] {
+                assert_eq!(
+                    test(args, 0, n),
+                    Err(ExecutionError::Trap(Trap::IndexOutOfBounds))
+                );
+            }
+            let (x, y, trap) = if i == 2 {
+                (0, 1, Trap::Underflow)
+            } else {
+                (max, 1, Trap::Overflow)
+            };
+            assert_eq!(test([3, x, 3, y], 0, 4), Err(ExecutionError::Trap(trap)));
         }
     }
     #[test]
