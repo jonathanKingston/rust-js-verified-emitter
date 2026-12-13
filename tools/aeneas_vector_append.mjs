@@ -188,6 +188,9 @@ assert.deepEqual(functions.append_record(9, true), [{ id: 9, active: true }]);
 if (integrated) {
   const {checkFreshVectors} = await import('./aeneas_fresh_vector_checks.mjs');
   receipt.invalidCalls = checkFreshVectors(functions);
+  const {checkTextSequence} = await import('./aeneas_fresh_text.mjs');
+  receipt.text = await checkTextSequence({root, out, kernel, lean, emitter, checker,
+    run, invoke, refused, exportArgs, extract, sha});
   const repeat = join(out, 'repeat.mjs');
   run('repeat-oxc', emitter, ['aeneas', document, manifest, repeat, ...flags]);
   assert.equal(sha(repeat), sha(module));

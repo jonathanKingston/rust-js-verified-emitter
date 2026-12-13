@@ -17,6 +17,7 @@ use std::collections::BTreeSet;
 
 mod choice;
 mod fresh_vector;
+pub(super) use fresh_vector::producer as produce_text_vector;
 mod optional;
 pub(super) mod results;
 mod returns;

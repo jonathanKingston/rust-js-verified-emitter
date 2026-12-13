@@ -173,7 +173,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .iter()
             .zip(fields)
             .map(|(ty, text)| {
-                if *ty == Type::Str && unit.boundary() == core_ir::Boundary::CheckedRustText {
+                if *ty == Type::Str
+                    && matches!(
+                        unit.boundary(),
+                        core_ir::Boundary::CheckedRustText | core_ir::Boundary::CheckedRustStrings
+                    )
+                {
                     parse_borrowed_text(text)
                 } else if let Type::Option(payload) = *ty
                     && unit.boundary() == core_ir::Boundary::CheckedRustOptions

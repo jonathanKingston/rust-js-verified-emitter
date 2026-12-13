@@ -34,3 +34,40 @@ export function checkFreshVectors(api) {
   }
   return invalid;
 }
+
+// Also runs on the browser artifacts from the unchanged text_sequence.rs.
+export function checkFreshText(api) {
+  const check = (got, expected) => {
+    if (!Array.isArray(got) || got.length !== expected.length ||
+        expected.some((x,i) => got[i] !== x)) throw new Error('fresh text order');
+  };
+  const a = 'e\u0301', b = '\0💚', c = '\u{10ffff}';
+  check(api.pair(a, b), [a, b]);
+  check(api.repeat(b), [b, b]);
+  const first = api.reordered(a, b, c);
+  check(first, [b, a, c, b]);
+  first.length = 0;
+  check(api.reordered(a, b, c), [b, a, c, b]);
+  const original = Object.getOwnPropertyDescriptor(Array.prototype, 'push');
+  const fault = {};
+  let caught, receiver;
+  try {
+    Object.defineProperty(Array.prototype, 'push', {configurable:true, value(x) {
+      receiver = this;
+      if (this.length) throw fault;
+      return original.value.call(this, x);
+    }});
+    api.pair(a, b);
+  } catch (error) { caught = error; }
+  finally { Object.defineProperty(Array.prototype, 'push', original); }
+  if (caught !== fault) throw new Error('push exception lost');
+  check(receiver, [a]);
+  for (const bad of ['\ud800', '\udfff', 0, null, undefined, new String('x'), {}]) {
+    try { api.pair(a, bad); }
+    catch (error) {
+      if (error instanceof TypeError && error.message === 'Invalid Rust value') continue;
+      throw error;
+    }
+    throw new Error('invalid text accepted');
+  }
+}

@@ -4,7 +4,7 @@ use core_ir as c;
 use serde::Deserialize;
 use serde_json::Value;
 mod fresh_vectors;
-pub(crate) use fresh_vectors::lower as lower_fresh_vectors;
+pub(crate) use fresh_vectors::{lower as lower_fresh_vectors, text_copies};
 mod host_calls;
 pub(crate) mod products;
 pub(crate) mod render_replay;

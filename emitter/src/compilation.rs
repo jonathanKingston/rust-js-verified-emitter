@@ -129,12 +129,33 @@ pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<Compilat
     close_program(program, profile, manifest, vec![], None)
 }
 
-/// Opt-in, source-independent-width interchange for fresh vector results.
+/// Opt-in fresh vector results with fixed-width scalar or borrowed text inputs.
 /// The caller must check the source and exact document certificate separately.
 pub fn compile_fresh_aeneas(input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
     let manifest = checked_manifest(manifest)?;
-    if !matches!(manifest.boundary, BoundarySpec::Scalars) || manifest.source_artifacts.is_some() {
-        return Err("fresh vectors require the plain checked scalar boundary".into());
+    if manifest.source_artifacts.is_some() || matches!(manifest.boundary, BoundarySpec::Options) {
+        return Err("fresh vectors require a plain checked scalar or text boundary".into());
+    }
+    if matches!(manifest.boundary, BoundarySpec::Text) {
+        let functions = aeneas_core::text_copies(input, &manifest.roots)?
+            .into_iter()
+            .map(|(arity, copies)| {
+                string_arguments::produce_text_vector(vec![core_ir::Type::Str; arity], &copies)
+            })
+            .collect();
+        let profile = aeneas_core::source_profile(input, None)?;
+        return close_at_boundary(
+            Program {
+                functions,
+                records: vec![],
+                enums: vec![],
+            },
+            profile,
+            manifest,
+            vec![],
+            None,
+            Boundary::CheckedRustStrings,
+        );
     }
     let program = aeneas_core::lower_fresh_vectors(input, &manifest.roots)?;
     let profile = aeneas_core::source_profile(input, None)?;

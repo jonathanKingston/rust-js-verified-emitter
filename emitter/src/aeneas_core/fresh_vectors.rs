@@ -97,6 +97,103 @@ pub(super) fn check(function: &Declaration) -> Result<()> {
     }
 }
 
+// The extractor can share a previous, pure String::from(&str). Remember the
+// source parameter for each such local. A vector local instead carries the
+// unique receiver, and only the most recent receiver may flow to a push.
+fn text_operands(function: &Declaration) -> Result<Vec<usize>> {
+    const BAD: &str = "expected a fresh sequence of borrowed string copies";
+    if function.result.core() != c::Type::Vector(c::VectorElement::String)
+        || function.parameters.is_empty()
+        || !function
+            .parameters
+            .iter()
+            .all(|ty| ty.core() == c::Type::Str)
+    {
+        return Err(BAD.into());
+    }
+    let mut strings = BTreeMap::new();
+    let mut receiver = None;
+    let mut operands = vec![];
+    let mut cursor = &function.body;
+    let mut slot = 0u64;
+    loop {
+        let (step, rest) = match parts(cursor)? {
+            ("bind", [ty, step, rest]) => {
+                if ty == "string" {
+                    let ("string_from_str", [source]) = parts(step)? else {
+                        return Err(BAD.into());
+                    };
+                    let ("param", [index]) = parts(source)? else {
+                        return Err(BAD.into());
+                    };
+                    let index = index
+                        .as_u64()
+                        .and_then(|i| usize::try_from(i).ok())
+                        .filter(|&i| i < function.parameters.len())
+                        .ok_or(BAD)?;
+                    strings.insert(slot, index);
+                    cursor = rest;
+                    slot += 1;
+                    continue;
+                }
+                if ty != &serde_json::json!({"vector":"string"}) {
+                    return Err(BAD.into());
+                }
+                (step, Some(rest))
+            }
+            _ => (cursor, None),
+        };
+        let ("vector_append", [tag, base, item]) = parts(step)? else {
+            return Err(BAD.into());
+        };
+        let ("local", [id]) = parts(item)? else {
+            return Err(BAD.into());
+        };
+        let first_or_latest = match (receiver, parts(base)?) {
+            (None, ("vector_empty", [element])) => element == "string",
+            (Some(last), ("local", [index])) => index.as_u64() == Some(last),
+            _ => false,
+        };
+        if tag != "string" || !first_or_latest || operands.len() >= u32::MAX as usize {
+            return Err(BAD.into());
+        }
+        operands.push(*strings.get(&id.as_u64().ok_or(BAD)?).ok_or(BAD)?);
+        let Some(next) = rest else {
+            return Ok(operands);
+        };
+        receiver = Some(slot);
+        slot += 1;
+        cursor = next;
+    }
+}
+
+pub(crate) fn text_copies(bytes: &[u8], roots: &[String]) -> Result<Vec<(usize, Vec<usize>)>> {
+    let doc = document(bytes)?;
+    if roots.is_empty()
+        || roots.len() > 256
+        || roots.len() != doc.functions.len()
+        || !doc.records.is_empty()
+        || !doc.enums.is_empty()
+        || !doc.hosts.is_empty()
+        || doc.source_target.is_some()
+    {
+        return Err("fresh string vectors require a closed text-only document".into());
+    }
+    // The manifest has unique, nonempty names. Check exact coverage before
+    // reusing the same Core constructor as the LLBC text vector producer.
+    roots
+        .iter()
+        .map(|name| {
+            let f = doc
+                .functions
+                .iter()
+                .find(|f| f.name == *name)
+                .ok_or("missing functional root")?;
+            Ok((f.parameters.len(), text_operands(f)?))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use crate::compilation::{compile, compile_fresh_aeneas};
