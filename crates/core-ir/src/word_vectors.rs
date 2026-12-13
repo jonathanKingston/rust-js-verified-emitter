@@ -12,11 +12,19 @@ pub enum Action {
     Read(u32),
     Nested { outer: u32, inner: u32 },
     ReadArgument,
+    ReadOffset(Offset),
     Remove(u32),
     ReturnOwned,
     PushOwned,
     PushBorrowed,
     PushSeries(PushSeries),
+}
+
+/// A checked u32 calculation before widening, never a usize operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Offset {
+    Add(u32),
+    Sub(u32),
 }
 
 /// Immutable scalar slots. Keep every call, including repeated uses of
@@ -268,7 +276,8 @@ impl Entry {
                     &[Effect::Length, Effect::SelectLength, Effect::Read],
                 )
             }
-            Action::Read(_) | Action::ReadArgument | Action::Remove(_) => {
+            Action::Read(_) | Action::ReadArgument | Action::ReadOffset(_) | Action::Remove(_) => {
+                let mut instructions = Vec::new();
                 let (parameters, inputs, index) =
                     if let Action::Read(index) | Action::Remove(index) = action {
                         (
@@ -280,15 +289,59 @@ impl Entry {
                             }),
                         )
                     } else {
+                        // Any overflow traps before the live length call. The
+                        // successful edge always carries the widened value.
+                        let value = if let Action::ReadOffset(offset) = action {
+                            let (op, k) = match offset {
+                                Offset::Add(k) => (crate::Arithmetic::Add, k),
+                                Offset::Sub(k) => (crate::Arithmetic::Sub, k),
+                            };
+                            instructions.push(Instruction {
+                                result: v(6),
+                                operation: Operation::Literal(Value::UInt {
+                                    ty: UInt::U32,
+                                    value: k.into(),
+                                }),
+                            });
+                            instructions.push(Instruction {
+                                result: v(7),
+                                operation: Operation::Binary {
+                                    ty: UInt::U32,
+                                    op,
+                                    overflow: crate::Overflow::Checked,
+                                    left: v(5),
+                                    right: v(6),
+                                },
+                            });
+                            v(7)
+                        } else {
+                            v(5)
+                        };
                         (
                             vec![WORD],
                             vec![(v(5), WORD)],
                             Operation::Cast {
-                                value: v(5),
+                                value,
                                 target: UInt::Usize,
                             },
                         )
                     };
+                instructions.extend([
+                    Instruction {
+                        result: v(0),
+                        operation: index,
+                    },
+                    call(1, 0, vec![]),
+                    Instruction {
+                        result: v(2),
+                        operation: Operation::Compare {
+                            ty: SIZE,
+                            op: Comparison::Less,
+                            left: v(0),
+                            right: v(1),
+                        },
+                    },
+                ]);
                 (
                     Function {
                         parameters,
@@ -296,22 +349,7 @@ impl Entry {
                         blocks: vec![
                             Block {
                                 parameters: inputs,
-                                instructions: vec![
-                                    Instruction {
-                                        result: v(0),
-                                        operation: index,
-                                    },
-                                    call(1, 0, vec![]),
-                                    Instruction {
-                                        result: v(2),
-                                        operation: Operation::Compare {
-                                            ty: SIZE,
-                                            op: Comparison::Less,
-                                            left: v(0),
-                                            right: v(1),
-                                        },
-                                    },
-                                ],
+                                instructions,
                                 terminator: Terminator::Branch {
                                     condition: v(2),
                                     yes: Edge {

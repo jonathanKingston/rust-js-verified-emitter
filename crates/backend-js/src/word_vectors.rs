@@ -89,11 +89,13 @@ fn observation(
             // Only normalize the index here. Do not read length a second time.
             let index = m.numeric_index("index")?;
             let item = m.symbol("observed")?;
-            body.push(if root.action() == Action::ReadArgument {
-                Stmt::checked_word_index(&index, Expr::local(&arg))
-            } else {
-                Stmt::checked_index(&index, Expr::local(&arg), u32::MAX)
-            });
+            body.push(
+                if matches!(root.action(), Action::ReadArgument | Action::ReadOffset(_)) {
+                    Stmt::checked_word_index(&index, Expr::local(&arg))
+                } else {
+                    Stmt::checked_index(&index, Expr::local(&arg), u32::MAX)
+                },
+            );
             let observed = if kind == Effect::Remove {
                 Expr::array_remove_one(receiver, &index)
             } else {
@@ -194,21 +196,26 @@ pub(crate) fn section(mut m: ModuleBuilder, roots: &[Entry]) -> Result<Section, 
         // Validate all scalar arguments before the first effect.
         let count = match root.action() {
             Action::PushSeries(series) => series.arity(),
-            Action::PushOwned | Action::PushBorrowed | Action::ReadArgument => 1,
+            Action::PushOwned
+            | Action::PushBorrowed
+            | Action::ReadArgument
+            | Action::ReadOffset(_) => 1,
             _ => 0,
         };
         for _ in 0..count {
             let value = m.symbol("word")?;
-            body.push(if root.action() == Action::ReadArgument {
-                Stmt::check_u32(&value)
-            } else {
-                match root.element() {
-                    Element::U32 => Stmt::check_u32(&value),
-                    Element::Bool => Stmt::check_bool(&value),
-                    Element::I32 => Stmt::check_i32(&value),
-                    Element::F64 => Stmt::check_f64(&value),
-                }
-            });
+            body.push(
+                if matches!(root.action(), Action::ReadArgument | Action::ReadOffset(_)) {
+                    Stmt::check_u32(&value)
+                } else {
+                    match root.element() {
+                        Element::U32 => Stmt::check_u32(&value),
+                        Element::Bool => Stmt::check_bool(&value),
+                        Element::I32 => Stmt::check_i32(&value),
+                        Element::F64 => Stmt::check_f64(&value),
+                    }
+                },
+            );
             args.push(Expr::local(&value));
             params.push(value);
         }

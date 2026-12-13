@@ -243,4 +243,37 @@ theorem series_failure (invoke : γ → Step σ ε Unit) (xs ys : List γ) (x : 
 #print axioms push_sequence
 #print axioms series_failure
 
+-- Offset arithmetic is checked in the argument width even on a 64-bit
+-- target. Only success may observe the receiver's current length.
+def offsetRead (length : Step σ ε Nat) (read : Nat → Step σ ε α)
+    (overflow bounds : ε) (wide : Bool) (i k : Nat) (subtract : Bool) : Step σ ε α :=
+  if (if subtract then i < k else 4294967296 ≤ i + k) then
+    fun s => (.error overflow, s)
+  else readAt length read bounds (widen (if subtract then i - k else i + k) wide)
+
+theorem before_length (length : Step σ ε Nat) (read : Nat → Step σ ε α)
+    (overflow bounds : ε) (wide : Bool) (s : σ) (i k : Nat) (large : 4294967296 ≤ i + k) :
+    offsetRead length read overflow bounds wide i k false s = (.error overflow, s) := by
+  simp [offsetRead, large]
+
+theorem before_zero (length : Step σ ε Nat) (read : Nat → Step σ ε α)
+    (overflow bounds : ε) (wide : Bool) (s : σ) (i k : Nat) (small : i < k) :
+    offsetRead length read overflow bounds wide i k true s = (.error overflow, s) := by
+  simp [offsetRead, small]
+
+theorem after_add (length : Step σ ε Nat) (read : Nat → Step σ ε α)
+    (overflow bounds : ε) (wide : Bool) (i k : Nat) (fits : i + k < 4294967296) :
+    offsetRead length read overflow bounds wide i k false = readAt length read bounds (i + k) := by
+  simpa [offsetRead, Nat.not_le.mpr fits] using argument_read length read bounds (i + k) wide fits
+
+theorem after_sub (length : Step σ ε Nat) (read : Nat → Step σ ε α)
+    (overflow bounds : ε) (wide : Bool) (i k : Nat) (fits : i < 4294967296) (ok : k ≤ i) :
+    offsetRead length read overflow bounds wide i k true = readAt length read bounds (i - k) := by
+  simpa [offsetRead, Nat.not_lt.mpr ok] using argument_read length read bounds (i - k) wide (by omega)
+
+#print axioms before_length
+#print axioms before_zero
+#print axioms after_add
+#print axioms after_sub
+
 end LiveWordVectors

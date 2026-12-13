@@ -5,7 +5,7 @@ mod rows;
 mod series;
 use super::{Intrinsics, Result, external_remove::canonical_unit, l, vector};
 use crate::scalar_core::{dispatch_prefix::nominals, readonly_host_leaf};
-use core_ir::word_vectors::{Action, Element};
+use core_ir::word_vectors::{Action, Element, Offset};
 use serde_json::{Value, json};
 
 const ROOT: &str = "expected a closed word vector receiver";
@@ -76,6 +76,27 @@ fn copied(dest: Value, place: Value, witness: &Value) -> Value {
     json!({"Assign":[dest,{"Use":[{"Copy":[place,witness]},"Yes"]}]})
 }
 
+// Reconstruct the whole operation below, including the canonical
+// decimal spelling and checked mode. Never trust the parsed offset alone.
+fn checked_offset(step: &Value, witness: &Value) -> Result<Offset> {
+    let binary = &step["Assign"][1]["BinaryOp"];
+    let amount = binary[2]["Const"]["Untagged"]["kind"]["Integer"]["Unsigned"][1]
+        .as_str()
+        .and_then(|s| s.parse::<u32>().ok())
+        .ok_or(FLOW)?;
+    let (op, offset) = if binary[0] == json!({"Add":"Panic"}) {
+        (json!({"Add":"Panic"}), Offset::Add(amount))
+    } else {
+        (json!({"Sub":"Panic"}), Offset::Sub(amount))
+    };
+    let value = json!({"Const":{"Untagged":{"kind":{"Integer":{"Unsigned":["U32",amount.to_string()]}},"ty":word()}}});
+    let lhs = json!({"Copy":[slot(7,&word()),witness]});
+    if *step != json!({"Assign":[slot(8,&word()),{"BinaryOp":[op,lhs,value]}]}) {
+        return Err(FLOW.into());
+    }
+    Ok(offset)
+}
+
 fn literal_index(call: &Value) -> Result<(Value, u32)> {
     let literal = &call["call"]["args"][1]["Const"]["Untagged"]["kind"]["Integer"]["Unsigned"][1];
     let n = literal
@@ -119,11 +140,17 @@ fn check_layout(
     Ok(())
 }
 
+enum IndexOperand {
+    Literal,
+    Parameter,
+    Offset(Offset),
+}
+
 struct IndexSite<'a> {
     element: &'a Value,
     region: usize,
     cleanup: Option<usize>,
-    dynamic: bool,
+    operand: IndexOperand,
 }
 
 struct Frame<'a> {
@@ -287,6 +314,7 @@ impl Frame<'_> {
         unit: &Value,
         copy: &Value,
         source: &l::Source,
+        adjusted: bool,
     ) -> Result<Action> {
         let dynamic = self.args == 2;
         let first = self.args + 1;
@@ -308,19 +336,33 @@ impl Frame<'_> {
         } else {
             slot(1, &self.vector)
         };
-        let mut expected = vec![
-            live(0),
+        let mut expected = vec![live(0)];
+        let mut offset = None;
+        if adjusted {
+            expected.push(live(8));
+        }
+        expected.extend([
             live(first),
             live(first + 1),
             borrowed(receiver.clone(), place, "Shared", unit),
-        ];
+        ]);
         if dynamic {
-            // A single checked Copy of argument 2, followed by a widening
-            // cast. Neither a different scalar nor a second read can enter.
             let index_copy = readonly_host_leaf::copy_u32(source)?;
-            expected.extend([live(5),live(6),copied(slot(6,&word()),slot(2,&word()),&index_copy),
-                json!({"Assign":[slot(5,&size()),{"UnaryOp":[{"Cast":size()["Untagged"]},{"Move":slot(6,&word())}]}]}),
-                dead(6)]);
+            expected.extend([live(5), live(6)]);
+            if adjusted {
+                let op = *s.get(9).ok_or(FLOW)?;
+                offset = Some(checked_offset(op, &index_copy)?);
+                expected.extend([
+                    live(7),
+                    copied(slot(7, &word()), slot(2, &word()), &index_copy),
+                    op.clone(),
+                    json!({"Assign":[slot(6,&word()),{"Use":[{"Move":slot(8,&word())},"Yes"]}]}),
+                    dead(7),
+                ]);
+            } else {
+                expected.push(copied(slot(6, &word()), slot(2, &word()), &index_copy));
+            }
+            expected.extend([json!({"Assign":[slot(5,&size()),{"UnaryOp":[{"Cast":size()["Untagged"]},{"Move":slot(6,&word())}]}]}),dead(6)]);
         }
         let invoke = *s.get(expected.len()).ok_or(FLOW)?;
         expected.push(invoke.clone());
@@ -330,6 +372,9 @@ impl Frame<'_> {
             expected.push(dead(5));
         }
         expected.extend([dead(first + 1), dead(first)]);
+        if adjusted {
+            expected.push(dead(8));
+        }
         if !by_ref {
             let drop = *s.get(expected.len()).ok_or(FLOW)?;
             self.release(drop, 9, false)?;
@@ -341,14 +386,19 @@ impl Frame<'_> {
             return Err(FLOW.into());
         }
 
-        self.index_call(invoke, by_ref, dynamic, receiver, item)
+        let operand = match offset {
+            Some(op) => IndexOperand::Offset(op),
+            None if dynamic => IndexOperand::Parameter,
+            None => IndexOperand::Literal,
+        };
+        self.index_call(invoke, by_ref, operand, receiver, item)
     }
 
     fn index_call(
         &self,
         invoke: &Value,
         by_ref: bool,
-        dynamic: bool,
+        operand: IndexOperand,
         receiver: Value,
         item: Value,
     ) -> Result<Action> {
@@ -358,7 +408,7 @@ impl Frame<'_> {
                 element: &self.element,
                 region: if by_ref { 8 } else { 7 },
                 cleanup: (!by_ref).then_some(8),
-                dynamic,
+                operand,
             },
             receiver,
             item,
@@ -379,18 +429,32 @@ impl Frame<'_> {
             .and_then(|id| usize::try_from(id).ok())
             .ok_or(CALL)?;
         let func = self.intrinsics.word_index(id, site.element, site.region)?;
-        let (index, action) = if site.dynamic {
-            (json!({"Move":slot(5,&size())}), Action::ReadArgument)
-        } else {
-            let (index, literal) = literal_index(call)?;
-            (index, Action::Read(literal))
+        let (index, action) = match site.operand {
+            IndexOperand::Literal => {
+                let (index, literal) = literal_index(call)?;
+                (index, Action::Read(literal))
+            }
+            IndexOperand::Parameter => (json!({"Move":slot(5,&size())}), Action::ReadArgument),
+            IndexOperand::Offset(op) => (json!({"Move":slot(5,&size())}), Action::ReadOffset(op)),
         };
         if *invoke
             != json!({"Call":{"call":{"func":func,"args":[{"Move":receiver},index],"safety":"Inherit"},"dest":item,"on_unwind":call["on_unwind"]}})
         {
             return Err(CALL.into());
         }
-        self.on_failure(call, site.cleanup)?;
+        if matches!(action, Action::ReadOffset(_)) {
+            // The checked arithmetic temporary remains live across Index.
+            // It must retire before the two arguments on the unwind edge.
+            if site.cleanup.is_some()
+                || self.args != 2
+                || kinds(&call["on_unwind"])?
+                    != [&dead(8), &dead(2), &dead(1), &json!("UnwindResume")]
+            {
+                return Err(CLEANUP.into());
+            }
+        } else {
+            self.on_failure(call, site.cleanup)?;
+        }
         Ok(action)
     }
     fn push(&self, s: &[&Value], by_ref: bool, unit: &Value, copy: &Value) -> Result<Action> {
@@ -543,14 +607,15 @@ impl Intrinsics {
                 return frame.series(d, &s, unit, &witness(source, kind)?, count);
             }
         }
-        let unit = match (args, by_ref) {
-            (1 | 2, _) if read => {
-                s.get(3).ok_or(ROOT)?["Assign"][1]["Ref"]["ptr_metadata"]["Const"]["Untagged"]["ty"]
-                    .clone()
-            }
-            (2, _) => slots.get(if by_ref { 0 } else { 3 }).ok_or(ROOT)?["ty"].clone(),
-            _ => return Err(ROOT.into()),
-        };
+        let adjusted = read && by_ref && args == 2 && slots.len() == 9;
+        let unit =
+            match (args, by_ref) {
+                (1 | 2, _) if read => s.get(if adjusted { 4 } else { 3 }).ok_or(ROOT)?["Assign"][1]
+                    ["Ref"]["ptr_metadata"]["Const"]["Untagged"]["ty"]
+                    .clone(),
+                (2, _) => slots.get(if by_ref { 0 } else { 3 }).ok_or(ROOT)?["ty"].clone(),
+                _ => return Err(ROOT.into()),
+            };
         let (types, mutable, regions, sig) = if read {
             let arg = if by_ref {
                 loan(&vector, json!({"Var":{"Free":0}}), "Shared")
@@ -579,6 +644,9 @@ impl Intrinsics {
             ]);
             if args == 2 {
                 types.extend([size(), word()]);
+                if adjusted {
+                    types.extend([word(), word()]);
+                }
             }
             mutable.resize(types.len(), true);
             (
@@ -622,7 +690,7 @@ impl Intrinsics {
         check_layout(d, &types, &mutable, regions, sig, by_ref)?;
         let copy = witness(source, kind)?;
         if read {
-            frame.read(&s, by_ref, &unit, &copy, source)
+            frame.read(&s, by_ref, &unit, &copy, source, adjusted)
         } else {
             frame.push(&s, by_ref, &unit, &copy)
         }

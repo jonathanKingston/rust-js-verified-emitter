@@ -863,3 +863,21 @@ The [model](../../proof/LiveWordVectors.lean) assumes the checked slot
 map and the semantics of one effect. It proves ordered composition and
 failure with the state returned by the interrupted operation. The LLBC
 recognizer and native JavaScript effects remain outside the proof.
+
+## Checked vector index offsets
+
+The unhosted owned-collections package accepts a shared scalar vector
+and a u32 argument with a checked constant addition or subtraction
+before the cast to usize. It checks the receiver and argument first.
+Arithmetic failure precedes the live Index length read. Successful
+results widen before the length comparison. Index failure releases the
+arithmetic temporary before both arguments.
+
+The [offset replay](vector_offsets.mjs) checks the host and wasm32
+extractions against the original emitter, including typed declarations,
+changing lengths, injected getter failures, and the largest u32 index.
+A proxy reporting a length of 2^32 exceeds the wasm32 usize contract.
+The shared wasm32 path rejects it even when the reference reads the
+element. The [model](../../proof/LiveWordVectors.lean) establishes the
+failure point and success ordering given the index operands and host
+operations. It assumes their extraction and native implementation.

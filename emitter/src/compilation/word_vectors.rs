@@ -140,7 +140,9 @@ impl Unit {
                 Action::Read(_) | Action::Remove(_) => format!("(v: Array<{ty}>): {ty}"),
                 Action::Nested { .. } => format!("(v: Array<Array<{ty}>>): {ty}"),
                 Action::ReturnOwned => format!("(v: Array<{ty}>): Array<{ty}>"),
-                Action::ReadArgument => format!("(v: Array<{ty}>, i: number): {ty}"),
+                Action::ReadArgument | Action::ReadOffset(_) => {
+                    format!("(v: Array<{ty}>, i: number): {ty}")
+                }
                 Action::PushSeries(series) => {
                     let arguments = (0..series.arity())
                         .map(|i| format!("x{i}: {ty}"))
@@ -860,6 +862,74 @@ mod tests {
                     );
                     assert_eq!(host.seen, expected[..fail_at]);
                 }
+            }
+        }
+    }
+    #[test]
+    #[ignore = "requires pinned checked offset inputs"]
+    fn checked_vector_offsets() {
+        use core_ir::word_vectors::Offset;
+        let input = std::fs::read(std::env::var_os("LLBC_VECTOR_OFFSETS").unwrap()).unwrap();
+        let manifest=br#"{"roots":["after","before","far","flag"],"exports":[{"name":"after","function":0},{"name":"before","function":1},{"name":"far","function":2},{"name":"flag","function":3}],"boundary":"checked_rust_scalars"}"#;
+        let unit = compile(&input, manifest).unwrap().unwrap();
+        assert_eq!(unit.emit().unwrap(), unit.emit().unwrap());
+        let m = u64::from(u32::MAX);
+        for (i, offset, x, failing, index) in [
+            (0, Offset::Add(1), 1, m, 2),
+            (1, Offset::Sub(2), 4, 1, 2),
+            (2, Offset::Add(u32::MAX - 1), 1, 2, m),
+            (3, Offset::Add(2), 0, m - 1, 2),
+        ] {
+            let entry = &unit.0[i];
+            assert_eq!(entry.action(), Action::ReadOffset(offset));
+            let u = entry.core();
+            let run = |arg, live: &mut Live| {
+                u.execute_with_host(
+                    FunctionId(0),
+                    &[word(arg)],
+                    100,
+                    &mut u.record_storage(),
+                    live,
+                )
+            };
+            let mut live = Live {
+                length: index,
+                fail: false,
+                wrong: false,
+                trace: vec![],
+                stored: vec![],
+            };
+            assert_eq!(
+                run(failing, &mut live),
+                Err(ExecutionError::Trap(match offset {
+                    Offset::Sub(_) => Trap::Underflow,
+                    Offset::Add(_) => Trap::Overflow,
+                }))
+            );
+            assert!(live.trace.is_empty());
+            assert_eq!(
+                run(x, &mut live),
+                Err(ExecutionError::Trap(Trap::IndexOutOfBounds))
+            );
+            assert_eq!(live.trace, ["len"]);
+            live.length += 1;
+            live.trace.clear();
+            if index == m && u.profile() == core_ir::PointerWidth::Bits32 {
+                assert_eq!(
+                    run(x, &mut live),
+                    Err(ExecutionError::HostResultOutOfRange(
+                        core_ir::HostCapabilityId(0)
+                    ))
+                );
+                assert_eq!(live.trace, ["len"]);
+            } else {
+                // Live returns a bool when configured with wrong=true.
+                live.wrong = i == 3;
+                assert_eq!(
+                    run(x, &mut live),
+                    Ok(if i == 3 { Value::Bool(true) } else { word(19) })
+                );
+                assert_eq!(live.trace, ["len", "read"]);
             }
         }
     }

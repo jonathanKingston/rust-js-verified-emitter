@@ -164,7 +164,13 @@ impl Frame<'_> {
             return Err(FLOW.into());
         }
         self.release(drop, 9, false)?;
-        let action = self.index_call(invoke, false, false, slot(3, &receiver), slot(2, &item))?;
+        let action = self.index_call(
+            invoke,
+            false,
+            IndexOperand::Literal,
+            slot(3, &receiver),
+            slot(2, &item),
+        )?;
         Ok((kind, action, RowOp::Field(field)))
     }
 

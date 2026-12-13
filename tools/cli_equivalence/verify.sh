@@ -93,6 +93,14 @@ for width in host wasm32; do
         | tee "$work/vector-index/$width-core.log"
     grep -Fx "test $vector_case ... ok" "$work/vector-index/$width-core.log"
 done
+node tools/cli_equivalence/vector_offsets.mjs "$bundle" "$work" "$work/build" "$work/vector-offsets"
+vector_case=compilation::word_vectors::tests::checked_vector_offsets
+for width in host wasm32; do
+    LLBC_VECTOR_OFFSETS="$work/vector-offsets/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$vector_case" -- --exact --ignored \
+        | tee "$work/vector-offsets/$width-core.log"
+    grep -Fx "test $vector_case ... ok" "$work/vector-offsets/$width-core.log"
+done
 node tools/cli_equivalence/bool_vectors.mjs "$bundle" "$work" "$work/build" "$work/bool-vectors"
 vector_case=compilation::word_vectors::tests::boolean_elements_and_word_indices
 for width in host wasm32; do
