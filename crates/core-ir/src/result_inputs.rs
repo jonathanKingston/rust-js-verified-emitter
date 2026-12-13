@@ -1,4 +1,4 @@
-//! A single public Result argument. Keep the owned match as a checked
+//! A public Result followed by checked scalar arguments. Keep the owned match as a checked
 //! witness. The live kernel asks the caller for its tag, then observes a
 //! payload only at an explicit source projection on that selected arm.
 use crate::{
@@ -30,14 +30,15 @@ fn scalar(ty: Type) -> bool {
 impl Entry {
     pub fn new(name: String, mut ir: Function, profile: PointerWidth) -> Result<Self, String> {
         let owned = ir.clone().validate(profile).map_err(|e| e.to_string())?;
-        let [Type::Result(layout)] = ir.parameters.as_slice() else {
+        let [Type::Result(layout), tail @ ..] = ir.parameters.as_slice() else {
             return Err(REFUSE.into());
         };
         let layout = *layout;
         if !scalar(ir.result)
+            || !tail.iter().copied().all(scalar)
             || ![ResultArm::Ok, ResultArm::Err]
                 .into_iter()
-                .all(|arm| scalar(layout.payload(arm)))
+                .all(|arm| scalar(layout.payload(arm)) || layout.payload(arm) == Type::Unit)
         {
             return Err(REFUSE.into());
         }
@@ -48,12 +49,19 @@ impl Entry {
             return Err(REFUSE.into());
         };
         let input = *result;
+        // Both owned edges must carry the receiver and every scalar,
+        // in that order. The live kernel removes only the receiver.
+        let arguments = head
+            .parameters
+            .iter()
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
         if !head.instructions.is_empty()
-            || head.parameters != [(input, Type::Result(layout))]
+            || head.parameters.first() != Some(&(input, Type::Result(layout)))
             || ok.target.0 != 1
             || err.target.0 != 2
-            || ok.arguments != [input]
-            || err.arguments != [input]
+            || ok.arguments != arguments
+            || err.arguments != arguments
         {
             return Err(REFUSE.into());
         }
@@ -64,10 +72,10 @@ impl Entry {
         };
         let successor = |target| crate::Edge {
             target,
-            arguments: vec![],
+            arguments: arguments[1..].to_vec(),
         };
-        ir.parameters.clear();
-        head.parameters.clear();
+        ir.parameters.remove(0);
+        head.parameters.remove(0);
         head.instructions.push(Instruction {
             result: input,
             operation: observe(0),
@@ -78,7 +86,7 @@ impl Entry {
             no: successor(err.target),
         };
         for (block, arm) in [(yes, ResultArm::Ok), (no, ResultArm::Err)] {
-            let [(payload, ty), (_, receiver)] = block.parameters.as_slice() else {
+            let [(payload, ty), (_, receiver), ..] = block.parameters.as_slice() else {
                 return Err(REFUSE.into());
             };
             if *ty != layout.payload(arm)
@@ -102,7 +110,7 @@ impl Entry {
             }
             // Any remaining whole-Result use or unmarked payload use must
             // now be unbound. Revalidate rather than trusting the transform.
-            block.parameters.clear();
+            block.parameters.drain(..2);
         }
         let capabilities = effects
             .iter()

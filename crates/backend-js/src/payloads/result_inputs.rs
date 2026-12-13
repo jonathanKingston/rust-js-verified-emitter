@@ -35,7 +35,12 @@ fn observe(
         &value,
         Expr::schema_field_read(receiver, &key),
     ));
-    body.push(check(schema(root.layout().payload(arm))?.predicate(&value)));
+    let ty = root.layout().payload(arm);
+    body.push(check(if ty == Type::Unit {
+        equal(Expr::local(&value), Expr::unit())
+    } else {
+        schema(ty)?.predicate(&value)
+    }));
     Ok(Expr::local(&value))
 }
 
@@ -50,10 +55,10 @@ fn guard_arm(
         let key = m.admit_schema_field(field(arm));
         body.push(check(Expr::schema_path_has_own(receiver, &[], &key)));
     }
-    let times = if root.layout().payload(arm) == Type::Bool {
-        1
-    } else {
-        3
+    let times = match root.layout().payload(arm) {
+        Type::Bool | Type::Unit => 1,
+        Type::UInt(UInt::U32) => 3,
+        _ => return Err(REFUSE),
     };
     for _ in 0..times {
         observe(m, receiver, root, arm, &mut body)?;
@@ -82,6 +87,20 @@ pub fn lower(roots: &[Entry]) -> Result<GeneratedModule> {
             guard_arm(&mut m, &receiver, root, ResultArm::Ok)?,
             guard_arm(&mut m, &receiver, root, ResultArm::Err)?,
         ));
+        // The public guard precedes scalar checks. A throwing receiver
+        // getter wins over a malformed later argument, before dispatch.
+        let mut parameters = vec![receiver.clone()];
+        let mut arguments = vec![];
+        for ty in &unit.functions()[0].ir().parameters {
+            let value = m.symbol("argument")?;
+            body.push(match ty {
+                Type::Bool => Stmt::check_bool(&value),
+                Type::UInt(UInt::U32) => Stmt::check_u32(&value),
+                _ => return Err(REFUSE),
+            });
+            arguments.push(Expr::local(&value));
+            parameters.push(value);
+        }
         let mut targets = host_imports::Targets {
             entries: BTreeMap::new(),
             wire: false,
@@ -102,8 +121,8 @@ pub fn lower(roots: &[Entry]) -> Result<GeneratedModule> {
                 .insert(i, host_imports::Target::LivePayload(op));
         }
         let kernel = scoped_kernel(&mut m, &unit.functions()[0], &mut body, &targets)?;
-        body.push(Stmt::return_(Expr::call(Expr::local(&kernel), vec![])));
-        decls.push(Stmt::function(&entry, vec![receiver], body));
+        body.push(Stmt::return_(Expr::call(Expr::local(&kernel), arguments)));
+        decls.push(Stmt::function(&entry, parameters, body));
         exports.push((unit.exports()[0].name.clone(), entry));
     }
     Ok(m.finish(vec![Stmt::function_group(decls)], exports)?)

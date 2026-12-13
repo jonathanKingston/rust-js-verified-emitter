@@ -37,6 +37,10 @@ pub fn compile_live_products(input: &[u8], manifest: &[u8]) -> Result<LiveUnit> 
 }
 
 impl LiveUnit {
+    pub fn check_owned_results(&self) -> Result<()> {
+        self.unit.check_owned_results()
+    }
+
     pub fn declarations(&self) -> Result<String> {
         self.unit.declarations()
     }

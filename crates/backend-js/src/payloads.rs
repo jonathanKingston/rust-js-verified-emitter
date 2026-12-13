@@ -183,6 +183,11 @@ impl Codecs<'_> {
                 ));
                 let value = Expr::schema_field_read(&slot, &field);
                 let object = match (sum, f.ty) {
+                    // Some(()) is a present slot. Keep the own key even
+                    // though its value is JavaScript undefined.
+                    (Sum::Result, Type::Option(OptionPayload::Unit)) => {
+                        Expr::object(vec![(f.name.clone(), value)])?
+                    }
                     (Sum::Result, Type::Option(payload)) => {
                         Expr::object(vec![(f.name.clone(), self.output(payload.ty(), value)?)])?
                     }

@@ -368,6 +368,9 @@ fn compile(
             return Err("live payloads require an unhosted module".into());
         }
         let live = compilation::payloads::compile_live(input, manifest.as_bytes())?;
+        if bindings.owned_collections {
+            live.check_owned_results()?;
+        }
         return Ok((live.emit()?, live.declarations()?));
     }
     if route == Route::Owned {
@@ -380,6 +383,9 @@ fn compile(
             return unit_output::emit_indexed(&unit, false).map_err(|e| e.to_string());
         }
         let owned = compilation::payloads::compile(input, manifest.as_bytes())?;
+        if bindings.owned_collections {
+            owned.check_owned_results()?;
+        }
         return Ok((owned.emit()?, owned.declarations()?));
     }
     let (unit, mappings) = if hosted {

@@ -3,6 +3,22 @@
 use super::*;
 
 impl Unit {
+    /// The production owned-collection ABI special-cases a unit success.
+    /// Its scalar error side must remain an admitted owned value. The
+    /// separate plain Result output ABI can also encode a unit error.
+    pub fn check_owned_results(&self) -> Result<()> {
+        for (id, kind) in &self.sums {
+            if *kind == Sum::Result
+                && self.core.records()[id.0].fields.iter().any(|field| {
+                    field.name == "err" && field.ty == Type::Option(c::OptionPayload::Unit)
+                })
+            {
+                return Err("owned scalar Result does not admit a unit error".into());
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn check_boundary(&self, products: bool) -> Result<()> {
         for e in self.core.exports() {
             let ir = self.core.functions()[e.function.0].ir();
@@ -56,7 +72,12 @@ impl Unit {
                         let Type::Option(payload) = f.ty else {
                             return Err("invalid Result slot".into());
                         };
-                        Ok(format!("{{ {}: {} }}", f.name, self.text(payload.ty())?))
+                        let field = if payload == c::OptionPayload::Unit {
+                            "undefined".to_owned()
+                        } else {
+                            self.text(payload.ty())?
+                        };
+                        Ok(format!("{{ {}: {} }}", f.name, field))
                     })
                     .collect::<Result<Vec<_>>>()?
                     .join(" | "),
@@ -161,7 +182,13 @@ impl Unit {
                     if selected.next().is_some() {
                         return Err("multiple payload slots".into());
                     }
-                    let mut data = self.encode(v)?;
+                    // Diagnostic JSON has no undefined. The selected key
+                    // distinguishes a unit arm from the absent slot.
+                    let mut data = if *sum == Sum::Result && matches!(v.as_ref(), c::Value::Unit) {
+                        Value::Null
+                    } else {
+                        self.encode(v)?
+                    };
                     match sum {
                         Sum::Tagged => data["$tag"] = json!(f.name),
                         Sum::Result => data = json!({(f.name.clone()):data}),
