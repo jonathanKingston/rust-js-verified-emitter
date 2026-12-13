@@ -872,6 +872,9 @@ def verify_all(args):
     run(["node", "tools/verify_llbc_local_arrays.mjs", ROOT / "target/emitter/debug",
          args.aeneas_dir.resolve() / "charon", ROOT / "dist", ROOT / "node_modules/typescript/bin/tsc",
          retirement], env=native_env)
+    run(["node", "tools/verify_llbc_local_arrays.mjs", ROOT / "target/emitter/debug",
+         args.aeneas_dir.resolve() / "charon", ROOT / "dist", ROOT / "node_modules/typescript/bin/tsc",
+         retirement, "--temporary"], env=native_env)
     verify_llbc_unsigned(args.aeneas_dir.resolve(), native_env)
     verify_llbc_u8_switches(args.aeneas_dir.resolve(), native_env)
     run(["node", "node_modules/typescript/bin/tsc", "--noEmit", "--strict",

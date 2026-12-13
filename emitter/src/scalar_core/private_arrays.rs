@@ -62,6 +62,9 @@ struct Checker<'s, 'a> {
     locals: &'s [Value],
     ids: BTreeSet<u64>,
     uses: BTreeMap<usize, usize>,
+    // Unnamed array temporaries have no binding FakeRead. Exactly one
+    // checked read and end of storage must consume each in its block.
+    temporary: BTreeSet<usize>,
     plan: Plan<'a>,
 }
 
@@ -130,7 +133,12 @@ impl<'a> Checker<'_, 'a> {
             }
         }
         let next = 1 + moved.len();
-        if rows.get(next).ok_or(BIND)?["kind"] != json!({"Borrowck":{"FakeRead":place}}) {
+        let temporary = self.locals.get(id).ok_or(BIND)?["mutable"] == true;
+        if temporary {
+            if moved.is_empty() || !self.temporary.insert(id) {
+                return Err(BIND.into());
+            }
+        } else if rows.get(next).ok_or(BIND)?["kind"] != json!({"Borrowck":{"FakeRead":place}}) {
             return Err(BIND.into());
         }
         self.reserve(
@@ -140,10 +148,17 @@ impl<'a> Checker<'_, 'a> {
                 element: c::UInt::U32,
                 length: len as u64,
             },
-            false,
+            temporary,
         )?;
         self.plan.mark(&statements[0], Action::Bind(id))?;
-        self.plan.mark(&statements[next], Action::Check(id))
+        if temporary {
+            // Only the initializer has mentioned this slot. The shared
+            // receiver and its FakeRead are accounted for by read().
+            self.uses.insert(id, 1);
+            Ok(())
+        } else {
+            self.plan.mark(&statements[next], Action::Check(id))
+        }
     }
     fn read(&mut self, statements: &'a [l::Statement], rows: &[Value]) -> Result<()> {
         let [fake, _, take, _, invoke, copy] = rows else {
@@ -218,25 +233,39 @@ impl<'a> Checker<'_, 'a> {
         // An array binding must start in this block, before its initializer.
         // Scalar definite initialization still checks every selected path.
         let mut live = BTreeSet::new();
+        let mut pending = BTreeSet::new();
         for (i, statement) in stmts.iter().enumerate() {
             self.unique(&rows[i])?;
             match &statement.kind {
                 l::StatementKind::StorageLive(id) => {
-                    if !live.insert(*id) {
+                    if self.temporary.contains(id) || !live.insert(*id) {
                         return Err(CLOSED.into());
                     }
                 }
                 l::StatementKind::StorageDead(id) => {
+                    if self.temporary.contains(id)
+                        && (!pending.remove(id) || self.uses.get(id) != Some(&3))
+                    {
+                        return Err(CLOSED.into());
+                    }
                     live.remove(id);
                 }
                 l::StatementKind::Assign(_, l::Rvalue::Aggregate(l::Aggregate::Array(..), _)) => {
-                    if !live.contains(&slot(&rows[i]["kind"]["Assign"][0])?) {
+                    let id = slot(&rows[i]["kind"]["Assign"][0])?;
+                    if !live.contains(&id) {
                         return Err(BIND.into());
                     }
-                    self.bind(&stmts[i..], &rows[i..])?
+                    self.bind(&stmts[i..], &rows[i..])?;
+                    if self.temporary.contains(&id) {
+                        pending.insert(id);
+                    }
                 }
                 l::StatementKind::Call(_) => {
                     let start = i.checked_sub(4).ok_or(READ)?;
+                    let id = slot(&rows[start]["kind"]["Borrowck"]["FakeRead"])?;
+                    if self.temporary.contains(&id) && !pending.contains(&id) {
+                        return Err(CLOSED.into());
+                    }
                     self.read(stmts.get(start..i + 2).ok_or(READ)?, &rows[start..i + 2])?;
                 }
                 l::StatementKind::Switch(switch) => {
@@ -249,6 +278,9 @@ impl<'a> Checker<'_, 'a> {
                 | l::StatementKind::Return => {}
                 _ => return Err(CLOSED.into()),
             }
+        }
+        if !pending.is_empty() {
+            return Err(CLOSED.into());
         }
         Ok(())
     }
@@ -267,9 +299,26 @@ pub(super) fn check<'a>(
         locals,
         ids: BTreeSet::new(),
         uses: BTreeMap::new(),
+        temporary: BTreeSet::new(),
         plan: Plan::default(),
     };
     checker.visit(&body.body, &raw["body"])?;
+    if !checker.temporary.is_empty() {
+        let word = readonly_host_leaf::copy_u32(source)?;
+        let size = readonly_host_leaf::copy_usize(source)?;
+        readonly_host_leaf::check_copies(raw, |place, proof| {
+            let ty = &place["ty"];
+            if (ty == &uint("U32") && *proof == word)
+                || (ty == &uint("Usize") && *proof == size)
+                || (ty == &json!({"Untagged":{"Scalar":"Bool"}})
+                    && *proof == readonly_host_leaf::copy_bool(source)?)
+            {
+                Ok(())
+            } else {
+                Err("temporary array requires the original primitive Copy witness".into())
+            }
+        })?;
+    }
     for (i, var) in locals.iter().enumerate() {
         if var["index"] != i
             || var["borrowck_constraints"] != json!([])

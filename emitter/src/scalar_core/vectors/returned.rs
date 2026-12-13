@@ -1,5 +1,5 @@
 //! A single fresh vector returned after straight-line pushes. The
-//! unhosted argument path accepts u32 copies and trivial scalar rows.
+//! unhosted argument path accepts u32 or bool copies and trivial word rows.
 //! A reservation may surround scalar calls, including authorized imports.
 //! No argument can observe the owner. Check the drop on each unwind edge
 //! before allowing the ordinary scalar lowering to consume that call.
@@ -137,11 +137,25 @@ pub(in crate::scalar_core) fn bind<'a>(
     let Some(element) = records.vectors.element(result.ty.get())? else {
         return Ok(None);
     };
+    // Row fields keep their original u32 requirement. A Boolean element
+    // requires Boolean parameters, temporaries and the matching Copy impl.
+    let flags = matches!(element.get(), l::Type::Scalar(l::Scalar::Bool));
+    let argument = |ty: &l::Type| {
+        if flags {
+            same_type(ty, element.get())
+        } else {
+            ty.unsigned("U32")
+        }
+    };
     let copy = if arguments == 0 {
         if !element.get().unsigned("U32") {
             return Ok(None);
         }
         None
+    } else if flags {
+        Some(crate::scalar_core::readonly_host_leaf::copy_bool(
+            records.pattern_source.ok_or(BAD)?,
+        )?)
     } else {
         let source = records.pattern_source.ok_or(BAD)?;
         if let l::Type::Adt(adt) = element.get() {
@@ -173,7 +187,7 @@ pub(in crate::scalar_core) fn bind<'a>(
     owner.resume(&new.on_unwind.statements)?;
     if id <= arguments
         || !retire_arguments(retired, arguments)
-        || !(1..=arguments).all(|k| owner.types.get(&k).is_some_and(|ty| ty.unsigned("U32")))
+        || !(1..=arguments).all(|k| owner.types.get(&k).is_some_and(|ty| argument(ty)))
         || mode != "Yes"
         || !matches!(start.kind, S::StorageLive(0))
         || !matches!(live.kind,S::StorageLive(k) if k==id)
@@ -246,9 +260,9 @@ pub(in crate::scalar_core) fn bind<'a>(
                     || !active.contains(&slot)
                     || !initialized.insert(slot)
                     || !(1..=arguments).contains(&param)
-                    || !owner.types[&slot].unsigned("U32")
-                    || !dest.ty.get().unsigned("U32")
-                    || !arg.ty.get().unsigned("U32")
+                    || !argument(owner.types[&slot])
+                    || !argument(dest.ty.get())
+                    || !argument(arg.ty.get())
                     || Some(&step[1]["Use"][0]["Copy"][1]) != copy.as_ref()
                 {
                     return Err(BAD.into());

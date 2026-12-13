@@ -34,6 +34,20 @@ pub fn pairs(a: u32, b: u32) -> Vec<Pair> {
     v
 }
 
+pub fn one_flag(a: bool) -> Vec<bool> {
+    let mut v = Vec::new();
+    v.push(a);
+    v
+}
+
+pub fn flags(a: bool, b: bool) -> Vec<bool> {
+    let mut v = Vec::new();
+    v.push(b);
+    v.push(a);
+    v.push(b);
+    v
+}
+
 #[cfg(custom_drop)]
 impl Drop for Task {
     fn drop(&mut self) {
@@ -43,6 +57,11 @@ impl Drop for Task {
 
 #[cfg(native_oracle)]
 fn main() {
+    for a in [false, true] {
+        for b in [false, true] {
+            println!("[{a},{b},{:?},{:?}]", one_flag(a), flags(a, b));
+        }
+    }
     let values = [0, 1, 0x7fff_ffff, 0x8000_0000, u32::MAX];
     for a in values {
         for b in values {

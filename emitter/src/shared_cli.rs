@@ -348,6 +348,13 @@ fn compile(
     if standalone
         && route == Route::Extended
         && bindings.owned_collections
+        && let Some(results) = compilation::compile_string_results(input, manifest.as_bytes())?
+    {
+        return results.emit();
+    }
+    if standalone
+        && route == Route::Extended
+        && bindings.owned_collections
         && let Some(unit) = compilation::compile_string_arguments(input, manifest.as_bytes())?
     {
         return unit_output::emit(unit, HostTargets::default(), false).map_err(|e| e.to_string());
@@ -365,6 +372,14 @@ fn compile(
         && authority.is_none()
         && bindings.imports.is_empty()
         && compilation::payloads::uses_value_layout(&source, manifest.as_bytes())?;
+    if standalone
+        && plain_values
+        && bindings.owned_collections
+        && let Some(unit) =
+            compilation::payloads::option_results::compile(input, manifest.as_bytes())?
+    {
+        return unit.emit();
+    }
     if standalone
         && plain_values
         && bindings.owned_collections
@@ -471,14 +486,15 @@ fn compile(
     // These values cross the boundary only on return. Existing Oxc
     // converters allocate a fresh public object/array at each location.
     // This grants no ability to consume an input collection or alias.
+    let owned_boundary = packaged
+        && !hosted
+        && route == Route::Extended
+        && !live_options
+        && bindings.owned_collections
+        && !bindings.checked_add_only
+        && bindings.scalar_core_root.is_none();
     let owned_result = |ty| {
-        packaged
-            && !hosted
-            && route == Route::Extended
-            && !live_options
-            && bindings.owned_collections
-            && !bindings.checked_add_only
-            && bindings.scalar_core_root.is_none()
+        owned_boundary
             && matches!(
                 ty,
                 Type::String
@@ -495,6 +511,9 @@ fn compile(
                 && !(route == Route::Options && t == Type::Option(core_ir::OptionPayload::String))
         }) || !(scalar(ir.result)
             || owned_result(ir.result)
+            // Only top-level fresh Boolean returns. This grants no
+            // authority for vectors nested in an arbitrary record.
+            || (owned_boundary && ir.result == Type::Vector(core_ir::VectorElement::Bool))
             || ir.result == Type::Unit
             || (route == Route::Options
                 && matches!(
@@ -511,11 +530,34 @@ fn compile(
     if live_options && !unit.records().is_empty() {
         return Err("scalar Option boundary refuses aggregate layouts".into());
     }
+    // An owned return may contain a fresh standard scalar Option.
+    // Keep ordinary input, live Option and hosted profiles unchanged.
+    // Authenticate the raw Copy evidence for every selected source body.
+    let optional_field = |ty| {
+        matches!(
+            ty,
+            Type::Option(core_ir::OptionPayload::UInt(UInt::U32) | core_ir::OptionPayload::Bool)
+        )
+    };
+    let fields = standalone
+        && owned_boundary
+        && unit
+            .records()
+            .iter()
+            .flat_map(|r| &r.fields)
+            .any(|f| optional_field(f.ty));
+    if fields {
+        if unit.functions().len() != unit.exports().len() {
+            return Err("optional fields require closed public roots".into());
+        }
+        compilation::record_options::check(&source, manifest.as_bytes())?;
+    }
     if unit.records().iter().flat_map(|r| &r.fields).any(|f| {
         f.name == "__proto__"
             || !identifier(&f.name)
             || !(scalar(f.ty)
                 || owned_result(f.ty)
+                || (fields && optional_field(f.ty))
                 || (bindings.owned_collections && matches!(f.ty, Type::Record(_))))
     }) {
         return Err("unsupported shared record layout".into());

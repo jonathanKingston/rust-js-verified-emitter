@@ -102,6 +102,14 @@ pub(super) fn check_declaration(
 
 impl Intrinsics {
     pub(crate) fn validate_push_call(&self, call: &l::CallStatement) -> Result<bool> {
+        self.validate_push_operands(call, same_type)
+    }
+
+    pub(super) fn validate_push_operands(
+        &self,
+        call: &l::CallStatement,
+        agrees: fn(&l::Type, &l::Type) -> bool,
+    ) -> Result<bool> {
         let l::Function::Regular(function) = &call.call.func;
         let l::FunctionKind::Fun(id) = function.kind;
         let Some(declaration) = self.pushes.get(&id) else {
@@ -132,7 +140,7 @@ impl Intrinsics {
             || function.generics.get("types") != Some(&vec![element.clone(), allocator])
             || function.generics.get("trait_refs") != Some(&vec![allocator_witness])
             || function.generics.get("const_generics") != Some(&vec![])
-            || !same_type(value.ty.get(), expected_element.get())
+            || !agrees(value.ty.get(), expected_element.get())
             || call.call.safety != "Inherit"
             || !matches!(call.dest.ty.get(),l::Type::Adt(adt) if *adt == witness.unit)
         {

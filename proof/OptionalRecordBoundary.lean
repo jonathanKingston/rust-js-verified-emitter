@@ -65,4 +65,24 @@ theorem fresh_pair (next : Nat) (row : R) :
 #print axioms bound_field
 #print axioms typed_field
 #print axioms fresh_pair
+-- A record with a scalar Option has the opposite nesting order. Allocate
+-- the public record on both branches and a fresh field wrapper for Some.
+def output (next : Nat) (v : Option V) : Nat × Nat × Option (Nat × V) :=
+  match v with
+  | none => (next+1, next, none)
+  | some x => (next+2, next, some (next+1, x))
+
+theorem preserve_field (next : Nat) (v : Option V) :
+    (output next v).2.2.map Prod.snd = v := by cases v <;> rfl
+
+theorem fresh_output (next : Nat) (v w : Option V) :
+    (output next v).2.1 < (output (output next v).1 w).2.1 := by
+  cases v <;> cases w <;> simp [output]
+
+theorem false_is_present :
+    output 0 (some false) = (2, 0, some (1, false)) := by rfl
+
+#print axioms preserve_field
+#print axioms fresh_output
+#print axioms false_is_present
 end OptionalRecordBoundary

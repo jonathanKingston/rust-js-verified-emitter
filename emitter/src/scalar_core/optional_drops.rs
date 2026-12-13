@@ -107,6 +107,13 @@ impl Intrinsics {
         })
     }
 
+    /// Identity of the generated generic Result destructor only. The
+    /// caller still has to validate its instantiated payloads and cleanup.
+    pub(crate) fn result_destructor(&self) -> Result<l::Id> {
+        self.result_glue
+            .ok_or_else(|| "missing generated Result destructor".into())
+    }
+
     #[allow(dead_code)] // Used by shared-unit drop discovery.
     pub(super) fn has_product_metadata(&self, id: l::Id) -> bool {
         self.products.contains_key(&id)
@@ -1018,11 +1025,7 @@ impl<'scope, 'source> Witness<'scope, 'source> {
             .records
             .result_drop_source
             .ok_or("unwitnessed Result source")?;
-        let glue = self
-            .records
-            .option_drops
-            .result_glue
-            .ok_or("missing generated Result destructor")?;
+        let glue = self.records.option_drops.result_destructor()?;
         let payloads = self
             .records
             .result_payloads(result)?

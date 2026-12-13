@@ -18,6 +18,7 @@ type Result<T> = std::result::Result<T, LoweringError>;
 const REFUSE: LoweringError = LoweringError::UnsupportedSignature;
 
 struct Codecs<'a> {
+    products: bool,
     unit: &'a CompilationUnit,
     sums: &'a BTreeMap<RecordId, Sum>,
     inputs: Vec<Symbol>,
@@ -67,6 +68,14 @@ impl Codecs<'_> {
                 ),
                 Expr::binary(Binary::LessEqual, x.clone(), Expr::number(u32::MAX.into())?),
             ))),
+            Type::I32 if self.products && top => body.push(Stmt::check_i32(v)),
+            Type::F64 if self.products && top => body.push(Stmt::check_f64(v)),
+            Type::I32 if self.products => {
+                body.push(check(js_tooling::SchemaType::I32.predicate(v)))
+            }
+            Type::F64 if self.products => {
+                body.push(check(js_tooling::SchemaType::F64.predicate(v)))
+            }
             Type::Bool if top => body.push(Stmt::check_bool(v)),
             // A malformed field invalidates its enclosing payload. Check
             // the captured local, never the getter again.
@@ -150,6 +159,7 @@ impl Codecs<'_> {
         match ty {
             Type::Record(id) => Ok(Expr::call(Expr::local(&self.outputs[id.0]), vec![value])),
             Type::UInt(UInt::U32) | Type::Bool => Ok(value),
+            Type::I32 | Type::F64 if self.products => Ok(value),
             _ => Err(REFUSE),
         }
     }
@@ -186,6 +196,11 @@ impl Codecs<'_> {
                     // Some(()) is a present slot. Keep the own key even
                     // though its value is JavaScript undefined.
                     (Sum::Result, Type::Option(OptionPayload::Unit)) => {
+                        Expr::object(vec![(f.name.clone(), value)])?
+                    }
+                    (Sum::Result, Type::Option(OptionPayload::String))
+                        if self.unit.boundary() == core_ir::Boundary::CheckedRustStrings =>
+                    {
                         Expr::object(vec![(f.name.clone(), value)])?
                     }
                     (Sum::Result, Type::Option(payload)) => {
@@ -266,6 +281,7 @@ pub(super) fn section(
             .collect::<std::result::Result<Vec<_>, _>>()
     };
     let codecs = Codecs {
+        products,
         unit,
         sums,
         inputs: symbols(unit.records().len(), "decode")?,

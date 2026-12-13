@@ -155,6 +155,16 @@ impl ClosedModule {
         })
     }
 
+    pub fn with_text_results(
+        self,
+        entries: &[core_ir::result_packing::TextEntry],
+    ) -> Result<Self, LoweringError> {
+        let first = entries.first().ok_or(LoweringError::UnsupportedSignature)?;
+        self.append(first.core().profile(), |m| {
+            payloads::result_inputs::text_section(m, entries)
+        })
+    }
+
     pub fn with_record_options(
         self,
         checked: &core_ir::record_options::Checked<'_>,

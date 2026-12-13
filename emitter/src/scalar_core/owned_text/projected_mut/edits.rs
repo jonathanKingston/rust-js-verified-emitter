@@ -9,6 +9,7 @@ pub(crate) mod begin;
 pub(crate) mod finish;
 pub(crate) mod keyboard;
 pub(crate) mod model_title;
+pub(crate) mod replacement;
 
 const SOURCE: &str = "editing requires its original closed call, branch and store schedule";
 const CLEANUP: &str = "editing requires its original scope and unwind order";
