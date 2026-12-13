@@ -1050,6 +1050,7 @@ time (
             "$1/scanner-unit-llbc.mjs" "$1/dist/scanner.mjs" "$1/checked-scanner"
         if [[ -n ${LLBC_RETIREMENT_INPUTS:-} ]]; then
             cp "$1/scanner-unit-llbc.mjs" "$1/scanner-unit-llbc.d.mts" "$LLBC_RETIREMENT_INPUTS/"
+            check bash "$2/tools/cli_equivalence/historical_scanner.sh" "$1" "$LLBC_RETIREMENT_INPUTS/historical-scanner"
         fi
         # One JavaScript specification for every validator, checked against Node
         # on random programs and on the shipped counter and scanner modules.

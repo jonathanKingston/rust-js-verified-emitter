@@ -679,3 +679,15 @@ exception prefixes and strict TypeScript alongside native Rust. The
 over the element type and checks that false is preserved, numbers are
 rejected and failed observations retain effects. It assumes the host
 operations and leaves source and JavaScript correspondence open.
+
+### Historical scanner control
+
+The retirement gate [replays the original scanner validator](historical_scanner.sh)
+from the same pinned Git tree used to build the production reference.
+It checks the staged scanner bytes, compares a freshly generated
+certificate with the frozen one, kernel-checks it, and repeats the
+historical mutations and forgery with the current process-failure
+classifier. The proof stays in a private evidence directory. The
+current JsCore scanner certificate and its sidecar checks still run
+and remain the published artifacts. The two compact package certificates
+are separate checks of their own exact bytes.
