@@ -143,11 +143,16 @@ fn parse_borrowed_text(text: &str) -> Result<Value, Box<dyn std::error::Error>> 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args().skip(1).peekable();
     let trap_kind = args.next_if(|arg| arg == "--trap-kind").is_some();
-    let fresh = args.next_if(|arg| arg == "--fresh-vectors").is_some();
+    let mode = args.next_if(|arg| matches!(arg.as_str(), "--fresh-vectors" | "--text-values"));
     let [frontend, input, manifest]: [String; 3] = args.collect::<Vec<_>>().try_into().map_err(
-        |_| "usage: scalar-unit-check [--trap-kind] [--fresh-vectors] FRONTEND INPUT MANIFEST",
+        |_| "usage: scalar-unit-check [--trap-kind] [--fresh-vectors|--text-values] FRONTEND INPUT MANIFEST",
     )?;
-    let unit = if fresh {
+    let unit = if mode.as_deref() == Some("--text-values") {
+        if frontend != "aeneas" {
+            return Err("text values require Aeneas".into());
+        }
+        llbc_emit_js::compilation::compile_text_values(&fs::read(input)?, &fs::read(manifest)?)?
+    } else if mode.is_some() {
         if frontend != "aeneas" {
             return Err("fresh vectors require Aeneas".into());
         }

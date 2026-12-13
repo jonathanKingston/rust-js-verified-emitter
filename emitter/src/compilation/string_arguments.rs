@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 mod choice;
+pub(crate) use choice::project as project_choice;
 mod fresh_vector;
 pub(super) use fresh_vector::producer as produce_text_vector;
 mod optional;
