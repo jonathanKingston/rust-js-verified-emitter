@@ -30,21 +30,19 @@ download() {
     printf '%s  %s\n' "$digest" "$destination" | sha256sum --check --strict
 }
 
-if (( ! quick )); then
-download \
-    https://github.com/AeneasVerif/aeneas/releases/download/nightly-2026.12.06-7d2dc39/aeneas-linux-x86_64.tar.gz \
-    c9f6cd72aa7c83dee711df34cea76002f34b03729bc60b7f74166725226c6225 \
-    "$root/downloads/aeneas.tar.gz"
-fi
 download \
     https://github.com/leanprover/elan/releases/download/v4.5.0/elan-x86_64-unknown-linux-gnu.tar.gz \
     797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4 \
     "$root/downloads/elan.tar.gz"
 if (( ! quick )); then
-download \
-    https://storage.googleapis.com/chrome-for-testing-public/131.0.6778.85/linux64/chrome-headless-shell-linux64.zip \
-    a39e418d96afbc982cfd36432c775b9cbc2ae9a34703db6b0310326cb366057c \
-    "$root/downloads/chrome.zip"
+    download \
+        https://github.com/AeneasVerif/aeneas/releases/download/nightly-2026.12.06-7d2dc39/aeneas-linux-x86_64.tar.gz \
+        c9f6cd72aa7c83dee711df34cea76002f34b03729bc60b7f74166725226c6225 \
+        "$root/downloads/aeneas.tar.gz"
+    download \
+        https://storage.googleapis.com/chrome-for-testing-public/131.0.6778.85/linux64/chrome-headless-shell-linux64.zip \
+        a39e418d96afbc982cfd36432c775b9cbc2ae9a34703db6b0310326cb366057c \
+        "$root/downloads/chrome.zip"
     tar -xzf "$root/downloads/aeneas.tar.gz" -C "$root/aeneas-bundle"
     unzip -oq "$root/downloads/chrome.zip" -d "$root/chrome"
 fi
