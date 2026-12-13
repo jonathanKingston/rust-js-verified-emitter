@@ -20,7 +20,7 @@ node tools/cli_equivalence/check.mjs "$work" "$work/build" "$work/build/package"
 bash tools/cli_equivalence/callbacks/run.sh "$bundle" "$target" "$work/callbacks" "$work" "$work/build"
 node tools/cli_equivalence/callbacks/join.mjs "$work/equivalence" "$work/callbacks/audit"
 bash tools/cli_equivalence/scalar_options/run.sh "$bundle" "$target" "$work" "$work/build" "$work/scalar-options"
-bash tools/cli_equivalence/record_options/run.sh "$bundle" "$work" "$work/build" "$work/record-options"
+bash tools/cli_equivalence/aggregate.sh record_options "$bundle" "$work" "$work/build" "$work/record-options"
 bash tools/cli_equivalence/owned_outputs/run.sh "$bundle" "$work" "$work/build" "$work/owned-outputs"
 node tools/cli_equivalence/plain_values.mjs "$bundle" "$work" "$work/build" "$work/plain-values"
 bash tools/cli_equivalence/indexed/run.sh "$bundle" "$work" "$work/build" "$work/indexed"
@@ -55,7 +55,15 @@ for width in host wasm32; do
         | tee "$work/unit-results/$width-core.log"
     grep -Fx "test $result_case ... ok" "$work/unit-results/$width-core.log"
 done
-bash tools/cli_equivalence/record_vectors/run.sh "$bundle" "$work" "$work/build" "$work/record-vectors"
+bash tools/cli_equivalence/aggregate.sh nested_vectors "$bundle" "$work" "$work/build" "$work/nested-vectors"
+vector_case=compilation::word_vectors::tests::nested_receiver
+for width in host wasm32; do
+    LLBC_NESTED_VECTORS="$work/nested-vectors/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$vector_case" -- --exact --ignored \
+        | tee "$work/nested-vectors/$width-core.log"
+    grep -Fx "test $vector_case ... ok" "$work/nested-vectors/$width-core.log"
+done
+bash tools/cli_equivalence/aggregate.sh record_vectors "$bundle" "$work" "$work/build" "$work/record-vectors"
 vector_case=compilation::word_vectors::tests::checked_row_effects
 for width in host wasm32; do
     LLBC_RECORD_VECTORS="$work/record-vectors/$width.llbc" cargo test --offline --locked \

@@ -63,6 +63,7 @@ fn observation(
     m: &mut ModuleBuilder,
     receiver: &Symbol,
     lengths: &ArrayLength,
+    selected: Option<&Symbol>,
     kind: Effect,
     root: &Entry,
     name: &Symbol,
@@ -72,7 +73,16 @@ fn observation(
     let mut body = vec![];
     match kind {
         Effect::Length => body.push(Stmt::return_(lengths.read(receiver))),
+        Effect::SelectLength => {
+            let slot = selected.ok_or(LoweringError::UnsupportedSignature)?;
+            let index = m.numeric_index("outer")?;
+            body.push(Stmt::checked_index(&index, Expr::local(&arg), u32::MAX));
+            body.push(Stmt::assign(slot, Expr::indexed_read(receiver, &index)));
+            body.push(Stmt::return_(lengths.read(slot)));
+            params.push(arg);
+        }
         Effect::Read | Effect::Remove => {
+            let receiver = selected.unwrap_or(receiver);
             // Core has compared the widened index to the full live length.
             // Only normalize the index here. Do not read length a second time.
             let index = m.numeric_index("index")?;
@@ -146,7 +156,16 @@ pub fn lower(roots: &[Entry]) -> Result<GeneratedModule, LoweringError> {
         if unit.profile() != profile
             || matches!(
                 root.action(),
-                Action::Read(u32::MAX) | Action::Remove(u32::MAX)
+                Action::Read(u32::MAX)
+                    | Action::Remove(u32::MAX)
+                    | Action::Nested {
+                        outer: u32::MAX,
+                        ..
+                    }
+                    | Action::Nested {
+                        inner: u32::MAX,
+                        ..
+                    }
             )
         {
             return Err(LoweringError::UnsupportedSignature);
@@ -155,7 +174,13 @@ pub fn lower(roots: &[Entry]) -> Result<GeneratedModule, LoweringError> {
         let receiver = m.symbol("receiver")?;
         let mut params = vec![receiver.clone()];
         let mut args = vec![];
-        let valid = if let Some(row) = root.row() {
+        let nested = matches!(root.action(), Action::Nested { .. });
+        let valid = if nested {
+            let (outer, guard) =
+                SchemaType::vector_with_length(&mut m, &lists[&root.element()], &lengths)?;
+            decls.push(guard);
+            outer.predicate(&receiver)
+        } else if let Some(row) = root.row() {
             record_guard(&mut m, &mut decls, &lengths, row)?.predicate(&receiver)
         } else {
             lists[&root.element()].predicate(&receiver)
@@ -176,6 +201,15 @@ pub fn lower(roots: &[Entry]) -> Result<GeneratedModule, LoweringError> {
             args.push(Expr::local(&value));
             params.push(value);
         }
+        // Keep the capture local to this invocation, including during
+        // reentrant calls from getters at either level.
+        let selected = if nested {
+            let slot = m.symbol("selected")?;
+            body.push(Stmt::mutable(&slot, Expr::unit()));
+            Some(slot)
+        } else {
+            None
+        };
         let mut targets = host_imports::Targets {
             entries: BTreeMap::new(),
             wire: false,
@@ -184,7 +218,15 @@ pub fn lower(roots: &[Entry]) -> Result<GeneratedModule, LoweringError> {
         };
         for (i, &effect) in root.effects().iter().enumerate() {
             let op = m.symbol("observe")?;
-            body.push(observation(&mut m, &receiver, &lengths, effect, root, &op)?);
+            body.push(observation(
+                &mut m,
+                &receiver,
+                &lengths,
+                selected.as_ref(),
+                effect,
+                root,
+                &op,
+            )?);
             targets
                 .entries
                 .insert(i, host_imports::Target::WordVector(op, effect));

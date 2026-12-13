@@ -799,3 +799,21 @@ including failure after an append takes effect. The [Lean model](../../proof/Liv
 covers read order, failure state and construction from typed fields.
 The LLBC matcher, Oxc printing and JavaScript host bridge are tested
 separately and remain outside the model.
+
+### Nested vector indexing
+
+For a two-level owned vector of u32 or bool, the standalone and reviewed
+commands accept two consecutive literal indices under the same opt-in
+collection policy. Charon must supply both standard Index witnesses,
+the exact shared reborrow, a primitive Copy, and matching outer cleanup
+on success and both unwind paths. The scalar Core kernel reads the
+outer length after validation. Only a successful bounds check authorizes
+capturing one inner receiver and reading its length. The second check
+then guards the scalar read on that same receiver. The capture is local
+to each invocation, so a getter can call back into the same function.
+
+The [model](../../proof/NestedVectorRead.lean) relates this effect order
+to two checked indices. The [comparison](nested_vectors/check.mjs) covers
+shrinking lengths, reentry, throwing getters, malformed witnesses and
+the stricter check on untyped late elements. General nested vector
+storage, mutation and dynamic indices are outside this rule.

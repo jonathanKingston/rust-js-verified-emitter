@@ -162,6 +162,7 @@ jobs:
             target/retirement-*/cli/unit-results/report.json
             target/retirement-*/cli/word-vectors/report.json
             target/retirement-*/cli/record-vectors/report.json
+            target/retirement-*/cli/nested-vectors/report.json
             target/retirement-*/cli/vector-index/report.json
             target/retirement-*/cli/bool-vectors/report.json
             target/retirement-*/cli/word-removal/report.json

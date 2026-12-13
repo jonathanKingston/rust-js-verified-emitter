@@ -1,5 +1,6 @@
 //! Source authority for one live scalar vector receiver. Reuse the ordinary
 //! Index, push, Copy and drop witnesses before assigning a Core role.
+mod nested;
 mod rows;
 use super::{Intrinsics, Result, external_remove::canonical_unit, l, vector};
 use crate::scalar_core::{dispatch_prefix::nominals, readonly_host_leaf};
@@ -91,6 +92,13 @@ fn check_layout(
         return Err(ROOT.into());
     }
     Ok(())
+}
+
+struct IndexSite<'a> {
+    element: &'a Value,
+    region: usize,
+    cleanup: Option<usize>,
+    dynamic: bool,
 }
 
 struct Frame<'a> {
@@ -319,16 +327,34 @@ impl Frame<'_> {
         receiver: Value,
         item: Value,
     ) -> Result<Action> {
+        self.index_site(
+            invoke,
+            IndexSite {
+                element: &self.element,
+                region: if by_ref { 8 } else { 7 },
+                cleanup: (!by_ref).then_some(8),
+                dynamic,
+            },
+            receiver,
+            item,
+        )
+    }
+
+    fn index_site(
+        &self,
+        invoke: &Value,
+        site: IndexSite<'_>,
+        receiver: Value,
+        item: Value,
+    ) -> Result<Action> {
         let call = &invoke["Call"];
         let f = &call["call"]["func"]["Regular"];
         let id = f["kind"]["Fun"]
             .as_u64()
             .and_then(|id| usize::try_from(id).ok())
             .ok_or(CALL)?;
-        let func = self
-            .intrinsics
-            .word_index(id, &self.element, if by_ref { 8 } else { 7 })?;
-        let (index, action) = if dynamic {
+        let func = self.intrinsics.word_index(id, site.element, site.region)?;
+        let (index, action) = if site.dynamic {
             (json!({"Move":slot(5,&size())}), Action::ReadArgument)
         } else {
             let (index, literal) = literal_index(call)?;
@@ -339,7 +365,7 @@ impl Frame<'_> {
         {
             return Err(CALL.into());
         }
-        self.on_failure(call, (!by_ref).then_some(8))?;
+        self.on_failure(call, site.cleanup)?;
         Ok(action)
     }
     fn push(&self, s: &[&Value], by_ref: bool, unit: &Value, copy: &Value) -> Result<Action> {

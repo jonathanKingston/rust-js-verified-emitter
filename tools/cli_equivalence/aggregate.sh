@@ -1,18 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 4 ]]; then
-    echo 'usage: bash run.sh BUNDLE CLI_ROOT PROFILES NEW_OUTPUT' >&2
+if [[ $# != 5 ]]; then
+    echo 'usage: bash aggregate.sh CASE BUNDLE CLI_ROOT PROFILES NEW_OUTPUT' >&2
     exit 2
 fi
+case "$1" in
+    record_options|record_vectors|nested_vectors) here="tools/cli_equivalence/$1" ;;
+    *) echo "unknown aggregate test" >&2; exit 2 ;;
+esac
+shift
 bundle=$(cd "$1" && pwd)
 work=$(cd "$2" && pwd)
 build=$(cd "$3" && pwd)
 mkdir "$4"
 out=$(cd "$4" && pwd)
-cd "$(dirname "$0")/../../.."
+cd "$(dirname "$0")/../.."
 RUSTUP_TOOLCHAIN=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
 export RUSTUP_TOOLCHAIN
-here=tools/cli_equivalence/record_vectors
 rustc --print cfg | grep -x 'target_pointer_width="64"'
 extract() {
     local name=$1

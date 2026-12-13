@@ -25,7 +25,9 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Unit>, String> {
             && d.item_meta.name.last().and_then(l::PathPart::ident) == Some(name)
     };
     if !t.fun_decls.iter().flatten().any(|d| {
-        (types.word_element(d).is_some() || types.row_candidate(&source, d))
+        (types.word_element(d).is_some()
+            || types.nested_element(d).is_some()
+            || types.row_candidate(&source, d))
             && manifest.roots.iter().any(|r| matches(d, r))
     }) {
         return Ok(None);
@@ -65,6 +67,12 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Unit>, String> {
         }
         actions.push(if let Some(element) = intrinsics.word_element(d) {
             (element, intrinsics.word_action(&source, d, element)?, None)
+        } else if let Some(element) = intrinsics.nested_element(d) {
+            (
+                element,
+                intrinsics.nested_action(&source, d, element)?,
+                None,
+            )
         } else {
             let (element, action, row) = intrinsics.row_action(&source, d)?;
             (element, action, Some(row))
@@ -125,6 +133,7 @@ impl Unit {
             }
             let sig = match entry.action() {
                 Action::Read(_) | Action::Remove(_) => format!("(v: Array<{ty}>): {ty}"),
+                Action::Nested { .. } => format!("(v: Array<Array<{ty}>>): {ty}"),
                 Action::ReturnOwned => format!("(v: Array<{ty}>): Array<{ty}>"),
                 Action::ReadArgument => format!("(v: Array<{ty}>, i: number): {ty}"),
                 Action::PushOwned => format!("(v: Array<{ty}>, x: {ty}): Array<{ty}>"),
@@ -197,6 +206,89 @@ mod tests {
             } else {
                 out
             })
+        }
+    }
+    #[test]
+    #[ignore = "requires the pinned nested vector extraction"]
+    fn nested_receiver() {
+        let input = std::fs::read(std::env::var_os("LLBC_NESTED_VECTORS").unwrap()).unwrap();
+        let manifest=br#"{"roots":["nested","inner","flag"],"exports":[{"name":"nested","function":0},{"name":"inner","function":1},{"name":"flag","function":2}],"boundary":"checked_rust_scalars"}"#;
+        let roots = compile(&input, manifest).unwrap().unwrap();
+        assert_eq!(roots.emit().unwrap(), roots.emit().unwrap());
+        for (entry, (outer, inner)) in roots.0.iter().zip([(0, 0), (1, 2), (0, 1)]) {
+            assert_eq!(entry.action(), Action::Nested { outer, inner });
+        }
+        struct Rows {
+            lengths: [u64; 2],
+            steps: Vec<String>,
+            stop: usize,
+            boolean: bool,
+        }
+        impl Host for Rows {
+            fn call(&mut self, cap: &HostCapability, args: &[Value]) -> Result<Value, HostFailure> {
+                let v = match cap.name.as_str() {
+                    "word_vec_length" => {
+                        assert!(args.is_empty());
+                        size(self.lengths[0])
+                    }
+                    "word_vec_select_length" => {
+                        assert_eq!(args, [size(if self.boolean { 0 } else { 1 })]);
+                        size(self.lengths[1])
+                    }
+                    "word_vec_element" => {
+                        assert_eq!(args, [size(if self.boolean { 1 } else { 2 })]);
+                        if self.boolean {
+                            Value::Bool(false)
+                        } else {
+                            word(52)
+                        }
+                    }
+                    _ => panic!("unknown nested operation"),
+                };
+                self.steps.push(cap.name.clone());
+                if self.steps.len() == self.stop {
+                    return Err(HostFailure {
+                        message: "exception".into(),
+                    });
+                }
+                Ok(v)
+            }
+        }
+        let mut host = Rows {
+            lengths: [2, 3],
+            steps: vec![],
+            stop: 0,
+            boolean: false,
+        };
+        let run = |live: &mut Rows| {
+            let u = roots.0[if live.boolean { 2 } else { 1 }].core();
+            live.steps.clear();
+            u.execute_with_host(FunctionId(0), &[], 128, &mut u.record_storage(), live)
+        };
+        let names = [
+            "word_vec_length",
+            "word_vec_select_length",
+            "word_vec_element",
+        ];
+        assert_eq!(run(&mut host), Ok(word(52)));
+        assert_eq!(host.steps, names);
+        for (lengths, n) in [([1, 3], 1), ([2, 2], 2)] {
+            host.lengths = lengths;
+            assert_eq!(
+                run(&mut host),
+                Err(ExecutionError::Trap(Trap::IndexOutOfBounds))
+            );
+            assert_eq!(host.steps, names[..n]);
+        }
+        host.boolean = true;
+        host.lengths = [1, 2];
+        assert_eq!(run(&mut host), Ok(Value::Bool(false)));
+        for n in 1..=3 {
+            host.stop = n;
+            assert!(
+                matches!(run(&mut host),Err(ExecutionError::HostFailure{error,..}) if error.message=="exception")
+            );
+            assert_eq!(host.steps, names[..n]);
         }
     }
     #[test]
