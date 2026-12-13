@@ -148,8 +148,9 @@ assumes the state actions agree with their implementations.
 a whole-module command with owned collections enabled. The oracle accepts
 40 of the 46. At `913f8875`, the reviewed package matched nine of the 40.
 The numeric-vector extension adds three matches for signed/floating reads
-and signed push. The [current exceptions](exceptions.json) retain every
-other diagnostic. Both sides reject five. A byte cast emits only in the
+and signed push. Temporary fixed arrays add one more, bringing this set to
+13 of 40. The [current exceptions](exceptions.json) retain every other
+diagnostic. Both sides reject five. A byte cast emits only in the
 shared package. The other cohorts and reference hashes stay unchanged.
 
 | Open reference-positive cases | Smallest remaining examples |
@@ -158,7 +159,6 @@ shared package. The other cohorts and reference hashes stay unchanged.
 | Eight sum and aggregate cases | Return a record containing an Option, change Option to Result, use a String or vector in an Option, or accept or return a Result with signed, record, string or changed arm types. |
 | Eight vector cases | Read twice, evaluate an index expression, append twice, push then remove, build fresh Boolean/text vectors, read a vector field or remove a record. |
 | Five text cases | Trim before copying or testing emptiness, choose between two borrowed strings, replace an owned field, or forward a slice to a private helper. |
-| One array case | Index a temporary fixed array made from two arguments. |
 
 [The property replay](observations.mjs) adds proxy traces to the four
 earlier sets and compares each failing prefix with the original caller's
@@ -176,3 +176,21 @@ It keeps the exact refusal checks for both compilers in [check.mjs](check.mjs).
 
 The examples are witnesses for individual gaps. Their count is not a
 measure of all the programs the original compiler accepts.
+
+## Temporary array constructors
+
+The [new source fixture](../../llbc_temp_arrays.rs) and its
+[replay](../../verify_llbc_local_arrays.mjs) cover indexing an inline array
+built from u32 arguments, repeated values, constants and checked expressions.
+The compiler keeps the constructor inputs, index calculation and read in
+source order. It permits a temporary with a mutable Charon slot only when
+the array is initialized once, has one checked shared read in the same
+block, cannot escape and ends storage. Named bindings and literal-only
+lookups retain their existing checks.
+
+The [model](../../../proof/LlbcFixedArray.lean) assumes the scalar
+outcomes, proves that the first element failure wins and checks successful
+construction followed by the index. It does not prove the implementation
+of storage accounting. Both widths compare native Rust, production, Core
+and Oxc. The Core comparison distinguishes overflow, underflow and bounds
+failures even when the public exceptions match.

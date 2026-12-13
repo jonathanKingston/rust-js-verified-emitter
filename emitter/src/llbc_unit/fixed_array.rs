@@ -80,9 +80,24 @@ pub(super) fn check(
         return Err(SHAPE.into());
     }
     let locals = body["locals"]["locals"].as_array().ok_or(SHAPE)?;
-    if locals
+    // An inline constructor with dynamic elements has no named binding.
+    // Route it through the scalar evaluator so arithmetic still happens
+    // before the index. The array plan authenticates every moved operand.
+    let dynamic = body["body"]["statements"]
+        .as_array()
+        .ok_or(SCHEDULE)?
         .iter()
-        .any(|v| v["mutable"] == false && v["ty"]["Untagged"]["Array"].is_array())
+        .any(|row| {
+            let value = &row["kind"]["Assign"][1]["Aggregate"];
+            value[0]["Array"].is_array()
+                && value[1]
+                    .as_array()
+                    .is_some_and(|ops| ops.iter().any(|op| op.get("Move").is_some()))
+        });
+    if dynamic
+        || locals
+            .iter()
+            .any(|v| v["mutable"] == false && v["ty"]["Untagged"]["Array"].is_array())
     {
         if inputs.iter().enumerate().any(|(i, t)| {
             (*t != word && *t != json!({"Untagged":{"Scalar":"Bool"}}))

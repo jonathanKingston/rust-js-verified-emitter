@@ -77,6 +77,50 @@ theorem two_reads (xs ys : List α) (i j modulus : Nat)
   unfold evaluate
   simp only [lookup_agrees _ _ _ wi width, lookup_agrees _ _ _ wj width]
 
+/- Element calculations occur in source order, before the index. Each
+   .ok value is private and no later operation can alter the array. -/
+def construct (items : List CoreScalar.Outcome) : Except CoreScalar.Trap (List Nat) :=
+  match items with
+  | [] => .ok []
+  | .error cause :: _ => .error cause
+  | .ok x :: rest => construct rest >>= fun ys => .ok (x :: ys)
+
+def temporary (items : List CoreScalar.Outcome) (compute : CoreScalar.Outcome)
+    (read : List Nat → Nat → Except Error Nat) (later : Nat → Except Failure β) :
+    Except Failure β :=
+  match construct items with
+  | .error cause => .error (.arithmetic cause)
+  | .ok values => evaluate compute (read values) later
+
+theorem temporary_agrees (items : List CoreScalar.Outcome) (compute : CoreScalar.Outcome)
+    (modulus : Nat) (width : 4294967296 ≤ modulus)
+    (word : ∀ i, compute = .ok i → i < 4294967296)
+    (later : Nat → Except Failure β) :
+    temporary items compute (fun xs => lookup xs modulus) later =
+      temporary items compute get later := by
+  unfold temporary
+  cases construct items with
+  | error _ => rfl
+  | ok xs => exact composed_read xs modulus compute later width word
+
+theorem first_element_failure (prior : List Nat) (cause : CoreScalar.Trap)
+    (rest : List CoreScalar.Outcome) (compute : CoreScalar.Outcome)
+    (read : List Nat → Nat → Except Error Nat) (later : Nat → Except Failure β) :
+    temporary (prior.map Except.ok ++ .error cause :: rest) compute read later =
+      .error (.arithmetic cause) := by
+  have fail : construct (prior.map Except.ok ++ .error cause :: rest) = .error cause := by
+    induction prior with
+    | nil => rfl
+    | cons x xs ih =>
+      change (construct (xs.map Except.ok ++ .error cause :: rest) >>= (fun ys => Except.ok (x :: ys))) = _
+      rw [ih]
+      rfl
+  unfold temporary
+  rw [fail]
+
+#print axioms temporary_agrees
+#print axioms first_element_failure
+
 #print axioms composed_read
 #print axioms offset_overflow_first
 #print axioms two_reads

@@ -155,7 +155,6 @@
   "features/text_mut/owned": [null, "ordered removal requires the original straight-line loans and calls"],
   "features/widthbyte/owned": ["byte: unsupported rvalue: UnaryOp", null],
   "features/boolword/owned": ["check: unsupported rvalue: UnaryOp", "unsigned cast requires an unsigned source"],
-  "features/arraylit/owned": [null, "fixed array lookup requires a closed safe u32 leaf"],
   "features/wordguard/owned": ["incr: only exhaustive Option matches are supported", "optional record switch requires two explicit tags"],
   "features/singleimport/owned": [null, "expected a scoped shared str argument and its original call"]
 }
