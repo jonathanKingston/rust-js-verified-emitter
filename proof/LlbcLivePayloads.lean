@@ -207,4 +207,34 @@ theorem fresh_after_scalars (receiver scalars : Step σ ε Unit)
 #print axioms throwing_child
 #print axioms circle
 #print axioms cross_argument
+-- The signed guard evaluates integer, lower bound, upper bound and
+-- negative zero independently. The body reads the field once more.
+def signedGuard (read : Step σ ε α) (error : ε) (a b c d : α → Bool) (next : Step σ ε β) :=
+  triple read error a b c (guard read error d next)
+
+theorem signed_fresh (read : Step σ ε α) (error : ε) (a b c d : α → Bool)
+    (s t u v w z : σ) (i j k l result : α)
+    (r1 : read s = (.ok i,t)) (h1 : a i = true)
+    (r2 : read t = (.ok j,u)) (h2 : b j = true)
+    (r3 : read u = (.ok k,v)) (h3 : c k = true)
+    (r4 : read v = (.ok l,w)) (h4 : d l = true)
+    (r5 : read w = (.ok result,z)) :
+    signedGuard read error a b c d read s = (.ok result,z) := by
+  simp [signedGuard, triple, guard, bindStep, r1, r2, r3, r4, r5, h1, h2, h3, h4]
+
+theorem signed_stops (read : Step σ ε α) (error : ε) (a b c d : α → Bool)
+    (s t u v w : σ) (i j k : α) (token : ε) (next : Step σ ε β)
+    (r1 : read s = (.ok i,t)) (h1 : a i = true)
+    (r2 : read t = (.ok j,u)) (h2 : b j = true)
+    (r3 : read u = (.ok k,v)) (h3 : c k = true)
+    (r4 : read v = (.error token,w)) :
+    signedGuard read error a b c d next s = (.error token,w) := by
+  simp [signedGuard, triple, guard, bindStep, r1, r2, r3, r4, h1, h2, h3]
+
+theorem signed_count :
+    signedGuard nextRadius () valid valid valid valid nextRadius 0 = (.ok 5, 5) := by rfl
+
+#print axioms signed_count
+#print axioms signed_fresh
+#print axioms signed_stops
 end LlbcLivePayloads

@@ -104,6 +104,15 @@ theorem fresh_observations (limit : Nat) (items : List α) (step : β → α →
   rw [fresh_return limit items fits]
   exact walk_suffix items items 0 step acc (by simp)
 
+-- For an already checked parameter map, capture by slot commutes with
+-- the ordered push sequence. Repeated occurrences use the same snapshot.
+theorem fresh_parameters (limit : Nat) (arg : Fin n → α) (slots : List (Fin n))
+    (fits : slots.length ≤ limit) (i : Nat) :
+    ((sequence limit [] (slots.map arg)).bind fun rows => rows[i]?) =
+      slots[i]?.map arg := by
+  rw [fresh_return limit _ (by simpa using fits)]
+  simp
+
 end CoreVectorAppend
 
 #print axioms CoreVectorAppend.success_keeps_prefix_and_appends
@@ -114,5 +123,6 @@ end CoreVectorAppend
 #print axioms CoreVectorAppend.capacity_mode_keeps_distinct_failure
 #print axioms CoreVectorAppend.sequence_in_order
 #print axioms CoreVectorAppend.fresh_return
+#print axioms CoreVectorAppend.fresh_parameters
 #print axioms CoreVectorAppend.walk_suffix
 #print axioms CoreVectorAppend.fresh_observations

@@ -14,7 +14,7 @@ is selected to complete a failed shared compilation.
 and [check.mjs](check.mjs). The latter accepts the pinned bundle directory,
 CLI work directory, build directory, joined comparison, reviewed comparison
 and a nonexistent output directory, in that order. It uses Node, pinned Charon
-and rustc. It regenerates all 222 Rust inputs in four separate sets. For existing
+and rustc. It regenerates 222 Rust inputs in the first four sets and 46 in a separate feature check. For existing
 fixtures `original` is the SHA-256 of the corresponding reference tools source.
 The other rows contain the Rust. The output directory retains fresh LLBC, exact
 config, paired outputs or refusal diagnostics and SHA-256s. Each cohort has an
@@ -141,3 +141,71 @@ assumes the state actions agree with their implementations.
   [binding and late-read restrictions](../README.md) before evaluating a
   switch. Generated examples cannot decide arbitrary getter behavior,
   complete admission parity, proof coverage or production performance.
+
+## Additional feature checks
+
+[features.jsonl](features.jsonl) is a separate fixed set. Each file gets
+a whole-module command with owned collections enabled. The oracle accepts
+40 of the 46. At `913f8875`, the reviewed package matched nine of the 40.
+The numeric-vector extension adds three matches for signed/floating reads
+and signed push. Temporary arrays, fresh Boolean vectors, ordered
+pushes, checked offset reads, push followed by removal and paired reads
+add six more. Copying a trimmed string and testing a trimmed string for
+emptiness bring this set to 20 of 40. A call to a private string predicate
+and choosing between two borrowed inputs add two more, for 22 of 40. Live numeric
+record reads and a mixed signed and floating expression bring the total to
+24 of 40. Live signed and floating writes bring it to 26 of 40. Copying and
+resetting a field with two mutable receivers adds one more, for 27 of 40. A write
+through a nested product brings this to 28 of 40. Replacing a String field
+from a borrowed string brings it to 29 of 40. A signed Result input brings
+this to 30 of 40. A live match returning another Result brings it to 31 of 40. The checked scalar Option
+to Result path brings it to 32 of 40. A conditional String move into an
+Option brings it to 33 of 40. A returned record containing a scalar
+Option brings it to 34 of 40. Removing a record from a mutable vector
+brings it to 35 of 40. Reading a vector through a shared record borrow
+brings it to 36 of 40. A match on an optional word vector with an indexed
+present arm brings it to 37 of 40. A direct record projection in a Result
+arm brings it to 38 of 40. A conditional String success or u32 error
+brings it to 39 of 40. A fresh returned text vector brings it to 40 of 40. The
+[current exceptions](exceptions.json) retain every other diagnostic. Both sides reject five. A byte cast emits only in the
+shared package. The other cohorts and reference hashes stay unchanged.
+
+All 40 positive rows in this fixed feature set now emit with the reviewed
+opt-in package. This count does not measure all accepted source shapes,
+host behavior, declarations outside the corpus, or standalone Aeneas.
+It leaves the original refusals and the additional byte cast visible.
+
+[The property replay](observations.mjs) adds proxy traces to the four
+earlier sets and compares each failing prefix with the original caller's
+state. It also checks matched feature declarations and calls on small
+inputs. The fixture driver skips reference refusals when generating calls.
+It keeps the exact refusal checks for both compilers in [check.mjs](check.mjs).
+
+| Set | Proxy histories | Injected exceptions |
+|---|---:|---:|
+| Audit | 324 | 4,444 |
+| Isolated | 114 | 1,138 |
+| Extra | 129 | 1,021 |
+| Modules | 576 | 4,749 |
+| Features | 144 | 1,164 |
+
+The examples are witnesses for individual gaps. Their count is not a
+measure of all the programs the original compiler accepts.
+
+## Temporary array constructors
+
+The [new source fixture](../../llbc_temp_arrays.rs) and its
+[replay](../../verify_llbc_local_arrays.mjs) cover indexing an inline array
+built from u32 arguments, repeated values, constants and checked expressions.
+The compiler keeps the constructor inputs, index calculation and read in
+source order. It permits a temporary with a mutable Charon slot only when
+the array is initialized once, has one checked shared read in the same
+block, cannot escape and ends storage. Named bindings and literal-only
+lookups retain their existing checks.
+
+The [model](../../../proof/LlbcFixedArray.lean) assumes the scalar
+outcomes, proves that the first element failure wins and checks successful
+construction followed by the index. It does not prove the implementation
+of storage accounting. Both widths compare native Rust, production, Core
+and Oxc. The Core comparison distinguishes overflow, underflow and bounds
+failures even when the public exceptions match.

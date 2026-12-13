@@ -58,6 +58,7 @@ fn declarations(
             .join("; ");
         output.push_str(&format!("type {} = {{ {fields} }};\n", aliases[index]));
     }
+    let text_transfers = backend_js::text_vector_transfers(unit);
     for (index, export) in unit.exports().iter().enumerate() {
         let function = unit.functions()[export.function.0].ir();
         let external = unit
@@ -90,6 +91,11 @@ fn declarations(
                 }
                 if external && let Type::External(ExternalType::Record { record, .. }) = t {
                     return Ok(format!("p{index}: {}", ty(Type::Record(*record))?));
+                }
+                if matches!(t, Type::Vector(core_ir::VectorElement::String))
+                    && text_transfers.contains(&export.function.0)
+                {
+                    return Ok(format!("p{index}: {}", ty(*t)?));
                 }
                 if matches!(t, Type::Str | Type::String)
                     && unit.boundary() == Boundary::CheckedRustStrings

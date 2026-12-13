@@ -1,5 +1,6 @@
 //! Check the selected-row title replacement and its original standard IndexMut.
 //! The caller separately authorizes the external record and private remove call.
+use super::replacement::{DropSites, replacement_edges};
 use super::*;
 use crate::scalar_core::readonly_host_leaf;
 
@@ -571,79 +572,6 @@ pub(crate) fn check(
         write_on_unwind: scope.site(replay)?,
         retire_temporary: scope.site(retire)?,
     })
-}
-
-struct DropSites<'a> {
-    release_old: &'a Value,
-    write: &'a Value,
-    retire: &'a Value,
-}
-
-fn replacement_edges<'a>(
-    source: &l::Source,
-    records: &RecordContext<'_>,
-    scope: &Scope<'_>,
-    sites: DropSites<'a>,
-    field: &Value,
-    replacement: &Value,
-    ordered: &[l::Id],
-) -> Result<&'a Value> {
-    let glue = records.owned_text.standard_destructor(source)?;
-    let panic = l::generated_destruct::panic_in_cleanup(source)?.ok_or(CLEANUP)?;
-    let expected_write = json!({"Assign":[field,{"Use":[moved(replacement),"Yes"]}]});
-    if sites.write["kind"] != expected_write {
-        return Err(SOURCE.into());
-    }
-    let release = checked_drop(scope, sites.release_old, field, glue)?;
-    let retired = checked_drop(scope, sites.retire, replacement, glue)?;
-    let [replay, retire_on_unwind, outer @ ..] = rows(&release["on_unwind"])? else {
-        return Err(CLEANUP.into());
-    };
-    if replay["kind"] != expected_write {
-        return Err(CLEANUP.into());
-    }
-    let retired_on_unwind = checked_drop(scope, retire_on_unwind, replacement, glue)?;
-    let regions = [release, retired, retired_on_unwind]
-        .map(|drop| drop["fn_ptr"]["generics"]["regions"][0]["Body"].as_u64());
-    if regions.into_iter().collect::<BTreeSet<_>>().len() != regions.len() {
-        return Err(CLEANUP.into());
-    }
-    endings(outer, ordered, "UnwindResume")?;
-    endings(rows(&retired["on_unwind"])?, ordered, "UnwindResume")?;
-    let (terminal, args) = rows(&retired_on_unwind["on_unwind"])?
-        .split_last()
-        .ok_or(CLEANUP)?;
-    if terminal["kind"]
-        != json!({"UnwindTerminate":["InCleanup",{"id":panic,"generics":arguments(json!([]),json!([]))}]})
-        || args.len() != ordered.len()
-    {
-        return Err(CLEANUP.into());
-    }
-    for (row, arg) in args.iter().zip(ordered) {
-        marker(row, "StorageDead", *arg)?;
-    }
-    Ok(replay)
-}
-
-fn checked_drop<'a>(
-    scope: &Scope<'_>,
-    row: &'a Value,
-    owner: &Value,
-    glue: l::Id,
-) -> Result<&'a Value> {
-    let drop = &row["kind"]["Drop"];
-    if drop["place"] != *owner {
-        return Err(CLEANUP.into());
-    }
-    wire_drop::check_pointer(
-        &drop["fn_ptr"],
-        &drop["kind"],
-        "Conditional",
-        glue,
-        json!([]),
-        scope.bound,
-    )?;
-    Ok(drop)
 }
 
 fn use_value<'a>(

@@ -56,6 +56,12 @@ fn copy(source: &l::Source, ty: &Value) -> Result<Value> {
     if *ty == json!({"Untagged":{"Scalar":"Bool"}}) {
         return readonly_host_leaf::copy_bool(source);
     }
+    if *ty == json!({"Untagged":{"Scalar":{"Integer":{"Signed":"I32"}}}}) {
+        return readonly_host_leaf::copy_i32(source);
+    }
+    if *ty == json!({"Untagged":{"Scalar":{"Float":"F64"}}}) {
+        return readonly_host_leaf::copy_f64(source);
+    }
     let id = marker(source, "Copy", &["core", "marker", "Copy"])?;
     let reference = |v: &Value| json!({"id":id,"generics":args(json!([v]))});
     let binder = |v: Value| json!({"regions":[],"outlives":[],"skip_binder":v});

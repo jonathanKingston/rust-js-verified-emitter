@@ -21,6 +21,7 @@ enum Family {
     Scalars,
     Vectors,
     Text,
+    TextResults,
     Results,
     RecordOptions,
     Payloads,
@@ -53,6 +54,7 @@ fn partition(source: &l::Source, manifest: &Manifest) -> Result<Plan> {
     let vectors = vectors::Intrinsics::type_metadata(source)?;
     let text = owned_text::Intrinsics::identify(source)?;
     let result = l::result_schema::identify(source)?;
+    let option = l::option_schema::identify(source)?;
     let mut groups = BTreeMap::<Family, Vec<usize>>::new();
     let mut options = false;
     let mut returns_record = false;
@@ -79,14 +81,26 @@ fn partition(source: &l::Source, manifest: &Manifest) -> Result<Plan> {
         } else if vectors.word_element(d).is_some()
             || vectors.nested_element(d).is_some()
             || vectors.row_candidate(source, d)
+            || vectors.vector_field(source, d).is_some()
+            || vectors.optional_element(d, option).is_some()
         {
             Family::Vectors
         } else if sig
             .inputs
             .iter()
             .any(|v| promoted_str::shared_ref(v.get()) || text.is_string(v.get()))
+            || super::string_arguments::text_vector_root(&sig, &vectors, &text)
         {
-            Family::Text
+            if result.is_some_and(|r| matches!(sig.output.get(),l::Type::Adt(a) if a.id==r.def_id))
+                && sig
+                    .inputs
+                    .iter()
+                    .any(|v| promoted_str::shared_ref(v.get()) || text.is_string(v.get()))
+            {
+                Family::TextResults
+            } else {
+                Family::Text
+            }
         } else if result.is_some_and(|r| {
             sig.inputs
                 .iter()
@@ -233,6 +247,11 @@ pub fn emit_mixed(input: &[u8], selection: &[u8]) -> Result<Option<(String, Stri
                 let roots = word_vectors::compile(input, &selected)?.ok_or(INVALID)?;
                 types.push_str(&roots.declarations()?);
                 module.with_vectors(&roots.0)
+            }
+            Family::TextResults => {
+                let roots = super::compile_string_results(input, &selected)?.ok_or(INVALID)?;
+                types.push_str(&roots.declarations());
+                module.with_text_results(&roots.0)
             }
             Family::Text => {
                 let unit = compile_string_arguments(input, &selected)?.ok_or(INVALID)?;

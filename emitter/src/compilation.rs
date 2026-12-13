@@ -18,7 +18,7 @@ mod returned_text;
 mod string_arguments;
 pub mod word_vectors;
 pub use returned_text::compile_returned_text;
-pub use string_arguments::compile_string_arguments;
+pub use string_arguments::{compile_string_arguments, results::compile_string_results};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ExportSpec {

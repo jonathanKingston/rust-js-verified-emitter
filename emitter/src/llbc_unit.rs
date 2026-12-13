@@ -480,6 +480,22 @@ fn lower_selected<'source>(
                 external.insert(*id, external::WritableRoot::Words(words));
                 continue;
             }
+            if mode == InputMode::Standalone
+                && external::nested_store::candidate(declaration, &signature)
+            {
+                external::empty_policy(bindings)?;
+                let plan = external::nested_store::check(source, declaration)?;
+                external.insert(*id, external::WritableRoot::Nested(plan));
+                continue;
+            }
+            if mode == InputMode::Standalone
+                && external::replacement::candidate(declaration, &signature)
+            {
+                external::empty_policy(bindings)?;
+                let plan = external::replacement::check(source, declaration, &records)?;
+                external.insert(*id, external::WritableRoot::Text(plan));
+                continue;
+            }
             if witnesses.is_empty()
                 && matches!(signature.inputs.as_slice(),
                 [input] if matches!(input.get(),l::Type::Adt(adt) if adt.builtin.is_none()))

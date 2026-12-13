@@ -48,7 +48,7 @@ pub(super) fn scalar(payload: OptionPayload) -> bool {
     )
 }
 
-fn admits_live_input(f: &ValidatedFunction) -> bool {
+fn admits_live_input(f: &ValidatedFunction, packed: bool) -> bool {
     // Block parameters can carry a live input, including around a cycle.
     // A returned wrapper must come from a local constructor at that exit.
     // Core checks its scalar payload, block-local uses and unique SSA ids.
@@ -61,7 +61,7 @@ fn admits_live_input(f: &ValidatedFunction) -> bool {
     };
     let ir = f.ir();
     let fresh = matches!(ir.result, Type::Option(p) if scalar(p));
-    (plain(ir.result) || fresh)
+    (plain(ir.result) || fresh || packed && matches!(ir.result, Type::Result(_)))
         && ir.blocks.iter().enumerate().all(|(i, b)| {
             if fresh
                 && let Terminator::Return(value) = b.terminator
@@ -79,6 +79,11 @@ fn admits_live_input(f: &ValidatedFunction) -> bool {
                 .iter()
                 .all(|&(_, ty)| plain(ty) || matches!(ty, Type::Option(p) if scalar(p)))
                 && b.instructions.iter().all(|ins| {
+                    // Only the sealed packer may consume the constructed
+                    // Result. Never expose the Option object through it.
+                    if packed && matches!(ins.operation, Operation::Result { .. }) {
+                        return matches!(b.terminator,Terminator::Return(id) if id==ins.result);
+                    }
                     if matches!(
                         ins.operation,
                         Operation::OptionSome(_) | Operation::OptionNone(_)
@@ -114,46 +119,13 @@ pub(super) fn live_checks(
             if !scalar(payload) {
                 continue;
             }
-            if !unit.host_capabilities().is_empty() || !admits_live_input(f) {
+            if !unit.host_capabilities().is_empty() || !admits_live_input(f, false) {
                 return Err(LoweringError::UnsupportedSignature);
             }
             if checks.iter().any(|(p, _)| *p == payload) {
                 continue;
             }
-            let check = m.symbol("checkPayload")?;
-            let value = m.symbol("payload")?;
-            let read = || Expr::local(&value);
-            let predicate = match payload {
-                OptionPayload::Bool => Expr::typeof_is(read(), Typeof::Boolean),
-                // All binary64 values, including both zeros, infinities and NaN.
-                OptionPayload::F64 => Expr::typeof_is(read(), Typeof::Number),
-                OptionPayload::UInt(UInt::U32) | OptionPayload::I32 => {
-                    let signed = payload == OptionPayload::I32;
-                    let (min, max) = if signed {
-                        (Expr::i32(i32::MIN), Expr::i32(i32::MAX))
-                    } else {
-                        (Expr::i32(0), Expr::number(u32::MAX.into())?)
-                    };
-                    let valid = Expr::logical_and(
-                        Expr::logical_and(
-                            Expr::is_integer(read()),
-                            Expr::binary(Binary::GreaterEqual, read(), min),
-                        ),
-                        Expr::binary(Binary::LessEqual, read(), max),
-                    );
-                    if signed {
-                        Expr::logical_and(valid, Expr::logical_not(Expr::is_negative_zero(read())))
-                    } else {
-                        valid
-                    }
-                }
-                _ => return Err(LoweringError::UnsupportedSignature),
-            };
-            decls.push(Stmt::function(
-                &check,
-                vec![value.clone()],
-                vec![Stmt::check_rust_value(predicate), Stmt::return_(read())],
-            ));
+            let check = payload_guard(m, decls, payload)?;
             checks.push((payload, check));
         }
     }
@@ -195,4 +167,62 @@ pub(super) fn validate_live(
         body,
         vec![],
     ))
+}
+
+fn payload_guard(
+    m: &mut ModuleBuilder,
+    decls: &mut Vec<Stmt>,
+    payload: OptionPayload,
+) -> Result<Symbol, LoweringError> {
+    let check = m.symbol("checkPayload")?;
+    let value = m.symbol("payload")?;
+    let read = || Expr::local(&value);
+    let predicate = match payload {
+        OptionPayload::Bool => Expr::typeof_is(read(), Typeof::Boolean),
+        // All binary64 values, including both zeros, infinities and NaN.
+        OptionPayload::F64 => Expr::typeof_is(read(), Typeof::Number),
+        OptionPayload::UInt(UInt::U32) | OptionPayload::I32 => {
+            let signed = payload == OptionPayload::I32;
+            let (min, max) = if signed {
+                (Expr::i32(i32::MIN), Expr::i32(i32::MAX))
+            } else {
+                (Expr::i32(0), Expr::number(u32::MAX.into())?)
+            };
+            let valid = Expr::logical_and(
+                Expr::logical_and(
+                    Expr::is_integer(read()),
+                    Expr::binary(Binary::GreaterEqual, read(), min),
+                ),
+                Expr::binary(Binary::LessEqual, read(), max),
+            );
+            if signed {
+                Expr::logical_and(valid, Expr::logical_not(Expr::is_negative_zero(read())))
+            } else {
+                valid
+            }
+        }
+        _ => return Err(LoweringError::UnsupportedSignature),
+    };
+    decls.push(Stmt::function(
+        &check,
+        vec![value.clone()],
+        vec![Stmt::check_rust_value(predicate), Stmt::return_(read())],
+    ));
+
+    Ok(check)
+}
+
+pub(super) fn packed_check(
+    m: &mut ModuleBuilder,
+    decls: &mut Vec<Stmt>,
+    root: &core_ir::result_packing::OptionEntry,
+) -> Result<(OptionPayload, Symbol), LoweringError> {
+    let f = &root.core().functions()[0];
+    let [Type::Option(payload), ..] = f.ir().parameters.as_slice() else {
+        return Err(LoweringError::UnsupportedSignature);
+    };
+    if !admits_live_input(f, true) {
+        return Err(LoweringError::UnsupportedSignature);
+    }
+    Ok((*payload, payload_guard(m, decls, *payload)?))
 }
