@@ -35,6 +35,7 @@ node tools/cli_equivalence/inventory/check.mjs "$bundle" "$work" "$work/build" "
 node tools/cli_equivalence/module_link/combinations.mjs "$work/inventory" "$work/inputs/scalar.mjs" "$work/build/package/llbc-emit-js-reviewed"
 node tools/cli_equivalence/inventory/scenarios.mjs "$work/inventory" "$work/inputs/scalar.mjs"
 node tools/cli_equivalence/inventory/runtime.mjs "$work/inventory" "$work/inputs/scalar.mjs"
+node tools/cli_equivalence/inventory/observations.mjs "$work/inventory" "$work/inputs/scalar.mjs"
 bash tools/cli_equivalence/aggregate.sh module_link "$bundle" "$work" "$work/build" "$work/module-link"
 node tools/cli_equivalence/live_products.mjs "$bundle" "$work" "$work/build" "$work/live-products"
 product_case=compilation::payloads::live::product_observations_bind_each_receiver_and_field

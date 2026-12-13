@@ -14,7 +14,7 @@ is selected to complete a failed shared compilation.
 and [check.mjs](check.mjs). The latter accepts the pinned bundle directory,
 CLI work directory, build directory, joined comparison, reviewed comparison
 and a nonexistent output directory, in that order. It uses Node, pinned Charon
-and rustc. It regenerates all 222 Rust inputs in four separate sets. For existing
+and rustc. It regenerates 222 Rust inputs in the first four sets and 46 in a separate feature check. For existing
 fixtures `original` is the SHA-256 of the corresponding reference tools source.
 The other rows contain the Rust. The output directory retains fresh LLBC, exact
 config, paired outputs or refusal diagnostics and SHA-256s. Each cohort has an
@@ -141,3 +141,38 @@ assumes the state actions agree with their implementations.
   [binding and late-read restrictions](../README.md) before evaluating a
   switch. Generated examples cannot decide arbitrary getter behavior,
   complete admission parity, proof coverage or production performance.
+
+## Additional feature checks
+
+[features.jsonl](features.jsonl) is a separate fixed set. Each file gets
+a whole-module command with owned collections enabled. The oracle accepts
+40 of the 46. At `913f8875`, the reviewed package matched nine of the 40.
+The numeric-vector extension adds three matches for signed/floating reads
+and signed push. The [current exceptions](exceptions.json) retain every
+other diagnostic. Both sides reject five. A byte cast emits only in the
+shared package. The other cohorts and reference hashes stay unchanged.
+
+| Open reference-positive cases | Smallest remaining examples |
+|---|---|
+| Six record cases | Read a signed field, update signed or floating fields, compute over mixed numbers, write a nested field, or mutate two receivers. |
+| Eight sum and aggregate cases | Return a record containing an Option, change Option to Result, use a String or vector in an Option, or accept or return a Result with signed, record, string or changed arm types. |
+| Eight vector cases | Read twice, evaluate an index expression, append twice, push then remove, build fresh Boolean/text vectors, read a vector field or remove a record. |
+| Five text cases | Trim before copying or testing emptiness, choose between two borrowed strings, replace an owned field, or forward a slice to a private helper. |
+| One array case | Index a temporary fixed array made from two arguments. |
+
+[The property replay](observations.mjs) adds proxy traces to the four
+earlier sets and compares each failing prefix with the original caller's
+state. It also checks matched feature declarations and calls on small
+inputs. The fixture driver skips reference refusals when generating calls.
+It keeps the exact refusal checks for both compilers in [check.mjs](check.mjs).
+
+| Set | Proxy histories | Injected exceptions |
+|---|---:|---:|
+| Audit | 324 | 4,444 |
+| Isolated | 114 | 1,138 |
+| Extra | 129 | 1,021 |
+| Modules | 576 | 4,749 |
+| Features | 42 | 265 |
+
+The examples are witnesses for individual gaps. Their count is not a
+measure of all the programs the original compiler accepts.
