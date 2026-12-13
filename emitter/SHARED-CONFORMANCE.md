@@ -115,3 +115,30 @@ The pinned original browser TodoMVC LLBC SHA-256 is
 The earlier refusal probes for this extraction remain in
 `todo-full-workspace-gap-03`. The completed browser runs are functional
 comparisons for the original workload. This inventory reports no timings.
+
+### Aeneas read-only field decisions
+
+`scalar-unit-emit aeneas INPUT SELECTION OUTPUT.mjs --live-products` admits a
+flat record of booleans and u32s as the sole argument to each selected root.
+Only direct field tests and scalar leaves are admitted. Each arm receives the
+same receiver. Every function must be exported. The ordinary scalar command
+still refuses public record inputs. No Charon companion body is used during
+emission.
+
+The [fresh extraction check](../tools/aeneas_live_products.mjs) uses the
+actual closed-call exporter and kernel-checks the source, callee and exact
+functional document. The CLI consumes a typed document and does not attest
+that an arbitrary document came from Rust. The proof checks are separate.
+The private Core specialization turns each projection into the existing
+nominal field observation, validates both bodies and passes the role table
+to the shared Oxc product boundary. A getter may change between the initial
+guard and the selected projection. A malformed later value fails the
+projection check even where the old emitter returns it.
+
+The [Lean model](../proof/LiveFunctionalFields.lean) proves stable-input
+agreement and the branch and failure schedules after the guard. It leaves
+the correspondence to the Rust pass and JS printing open. The
+[browser controls](../tools/aeneas_live_product_checks.mjs) compare changing
+properties and thrown identities. A functional value does not certify the
+source borrowing mode or any writeback. This path supplies no mutable
+reference, returned alias, host or callback authority.

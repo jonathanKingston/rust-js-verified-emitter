@@ -4,7 +4,7 @@ mod unit_output;
 use std::{env, fs, path::Path};
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let usage = "usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads";
+    let usage = "usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products";
     let [frontend, input, manifest, output, options @ ..] = args.as_slice() else {
         return Err(usage.into());
     };
@@ -25,6 +25,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         llbc_emit_js::publication::write_new(&[
             (path.with_extension("d.mts"), types),
             (path.to_owned(), js),
+        ])?;
+        return Ok(());
+    }
+    if frontend == "aeneas" && matches!(options, [flag] if flag == "--live-products") {
+        let path = Path::new(output);
+        if path.extension().is_none_or(|ext| ext != "mjs") {
+            return Err("expected .mjs output".into());
+        }
+        let live = compilation::payloads::compile_live_aeneas(&input, &manifest)?;
+        llbc_emit_js::publication::write_new(&[
+            (path.with_extension("d.mts"), live.declarations()?),
+            (path.to_owned(), live.emit()?),
         ])?;
         return Ok(());
     }

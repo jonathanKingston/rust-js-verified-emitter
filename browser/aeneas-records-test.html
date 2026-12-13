@@ -6,8 +6,12 @@
 import * as aeneas from '../target/browser-fixtures/aeneas-records/aeneas.mjs';
 import * as llbc from '../target/browser-fixtures/aeneas-records/llbc.mjs';
 import {checkRecords} from '../tools/aeneas_record_checks.mjs';
+import * as live from '../target/browser-fixtures/aeneas-records/products/live.mjs';
+import * as legacy from '../target/browser-fixtures/aeneas-records/products/legacy.mjs';
+import {checkLiveProducts} from '../tools/aeneas_live_product_checks.mjs';
 try {
   checkRecords(aeneas,llbc);
+  checkLiveProducts(legacy,live);
   document.querySelector('#result').textContent = 'AENEAS RECORDS PASS';
 } catch(error) {
   document.querySelector('#result').textContent = String(error.stack || error);
