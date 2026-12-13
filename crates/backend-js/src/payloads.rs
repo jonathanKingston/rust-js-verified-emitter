@@ -6,6 +6,7 @@ use core_ir::{CompilationUnit, RecordId};
 use js_tooling::Typeof;
 
 pub mod live;
+pub mod result_inputs;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sum {

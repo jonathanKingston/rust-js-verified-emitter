@@ -83,22 +83,7 @@ pub fn lower(roots: &[Entry]) -> Result<GeneratedModule, LoweringError> {
                 .entries
                 .insert(i, host_imports::Target::WordVector(op, effect));
         }
-        let kernel = scalar_into(
-            &mut m,
-            &unit.functions()[0],
-            &mut body,
-            None,
-            ScalarTables {
-                records: &[],
-                enums: &[],
-                record_objects: &[],
-                copies: None,
-                complete_unit: true,
-                byte_reads: super::ByteReads::ReuseGuard,
-                live_checks: &[],
-                host_symbols: &targets,
-            },
-        )?;
+        let kernel = scoped_kernel(&mut m, &unit.functions()[0], &mut body, &targets)?;
         let result = Expr::call(Expr::local(&kernel), args);
         if root.action() == Action::PushOwned {
             body.push(Stmt::expression(result));

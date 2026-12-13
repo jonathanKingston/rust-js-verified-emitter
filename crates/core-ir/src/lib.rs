@@ -5,6 +5,7 @@
 mod numeric;
 pub mod word_vectors;
 pub use numeric::Numeric;
+pub mod result_inputs;
 mod result_value;
 pub use result_value::{ResultArm, ResultPayload, ResultType};
 

@@ -277,6 +277,30 @@ fn comparison(op: Comparison) -> Binary {
     }
 }
 
+fn scoped_kernel(
+    m: &mut ModuleBuilder,
+    function: &ValidatedFunction,
+    body: &mut Vec<Stmt>,
+    targets: &host_imports::Targets,
+) -> Result<Symbol, LoweringError> {
+    scalar_into(
+        m,
+        function,
+        body,
+        None,
+        ScalarTables {
+            records: &[],
+            enums: &[],
+            record_objects: &[],
+            copies: None,
+            complete_unit: true,
+            byte_reads: ByteReads::ReuseGuard,
+            live_checks: &[],
+            host_symbols: targets,
+        },
+    )
+}
+
 fn scalar_into(
     m: &mut ModuleBuilder,
     function: &ValidatedFunction,

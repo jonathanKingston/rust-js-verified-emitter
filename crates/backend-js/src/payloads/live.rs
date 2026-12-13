@@ -160,7 +160,7 @@ impl Views<'_> {
     }
 }
 
-fn object(input: &Symbol) -> Stmt {
+pub(super) fn object(input: &Symbol) -> Stmt {
     check(Expr::logical_and(
         Expr::logical_and(
             Expr::typeof_is(Expr::local(input), Typeof::Object),
