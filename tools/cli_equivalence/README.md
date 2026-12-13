@@ -524,3 +524,37 @@ TryFrom dispatcher and Todo's `select_filters` also differ. All nine
 scanner profiles now agree with the corresponding reference getter probes.
 Keep the original source, browser, proof and mutation gates in place.
 This audit publishes nothing and does not select a new default.
+
+## Live word vector arguments
+
+The standalone command with `owned_collections` supports three checked
+operations on a single public `Vec<u32>` receiver. A by-value receiver can
+yield an element at a literal index or be returned after pushing one u32.
+A reborrow of `&mut Vec<u32>` can push one u32 and return unit. Every
+selected root must fit this profile. Other methods, dynamic indices,
+indices at or above `u32::MAX`, and mixed signatures remain out of scope.
+
+The [source check](../../emitter/src/scalar_core/vectors/word_arguments.rs)
+uses the pinned Index, SliceIndex, Vec::push, Copy, allocator and drop
+witnesses. The temporary slots, borrow, return move and cleanup order
+are checked independently. Only the generated release of this vector
+with trivial elements can disappear from a failed path.
+
+Each invocation binds its own receiver in the Oxc wrapper. A closed
+[Core entry](../../crates/core-ir/src/word_vectors.rs) can ask for a fresh
+length and then read an element only on the in-bounds edge, or invoke
+the receiver's push method once. There is no length check between the
+guard and push. An owned return keeps the array's identity. The borrowed
+return discards the method result. If the method throws after storing,
+the store persists. Invalid late words, coercive lengths and lengths
+outside the checked pointer and JavaScript safe integer ranges can fail
+more strictly than in the reference.
+
+The [replay](word_vectors.mjs) runs both pointer widths, compares with
+independent old and native results and injects failures throughout proxy
+histories. It also checks reentrant push, strict declarations, unchanged
+explicit refusals and malformed source inputs without output files.
+[Lean](../../proof/LiveWordVectors.lean) models checked reads and state
+after a push or an exception. Reusing pre-push state must fail both
+success lemmas. These results leave source decoding, host behavior and
+printing as separate verification obligations.

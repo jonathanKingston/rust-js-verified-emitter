@@ -14,6 +14,7 @@ pub(crate) mod private_observation;
 pub(crate) mod projected_push;
 mod push_intrinsic;
 pub(super) mod returned;
+mod word_arguments;
 
 #[derive(Default)]
 pub(crate) struct Intrinsics {

@@ -37,6 +37,14 @@ for width in host wasm32; do
         | tee "$work/live-products/$width-core.log"
     grep -Fx "test $product_case ... ok" "$work/live-products/$width-core.log"
 done
+node tools/cli_equivalence/word_vectors.mjs "$bundle" "$work" "$work/build" "$work/word-vectors"
+vector_case=compilation::word_vectors::tests::live_vector_operations
+for width in host wasm32; do
+    LLBC_WORD_VECTORS="$work/word-vectors/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$vector_case" -- --exact --ignored \
+        | tee "$work/word-vectors/$width-core.log"
+    grep -Fx "test $vector_case ... ok" "$work/word-vectors/$width-core.log"
+done
 node tools/cli_equivalence/word_fields.mjs "$bundle" "$work" "$work/build" "$work/word-fields"
 node tools/cli_equivalence/string_arguments.mjs "$bundle" "$work" "$work/build" "$work/text-arguments"
 text_case=compilation::string_arguments::tests::unary_text_calls_and_move
