@@ -164,13 +164,14 @@ Option brings it to 33 of 40. A returned record containing a scalar
 Option brings it to 34 of 40. Removing a record from a mutable vector
 brings it to 35 of 40. Reading a vector through a shared record borrow
 brings it to 36 of 40. A match on an optional word vector with an indexed
-present arm brings it to 37 of 40. The
+present arm brings it to 37 of 40. A direct record projection in a Result
+arm brings it to 38 of 40. The
 [current exceptions](exceptions.json) retain every other diagnostic. Both sides reject five. A byte cast emits only in the
 shared package. The other cohorts and reference hashes stay unchanged.
 
 | Open reference-positive cases | Smallest remaining examples |
 |---|---|
-| Two Result cases | Accept a Result with a record or return one with a string. |
+| One Result case | Return a Result with a string. |
 | One vector case | Build a fresh text vector. |
 
 [The property replay](observations.mjs) adds proxy traces to the four
@@ -185,7 +186,7 @@ It keeps the exact refusal checks for both compilers in [check.mjs](check.mjs).
 | Isolated | 114 | 1,138 |
 | Extra | 129 | 1,021 |
 | Modules | 576 | 4,749 |
-| Features | 138 | 1,095 |
+| Features | 144 | 1,164 |
 
 The examples are witnesses for individual gaps. Their count is not a
 measure of all the programs the original compiler accepts.

@@ -939,6 +939,21 @@ one-key object. Ordinary raw Result export remains refused. The
 exception behavior of packing and the two reversed arms. It assumes a
 checked match and does not prove LLBC translation or Oxc output.
 
+### A live Result with a record payload
+
+[This comparison](result_records.mjs) uses flat public records with
+bool and u32 fields. The guard reads the original payload path for each
+structural and field check. A selected record arm must start by binding
+its payload and immediately reading one primitive field. These adjacent
+operations become a single scoped host call. That call reads the payload
+once and then reads its field. The scalar kernel is revalidated without
+the record binding. A second use cannot refer to a stale object.
+
+The [model](../../proof/LiveResultInputs.lean) relates the fused operation
+to sequencing the binding and projection, including a failing binding.
+It assumes the chosen projection and host implementation. The differential
+tests cover live getters, exceptions, wrong arms and declaration parity.
+
 ### Unit results and trailing scalar arguments
 
 The [live Result boundary](../../crates/core-ir/src/result_inputs.rs)

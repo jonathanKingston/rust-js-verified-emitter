@@ -205,8 +205,13 @@ impl RecordSchema {
     /// property reads. Each check rereads its path in the declared order.
     /// Calls to a text or vector helper read the argument path once.
     pub fn predicate(&self, root: &Symbol) -> Expr {
+        self.predicate_at(root, &[])
+    }
+
+    /// Preserve a fresh read of every path component on every check.
+    pub fn predicate_at(&self, root: &Symbol, path: &[SchemaField]) -> Expr {
         let mut checks = Vec::new();
-        self.append_checks(root, &mut Vec::new(), &mut checks);
+        self.append_checks(root, &mut path.to_vec(), &mut checks);
         conjunction(checks)
     }
 

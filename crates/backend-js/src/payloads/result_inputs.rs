@@ -56,6 +56,26 @@ fn guard_arm(
         let key = m.admit_schema_field(field(arm));
         body.push(check(Expr::schema_path_has_own(receiver, &[], &key)));
     }
+    if let Some(layout) = root.record(arm) {
+        let (word, guard) = SchemaType::live_u32(m)?;
+        body.push(guard);
+        let fields = layout
+            .fields
+            .iter()
+            .map(|f| {
+                let ty = if f.ty == Type::UInt(UInt::U32) {
+                    word.clone()
+                } else {
+                    schema(f.ty)?
+                };
+                Ok((m.admit_schema_field(&f.name), ty))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let schema = js_tooling::RecordSchema::new(fields)?;
+        let path = [m.admit_schema_field(field(arm))];
+        body.push(check(schema.predicate_at(receiver, &path)));
+        return Ok(body);
+    }
     let times = match root.layout().payload(arm) {
         Type::Bool | Type::Unit => 1,
         Type::UInt(UInt::U32) => 3,
@@ -179,6 +199,24 @@ pub(crate) fn section(mut m: ModuleBuilder, roots: &[Entry]) -> Result<Section> 
             let mut steps = vec![];
             let value = match effect {
                 Observation::IsOk => tag(),
+                Observation::RecordField(arm, index) => {
+                    let member = root
+                        .record(arm)
+                        .and_then(|r| r.fields.get(index))
+                        .ok_or(REFUSE)?;
+                    let record = m.symbol("payload")?;
+                    let leaf = m.symbol("leaf")?;
+                    steps.push(Stmt::constant(
+                        &record,
+                        Expr::schema_field_read(&receiver, &m.admit_schema_field(field(arm))),
+                    ));
+                    steps.push(Stmt::constant(
+                        &leaf,
+                        Expr::schema_field_read(&record, &m.admit_schema_field(&member.name)),
+                    ));
+                    steps.push(check(schema(member.ty)?.predicate(&leaf)));
+                    Expr::local(&leaf)
+                }
                 Observation::Field(arm) => observe(&mut m, &receiver, root, arm, &mut steps)?,
             };
             steps.push(Stmt::return_(value));

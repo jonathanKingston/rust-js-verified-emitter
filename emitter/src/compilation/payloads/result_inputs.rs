@@ -45,10 +45,34 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Inputs>> {
         let d = ctx.function(id)?;
         let f = flow::lower_observed_result(&mut ctx, d)
             .map_err(|e| format!("Result input {id}: {e}"))?;
-        if ctx.queue.len() != manifest.roots.len() || !ctx.records.is_empty() {
+        if ctx.queue.len() != manifest.roots.len() || !ctx.sums.is_empty() || !ctx.tuples.is_empty()
+        {
             return Err("Result inputs require closed scalar bodies".into());
         }
         functions.push(f);
+    }
+    // Only flat, public, named products can participate. The nominal
+    // mapping comes from the checked Result type and field projection.
+    if ctx.nominal.len() != ctx.records.len() {
+        return Err("Result inputs require closed scalar bodies".into());
+    }
+    for (&id, layout) in &ctx.nominal {
+        let d = t
+            .type_decls
+            .get(id)
+            .and_then(Option::as_ref)
+            .ok_or("missing Result record")?;
+        if !d.item_meta.attr_info.public
+            || d.def_id != id
+            || d.kind["Struct"].as_array().is_none_or(|fields| {
+                fields.len() != ctx.records[layout.0].fields.len()
+                    || fields
+                        .iter()
+                        .any(|f| f["attr_info"]["public"] != true || f["is_positional"] != false)
+            })
+        {
+            return Err("Result requires a public named record".into());
+        }
     }
     let mut names = BTreeSet::new();
     let mut entries = vec![];
@@ -60,7 +84,7 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Inputs>> {
         if !backend_js::is_binding_name(&e.name) || !names.insert(e.name.clone()) {
             return Err("invalid Result input export".into());
         }
-        let entry = Entry::new(e.name, f.clone(), profile)?;
+        let entry = Entry::with_records(e.name, f.clone(), profile, &ctx.records)?;
         // This receiver is only used by the owned-collection policy.
         if entry.layout().payload(ResultArm::Err) == Type::Unit {
             return Err("owned scalar Result does not admit a unit error".into());
@@ -104,8 +128,26 @@ impl Inputs {
         let mut declarations = String::new();
         for entry in &self.0 {
             let name = &entry.core().exports()[0].name;
-            let ok = text(entry.layout().payload(ResultArm::Ok))?;
-            let err = text(entry.layout().payload(ResultArm::Err))?;
+            let arm_type = |arm| -> Result<String> {
+                if let Some(record) = entry.record(arm) {
+                    let fields = record
+                        .fields
+                        .iter()
+                        .map(|f| {
+                            Ok(format!(
+                                "{}: {}",
+                                serde_json::Value::String(f.name.clone()),
+                                text(f.ty)?
+                            ))
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    Ok(format!("{{ {} }}", fields.join("; ")))
+                } else {
+                    Ok(text(entry.layout().payload(arm))?.into())
+                }
+            };
+            let ok = arm_type(ResultArm::Ok)?;
+            let err = arm_type(ResultArm::Err)?;
             let result = returned(entry.owned().ir().result)?;
             let mut args = format!("v: {{ ok: {ok} }} | {{ err: {err} }}");
             for (i, ty) in entry.core().functions()[0]
@@ -155,12 +197,115 @@ mod tests {
             }
             Ok(match cap.name.as_str() {
                 "live_result_is_ok" => Value::Bool(self.ok),
-                "live_result_ok" if self.ok => self.payload.clone(),
-                "live_result_err" if !self.ok => self.payload.clone(),
+                "live_result_ok" | "live_result_ok_field" if self.ok => self.payload.clone(),
+                "live_result_err" | "live_result_err_field" if !self.ok => self.payload.clone(),
                 _ => panic!("wrong-arm or unexpected host read"),
             })
         }
     }
+    #[test]
+    #[ignore = "requires extracted matches on record payloads"]
+    fn record_arms() {
+        let source = std::fs::read(std::env::var_os("LLBC_RESULT_RECORDS").unwrap()).unwrap();
+        let manifest=br#"{"roots":["point","failed"],"exports":[{"name":"point","function":0},{"name":"failed","function":1}],"boundary":"checked_rust_scalars"}"#;
+        let live = compile(&source, manifest).unwrap().unwrap();
+        assert_eq!(live.emit().unwrap(), live.emit().unwrap());
+        for (i, entry) in live.0.iter().enumerate() {
+            let (selected, other, field, ignored, output, name) = if i == 0 {
+                (
+                    ResultArm::Ok,
+                    ResultArm::Err,
+                    word(42),
+                    Value::Bool(false),
+                    word(0),
+                    "live_result_ok_field",
+                )
+            } else {
+                (
+                    ResultArm::Err,
+                    ResultArm::Ok,
+                    Value::Bool(true),
+                    word(8),
+                    Value::Bool(false),
+                    "live_result_err_field",
+                )
+            };
+            let core = entry.core();
+            assert_eq!(
+                entry.effects(),
+                [Observation::IsOk, Observation::RecordField(selected, i)]
+            );
+            let Type::Record(id) = entry.layout().payload(selected) else {
+                panic!("missing product")
+            };
+            let record = entry.record(selected).unwrap();
+            let run = |host: &mut Script| {
+                core.execute_with_host(FunctionId(0), &[], 128, &mut core.record_storage(), host)
+            };
+            for (arm, payload, expected) in [
+                (
+                    selected,
+                    Value::record(id, vec![word(42), Value::Bool(true)]),
+                    field.clone(),
+                ),
+                (other, ignored, output),
+            ] {
+                let input = Value::Result {
+                    layout: entry.layout(),
+                    arm,
+                    payload: payload.into(),
+                };
+                assert_eq!(entry.owned().execute(&[input]), Ok(expected.clone()));
+                let mut host = Script {
+                    ok: arm == ResultArm::Ok,
+                    payload: field.clone(),
+                    reads: vec![],
+                    stop: None,
+                };
+                assert_eq!(run(&mut host), Ok(expected));
+                let steps = if arm == selected {
+                    vec!["live_result_is_ok", name]
+                } else {
+                    vec!["live_result_is_ok"]
+                };
+                assert_eq!(host.reads, steps);
+                for stop in 1..=steps.len() {
+                    host.reads.clear();
+                    host.stop = Some(stop);
+                    assert!(
+                        matches!(run(&mut host),Err(ExecutionError::HostFailure{error,..}) if error.message=="token")
+                    );
+                    assert_eq!(host.reads, steps[..stop]);
+                }
+            }
+            let ir = entry.owned().ir();
+            assert!(Entry::new("raw".into(), ir.clone(), core.profile()).is_err());
+            let mut layouts = vec![record.clone(); id.0 + 1];
+            for name in ["", "__proto__", "active"] {
+                layouts[id.0].fields[0].name = name.into();
+                assert!(
+                    Entry::with_records("forged".into(), ir.clone(), core.profile(), &layouts)
+                        .is_err()
+                );
+            }
+            let mut forged = ir.clone();
+            let at = &mut forged.blocks[i + 1].instructions;
+            let c::Operation::RecordField { field, .. } = &mut at[1].operation else {
+                panic!("missing projection")
+            };
+            *field = 99;
+            assert!(
+                Entry::with_records(
+                    "forged".into(),
+                    forged,
+                    core.profile(),
+                    std::slice::from_ref(record)
+                )
+                .is_err()
+            );
+        }
+    }
+
     #[test]
     #[ignore = "requires extracted Result-returning matches"]
     fn private_return_slots() {

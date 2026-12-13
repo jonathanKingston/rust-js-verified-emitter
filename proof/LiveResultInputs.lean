@@ -173,4 +173,27 @@ theorem present_reads_once :
 #print axioms selected_branch
 #print axioms binding_failure
 #print axioms present_reads_once
+-- A record projection fuses the binding with its immediate field read.
+-- The representation and getter implementation are separate assumptions.
+def projectBound (capture : Step σ ε ρ) (field : ρ → Step σ ε α) : Step σ ε α :=
+  fun s => match capture s with
+    | (.error e, t) => (.error e, t)
+    | (.ok row, t) => field row t
+
+theorem adjacent_projection (capture : Step σ ε ρ) (field : ρ → Step σ ε α)
+    (s : σ) : projectBound capture field s = bindStep capture field s := by
+  rcases h : capture s with ⟨_ | _, t⟩ <;> simp [projectBound, bindStep, h]
+
+theorem capture_error (capture : Step σ ε ρ) (field : ρ → Step σ ε α)
+    (s t : σ) (fault : ε) (failed : capture s = (.error fault, t)) :
+    projectBound capture field s = (.error fault, t) := by
+  simp [projectBound, failed]
+
+theorem moved_record :
+    projectBound (ε := Unit) (fun n : Nat => (.ok n, n+1))
+      (fun row s => (.ok (row, s), s)) 8 = (.ok (8, 9), 9) := by rfl
+
+#print axioms adjacent_projection
+#print axioms capture_error
+#print axioms moved_record
 end LiveResultInputs
