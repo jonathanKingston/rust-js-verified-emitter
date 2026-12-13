@@ -191,10 +191,13 @@ pub(crate) fn section(mut m: ModuleBuilder, roots: &[Entry]) -> Result<Section, 
             lists[&root.element()].predicate(&receiver)
         };
         let mut body = vec![Stmt::check_rust_value(valid)];
-        if matches!(
-            root.action(),
-            Action::PushOwned | Action::PushBorrowed | Action::ReadArgument
-        ) {
+        // Validate all scalar arguments before the first effect.
+        let count = match root.action() {
+            Action::PushSeries(series) => series.arity(),
+            Action::PushOwned | Action::PushBorrowed | Action::ReadArgument => 1,
+            _ => 0,
+        };
+        for _ in 0..count {
             let value = m.symbol("word")?;
             body.push(if root.action() == Action::ReadArgument {
                 Stmt::check_u32(&value)

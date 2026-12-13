@@ -109,6 +109,14 @@ for width in host wasm32; do
         | tee "$work/numeric-vectors/$width-core.log"
     grep -Fx "test $vector_case ... ok" "$work/numeric-vectors/$width-core.log"
 done
+node tools/cli_equivalence/ordered_pushes.mjs "$bundle" "$work" "$work/build" "$work/ordered-pushes"
+vector_case=compilation::word_vectors::tests::ordered_pushes
+for width in host wasm32; do
+    LLBC_ORDERED_PUSHES="$work/ordered-pushes/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$vector_case" -- --exact --ignored \
+        | tee "$work/ordered-pushes/$width-core.log"
+    grep -Fx "test $vector_case ... ok" "$work/ordered-pushes/$width-core.log"
+done
 node tools/cli_equivalence/word_removal.mjs "$bundle" "$work" "$work/build" "$work/word-removal"
 vector_case=compilation::word_vectors::tests::word_removal_and_move
 for width in host wasm32; do

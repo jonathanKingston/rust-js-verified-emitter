@@ -840,3 +840,26 @@ This does not prove that JavaScript preserves arbitrary NaN payloads.
 If a proxy supplies an invalid value after initial validation, the
 shared removal can throw where the original returns that invalid value.
 Both keep the splice. The comparison retains this difference explicitly.
+
+## Ordered pushes through one borrowed vector
+
+The [source programs](ordered_pushes.rs) exercise a straight-line sequence
+of two or more pushes onto a single mutable scalar vector parameter. Every
+other parameter must be a scalar of the element type and be used at least
+once. Each push may select any of those values, including one already
+pushed. The source checker authenticates the per-call receiver, Copy
+implementation, concrete method and regions, Unit result and release
+sequence on return and unwind. Calls through a row adapter, owned returns
+and later removals remain outside this rule.
+
+The Core function validates scalar arguments before entering its effect
+sequence. Each invocation looks up the push method again on the original
+receiver. A throw leaves any completed writes visible, including writes
+from the throwing method. The [comparison](ordered_pushes.mjs) interrupts
+each observation of both a direct and a reentrant call. It also checks
+malformed source evidence, strict TypeScript and both target widths.
+
+The [model](../../proof/LiveWordVectors.lean) assumes the checked slot
+map and the semantics of one effect. It proves ordered composition and
+failure with the state returned by the interrupted operation. The LLBC
+recognizer and native JavaScript effects remain outside the proof.

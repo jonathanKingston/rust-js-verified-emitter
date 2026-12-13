@@ -209,4 +209,38 @@ theorem post_effect_throw (observe : Step σ ε Numeric) (decode : Numeric → O
 #print axioms post_effect_invalid
 #print axioms post_effect_throw
 
+-- Every effect includes the live method lookup and the write itself.
+-- State belongs to the caller even when the method throws after a write.
+def pushes (invoke : γ → Step σ ε Unit) : List γ → Step σ ε Unit
+  | [] => fun s => (.ok (), s)
+  | x :: xs => bindStep (invoke x) fun _ => pushes invoke xs
+
+theorem slot_order (invoke : γ → Step σ ε Unit) (arg : Fin n → γ)
+    (order : List (Fin n)) :
+    pushes (fun i => invoke (arg i)) order = pushes invoke (order.map arg) := by
+  induction order with
+  | nil => rfl
+  | cons i is ih => simp only [pushes, List.map_cons, ih]
+
+theorem push_sequence (invoke : γ → Step σ ε Unit) (xs ys : List γ) :
+    pushes invoke (xs ++ ys) = bindStep (pushes invoke xs) (fun _ => pushes invoke ys) := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    funext s
+    simp only [List.cons_append, pushes, ih, bindStep]
+    cases invoke x s with
+    | mk result t => cases result <;> rfl
+
+theorem series_failure (invoke : γ → Step σ ε Unit) (xs ys : List γ) (x : γ)
+    (s t u : σ) (token : ε) (done : pushes invoke xs s = (.ok (), t))
+    (failed : invoke x t = (.error token, u)) :
+    pushes invoke (xs ++ x :: ys) s = (.error token, u) := by
+  rw [push_sequence]
+  simp [bindStep, pushes, done, failed]
+
+#print axioms slot_order
+#print axioms push_sequence
+#print axioms series_failure
+
 end LiveWordVectors

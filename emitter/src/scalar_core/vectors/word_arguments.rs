@@ -2,6 +2,7 @@
 //! Index, push, Copy and drop witnesses before assigning a Core role.
 mod nested;
 mod rows;
+mod series;
 use super::{Intrinsics, Result, external_remove::canonical_unit, l, vector};
 use crate::scalar_core::{dispatch_prefix::nominals, readonly_host_leaf};
 use core_ir::word_vectors::{Action, Element};
@@ -460,9 +461,26 @@ impl Frame<'_> {
         arg: Value,
     ) -> Result<Action> {
         let method_region = if by_ref { 6 } else { 5 };
+        let dest = slot(if by_ref { 0 } else { 3 }, unit);
+        self.check_push(invoke, dest, method_region, receiver, arg)?;
+        self.on_failure(&invoke["Call"], (!by_ref).then_some(6))?;
+        Ok(if by_ref {
+            Action::PushBorrowed
+        } else {
+            Action::PushOwned
+        })
+    }
+
+    fn check_push(
+        &self,
+        invoke: &Value,
+        dest: Value,
+        method_region: usize,
+        receiver: Value,
+        arg: Value,
+    ) -> Result<()> {
         let call = &invoke["Call"];
         let func = &call["call"]["func"];
-        let dest = slot(if by_ref { 0 } else { 3 }, unit);
         if *invoke
             != json!({"Call":{"call":{"func":func,"args":[{"Move":receiver},{"Move":arg}],"safety":"Inherit"},"dest":dest,"on_unwind":call["on_unwind"]}})
             || func["Regular"]["generics"]["regions"] != json!([{"Body":method_region}])
@@ -473,12 +491,7 @@ impl Frame<'_> {
         {
             return Err(CALL.into());
         }
-        self.on_failure(call, (!by_ref).then_some(6))?;
-        Ok(if by_ref {
-            Action::PushBorrowed
-        } else {
-            Action::PushOwned
-        })
+        Ok(())
     }
 }
 
@@ -519,6 +532,16 @@ impl Intrinsics {
         let read = d.signature["output"] == element;
         if args == 1 && read && slots.len() == 3 {
             return frame.remove(source, d, &s, by_ref);
+        }
+        if by_ref && !read && args >= 2 {
+            let count = s.iter().filter(|v| v.get("Call").is_some()).count();
+            if count >= 2 {
+                let unit = &d.signature["output"];
+                if !canonical_unit(source, unit) {
+                    return Err(ROOT.into());
+                }
+                return frame.series(d, &s, unit, &witness(source, kind)?, count);
+            }
         }
         let unit = match (args, by_ref) {
             (1 | 2, _) if read => {

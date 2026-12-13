@@ -7,7 +7,7 @@ use crate::{
     UInt, UnitError, Value, ValueId,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     Read(u32),
     Nested { outer: u32, inner: u32 },
@@ -16,6 +16,39 @@ pub enum Action {
     ReturnOwned,
     PushOwned,
     PushBorrowed,
+    PushSeries(PushSeries),
+}
+
+/// Immutable scalar slots. Keep every call, including repeated uses of
+/// the same value. No mutable receiver can enter the slot map.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushSeries {
+    arity: usize,
+    order: std::sync::Arc<[usize]>,
+}
+
+impl PushSeries {
+    pub fn new(arity: usize, order: Vec<usize>) -> Option<Self> {
+        if arity == 0
+            || order.len() < 2
+            || arity > order.len()
+            || order.iter().any(|&slot| slot >= arity)
+        {
+            return None;
+        }
+        let mut used = vec![false; arity];
+        for &slot in &order {
+            used[slot] = true;
+        }
+        used.iter().all(|&x| x).then(|| Self {
+            arity,
+            order: order.into(),
+        })
+    }
+
+    pub fn arity(&self) -> usize {
+        self.arity
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,7 +125,7 @@ pub struct Row {
 }
 
 impl Row {
-    fn valid(&self, action: Action, ty: Element) -> bool {
+    fn valid(&self, action: &Action, ty: Element) -> bool {
         let mut seen = std::collections::BTreeSet::new();
         if self.fields.iter().any(|(name, kind)| {
             !matches!(kind, Element::U32 | Element::Bool)
@@ -310,6 +343,36 @@ impl Entry {
                     },
                 )
             }
+            Action::PushSeries(ref series) => {
+                // Each instruction performs a distinct host method lookup.
+                // The next instruction runs only on a successful return.
+                let parameters = vec![element.ty(); series.arity];
+                let inputs = parameters
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &ty)| (v(i), ty))
+                    .collect();
+                let instructions = series
+                    .order
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &source)| call(series.arity + i, 0, vec![v(source)]))
+                    .collect();
+                (
+                    Function {
+                        parameters,
+                        result: Type::Unit,
+                        blocks: vec![Block {
+                            parameters: inputs,
+                            instructions,
+                            terminator: Terminator::Return(
+                                v(series.arity + series.order.len() - 1),
+                            ),
+                        }],
+                    },
+                    &[Effect::Push],
+                )
+            }
             Action::PushOwned | Action::PushBorrowed => (
                 Function {
                     parameters: vec![element.ty()],
@@ -345,7 +408,7 @@ impl Entry {
     }
 
     pub fn with_row(mut self, row: Row) -> Result<Self, String> {
-        if self.row.is_some() || !row.valid(self.action, self.element) {
+        if self.row.is_some() || !row.valid(&self.action, self.element) {
             return Err("vector row disagrees with scalar observation".into());
         }
         self.row = Some(row);
@@ -360,7 +423,7 @@ impl Entry {
     }
 
     pub fn action(&self) -> Action {
-        self.action
+        self.action.clone()
     }
     pub fn core(&self) -> &CompilationUnit {
         &self.core

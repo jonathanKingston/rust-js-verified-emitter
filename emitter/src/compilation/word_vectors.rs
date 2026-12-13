@@ -86,7 +86,8 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Unit>, String> {
             return Err(ROOT.into());
         }
         let (element, action, row) = actions.get(e.function).ok_or(ROOT)?;
-        let entry = Entry::typed(e.name, *action, *element, profile).map_err(|e| e.to_string())?;
+        let entry =
+            Entry::typed(e.name, action.clone(), *element, profile).map_err(|e| e.to_string())?;
         entries.push(match row {
             Some(row) => entry.with_row(row.clone())?,
             None => entry,
@@ -140,6 +141,13 @@ impl Unit {
                 Action::Nested { .. } => format!("(v: Array<Array<{ty}>>): {ty}"),
                 Action::ReturnOwned => format!("(v: Array<{ty}>): Array<{ty}>"),
                 Action::ReadArgument => format!("(v: Array<{ty}>, i: number): {ty}"),
+                Action::PushSeries(series) => {
+                    let arguments = (0..series.arity())
+                        .map(|i| format!("x{i}: {ty}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!("(v: Array<{ty}>, {arguments}): void")
+                }
                 Action::PushOwned => format!("(v: Array<{ty}>, x: {ty}): Array<{ty}>"),
                 Action::PushBorrowed => format!("(v: Array<{ty}>, x: {ty}): void"),
             };
@@ -775,6 +783,84 @@ mod tests {
             s.items = vec![wrong];
             assert!(run(0, &[word(0)], &mut s).is_err());
             assert_eq!(s.calls, ["word_vec_length", "word_vec_element"]);
+        }
+    }
+    #[test]
+    #[ignore = "requires the pinned ordered-push extraction"]
+    fn ordered_pushes() {
+        use core_ir::word_vectors::PushSeries;
+        let input = std::fs::read(std::env::var_os("LLBC_ORDERED_PUSHES").unwrap()).unwrap();
+        let manifest=br#"{"roots":["append","reorder","repeat","four"],"exports":[{"name":"append","function":0},{"name":"reorder","function":1},{"name":"repeat","function":2},{"name":"four","function":3}],"boundary":"checked_rust_scalars"}"#;
+        let roots = compile(&input, manifest).unwrap().unwrap();
+        assert_eq!(roots.emit().unwrap(), roots.emit().unwrap());
+        for (arity, order) in [
+            (0, vec![]),
+            (1, vec![0]),
+            (2, vec![0, 0]),
+            (2, vec![0, 2]),
+            (usize::MAX, vec![0, 1]),
+        ] {
+            assert!(PushSeries::new(arity, order).is_none());
+        }
+        struct Pushes {
+            seen: Vec<Value>,
+            fail_at: usize,
+        }
+        impl Host for Pushes {
+            fn call(&mut self, cap: &HostCapability, args: &[Value]) -> Result<Value, HostFailure> {
+                assert_eq!(cap.name, "word_vec_push");
+                assert_eq!(args.len(), 1);
+                self.seen.push(args[0].clone());
+                if self.seen.len() == self.fail_at {
+                    Err(HostFailure {
+                        message: "committed".into(),
+                    })
+                } else {
+                    Ok(Value::Unit)
+                }
+            }
+        }
+        let [x, y, z] = [0, 37, u64::from(u32::MAX)].map(word);
+        let flag = Value::Bool(true);
+        let cases = [
+            (vec![x.clone(), y.clone()], vec![0, 1]),
+            (vec![x.clone(), y.clone()], vec![1, 0, 1]),
+            (vec![flag], vec![0, 0]),
+            (vec![x, y, z], vec![1, 2, 0, 2]),
+        ];
+        assert_eq!(roots.0.len(), cases.len());
+        for (root, (params, order)) in roots.0.iter().zip(cases) {
+            let unit = root.core();
+            let expected = order
+                .iter()
+                .map(|&i: &usize| params[i].clone())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                root.action(),
+                Action::PushSeries(PushSeries::new(params.len(), order).unwrap())
+            );
+            for fail_at in 0..=expected.len() {
+                let mut host = Pushes {
+                    seen: vec![],
+                    fail_at,
+                };
+                let result = unit.execute_with_host(
+                    FunctionId(0),
+                    &params,
+                    100,
+                    &mut unit.record_storage(),
+                    &mut host,
+                );
+                if fail_at == 0 {
+                    assert_eq!(result, Ok(Value::Unit));
+                    assert_eq!(host.seen, expected);
+                } else {
+                    assert!(
+                        matches!(result,Err(ExecutionError::HostFailure{error,..}) if error.message=="committed")
+                    );
+                    assert_eq!(host.seen, expected[..fail_at]);
+                }
+            }
         }
     }
 }
