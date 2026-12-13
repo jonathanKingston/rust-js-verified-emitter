@@ -175,6 +175,14 @@ for width in host wasm32; do
         | tee "$work/paired-fields/$width-core.log"
     grep -Fx "test $field_case ... ok" "$work/paired-fields/$width-core.log"
 done
+node tools/cli_equivalence/nested_fields.mjs "$bundle" "$work" "$work/build" "$work/nested-fields"
+field_case=llbc_unit::external::nested_store::tests::checked_nested_store
+for width in host wasm32; do
+    LLBC_NESTED_FIELDS="$work/nested-fields/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$field_case" -- --exact --ignored \
+        | tee "$work/nested-fields/$width-core.log"
+    grep -Fx "test $field_case ... ok" "$work/nested-fields/$width-core.log"
+done
 node tools/cli_equivalence/string_arguments.mjs "$bundle" "$work" "$work/build" "$work/text-arguments"
 text_case=compilation::string_arguments::tests::unary_text_calls_and_move
 for width in host wasm32; do

@@ -10,6 +10,7 @@ mod apply;
 mod consumed;
 pub(super) mod consumed_source;
 mod fixed;
+pub(super) mod nested_store;
 mod scalar_writes;
 pub(super) mod word_fields;
 use crate::{
@@ -26,6 +27,7 @@ use std::collections::BTreeMap;
 
 pub(super) enum WritableRoot {
     Words(word_fields::Plan),
+    Nested(nested_store::Plan),
     Writes(crate::scalar_core::dispatch_prefix::writes::Writes),
     Update(Box<standalone::Update>),
     ConditionalBool(Box<conditional::Witness>),
@@ -103,6 +105,7 @@ impl WritableRoot {
                 };
             }
             (Self::Words(_), [input, ..]) => input,
+            (Self::Nested(_), [input, _]) => input,
             (Self::Writes(_), [input, _, _]) => input,
             (Self::Update(_), [input, ..]) => input,
             (Self::ConditionalBool(_), [input, arg])
@@ -125,6 +128,7 @@ impl WritableRoot {
         match self {
             Self::Update(w) => w.model(),
             Self::Words(w) => w.record,
+            Self::Nested(w) => w.record,
             Self::Writes(w) => w.receiver,
             Self::ConditionalBool(w) => w.model,
             Self::RemoveIf(w) => w.model,
@@ -135,6 +139,7 @@ impl WritableRoot {
     pub(super) fn callees(&self) -> impl Iterator<Item = l::Id> + '_ {
         let plan = match self {
             Self::Words(_)
+            | Self::Nested(_)
             | Self::Writes(_)
             | Self::Drain(_)
             | Self::ConditionalBool(_)
@@ -147,6 +152,7 @@ impl WritableRoot {
     pub(super) fn hosts(&self) -> Vec<l::Id> {
         match self {
             Self::Words(_)
+            | Self::Nested(_)
             | Self::Writes(_)
             | Self::ConditionalBool(_)
             | Self::RemoveIf(_)
@@ -251,6 +257,7 @@ pub(super) fn signature(
     let root = external_core::drain_root_type(record);
     let (parameters, result) = match witness {
         WritableRoot::Words(plan) => (plan.parameters(record), plan.result),
+        WritableRoot::Nested(_) => (vec![root, U32], c::Type::Unit),
         WritableRoot::Writes(_) => (vec![root, U32, U32], c::Type::Unit),
         WritableRoot::Update(w) => (w.parameters(root), c::Type::Bool),
         WritableRoot::RemoveIf(_) => (vec![root], c::Type::Bool),
@@ -282,6 +289,10 @@ pub(super) fn lower(
         WritableRoot::Words(plan) => {
             effects.abi.roots.push(id);
             return Ok(plan.lower(root, &mut effects));
+        }
+        WritableRoot::Nested(plan) => {
+            effects.abi.roots.push(id);
+            return nested_store::lower(plan, root, records, &mut effects);
         }
         WritableRoot::Writes(plan) => {
             effects.abi.roots.push(id);

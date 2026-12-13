@@ -124,7 +124,6 @@
   "modules/bad_shl/selected": ["unknown: unsupported integer method \"checked_shl\"", null],
   "modules/bad_unknown/all": ["unknown: unsupported rvalue: UnaryOp", "expected an exact returned text view"],
   "modules/bad_unknown/selected": ["unknown: unsupported rvalue: UnaryOp", null],
-  "features/nestedwrite/owned": [null, "external removal requires its exact public writable record root"],
   "features/nested_is/owned": [null, "unsupported shared record layout"],
   "features/option_in/owned": ["to_option: copies of non-scalar places are outside the subset", "UnsupportedSignature"],
   "features/option_err/owned": [null, "payloads and primitive Option boundaries are separate"],

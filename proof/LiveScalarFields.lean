@@ -151,4 +151,41 @@ theorem transfer_alias_trace :
 #print axioms transfer_failed_first
 #print axioms transfer_second
 #print axioms transfer_alias_trace
+-- Projection starts with the state *after* the guard. Child handles
+-- come from the live get operation, including its possible exception.
+def resolvePath (get : Nat → Nat → S → S × Except E Nat) :
+    List Nat → Nat → S → S × Except E Nat
+  | [], r, s => (s, .ok r)
+  | i :: rest, r, s =>
+    match get r i s with
+    | (t, .error e) => (t, .error e)
+    | (t, .ok child) => resolvePath get rest child t
+
+def storePath (get : Nat → Nat → S → S × Except E Nat)
+    (put : Nat → A → S → S × Except E Unit) (v : A) :
+    List Nat → Nat → S → S × Except E Unit
+  | [], r, s => put r v s
+  | i :: rest, r, s =>
+    match get r i s with
+    | (t, .error e) => (t, .error e)
+    | (t, .ok child) => storePath get put v rest child t
+
+theorem storePath_resolves (get : Nat → Nat → S → S × Except E Nat)
+    (put : Nat → A → S → S × Except E Unit) (v : A) (path : List Nat) (r : Nat) (s : S) :
+    storePath get put v path r s =
+      match resolvePath get path r s with
+      | (t, .error e) => (t, .error e)
+      | (t, .ok target) => put target v t := by
+  induction path generalizing r s with
+  | nil => rfl
+  | cons i rest ih =>
+    rcases h : get r i s with ⟨t, child⟩
+    cases child <;> simp [storePath, resolvePath, h, ih]
+
+theorem fresh_target :
+    storePath (E := Unit) (fun _ _ (s : Nat) => (s+1, .ok s))
+      (fun target v _ => (target + v, .ok ())) 9 [0,1] 0 5 = (15, .ok ()) := by rfl
+
+#print axioms storePath_resolves
+#print axioms fresh_target
 end LiveScalarFields

@@ -155,13 +155,13 @@ emptiness bring this set to 20 of 40. A call to a private string predicate
 and choosing between two borrowed inputs add two more, for 22 of 40. Live numeric
 record reads and a mixed signed and floating expression bring the total to
 24 of 40. Live signed and floating writes bring it to 26 of 40. Copying and
-resetting a field with two mutable receivers adds one more, for 27 of 40. The
+resetting a field with two mutable receivers adds one more, for 27 of 40. A write
+through a nested product brings this to 28 of 40. The
 [current exceptions](exceptions.json) retain every other diagnostic. Both sides reject five. A byte cast emits only in the
 shared package. The other cohorts and reference hashes stay unchanged.
 
 | Open reference-positive cases | Smallest remaining examples |
 |---|---|
-| One record case | Write a nested field. |
 | Eight sum and aggregate cases | Return a record containing an Option, change Option to Result, use a String or vector in an Option, or accept or return a Result with signed, record, string or changed arm types. |
 | Three vector cases | Build a fresh text vector, read a vector field or remove a record. |
 | One text case | Replace an owned field from a borrowed string. |
@@ -178,7 +178,7 @@ It keeps the exact refusal checks for both compilers in [check.mjs](check.mjs).
 | Isolated | 114 | 1,138 |
 | Extra | 129 | 1,021 |
 | Modules | 576 | 4,749 |
-| Features | 96 | 731 |
+| Features | 102 | 815 |
 
 The examples are witnesses for individual gaps. Their count is not a
 measure of all the programs the original compiler accepts.

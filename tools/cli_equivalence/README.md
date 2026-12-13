@@ -800,6 +800,21 @@ such a value. The [model](../../proof/LiveScalarFields.lean) checks the
 ordered observations assuming typed effects. Aliasing here concerns
 JavaScript callers only.
 
+### Nested word stores
+
+A straight-line assignment can copy a u32 argument into a nested field
+on a mutable product. The [source checker](../../emitter/src/llbc_unit/external/nested_store.rs)
+checks the region, scalar copy, move, complete nominal field path and
+storage lifetimes. Each existing Core record capture observes the live
+child once, in order, after both argument checks. Only the last child
+receives the write. The shape requires the incoming word and returns unit.
+
+The [Lean model](../../proof/LiveScalarFields.lean) proves by induction
+that a sequence of captures either stops at the first failed projection
+or applies the store to the resolved target. This assumes typed field
+effects. The [replay](nested_fields.mjs) tests one and two captures with
+changing child identities, including a setter throwing after its own write.
+
 ### Live scalar vectors
 
 The [element type](../../crates/core-ir/src/word_vectors.rs) determines
