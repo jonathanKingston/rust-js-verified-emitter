@@ -2,6 +2,7 @@
 //! Index, push, Copy and drop witnesses before assigning a Core role.
 mod field;
 mod nested;
+mod optional;
 mod paired;
 mod rows;
 mod series;
@@ -436,10 +437,10 @@ impl Frame<'_> {
         )
     }
 
-    fn index_site(
+    fn index_invocation(
         &self,
         invoke: &Value,
-        site: IndexSite<'_>,
+        site: &IndexSite<'_>,
         receiver: Value,
         item: Value,
     ) -> Result<Action> {
@@ -463,6 +464,18 @@ impl Frame<'_> {
         {
             return Err(CALL.into());
         }
+        Ok(action)
+    }
+
+    fn index_site(
+        &self,
+        invoke: &Value,
+        site: IndexSite<'_>,
+        receiver: Value,
+        item: Value,
+    ) -> Result<Action> {
+        let action = self.index_invocation(invoke, &site, receiver, item)?;
+        let call = &invoke["Call"];
         // The arithmetic temporary remains live across these Index calls.
         // It must retire before all arguments on the unwind edge.
         let live_result = match site.operand {

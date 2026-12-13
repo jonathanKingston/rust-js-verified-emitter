@@ -200,6 +200,12 @@ impl Row {
     }
 }
 
+#[derive(Debug)]
+enum Projection {
+    Field(String),
+    Optional { absent: u32 },
+}
+
 /// Keep the public return convention, private kernel and allowed host
 /// operations inseparable. Direct transfers and owned pushes return the
 /// captured receiver after a successful unit result, without another read.
@@ -209,7 +215,7 @@ pub struct Entry {
     element: Element,
     core: CompilationUnit,
     row: Option<Row>,
-    field: Option<String>,
+    projection: Option<Projection>,
     effects: &'static [Effect],
 }
 
@@ -589,7 +595,7 @@ impl Entry {
             element,
             core,
             row,
-            field: None,
+            projection: None,
             effects,
         })
     }
@@ -599,22 +605,47 @@ impl Entry {
     pub fn with_vector_field(mut self, field: String) -> Result<Self, String> {
         if !matches!(self.action, Action::Read(i) if i < u32::MAX)
             || !matches!(self.element, Element::U32 | Element::Bool)
-            || self.field.is_some()
+            || self.projection.is_some()
             || self.row.is_some()
             || field.is_empty()
             || field == "__proto__"
         {
             return Err("expected one borrowed vector field read".into());
         }
-        self.field = Some(field);
+        self.projection = Some(Projection::Field(field));
         Ok(self)
     }
     pub fn vector_field(&self) -> Option<&str> {
-        self.field.as_deref()
+        match &self.projection {
+            Some(Projection::Field(field)) => Some(field),
+            _ => None,
+        }
+    }
+
+    /// Null returns a source-checked literal without invoking the vector
+    /// kernel. A present wrapper binds exactly one fresh payload read.
+    pub fn with_optional_vector(mut self, absent: u32) -> Result<Self, String> {
+        if self.element != Element::U32
+            || self.projection.is_some()
+            || self.row.is_some()
+            || !matches!(self.action, Action::Read(i) if i < u32::MAX)
+        {
+            return Err("expected checked optional word vector read".into());
+        }
+        self.projection = Some(Projection::Optional { absent });
+        Ok(self)
+    }
+
+    pub fn absent_value(&self) -> Option<u32> {
+        match self.projection {
+            Some(Projection::Optional { absent }) => Some(absent),
+            _ => None,
+        }
     }
 
     pub fn with_row(mut self, row: Row) -> Result<Self, String> {
-        if self.field.is_some() || self.row.is_some() || !row.valid(&self.action, self.element) {
+        if self.projection.is_some() || self.row.is_some() || !row.valid(&self.action, self.element)
+        {
             return Err("vector row disagrees with scalar observation".into());
         }
         if row.operation == RowOp::Remove {

@@ -53,6 +53,7 @@ fn partition(source: &l::Source, manifest: &Manifest) -> Result<Plan> {
     let vectors = vectors::Intrinsics::type_metadata(source)?;
     let text = owned_text::Intrinsics::identify(source)?;
     let result = l::result_schema::identify(source)?;
+    let option = l::option_schema::identify(source)?;
     let mut groups = BTreeMap::<Family, Vec<usize>>::new();
     let mut options = false;
     let mut returns_record = false;
@@ -80,6 +81,7 @@ fn partition(source: &l::Source, manifest: &Manifest) -> Result<Plan> {
             || vectors.nested_element(d).is_some()
             || vectors.row_candidate(source, d)
             || vectors.vector_field(source, d).is_some()
+            || vectors.optional_word(d, option)
         {
             Family::Vectors
         } else if sig

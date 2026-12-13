@@ -115,6 +115,31 @@ theorem projection_exception (i : Nat) (s t : S) (e : E)
     fieldIndex bounds getVec len read i s = (.error e, t) := by
   simp [fieldIndex, failed]
 
+-- A moved vector is released by the present arm. Its former Option
+-- owner holds no live payload at either exit. The no-op drops here
+-- assume a primitive vector and the checked generated destructors.
+def optionalIndex (present : Bool) (fallback : A) (access : Step S E A)
+    (s : S) : Except E A × S :=
+  if present then access s else (.ok fallback, s)
+
+theorem absent_skips (a : A) (access : Step S E A) (s : S) :
+    optionalIndex false a access s = (.ok a, s) := by
+  simp [optionalIndex]
+
+theorem present_uses_borrow (a : A) (i : Nat) (s : S) :
+    optionalIndex true a (fieldIndex bounds getVec len read i) s =
+      fieldIndex bounds getVec len read i s := by
+  simp [optionalIndex]
+
+-- State after a failed access is observable even on unwind.
+theorem optional_failure (a : A) (access : Step S E A) (s t : S) (e : E)
+    (failed : access s = (.error e, t)) :
+    optionalIndex true a access s = (.error e, t) := by
+  simp [optionalIndex, failed]
+
+#print axioms absent_skips
+#print axioms present_uses_borrow
+#print axioms optional_failure
 #print axioms fresh_array
 #print axioms changed_length
 #print axioms projection_exception

@@ -196,7 +196,9 @@ pub(crate) fn section(mut m: ModuleBuilder, roots: &[Entry]) -> Result<Section, 
         let mut args = vec![];
         let nested = matches!(root.action(), Action::Nested { .. });
         let field = root.vector_field().map(|name| m.admit_schema_field(name));
-        let valid = if let Some(label) = &field {
+        let valid = if root.absent_value().is_some() {
+            SchemaType::optional(&m, lists[&root.element()].clone()).predicate(&receiver)
+        } else if let Some(label) = &field {
             js_tooling::RecordSchema::new(vec![(label.clone(), lists[&root.element()].clone())])?
                 .predicate(&receiver)
         } else if nested {
@@ -210,6 +212,15 @@ pub(crate) fn section(mut m: ModuleBuilder, roots: &[Entry]) -> Result<Section, 
             lists[&root.element()].predicate(&receiver)
         };
         let mut body = vec![Stmt::check_rust_value(valid)];
+        let field = if let Some(absent) = root.absent_value() {
+            body.push(Stmt::if_then(
+                Expr::is_null(&receiver),
+                vec![Stmt::return_(Expr::number(u64::from(absent))?)],
+            ));
+            Some(m.admit_schema_field("value"))
+        } else {
+            field
+        };
         // A getter may replace the array between validation and the
         // actual borrow. The subsequent length and read use the same array.
         let receiver = if let Some(label) = field {

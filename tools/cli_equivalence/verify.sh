@@ -285,6 +285,14 @@ for width in host wasm32; do
         | tee "$work/vector-field/$width-core.log"
     grep -Fx "test $vector_case ... ok" "$work/vector-field/$width-core.log"
 done
+node tools/cli_equivalence/optional_vector.mjs "$bundle" "$work" "$work/build" "$work/optional-vector"
+vector_case=compilation::word_vectors::tests::optional_vector
+for width in host wasm32; do
+    LLBC_OPTIONAL_VECTOR="$work/optional-vector/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$vector_case" -- --exact --ignored \
+        | tee "$work/optional-vector/$width-core.log"
+    grep -Fx "test $vector_case ... ok" "$work/optional-vector/$width-core.log"
+done
 node tools/cli_equivalence/stage.mjs "$work/equivalence" "$work/site"
 for ext in mjs d.mts; do
     cmp "$compact/scanner-llbc.$ext" "$work/site/dist/scanner.$ext"

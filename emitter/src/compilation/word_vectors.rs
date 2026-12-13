@@ -19,6 +19,7 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Unit>, String> {
     let (source, profile) = checked_llbc(input, &manifest)?;
     let t = &source.translated;
     let types = Intrinsics::type_metadata(&source)?;
+    let option = l::option_schema::identify(&source)?;
     let matches = |d: &l::Declaration, name: &str| {
         d.src == "Normal"
             && d.item_meta.is_local
@@ -28,7 +29,8 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Unit>, String> {
         (types.word_element(d).is_some()
             || types.nested_element(d).is_some()
             || types.row_candidate(&source, d)
-            || types.vector_field(&source, d).is_some())
+            || types.vector_field(&source, d).is_some()
+            || types.optional_word(d, option))
             && manifest.roots.iter().any(|r| matches(d, r))
     }) {
         return Ok(None);
@@ -58,6 +60,7 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Unit>, String> {
         Direct,
         Row(core_ir::word_vectors::Row),
         Field(String),
+        Optional(u32),
     }
     let mut actions = vec![];
     for name in &manifest.roots {
@@ -83,6 +86,9 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Unit>, String> {
                 intrinsics.nested_action(&source, d, element)?,
                 Shape::Direct,
             )
+        } else if intrinsics.optional_word(d, option) {
+            let (action, absent) = intrinsics.optional_read(&source, d)?;
+            (Element::U32, action, Shape::Optional(absent))
         } else if let Some(element) = intrinsics.vector_field(&source, d) {
             let (action, name) = intrinsics.field_action(&source, d, element)?;
             (element, action, Shape::Field(name))
@@ -104,6 +110,7 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Unit>, String> {
         entries.push(match shape {
             Shape::Row(row) => entry.with_row(row.clone())?,
             Shape::Field(field) => entry.with_vector_field(field.clone())?,
+            Shape::Optional(absent) => entry.with_optional_vector(*absent)?,
             Shape::Direct => entry,
         });
     }
@@ -127,6 +134,12 @@ impl Unit {
                 Element::Bool => "boolean",
                 Element::U32 | Element::I32 | Element::F64 => "number",
             };
+            if entry.absent_value().is_some() {
+                ts.push_str(&format!(
+                    "export function {name}(v: null | {{ value: Array<number> }}): number;\n"
+                ));
+                continue;
+            }
             if let Some(field) = entry.vector_field() {
                 let label = serde_json::Value::String(field.to_owned());
                 ts.push_str(&format!(
@@ -334,6 +347,86 @@ mod tests {
             assert_eq!(host.steps, names[..n]);
         }
     }
+    #[test]
+    #[ignore = "requires the optional word vector extraction"]
+    fn optional_vector() {
+        use core_ir::word_vectors::{Effect, Row, RowOp};
+        let input = std::fs::read(std::env::var_os("LLBC_OPTIONAL_VECTOR").unwrap()).unwrap();
+        let manifest=br#"{"roots":["first","next"],"exports":[{"name":"first","function":0},{"name":"next","function":1}],"boundary":"checked_rust_scalars"}"#;
+        let roots = compile(&input, manifest).unwrap().unwrap();
+        assert_eq!(roots.emit().unwrap(), roots.emit().unwrap());
+        struct Words(u64, Vec<Value>);
+        impl Host for Words {
+            fn call(&mut self, cap: &HostCapability, args: &[Value]) -> Result<Value, HostFailure> {
+                match cap.name.as_str() {
+                    "word_vec_length" if args.is_empty() => Ok(size(self.0)),
+                    "word_vec_element" => {
+                        self.1.extend_from_slice(args);
+                        Ok(word(71))
+                    }
+                    _ => panic!("unexpected vector effect"),
+                }
+            }
+        }
+        for (i, n) in [0, u32::MAX].into_iter().enumerate() {
+            let entry = &roots.0[i];
+            assert_eq!(entry.absent_value(), Some(n));
+            assert_eq!(entry.action(), Action::Read(i as u32));
+            assert_eq!(entry.effects(), [Effect::Length, Effect::Read]);
+            let u = entry.core();
+            let run = |h: &mut Words| {
+                u.execute_with_host(FunctionId(0), &[], 100, &mut u.record_storage(), h)
+            };
+            let mut host = Words(i as u64, vec![]);
+            assert_eq!(
+                run(&mut host),
+                Err(ExecutionError::Trap(Trap::IndexOutOfBounds))
+            );
+            assert!(host.1.is_empty());
+            host.0 += 1;
+            assert_eq!(run(&mut host), Ok(word(71)));
+            assert_eq!(host.1, [size(i as u64)]);
+            let make = |action| Entry::new("item".into(), action, u.profile()).unwrap();
+            for bad in [
+                Action::Remove(0),
+                Action::ReadArgument,
+                Action::PushBorrowed,
+                Action::Read(u32::MAX),
+            ] {
+                assert!(make(bad).with_optional_vector(n).is_err());
+            }
+            let read = || make(Action::Read(0));
+            let optional = || read().with_optional_vector(n).unwrap();
+            assert!(optional().with_optional_vector(n).is_err());
+            assert!(optional().with_vector_field("value".into()).is_err());
+            assert!(
+                read()
+                    .with_vector_field("value".into())
+                    .unwrap()
+                    .with_optional_vector(n)
+                    .is_err()
+            );
+            let row = || Row {
+                fields: vec![("x".into(), Element::U32)],
+                operation: RowOp::Field(0),
+            };
+            assert!(optional().with_row(row()).is_err());
+            assert!(
+                read()
+                    .with_row(row())
+                    .unwrap()
+                    .with_optional_vector(n)
+                    .is_err()
+            );
+            assert!(
+                Entry::typed("flag".into(), Action::Read(0), Element::Bool, u.profile())
+                    .unwrap()
+                    .with_optional_vector(n)
+                    .is_err()
+            );
+        }
+    }
+
     #[test]
     #[ignore = "requires the checked vector field extraction"]
     fn borrowed_vector_field() {
