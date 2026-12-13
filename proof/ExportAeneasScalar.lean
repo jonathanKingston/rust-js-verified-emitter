@@ -2383,14 +2383,25 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
   let paramsTerm := "[" ++ String.intercalate "," (params.map typeTerm) ++ "]"
   let matcherCode := if matchers.isEmpty then "" else "scalar_expand_matchers _root_." ++ rootText ++ "\n  "
   let simpCode := matcherCode ++ "scalar_finish [program, eval, evalWith, evalExpr, equalValues, evalCondition, massert, bne, Bool.beq_eq_decide_eq, _root_." ++ rootText ++ ", pure_tc_eq, bind_tc_eq, UScalar.eq_equiv_bv_eq, AeneasScalar.u32_cases, AeneasScalar.u8_cases" ++ "]"
-  let cert := "import " ++ moduleText ++ "\nimport AeneasScalarTactics\nimport AeneasScalarMatcher\nset_option Aeneas.customDoElab false\n" ++
+  -- Keep the source and exact include_str claims unchanged. Simplify the
+  -- tree into string fragments before asking the kernel to compare bytes.
+  -- Whole-document rfl duplicates the reduction of nested branch encoders.
+  let cert := "import " ++ moduleText ++ "\nimport AeneasScalarTactics\nimport AeneasEncoding\nimport AeneasScalarMatcher\nset_option Aeneas.customDoElab false\n" ++
     "set_option maxRecDepth 32768\nset_option maxHeartbeats 4000000\nopen Aeneas Aeneas.Std AeneasScalar\nnamespace AeneasScalarArtifact\n" ++
     "def program : Tree := " ++ term tree ++ "\n" ++
     "theorem source_eq " ++ String.intercalate " " binders ++ " :\n  eval program [" ++ String.intercalate "," values ++ "] =\n" ++
     "    (do return " ++ valueCtor result ++ " (← " ++ source ++ ")) := by\n  " ++
     simpCode ++ "\n#print axioms source_eq\n" ++
     "theorem json_matches : document " ++ reprStr rootText ++ " " ++ paramsTerm ++ " " ++ typeTerm result ++
-    " program = include_str " ++ reprStr reference ++ " := by rfl\n#print axioms json_matches\nend AeneasScalarArtifact\n"
+    " program = include_str " ++ reprStr reference ++ " := by\n" ++
+    "  byte_string_prepare\n" ++
+    "  (conv_lhs => simp only [document, program, List.map, encodeScalar, encode_branch_bytes,\n" ++
+    "    encode_bind_bytes, encode_ret_bytes, encode_add_bytes, encode_sub_bytes,\n" ++
+    "    encodeCondition_atom_bytes, encodeCondition_less_bytes, encodeCondition_greater_bytes,\n" ++
+    "    encodeExpr_equal_bytes, encodeExpr_different_bytes, encodeExpr_less_bytes,\n" ++
+    "    encodeExpr_greater_bytes, encodeExpr_not_bytes])\n" ++
+    "  byte_string_finish\n" ++
+    "#print axioms json_matches\nend AeneasScalarArtifact\n"
   IO.FS.writeFile output (document rootText params result tree)
   IO.FS.writeFile certificate cert
   return 0

@@ -179,6 +179,19 @@ with tempfile.TemporaryDirectory() as folder:
         run(["node", root / "tools/aeneas_completion.mjs", "--single", proof], env=env)
         declarations += json.loads(out.read_text())["functions"]
     run(["node", root / "tools/exporter_reuse.mjs", root, sequence, "Counter", "ScalarConformance", "chain", "noop"], env=env)
+    # Exercise the last arm of the nested decision. Leave the positive
+    # certificate and its exact input in place for the remaining checks.
+    forged = temp / "nested-byte-change"
+    (forged / "dist").mkdir(parents=True)
+    (forged / "proof/generated").mkdir(parents=True)
+    genuine = (sequence / "dist/nested_matches.json").read_text()
+    arm = '["sub",["param",1],["literal",1]]'
+    assert genuine.count(arm) == 1
+    (forged / "dist/nested_matches.json").write_text(genuine.replace(arm, arm.replace('"sub"', '"add"')))
+    copied = forged / "proof/generated/nested_matches.lean"
+    shutil.copyfile(sequence / "proof/generated/nested_matches.lean", copied)
+    kernel_refuses(["lean", "-j1", "-M4096", "-DElab.async=false", "-DwarningAsError=true", copied],
+                   "changed nested branch bytes", env=env)
     # Matching changed JSON is insufficient if an unused checked effect is dropped.
     unused = sequence / "dist/unused_check.json"
     original_unused = unused.read_text()
