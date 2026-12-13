@@ -2,11 +2,8 @@
 //! Export/nesting is an explicit typed elimination into two Option slots,
 //! never relaxation of ResultExport or ResultField.
 use super::*;
-use c::{
-    Block, BlockId, Edge, FunctionId, Instruction,
-    ResultArm::{Err as Failure, Ok as Success},
-    ResultType, Terminator,
-};
+pub(super) use c::result_packing::pack;
+use c::{FunctionId, ResultType};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Work {
@@ -27,15 +24,7 @@ impl Context<'_> {
         {
             return Ok((FunctionId(i), *id));
         }
-        let fields = [("ok", Success), ("err", Failure)]
-            .into_iter()
-            .map(|(name, arm)| {
-                Ok(c::RecordField {
-                    name: name.into(),
-                    ty: Type::Option(slot(layout.payload(arm))?),
-                })
-            })
-            .collect::<Result<_>>()?;
+        let fields = c::result_packing::fields(layout)?;
         let record = self.record(fields)?;
         self.sums.insert(record, Sum::Result);
         let function = FunctionId(self.queue.len());
@@ -65,61 +54,6 @@ impl Context<'_> {
     }
 }
 
-pub(super) fn pack(layout: ResultType, id: c::RecordId) -> Result<c::Function> {
-    let input = Type::Result(layout);
-    let edge = |n| Edge {
-        target: BlockId(n),
-        arguments: vec![],
-    };
-    let entry = Block {
-        parameters: vec![(Id(0), input)],
-        instructions: vec![],
-        terminator: Terminator::MatchResult {
-            result: Id(0),
-            ok: edge(1),
-            err: edge(2),
-        },
-    };
-    let branch = |start: usize, arm, other| -> Result<Block> {
-        let payload = Id(start);
-        let some = Id(start + 1);
-        let none = Id(start + 2);
-        let result = Id(start + 3);
-        let fields = if arm == Success {
-            vec![some, none]
-        } else {
-            vec![none, some]
-        };
-        Ok(Block {
-            parameters: vec![(payload, layout.payload(arm))],
-            instructions: vec![
-                Instruction {
-                    result: some,
-                    operation: Op::OptionSome(payload),
-                },
-                Instruction {
-                    result: none,
-                    operation: Op::OptionNone(slot(layout.payload(other))?),
-                },
-                Instruction {
-                    result,
-                    operation: Op::Record { record: id, fields },
-                },
-            ],
-            terminator: Terminator::Return(result),
-        })
-    };
-    Ok(c::Function {
-        parameters: vec![input],
-        result: Type::Record(id),
-        blocks: vec![
-            entry,
-            branch(1, Success, Failure)?,
-            branch(5, Failure, Success)?,
-        ],
-    })
-}
-
 pub(super) fn export(
     functions: &mut Vec<c::Function>,
     context: &mut Context,
@@ -134,37 +68,12 @@ pub(super) fn export(
     if packer.0 >= functions.len() {
         return Err("missing public Result packer".into());
     }
-    let result = Id(parameters.len());
-    let packed = Id(result.0 + 1);
-    let block = Block {
-        parameters: parameters
-            .iter()
-            .enumerate()
-            .map(|(i, t)| (Id(i), *t))
-            .collect(),
-        instructions: vec![
-            Instruction {
-                result,
-                operation: Op::Call {
-                    function: FunctionId(root),
-                    arguments: (0..parameters.len()).map(Id).collect(),
-                },
-            },
-            Instruction {
-                result: packed,
-                operation: Op::Call {
-                    function: packer,
-                    arguments: vec![result],
-                },
-            },
-        ],
-        terminator: Terminator::Return(packed),
-    };
     let export = FunctionId(functions.len());
-    functions.push(c::Function {
+    functions.push(c::result_packing::wrapper(
         parameters,
-        result: Type::Record(record),
-        blocks: vec![block],
-    });
+        FunctionId(root),
+        packer,
+        record,
+    ));
     Ok(export)
 }

@@ -158,13 +158,13 @@ record reads and a mixed signed and floating expression bring the total to
 resetting a field with two mutable receivers adds one more, for 27 of 40. A write
 through a nested product brings this to 28 of 40. Replacing a String field
 from a borrowed string brings it to 29 of 40. A signed Result input brings
-this to 30 of 40. The
+this to 30 of 40. A live match returning another Result brings it to 31 of 40. The
 [current exceptions](exceptions.json) retain every other diagnostic. Both sides reject five. A byte cast emits only in the
 shared package. The other cohorts and reference hashes stay unchanged.
 
 | Open reference-positive cases | Smallest remaining examples |
 |---|---|
-| Seven sum and aggregate cases | Return a record containing an Option, change Option to Result, use a String or vector in an Option, or accept or return a Result with record, string or changed arm types. |
+| Six sum and aggregate cases | Return a record containing an Option, change Option to Result, use a String or vector in an Option, accept a Result with a record or return one with a string. |
 | Three vector cases | Build a fresh text vector, read a vector field or remove a record. |
 
 [The property replay](observations.mjs) adds proxy traces to the four
@@ -179,7 +179,7 @@ It keeps the exact refusal checks for both compilers in [check.mjs](check.mjs).
 | Isolated | 114 | 1,138 |
 | Extra | 129 | 1,021 |
 | Modules | 576 | 4,749 |
-| Features | 114 | 884 |
+| Features | 120 | 929 |
 
 The examples are witnesses for individual gaps. Their count is not a
 measure of all the programs the original compiler accepts.

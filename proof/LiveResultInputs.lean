@@ -117,4 +117,31 @@ theorem signed_guard_trace :
 #print axioms failed_guard_prefix
 #print axioms guard_then_result
 #print axioms signed_guard_trace
+-- The kernel is invoked once. Packing has no observations of the
+-- original receiver, even when its tag changed during validation.
+def packAfter (f : Step σ δ (Except ε α)) : Step σ δ (Option α × Option ε) :=
+  bindStep f fun v s => (.ok (slots v), s)
+
+theorem returned_slots (f : Step σ δ (Except ε α)) (s t : σ)
+    (v : Except ε α) (success : f s = (.ok v, t)) :
+    packAfter f s = (.ok (slots v), t) := by
+  simp [packAfter, bindStep, success]
+
+theorem no_slots_on_throw (f : Step σ δ (Except ε α)) (s t : σ)
+    (e : δ) (stop : f s = (.error e, t)) :
+    packAfter f s = (.error e, t) := by
+  simp [packAfter, bindStep, stop]
+
+theorem opposite_slots (v : Except ε α) :
+    slots (owned v (fun x => Except.error x) (fun e => Except.ok e)) =
+      (slots v).swap := by
+  cases v <;> rfl
+
+theorem retain_false : slots (Except.ok false : Except UInt32 Bool) =
+    (some false, none) := by rfl
+
+#print axioms returned_slots
+#print axioms no_slots_on_throw
+#print axioms opposite_slots
+#print axioms retain_false
 end LiveResultInputs

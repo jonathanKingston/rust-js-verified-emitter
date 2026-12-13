@@ -69,6 +69,65 @@ fn guard_arm(
     Ok(body)
 }
 
+// The live entry owns one checked unit. Keep its kernel, match and
+// wrapper in the invocation scope so receiver observations cannot leak.
+fn packed_call(
+    m: &mut ModuleBuilder,
+    unit: &CompilationUnit,
+    body: &mut Vec<Stmt>,
+    targets: &host_imports::Targets,
+    arguments: Vec<Expr>,
+) -> Result<Expr> {
+    let [export] = unit.exports() else {
+        return Err(REFUSE);
+    };
+    let id = RecordId(0);
+    if unit.records().len() != 1
+        || unit.functions()[export.function.0].ir().result != Type::Record(id)
+    {
+        return Err(REFUSE);
+    }
+    let out = m.symbol("encode")?;
+    let sums = BTreeMap::from([(id, Sum::Result)]);
+    let codecs = Codecs {
+        products: false,
+        unit,
+        sums: &sums,
+        inputs: vec![],
+        outputs: vec![out.clone()],
+    };
+    body.push(codecs.encode(m, id)?);
+    let entries = unit
+        .functions()
+        .iter()
+        .map(|_| m.symbol("kernel"))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let tables = ScalarTables {
+        records: unit.records(),
+        enums: unit.enums(),
+        host_symbols: targets,
+        record_objects: &[],
+        copies: None,
+        complete_unit: true,
+        byte_reads: ByteReads::ReuseGuard,
+        live_checks: &[],
+    };
+    for (i, f) in unit.functions().iter().enumerate() {
+        scalar_into(
+            m,
+            f,
+            body,
+            Some(FunctionLinks {
+                entries: &entries,
+                entry: &entries[i],
+            }),
+            tables,
+        )?;
+    }
+    let packed = Expr::call(Expr::local(&entries[export.function.0]), arguments);
+    Ok(Expr::call(Expr::local(&out), vec![packed]))
+}
+
 pub fn lower(roots: &[Entry]) -> Result<GeneratedModule> {
     section(ModuleBuilder::new(), roots)?.finish()
 }
@@ -127,8 +186,13 @@ pub(crate) fn section(mut m: ModuleBuilder, roots: &[Entry]) -> Result<Section> 
                 .entries
                 .insert(i, host_imports::Target::LivePayload(op));
         }
-        let kernel = scoped_kernel(&mut m, &unit.functions()[0], &mut body, &targets)?;
-        body.push(Stmt::return_(Expr::call(Expr::local(&kernel), arguments)));
+        let result = if matches!(root.owned().ir().result, Type::Result(_)) {
+            packed_call(&mut m, unit, &mut body, &targets, arguments)?
+        } else {
+            let kernel = scoped_kernel(&mut m, &unit.functions()[0], &mut body, &targets)?;
+            Expr::call(Expr::local(&kernel), arguments)
+        };
+        body.push(Stmt::return_(result));
         decls.push(Stmt::function(&entry, parameters, body));
         exports.push((unit.exports()[0].name.clone(), entry));
     }

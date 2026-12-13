@@ -879,6 +879,23 @@ current JsCore scanner certificate and its sidecar checks still run
 and remain the published artifacts. The two compact package certificates
 are separate checks of their own exact bytes.
 
+### A live Result match returning another Result
+
+The [two-width fixture](returned_results.mjs) checks three ordinary
+matches, including a wildcard with a trailing argument. The opt-in
+package still observes the input tag separately after validation. A
+selected field is read at the original projection. If it changes to an
+invalid value the checked receiver rejects it, including a late negative
+word that the original code passes through.
+
+For Boolean and u32 return arms, the [Core packer](../../crates/core-ir/src/result_packing.rs)
+matches the private result once and builds exactly one present slot.
+Only its wrapper is exported. The existing object codec returns a fresh
+one-key object. Ordinary raw Result export remains refused. The
+[Lean model](../../proof/LiveResultInputs.lean) checks the state and
+exception behavior of packing and the two reversed arms. It assumes a
+checked match and does not prove LLBC translation or Oxc output.
+
 ### Unit results and trailing scalar arguments
 
 The [live Result boundary](../../crates/core-ir/src/result_inputs.rs)

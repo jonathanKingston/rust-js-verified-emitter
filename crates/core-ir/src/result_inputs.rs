@@ -34,8 +34,18 @@ impl Entry {
             return Err(REFUSE.into());
         };
         let layout = *layout;
-        if !scalar(ir.result)
-            || !tail.iter().copied().all(scalar)
+        let returned = match ir.result {
+            Type::Result(out)
+                if [ResultArm::Ok, ResultArm::Err]
+                    .iter()
+                    .all(|&arm| matches!(out.payload(arm), Type::UInt(UInt::U32) | Type::Bool)) =>
+            {
+                Some(out)
+            }
+            ty if scalar(ty) => None,
+            _ => return Err(REFUSE.into()),
+        };
+        if !tail.iter().copied().all(scalar)
             || ![ResultArm::Ok, ResultArm::Err]
                 .into_iter()
                 .all(|arm| scalar(layout.payload(arm)) || layout.payload(arm) == Type::Unit)
@@ -127,15 +137,31 @@ impl Entry {
                 }
             })
             .collect();
+        // Keep the live Result private. Only the packed wrapper can be
+        // exported. It calls the observed kernel once, then the same
+        // checked two-slot packer used by ordinary Result producers.
+        let (functions, function, records) = if let Some(out) = returned {
+            let id = crate::RecordId(0);
+            let layout = crate::RecordLayout {
+                fields: crate::result_packing::fields(out)?,
+            };
+            let packer = crate::result_packing::pack(out, id)?;
+            let wrapper = crate::result_packing::wrapper(
+                ir.parameters.clone(),
+                FunctionId(0),
+                FunctionId(1),
+                id,
+            );
+            (vec![ir, packer, wrapper], FunctionId(2), vec![layout])
+        } else {
+            (vec![ir], FunctionId(0), vec![])
+        };
         let kernel = CompilationUnit::validate_with_hosts(
-            vec![ir],
-            vec![Export {
-                name,
-                function: FunctionId(0),
-            }],
+            functions,
+            vec![Export { name, function }],
             Boundary::CheckedRustScalars,
             profile,
-            vec![],
+            records,
             vec![],
             capabilities,
         )

@@ -130,7 +130,6 @@
   "features/option_text/owned": [null, "expected a closed unary text argument"],
   "features/option_word/owned": [null, "wire Vec::index requires exact shared usize and Global allocator instantiation"],
   "features/result_text/owned": [null, "expected an exact returned text view"],
-  "features/result_flip/owned": [null, "expected one direct scalar Result match"],
   "features/result_record/owned": [null, "Result inputs require closed scalar bodies"],
   "features/vecnewtext/owned": [null, "expected a closed unary text argument"],
   "features/vecgroup/owned": [null, "payload type arguments or builtin mismatch"],

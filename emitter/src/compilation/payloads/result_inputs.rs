@@ -94,7 +94,14 @@ impl Inputs {
             let name = &entry.core().exports()[0].name;
             let ok = text(entry.layout().payload(ResultArm::Ok))?;
             let err = text(entry.layout().payload(ResultArm::Err))?;
-            let result = text(entry.owned().ir().result)?;
+            let result = match entry.owned().ir().result {
+                Type::Result(layout) => format!(
+                    "{{ ok: {} }} | {{ err: {} }}",
+                    text(layout.payload(ResultArm::Ok))?,
+                    text(layout.payload(ResultArm::Err))?
+                ),
+                other => text(other)?.into(),
+            };
             let mut args = format!("v: {{ ok: {ok} }} | {{ err: {err} }}");
             for (i, ty) in entry.core().functions()[0]
                 .ir()
@@ -147,6 +154,102 @@ mod tests {
                 "live_result_err" if !self.ok => self.payload.clone(),
                 _ => panic!("wrong-arm or unexpected host read"),
             })
+        }
+    }
+    #[test]
+    #[ignore = "requires extracted Result-returning matches"]
+    fn private_return_slots() {
+        let source = std::fs::read(std::env::var_os("LLBC_RETURNED_RESULTS").unwrap()).unwrap();
+        let manifest = br#"{"roots":["flip"],"exports":[{"name":"flip","function":0}],"boundary":"checked_rust_scalars"}"#;
+        let live = compile(&source, manifest).unwrap().unwrap();
+        let entry = &live.0[0];
+        let core = entry.core();
+        let public = core.exports()[0].function;
+        assert_eq!(public, FunctionId(2));
+        let Type::Result(layout) = entry.owned().ir().result else {
+            panic!()
+        };
+        let functions = core
+            .functions()
+            .iter()
+            .map(|f| f.ir().clone())
+            .collect::<Vec<_>>();
+        let validate = |fs, root| {
+            c::CompilationUnit::validate_with_hosts(
+                fs,
+                vec![c::Export {
+                    name: "flip".into(),
+                    function: root,
+                }],
+                c::Boundary::CheckedRustScalars,
+                core.profile(),
+                core.records().to_vec(),
+                vec![],
+                core.host_capabilities().to_vec(),
+            )
+        };
+        assert!(matches!(
+            validate(functions.clone(), FunctionId(0)),
+            Err(c::UnitError::ResultExport(FunctionId(0)))
+        ));
+        let mut flipped = functions;
+        let c::Operation::Record { fields, .. } =
+            &mut flipped[1].blocks[1].instructions[2].operation
+        else {
+            panic!()
+        };
+        fields.swap(0, 1);
+        assert!(validate(flipped, public).is_err());
+        for (arm, other, v) in [
+            (ResultArm::Ok, ResultArm::Err, word(0)),
+            (ResultArm::Ok, ResultArm::Err, word(u32::MAX.into())),
+            (ResultArm::Err, ResultArm::Ok, Value::Bool(false)),
+            (ResultArm::Err, ResultArm::Ok, Value::Bool(true)),
+        ] {
+            let owned = Value::Result {
+                layout: entry.layout(),
+                arm,
+                payload: v.clone().into(),
+            };
+            assert_eq!(
+                entry.owned().execute(&[owned]),
+                Ok(Value::Result {
+                    layout,
+                    arm: other,
+                    payload: v.clone().into()
+                })
+            );
+            let mut script = Script {
+                ok: arm == ResultArm::Ok,
+                payload: v.clone(),
+                reads: vec![],
+                stop: None,
+            };
+            let run = |host: &mut Script| {
+                core.execute_with_host(public, &[], 128, &mut core.record_storage(), host)
+            };
+            let Value::Record(rec) = run(&mut script).unwrap() else {
+                panic!()
+            };
+            assert_eq!(script.reads.len(), 2);
+            assert_eq!(rec.fields().len(), 2);
+            for (slot, field) in [ResultArm::Ok, ResultArm::Err]
+                .into_iter()
+                .zip(rec.fields())
+            {
+                let Value::Option { value, .. } = field else {
+                    panic!()
+                };
+                assert_eq!(value.as_deref(), (slot == other).then_some(&v));
+            }
+            for i in 1..=2 {
+                script.reads.clear();
+                script.stop = Some(i);
+                assert!(
+                    matches!(run(&mut script),Err(ExecutionError::HostFailure{error,..}) if error.message=="token")
+                );
+                assert_eq!(script.reads.len(), i);
+            }
         }
     }
     #[test]

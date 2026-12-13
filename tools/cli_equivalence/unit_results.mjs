@@ -211,10 +211,14 @@ const log=requireLeanRejection(run('lean',['-j1','-M2048','-DElab.async=false',
   '-DwarningAsError=true','--root='+out,changed]),'missing successful unit');
 save(file('Missing.log'),log);
 const errors=[...log.matchAll(/\.lean:(\d+):\d+: error(?:\([^)]*\))?: (.*)/g)];
-assert.equal(errors.length,1);
-assert(errors[0][2].startsWith('Tactic `rfl` failed'));
-const prefix=model.split('\n').slice(0,Number(errors[0][1])).join('\n');
-assert.equal([...prefix.matchAll(/^theorem (\w+)/gm)].at(-1)[1],'unit_success');
+// The original unit proof must still fail once. Changing the shared
+// constructor also invalidates both swapped arms and the false payload.
+const failures=errors.map(([,line,message])=>{
+  assert(message.startsWith('Tactic `rfl` failed'));
+  const prefix=model.split('\n').slice(0,Number(line)).join('\n');
+  return [...prefix.matchAll(/^theorem (\w+)/gm)].at(-1)[1];
+});
+assert.deepEqual(failures,['unit_success','opposite_slots','opposite_slots','retain_false']);
 assert.equal(report.native,1152);
 assert.equal(report.refused.length,26);
 assert.equal(Object.keys(report.pairs).length,22);
