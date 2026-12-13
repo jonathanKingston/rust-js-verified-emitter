@@ -1104,6 +1104,7 @@ time (
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasLoopResult.olean" "$2/proof/AeneasLoopResult.lean"
         check node "$2/tools/aeneas_loop_state.mjs" "$1" "$2" "$3"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasCalls.olean" "$2/proof/AeneasCalls.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasJsCoreCalls.olean" "$2/proof/AeneasJsCoreCalls.lean"
         check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasFunctionalLoops.olean" "$2/proof/AeneasFunctionalLoops.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasScalarTactics.olean" "$2/proof/AeneasScalarTactics.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/ExportAeneasScalar.olean" "$2/proof/ExportAeneasScalar.lean"
@@ -1152,6 +1153,16 @@ time (
         check python3 "$2/tools/test_counter_validation.py" llbc "$1/dist" "$2/proof/ValidateCounterJsMain.lean"
         check python3 "$2/tools/test_counter_validation.py" core "$1/dist" "$2/proof/ValidateCounterJsMain.lean"
         check python3 "$2/tools/test_counter_validation.py" aeneas "$1/dist" "$2/proof/ValidateCounterJsMain.lean"
+        # The generic driver certifies every export of an Aeneas unit that the proved
+        # reading covers, with no proof specific to the program.
+        check lean -DwarningAsError=true --run "$2/proof/ValidateAeneasJsMain.lean" GenericAeneasCounter \
+            "$1/proof/generated/GenericAeneasCounter.lean" AeneasScalarArtifact \
+            "$1/proof/generated/AeneasScalarArtifact.lean" "$1/dist/counter-aeneas.json" \
+            "$2/aeneas-counter-unit.json" counter-aeneas.mjs \
+            counter-aeneas.mjs "$1/dist/counter-aeneas.mjs" ../../dist/counter-aeneas.mjs
+        check lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/GenericAeneasCounter.lean"
+        check python3 "$2/tools/test_aeneas_generic.py" "$1/dist" "$2/proof/ValidateAeneasJsMain.lean" \
+            "$1/proof/generated/AeneasScalarArtifact.lean" "$1/dist/counter-aeneas.json" "$2/aeneas-counter-unit.json"
         check python3 "$2/tools/test_counter_validation.py" shared-llbc "$1/dist" "$2/proof/ValidateCounterJsMain.lean"
         # The scanner build is checked the same way: ScannerCheck proves the loop
         # tree implements the Aeneas scanner model, and the certificate kernel-checks

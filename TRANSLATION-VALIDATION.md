@@ -289,6 +289,33 @@ Each must be refused, either by the parser or by the kernel refuting the
 certificate's claim about the mutated bytes. Exporting `update` under the name
 `update_mut` is accepted, correctly: both compute the same function.
 
+### Any Aeneas unit: the generic driver
+
+`proof/ValidateAeneasJsMain.lean` takes a unit compiled from Aeneas trees: its
+source artifact (with `source_eq`), its unit JSON and manifest, and the emitted
+modules. It selects every export whose Rust function takes `u32` and Boolean
+arguments, returns a `u32`, and has a tree inside the proved reading. For each
+one it writes theorems into one certificate, checked by Lean's kernel:
+
+- `_translates`: `toTree` reads the artifact's tree.
+- `_computes`: the executor computes that reading from the export's exact
+  bytes.
+- `_agrees`: the export returns what the Rust function returns, and throws
+  where it panics.
+- `_rejects`: other arguments throw.
+
+`_agrees` is `export_agrees_u32` applied to the artifact's `source_eq`, so the
+certificate has no proof specific to the program. For multi-function units
+(`AeneasCallsArtifact`), `proof/AeneasJsCoreCalls.lean` shows that the
+call-resolving evaluator agrees with the plain one on every tree the reading
+covers. Exports outside the subset are listed in the certificate and are not
+certified.
+
+The build runs the driver on `counter-aeneas.mjs`, giving
+`GenericAeneasCounter.lean`. `tools/test_aeneas_generic.py` applies the
+counter suite's 12 edits, plus trailing and duplicated code. Every one is
+refused, by the parser or by the kernel refuting `_computes`.
+
 ### The scanner build
 
 `proof/ScannerCheck.lean` fixes the loop tree the executor computes for the
